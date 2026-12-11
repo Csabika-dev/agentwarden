@@ -1636,6 +1636,7 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
             command: format!("\"{}\" --preserve-symlinks --preserve-symlinks-main \"{}\"", node.display(), probe.display()),
             task: instructions.to_string(),
             model: m.agent.model.clone(),
+            project: None,
         },
         grants: m.grants.iter().filter(|g| g.path.is_dir()).cloned().collect(),
         network: Some(m.network.clone()),

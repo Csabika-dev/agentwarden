@@ -245,6 +245,10 @@ fn create_checkpoint(sb: &Arc<Sandbox>, reason: &str, specs: &[RootSpec], priori
 /// Called by sandbox::start right before the agent is launched. Never stops the
 /// start: if the checkpoint is partial or fails, that is recorded and shown.
 pub fn before_start(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    // Test-lab sandboxes are throwaway copies that never change the user's files: no checkpoint.
+    if crate::testlab::is_lab(&sb.id) {
+        return Ok(());
+    }
     let lock = lock_for(&sb.id);
     let _g = lock.lock().unwrap();
     let specs = root_specs(&sb.meta.read().unwrap());
