@@ -59,6 +59,11 @@ fn refuse_if_closed(app: &AppRef, sb: &Arc<Sandbox>, area: &str, sub: &str, v: &
     if !decision || crate::testlab::is_lab(&sb.id) {
         return None;
     }
+    // Only Claude Code sandboxes use the hook; for any other kind the feature module answers
+    // 403 and logs nothing, so a closed sandbox cannot add Claude Code events to the log either.
+    if area == "agent" && sb.meta.read().unwrap().agent.kind != "claude-code" {
+        return None;
+    }
     let why = crate::asks::closed_reason(app, &sb.id)?;
     if area == "agent" {
         let tool = plain_name(v.pointer("/payload/tool_name")).unwrap_or_else(|| "(unknown tool)".into());
@@ -121,6 +126,16 @@ mod tests {
         let n = app.audit.query(&warden_core::audit::Filter { sandbox: Some("sbclosed1".into()), limit: Some(100), ..Default::default() })
             .into_iter().filter(|e| e.action == "tool.session").count();
         assert_eq!(n, 1);
+        // A closed sandbox of another kind gets the hook module's 403, and nothing is logged
+        // as a Claude Code tool request.
+        sb.meta.write().unwrap().agent.kind = "command".into();
+        let before = app.audit.query(&warden_core::audit::Filter { sandbox: Some("sbclosed1".into()), limit: Some(1000), ..Default::default() })
+            .into_iter().filter(|e| e.action == "tool.request").count();
+        let (st, _) = call(&app, &sb, "/warden/agent/hook", pre_tool_use()).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let after = app.audit.query(&warden_core::audit::Filter { sandbox: Some("sbclosed1".into()), limit: Some(1000), ..Default::default() })
+            .into_iter().filter(|e| e.action == "tool.request").count();
+        assert_eq!(before, after, "no made-up Claude Code event");
     }
 
     #[tokio::test]

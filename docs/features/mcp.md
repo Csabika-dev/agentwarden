@@ -186,5 +186,10 @@ path when saved. Environment names starting with `WARDEN_` and
   answers the approval cards over the API (allow once, block, always allow),
   resumes the sandbox when the analyst pauses it, and checks what the client saw,
   the audit events, redaction, injection flags, analyzer alerts, the remembered
-  rule, the history API, plain stdio outside the sandbox and the fail-closed
-  path. Use `--analyzer off` if the daemon runs with `--no-analyzer`.
+  rule, the history API and the fail-closed path. It also runs `warden-mcp` over
+  plain stdio outside the sandbox: with the token of a second sandbox that is
+  still running (the allowed call is answered, the rule-blocked call is refused
+  by the rule), then after that sandbox is cut off from the network, and with the
+  first sandbox's token after its agent exited (both times every call is refused
+  because the sandbox is closed). Use `--analyzer off` if the daemon runs with
+  `--no-analyzer`.

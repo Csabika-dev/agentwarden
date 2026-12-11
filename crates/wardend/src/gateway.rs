@@ -729,8 +729,10 @@ impl Meter {
 
 /// Owns the accounting of one forwarded /v1/messages request. It settles exactly once:
 /// explicitly at the end, or from Drop when the client disconnects or the handler is
-/// cancelled. Without final usage it charges the most the request could have cost (the same
-/// upper bound that was reserved for it), or more if the usage seen so far says so.
+/// cancelled. Without final usage it charges the most the request could have cost: for a
+/// single billed pass whose prompt usage was already reported (message_start), that reported
+/// prompt plus the full output allowance; otherwise the upper bound that was reserved for it
+/// (or more if the usage seen so far says so).
 struct Settlement {
     app: AppRef,
     sb: Arc<Sandbox>,
@@ -744,6 +746,9 @@ struct Settlement {
     max_output: u64,
     /// Upper bound of what the forwarded request can cost (see `request_cost`).
     worst_usd: f64,
+    /// The request may run more than one billed pass (fallback attempts or a compaction pass),
+    /// so usage seen mid-stream does not bound it.
+    multi_pass: bool,
     fast_requested: bool,
     us_only_requested: bool,
     done: bool,
@@ -784,7 +789,12 @@ impl Settlement {
             return (parts, false, 0.0);
         }
         let (t, estimated) = self.tokens();
-        (vec![(m.model.clone(), t)], estimated, if estimated { self.worst_usd } else { 0.0 })
+        // A single pass whose prompt usage was reported is bounded by that prompt plus the
+        // full output allowance (what `tokens` returns). Without reported prompt usage, or
+        // when other passes may have run, only the reserved upper bound is safe.
+        let prompt_reported = (m.input + m.cache_write + m.cache_read) > 0;
+        let floor = if estimated && (self.multi_pass || !prompt_reported) { self.worst_usd } else { 0.0 };
+        (vec![(m.model.clone(), t)], estimated, floor)
     }
     /// Upstream never billed (send failed or error status): drop the hold, charge nothing.
     fn release_only(&mut self) {
@@ -1082,6 +1092,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             (budget_clamped, fallbacks_capped) = apply_cap(&mut v, cap);
             let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
             let max_output = runs.iter().map(|a| allowance(a, top, cap)).max().unwrap_or(top);
+            let multi_pass = runs.len() > 1 || shape.compaction;
             settlement = Some(Settlement {
                 app: app.clone(),
                 sb: sb.clone(),
@@ -1093,6 +1104,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 est_input,
                 max_output,
                 worst_usd,
+                multi_pass,
                 fast_requested: fast,
                 us_only_requested: us_only,
                 done: false,
@@ -1495,13 +1507,14 @@ mod tests {
         let app = testutil::app("gw-settle");
         let sb = testutil::sandbox(&app, "gwsettle1", Default::default());
         let mut meter = Meter { model: "claude-opus-5-5".into(), ..Default::default() };
-        // The stream started (input reported) and then the client went away.
+        // The stream started (input reported) and then the client went away. The request had
+        // fallbacks, so other passes may have run: the reserved upper bound is charged.
         meter.feed_sse(b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"inference_geo\":\"us\"}}}\n");
         assert_eq!(meter.inference_geo.as_deref(), Some("us"));
         assert!(!meter.final_usage);
         let s = Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: true, reserved: 0.0,
-            est_input: 2_000, max_output: 1_024, worst_usd: 0.90, fast_requested: false, us_only_requested: false, done: false,
+            est_input: 2_000, max_output: 1_024, worst_usd: 0.90, multi_pass: true, fast_requested: false, us_only_requested: false, done: false,
         };
         let (parts, estimated, floor) = s.charges();
         assert!(estimated);
@@ -1516,13 +1529,40 @@ mod tests {
         meter.final_usage = true;
         let s = Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: false, reserved: 0.0,
-            est_input: 2_000, max_output: 1_024, worst_usd: 50.0, fast_requested: false, us_only_requested: true, done: false,
+            est_input: 2_000, max_output: 1_024, worst_usd: 50.0, multi_pass: false, fast_requested: false, us_only_requested: true, done: false,
         };
         let (parts, estimated, floor) = s.charges();
         assert!(!estimated && floor == 0.0);
         assert!((pricing::cost_of(&parts[0].0, &parts[0].1).0 - 4.4).abs() < 1e-9, "requested US-only: 1.1x");
         let mut s = s;
         s.done = true; // nothing to book for this check
+    }
+
+    #[test]
+    fn single_pass_disconnect_charges_reported_prompt_not_the_bound() {
+        use crate::approvals::testutil;
+        let app = testutil::app("gw-settle-single");
+        let sb = testutil::sandbox(&app, "gwsettle2", Default::default());
+        // A Claude Code-like turn: ~200K tokens of context, almost all cache reads, then Esc.
+        let mut meter = Meter { model: "claude-opus-5-5".into(), ..Default::default() };
+        meter.feed_sse(b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":2000,\"cache_read_input_tokens\":198000,\"output_tokens\":1}}}\n");
+        let reported = Tokens { input: 50, cache_write_5m: 2_000, cache_read: 198_000, output: 32_000, ..Default::default() };
+        let want = pricing::cost_of("claude-opus-5-5", &reported).0;
+        let mk = |meter: Meter, multi_pass: bool| Settlement {
+            app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: true, reserved: 0.0,
+            est_input: 201_000, max_output: 32_000, worst_usd: 50.0, multi_pass, fast_requested: false, us_only_requested: false, done: false,
+        };
+        let s = mk(meter, false);
+        let (parts, estimated, floor) = s.charges();
+        assert!(estimated && floor == 0.0, "single pass with reported prompt: no upper-bound floor");
+        assert_eq!((parts[0].1.cache_read, parts[0].1.output), (198_000, 32_000));
+        drop(s);
+        let spent = sb.meta.read().unwrap().usage.cost_usd;
+        assert!((spent - want).abs() < 1e-9 && spent < 50.0, "{spent} vs {want}");
+        // No message_start at all: the prompt is unknown, so the reserved bound is charged.
+        let mut s = mk(Meter { model: "claude-opus-5-5".into(), ..Default::default() }, false);
+        assert_eq!(s.charges().2, 50.0);
+        s.done = true;
     }
 
     #[test]

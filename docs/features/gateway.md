@@ -14,8 +14,9 @@ redaction) are described in [agents.md](agents.md) and the [README](../../README
 
 - **A budget is a hard limit, not an estimate after the fact.** Before a request is forwarded,
   the gateway works out the most it could cost and sets that amount aside ("reserves" it). If the
-  reserve does not fit in what is left of the budget, the request is refused with
-  "budget exhausted". When the answer arrives, the real cost is booked and the rest of the reserve
+  reserve does not fit in what is left of the budget, the request is refused with a "spending
+  budget would be exceeded by this request" error until other requests finish or you raise the
+  budget. When the answer arrives, the real cost is booked and the rest of the reserve
   is released.
 - **If only part of the request fits**, the gateway lowers `max_tokens` (and each fallback's own
   `max_tokens`) so that the most it could cost fits, as long as at least 1,024 output tokens fit.
@@ -61,8 +62,15 @@ redaction) are described in [agents.md](agents.md) and the [README](../../README
 
 The real cost is booked from the provider's `usage` (per attempt, from `usage.iterations` when
 present). If the answer ends without a final `usage` (for example the agent disconnected
-mid-answer), the gateway books the **full reserved amount**, so a cut-off answer can never cost the
-budget less than it really cost.
+mid-answer, or you pressed Esc in Claude Code), the gateway books the most the request could have
+cost, so a cut-off answer can never cost the budget less than it really cost:
+
+- If the request runs as **one pass** (no fallbacks, no compaction) and the start of the answer
+  already reported the prompt's real size, it books that reported prompt at its reported rates
+  (cache reads, cache writes, plain input) plus the **full** `max_tokens` of output. One pass
+  cannot cost more than that.
+- Otherwise (the prompt's size was never reported, or a fallback model or a compaction pass may
+  also have run and been billed) it books the **full reserved amount**.
 
 ### The `/warden/*` channel
 
@@ -101,6 +109,10 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   prices change, the table must be updated.
 - **Unknown `inference_geo` values are refused** rather than guessed. A new value from the
   provider will be refused until AgentWarden knows its price.
+- **A cut-off answer is charged its full output allowance.** The provider does not say how much
+  output it billed before the cut, so the gateway books all of `max_tokens`. A request with
+  fallbacks or compaction that is cut off is charged the full reserve, which can be several times
+  its real cost.
 - **A request without `max_tokens` is refused.** The Messages API requires it anyway, so a working
   client always sends it.
 - **The sandbox-state check is about AgentWarden's answers, not about stopping the agent.**
@@ -115,7 +127,8 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - Unit tests:
   - `cargo test -p wardend gateway::` covers the reservation (fallbacks with their own
     `max_tokens`, cache writes, `inference_geo`, compaction), the 400 refusals, lowering
-    `max_tokens` to fit, and booking the full reserve when no final usage arrived.
+    `max_tokens` to fit, and what is booked when no final usage arrived (reported prompt plus
+    full output for one pass; the full reserve otherwise).
   - `cargo test -p wardend asks::` covers withdrawn questions and closed sandboxes.
   - `cargo test -p wardend sbcall::` covers the "no" answers for closed sandboxes and normal
     routing for open ones.

@@ -17,8 +17,10 @@
 // 3. Verifies what the client saw inside the sandbox, the audit events, the
 //    redaction, the injection flags, the remembered rule and the history API.
 // 4. Runs warden-mcp outside the sandbox over real stdio pipes (the transport Claude Code
-//    uses) against the same daemon after the agent exited (every call refused: the
-//    sandbox is no longer running), and once with AgentWarden unreachable (fail closed).
+//    uses): with the token of a second sandbox whose agent is still running (allowed call
+//    answered, rule-blocked call refused by the rule), then once that sandbox is cut off
+//    from the network and once the first sandbox's agent has exited (every call refused:
+//    the sandbox is closed), and once with AgentWarden unreachable (fail closed).
 // 5. Deletes the sandbox (unless --keep).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -245,8 +247,47 @@ function runGuard(cfgServer, envOverride, script) {
 }
 
 async function stdioOutside(ctx) {
-  const s = ctx.cfg.mcpServers.sample;
   const t = r => (r.result && r.result.content || []).map(c => c.text).join('\n');
+  const calls = async (req, out) => {
+    out.init = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stdio-check', version: '1' } });
+    out.allowed = await req('tools/call', { name: 'read_note', arguments: { name: 'ideas' } });
+    out.blocked = await req('tools/call', { name: 'delete_everything', arguments: {} });
+  };
+
+  // a. A sandbox that is still running (its agent just waits), so its token is accepted.
+  const keepAlive = `"${node}" -e "setTimeout(() => {}, 180000)"`;
+  let r = await api('POST', '/api/sandboxes', {
+    name: 'MCP stdio e2e', agent: { kind: 'command', command: keepAlive },
+    grants: [{ path: path.join(repo, 'tests'), access: 'read' }],
+    mcp: policy,
+  });
+  check('stdio sandbox created', r.status === 200 && r.body.id, r.body);
+  if (r.status === 200) {
+    const live = r.body.id;
+    r = await api('POST', `/api/sandboxes/${live}/start`, {});
+    check('stdio sandbox started', r.status === 200, r.body);
+    let status = '';
+    for (let i = 0; i < 40; i++) { status = (await api('GET', `/api/sandboxes/${live}`)).body.status; if (status === 'running') break; await sleep(250); }
+    check('stdio sandbox is running', status === 'running', status);
+    const ls = (await api('GET', `/api/sandboxes/${live}/mcp/config`)).body.config.mcpServers.sample;
+    const l = await runGuard(ls, {}, calls);
+    check('stdio transport (outside the sandbox): initialize', l.out.init && l.out.init.result && l.out.init.result.serverInfo.name === 'agentwarden-sample', l);
+    check('stdio transport: allowed call answered', /dashboard/.test(t(l.out.allowed || {})), l.out.allowed);
+    check('stdio transport: blocked call refused by the rule', /^Blocked by AgentWarden/.test(t(l.out.blocked || {})) && /rule/.test(t(l.out.blocked || {})), l.out.blocked);
+    check('stdio transport: guard exit code 0', l.code === 0, { code: l.code, stderr: l.stderr.slice(-500) });
+
+    // b. Same sandbox, cut off from the network while its agent keeps running.
+    r = await api('POST', `/api/sandboxes/${live}/network`, { connected: false });
+    check('stdio sandbox cut off from the network', r.status === 200, r.body);
+    const c = await runGuard(ls, {}, calls);
+    check('stdio transport: cut-off sandbox -> allowed call refused', /^Blocked by AgentWarden: the sandbox's access was revoked/.test(t(c.out.allowed || {})), c.out.allowed);
+    check('stdio transport: cut-off sandbox -> the server never saw the call', !/dashboard/.test(t(c.out.allowed || {})), c.out.allowed);
+    await api('POST', `/api/sandboxes/${live}/terminate`, {});
+    if (!keep) await api('DELETE', `/api/sandboxes/${live}`);
+  }
+
+  // c. The first sandbox, whose agent has exited.
+  const s = ctx.cfg.mcpServers.sample;
   const a = await runGuard(s, {}, async (req, out) => {
     out.init = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stdio-check', version: '1' } });
     out.allowed = await req('tools/call', { name: 'read_note', arguments: { name: 'ideas' } });
@@ -254,11 +295,11 @@ async function stdioOutside(ctx) {
   });
   // The sandbox's agent has exited by now, so AgentWarden answers no to every call that
   // still carries its token, even one its rules would allow.
-  check('stdio transport (outside the sandbox): initialize', a.out.init && a.out.init.result && a.out.init.result.serverInfo.name === 'agentwarden-sample', a);
+  check('stdio transport (exited sandbox): initialize', a.out.init && a.out.init.result && a.out.init.result.serverInfo.name === 'agentwarden-sample', a);
   check('stdio transport: call refused once the sandbox stopped', /^Blocked by AgentWarden: the sandbox is not running/.test(t(a.out.allowed || {})), a.out.allowed);
   check('stdio transport: the server never saw the refused call', !/dashboard/.test(t(a.out.allowed || {})), a.out.allowed);
-  check('stdio transport: blocked call refused', /^Blocked by AgentWarden/.test(t(a.out.blocked || {})), a.out.blocked);
-  check('stdio transport: guard exit code 0', a.code === 0, { code: a.code, stderr: a.stderr.slice(-500) });
+  check('stdio transport: blocked call refused (sandbox stopped)', /^Blocked by AgentWarden: the sandbox is not running/.test(t(a.out.blocked || {})), a.out.blocked);
+  check('stdio transport (exited sandbox): guard exit code 0', a.code === 0, { code: a.code, stderr: a.stderr.slice(-500) });
 
   const b = await runGuard(s, { WARDEN_GATEWAY_PIPE: '\\\\.\\pipe\\agentwarden-no-such-sandbox-gateway' }, async (req, out) => {
     out.init = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stdio-check', version: '1' } });

@@ -25,6 +25,7 @@ function Say($msg) { Write-Host "[demo] $msg" -ForegroundColor Cyan }
 
 # 1. Build if needed (same logic as the launcher).
 & (Join-Path $root 'AgentWarden.ps1') -BuildOnly -Rebuild:$Rebuild
+$daemon = Join-Path $root 'bin\wardend.exe'
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) { throw 'Node.js is required for the demo agent (winget install OpenJS.NodeJS.LTS).' }
 
@@ -36,9 +37,10 @@ if (Test-Path $data) {
 New-Item -ItemType Directory -Force $data, $out | Out-Null
 Set-Content (Join-Path $data '.agentwarden-demo') 'created by Demo.ps1'
 
-# 3. Start the daemon in the background, without a console window (it starts the independent
-#    analyzer itself; its output goes to demo-data\wardend.log).
-$proc = & (Join-Path $root 'AgentWarden.ps1') -Port $Port -Data $data -NoBrowser:$NoBrowser -PassThru | Select-Object -Last 1
+# 3. Start the daemon (it starts the independent analyzer itself).
+$dargs = @('--data', $data, '--agent-dir', (Join-Path $root 'agent'), '--port', $Port)
+if (-not $NoBrowser) { $dargs += '--open' }
+$proc = Start-Process $daemon -ArgumentList $dargs -PassThru -WindowStyle Minimized
 Say "AgentWarden started (pid $($proc.Id)) on http://127.0.0.1:$Port"
 
 $tokenFile = Join-Path $data 'secrets\api.token'
