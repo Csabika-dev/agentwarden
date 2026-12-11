@@ -694,7 +694,7 @@ impl Isolator for WindowsIsolator {
         use CapStatus::*;
         vec![
             Capability::new("isolation", "AppContainer sandbox", Working, "Each sandbox runs as its own AppContainer: low integrity, no capabilities, no access to your files except folders you grant."),
-            Capability::new("isolation", "Job Object limits", Working, "Memory, CPU-rate and process-count limits; whole process tree killed on terminate."),
+            Capability::new("isolation", "Job Object limits", Working, "Memory, CPU-rate and process-count limits, optional below-normal priority (low-impact mode); whole process tree killed on terminate."),
             Capability::new("isolation", "Hyper-V / Windows Sandbox VM", Unsupported, "Not used: unavailable on Windows Home, and AppContainer works without admin. Planned as an optional stronger tier on Pro/Enterprise."),
             Capability::new("filesystem", "Filesystem permissions", Working, "Per-folder read or read/write (modify, without permission-changing rights) grants via ACLs for the sandbox SID; everything else is denied by Windows. Revoke also resets files and folders the sandbox created with permissions of its own (for example access for all AppContainers); one that locks you out via OWNER RIGHTS needs an administrator and is reported."),
             Capability::new("filesystem", "File change monitoring", Working, "Creates, modifications, renames and deletes in the workspace and granted folders (ReadDirectoryChangesW)."),
@@ -1135,6 +1135,12 @@ fn launch(id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<WinAgent>> 
         ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
         ext.BasicLimitInformation.ActiveProcessLimit = spec.limits.max_processes.max(1);
         ext.JobMemoryLimit = (spec.limits.memory_mb.max(64) * 1024 * 1024) as usize;
+        if spec.limits.low_priority {
+            // Low-impact mode: every process in the job runs at below-normal priority
+            // (the job applies one priority class to all of its processes).
+            ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            ext.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+        }
         if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &ext as *const _ as _, std::mem::size_of_val(&ext) as u32) == 0 {
             return Err(last_err("SetInformationJobObject(limits)"));
         }

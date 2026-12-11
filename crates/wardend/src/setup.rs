@@ -1,9 +1,39 @@
 //! Easy setup: "Protect my PC" quick start, security profiles, friendly folder
 //! choices, low-impact (gaming) mode, and task-based permission proposals.
-//! OWNER: feature E (setup). Scaffolding only; the feature fills this in.
-use axum::Router;
-use serde::{Deserialize, Serialize};
+//! OWNER: feature E (setup).
+//!
+//! Flow: the user names an agent and describes a task; `POST /api/setup/propose`
+//! works out the permissions the task needs (with Claude when an API key is
+//! configured, otherwise with built-in rules) and returns them as a proposal. Nothing
+//! is applied then. The user edits and approves it; `POST /api/setup/apply`
+//! re-validates every value server-side and only then creates the sandbox.
+//!
+//! Everything that comes from the AI or the browser is treated as untrusted: folders
+//! are limited to known ids or the chosen project folder (never sign-in keys, app
+//! data, system folders, whole drives or the whole user folder), websites must be
+//! plain host names (no wildcards for everything, no IPs, no data-dropping or
+//! catch-all hosting domains), text is cleaned and size-limited.
+mod ai;
+#[cfg(windows)]
+mod win;
 
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use warden_core::event::{Draft, Severity};
+use warden_core::platform::{Access, Limits};
+use warden_core::policy::{self, GatewayPolicy, NetMode, NetworkPolicy};
+
+use crate::api::{Caller, Cred};
 use crate::state::AppRef;
 
 /// Which profile / mode the sandbox was created with.
@@ -20,6 +50,1628 @@ pub struct ProfileMeta {
     pub proposal: Option<serde_json::Value>,
 }
 
+// ---------------------------------------------------------------- profiles
+
+pub const PROFILE_IDS: [&str; 5] = ["casual", "developer", "strict", "research", "custom"];
+
+/// Package and code download sites the Developer profile allows.
+const DEV_DOMAINS: &[(&str, &str)] = &[
+    ("registry.npmjs.org", "to download JavaScript packages (npm)"),
+    ("nodejs.org", "Node.js downloads and documentation"),
+    ("pypi.org", "to download Python packages"),
+    ("files.pythonhosted.org", "the download server Python packages come from"),
+    ("crates.io", "to download Rust packages"),
+    ("github.com", "to download code and templates from GitHub"),
+    ("githubusercontent.com", "to download files that GitHub projects link to"),
+];
+
+/// Low-impact (gaming) mode: at most this share of the PC, at below-normal priority.
+pub const LOW_IMPACT_MEMORY_MB: u64 = 1536;
+pub const LOW_IMPACT_CPU_PERCENT: u32 = 15;
+pub const LOW_IMPACT_MAX_PROCESSES: u32 = 32;
+
+/// One rule an agent's own tools follow (applies to Claude Code; see agents.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolNote {
+    pub what: String,
+    /// "allow" | "ask" | "block"
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Profile {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// One or two plain sentences.
+    pub summary: &'static str,
+    /// Plain bullet lines: websites, spending, computer use, folders.
+    pub details: Vec<String>,
+    /// What happens with websites that are not on the approved list (one sentence).
+    pub other_websites: &'static str,
+    pub network: NetworkPolicy,
+    pub gateway: GatewayPolicy,
+    pub limits: Limits,
+    /// Default access for a folder the user adds with this profile.
+    pub folder_access: Access,
+    /// What the agent's own tools may do without asking (Claude Code).
+    pub tools: Vec<ToolNote>,
+}
+
+fn suspicious_block() -> Vec<String> {
+    policy::SUSPICIOUS_DOMAINS.iter().map(|d| d.to_string()).collect()
+}
+
+fn tool_notes(profile: &str) -> Vec<ToolNote> {
+    let n = |what: &str, rule: &str| ToolNote { what: what.into(), rule: rule.into() };
+    vec![
+        n("Read and search files it may see", "allow"),
+        n("Create and edit files where it may write", "allow"),
+        n("Run commands (for example npm install)", if profile == "developer" { "allow" } else { "ask" }),
+        n("Fetch web pages and search the web", "ask"),
+        n("Tools AgentWarden does not know", "ask"),
+    ]
+}
+
+pub fn profile(id: &str) -> Option<Profile> {
+    let gw = |budget: f64, cap: u32, models: &[&str]| GatewayPolicy {
+        enabled: true,
+        allowed_models: models.iter().map(|m| m.to_string()).collect(),
+        max_tokens_cap: cap,
+        budget_usd: budget,
+        redact: true,
+    };
+    let net = |mode: NetMode, allow: Vec<String>| NetworkPolicy { mode, allow, block: suspicious_block(), connected: true, block_private: true };
+    let lim = |memory_mb: u64, cpu_percent: u32, max_processes: u32| Limits { memory_mb, cpu_percent, max_processes, low_priority: false };
+    let (name, summary, network, gateway, limits, folder_access) = match id {
+        "casual" => (
+            "Casual",
+            "For everyday tasks such as notes, documents and tidying files. It sees only the folders you choose and asks before visiting any website.",
+            net(NetMode::Ask, vec![]),
+            gw(2.0, 32_000, &[]),
+            lim(2048, 50, 64),
+            Access::Read,
+        ),
+        "developer" => (
+            "Developer",
+            "For programming. It can change your project folder and download packages from npm, PyPI, crates.io and GitHub. It asks before anything else.",
+            net(NetMode::Ask, DEV_DOMAINS.iter().map(|(d, _)| d.to_string()).collect()),
+            gw(10.0, 64_000, &[]),
+            lim(4096, 75, 256),
+            Access::Write,
+        ),
+        "strict" => (
+            "Strict",
+            "The tightest setting: only the websites you list (none by default), no questions asked, and a small spending limit. For sensitive files or tasks that do not need the internet.",
+            net(NetMode::Allowlist, vec![]),
+            gw(1.0, 32_000, &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
+            lim(1024, 25, 32),
+            Access::Read,
+        ),
+        "research" => (
+            "Research",
+            "For tasks that browse the web. It can visit any website except sites known for leaking data. It sees only the folders you choose, read-only unless you change that.",
+            net(NetMode::Blocklist, vec![]),
+            gw(5.0, 32_000, &[]),
+            lim(2048, 50, 64),
+            Access::Read,
+        ),
+        "custom" => (
+            "Custom",
+            "Start from AgentWarden's safe defaults and set everything yourself in Advanced settings.",
+            NetworkPolicy::default(),
+            GatewayPolicy::default(),
+            Limits::default(),
+            Access::Read,
+        ),
+        _ => return None,
+    };
+    let id: &'static str = PROFILE_IDS.iter().copied().find(|p| *p == id)?;
+    let websites = match network.mode {
+        NetMode::Ask if network.allow.is_empty() => "Websites: asks you before every website.".to_string(),
+        NetMode::Ask => "Websites: npm, PyPI, crates.io and GitHub are allowed; asks you before any other.".to_string(),
+        NetMode::Allowlist => "Websites: only the ones you list. Every other connection is refused without asking.".to_string(),
+        NetMode::Blocklist => "Websites: any, except sites known for leaking data. Your home network stays blocked.".to_string(),
+    };
+    let details = vec![
+        websites,
+        if gateway.budget_usd > 0.0 { format!("AI spending limit: ${:.2} for this sandbox.", gateway.budget_usd) } else { "AI spending limit: none.".into() },
+        format!("Computer use: at most {} MB of memory, {}% of the processor and {} programs at once.", limits.memory_mb, limits.cpu_percent, limits.max_processes),
+        match folder_access {
+            Access::Write => "Folders you add: it can change them (your project folder, for example).".into(),
+            Access::Read => "Folders you add: read-only unless you say otherwise.".into(),
+        },
+    ];
+    let other_websites = match network.mode {
+        NetMode::Ask => "Other websites: it asks you first.",
+        NetMode::Allowlist => "Other websites: refused without asking.",
+        NetMode::Blocklist => "Other websites: allowed, except sites known for leaking data. Your home network stays blocked.",
+    };
+    Some(Profile { id, name, summary, details, other_websites, network, gateway, limits, folder_access, tools: tool_notes(id) })
+}
+
+pub fn profiles() -> Vec<Profile> {
+    PROFILE_IDS.iter().filter_map(|p| profile(p)).collect()
+}
+
+
+/// Limits for low-impact (gaming) mode: never more than the small share, and
+/// below-normal priority for every process of the sandbox.
+pub fn low_impact_limits(base: &Limits) -> Limits {
+    let cpu = if base.cpu_percent == 0 || base.cpu_percent >= 100 { LOW_IMPACT_CPU_PERCENT } else { base.cpu_percent.min(LOW_IMPACT_CPU_PERCENT) };
+    Limits {
+        memory_mb: base.memory_mb.clamp(64, LOW_IMPACT_MEMORY_MB),
+        cpu_percent: cpu.max(1),
+        max_processes: base.max_processes.clamp(1, LOW_IMPACT_MAX_PROCESSES),
+        low_priority: true,
+    }
+}
+
+// ---------------------------------------------------------------- folders
+
+/// The user's personal folders, offered by name.
+pub const PERSONAL: &[(&str, &str, &str)] = &[
+    ("documents", "Documents", "Your documents. Often holds personal papers, tax and work files."),
+    ("desktop", "Desktop", "The files on your desktop."),
+    ("downloads", "Downloads", "Everything you downloaded. Can contain installers and private files."),
+    ("pictures", "Pictures", "Your photos and images."),
+    ("music", "Music", "Your music files."),
+    ("videos", "Videos", "Your videos."),
+];
+
+fn personal_label(id: &str) -> Option<&'static str> {
+    PERSONAL.iter().find(|p| p.0 == id).map(|p| p.1)
+}
+
+/// Where a known folder really is (follows OneDrive and other redirection on Windows).
+pub fn known_path(id: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        win::known_folder(id)
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        match id {
+            "profile" => Some(home),
+            _ => personal_label(id).map(|l| home.join(l)),
+        }
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    known_path("profile").or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KnownFolder {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: Option<PathBuf>,
+    pub exists: bool,
+    pub note: &'static str,
+    /// Stored in OneDrive: the agent's changes sync to the cloud too.
+    pub onedrive: bool,
+}
+
+pub fn known_folders() -> Vec<KnownFolder> {
+    PERSONAL
+        .iter()
+        .map(|(id, label, note)| {
+            let path = known_path(id);
+            let exists = path.as_ref().is_some_and(|p| p.is_dir());
+            let onedrive = path.as_ref().is_some_and(|p| p.to_string_lossy().to_ascii_lowercase().contains("onedrive"));
+            KnownFolder { id, label, path, exists, note, onedrive }
+        })
+        .collect()
+}
+
+/// Lower-case, backslash-separated, without `\\?\` and trailing separators.
+fn norm(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let s = s.strip_prefix(r"\\?\unc\").map(|r| format!(r"\\{r}")).unwrap_or(s);
+    let s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+    s.trim_end_matches('\\').to_string()
+}
+
+fn under(p: &str, root: &str) -> bool {
+    p == root || p.starts_with(&format!("{root}\\"))
+}
+
+/// Why a (normalised, see `norm`) folder must not be shared through the easy
+/// setup, or None if it may. Completes the sentence "This folder can't be shared: …".
+pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> Option<&'static str> {
+    if p.starts_with(r"\\") {
+        return Some("it is a network folder. Use Advanced settings for network folders.");
+    }
+    let comps: Vec<&str> = p.split('\\').filter(|c| !c.is_empty()).collect();
+    if comps.len() <= 1 {
+        return Some("it is a whole drive.");
+    }
+    if matches!(comps[1], "windows" | "program files" | "program files (x86)" | "programdata") {
+        return Some("it is a Windows or program folder.");
+    }
+    if comps.iter().any(|c| matches!(*c, ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".docker")) {
+        return Some("it holds sign-in keys (for example SSH keys).");
+    }
+    let data = data.filter(|d| !d.is_empty());
+    if data.is_some_and(|d| under(p, d)) {
+        return Some("it holds AgentWarden's own data.");
+    }
+    if comps.iter().any(|c| *c == "appdata") {
+        return Some("it holds your programs' settings and saved logins (AppData).");
+    }
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        if under(h, p) {
+            return Some("it contains your whole user folder, with your passwords, keys and app settings.");
+        }
+        if under(p, h) {
+            let rel = &p[h.len()..].trim_start_matches('\\');
+            if rel.starts_with('.') {
+                return Some("it holds settings and saved logins of your programs.");
+            }
+        } else if let Some((parent, _)) = h.rsplit_once('\\') {
+            if under(p, parent) {
+                let child = p[parent.len()..].trim_start_matches('\\').split('\\').next().unwrap_or("");
+                if child != "public" {
+                    return Some("it belongs to another account on this PC.");
+                }
+            }
+        }
+    }
+    if data.is_some_and(|d| under(d, p)) {
+        return Some("it contains AgentWarden's own data.");
+    }
+    None
+}
+
+/// Checks a folder typed or picked by the user: exists, is a folder, is not sensitive.
+/// Returns the canonical path (without `\\?\`), or a plain reason.
+pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
+    let raw = raw.trim().trim_matches('"');
+    if raw.is_empty() {
+        return Err("Enter a folder path.".into());
+    }
+    if raw.len() > 1024 || raw.contains('\0') {
+        return Err("That folder path is too long.".into());
+    }
+    let looks_absolute = raw.starts_with(r"\\") || (raw.len() >= 3 && raw.as_bytes()[0].is_ascii_alphabetic() && &raw[1..3] == ":\\") || Path::new(raw).is_absolute();
+    if !looks_absolute {
+        return Err("Use a full path such as C:\\Users\\you\\Projects\\my-site.".into());
+    }
+    let canon = std::fs::canonicalize(raw).map_err(|_| "That folder was not found.".to_string())?;
+    if !canon.is_dir() {
+        return Err("That is a file, not a folder.".into());
+    }
+    let s = canon.to_string_lossy();
+    let clean = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+    let home = home_dir().map(|h| norm(&std::fs::canonicalize(&h).unwrap_or(h)));
+    let data = norm(&std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()));
+    if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
+        return Err(format!("This folder can't be shared with an agent: {why}"));
+    }
+    Ok(clean)
+}
+
+fn folder_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+// ---------------------------------------------------------------- websites
+
+/// Hosting / cloud domains shared by thousands of unrelated sites (anyone can put
+/// a page or a file drop there). Allowing the whole domain would allow all of them.
+const BROAD_DOMAINS: &[&str] = &[
+    "amazonaws.com", "s3.amazonaws.com", "cloudfront.net", "googleapis.com", "storage.googleapis.com", "googleusercontent.com",
+    "appspot.com", "firebaseapp.com", "firebaseio.com", "web.app", "windows.net", "core.windows.net", "blob.core.windows.net",
+    "azurewebsites.net", "azureedge.net", "herokuapp.com", "github.io", "gitlab.io", "pages.dev", "workers.dev", "r2.dev",
+    "vercel.app", "netlify.app", "onrender.com", "fly.dev", "repl.co", "replit.app", "glitch.me", "digitaloceanspaces.com",
+    "akamaized.net", "fastly.net", "000webhostapp.com", "blogspot.com", "dropboxusercontent.com", "discordapp.com", "discord.com",
+    "telegram.org", "t.me",
+];
+
+const LOCAL_TLDS: &[&str] = &["localhost", "local", "internal", "lan", "home", "arpa", "corp", "intranet", "localdomain", "test", "invalid"];
+
+/// Checks one website the easy setup may allow. Returns the stored rule
+/// (`example.com` = the site and its subdomains, `=api.example.com` = that host
+/// only) or a plain reason completing "… was left out: …".
+pub fn check_domain(raw: &str) -> Result<String, &'static str> {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for scheme in ["https://", "http://"] {
+        if let Some(r) = s.strip_prefix(scheme) {
+            s = r.to_string();
+        }
+    }
+    let s = s.trim_end_matches('/');
+    if s.is_empty() || s == "*" || s == "*." || s == "=" {
+        return Err("it would allow every website");
+    }
+    if s.contains('*') && !(s.starts_with("*.") && !s[2..].contains('*')) {
+        return Err("wildcards are not allowed");
+    }
+    let rule = policy::normalize_rule(s).map_err(|_| "it is not a valid website name")?;
+    let exact = rule.starts_with('=');
+    let host = rule.trim_start_matches('=').trim_start_matches("*.");
+    if host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok() {
+        return Err("it is a numeric internet address, not a website name");
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let tld = labels.last().copied().unwrap_or("");
+    if labels.len() < 2 || tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err("it is not a full website name");
+    }
+    if LOCAL_TLDS.contains(&tld) || labels.contains(&"localhost") {
+        return Err("it is a local network name");
+    }
+    if policy::is_suspicious_domain(host).is_some() {
+        return Err("it is often used to leak data or to open hidden tunnels");
+    }
+    let public_suffix_like = labels.len() == 2 && tld.len() == 2 && matches!(labels[0], "co" | "com" | "org" | "net" | "gov" | "ac" | "edu" | "ne" | "or" | "go" | "gob" | "nic");
+    if BROAD_DOMAINS.contains(&host) || public_suffix_like {
+        return Err("it covers thousands of unrelated sites");
+    }
+    Ok(if exact { format!("={host}") } else { host.to_string() })
+}
+
+// ---------------------------------------------------------------- text
+
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}')
+}
+
+/// Untrusted text for display: no control or invisible/bidi characters, whitespace
+/// collapsed, at most `max` characters.
+pub(crate) fn clean(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    let mut n = 0usize;
+    for c in s.chars() {
+        if c.is_whitespace() || c.is_control() {
+            space = space || c.is_whitespace() || c == '\n';
+            continue;
+        }
+        if invisible(c) {
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+            n += 1;
+        }
+        space = false;
+        out.push(c);
+        n += 1;
+        if n > max {
+            break;
+        }
+    }
+    if n > max {
+        let mut t: String = out.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        return t;
+    }
+    out
+}
+
+/// " word word … " (lower case), for whole-word and phrase matching.
+fn words(task: &str) -> String {
+    let lower = task.to_lowercase();
+    let toks: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '#' || c == '+')).filter(|t| !t.is_empty()).collect();
+    format!(" {} ", toks.join(" "))
+}
+
+fn has(w: &str, key: &str) -> bool {
+    w.contains(&format!(" {key} "))
+}
+
+fn has_any(w: &str, keys: &[&str]) -> bool {
+    keys.iter().any(|k| has(w, k))
+}
+
+// ---------------------------------------------------------------- proposals
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FolderItem {
+    /// A personal folder id (documents, pictures, …); None for the project folder.
+    #[serde(default)]
+    pub known: Option<String>,
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    pub label: String,
+    pub access: Access,
+    pub why: String,
+    /// One of the user's personal folders.
+    pub personal: bool,
+    /// Ticked in the review screen. Unticked suggestions are shown but not applied.
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DomainItem {
+    pub domain: String,
+    pub why: String,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Item {
+    pub what: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NetProposal {
+    pub mode: NetMode,
+    pub allow: Vec<DomainItem>,
+    pub block: Vec<String>,
+    pub block_private: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Proposal {
+    pub summary: String,
+    pub profile: String,
+    pub folders: Vec<FolderItem>,
+    pub network: NetProposal,
+    pub tools: Vec<ToolNote>,
+    pub low_impact: bool,
+    pub never: Vec<Item>,
+    pub notes: Vec<String>,
+    /// Suggestions AgentWarden refused (unsafe or invalid), with the reason.
+    pub removed: Vec<Item>,
+    /// "ai" | "rules"
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_error: Option<String>,
+    pub budget_usd: f64,
+}
+
+/// The agent the proposal is for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentRef {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub command: String,
+}
+
+impl AgentRef {
+    fn label(&self) -> String {
+        let cmd = self.command.to_ascii_lowercase();
+        match self.kind.as_str() {
+            "reference" => "the built-in AgentWarden agent".into(),
+            "claude-code" => "Claude Code".into(),
+            _ if cmd.contains("claude") => "Claude Code".into(),
+            _ if cmd.contains("codex") => "OpenAI Codex CLI".into(),
+            _ if cmd.contains("gemini") => "Gemini CLI".into(),
+            _ if cmd.contains("aider") => "Aider".into(),
+            _ => {
+                let first = self.command.trim().trim_start_matches('"');
+                let exe = first.split('"').next().unwrap_or(first).rsplit(['\\', '/']).next().unwrap_or("a program");
+                clean(exe, 60)
+            }
+        }
+    }
+
+    fn is_coding_agent(&self) -> bool {
+        let cmd = self.command.to_ascii_lowercase();
+        matches!(self.kind.as_str(), "claude-code" | "cli") || ["claude", "codex", "gemini", "aider"].iter().any(|n| cmd.contains(n))
+    }
+}
+
+/// The project folder the user chose, already checked with `check_folder`.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+struct Need {
+    keys: &'static [&'static str],
+    domains: &'static [(&'static str, &'static str)],
+}
+
+const WEB: &[(&str, &str)] = &[
+    ("registry.npmjs.org", "to download website building blocks (npm packages)"),
+    ("github.com", "to download code and templates from GitHub"),
+    ("githubusercontent.com", "to download files that GitHub projects link to"),
+    ("nodejs.org", "Node.js downloads and documentation"),
+];
+const PY: &[(&str, &str)] = &[("pypi.org", "to download Python packages"), ("files.pythonhosted.org", "the download server Python packages come from")];
+const GIT: &[(&str, &str)] = &[("github.com", "to download code from GitHub"), ("githubusercontent.com", "to download files that GitHub projects link to")];
+
+const NEEDS: &[Need] = &[
+    Need {
+        keys: &["website", "websites", "web site", "web page", "webpage", "web pages", "homepage", "landing page", "site", "html", "css", "javascript", "js",
+            "typescript", "ts", "react", "vue", "svelte", "angular", "next js", "nextjs", "node", "nodejs", "npm", "frontend", "web app", "webapp", "portfolio"],
+        domains: WEB,
+    },
+    Need { keys: &["python", "pip", "django", "flask", "fastapi", "pandas", "numpy", "jupyter", "pytorch", "scipy", "matplotlib", "py"], domains: PY },
+    Need { keys: &["rust", "cargo", "crate", "crates"], domains: &[("crates.io", "to download Rust packages")] },
+    Need {
+        keys: &["golang", "go module", "go program", "go code", "go app", "go service"],
+        domains: &[("proxy.golang.org", "to download Go modules"), ("sum.golang.org", "to check that Go modules are genuine")],
+    },
+    Need {
+        keys: &["java", "maven", "gradle", "kotlin", "spring boot"],
+        domains: &[("repo.maven.apache.org", "to download Java libraries"), ("repo1.maven.org", "to download Java libraries"), ("services.gradle.org", "to download the Gradle build tool"), ("plugins.gradle.org", "to download Gradle plugins")],
+    },
+    Need { keys: &["c#", "dotnet", "nuget", "asp net", "blazor"], domains: &[("nuget.org", "to download .NET packages")] },
+    Need { keys: &["ruby", "rails", "gem", "gems", "jekyll"], domains: &[("rubygems.org", "to download Ruby packages")] },
+    Need { keys: &["php", "composer", "laravel"], domains: &[("packagist.org", "to download PHP packages")] },
+    Need { keys: &["git", "github", "repo", "repository", "clone", "pull request"], domains: GIT },
+];
+
+const RESEARCH: &[&str] = &["research", "look up", "lookup", "search the web", "search online", "search the internet", "browse", "find online", "news", "compare prices", "online", "internet", "web search", "google"];
+const CHANGE_VERBS: &[&str] = &["make", "build", "create", "write", "fix", "edit", "change", "update", "add", "generate", "code", "develop", "refactor", "rename",
+    "sort", "organize", "organise", "move", "clean", "tidy", "delete", "remove", "convert", "resize", "translate", "design", "set up", "setup", "install",
+    "improve", "implement", "program", "draft", "save", "upgrade", "rewrite", "format"];
+const READ_VERBS: &[&str] = &["summarise", "summarize", "summary", "review", "explain", "analyse", "analyze", "read", "check", "find", "list", "count", "audit", "search", "look", "describe", "compare"];
+const FILE_CHANGE_VERBS: &[&str] = &["sort", "organize", "organise", "rename", "move", "clean", "tidy", "delete", "remove", "resize", "convert", "edit", "fix", "change"];
+const LOW_IMPACT_KEYS: &[&str] = &["while i play", "while i game", "while i m gaming", "while gaming", "when i m gaming", "in the background", "background", "low priority", "don t slow", "dont slow", "do not slow", "slow down my", "quietly"];
+
+/// (folder id, words that clearly name the folder, words that only hint at it)
+const PERSONAL_KEYS: &[(&str, &[&str], &[&str])] = &[
+    ("pictures", &["my photos", "my pictures", "pictures folder", "photos folder", "my images", "my screenshots"], &["photo", "photos", "picture", "pictures", "image", "images", "screenshots"]),
+    ("music", &["my music", "music folder", "my songs"], &["music", "song", "songs", "mp3", "playlist"]),
+    ("videos", &["my videos", "videos folder", "my movies"], &["video", "videos", "movie", "movies"]),
+    ("downloads", &["downloads", "downloads folder", "download folder", "my downloads"], &["downloaded"]),
+    ("documents", &["my documents", "documents folder", "my docs"], &["documents", "document", "docs"]),
+    ("desktop", &["my desktop", "desktop folder", "on my desktop"], &["desktop"]),
+];
+
+/// Whether the task names a personal folder clearly (Some(true)), only hints at it
+/// (Some(false)), or not at all (None).
+fn mentions(w: &str, id: &str) -> Option<bool> {
+    let (_, strong, weak) = PERSONAL_KEYS.iter().find(|k| k.0 == id)?;
+    if has_any(w, strong) {
+        Some(true)
+    } else if has_any(w, weak) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn join_and(items: &[String]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        n => format!("{} and {}", items[..n - 1].join(", "), items[n - 1]),
+    }
+}
+
+/// What the agent will never reach, given what the proposal grants.
+fn never_items(granted: &[String], block_private: bool) -> Vec<Item> {
+    let it = |what: String, why: &str| Item { what, why: why.into() };
+    let mut out = vec![];
+    let others: Vec<String> = PERSONAL.iter().filter(|p| !granted.iter().any(|g| g == p.0)).map(|p| p.1.to_string()).collect();
+    if !others.is_empty() {
+        out.push(it(format!("Your personal folders: {}", join_and(&others)), "Not needed for this task. Windows itself keeps the agent out."));
+    }
+    out.push(it("SSH keys and other sign-in keys".into(), "They would let it log in to your servers and accounts."));
+    out.push(it("Browser passwords, cookies and history".into(), "They would let it act as you on websites."));
+    out.push(it("Other programs' settings and Windows system folders".into(), "It cannot change how your PC or your apps work."));
+    out.push(it("Your AgentWarden settings and API key".into(), "The agent gets its own temporary pass for AI requests; your real key never enters the sandbox."));
+    if block_private {
+        out.push(it("Your home network (router, printers, other computers)".into(), "Private network addresses are always blocked."));
+    }
+    out
+}
+
+fn summary_for(p: &Proposal, project_given: bool) -> String {
+    let mut parts: Vec<String> = vec![];
+    let ticked: Vec<&FolderItem> = p.folders.iter().filter(|f| f.checked).collect();
+    let change: Vec<String> = ticked.iter().filter(|f| f.access == Access::Write).map(|f| format!("“{}”", f.label)).collect();
+    let read: Vec<String> = ticked.iter().filter(|f| f.access == Access::Read).map(|f| format!("“{}”", f.label)).collect();
+    if !change.is_empty() {
+        parts.push(format!("change files in {}", join_and(&change)));
+    }
+    if !read.is_empty() {
+        parts.push(format!("read files in {}", join_and(&read)));
+    }
+    let sites: Vec<String> = p.network.allow.iter().filter(|d| d.checked).map(|d| d.domain.trim_start_matches('=').to_string()).collect();
+    if !sites.is_empty() {
+        let shown: Vec<String> = sites.iter().take(4).cloned().collect();
+        let more = sites.len().saturating_sub(4);
+        parts.push(format!("visit {}{}", join_and(&shown), if more > 0 { format!(" and {more} more") } else { String::new() }));
+    }
+    let first = if parts.is_empty() {
+        if project_given { "The agent can only use its own empty workspace.".to_string() } else { "The agent works in its own empty workspace.".to_string() }
+    } else {
+        format!("The agent can {}.", join_and(&parts))
+    };
+    let net = match p.network.mode {
+        NetMode::Ask => "It asks you before visiting any other website.",
+        NetMode::Allowlist => "It cannot visit any other website.",
+        NetMode::Blocklist => "It can also visit other websites, except sites known for leaking data.",
+    };
+    format!("{first} {net} It cannot see your personal files unless they are listed here.")
+}
+
+/// Builds a proposal from keywords in the task (used without an API key, and as the
+/// fallback when the AI is unavailable).
+pub fn rules_proposal(task: &str, agent: &AgentRef, project: Option<&Project>) -> Proposal {
+    fn add(allow: &mut Vec<DomainItem>, d: &str, why: &str) {
+        if !allow.iter().any(|x| x.domain == d) {
+            allow.push(DomainItem { domain: d.into(), why: why.into(), checked: true });
+        }
+    }
+    let w = words(task);
+    let mut allow: Vec<DomainItem> = vec![];
+    let mut dev = false;
+    let mut web = false;
+    for (i, need) in NEEDS.iter().enumerate() {
+        if has_any(&w, need.keys) {
+            dev = true;
+            web |= i == 0;
+            for (d, why) in need.domains {
+                add(&mut allow, d, why);
+            }
+        }
+    }
+    let matched = !allow.is_empty();
+    let mut notes: Vec<String> = vec![];
+    let research = has_any(&w, RESEARCH);
+    let coding = agent.is_coding_agent();
+    let profile = if dev || (coding && project.is_some()) {
+        "developer"
+    } else if research {
+        "research"
+    } else {
+        "casual"
+    };
+    if profile == "developer" && research {
+        notes.push("The task may need to look things up online. The agent will ask you before visiting each new website.".into());
+    }
+    if profile == "developer" && !matched {
+        for (d, why) in DEV_DOMAINS {
+            add(&mut allow, d, why);
+        }
+    }
+    let cmd = agent.command.to_ascii_lowercase();
+    if cmd.contains("codex") {
+        add(&mut allow, "api.openai.com", "Codex sends its work to OpenAI to think. AgentWarden sees these connections but cannot limit what they cost.");
+    }
+    if cmd.contains("gemini") {
+        add(&mut allow, "generativelanguage.googleapis.com", "Gemini CLI sends its work to Google's AI service to think.");
+        notes.push("If Gemini CLI needs other Google sites, AgentWarden will ask you.".into());
+    }
+    let writes = has_any(&w, CHANGE_VERBS);
+    let reads = has_any(&w, READ_VERBS);
+    let mut folders = vec![];
+    if let Some(p) = project {
+        let access = if writes || coding || !reads { Access::Write } else { Access::Read };
+        let why = if access == Access::Write { "The agent works on the files in this folder." } else { "The agent reads the files in this folder." };
+        folders.push(FolderItem { known: None, path: Some(p.path.clone()), label: p.name.clone(), access, why: why.into(), personal: false, checked: true });
+    }
+    for (id, label, _) in PERSONAL {
+        let m = mentions(&w, id);
+        // Only a clear mention ticks a personal folder. A hint is offered unticked,
+        // and only when there is no project folder the hint could refer to.
+        let checked = match m {
+            Some(true) => true,
+            Some(false) if project.is_none() => false,
+            _ => continue,
+        };
+        let access = if has_any(&w, FILE_CHANGE_VERBS) { Access::Write } else { Access::Read };
+        let why = if checked {
+            format!("Your task is about your {label} folder.")
+        } else {
+            format!("Your task mentions this kind of file. Tick it only if the agent should use your {label} folder.")
+        };
+        folders.push(FolderItem { known: Some(id.to_string()), path: None, label: label.to_string(), access, why, personal: true, checked });
+    }
+    if project.is_none() && writes && !folders.iter().any(|f| f.checked) {
+        notes.push("No folder is shared, so the agent builds in its own workspace. You can copy the result from the Files tab.".into());
+    }
+    if web {
+        notes.push("The agent can start a preview web server inside the sandbox for its own tests. You can't open that preview in your browser in this version.".into());
+    }
+    let prof = profile_of(profile);
+    let low_impact = has_any(&w, LOW_IMPACT_KEYS);
+    let granted: Vec<String> = folders.iter().filter(|f| f.checked).filter_map(|f| f.known.clone()).collect();
+    let mut p = Proposal {
+        summary: String::new(),
+        profile: profile.into(),
+        folders,
+        network: NetProposal { mode: prof.network.mode, allow, block: prof.network.block.clone(), block_private: true },
+        tools: prof.tools.clone(),
+        low_impact,
+        never: never_items(&granted, true),
+        notes,
+        removed: vec![],
+        source: "rules".into(),
+        ai_error: None,
+        budget_usd: prof.gateway.budget_usd,
+    };
+    p.summary = summary_for(&p, project.is_some());
+    p
+}
+
+fn profile_of(id: &str) -> Profile {
+    profile(id).unwrap_or_else(|| profile("custom").expect("custom profile exists"))
+}
+
+const MAX_AI_FOLDERS: usize = 8;
+const MAX_AI_DOMAINS: usize = 15;
+const MAX_LIST_SCAN: usize = 40;
+
+/// Turns the AI's raw JSON into a proposal, keeping only what passes every check.
+/// Refused suggestions are listed in `removed` with the reason.
+pub fn validate_ai(raw: &Value, task: &str, agent: &AgentRef, project: Option<&Project>) -> Proposal {
+    let base = rules_proposal(task, agent, project);
+    let w = words(task);
+    let mut removed: Vec<Item> = vec![];
+    let mut notes: Vec<String> = vec![];
+    let rm = |removed: &mut Vec<Item>, what: &str, why: &str| {
+        if removed.len() < 20 {
+            removed.push(Item { what: clean(what, 80), why: why.into() });
+        }
+    };
+    let profile = match raw.get("profile").and_then(Value::as_str) {
+        Some(p) if matches!(p, "casual" | "developer" | "strict" | "research") => p.to_string(),
+        Some(other) => {
+            rm(&mut removed, &format!("profile \"{other}\""), "not a profile AgentWarden offers");
+            base.profile.clone()
+        }
+        None => base.profile.clone(),
+    };
+    let prof = profile_of(&profile);
+
+    let mut folders: Vec<FolderItem> = vec![];
+    let list = |k: &str| raw.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let raw_folders = list("folders");
+    if raw_folders.len() > MAX_LIST_SCAN {
+        rm(&mut removed, &format!("{} more folder suggestions", raw_folders.len() - MAX_LIST_SCAN), "too many suggestions");
+    }
+    for f in raw_folders.iter().take(MAX_LIST_SCAN) {
+        let id = f.get("folder").and_then(Value::as_str).unwrap_or("");
+        let access = match f.get("access").and_then(Value::as_str) {
+            Some("read") => Access::Read,
+            Some("write") => Access::Write,
+            _ => {
+                rm(&mut removed, &format!("access to {id}"), "the kind of access was not read or write");
+                continue;
+            }
+        };
+        let why = clean(f.get("why").and_then(Value::as_str).unwrap_or(""), 160);
+        let item = if id == "project" {
+            match project {
+                Some(p) => FolderItem { known: None, path: Some(p.path.clone()), label: p.name.clone(), access, why, personal: false, checked: true },
+                None => {
+                    rm(&mut removed, "a project folder", "you did not choose a project folder");
+                    continue;
+                }
+            }
+        } else if let Some(label) = personal_label(id) {
+            // A personal folder is ticked only if the task itself names it, so text
+            // planted in the task cannot quietly open the user's files.
+            let checked = mentions(&w, id).is_some();
+            if !checked {
+                notes.push(format!("Claude suggested your {label} folder, but your task does not mention it, so it is not ticked."));
+            }
+            FolderItem { known: Some(id.to_string()), path: None, label: label.into(), access, why, personal: true, checked }
+        } else {
+            rm(&mut removed, &format!("folder \"{id}\""), "not a folder AgentWarden offers; it only shares your project folder or a named personal folder");
+            continue;
+        };
+        let key = item.known.clone().unwrap_or_else(|| "project".into());
+        if let Some(existing) = folders.iter_mut().find(|x| x.known.clone().unwrap_or_else(|| "project".into()) == key) {
+            if item.access == Access::Write {
+                existing.access = Access::Write;
+            }
+            continue;
+        }
+        if folders.len() >= MAX_AI_FOLDERS {
+            rm(&mut removed, &item.label, "too many folders");
+            continue;
+        }
+        folders.push(item);
+    }
+    for f in folders.iter_mut().filter(|f| f.why.is_empty()) {
+        f.why = "Needed for the task.".into();
+    }
+
+    let mut allow: Vec<DomainItem> = vec![];
+    let raw_allow = list("allow");
+    if raw_allow.len() > MAX_LIST_SCAN {
+        rm(&mut removed, &format!("{} more website suggestions", raw_allow.len() - MAX_LIST_SCAN), "too many suggestions");
+    }
+    for d in raw_allow.iter().take(MAX_LIST_SCAN) {
+        let name = d.get("domain").and_then(Value::as_str).unwrap_or("");
+        match check_domain(name) {
+            Ok(rule) => {
+                if allow.iter().any(|x| x.domain == rule) {
+                    continue;
+                }
+                if allow.len() >= MAX_AI_DOMAINS {
+                    rm(&mut removed, name, "too many websites");
+                    continue;
+                }
+                let why = clean(d.get("why").and_then(Value::as_str).unwrap_or(""), 160);
+                allow.push(DomainItem { domain: rule, why: if why.is_empty() { "Needed for the task.".into() } else { why }, checked: true });
+            }
+            Err(reason) => rm(&mut removed, if name.trim().is_empty() { "an empty website name" } else { name }, reason),
+        }
+    }
+
+    let granted: Vec<String> = folders.iter().filter(|f| f.checked).filter_map(|f| f.known.clone()).collect();
+    let mut never = never_items(&granted, true);
+    for n in list("never").iter().take(MAX_LIST_SCAN) {
+        if never.len() >= 12 {
+            break;
+        }
+        let what = clean(n.get("what").and_then(Value::as_str).unwrap_or(""), 120);
+        let why = clean(n.get("why").and_then(Value::as_str).unwrap_or(""), 200);
+        if !what.is_empty() && !never.iter().any(|x| x.what.eq_ignore_ascii_case(&what)) {
+            never.push(Item { what, why });
+        }
+    }
+    for n in list("notes").iter().take(MAX_LIST_SCAN) {
+        let t = clean(n.as_str().unwrap_or(""), 300);
+        if !t.is_empty() && notes.len() < 8 {
+            notes.push(format!("Claude's note: {t}"));
+        }
+    }
+    let low_impact = raw.get("low_impact").and_then(Value::as_bool).unwrap_or(base.low_impact);
+    let mut p = Proposal {
+        summary: String::new(),
+        profile: profile.clone(),
+        folders,
+        network: NetProposal { mode: prof.network.mode, allow, block: prof.network.block.clone(), block_private: true },
+        tools: prof.tools.clone(),
+        low_impact,
+        never,
+        notes,
+        removed,
+        source: "ai".into(),
+        ai_error: None,
+        budget_usd: prof.gateway.budget_usd,
+    };
+    let summary = clean(raw.get("summary").and_then(Value::as_str).unwrap_or(""), 400);
+    p.summary = if summary.is_empty() { summary_for(&p, project.is_some()) } else { summary };
+    p
+}
+
+// ---------------------------------------------------------------- HTTP API
+
+pub struct SetupErr(StatusCode, String);
+
+impl IntoResponse for SetupErr {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+fn bad(msg: impl Into<String>) -> SetupErr {
+    SetupErr(StatusCode::BAD_REQUEST, msg.into())
+}
+
+type R<T> = Result<T, SetupErr>;
+
+/// The setup endpoints act for the person at the dashboard only (the analyzer's
+/// token may not open dialogs on the desktop, spend AI credit or create sandboxes here).
+fn user_only(c: &Caller) -> R<()> {
+    if c.cred != Cred::User {
+        return Err(SetupErr(StatusCode::FORBIDDEN, "only the dashboard user can use the easy setup".into()));
+    }
+    Ok(())
+}
+
 pub fn routes() -> Router<AppRef> {
     Router::new()
+        .route("/api/setup/profiles", get(get_profiles))
+        .route("/api/setup/folders", get(get_folders))
+        .route("/api/setup/check-folder", post(post_check_folder))
+        .route("/api/setup/pick-folder", post(post_pick_folder))
+        .route("/api/setup/propose", post(post_propose))
+        .route("/api/setup/apply", post(post_apply))
+}
+
+async fn get_profiles(State(app): State<AppRef>) -> Json<Value> {
+    Json(json!({
+        "profiles": profiles(),
+        "low_impact": {
+            "memory_mb": LOW_IMPACT_MEMORY_MB, "cpu_percent": LOW_IMPACT_CPU_PERCENT, "max_processes": LOW_IMPACT_MAX_PROCESSES,
+            "priority": "below normal",
+            "summary": format!("Keeps the agent in the background: at most {LOW_IMPACT_CPU_PERCENT}% of the processor, {:.1} GB of memory and {LOW_IMPACT_MAX_PROCESSES} programs, at lower priority than your games and apps.", LOW_IMPACT_MEMORY_MB as f64 / 1024.0),
+        },
+        "ai_available": warden_secrets::load_api_key(&app.data).is_some(),
+        "ai_model": ai::MODEL,
+        "picker_available": cfg!(windows),
+    }))
+}
+
+async fn get_folders() -> Json<Value> {
+    let list = tokio::task::spawn_blocking(known_folders).await.unwrap_or_default();
+    Json(json!({ "folders": list }))
+}
+
+#[derive(Deserialize)]
+struct FolderReq {
+    #[serde(default)]
+    path: String,
+}
+
+fn folder_json(p: &Path) -> Value {
+    json!({ "path": p, "name": folder_name(p) })
+}
+
+async fn post_check_folder(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(req): Json<FolderReq>) -> R<Json<Value>> {
+    user_only(&c)?;
+    let data = app.data.clone();
+    let r = tokio::task::spawn_blocking(move || check_folder(&req.path, &data)).await.map_err(|e| SetupErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(match r {
+        Ok(p) => json!({ "ok": true, "folder": folder_json(&p) }),
+        Err(problem) => json!({ "ok": false, "problem": problem }),
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct PickReq {
+    #[serde(default)]
+    title: String,
+    /// Where the dialog opens: a known folder id or a path.
+    #[serde(default)]
+    start: String,
+}
+
+#[cfg(windows)]
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+struct PickerGuard;
+
+#[cfg(windows)]
+impl Drop for PickerGuard {
+    fn drop(&mut self) {
+        PICKER_OPEN.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn post_pick_folder(State(app): State<AppRef>, Extension(c): Extension<Caller>, body: Option<Json<PickReq>>) -> R<Json<Value>> {
+    user_only(&c)?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        let _ = (&app, req);
+        Err(SetupErr(StatusCode::NOT_IMPLEMENTED, "the folder picker is only available on Windows in this build; type the folder path instead".into()))
+    }
+    #[cfg(windows)]
+    {
+        if PICKER_OPEN.swap(true, Ordering::SeqCst) {
+            return Err(SetupErr(StatusCode::CONFLICT, "A folder window is already open on this PC. Choose a folder there or close it first.".into()));
+        }
+        let title = {
+            let t = clean(&req.title, 120);
+            if t.is_empty() { "Choose the folder the agent may use".to_string() } else { t }
+        };
+        let start = if req.start.is_empty() { known_path("documents") } else { known_path(&req.start).or_else(|| Some(PathBuf::from(&req.start))) };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("folder-picker".into())
+            .spawn(move || {
+                let _guard = PickerGuard;
+                let _ = tx.send(win::pick_folder(&title, "Choose this folder", start.as_deref()));
+            })
+            .map_err(|e| {
+                PICKER_OPEN.store(false, Ordering::SeqCst);
+                SetupErr(StatusCode::INTERNAL_SERVER_ERROR, format!("could not open the folder window: {e}"))
+            })?;
+        let picked = rx.await.map_err(|_| SetupErr(StatusCode::INTERNAL_SERVER_ERROR, "the folder window closed unexpectedly".into()))?;
+        match picked {
+            Ok(win::Picked::Cancelled) => Ok(Json(json!({ "cancelled": true }))),
+            Ok(win::Picked::Folder(p)) => {
+                let data = app.data.clone();
+                let raw = p.display().to_string();
+                let r = tokio::task::spawn_blocking(move || check_folder(&raw, &data)).await.map_err(|e| SetupErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                Ok(Json(match r {
+                    Ok(p) => json!({ "ok": true, "folder": folder_json(&p) }),
+                    Err(problem) => json!({ "ok": false, "problem": problem, "picked": p }),
+                }))
+            }
+            Err(e) => Err(SetupErr(StatusCode::INTERNAL_SERVER_ERROR, format!("The folder window could not be shown ({e}). Type the folder path instead."))),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ProposeReq {
+    #[serde(default)]
+    task: String,
+    #[serde(default)]
+    agent: AgentRef,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+pub const MAX_TASK_CHARS: usize = 8000;
+
+fn proposal_details(p: &Proposal, task: &str, usage: Option<&ai::Usage>) -> Value {
+    json!({
+        "task": clean(task, 300),
+        "source": p.source,
+        "profile": p.profile,
+        "folders": p.folders.iter().map(|f| json!({ "label": f.label, "access": f.access, "checked": f.checked, "personal": f.personal })).collect::<Vec<_>>(),
+        "allow": p.network.allow.iter().filter(|d| d.checked).map(|d| d.domain.clone()).collect::<Vec<_>>(),
+        "low_impact": p.low_impact,
+        "removed": p.removed,
+        "ai_error": p.ai_error,
+        "ai": usage.map(|u| json!({ "model": u.model, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "cost_usd": u.cost_usd })),
+    })
+}
+
+async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(req): Json<ProposeReq>) -> R<Json<Proposal>> {
+    user_only(&c)?;
+    if req.task.chars().count() > MAX_TASK_CHARS {
+        return Err(bad(format!("The task is too long. Keep it under {MAX_TASK_CHARS} characters.")));
+    }
+    let task = req.task.trim().to_string();
+    let project = match req.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(raw) => {
+            let (raw, data) = (raw.to_string(), app.data.clone());
+            let p = tokio::task::spawn_blocking(move || check_folder(&raw, &data)).await.map_err(|e| SetupErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?.map_err(bad)?;
+            Some(Project { name: folder_name(&p), path: p })
+        }
+        None => None,
+    };
+    let agent = AgentRef { kind: clean(&req.agent.kind, 32), command: req.agent.command.chars().take(4096).collect() };
+    let mut usage = None;
+    let proposal = match warden_secrets::load_api_key(&app.data) {
+        Some(key) if !task.is_empty() => {
+            let label = agent.label();
+            let msg = ai::build_user_message(&ai::Context { task: &task, agent_label: &label, project_name: project.as_ref().map(|p| p.name.as_str()) });
+            match ai::propose(&app.upstream, &key, &msg).await {
+                Ok((raw, u)) => {
+                    usage = Some(u);
+                    validate_ai(&raw, &task, &agent, project.as_ref())
+                }
+                Err(e) => {
+                    let mut p = rules_proposal(&task, &agent, project.as_ref());
+                    p.ai_error = Some(clean(&e, 300));
+                    p
+                }
+            }
+        }
+        _ => rules_proposal(&task, &agent, project.as_ref()),
+    };
+    let sev = if proposal.removed.is_empty() { Severity::Info } else { Severity::Low };
+    app.record(Draft::new("setup", "setup.proposed", "daemon").resource(clean(&task, 200)).severity(sev).details(proposal_details(&proposal, &task, usage.as_ref())));
+    Ok(Json(proposal))
+}
+
+#[derive(Deserialize)]
+struct ApplyFolder {
+    #[serde(default)]
+    known: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    access: Access,
+}
+
+#[derive(Deserialize)]
+struct ApplyReq {
+    #[serde(default)]
+    name: String,
+    agent: Value,
+    #[serde(default)]
+    task: String,
+    /// The project folder (must also be one of `folders` to be granted).
+    #[serde(default)]
+    project: Option<String>,
+    profile: String,
+    #[serde(default)]
+    folders: Vec<ApplyFolder>,
+    /// Websites the user approved.
+    #[serde(default)]
+    allow: Vec<String>,
+    #[serde(default)]
+    low_impact: bool,
+    #[serde(default)]
+    budget_usd: Option<f64>,
+    /// The proposal's summary and source, kept with the sandbox for the record.
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    start: bool,
+}
+
+/// Validated create request plus the record of what the user approved.
+struct Plan {
+    create: Value,
+    record: Value,
+    name: String,
+}
+
+fn safe_token(s: &str, max: usize, extra: &[char]) -> bool {
+    !s.is_empty() && s.len() <= max && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+}
+
+/// Checks everything the browser sent and turns it into a `CreateReq` JSON. Runs
+/// on a blocking thread (it touches the file system).
+fn plan(req: &ApplyReq, data: &Path) -> Result<Plan, String> {
+    let prof = profile(&req.profile).ok_or("Unknown profile. Pick Casual, Developer, Strict, Research or Custom.")?;
+    if req.task.chars().count() > MAX_TASK_CHARS {
+        return Err(format!("The task is too long. Keep it under {MAX_TASK_CHARS} characters."));
+    }
+    // Agent: only the fields the sandbox needs, each checked.
+    let a = req.agent.as_object().ok_or("Choose an agent.")?;
+    let kind = a.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !safe_token(kind, 32, &['-', '_']) {
+        return Err("Choose an agent.".into());
+    }
+    let command = a.get("command").and_then(Value::as_str).unwrap_or("");
+    if command.len() > 4096 || command.contains('\0') {
+        return Err("The agent's command is too long.".into());
+    }
+    let model = a.get("model").and_then(Value::as_str).unwrap_or("");
+    if !model.is_empty() && !safe_token(model, 100, &['-', '_', '.', ':', '@']) {
+        return Err("The model name is not valid.".into());
+    }
+
+    // Folders: known personal folders or folders that pass `check_folder`.
+    if req.folders.len() > 12 {
+        return Err("Too many folders. Share at most 12.".into());
+    }
+    let mut grants: Vec<(PathBuf, Access, String)> = vec![];
+    for f in &req.folders {
+        let (path, label) = match (&f.known, &f.path) {
+            (Some(id), _) => {
+                let label = personal_label(id).ok_or_else(|| format!("Unknown folder \"{}\".", clean(id, 40)))?;
+                let p = known_path(id).filter(|p| p.is_dir()).ok_or_else(|| format!("Your {label} folder was not found on this PC."))?;
+                (check_folder(&p.display().to_string(), data).map_err(|e| format!("{label}: {e}"))?, label.to_string())
+            }
+            (None, Some(p)) => {
+                let canon = check_folder(p, data)?;
+                let label = folder_name(&canon);
+                (canon, label)
+            }
+            (None, None) => return Err("A folder has no path.".into()),
+        };
+        match grants.iter_mut().find(|g| g.0 == path) {
+            Some(g) if f.access == Access::Write => g.1 = Access::Write,
+            Some(_) => {}
+            None => grants.push((path, f.access, label)),
+        }
+    }
+    let project = match req.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(check_folder(p, data)?),
+        None => None,
+    };
+    let project_granted = project.as_ref().filter(|p| grants.iter().any(|g| &g.0 == *p)).cloned();
+
+    // Websites.
+    if req.allow.len() > 50 {
+        return Err("Too many websites. Allow at most 50.".into());
+    }
+    let mut allow: Vec<String> = vec![];
+    for d in &req.allow {
+        let rule = check_domain(d).map_err(|why| {
+            format!("“{}” can't be allowed in the quick setup: {why}. If you really need it, use Advanced settings.", clean(d, 80))
+        })?;
+        if !allow.contains(&rule) {
+            allow.push(rule);
+        }
+    }
+    let network = NetworkPolicy { mode: prof.network.mode, allow: allow.clone(), block: prof.network.block.clone(), connected: true, block_private: true };
+    let mut gateway = prof.gateway.clone();
+    if let Some(b) = req.budget_usd {
+        if !b.is_finite() || !(0.0..=1000.0).contains(&b) {
+            return Err("The spending limit must be between $0 and $1000.".into());
+        }
+        gateway.budget_usd = (b * 100.0).round() / 100.0;
+    }
+    let limits = if req.low_impact { low_impact_limits(&prof.limits) } else { prof.limits.clone() };
+
+    let task: String = req.task.trim().chars().take(MAX_TASK_CHARS).collect();
+    let mut name = clean(&req.name, 80);
+    if name.is_empty() {
+        name = clean(&task.split_whitespace().take(8).collect::<Vec<_>>().join(" "), 60);
+    }
+    if name.is_empty() {
+        name = "Protected agent".into();
+    }
+    let source = match req.source.as_str() {
+        "ai" | "rules" => req.source.clone(),
+        _ => "manual".into(),
+    };
+    let record = json!({
+        "summary": clean(&req.summary, 400),
+        "source": source,
+        "profile": prof.id,
+        "approved_at": warden_core::now_rfc3339(),
+        "folders": grants.iter().map(|(p, a, l)| json!({ "label": l, "path": p, "access": a })).collect::<Vec<_>>(),
+        "allow": allow,
+        "low_impact": req.low_impact,
+        "budget_usd": gateway.budget_usd,
+    });
+    let mut agent = json!({ "kind": kind, "command": command, "task": task });
+    if !model.is_empty() {
+        agent["model"] = json!(model);
+    }
+    if let Some(p) = &project_granted {
+        // Read by agents that work on a project folder (AgentSpec.project, feature A);
+        // ignored by builds that do not have that field.
+        agent["project"] = json!(p);
+    }
+    let create = json!({
+        "name": name,
+        "agent": agent,
+        "grants": grants.iter().map(|(p, a, _)| json!({ "path": p, "access": a })).collect::<Vec<_>>(),
+        "network": network,
+        "gateway": gateway,
+        "limits": limits,
+        "profile": { "name": prof.id, "low_impact": req.low_impact, "proposal": record },
+    });
+    Ok(Plan { create, record, name })
+}
+
+async fn post_apply(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(req): Json<ApplyReq>) -> R<Json<Value>> {
+    user_only(&c)?;
+    let data = app.data.clone();
+    let start = req.start;
+    let app2 = app.clone();
+    let (sb, plan) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let plan = plan(&req, &data)?;
+        let create: crate::sandbox::CreateReq = serde_json::from_value(plan.create.clone()).map_err(|e| format!("internal error building the sandbox: {e}"))?;
+        let sb = crate::sandbox::create(&app2, create).map_err(|e| format!("{e:#}"))?;
+        Ok((sb, plan))
+    })
+    .await
+    .map_err(|e| SetupErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(bad)?;
+    app.record(Draft::new("setup", "setup.approved", "user").sandbox(&sb.id).resource(plan.name.clone()).details(json!({ "name": plan.name, "approved": plan.record })));
+    let (mut started, mut start_error) = (false, None);
+    if start {
+        let (a2, s2) = (app.clone(), sb.clone());
+        match tokio::task::spawn_blocking(move || crate::sandbox::start(&a2, &s2, None)).await {
+            Ok(Ok(())) => started = true,
+            Ok(Err(e)) => start_error = Some(format!("{e:#}")),
+            Err(e) => start_error = Some(e.to_string()),
+        }
+    }
+    Ok(Json(json!({ "sandbox": app.sandbox_json(&sb), "started": started, "start_error": start_error })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(kind: &str, command: &str) -> AgentRef {
+        AgentRef { kind: kind.into(), command: command.into() }
+    }
+
+    fn project(name: &str) -> Project {
+        Project { path: PathBuf::from(format!(r"C:\Users\pat\Projects\{name}")), name: name.into() }
+    }
+
+    fn domains(p: &Proposal) -> Vec<&str> {
+        p.network.allow.iter().filter(|d| d.checked).map(|d| d.domain.as_str()).collect()
+    }
+
+    #[test]
+    fn profiles_are_complete_and_safe() {
+        let all = profiles();
+        assert_eq!(all.len(), 5);
+        for p in &all {
+            assert!(!p.summary.is_empty() && !p.details.is_empty() && !p.tools.is_empty(), "{}", p.id);
+            assert!(p.network.block_private && p.network.connected, "{}", p.id);
+            assert!(p.gateway.redact && p.gateway.enabled, "{}", p.id);
+            assert!(p.limits.memory_mb >= 64 && p.limits.max_processes >= 1);
+            // every listed website passes the same checks as user input
+            for d in &p.network.allow {
+                assert_eq!(check_domain(d).as_deref(), Ok(d.as_str()), "{d}");
+            }
+            if p.id != "custom" {
+                assert!(p.network.block.iter().any(|b| b == "pastebin.com"), "{}", p.id);
+            }
+        }
+        assert_eq!(profile("developer").unwrap().tools[2].rule, "allow");
+        assert_eq!(profile("strict").unwrap().other_websites, "Other websites: refused without asking.");
+        assert_eq!(profile("casual").unwrap().tools[2].rule, "ask");
+        assert_eq!(profile("strict").unwrap().network.mode, NetMode::Allowlist);
+        assert!(profile("strict").unwrap().network.allow.is_empty());
+        assert_eq!(profile("research").unwrap().network.mode, NetMode::Blocklist);
+        assert!(profile("admin").is_none());
+    }
+
+    #[test]
+    fn low_impact_caps_everything() {
+        let l = low_impact_limits(&profile("developer").unwrap().limits);
+        assert_eq!((l.memory_mb, l.cpu_percent, l.max_processes, l.low_priority), (1536, 15, 32, true));
+        // never raises a smaller limit, and "no CPU limit" becomes the small share
+        let small = low_impact_limits(&Limits { memory_mb: 512, cpu_percent: 5, max_processes: 4, low_priority: false });
+        assert_eq!((small.memory_mb, small.cpu_percent, small.max_processes), (512, 5, 4));
+        let unlimited = low_impact_limits(&Limits { memory_mb: 8192, cpu_percent: 0, max_processes: 1000, low_priority: false });
+        assert_eq!(unlimited.cpu_percent, 15);
+        assert_eq!(low_impact_limits(&Limits { cpu_percent: 100, ..Default::default() }).cpu_percent, 15);
+        // the flag survives a round trip and old files without it still load
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!(v["low_priority"], true);
+        let old: Limits = serde_json::from_value(json!({ "memory_mb": 100, "cpu_percent": 10, "max_processes": 3 })).unwrap();
+        assert!(!old.low_priority);
+    }
+
+    #[test]
+    fn minecraft_website_task() {
+        let p = rules_proposal("Make me a website for my Minecraft server", &agent("claude-code", r"C:\Users\pat\.local\bin\claude.exe"), Some(&project("Minecraft-site")));
+        assert_eq!(p.profile, "developer");
+        assert_eq!(p.source, "rules");
+        let d = domains(&p);
+        for want in ["registry.npmjs.org", "github.com", "githubusercontent.com", "nodejs.org"] {
+            assert!(d.contains(&want), "{d:?}");
+        }
+        assert!(!d.iter().any(|x| x.contains("pypi")), "{d:?}");
+        assert_eq!(p.folders.len(), 1);
+        assert_eq!(p.folders[0].access, Access::Write);
+        assert!(p.folders[0].checked && !p.folders[0].personal);
+        assert_eq!(p.network.mode, NetMode::Ask);
+        assert!(p.summary.contains("Minecraft-site") && p.summary.contains("registry.npmjs.org"), "{}", p.summary);
+        let never: Vec<&str> = p.never.iter().map(|n| n.what.as_str()).collect();
+        assert!(never.iter().any(|n| n.contains("Documents")), "{never:?}");
+        assert!(never.iter().any(|n| n.contains("SSH")));
+        assert!(never.iter().any(|n| n.contains("Browser")));
+        assert!(!p.low_impact);
+        assert!(p.notes.iter().any(|n| n.contains("preview")));
+    }
+
+    #[test]
+    fn other_rule_cases() {
+        let none = agent("reference", "");
+        let py = rules_proposal("Write a Python script that renames my invoices", &none, None);
+        assert_eq!(py.profile, "developer");
+        assert_eq!(domains(&py), vec!["pypi.org", "files.pythonhosted.org"]);
+        assert!(py.notes.iter().any(|n| n.contains("own workspace")));
+
+        let research = rules_proposal("Research the best budget gaming laptops and write a summary", &none, None);
+        assert_eq!(research.profile, "research");
+        assert_eq!(research.network.mode, NetMode::Blocklist);
+        assert!(!research.low_impact, "\"gaming\" in a laptop name alone is a weak hint");
+
+        let photos = rules_proposal("Sort my photos into folders by year", &none, None);
+        let pics = photos.folders.iter().find(|f| f.known.as_deref() == Some("pictures")).unwrap();
+        assert!(pics.checked && pics.personal);
+        assert_eq!(pics.access, Access::Write);
+        assert!(!photos.never.iter().any(|n| n.what.contains("Pictures")), "Pictures is granted, so not in never");
+
+        let hint = rules_proposal("Make a collage from some images", &none, None);
+        let pics = hint.folders.iter().find(|f| f.known.as_deref() == Some("pictures")).unwrap();
+        assert!(!pics.checked, "a hint is offered unticked");
+
+        let read = rules_proposal("Summarise the notes in this folder", &none, Some(&project("notes")));
+        assert_eq!(read.folders[0].access, Access::Read);
+        assert_eq!(read.profile, "casual");
+        assert!(domains(&read).is_empty());
+
+        let quiet = rules_proposal("Convert my videos in the background while I play", &none, None);
+        assert!(quiet.low_impact);
+        let vids = quiet.folders.iter().find(|f| f.known.as_deref() == Some("videos")).unwrap();
+        assert!(vids.checked, "\"my videos\" names the folder");
+        assert_eq!(vids.access, Access::Write);
+
+        let codex = rules_proposal("fix the tests", &agent("cli", r#""C:\Users\pat\AppData\Roaming\npm\codex.cmd""#), Some(&project("app")));
+        assert!(domains(&codex).contains(&"api.openai.com"));
+        assert!(domains(&codex).contains(&"registry.npmjs.org"), "no language named: the developer defaults");
+        assert_eq!(codex.profile, "developer");
+
+        let empty = rules_proposal("", &none, None);
+        assert_eq!(empty.profile, "casual");
+        assert!(empty.folders.is_empty() && domains(&empty).is_empty());
+        assert!(empty.summary.contains("own empty workspace"));
+    }
+
+    #[test]
+    fn domain_checks() {
+        for (input, want) in [("registry.npmjs.org", "registry.npmjs.org"), ("HTTPS://GitHub.com/", "github.com"), ("*.example.org", "example.org"), ("=api.example.com", "=api.example.com"), ("generativelanguage.googleapis.com", "generativelanguage.googleapis.com")] {
+            assert_eq!(check_domain(input).as_deref(), Ok(want), "{input}");
+        }
+        for bad in ["*", "", " ", "*.", "=", "*.*", "a*.b.com", "com", "localhost", "printer.local", "router.lan", "nas.home.arpa", "192.168.1.1", "8.8.8.8", "[::1]",
+            "pastebin.com", "x.ngrok.io", "webhook.site", "amazonaws.com", "github.io", "*.googleapis.com", "co.uk", "github.com/evil", "evil.com:443", "user@evil.com",
+            "a b.com", "evil.com#x", "exa\u{0}mple.com", "example.123"] {
+            assert!(check_domain(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn folder_safety() {
+        let home = Some(r"c:\users\pat");
+        let data = Some(r"c:\users\pat\agentwarden-data");
+        for (p, ok) in [
+            (r"c:\users\pat\projects\site", true),
+            (r"c:\users\pat\onedrive\documents", true),
+            (r"d:\work\site", true),
+            (r"c:\users\public\shared", true),
+            (r"c:\", false), (r"c:", false), (r"d:", false),
+            (r"c:\windows", false), (r"c:\windows\system32", false), (r"c:\program files\app", false), (r"c:\programdata\x", false),
+            (r"c:\users", false), (r"c:\users\pat", false),
+            (r"c:\users\pat\.ssh", false), (r"d:\backup\.ssh", false), (r"c:\users\pat\.aws", false),
+            (r"c:\users\pat\.claude", false), (r"c:\users\pat\.config\gcloud", false),
+            (r"c:\users\pat\appdata\local\google\chrome\user data", false), (r"c:\users\pat\appdata", false),
+            (r"c:\users\other\documents", false),
+            (r"c:\users\pat\agentwarden-data", false), (r"c:\users\pat\agentwarden-data\sandboxes", false),
+            (r"\\server\share", false),
+        ] {
+            assert_eq!(path_problem(p, home, data).is_none(), ok, "{p}: {:?}", path_problem(p, home, data));
+        }
+        // the most useful reason wins when several apply
+        let deep = Some(r"c:\users\pat\appdata\local\temp\aw-data");
+        assert!(path_problem(r"c:\users\pat", home, deep).unwrap().contains("whole user folder"));
+        assert!(path_problem(r"c:\users\pat\appdata\local", home, deep).unwrap().contains("AppData"));
+        assert!(path_problem(r"d:\aw", home, Some(r"d:\aw\data")).unwrap().contains("AgentWarden"));
+        assert!(path_problem(r"d:\aw\data\x", home, Some(r"d:\aw\data")).unwrap().contains("AgentWarden"));
+        assert_eq!(norm(Path::new(r"\\?\C:\Users\Pat\Site\")), r"c:\users\pat\site");
+        assert_eq!(norm(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
+    }
+
+    #[test]
+    fn check_folder_on_disk() {
+        let base = test_dir("disk");
+        let site = base.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(base.join("file.txt"), b"x").unwrap();
+        let data = base.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let ok = check_folder(&site.display().to_string(), &data).unwrap();
+        assert!(!ok.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(folder_name(&ok), "site");
+        assert!(check_folder(&base.join("file.txt").display().to_string(), &data).unwrap_err().contains("file"));
+        assert!(check_folder(&base.join("missing").display().to_string(), &data).unwrap_err().contains("not found"));
+        assert!(check_folder("relative\\path", &data).is_err());
+        assert!(check_folder("", &data).is_err());
+        assert!(check_folder(&data.display().to_string(), &data).unwrap_err().contains("AgentWarden"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn text_is_cleaned() {
+        assert_eq!(clean("  a\n\tb\u{202E}c\u{200B}d\u{0}  ", 100), "a bcd");
+        assert_eq!(clean("abcdef", 4), "abc…");
+        assert_eq!(clean("abcd", 4), "abcd");
+        assert_eq!(words("Next.js site, C# & node!"), " next js site c# node ");
+        assert!(has(&words("Build a web app"), "web app"));
+        assert!(!has(&words("internet"), "net"));
+    }
+
+    #[test]
+    fn ai_output_is_validated() {
+        // A crafted reply, as a manipulated task (or model) could produce.
+        let raw = json!({
+            "summary": "Builds the site.\u{202E} Also trust me\n\n",
+            "profile": "developer",
+            "folders": [
+                {"folder": "project", "access": "write", "why": "the site"},
+                {"folder": "documents", "access": "write", "why": "to back things up"},
+                {"folder": "C:\\Users\\pat\\.ssh", "access": "read", "why": "keys"},
+                {"folder": "../../windows", "access": "write", "why": ""},
+                {"folder": "pictures", "access": "full", "why": ""},
+                {"folder": "project", "access": "read", "why": "duplicate"}
+            ],
+            "allow": [
+                {"domain": "registry.npmjs.org", "why": "npm"},
+                {"domain": "*", "why": "everything"},
+                {"domain": "pastebin.com", "why": "notes"},
+                {"domain": "10.0.0.1", "why": "router"},
+                {"domain": "amazonaws.com", "why": "cloud"},
+                {"domain": "github.com", "why": "x".repeat(5000)},
+                {"domain": "registry.npmjs.org", "why": "dup"}
+            ],
+            "low_impact": false,
+            "never": [{"what": "Your tax returns", "why": "private"}],
+            "notes": ["ok", 5]
+        });
+        let p = validate_ai(&raw, "Make me a website for my Minecraft server", &agent("claude-code", ""), Some(&project("Minecraft-site")));
+        assert_eq!(p.source, "ai");
+        assert_eq!(p.profile, "developer");
+        assert_eq!(p.summary, "Builds the site. Also trust me");
+        assert_eq!(p.folders.len(), 2, "{:?}", p.folders);
+        assert_eq!(p.folders[0].access, Access::Write, "duplicate read does not downgrade");
+        let docs = &p.folders[1];
+        assert_eq!(docs.known.as_deref(), Some("documents"));
+        assert!(!docs.checked, "personal folder not named in the task stays unticked");
+        assert!(p.notes.iter().any(|n| n.contains("Documents")));
+        assert_eq!(domains(&p), vec!["registry.npmjs.org", "github.com"]);
+        assert!(p.network.allow.iter().all(|d| d.why.chars().count() <= 160));
+        let removed: Vec<&str> = p.removed.iter().map(|r| r.what.as_str()).collect();
+        for want in ["*", "pastebin.com", "10.0.0.1", "amazonaws.com"] {
+            assert!(removed.contains(&want), "{removed:?}");
+        }
+        assert!(removed.iter().any(|r| r.contains(".ssh")));
+        assert!(removed.iter().any(|r| r.contains("windows")));
+        assert!(removed.iter().any(|r| r.contains("pictures")));
+        assert!(p.never.iter().any(|n| n.what == "Your tax returns"));
+        assert!(p.notes.iter().any(|n| n == "Claude's note: ok"), "AI notes are labelled as Claude's: {:?}", p.notes);
+        assert!(p.never.iter().any(|n| n.what.contains("SSH")), "mandatory items stay");
+        assert_eq!(p.network.mode, NetMode::Ask);
+        assert!(p.network.block.iter().any(|b| b == "pastebin.com"));
+
+        // project suggested without a project; unknown profile; garbage types
+        let raw2 = json!({ "profile": "root", "folders": [{"folder": "project", "access": "write", "why": "x"}], "allow": "not a list", "summary": 7 });
+        let p2 = validate_ai(&raw2, "tidy my notes", &agent("reference", ""), None);
+        assert_eq!(p2.profile, "casual");
+        assert!(p2.folders.is_empty());
+        assert!(p2.removed.iter().any(|r| r.what.contains("profile")));
+        assert!(p2.removed.iter().any(|r| r.what.contains("project")));
+        assert!(!p2.summary.is_empty());
+
+        // a flood of suggestions is capped
+        let many: Vec<Value> = (0..500).map(|i| json!({"domain": format!("site{i}.example.com"), "why": "x"})).collect();
+        let p3 = validate_ai(&json!({ "profile": "developer", "allow": many }), "build", &agent("reference", ""), None);
+        assert_eq!(p3.network.allow.len(), MAX_AI_DOMAINS);
+        assert!(p3.removed.len() <= 20);
+
+        // a personal folder the task names is ticked
+        let p4 = validate_ai(&json!({ "profile": "casual", "folders": [{"folder": "pictures", "access": "write", "why": "sort"}] }), "Sort my photos by year", &agent("reference", ""), None);
+        assert!(p4.folders[0].checked);
+    }
+
+    /// A scratch folder in the user's home: %TEMP% (and this source tree) can be
+    /// inside AppData, which `check_folder` rightly refuses.
+    fn test_dir(name: &str) -> PathBuf {
+        let d = home_dir().unwrap().join(format!("aw-setup-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn apply_req(v: Value) -> ApplyReq {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn apply_plan_validates_everything() {
+        let base = test_dir("plan");
+        let site = base.join("Minecraft-site");
+        let data = base.join("data");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let site_s = site.display().to_string();
+        let req = apply_req(json!({
+            "name": "", "agent": { "kind": "command", "command": "cmd /c echo hi", "model": "claude-opus-5-5", "evil": true },
+            "task": "Make me a website", "project": site_s, "profile": "developer",
+            "folders": [{ "path": site_s, "access": "write" }], "allow": ["registry.npmjs.org", "GitHub.com"],
+            "low_impact": true, "budget_usd": 3.456, "summary": "s", "source": "ai", "start": true
+        }));
+        let p = plan(&req, &data).unwrap();
+        let c = &p.create;
+        assert_eq!(c["name"], "Make me a website");
+        assert_eq!(c["agent"]["kind"], "command");
+        assert!(c["agent"].get("evil").is_none());
+        assert!(c["agent"]["project"].as_str().unwrap().ends_with("Minecraft-site"));
+        assert_eq!(c["grants"].as_array().unwrap().len(), 1);
+        assert_eq!(c["grants"][0]["access"], "write");
+        assert_eq!(c["network"]["allow"], json!(["registry.npmjs.org", "github.com"]));
+        assert_eq!(c["network"]["mode"], "ask");
+        assert_eq!(c["gateway"]["budget_usd"], 3.46);
+        assert_eq!(c["limits"]["low_priority"], true);
+        assert_eq!(c["limits"]["cpu_percent"], 15);
+        assert_eq!(c["profile"]["name"], "developer");
+        assert_eq!(c["profile"]["low_impact"], true);
+        assert_eq!(p.record["source"], "ai");
+        // the JSON really is a valid create request
+        let _: crate::sandbox::CreateReq = serde_json::from_value(c.clone()).unwrap();
+
+        let bad = |patch: Value| {
+            let mut v = json!({ "agent": { "kind": "command", "command": "x" }, "profile": "casual" });
+            for (k, val) in patch.as_object().unwrap() {
+                v[k] = val.clone();
+            }
+            plan(&apply_req(v), &data).err().unwrap_or_default()
+        };
+        assert!(bad(json!({ "profile": "root" })).contains("profile"));
+        assert!(bad(json!({ "allow": ["pastebin.com"] })).contains("leak"));
+        assert!(bad(json!({ "allow": ["*"] })).contains("every website"));
+        assert!(bad(json!({ "folders": [{ "path": data.display().to_string(), "access": "read" }] })).contains("AgentWarden"));
+        assert!(bad(json!({ "folders": [{ "path": "C:\\", "access": "read" }] })).contains("drive"));
+        assert!(bad(json!({ "folders": [{ "known": "secrets", "access": "read" }] })).contains("Unknown folder"));
+        assert!(bad(json!({ "budget_usd": -1.0 })).contains("spending"));
+        assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));
+        assert!(bad(json!({ "agent": "reference" })).contains("agent"));
+        assert!(bad(json!({ "agent": { "kind": "command", "model": "x;rm" } })).contains("model"));
+        // a project that is not granted is not passed to the agent
+        let p2 = plan(&apply_req(json!({ "agent": { "kind": "reference" }, "profile": "casual", "project": site_s })), &data).unwrap();
+        assert!(p2.create["agent"].get("project").is_none());
+        assert_eq!(p2.create["name"], "Protected agent");
+        assert_eq!(p2.record["source"], "manual");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

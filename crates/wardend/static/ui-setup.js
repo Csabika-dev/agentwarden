@@ -1,6 +1,558 @@
 // Dashboard add-on for the setup feature. Uses the window.AW API defined in index.html.
+//
+// "Protect my PC": a guided flow that asks which agent to run and what it should do,
+// lets AgentWarden suggest the permissions the task needs (POST /api/setup/propose),
+// shows them in plain words with a checkbox for each, and only creates the sandbox once
+// the user approves (POST /api/setup/apply). Also: low-impact (gaming) mode in the
+// New sandbox dialog, a "Protection settings" card on the Overview tab, and the agents
+// found on this PC with a one-click Protect button.
+//
+// Everything shown here that came from the AI or a file name is inserted as text with
+// AW.h(...), never as HTML.
 (() => {
   'use strict';
   const AW = window.AW;
   if (!AW) return;
+  const { S, $, h, api, act, toast, icon, card, openDialog, trunc } = AW;
+
+  const REFERENCE_MODEL = 'claude-opus-5-5';
+  const TASK_MAX = 8000;
+  const LOW_FALLBACK = { memory_mb: 1536, cpu_percent: 15, max_processes: 32 };
+  const PROFILE_ORDER = ['casual', 'developer', 'strict', 'research'];
+
+  // ------------------------------------------------------------ styles (static text only)
+  document.head.append(h('style', {}, `
+.aw-protect { justify-content: center; }
+.aw-steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 6px 0 0; font-size: 12.5px; color: var(--faint); flex-wrap: wrap; }
+.aw-steps li { display: flex; align-items: center; gap: 6px; }
+.aw-steps li + li::before { content: ''; width: 18px; height: 1px; background: var(--border-strong); }
+.aw-steps li[aria-current="step"] { color: var(--accent-strong); font-weight: 600; }
+.aw-pick { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel-2); }
+.aw-pick .aw-path { font-family: var(--mono); font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.aw-perm { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; padding: 9px 0; border-top: 1px solid var(--border); }
+.aw-perm:first-child { border-top: 0; }
+.aw-perm input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color: var(--accent); }
+.aw-perm .aw-what { font-weight: 560; overflow-wrap: anywhere; }
+.aw-perm .aw-why { grid-column: 2 / 4; font-size: 12.5px; color: var(--faint); }
+.aw-perm select { height: 28px; font-size: 12.5px; }
+.aw-never li { margin: 3px 0; }
+.aw-never .aw-why { color: var(--faint); font-size: 12.5px; }
+.aw-agents { display: grid; gap: 8px; }
+.aw-agent-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.aw-agent-row:first-child { border-top: 0; }
+.aw-agent-row .aw-grow { flex: 1; min-width: 0; }
+.aw-agent-row small { display: block; color: var(--faint); font-size: 12px; overflow-wrap: anywhere; }
+.aw-loading { display: inline-flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+.aw-spin { width: 14px; height: 14px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: aw-spin .8s linear infinite; }
+@keyframes aw-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .aw-spin { animation: none; } }
+`));
+
+  // ------------------------------------------------------------ data
+  let profilesCache = null;
+  async function loadProfiles() {
+    if (profilesCache) return profilesCache;
+    try { profilesCache = await api('GET', '/api/setup/profiles'); } catch (_) { profilesCache = null; }
+    return profilesCache;
+  }
+  const lowInfo = () => (profilesCache && profilesCache.low_impact) || LOW_FALLBACK;
+  const profileById = id => ((profilesCache && profilesCache.profiles) || []).find(p => p.id === id) || null;
+
+  function lowImpactLimits(l) {
+    const li = lowInfo();
+    const cpu = Number(l.cpu_percent) || 0;
+    return {
+      memory_mb: Math.max(64, Math.min(Number(l.memory_mb) || li.memory_mb, li.memory_mb)),
+      cpu_percent: Math.max(1, cpu <= 0 || cpu >= 100 ? li.cpu_percent : Math.min(cpu, li.cpu_percent)),
+      max_processes: Math.max(1, Math.min(Number(l.max_processes) || li.max_processes, li.max_processes)),
+      low_priority: true,
+    };
+  }
+
+  // The agents a user can pick: detected agents first (Claude Code first of all), then
+  // the built-in reference agent and a custom command. Mirrors the New sandbox dialog.
+  async function agentOptions() {
+    if (S.agents == null) await AW.loadAgents();
+    const detected = (S.agents || []).map(a => ({
+      key: 'det:' + a.id, label: a.name || a.id, id: a.id,
+      desc: a.launchable === false ? (a.note || 'Found, but it cannot run in a sandbox yet.') : (a.path || a.note || ''),
+      kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'),
+      command: a.launch && a.launch.command != null ? a.launch.command : AW.quoteCmd(a.path),
+      disabled: a.launchable === false, detected: true,
+    }));
+    const rank = o => (o.id === 'claude-code' ? 0 : 1);
+    const usable = detected.filter(o => !o.disabled).sort((a, b) => rank(a) - rank(b));
+    return usable.concat([
+      { key: 'reference', label: 'AgentWarden reference agent', desc: 'Built in. Talks to Claude through the AgentWarden gateway. No setup needed.', kind: 'reference', command: '' },
+      { key: 'custom', label: 'Another program', desc: 'Run any program or script you choose.', kind: 'command', command: '' },
+    ], detected.filter(o => o.disabled));
+  }
+  function agentPayload(opt, command) {
+    if (opt.kind === 'reference') return { kind: 'reference', model: REFERENCE_MODEL };
+    return { kind: opt.kind, command: (opt.key === 'custom' ? command : opt.command || command || '').trim() };
+  }
+
+  // ------------------------------------------------------------ small pieces
+  const spinner = text => h('span', { class: 'aw-loading', role: 'status' }, h('span', { class: 'aw-spin', 'aria-hidden': 'true' }), text);
+  const access = a => (a === 'write' ? 'Read and change' : 'Read only');
+  const domainLabel = d => String(d || '').replace(/^=/, '');
+  function stepper(cur) {
+    const names = ['Agent', 'Task', 'Review'];
+    return h('ol', { class: 'aw-steps', 'aria-label': 'Steps' }, names.map((n, i) => h('li', { 'aria-current': i === cur ? 'step' : null }, `${i + 1}. ${n}`)));
+  }
+  function errBox() { return h('div', { class: 'err', role: 'alert', style: 'font-size:12.5px;color:var(--danger-strong)' }); }
+
+  // Folder chooser: the native Windows folder window, with a typed path as a fallback.
+  // onChosen({path, name}) is called with a folder the service accepted.
+  function folderChooser({ id, onChosen, title, hint }) {
+    const err = errBox();
+    const inp = h('input', { class: 'input mono', id, spellcheck: 'false', autocomplete: 'off', placeholder: 'C:\\Users\\you\\Projects\\my-site', 'aria-describedby': id + '-hint' });
+    let busy = false;
+    const pickBtn = h('button', { type: 'button', class: 'btn' }, icon('folder'), 'Choose folder…');
+    const useBtn = h('button', { type: 'button', class: 'btn' }, 'Use this path');
+    const status = h('div', { 'aria-live': 'polite' });
+    const setBusy = (b, msg) => { busy = b; pickBtn.disabled = b; useBtn.disabled = b; status.replaceChildren(b ? spinner(msg) : ''); };
+    const accept = r => {
+      if (r && r.ok && r.folder) { err.textContent = ''; inp.value = ''; inp.removeAttribute('aria-invalid'); onChosen(r.folder); return true; }
+      if (r && r.problem) { err.textContent = r.problem; inp.setAttribute('aria-invalid', 'true'); }
+      return false;
+    };
+    pickBtn.onclick = async () => {
+      if (busy) return;
+      err.textContent = '';
+      setBusy(true, 'A folder window is open on your desktop. It may be behind this browser window.');
+      try {
+        const r = await api('POST', '/api/setup/pick-folder', { title: title || 'Choose the folder the agent may use' });
+        if (!r || r.cancelled) return;
+        accept(r);
+      } catch (e) {
+        err.textContent = e.status === 409 ? e.message : `The folder window could not be opened (${e.message}). Type the folder path instead.`;
+        inp.focus();
+      } finally { setBusy(false); }
+    };
+    const useTyped = async () => {
+      if (busy) return;
+      const raw = inp.value.trim();
+      if (!raw) { err.textContent = 'Type a folder path first, or choose a folder.'; inp.setAttribute('aria-invalid', 'true'); inp.focus(); return; }
+      setBusy(true, 'Checking the folder…');
+      try { accept(await api('POST', '/api/setup/check-folder', { path: raw })); }
+      catch (e) { err.textContent = e.message; }
+      finally { setBusy(false); }
+    };
+    useBtn.onclick = useTyped;
+    inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); useTyped(); } });
+    inp.addEventListener('input', () => { err.textContent = ''; inp.removeAttribute('aria-invalid'); });
+    return h('div', { class: 'stack', style: 'gap:6px' },
+      h('div', { class: 'row' }, pickBtn, h('span', { class: 'faint', style: 'font-size:12.5px' }, 'or type the path:')),
+      h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, useBtn),
+      status, err,
+      hint ? h('div', { class: 'hint', id: id + '-hint', style: 'font-size:12px;color:var(--faint)' }, hint) : null);
+  }
+
+  // ------------------------------------------------------------ the guided flow
+  async function openProtect(preset) {
+    preset = preset || {};
+    const [options] = await Promise.all([agentOptions(), loadProfiles()]);
+    const ai = !!(profilesCache && profilesCache.ai_available);
+    const st = {
+      step: 0,
+      agentKey: (options.find(o => o.key === preset.agentKey && !o.disabled) || options.find(o => !o.disabled) || options[0]).key,
+      command: '', task: preset.task || '', project: null,
+      proposal: null, folders: [], allow: [], profile: 'casual', low: false, budget: 2, name: '',
+    };
+    const opt = () => options.find(o => o.key === st.agentKey) || options[0];
+
+    await openDialog(close => {
+      const root = h('div', { class: 'dlg-body' });
+      const show = n => {
+        st.step = n;
+        root.replaceChildren(n === 0 ? stepAgent() : n === 1 ? stepTask() : stepReview());
+        const f = root.querySelector('[data-first]') || root.querySelector('h2');
+        if (f) { if (f.tagName === 'H2') f.setAttribute('tabindex', '-1'); f.focus(); }
+      };
+      const head = (title, sub) => h('div', {}, h('h2', { id: 'awpTitle' }, title), sub ? h('p', { class: 'muted', style: 'margin-top:4px' }, sub) : null, stepper(st.step));
+
+      // ---- step 1: agent
+      function stepAgent() {
+        const err = errBox();
+        const cmdInp = h('input', { class: 'input mono', id: 'awp-cmd', value: st.command, spellcheck: 'false', placeholder: 'python agent.py', oninput: ev => { st.command = ev.target.value; err.textContent = ''; } });
+        const cmdField = h('div', { class: 'field' }, h('label', { for: 'awp-cmd' }, 'Program to run'), cmdInp,
+          h('div', { class: 'hint' }, 'It starts inside the sandbox, in its own workspace folder.'));
+        const syncCmd = () => { cmdField.style.display = st.agentKey === 'custom' ? '' : 'none'; };
+        const radios = h('div', { class: 'agent-opts' }, options.map((o, i) => h('label', { class: 'agent-opt' },
+          h('input', { type: 'radio', name: 'awp-agent', value: o.key, checked: st.agentKey === o.key, disabled: o.disabled, 'data-first': st.agentKey === o.key ? '' : null,
+            onchange: () => { st.agentKey = o.key; err.textContent = ''; syncCmd(); } }),
+          h('span', { class: 'box' }, h('strong', {}, o.label, o.detected && !o.disabled ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Found on this PC') : null), h('small', {}, trunc(o.desc || '', 160))))));
+        syncCmd();
+        return h('form', { class: 'stack', style: 'gap:16px', onsubmit: ev => {
+          ev.preventDefault();
+          if (st.agentKey === 'custom' && !st.command.trim()) { err.textContent = 'Enter the program to run, for example python agent.py.'; cmdInp.focus(); return; }
+          show(1);
+        } },
+          head('Protect my PC', 'Run an AI agent so it can only use what its task needs. Nothing changes until you approve.'),
+          h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios),
+          cmdField, err,
+          h('div', { class: 'dlg-actions dlg-sticky' },
+            h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
+            h('button', { type: 'submit', class: 'btn btn-primary' }, 'Next')));
+      }
+
+      // ---- step 2: task and project folder
+      function stepTask() {
+        const err = errBox();
+        const taskInp = h('textarea', { class: 'input', id: 'awp-task', rows: 4, maxlength: String(TASK_MAX), 'data-first': '',
+          placeholder: 'For example: Make me a website for my Minecraft server', oninput: ev => { st.task = ev.target.value; err.textContent = ''; } }, st.task);
+        const projBox = h('div');
+        const drawProject = () => projBox.replaceChildren(st.project
+          ? h('div', { class: 'aw-pick' }, icon('folder'), h('div', { style: 'flex:1;min-width:0' }, h('strong', {}, st.project.name), h('div', { class: 'aw-path' }, st.project.path)),
+            h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { st.project = null; drawProject(); } }, 'Change'))
+          : folderChooser({ id: 'awp-proj', title: 'Choose the project folder', onChosen: f => { st.project = f; drawProject(); },
+            hint: 'Optional. The agent will be allowed to work in this folder. Windows folders, whole drives, sign-in keys and app settings are refused.' }));
+        drawProject();
+        let busy = false;
+        const go = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Suggest permissions');
+        const busyBox = h('div', { 'aria-live': 'polite' });
+        const submit = async ev => {
+          ev.preventDefault();
+          if (busy) return;
+          if (!st.task.trim()) { err.textContent = 'Describe the task in a sentence or two, so AgentWarden can work out what the agent needs.'; taskInp.setAttribute('aria-invalid', 'true'); taskInp.focus(); return; }
+          busy = true; go.disabled = true;
+          busyBox.replaceChildren(spinner(ai ? 'Asking Claude what this task needs… this can take up to a minute.' : 'Working out what this task needs…'));
+          const o = opt();
+          try {
+            const p = await api('POST', '/api/setup/propose', { task: st.task.trim(), agent: { kind: o.kind, command: o.key === 'custom' ? st.command : (o.command || '') }, project: st.project ? st.project.path : null });
+            takeProposal(p);
+            show(2);
+          } catch (e) {
+            err.textContent = e.message || 'The permissions could not be worked out.';
+          } finally { busy = false; go.disabled = false; busyBox.replaceChildren(); }
+        };
+        return h('form', { class: 'stack', style: 'gap:16px', onsubmit: submit },
+          head('What should it do?', `Agent: ${opt().label}`),
+          h('div', { class: 'field' }, h('label', { for: 'awp-task' }, 'Describe the task in your own words'), taskInp,
+            h('div', { class: 'hint' }, ai
+              ? `Claude (${(profilesCache && profilesCache.ai_model) || 'AI'}) reads the task to suggest permissions, using your API key. Only the task, the agent's name and the project folder's name are sent.`
+              : 'AgentWarden suggests permissions from the words in your task. Add an API key in Settings to let Claude suggest them instead.')),
+          h('div', { class: 'field' }, h('span', { class: 'flabel' }, 'Project folder'), projBox),
+          busyBox, err,
+          h('div', { class: 'dlg-actions dlg-sticky' },
+            h('button', { type: 'button', class: 'btn', onclick: () => show(0) }, 'Back'),
+            go));
+      }
+
+      function takeProposal(p) {
+        st.proposal = p;
+        st.folders = (p.folders || []).map(f => Object.assign({}, f));
+        st.allow = ((p.network && p.network.allow) || []).map(d => Object.assign({}, d));
+        st.profile = PROFILE_ORDER.includes(p.profile) ? p.profile : 'casual';
+        st.low = !!p.low_impact;
+        const prof = profileById(st.profile);
+        st.budget = prof && prof.gateway ? prof.gateway.budget_usd : (Number(p.budget_usd) || 2);
+        st.name = st.task.trim().split(/\s+/).slice(0, 8).join(' ').slice(0, 60);
+      }
+
+      // ---- step 3: review and approve
+      function stepReview() {
+        const p = st.proposal || {};
+        const err = errBox();
+        const fromAi = p.source === 'ai';
+
+        const folderRows = h('div');
+        const drawFolders = () => folderRows.replaceChildren(...(st.folders.length ? st.folders.map((f, i) => {
+          const cid = 'awp-f' + i;
+          return h('div', { class: 'aw-perm' },
+            h('input', { type: 'checkbox', id: cid, checked: f.checked, onchange: ev => { f.checked = ev.target.checked; } }),
+            h('label', { for: cid, class: 'aw-what' }, f.label, f.personal ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Personal folder') : null,
+              f.path && !f.personal ? h('span', { class: 'aw-path mono faint', style: 'display:block;font-size:12px;font-weight:400' }, f.path) : null),
+            h('select', { class: 'input', 'aria-label': `Access to ${f.label}`, value: f.access, onchange: ev => { f.access = ev.target.value; } },
+              h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and change')),
+            f.why ? h('div', { class: 'aw-why' }, f.why) : null);
+        }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace.')]));
+        drawFolders();
+        let addingFolder = false;
+        const addFolderBox = h('div');
+        const drawAddFolder = () => addFolderBox.replaceChildren(addingFolder
+          ? folderChooser({ id: 'awp-addf', title: 'Choose a folder the agent may use', onChosen: f => {
+            if (!st.folders.some(x => x.path === f.path)) st.folders.push({ known: null, path: f.path, label: f.name, access: 'read', why: 'You added this folder.', personal: false, checked: true });
+            addingFolder = false; drawFolders(); drawAddFolder();
+          } })
+          : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { addingFolder = true; drawAddFolder(); const i = addFolderBox.querySelector('button'); if (i) i.focus(); } }, icon('plus'), 'Add a folder'));
+        drawAddFolder();
+
+        const siteRows = h('div');
+        const drawSites = () => siteRows.replaceChildren(...(st.allow.length ? st.allow.map((d, i) => {
+          const cid = 'awp-d' + i;
+          return h('div', { class: 'aw-perm' },
+            h('input', { type: 'checkbox', id: cid, checked: d.checked, onchange: ev => { d.checked = ev.target.checked; } }),
+            h('label', { for: cid, class: 'aw-what mono' }, domainLabel(d.domain)),
+            h('span', {}),
+            d.why ? h('div', { class: 'aw-why' }, d.why) : null);
+        }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No websites are allowed in advance.')]));
+        drawSites();
+        const siteErr = errBox();
+        const siteInp = h('input', { class: 'input mono', id: 'awp-site', placeholder: 'example.com', spellcheck: 'false', autocomplete: 'off', oninput: () => { siteErr.textContent = ''; } });
+        const addSite = () => {
+          let v = siteInp.value.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/\.$/, '');
+          if (!v) return;
+          if (!/^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(v)) { siteErr.textContent = `“${trunc(siteInp.value, 60)}” is not a website name. Use a form like example.com.`; return; }
+          v = v.replace(/^\*\./, '');
+          if (!st.allow.some(d => domainLabel(d.domain) === v)) st.allow.push({ domain: v, why: 'You added this website.', checked: true });
+          siteInp.value = ''; drawSites();
+        };
+        siteInp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addSite(); } });
+
+        const profHelp = h('div', { class: 'hint', 'aria-live': 'polite' });
+        const budgetInp = h('input', { class: 'input', id: 'awp-budget', type: 'number', min: '0', max: '1000', step: '0.5', value: String(st.budget), oninput: ev => { st.budget = ev.target.value; } });
+        const drawProfHelp = () => {
+          const pr = profileById(st.profile);
+          // Only what the profile adds to the reviewed lists: its website rule for sites not
+          // listed above, the spending limit and the computer-use limits.
+          const lines = pr ? [pr.other_websites].concat((pr.details || []).slice(1, 3)).filter(Boolean) : [];
+          profHelp.replaceChildren(lines.length ? h('ul', { style: 'margin:4px 0 0;padding-left:18px' }, lines.map(x => h('li', {}, x))) : '');
+        };
+        drawProfHelp();
+        const profSeg = h('fieldset', {}, h('legend', {}, 'Security profile'),
+          h('div', { class: 'seg', role: 'radiogroup' }, PROFILE_ORDER.map(id => {
+            const pr = profileById(id);
+            return h('label', {}, h('input', { type: 'radio', name: 'awp-prof', value: id, checked: st.profile === id, onchange: () => {
+              st.profile = id;
+              if (pr && pr.gateway) { st.budget = pr.gateway.budget_usd; budgetInp.value = String(st.budget); }
+              drawProfHelp();
+            } }), h('span', {}, pr ? pr.name : id));
+          })), profHelp);
+
+        const li = lowInfo();
+        const lowBox = h('label', { class: 'check', style: 'align-items:flex-start' },
+          h('input', { type: 'checkbox', checked: st.low, onchange: ev => { st.low = ev.target.checked; } }),
+          h('span', {}, h('strong', {}, 'Low-impact mode (for gaming)'), h('br'),
+            h('span', { class: 'faint', style: 'font-size:12.5px' }, li.summary || `At most ${li.cpu_percent}% of the processor, ${(li.memory_mb / 1024).toFixed(1)} GB of memory and ${li.max_processes} programs, at lower priority than your games and apps.`)));
+
+        const nameInp = h('input', { class: 'input', id: 'awp-name', maxlength: '80', value: st.name, oninput: ev => { st.name = ev.target.value; } });
+
+        const removed = p.removed || [];
+        const never = p.never || [];
+        const notes = p.notes || [];
+
+        let busy = false;
+        const buttons = [];
+        const apply = async start => {
+          if (busy) return;
+          const b = Number(st.budget);
+          if (st.budget === '' || !isFinite(b) || b < 0 || b > 1000) { err.textContent = 'The spending limit must be a number from 0 to 1000.'; budgetInp.focus(); return; }
+          busy = true; buttons.forEach(x => { x.disabled = true; });
+          err.replaceChildren(spinner(start ? 'Creating the sandbox and starting the agent…' : 'Creating the sandbox…'));
+          const o = opt();
+          const body = {
+            name: st.name.trim(), agent: agentPayload(o, st.command), task: st.task.trim(),
+            project: st.project ? st.project.path : null, profile: st.profile,
+            folders: st.folders.filter(f => f.checked).map(f => (f.known ? { known: f.known, access: f.access } : { path: f.path, access: f.access })),
+            allow: st.allow.filter(d => d.checked).map(d => d.domain),
+            low_impact: st.low, budget_usd: b, summary: p.summary || '', source: p.source || 'rules', start,
+          };
+          try {
+            const r = await api('POST', '/api/setup/apply', body);
+            close(true);
+            const sb = r && r.sandbox;
+            await AW.refreshSandboxes();
+            if (sb && sb.id) { S.tab = 'overview'; AW.selectSandbox(sb.id); AW.renderChrome(); AW.remount(); }
+            if (r && r.start_error) toast('error', 'The sandbox was created, but the agent did not start', r.start_error, 'Check the command, then select Start agent.');
+            else if (r && r.started) toast('ok', `Protected and started “${(sb && sb.name) || body.name}”`, 'Watch what it does live in this view. It asks you before using anything else.');
+            else toast('ok', `Created “${(sb && sb.name) || body.name}”`, 'Select Start agent when you are ready.');
+          } catch (e) {
+            err.textContent = e.message || 'The sandbox could not be created.';
+            busy = false; buttons.forEach(x => { x.disabled = false; });
+          }
+        };
+        const mk = (cls, label, fn, ic) => { const b = h('button', { type: 'button', class: cls, onclick: fn }, ic ? icon(ic) : null, label); buttons.push(b); return b; };
+
+        return h('div', { class: 'stack', style: 'gap:16px' },
+          head('Review the permissions', null),
+          h('div', { class: 'callout' },
+            h('div', { class: 'row', style: 'margin-bottom:4px' },
+              h('span', { class: fromAi ? 'badge badge-ai' : 'badge' }, fromAi ? 'Suggested by Claude' : 'Suggested by AgentWarden’s built-in rules'),
+              h('span', { class: 'faint', style: 'font-size:12px' }, 'Untick anything you do not want. Nothing is applied until you click a button below.')),
+            h('span', { 'data-first': '', tabindex: '-1' }, p.summary || '')),
+          p.ai_error ? h('div', { class: 'callout warn' }, `Claude could not be asked (${p.ai_error}). These suggestions come from the built-in rules instead.`) : null,
+          removed.length ? h('div', { class: 'callout warn' },
+            h('strong', {}, `AgentWarden left out ${removed.length} suggestion${removed.length === 1 ? '' : 's'} that ${removed.length === 1 ? 'was' : 'were'} not safe or not valid:`),
+            h('ul', { style: 'margin:6px 0 0;padding-left:18px' }, removed.map(r => h('li', {}, h('span', { class: 'mono' }, r.what), ' — ', r.why)))) : null,
+          h('fieldset', {}, h('legend', {}, 'Folders it may use'), folderRows, h('div', { style: 'margin-top:6px' }, addFolderBox)),
+          h('fieldset', {}, h('legend', {}, 'Websites it may visit without asking'), siteRows,
+            h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:6px' }, h('label', { for: 'awp-site', class: 'sr-only' }, 'Add a website'), siteInp, h('button', { type: 'button', class: 'btn', onclick: addSite }, 'Add a website')), siteErr),
+          never.length ? h('fieldset', {}, h('legend', {}, 'It will never see'),
+            h('ul', { class: 'aw-never', style: 'margin:0;padding-left:18px' }, never.map(n => h('li', {}, n.what, n.why ? h('div', { class: 'aw-why' }, n.why) : null)))) : null,
+          notes.length ? h('div', { class: 'callout' }, h('strong', {}, 'Good to know'), h('ul', { style: 'margin:6px 0 0;padding-left:18px' }, notes.map(n => h('li', {}, n)))) : null,
+          profSeg,
+          lowBox,
+          h('div', { class: 'form-grid' },
+            h('div', { class: 'field' }, h('label', { for: 'awp-name' }, 'Sandbox name'), nameInp),
+            h('div', { class: 'field' }, h('label', { for: 'awp-budget' }, 'AI spending limit (USD)'), budgetInp, h('div', { class: 'hint' }, 'For AI requests through AgentWarden. 0 means no limit.'))),
+          err,
+          h('div', { class: 'dlg-actions dlg-sticky' },
+            mk('btn', 'Back', () => show(1)),
+            mk('btn btn-ghost', 'Advanced settings', () => { close(null); setTimeout(() => openAdvanced(st, opt()), 0); }),
+            h('span', { class: 'spacer' }),
+            mk('btn', 'Create only', () => apply(false)),
+            mk('btn btn-primary', 'Protect and start', () => apply(true), 'shield')));
+      }
+
+      show(0);
+      return root;
+    }, true);
+  }
+
+  // ------------------------------------------------------------ hand-off to the New sandbox dialog
+  // "Advanced settings" opens the existing dialog with the reviewed values filled in.
+  let prefill = null;
+  function setVal(sel, v, evName) {
+    const el = $(sel);
+    if (!el) return;
+    el.value = String(v);
+    el.dispatchEvent(new Event(evName || 'input', { bubbles: true }));
+  }
+  async function openAdvanced(st, o) {
+    const pr = profileById(st.profile);
+    prefill = { profile: st.profile, low: st.low };
+    const p = AW.openNewSandbox();
+    // The dialog is built synchronously once the agent list is loaded; fill it on the next tick.
+    const known = st.folders.some(f => f.checked && f.known) ? await knownFolders() : [];
+    setTimeout(() => {
+      const dlg = $('#dlg');
+      if (!dlg || !dlg.open) return;
+      if (st.name.trim()) setVal('#nd-name', st.name.trim());
+      setVal('#nd-task', st.task.trim());
+      const radio = dlg.querySelector(`input[name="nd-agent"][value="${CSS.escape(o.key)}"]`);
+      if (radio && !radio.disabled) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (o.key === 'custom') setVal('#nd-cmd', st.command);
+      if (pr) {
+        const m = dlg.querySelector(`input[name="nd-mode"][value="${CSS.escape(pr.network.mode)}"]`);
+        if (m) { m.checked = true; m.dispatchEvent(new Event('change', { bubbles: true })); }
+        setVal('#nd-budget', st.budget);
+        setVal('#nd-mem', pr.limits.memory_mb); setVal('#nd-cpu', pr.limits.cpu_percent); setVal('#nd-procs', pr.limits.max_processes);
+      }
+      const allow = $('#nd-allow');
+      if (allow) for (const d of st.allow.filter(x => x.checked)) {
+        allow.value = domainLabel(d.domain);
+        allow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }
+      for (const f of st.folders.filter(x => x.checked)) {
+        const k = f.known ? known.find(x => x.id === f.known) : null;
+        const path = f.path || (k && k.path);
+        // The folder list is redrawn after every click, so look the button up each time.
+        const addBtn = [...dlg.querySelectorAll('button')].find(b => b.textContent.trim() === 'Add folder');
+        if (!path || !addBtn) continue;
+        addBtn.click();
+        const rows = dlg.querySelectorAll('.grant-row');
+        const row = rows[rows.length - 1];
+        const inp = row && row.querySelector('input'), sel = row && row.querySelector('select');
+        if (!inp || !sel) continue;
+        inp.value = path; inp.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.value = f.access; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const nm = $('#nd-name'); if (nm) nm.focus();
+    }, 0);
+    await p;
+    prefill = null;
+  }
+  let foldersCache = null;
+  async function knownFolders() {
+    if (!foldersCache) { try { foldersCache = (await api('GET', '/api/setup/folders')).folders || []; } catch (_) { foldersCache = []; } }
+    return foldersCache;
+  }
+
+  // Low-impact mode in the New sandbox dialog.
+  AW.hooks.newSandboxFields.push(d => {
+    loadProfiles();
+    d.lowImpact = prefill ? !!prefill.low : false;
+    d.setupProfile = prefill ? prefill.profile : null;
+    const li = lowInfo();
+    return h('label', { class: 'check', style: 'align-items:flex-start' },
+      h('input', { type: 'checkbox', checked: d.lowImpact, onchange: ev => { d.lowImpact = ev.target.checked; } }),
+      h('span', {}, h('strong', {}, 'Low-impact mode (for gaming)'), h('br'),
+        h('span', { class: 'faint', style: 'font-size:12.5px' }, `Caps the agent at ${li.cpu_percent}% of the processor, ${(li.memory_mb / 1024).toFixed(1)} GB of memory and ${li.max_processes} programs, and runs it at lower priority so your games and apps stay smooth.`)));
+  });
+  AW.hooks.newSandboxBody.push((body, d) => {
+    if (!d.lowImpact && !d.setupProfile) return;
+    if (d.lowImpact && body.limits) body.limits = lowImpactLimits(body.limits);
+    if (!body.profile) body.profile = { name: d.setupProfile || 'custom', low_impact: !!d.lowImpact };
+  });
+
+  // ------------------------------------------------------------ Overview: protection settings
+  AW.hooks.overviewCards.push(sb => {
+    const pm = sb && sb.ext && sb.ext.profile;
+    if (!pm || (!pm.name && !pm.low_impact)) return null;
+    const pr = pm.name ? profileById(pm.name) : null;
+    const lim = sb.limits || {};
+    const rec = pm.proposal && typeof pm.proposal === 'object' ? pm.proposal : null;
+    const pname = pr ? pr.name : (pm.name ? pm.name.charAt(0).toUpperCase() + pm.name.slice(1) : 'None');
+    return card('Protection settings', 'shield', null,
+      h('dl', { class: 'kv' },
+        h('dt', {}, 'Profile'), h('dd', {}, pname),
+        h('dt', {}, 'Low-impact mode'), h('dd', {}, pm.low_impact
+          ? `On: at most ${lim.cpu_percent ?? '—'}% of the processor, ${lim.memory_mb ?? '—'} MB of memory and ${lim.max_processes ?? '—'} programs, ${lim.low_priority ? 'at below-normal priority' : 'at normal priority'}.`
+          : 'Off'),
+        rec ? [
+          h('dt', {}, 'You approved'), h('dd', {}, rec.summary || '—'),
+          h('dt', {}, 'Folders'), h('dd', {}, (rec.folders || []).length ? h('ul', { style: 'margin:0;padding-left:18px' }, rec.folders.map(f => h('li', {}, `${f.label} (${access(f.access).toLowerCase()})`))) : 'None, only its own workspace'),
+          h('dt', {}, 'Websites'), h('dd', {}, (rec.allow || []).length ? rec.allow.map(domainLabel).join(', ') : 'None in advance'),
+          h('dt', {}, 'Suggested by'), h('dd', {}, rec.source === 'ai' ? 'Claude, then checked by AgentWarden' : rec.source === 'rules' ? 'AgentWarden’s built-in rules' : 'You'),
+          rec.approved_at ? [h('dt', {}, 'Approved'), h('dd', {}, AW.fmtDateTime ? AW.fmtDateTime(rec.approved_at) : rec.approved_at)] : null,
+        ] : null),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:8px' }, 'Folders can be changed on the Files tab, websites on the Network tab and the spending limit on the API usage tab. Computer-use limits are fixed when the sandbox is created.'));
+  });
+
+  // ------------------------------------------------------------ agents on this PC
+  function agentsCard() {
+    const body = h('div', { class: 'aw-agents' }, spinner('Looking for AI agents on this PC…'));
+    const el = card('AI agents on this PC', 'sandbox', null,
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'AgentWarden looks for agents in their usual install folders. Protect one to run it in a sandbox with only the permissions its task needs.'),
+      body);
+    (async () => {
+      const opts = await agentOptions();
+      const found = opts.filter(o => o.detected);
+      const rows = found.length ? found.map(o => h('div', { class: 'aw-agent-row' },
+        h('div', { class: 'aw-grow' }, h('strong', {}, o.label), h('small', {}, trunc(o.desc || '', 160))),
+        o.disabled ? h('span', { class: 'badge' }, 'Not supported yet')
+          : h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect({ agentKey: o.key }) }, icon('shield'), 'Protect')))
+        : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No supported agents were found. You can still protect the built-in reference agent or any program.'),
+          h('div', {}, h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect() }, icon('shield'), 'Protect my PC'))];
+      body.replaceChildren(...rows);
+    })();
+    return el;
+  }
+  const VIEWS = AW.VIEWS;
+  if (VIEWS.overview) {
+    const orig = VIEWS.overview.mount;
+    VIEWS.overview.mount = function (el, sb) {
+      orig.call(this, el, sb);
+      if (!sb && S.sbLoaded) {
+        el.prepend(h('div', { class: 'card', style: 'padding:20px;margin-bottom:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap' },
+          h('div', { style: 'flex:1;min-width:240px' }, h('h3', {}, 'The easy way: Protect my PC'),
+            h('p', { class: 'muted', style: 'margin-top:4px;font-size:13.5px' }, 'Tell AgentWarden what the agent should do. It suggests the folders and websites the task needs, and you approve them.')),
+          h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openProtect() }, icon('shield'), 'Protect my PC')));
+        el.append(h('div', { class: 'section' }, agentsCard()));
+      }
+    };
+  }
+  if (VIEWS.system) {
+    const orig = VIEWS.system.mount;
+    VIEWS.system.mount = function (el, sb) {
+      orig.call(this, el, sb);
+      el.append(h('div', { class: 'section' }, agentsCard()));
+    };
+  }
+
+  // ------------------------------------------------------------ the button above "New sandbox"
+  function mountButton() {
+    const nb = $('#newSb');
+    if (!nb || $('#protectPc')) return;
+    const b = h('button', { type: 'button', class: 'btn btn-primary btn-lg aw-protect', id: 'protectPc', onclick: () => openProtect() }, icon('shield'), 'Protect my PC');
+    nb.parentNode.insertBefore(b, nb);
+    nb.classList.remove('btn-primary'); // one primary action in the sidebar
+  }
+  mountButton();
+  // If the sandbox list was already loaded, show the welcome view again with the additions.
+  if (S.sbLoaded && S.view !== 'system' && S.tab === 'overview' && !AW.selected()) AW.remount();
+  loadProfiles();
+  AW.openProtect = openProtect;
 })();
