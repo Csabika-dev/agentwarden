@@ -129,7 +129,11 @@ pub fn sentence(e: &Event) -> Option<String> {
             };
             let recreated: Vec<&str> = d(e, "folders_recreated").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
             if !recreated.is_empty() {
-                s.push_str(&format!(" The agent had deleted or moved away {}; {} created again.", recreated.iter().map(|l| folder(Some(l.to_string()))).collect::<Vec<_>>().join(" and "), if recreated.len() == 1 { "it was" } else { "they were" }));
+                // Neutral wording: the agent, the user or another program may have removed it.
+                let names = recreated.iter().map(|l| folder(Some(l.to_string()))).collect::<Vec<_>>().join(" and ");
+                let mut c = names.chars();
+                let names: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+                s.push_str(&format!(" {names} had been deleted or moved away; {} created again.", if recreated.len() == 1 { "it was" } else { "they were" }));
             }
             if kept > 0 {
                 s.push_str(&format!(" {} left as {} to avoid losing data.", plural(kept, "item was", "items were"), if kept == 1 { "it was" } else { "they were" }));
@@ -230,7 +234,7 @@ mod tests {
         assert!(h.summary.starts_with("Undoing the agent's changes did not work, and nothing was changed"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
         let e = ev("changes.undo", "ok", json!({ "restored": 2, "removed": 0, "kept": [], "errors": [], "folders_recreated": ["Project"] }));
-        assert!(describe(&e).summary.contains("The agent had deleted or moved away the folder Project; it was created again."), "{}", describe(&e).summary);
+        assert!(describe(&e).summary.contains("The folder Project had been deleted or moved away; it was created again."), "{}", describe(&e).summary);
         let e = ev("changes.undo", "ok", json!({ "restored": 0, "removed": 0, "kept": [], "errors": [] }));
         assert!(describe(&e).summary.contains("nothing to put back"));
     }

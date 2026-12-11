@@ -36,7 +36,7 @@ use warden_core::platform::Access;
 
 use crate::state::{AppRef, Sandbox, SandboxMeta};
 use paths::Here;
-use store::{Manifest, Reason, RootIndex, RootManifest, RootSpec, Store, UKind};
+use store::{Known, Manifest, Reason, RootIndex, RootManifest, RootSpec, Store, UKind};
 
 /// How many checkpoints are kept: the last runs, and the last "before undo" saves.
 pub const KEEP_RUN_CHECKPOINTS: usize = 5;
@@ -220,16 +220,17 @@ fn retained(list: &[CheckpointInfo], pinned: &[&str]) -> HashSet<String> {
 /// (never one in `pinned`). `known` (per root key) lists what an earlier
 /// checkpoint held: always looked at and saved before new files.
 /// The caller holds the sandbox's lock.
-fn create_checkpoint(sb: &Arc<Sandbox>, reason: &str, specs: &[RootSpec], priority: &HashMap<String, HashSet<String>>, known: &HashMap<String, HashSet<String>>, pinned: &[&str]) -> Result<(CheckpointInfo, Manifest)> {
+fn create_checkpoint(sb: &Arc<Sandbox>, reason: &str, specs: &[RootSpec], priority: &HashMap<String, HashSet<String>>, known: &HashMap<String, Known>, pinned: &[&str]) -> Result<(CheckpointInfo, Manifest)> {
     let t0 = Instant::now();
     let store = Store::new(&sb.dir);
     std::fs::create_dir_all(&store.dir).with_context(|| format!("cannot create {}", store.dir.display()))?;
     let id = new_checkpoint_id();
     let empty = HashSet::new();
+    let no_known = Known::default();
     let mut roots = vec![];
     let mut infos = vec![];
     for s in specs {
-        let (rm, st) = store::checkpoint_root(&store, s, &store::Limits::default(), priority.get(&s.key).unwrap_or(&empty), known.get(&s.key).unwrap_or(&empty));
+        let (rm, st) = store::checkpoint_root(&store, s, &store::Limits::default(), priority.get(&s.key).unwrap_or(&empty), known.get(&s.key).unwrap_or(&no_known));
         infos.push((RootInfo { key: s.key.clone(), label: s.label.clone(), path: s.path.clone(), files: st.files, bytes: st.bytes, uncovered: st.uncovered, uncovered_bytes: st.uncovered_bytes, error: rm.error.clone() }, st.stored_bytes));
         roots.push(rm);
     }
@@ -279,21 +280,21 @@ fn low_path(p: &Path) -> String {
 
 /// What the latest saved run checkpoint held, per root key of `specs` (matched
 /// by folder path): those files are looked at and saved first next time.
-fn known_from_last_run(sb: &Sandbox, specs: &[RootSpec]) -> HashMap<String, HashSet<String>> {
+fn known_from_last_run(sb: &Sandbox, specs: &[RootSpec]) -> HashMap<String, Known> {
     let last = sb.meta.read().unwrap().ext.changes.checkpoints.iter().rev().find(|c| c.reason == "run" && !c.failed).map(|c| c.id.clone());
     let Some(id) = last else { return HashMap::new() };
     let Ok(m) = Store::new(&sb.dir).read_manifest(&id) else { return HashMap::new() };
     let mut out = HashMap::new();
     for s in specs {
         if let Some(rm) = m.roots.iter().find(|r| low_path(&r.path) == low_path(&s.path)) {
-            out.insert(s.key.clone(), RootIndex::new(rm).known());
+            out.insert(s.key.clone(), Known::of(rm));
         }
     }
     out
 }
 
 /// How many files the previous checkpoint saved that this one left out.
-fn previously_covered_left_out(m: &Manifest, known: &HashMap<String, HashSet<String>>) -> u64 {
+fn previously_covered_left_out(m: &Manifest, known: &HashMap<String, Known>) -> u64 {
     m.roots
         .iter()
         .map(|r| {
@@ -467,7 +468,7 @@ fn diff_root(rm: &RootManifest, thorough: bool) -> RootDiff {
     let mut d = RootDiff::default();
     let ix = RootIndex::new(rm);
     let skip: Vec<(&str, Reason)> = if rm.key == "workspace" { vec![("tmp", Reason::Temporary)] } else { vec![] };
-    let known = ix.known();
+    let known = Known::of(rm);
     let w = if rm.error.is_none() && paths::root_is_gone(&rm.path) {
         d.root_gone = true;
         store::Walk::default()
@@ -871,7 +872,7 @@ struct UndoReport {
     before_undo_checkpoint: Option<String>,
     not_covered: u64,
     permissions_reset: u64,
-    /// Folders the agent had deleted or moved away as a whole, created again.
+    /// Folders that had been deleted or moved away as a whole, created again.
     folders_recreated: Vec<String>,
 }
 
@@ -888,22 +889,6 @@ fn undo_all(app: &AppRef, sb: &Arc<Sandbox>, ck: &CheckpointInfo) -> Result<Undo
     let manifest = manifest_cached(&store, &sb.id, &ck.id)?;
     let identity = sb.meta.read().unwrap().identity.clone();
     let mut rep = UndoReport::default();
-    // 0. A folder the agent deleted or moved away as a whole is created again
-    //    where it was (its parent must be a real folder, never a link), so the
-    //    saved files can be put back into it.
-    for rm in &manifest.roots {
-        if rm.error.is_some() || !paths::root_is_gone(&rm.path) {
-            continue;
-        }
-        match paths::recreate_root(&rm.path) {
-            Ok(true) => {
-                rep.folders_created += 1;
-                rep.folders_recreated.push(rm.label.clone());
-            }
-            Ok(false) => {}
-            Err(e) => rep.errors.push(json!({ "folder": rm.label, "error": format!("{e:#}") })),
-        }
-    }
     // 1. Files the agent made with permissions of its own (e.g. denying you) would
     //    block the undo: reset those permissions first.
     for rm in &manifest.roots {
@@ -916,7 +901,7 @@ fn undo_all(app: &AppRef, sb: &Arc<Sandbox>, ck: &CheckpointInfo) -> Result<Undo
         }
     }
     // 2. What changed, comparing contents (an agent can fake file dates).
-    let diffs: Vec<RootDiff> = manifest.roots.iter().map(|rm| diff_root(rm, true)).collect();
+    let mut diffs: Vec<RootDiff> = manifest.roots.iter().map(|rm| diff_root(rm, true)).collect();
     // 3. Save the current state, changed files first.
     let mut priority: HashMap<String, HashSet<String>> = HashMap::new();
     for (rm, d) in manifest.roots.iter().zip(&diffs) {
@@ -924,11 +909,31 @@ fn undo_all(app: &AppRef, sb: &Arc<Sandbox>, ck: &CheckpointInfo) -> Result<Undo
         set.extend(d.changes.iter().filter(|c| c.change != "deleted" && c.kind == "file").map(|c| paths::key(&c.path)));
     }
     // What the target checkpoint holds is always looked at, however full the folder is now.
-    let known: HashMap<String, HashSet<String>> = manifest.roots.iter().map(|rm| (rm.key.clone(), RootIndex::new(rm).known())).collect();
+    let known: HashMap<String, Known> = manifest.roots.iter().map(|rm| (rm.key.clone(), Known::of(rm))).collect();
     // `ck` itself is pinned: it must not be pruned while it is being applied.
     let (binfo, bman) = create_checkpoint(sb, "before_undo", &specs_from_manifest(&manifest), &priority, &known, &[ck.id.as_str()])
         .context("could not save the current state first, so nothing was undone")?;
     rep.before_undo_checkpoint = Some(binfo.id.clone());
+    // 3b. Only now (nothing is changed if the save above fails): a folder that
+    //     was deleted or moved away as a whole is created again where it was
+    //     (its parent must be a real folder, never a link), so the saved files
+    //     can be put back into it.
+    for (rm, d) in manifest.roots.iter().zip(diffs.iter_mut()) {
+        if !d.root_gone {
+            continue;
+        }
+        match paths::recreate_root(&rm.path) {
+            Ok(created) => {
+                if created {
+                    rep.folders_created += 1;
+                    rep.folders_recreated.push(rm.label.clone());
+                }
+                // Compared again: every saved file of the folder is now "deleted".
+                *d = diff_root(rm, true);
+            }
+            Err(e) => rep.errors.push(json!({ "folder": rm.label, "error": format!("{e:#}") })),
+        }
+    }
     let saved: HashMap<String, HashMap<String, String>> = bman.roots.iter().map(|r| (r.key.clone(), r.files.iter().map(|f| (paths::key(&f.p), f.h.clone())).collect())).collect();
     let no_saved = HashMap::new();
     // 4. Apply, folder by folder.
@@ -939,7 +944,7 @@ fn undo_all(app: &AppRef, sb: &Arc<Sandbox>, ck: &CheckpointInfo) -> Result<Undo
             continue;
         }
         if d.root_gone {
-            continue; // it could not be created again (recorded in step 0)
+            continue; // it could not be created again (recorded in step 3b)
         }
         let ix = RootIndex::new(rm);
         let saved = saved.get(&rm.key).unwrap_or(&no_saved);

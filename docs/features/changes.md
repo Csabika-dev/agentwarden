@@ -84,12 +84,16 @@ no longer deletes the workspace first (see "How it works").
   checkpoint works), and restore and undo pick their checkpoint under the
   per-sandbox lock.
 - **Limits** per folder: 20,000 files and 1 GB, and 100,000 entries looked at.
-  Files the previous run checkpoint saved come first, then other files from small to
-  large, then bulky folders (`node_modules`, `.git`, `target`, ...). The walk always
-  looks at the files and folders the previous checkpoint held, even past the
-  100,000-entry limit (it reads up to 4 times that many names to find them). So an
-  agent that floods a folder with junk (for example 100,000 empty files whose names
-  sort first) cannot push your files out of the next checkpoint. A folder that could
+  Files the previous run checkpoint saved come first: those outside bulky folders,
+  then those inside bulky folders (`node_modules`, `.git`, `target`, ...), so your
+  `.git` history saved last time stays covered too. Then new files outside bulky
+  folders, then new files inside them, each from small to large. The walk always
+  looks at the files and folders the previous checkpoint held, and they do not count
+  against the 100,000-entry limit: when a folder's listing is cut, each of them that
+  was not listed yet is looked up by its name. This costs one lookup per file the
+  previous checkpoint held, however many other entries there are. So an agent that
+  floods a folder with junk (any number of empty files, whose names sort before
+  yours) cannot push the files covered last time out of the next checkpoint. A folder that could
   only be partly listed is recorded as such: what was listed and saved stays
   restorable, the rest is "not covered". Everything left out is recorded with a
   reason and shown under "Not covered by Undo". A checkpoint that leaves files out
@@ -133,7 +137,14 @@ no longer deletes the workspace first (see "How it works").
   moves the copy into place, and only then deletes the old files. If any step fails,
   what was moved is moved back and the workspace is left as it was. The agent's pause
   is always lifted again afterwards, even when the restore fails. A workspace folder
-  the agent deleted is created again.
+  the agent deleted is created again. If the agent can be neither paused nor stopped,
+  the snapshot or restore is refused and nothing is touched. Copies keep the
+  last-write time, the read-only, hidden, system, archive and not-indexed attributes,
+  and the "downloaded from the internet" mark (Zone.Identifier).
+- **Undo everything** creates a deleted granted folder again only after the "before
+  undo" checkpoint was saved, so when that save fails nothing at all is changed. That
+  "before undo" checkpoint then records the folder as missing (an error for that
+  folder), not as an empty folder.
 
 ## Limits (honest)
 
@@ -141,8 +152,12 @@ no longer deletes the workspace first (see "How it works").
   (the link itself is listed); files past the 20,000 file / 1 GB limits; files that
   could not be read (for example locked by another program); unusual file names.
   These are listed in the tab and are never deleted by Undo.
-- **Only content and modified time** are restored, not file attributes, permissions
-  (ACLs) or alternate data streams.
+- **Only content and modified time** are restored by Changes and Undo, not file
+  attributes, permissions (ACLs) or alternate data streams. This includes the
+  "downloaded from the internet" mark: a download put back by Undo no longer carries
+  it, so Windows SmartScreen and Office Protected View do not warn about it. (Manual
+  snapshots keep the read-only, hidden, system, archive and not-indexed attributes
+  and that mark, but no other alternate data streams.)
 - **Letter-case-only renames** (`Notes.txt` to `notes.txt`) are not reported.
 - **Empty folders** are recreated or removed by Undo everything, but not listed as
   rows (the folder header shows the count).
@@ -151,9 +166,11 @@ no longer deletes the workspace first (see "How it works").
 - **Disk space**: checkpoints use up to the size of the covered files the first time;
   later runs only store files that changed.
 - **Floods of new files**: files covered by the previous run checkpoint are protected
-  from being pushed out. Files you created yourself since that checkpoint are not:
-  they compete with whatever else is new in the folder (smallest first). If the
-  previous checkpoint itself was already cut short, only what it held is protected.
+  from being pushed out (unless one of them grew past the 1 GB limit). Files you
+  created yourself since that checkpoint are not: they compete with whatever else is
+  new in the folder (smallest first), and they come after files saved last time,
+  including those in bulky folders such as `node_modules`. If the previous checkpoint
+  itself was already cut short, only what it held is protected.
   A checkpoint that leaves out files covered before is only reported (severity
   Medium, a sentence in Activity); it does not stop the start or ask you first.
 - **A folder created again** by Undo gets the sandbox's access to it back only at the

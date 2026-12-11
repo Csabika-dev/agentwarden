@@ -529,17 +529,27 @@ fn copy_dir(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64) -> Result<
     copy_dir_limited(src, dst, files, bytes, COPY_MAX_DEPTH, COPY_MAX_FILES, COPY_MAX_BYTES)
 }
 
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// The mark of the web is at most a few hundred bytes; a larger stream is not copied.
+#[cfg(windows)]
+const ZONE_ID_MAX: u64 = 64 * 1024;
+
 /// Copies one file without following a link at `src`: the file is opened as is
 /// (FILE_FLAG_OPEN_REPARSE_POINT), checked through that handle, and its content
 /// is read from the same handle. `dst` must not exist yet. Returns None when
 /// `src` turned out to be a link or not a plain file (skipped).
+/// Like a normal Windows copy it keeps the last-write time, the read-only,
+/// hidden, system, archive and not-indexed attributes, and the "downloaded
+/// from the internet" mark (the Zone.Identifier stream), so SmartScreen and
+/// Office Protected View still apply to a restored download. Other alternate
+/// data streams are not copied.
 fn copy_file_no_follow(src: &Path, dst: &Path) -> Result<Option<u64>> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let mut input = opts.open(src).with_context(|| format!("cannot open {}", src.display()))?;
@@ -547,18 +557,59 @@ fn copy_file_no_follow(src: &Path, dst: &Path) -> Result<Option<u64>> {
     if md.file_type().is_symlink() || !md.is_file() {
         return Ok(None);
     }
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(dst).with_context(|| format!("cannot create {}", dst.display()))?;
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // HIDDEN | SYSTEM | ARCHIVE | NOT_CONTENT_INDEXED, set when the copy is
+        // created (never the link bit; read-only is set after writing).
+        const KEEP: u32 = 0x2 | 0x4 | 0x20 | 0x2000;
+        oo.attributes(md.file_attributes() & KEEP);
+    }
+    let mut out = oo.open(dst).with_context(|| format!("cannot create {}", dst.display()))?;
     let n = std::io::copy(&mut input, &mut out).with_context(|| format!("copying {}", src.display()))?;
     if let Ok(t) = md.modified() {
         let _ = out.set_modified(t);
     }
     drop(out);
+    #[cfg(windows)]
+    copy_zone_identifier(src, dst);
     if md.permissions().readonly() {
         let mut p = md.permissions();
         p.set_readonly(true);
         let _ = std::fs::set_permissions(dst, p);
     }
     Ok(Some(n))
+}
+
+/// Copies the Zone.Identifier stream (the mark of the web) of `src` to `dst`,
+/// if there is one. Best effort: a missing, unreadable or oversized stream is
+/// skipped. The stream is opened without following a link: if `src` was
+/// swapped for one, nothing is copied.
+#[cfg(windows)]
+fn copy_zone_identifier(src: &Path, dst: &Path) {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let stream = |p: &Path| {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(":Zone.Identifier");
+        PathBuf::from(s)
+    };
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let Ok(f) = opts.open(stream(src)) else { return };
+    match f.metadata() {
+        Ok(m) if !m.file_type().is_symlink() && m.is_file() && m.len() <= ZONE_ID_MAX => {}
+        _ => return,
+    }
+    let mut buf = vec![];
+    if f.take(ZONE_ID_MAX + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > ZONE_ID_MAX {
+        return;
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new().write(true).create_new(true).open(stream(dst)) {
+        let _ = std::io::Write::write_all(&mut out, &buf);
+    }
 }
 
 fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, max_depth: usize, max_files: u64, max_bytes: u64) -> Result<()> {
@@ -600,18 +651,24 @@ fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, ma
 
 /// Pauses a running agent for a snapshot or a restore. Only a running agent is
 /// paused here (an already paused one stays paused; pause never stacks). If the
-/// pause fails the agent has been terminated instead (fail closed), so the
-/// operation can still go ahead safely. Returns (agent, was_running, paused_here).
-fn hold_agent(app: &AppRef, sb: &Arc<Sandbox>, why: &str) -> (Option<Arc<dyn RunningAgent>>, bool, bool) {
+/// pause fails the agent is terminated instead (fail closed), so the operation
+/// can still go ahead safely. If the agent could be neither paused nor
+/// terminated it may still be running: then this fails and the caller must not
+/// touch anything. Returns (agent, was_running, paused_here).
+fn hold_agent(app: &AppRef, sb: &Arc<Sandbox>, why: &str) -> Result<(Option<Arc<dyn RunningAgent>>, bool, bool)> {
     let agent = sb.running_agent().filter(|a| a.alive());
     let was_running = agent.is_some() && sb.status() == "running";
     let mut paused_here = false;
     if was_running {
         if let Some(a) = &agent {
             paused_here = pause_agent(app, sb, a, why, "user").is_ok();
+            // pause_agent marks the sandbox "stopped" once it terminated the agent.
+            if !paused_here && sb.status() != "stopped" {
+                bail!("the agent could not be paused or stopped, so it may still be changing the workspace; stop the sandbox and try again");
+            }
         }
     }
-    (agent, was_running, paused_here)
+    Ok((agent, was_running, paused_here))
 }
 
 /// Undoes `hold_agent`'s own pause, unless someone paused the sandbox
@@ -632,7 +689,7 @@ pub fn snapshot(app: &AppRef, sb: &Arc<Sandbox>, label: &str) -> Result<()> {
     let dst = app.data.join("snapshots").join(&sb.id).join(&sid);
     let (mut files, mut bytes) = (0, 0);
     // The agent must not change the workspace (or swap folders for links) while it is copied.
-    let (agent, _, paused_here) = hold_agent(app, sb, "taking a snapshot");
+    let (agent, _, paused_here) = hold_agent(app, sb, "taking a snapshot").context("snapshot not taken")?;
     let copied = copy_dir(&ws, &dst, &mut files, &mut bytes);
     let mut errors = vec![];
     release_agent(sb, &agent, paused_here, &mut errors);
@@ -754,7 +811,15 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
         Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {}
         _ => bail!("the saved data of this snapshot is missing ({}); the workspace was not changed", src.display()),
     }
-    let (agent, was_running, paused_here) = hold_agent(app, sb, "restoring a snapshot");
+    let (agent, was_running, paused_here) = match hold_agent(app, sb, "restoring a snapshot") {
+        Ok(h) => h,
+        Err(e) => {
+            let msg = format!("{e:#}; the workspace was not changed");
+            app.record(Draft::new("control", "sandbox.restore", "user").sandbox(&sb.id).result("error").severity(Severity::Medium)
+                .details(json!({ "snapshot": snap_id, "files": 0, "bytes": 0, "agent_was_running": true, "errors": [msg], "copy_error": msg })));
+            bail!("{msg}");
+        }
+    };
     let mut errors = vec![];
     // Files the agent created with permissions of its own (e.g. denying you)
     // could not be moved or deleted; reset them first.
@@ -1124,5 +1189,76 @@ mod tests {
         restore(&app, &sb, &s1).unwrap();
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "one");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An agent that can be neither paused nor terminated (both fail).
+    struct StuckAgent;
+    impl RunningAgent for StuckAgent {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn pause(&self) -> Result<()> {
+            bail!("cannot suspend")
+        }
+        fn resume(&self) -> Result<()> {
+            Ok(())
+        }
+        fn terminate(&self) -> Result<()> {
+            bail!("cannot terminate")
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn stats(&self) -> warden_core::platform::Stats {
+            Default::default()
+        }
+    }
+
+    #[test]
+    fn nothing_is_copied_while_an_agent_that_cannot_be_held_runs() {
+        let (app, sb, ws, base) = snap_env("stuck");
+        std::fs::write(ws.join("a.txt"), "one").unwrap();
+        snapshot(&app, &sb, "s1").unwrap();
+        let s1 = sb.meta.read().unwrap().snapshots[0].id.clone();
+        std::fs::write(ws.join("a.txt"), "two").unwrap();
+        *sb.agent.lock().unwrap() = Some(Arc::new(StuckAgent));
+        sb.set_status("running");
+        let err = snapshot(&app, &sb, "s2").unwrap_err();
+        assert!(format!("{err:#}").contains("could not be paused or stopped"), "{err:#}");
+        assert_eq!(sb.meta.read().unwrap().snapshots.len(), 1, "no snapshot taken");
+        let err = restore(&app, &sb, &s1).unwrap_err();
+        assert!(format!("{err:#}").contains("not changed"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "two", "the workspace was not touched");
+        assert!(leftovers(&ws).is_empty(), "{:?}", leftovers(&ws));
+        *sb.agent.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copies_keep_attributes_and_the_mark_of_the_web() {
+        use std::os::windows::fs::MetadataExt;
+        let src = tmp("motw-src");
+        std::fs::create_dir_all(&src).unwrap();
+        let f = src.join("download.exe");
+        std::fs::write(&f, b"MZ").unwrap();
+        let zone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(src.join("download.exe:Zone.Identifier"), zone).unwrap();
+        let st = std::process::Command::new("attrib.exe").arg("+h").arg(&f).output().unwrap();
+        assert!(st.status.success());
+        assert_ne!(std::fs::metadata(&f).unwrap().file_attributes() & 0x2, 0);
+        std::fs::write(src.join("plain.txt"), b"p").unwrap();
+        let dst = tmp("motw-dst");
+        let (mut files, mut bytes) = (0, 0);
+        copy_dir(&src, &dst, &mut files, &mut bytes).unwrap();
+        assert_eq!(files, 2);
+        let out = dst.join("download.exe");
+        assert_eq!(std::fs::read(&out).unwrap(), b"MZ");
+        assert_ne!(std::fs::metadata(&out).unwrap().file_attributes() & 0x2, 0, "still hidden");
+        assert_eq!(std::fs::read_to_string(dst.join("download.exe:Zone.Identifier")).unwrap(), zone, "the mark of the web is kept");
+        assert!(std::fs::read(dst.join("plain.txt:Zone.Identifier")).is_err(), "no mark is added");
+        assert_eq!(std::fs::metadata(dst.join("plain.txt")).unwrap().file_attributes() & 0x2, 0);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
     }
 }
