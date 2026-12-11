@@ -135,6 +135,16 @@ pub fn effective_preset(p: &ToolPolicy, profile: Option<&str>) -> &'static str {
     }
 }
 
+/// The default rule ("allow" | "ask" | "block") for each kind of tool when a
+/// sandbox has this security profile and no preset or tool rules of its own, in
+/// the order: read and search, edit files, run commands, web, unknown tools.
+/// Used by the easy setup to describe the profiles, so the text cannot drift
+/// from what is enforced here.
+pub fn profile_tool_defaults(profile: &str) -> [&'static str; 5] {
+    let preset = effective_preset(&ToolPolicy::default(), Some(profile));
+    [Group::Read, Group::Edit, Group::Shell, Group::Web, Group::Other].map(|g| preset_rule(preset, g).word())
+}
+
 fn preset_rule(preset: &str, g: Group) -> Rule {
     use Group::*;
     match (preset, g) {

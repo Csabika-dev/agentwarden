@@ -94,17 +94,19 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     if let Some(mp) = req.mcp.as_mut() {
         crate::mcp::validate_policy(app, mp)?; // [feature B] before any folder or identity exists, so a bad entry leaves nothing behind
     }
+    // Check the grants and the agent before any folder exists, so a refused request
+    // leaves nothing behind.
+    let mut grants = vec![];
+    for g in &req.grants {
+        grants.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
+    }
+    crate::agents::validate_agent(app, &mut req.agent)?;
     let id = warden_core::short_id();
     let dir = app.data.join("sandboxes").join(&id);
     let ws = dir.join("workspace");
     for d in ["home", "tmp"] {
         std::fs::create_dir_all(ws.join(d))?;
     }
-    let mut grants = vec![];
-    for g in &req.grants {
-        grants.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
-    }
-    crate::agents::validate_agent(app, &mut req.agent)?;
     let kind = req.agent.kind.as_str();
     let identity = app.iso.create_identity(&id)?;
     app.iso.grant(&identity, &ws, Access::Write).context("granting the workspace")?;

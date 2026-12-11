@@ -10,7 +10,10 @@
    - the folders it may use, and whether it may change them;
    - the websites it may visit without asking;
    - what it will never see;
+   - warnings about risky choices, such as letting it change your Documents folder;
    - a security profile and a low-impact switch.
+
+   The sentence at the top, the "never see" list and the warnings are always written by AgentWarden from the items that are ticked, never by the AI. They are rebuilt every time you tick, untick or change something.
 4. Click **Protect and start**, or **Create only**. Nothing changes on your PC until you click one of them.
 
 For the Minecraft example, the suggestion is:
@@ -20,7 +23,11 @@ For the Minecraft example, the suggestion is:
 - ask you before visiting any other website;
 - never see Documents and the other personal folders, SSH keys, browser passwords, app settings, your AgentWarden API key or your home network.
 
-**Advanced settings** opens the usual New sandbox dialog with everything you reviewed already filled in.
+**Advanced settings** opens the usual New sandbox dialog with everything you reviewed already filled in. For Claude Code and command-line agents this includes the project folder.
+
+**Claude Code and command-line agents** work in their project folder. For them the project folder is always "Read and change", and the review screen shows that choice locked. Untick the folder to keep the agent in its own empty workspace instead. The built-in agent and "Another program" get the project folder as an ordinary shared folder.
+
+**Documents and Desktop** are never suggested with "Read and change", even for a task such as "Tidy up my documents". Files written there can run outside the sandbox later, as you: for example a PowerShell start-up script in Documents, or a changed shortcut on the Desktop. The review screen explains this. If you switch one of them to "Read and change", a warning says so plainly, and the warning is kept with what you approved.
 
 The flow also adds:
 
@@ -58,16 +65,18 @@ All endpoints need the dashboard token. Every POST is refused with the analyzer'
 | `POST /api/setup/check-folder {path}` | `{ok, folder:{path,name}}` or `{ok:false, problem}`. |
 | `POST /api/setup/pick-folder {title?, start?}` | Opens the Windows folder window in front of other windows. Returns `{ok, folder}`, `{ok:false, problem, picked}` or `{cancelled:true}`. Gives 409 if a folder window is already open. |
 | `POST /api/setup/propose {task, agent:{kind, command?}, project?}` | Returns a proposal (shape below) and records `setup.proposed`. **Applies nothing.** |
+| `POST /api/setup/review {...}` | Takes the apply body and checks it the same way. Returns `{summary, never, warnings}` for exactly the ticked items, or a 400 with the reason apply would give. **Applies nothing.** The review screen calls it after every change. |
 | `POST /api/setup/apply {...}` | Checks every value again, creates the sandbox, records `setup.approved`, and optionally starts it. |
 
-Proposal: `{summary, profile, folders:[{known|path, label, access, why, personal, checked}], network:{mode, allow:[{domain, why, checked}], block, block_private}, tools, low_impact, never:[{what, why}], notes, removed:[{what, why}], source:"ai"|"rules", ai_error?, budget_usd}`.
+Proposal: `{summary, profile, folders:[{known|path, label, access, why, personal, checked}], network:{mode, allow:[{domain, why, checked}], block, block_private}, tools, low_impact, never:[{what, why}], warnings:[text], notes, removed:[{what, why}], source:"ai"|"rules", ai_error?, budget_usd}`. `summary`, `never` and `warnings` are built by AgentWarden from the ticked items.
 
-The profile name is stored in `ext.profile.name`, where feature A reads tool defaults from. `tools` is the suggested default for an agent's own tools. AgentWarden's Claude Code support applies it, and this feature does not enforce it.
+The profile name is stored in `ext.profile.name`, where feature A reads tool defaults from. `tools` describes the default for an agent's own tools under that profile. It is taken from the rules feature A enforces (`agents::profile_tool_defaults`), so it cannot disagree with them. For example Strict asks before file edits.
 
-Apply body: `{name, agent:{kind, command?, model?}, task, project?, profile, folders:[{known|path, access}], allow:[domain], low_impact, budget_usd?, summary, source, start}`.
+Apply body: `{name, agent:{kind, command?, model?}, task, project?, profile, folders:[{known|path, access}], allow:[domain], low_impact, budget_usd?, source, start}`. A `summary` field from older dashboards is ignored.
 
-- When the project folder is granted, it is also passed as `agent.project`. Feature A reads it, and builds without that field ignore it.
-- The sandbox keeps a server-built record of what was approved in `ext.profile.proposal`.
+- For Claude Code and command-line agents (`claude-code`, `cli`), a granted project folder is also passed as `agent.project`, and its grant is always "write". Without write access those agents cannot start. For other agent kinds the project folder is only a grant, because the sandbox refuses `agent.project` for them.
+- The sandbox keeps a server-built record of what was approved in `ext.profile.proposal`. Its `summary` and `warnings` are built from the validated grants, not from text the browser sent.
+- If the sandbox refuses the request (for example the Claude Code program is missing), no sandbox folder is left behind.
 
 ### Security: everything from the AI or the browser is untrusted
 
@@ -81,15 +90,26 @@ Apply body: `{name, agent:{kind, command?, model?}, task, project?, profile, fol
 
 - Text is cleaned of control and invisible/bidi characters and size-limited.
 - Lists are capped: 8 folders, 15 websites, 40 items scanned.
-- The profile must be one of the four offered.
-- Folders must be `project` (only if you chose one) or a known personal folder id. Paths, `..`, and access other than read/write are dropped.
-- A personal folder is ticked **only if your task names it**, so text planted in the task cannot quietly open your files. Otherwise it is offered unticked.
+- **Claude never gets more than the built-in rules would give.** The rules' proposal for the same task is the upper limit for what arrives ticked.
+  - Profile: the profile must be one of the four offered. It may be the rules' choice or a narrower one (Strict, or Casual). A wider one, for example Research for a coding task, is replaced by the rules' choice, with a note.
+  - Folders must be `project` (only if you chose one) or a known personal folder id. Paths, `..`, and access other than read/write are dropped.
+  - A personal folder is ticked **only if your task clearly names it** ("my photos", "documents folder"). A hint such as "docs" or "images" is not enough. Otherwise it is offered unticked.
+  - A personal folder gets "Read and change" only if the task asks to change files, and never for Documents or Desktop.
+  - The project folder gets no more access than the rules give, except for Claude Code and command-line agents, which always get "Read and change". If Claude leaves the project folder out, it is added as the rules suggest it.
+  - A website is ticked only if the rules suggest it too, or the task names it ("weather.gov"). Other websites are offered unticked, with Claude's reason.
 - Websites must be plain host names. These are dropped:
   - `*`, other wildcards, IP addresses, single labels and local names;
   - known data-leak and tunnel sites (the shared suspicious list);
-  - catch-all hosting suffixes such as `amazonaws.com`, `github.io` or `workers.dev`.
-- The mandatory "never" items are always included. Claude's own notes are labelled "Claude's note".
+  - message drops and tunnels, with all their subdomains: Telegram, Discord, Dev Tunnels, localtunnel and similar (`api.telegram.org`, `canary.discord.com`, ...);
+  - catch-all hosting suffixes such as `amazonaws.com`, `github.io` or `workers.dev`;
+  - shared zones below them, such as `s3.us-east-1.amazonaws.com`, `us-east-1.amazonaws.com`, `execute-api.<region>.amazonaws.com`, `dfs.core.windows.net` or `nyc3.digitaloceanspaces.com`. One customer's own host, such as `mybucket.s3.amazonaws.com` or `you.github.io`, is one site and may be allowed.
+- Claude's summary is shown only as a note labelled "Claude's summary". Its "never" list is not shown, because it would be an unchecked promise. Claude's own notes are labelled "Claude's note".
 - Everything that was refused is listed in `removed` with the reason, and the dialog shows that list.
+
+**What the review text says** is built from the ticked items, on propose, on review and on apply:
+
+- The "never see" list names only the personal folders that no shared folder reaches. A shared folder that is inside, equal to or above a personal folder (for example `OneDrive` above `OneDrive\Documents`) counts as reaching it.
+- A warning appears when a folder with "Read and change" covers Documents or Desktop, or Documents' PowerShell folders.
 
 **Checks on every folder**, whether picked, typed or from the AI, with the same rules on propose and on apply. Refused:
 
@@ -128,12 +148,14 @@ Only then is a normal `CreateReq` built and passed through the usual sandbox cre
 ## Testing
 
 - Unit tests:
-  - in `setup.rs`: profiles, low-impact limits, the rules engine, website checks, folder safety, the on-disk folder check, text cleaning, AI-output validation with a crafted malicious reply, and apply re-validation;
+  - in `setup.rs`: profiles (tool notes match the enforced rules), low-impact limits, the rules engine, website checks (message drops and shared zones), folder safety, the on-disk folder check, text cleaning, AI-output validation with a crafted malicious reply, "Claude never gets more than the rules", the Documents/Desktop write warnings, and apply re-validation (project folder for Claude Code and command-line agents, record built from the grants);
   - in `setup/ai.rs`: request shape, the task fence, reply parsing, the hourly allowance;
   - in `setup/win.rs`: known folders;
   - in `hz_setup.rs`: sentences and tones.
 - End to end:
   - `tests/setup-e2e.mjs rules|ai` against a test daemon. In the `ai` mode, `tests/setup-mock-ai.mjs` acts as the Messages API, with `ANTHROPIC_API_KEY=test-key` and `WARDEN_UPSTREAM` pointing at it.
+  - The `rules` run also checks the review endpoint (warnings, summary from the real grants) and the refused data drops. Use a project folder outside AppData, for example `C:\Users\Public\aw-setup-proj`.
+  - The `ai` run also creates a command-line agent sandbox with a read-only project choice (it gets write access and `agent.project`) and checks that a refused request leaves no sandbox folder.
   - The `ai` run creates real sandboxes from an approved proposal and starts a multi-threaded CPU-bound command agent. It then checks on the real processes that the agent and its child run at BelowNormal priority and stay under the 15% CPU share. The control sandbox without low-impact runs at Normal priority and uses clearly more CPU.
 
 ## Limits (honest)
@@ -141,6 +163,9 @@ Only then is a normal `CreateReq` built and passed through the usual sandbox cre
 - **The folder picker needs a desktop session.** It opens on the desktop of the PC that runs the AgentWarden service. If AgentWarden runs as a service with no desktop, or the dashboard is opened from another PC, use the typed path.
 - **The project folder name is sent to Anthropic** when Claude makes the suggestion, together with the task and the agent's name. Your files and the folder's path are not sent.
 - **The suggestion can be wrong.** It is a starting point. You approve every item, and any other website still triggers an approval request in Ask mode.
+- **"Read and change" on Documents or Desktop is not made safe, only warned about.** If you allow it, the agent can write a PowerShell start-up script in Documents or change a Desktop shortcut. That code then runs outside the sandbox, as you, the next time you open PowerShell or the shortcut. AgentWarden does not block those files. It never suggests this access and warns when you choose it.
+- **Any folder the agent may change can hold files that run later.** This includes the project folder: a script, a build file or a git hook the agent writes runs as you when you run it yourself outside the sandbox. Look at the Changes tab before you run things the agent changed.
+- **The website checks are lists, not a guarantee.** They catch the common data drops, tunnels and shared cloud zones. An unknown site that someone set up to collect data is not on any list. That is why Claude's extra websites arrive unticked unless your task names them.
 - **The rules engine is keyword-based** and English-only. Unusual tasks get the Casual profile and no websites, and the agent then asks you as it goes.
 - **Local preview servers**: an agent can start a dev server inside its sandbox for its own tests. You cannot open that preview in your browser in this build, and the dialog says so.
 - **Some limits are fixed at creation.** Low-impact mode and the other computer-use limits are set when the sandbox is created. Folders, websites and the spending limit can be changed later.

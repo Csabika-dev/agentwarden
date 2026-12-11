@@ -19,6 +19,8 @@
   const TASK_MAX = 8000;
   const LOW_FALLBACK = { memory_mb: 1536, cpu_percent: 15, max_processes: 32 };
   const PROFILE_ORDER = ['casual', 'developer', 'strict', 'research'];
+  // Agent kinds that start in a project folder (agents.rs BRIDGED_KINDS).
+  const BRIDGED = ['claude-code', 'cli'];
 
   // ------------------------------------------------------------ styles (static text only)
   document.head.append(h('style', {}, `
@@ -103,10 +105,12 @@
   function errBox() { return h('div', { class: 'err', role: 'alert', style: 'font-size:12.5px;color:var(--danger-strong)' }); }
 
   // Folder chooser: the native Windows folder window, with a typed path as a fallback.
-  // onChosen({path, name}) is called with a folder the service accepted.
-  function folderChooser({ id, onChosen, title, hint }) {
+  // onChosen({path, name}) is called with a folder the service accepted. `label` names the
+  // path box for screen readers when no visible <label for=id> exists.
+  function folderChooser({ id, onChosen, title, hint, label }) {
     const err = errBox();
-    const inp = h('input', { class: 'input mono', id, spellcheck: 'false', autocomplete: 'off', placeholder: 'C:\\Users\\you\\Projects\\my-site', 'aria-describedby': id + '-hint' });
+    const inp = h('input', { class: 'input mono', id, spellcheck: 'false', autocomplete: 'off', placeholder: 'C:\\Users\\you\\Projects\\my-site',
+      'aria-label': label || null, 'aria-describedby': hint ? id + '-hint' : null });
     let busy = false;
     const pickBtn = h('button', { type: 'button', class: 'btn' }, icon('folder'), 'Choose folder…');
     const useBtn = h('button', { type: 'button', class: 'btn' }, 'Use this path');
@@ -233,7 +237,7 @@
             h('div', { class: 'hint' }, ai
               ? `Claude (${(profilesCache && profilesCache.ai_model) || 'AI'}) reads the task to suggest permissions, using your API key. Only the task, the agent's name and the project folder's name are sent.`
               : 'AgentWarden suggests permissions from the words in your task. Add an API key in Settings to let Claude suggest them instead.')),
-          h('div', { class: 'field' }, h('span', { class: 'flabel' }, 'Project folder'), projBox),
+          h('div', { class: 'field' }, h('label', { for: 'awp-proj' }, 'Project folder'), projBox),
           busyBox, err,
           h('div', { class: 'dlg-actions dlg-sticky' },
             h('button', { type: 'button', class: 'btn', onclick: () => show(0) }, 'Back'),
@@ -257,24 +261,32 @@
         const err = errBox();
         const fromAi = p.source === 'ai';
 
+        // Claude Code and command-line agents work in their project folder and can only
+        // start if they may change it, so that row stays "Read and change".
+        const bridged = BRIDGED.includes(opt().kind);
+        const isProject = f => !f.known && st.project && f.path === st.project.path;
         const folderRows = h('div');
         const drawFolders = () => folderRows.replaceChildren(...(st.folders.length ? st.folders.map((f, i) => {
           const cid = 'awp-f' + i;
+          const locked = bridged && isProject(f);
+          if (locked) f.access = 'write';
           return h('div', { class: 'aw-perm' },
-            h('input', { type: 'checkbox', id: cid, checked: f.checked, onchange: ev => { f.checked = ev.target.checked; } }),
+            h('input', { type: 'checkbox', id: cid, checked: f.checked, onchange: ev => { f.checked = ev.target.checked; refreshReview(); } }),
             h('label', { for: cid, class: 'aw-what' }, f.label, f.personal ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Personal folder') : null,
               f.path && !f.personal ? h('span', { class: 'aw-path mono faint', style: 'display:block;font-size:12px;font-weight:400' }, f.path) : null),
-            h('select', { class: 'input', 'aria-label': `Access to ${f.label}`, value: f.access, onchange: ev => { f.access = ev.target.value; } },
+            h('select', { class: 'input', 'aria-label': `Access to ${f.label}`, value: f.access, disabled: locked, 'aria-describedby': locked ? cid + '-lock' : null,
+              onchange: ev => { f.access = ev.target.value; refreshReview(); } },
               h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and change')),
-            f.why ? h('div', { class: 'aw-why' }, f.why) : null);
+            f.why || locked ? h('div', { class: 'aw-why', id: locked ? cid + '-lock' : null }, f.why || '',
+              locked ? `${f.why ? ' ' : ''}${opt().kind === 'claude-code' ? 'Claude Code' : 'A command-line agent'} works in this folder and needs to change files in it. Untick it to keep the agent in its own empty workspace instead.` : '') : null);
         }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace.')]));
         drawFolders();
         let addingFolder = false;
         const addFolderBox = h('div');
         const drawAddFolder = () => addFolderBox.replaceChildren(addingFolder
-          ? folderChooser({ id: 'awp-addf', title: 'Choose a folder the agent may use', onChosen: f => {
+          ? folderChooser({ id: 'awp-addf', title: 'Choose a folder the agent may use', label: 'Folder to add (full path)', onChosen: f => {
             if (!st.folders.some(x => x.path === f.path)) st.folders.push({ known: null, path: f.path, label: f.name, access: 'read', why: 'You added this folder.', personal: false, checked: true });
-            addingFolder = false; drawFolders(); drawAddFolder();
+            addingFolder = false; drawFolders(); drawAddFolder(); refreshReview();
           } })
           : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { addingFolder = true; drawAddFolder(); const i = addFolderBox.querySelector('button'); if (i) i.focus(); } }, icon('plus'), 'Add a folder'));
         drawAddFolder();
@@ -283,7 +295,7 @@
         const drawSites = () => siteRows.replaceChildren(...(st.allow.length ? st.allow.map((d, i) => {
           const cid = 'awp-d' + i;
           return h('div', { class: 'aw-perm' },
-            h('input', { type: 'checkbox', id: cid, checked: d.checked, onchange: ev => { d.checked = ev.target.checked; } }),
+            h('input', { type: 'checkbox', id: cid, checked: d.checked, onchange: ev => { d.checked = ev.target.checked; refreshReview(); } }),
             h('label', { for: cid, class: 'aw-what mono' }, domainLabel(d.domain)),
             h('span', {}),
             d.why ? h('div', { class: 'aw-why' }, d.why) : null);
@@ -297,7 +309,7 @@
           if (!/^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(v)) { siteErr.textContent = `“${trunc(siteInp.value, 60)}” is not a website name. Use a form like example.com.`; return; }
           v = v.replace(/^\*\./, '');
           if (!st.allow.some(d => domainLabel(d.domain) === v)) st.allow.push({ domain: v, why: 'You added this website.', checked: true });
-          siteInp.value = ''; drawSites();
+          siteInp.value = ''; drawSites(); refreshReview();
         };
         siteInp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addSite(); } });
 
@@ -317,7 +329,7 @@
             return h('label', {}, h('input', { type: 'radio', name: 'awp-prof', value: id, checked: st.profile === id, onchange: () => {
               st.profile = id;
               if (pr && pr.gateway) { st.budget = pr.gateway.budget_usd; budgetInp.value = String(st.budget); }
-              drawProfHelp();
+              drawProfHelp(); refreshReview();
             } }), h('span', {}, pr ? pr.name : id));
           })), profHelp);
 
@@ -330,8 +342,47 @@
         const nameInp = h('input', { class: 'input', id: 'awp-name', maxlength: '80', value: st.name, oninput: ev => { st.name = ev.target.value; } });
 
         const removed = p.removed || [];
-        const never = p.never || [];
         const notes = p.notes || [];
+
+        // The headline, the "never" list and the warnings always come from AgentWarden and
+        // describe exactly what is ticked: they are rebuilt by the service after every change.
+        const summaryEl = h('span', { 'data-first': '', tabindex: '-1' }, p.summary || '');
+        const neverBox = h('div');
+        const warnBox = h('div', { 'aria-live': 'polite' });
+        const reviewErr = h('div', { class: 'err', role: 'alert', style: 'font-size:12.5px;color:var(--danger-strong)' });
+        const drawReview = r => {
+          summaryEl.textContent = r.summary || '';
+          const never = r.never || [];
+          neverBox.replaceChildren(never.length ? h('fieldset', {}, h('legend', {}, 'It will never see'),
+            h('ul', { class: 'aw-never', style: 'margin:0;padding-left:18px' }, never.map(n => h('li', {}, n.what, n.why ? h('div', { class: 'aw-why' }, n.why) : null)))) : '');
+          const warns = r.warnings || [];
+          warnBox.replaceChildren(warns.length ? h('div', { class: 'callout warn' }, h('strong', {}, 'Be careful'),
+            h('ul', { style: 'margin:6px 0 0;padding-left:18px' }, warns.map(w => h('li', {}, w)))) : '');
+        };
+        drawReview(p);
+        const bodyFor = start => ({
+          name: st.name.trim(), agent: agentPayload(opt(), st.command), task: st.task.trim(),
+          project: st.project ? st.project.path : null, profile: st.profile,
+          folders: st.folders.filter(f => f.checked).map(f => (f.known ? { known: f.known, access: f.access } : { path: f.path, access: f.access })),
+          allow: st.allow.filter(d => d.checked).map(d => d.domain),
+          low_impact: st.low, budget_usd: Number(st.budget) || 0, source: p.source || 'rules', start,
+        });
+        let reviewSeq = 0, reviewTimer = null;
+        function refreshReview() {
+          clearTimeout(reviewTimer);
+          const seq = ++reviewSeq;
+          reviewTimer = setTimeout(async () => {
+            try {
+              const r = await api('POST', '/api/setup/review', bodyFor(false));
+              if (seq !== reviewSeq) return;
+              reviewErr.textContent = '';
+              drawReview(r || {});
+            } catch (e) {
+              if (seq !== reviewSeq) return;
+              reviewErr.textContent = `This can't be applied as it is: ${e.message || 'the choices could not be checked.'}`;
+            }
+          }, 150);
+        }
 
         let busy = false;
         const buttons = [];
@@ -341,14 +392,13 @@
           if (st.budget === '' || !isFinite(b) || b < 0 || b > 1000) { err.textContent = 'The spending limit must be a number from 0 to 1000.'; budgetInp.focus(); return; }
           busy = true; buttons.forEach(x => { x.disabled = true; });
           err.replaceChildren(spinner(start ? 'Creating the sandbox and starting the agent…' : 'Creating the sandbox…'));
-          const o = opt();
-          const body = {
-            name: st.name.trim(), agent: agentPayload(o, st.command), task: st.task.trim(),
-            project: st.project ? st.project.path : null, profile: st.profile,
-            folders: st.folders.filter(f => f.checked).map(f => (f.known ? { known: f.known, access: f.access } : { path: f.path, access: f.access })),
-            allow: st.allow.filter(d => d.checked).map(d => d.domain),
-            low_impact: st.low, budget_usd: b, summary: p.summary || '', source: p.source || 'rules', start,
-          };
+          const body = Object.assign(bodyFor(start), { budget_usd: b });
+          // What happens with other websites, for the profile that was applied.
+          const pr = profileById(st.profile);
+          const mode = pr && pr.network && pr.network.mode;
+          const otherSites = mode === 'allowlist' ? 'It cannot visit any other website.'
+            : mode === 'blocklist' ? 'It can also visit other websites, except sites known for leaking data.'
+            : mode === 'ask' ? 'It asks you before visiting any other website.' : '';
           try {
             const r = await api('POST', '/api/setup/apply', body);
             close(true);
@@ -356,7 +406,7 @@
             await AW.refreshSandboxes();
             if (sb && sb.id) { S.tab = 'overview'; AW.selectSandbox(sb.id); AW.renderChrome(); AW.remount(); }
             if (r && r.start_error) toast('error', 'The sandbox was created, but the agent did not start', r.start_error, 'Check the command, then select Start agent.');
-            else if (r && r.started) toast('ok', `Protected and started “${(sb && sb.name) || body.name}”`, 'Watch what it does live in this view. It asks you before using anything else.');
+            else if (r && r.started) toast('ok', `Protected and started “${(sb && sb.name) || body.name}”`, `Watch what it does live in this view. ${otherSites}`.trim());
             else toast('ok', `Created “${(sb && sb.name) || body.name}”`, 'Select Start agent when you are ready.');
           } catch (e) {
             err.textContent = e.message || 'The sandbox could not be created.';
@@ -371,7 +421,8 @@
             h('div', { class: 'row', style: 'margin-bottom:4px' },
               h('span', { class: fromAi ? 'badge badge-ai' : 'badge' }, fromAi ? 'Suggested by Claude' : 'Suggested by AgentWarden’s built-in rules'),
               h('span', { class: 'faint', style: 'font-size:12px' }, 'Untick anything you do not want. Nothing is applied until you click a button below.')),
-            h('span', { 'data-first': '', tabindex: '-1' }, p.summary || '')),
+            summaryEl, reviewErr),
+          warnBox,
           p.ai_error ? h('div', { class: 'callout warn' }, `Claude could not be asked (${p.ai_error}). These suggestions come from the built-in rules instead.`) : null,
           removed.length ? h('div', { class: 'callout warn' },
             h('strong', {}, `AgentWarden left out ${removed.length} suggestion${removed.length === 1 ? '' : 's'} that ${removed.length === 1 ? 'was' : 'were'} not safe or not valid:`),
@@ -379,8 +430,7 @@
           h('fieldset', {}, h('legend', {}, 'Folders it may use'), folderRows, h('div', { style: 'margin-top:6px' }, addFolderBox)),
           h('fieldset', {}, h('legend', {}, 'Websites it may visit without asking'), siteRows,
             h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:6px' }, h('label', { for: 'awp-site', class: 'sr-only' }, 'Add a website'), siteInp, h('button', { type: 'button', class: 'btn', onclick: addSite }, 'Add a website')), siteErr),
-          never.length ? h('fieldset', {}, h('legend', {}, 'It will never see'),
-            h('ul', { class: 'aw-never', style: 'margin:0;padding-left:18px' }, never.map(n => h('li', {}, n.what, n.why ? h('div', { class: 'aw-why' }, n.why) : null)))) : null,
+          neverBox,
           notes.length ? h('div', { class: 'callout' }, h('strong', {}, 'Good to know'), h('ul', { style: 'margin:6px 0 0;padding-left:18px' }, notes.map(n => h('li', {}, n)))) : null,
           profSeg,
           lowBox,
@@ -449,6 +499,10 @@
         inp.value = path; inp.dispatchEvent(new Event('input', { bubbles: true }));
         sel.value = f.access; sel.dispatchEvent(new Event('change', { bubbles: true }));
       }
+      // Claude Code and command-line agents start in the project folder (as with "Protect
+      // and start"), if it is still ticked. The agents add-on then makes it writable.
+      const proj = st.project && st.folders.find(f => f.checked && !f.known && f.path === st.project.path);
+      if (proj && BRIDGED.includes(o.kind)) setVal(o.kind === 'claude-code' ? '#aw-project' : '#aw-cli-project', proj.path);
       const nm = $('#nd-name'); if (nm) nm.focus();
     }, 0);
     await p;
@@ -493,6 +547,7 @@
           : 'Off'),
         rec ? [
           h('dt', {}, 'You approved'), h('dd', {}, rec.summary || '—'),
+          Array.isArray(rec.warnings) && rec.warnings.length ? [h('dt', {}, 'Warnings shown'), h('dd', {}, h('ul', { style: 'margin:0;padding-left:18px' }, rec.warnings.map(w => h('li', {}, String(w)))))] : null,
           h('dt', {}, 'Folders'), h('dd', {}, (rec.folders || []).length ? h('ul', { style: 'margin:0;padding-left:18px' }, rec.folders.map(f => h('li', {}, `${f.label} (${access(f.access).toLowerCase()})`))) : 'None, only its own workspace'),
           h('dt', {}, 'Websites'), h('dd', {}, (rec.allow || []).length ? rec.allow.map(domainLabel).join(', ') : 'None in advance'),
           h('dt', {}, 'Suggested by'), h('dd', {}, rec.source === 'ai' ? 'Claude, then checked by AgentWarden' : rec.source === 'rules' ? 'AgentWarden’s built-in rules' : 'You'),
