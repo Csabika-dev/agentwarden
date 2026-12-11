@@ -1,0 +1,2477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>AgentWarden</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #0e1014; --bg-2: #12151a; --panel: #171a20; --panel-2: #1c2027; --hover: #232833;
+  --border: #2a2f38; --border-strong: #3a414d;
+  --text: #e7e9ed; --muted: #a3aab5; --faint: #737b88;
+  --accent: #3fb6a8; --accent-strong: #63d1c3; --accent-ink: #062320; --accent-soft: rgba(63,182,168,.14);
+  --ok: #3fb950; --ok-soft: rgba(63,185,80,.14);
+  --warn: #d29922; --warn-soft: rgba(210,153,34,.14);
+  --danger: #f0524b; --danger-strong: #ff6b64; --danger-soft: rgba(240,82,75,.13); --danger-ink: #fff;
+  --sev-info: #8b949e; --sev-low: #58a6ff; --sev-medium: #d4a72c; --sev-high: #f0883e; --sev-critical: #f85149;
+  --radius: 8px; --radius-sm: 6px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --shadow: 0 10px 30px rgba(0,0,0,.4);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f6f8; --bg-2: #eef0f3; --panel: #ffffff; --panel-2: #f7f8fa; --hover: #eef1f5;
+    --border: #dde1e7; --border-strong: #c4cad3;
+    --text: #1b1f24; --muted: #57606a; --faint: #7d8590;
+    --accent: #0f8a7c; --accent-strong: #0b7266; --accent-ink: #ffffff; --accent-soft: rgba(15,138,124,.1);
+    --ok: #1a7f37; --ok-soft: rgba(26,127,55,.1);
+    --warn: #9a6700; --warn-soft: rgba(154,103,0,.1);
+    --danger: #cf222e; --danger-strong: #a40e26; --danger-soft: rgba(207,34,46,.08);
+    --sev-info: #6e7781; --sev-low: #0969da; --sev-medium: #9a6700; --sev-high: #bc4c00; --sev-critical: #cf222e;
+    --shadow: 0 10px 30px rgba(20,30,40,.15);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent-strong); }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; letter-spacing: -.005em; }
+h2 { font-size: 18px; } h3 { font-size: 15px; } h4 { font-size: 13px; color: var(--muted); font-weight: 600; }
+p { margin: 0 0 8px; }
+:focus { outline: none; }
+:focus-visible { box-shadow: var(--focus); border-radius: var(--radius-sm); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.muted { color: var(--muted); } .faint { color: var(--faint); }
+.nowrap { white-space: nowrap; }
+.grow { flex: 1 1 auto; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.spacer { flex: 1; }
+svg.i { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
+
+/* Layout */
+#app { display: grid; grid-template-columns: 264px minmax(0,1fr); grid-template-rows: 56px minmax(0,1fr); height: 100vh; }
+.topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; margin-right: 8px; white-space: nowrap; }
+.brand svg { width: 22px; height: 22px; color: var(--accent); }
+.pills { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); white-space: nowrap; font-size: 12.5px; cursor: default; }
+button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); color: var(--text); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
+.dot.ok, .dot.running { background: var(--ok); } .dot.warn, .dot.paused { background: var(--warn); }
+.dot.bad { background: var(--danger); } .dot.created { background: var(--sev-low); }
+.dot.exited, .dot.stopped { background: var(--faint); }
+.dot.pulse { box-shadow: 0 0 0 0 rgba(63,185,80,.6); animation: pulse 2s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63,185,80,.5); } 70% { box-shadow: 0 0 0 6px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
+
+.sidebar { border-right: 1px solid var(--border); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
+.sidebar-head { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 10px; }
+.sidebar-head .label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; }
+.sb-list { list-style: none; margin: 0; padding: 4px 8px; overflow-y: auto; flex: 1; }
+.sb-item { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 4px 10px; align-items: center; text-align: left; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius); background: none; cursor: pointer; margin-bottom: 2px; }
+.sb-item:hover { background: var(--hover); }
+.sb-item[aria-current="true"] { background: var(--panel-2); border-color: var(--border-strong); }
+.sb-item .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-item .cost { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.sb-item .sub { grid-column: 2 / -1; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-empty { padding: 16px 12px; color: var(--faint); font-size: 13px; }
+.sidebar-foot { border-top: 1px solid var(--border); padding: 8px; }
+.nav-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
+.nav-btn:hover, .nav-btn[aria-current="true"] { background: var(--hover); color: var(--text); }
+
+main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.main-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.banner.offline { background: var(--danger-soft); color: var(--text); border-color: var(--danger); }
+.banner.offline strong { color: var(--danger-strong); }
+.approvals { border-bottom: 2px solid var(--warn); background: var(--warn-soft); max-height: 36vh; overflow-y: auto; flex: none; }
+.approval { display: flex; align-items: center; gap: 12px; padding: 10px 16px; flex-wrap: wrap; }
+.approval + .approval { border-top: 1px solid var(--border); }
+.approval .what { flex: 1 1 320px; min-width: 0; }
+.approval .what strong { font-family: var(--mono); font-size: 13.5px; word-break: break-all; }
+.approval .ttl { font-size: 12px; color: var(--muted); }
+.approval svg.i { color: var(--warn); width: 20px; height: 20px; }
+
+.sb-header { padding: 14px 20px 0; display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.sb-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sb-title h1 { font-size: 20px; }
+.sb-meta { color: var(--faint); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
+.emergency { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.emergency .elabel { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; margin-right: 4px; }
+.tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin; margin-top: 2px; }
+.tab { padding: 10px 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.tab .count { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+.tab .count.hot { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-strong); }
+.content { padding: 18px 20px 40px; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none; font-weight: 520; }
+.btn:hover { background: var(--hover); }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { background: var(--accent-strong); }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-ink); }
+.btn-danger:hover { background: var(--danger-strong); }
+.btn-danger-outline { border-color: var(--danger); color: var(--danger-strong); background: transparent; }
+.btn-danger-outline:hover { background: var(--danger-soft); }
+.btn-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn-ghost:hover { color: var(--text); background: var(--hover); }
+.btn-sm { height: 28px; padding: 0 9px; font-size: 13px; }
+.btn-lg { height: 38px; padding: 0 14px; }
+.btn-stop { height: 36px; padding: 0 14px; background: var(--danger); border: 1px solid var(--danger); color: #fff; font-weight: 700; letter-spacing: .03em; border-radius: var(--radius-sm); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.btn-stop:hover { background: var(--danger-strong); }
+
+/* Cards & grid */
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.grid-2 { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+@media (max-width: 1100px) { .grid-2 { grid-template-columns: minmax(0,1fr); } }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
+.card + .card { margin-top: 0; }
+.card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; }
+.section { margin-top: 16px; }
+.kv { display: grid; grid-template-columns: 140px minmax(0,1fr); gap: 6px 12px; font-size: 13.5px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
+.tile .k { font-size: 12px; color: var(--muted); }
+.tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .s { font-size: 12px; color: var(--faint); }
+.bar { height: 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.bar.warn > span { background: var(--warn); } .bar.bad > span { background: var(--danger); }
+.spark { width: 100%; height: 44px; display: block; }
+.spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.spark polygon { fill: var(--accent-soft); stroke: none; }
+.empty { text-align: center; padding: 36px 16px; color: var(--muted); }
+.empty h3 { color: var(--text); margin-bottom: 6px; }
+.empty .btn { margin-top: 12px; }
+.callout { border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13.5px; }
+.callout.warn { border-left-color: var(--warn); }
+.callout.bad { border-left-color: var(--danger); }
+
+/* Badges */
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border-strong); color: var(--muted); background: var(--panel-2); white-space: nowrap; text-transform: none; }
+.sev { text-transform: uppercase; letter-spacing: .03em; font-size: 10.5px; }
+.sev-info { color: var(--sev-info); border-color: color-mix(in srgb, var(--sev-info) 50%, transparent); }
+.sev-low { color: var(--sev-low); border-color: color-mix(in srgb, var(--sev-low) 50%, transparent); background: color-mix(in srgb, var(--sev-low) 10%, transparent); }
+.sev-medium { color: var(--sev-medium); border-color: color-mix(in srgb, var(--sev-medium) 55%, transparent); background: color-mix(in srgb, var(--sev-medium) 12%, transparent); }
+.sev-high { color: var(--sev-high); border-color: color-mix(in srgb, var(--sev-high) 60%, transparent); background: color-mix(in srgb, var(--sev-high) 13%, transparent); }
+.sev-critical { color: #fff; border-color: var(--sev-critical); background: var(--sev-critical); }
+.st-working { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: var(--ok-soft); }
+.st-partial { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
+.st-needs_admin { color: var(--sev-low); border-color: color-mix(in srgb, var(--sev-low) 50%, transparent); }
+.st-unsupported { color: var(--faint); border-style: dashed; background: transparent; }
+.status-pill { text-transform: capitalize; }
+.status-running { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: var(--ok-soft); }
+.status-paused { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
+.status-created { color: var(--sev-low); }
+.res-denied, .res-blocked, .res-error { color: var(--danger-strong); border-color: color-mix(in srgb, var(--danger) 50%, transparent); background: var(--danger-soft); }
+.res-pending { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.res-ok { color: var(--muted); }
+.tone-danger { color: var(--danger-strong); font-weight: 600; } .tone-blocked { color: var(--danger-strong); } .tone-warning { color: var(--warn); } .tone-info { color: var(--muted); }
+td.what { white-space: normal; min-width: 320px; line-height: 1.4; }
+.badge-ai { color: var(--accent-strong); border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: var(--accent-soft); }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; background: var(--panel-2); position: sticky; top: 0; z-index: 1; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--hover); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.trunc { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.expand-row td { background: var(--bg-2); }
+tr.hl td { background: color-mix(in srgb, var(--warn) 14%, transparent) !important; }
+pre.json { margin: 0; padding: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.hash { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+
+/* Forms */
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field > label, .field > .flabel, fieldset > legend { font-size: 13px; font-weight: 560; color: var(--text); }
+.field .hint { font-size: 12px; color: var(--faint); }
+.field .err { font-size: 12.5px; color: var(--danger-strong); min-height: 0; }
+.input, select.input, textarea.input { width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
+textarea.input { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; line-height: 1.45; }
+.input:focus-visible { box-shadow: none; border-color: var(--accent-strong); outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 0; }
+.input[aria-invalid="true"] { border-color: var(--danger); }
+.form-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset > legend { padding: 0; margin-bottom: 6px; }
+.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; flex-wrap: wrap; }
+.seg label { position: relative; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: block; padding: 7px 12px; cursor: pointer; color: var(--muted); border-right: 1px solid var(--border); }
+.seg label:last-child span { border-right: 0; }
+.seg input:checked + span { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.seg input:focus-visible + span { box-shadow: inset 0 0 0 2px var(--accent-strong); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border-strong); font-family: var(--mono); font-size: 12px; }
+.chip button { width: 20px; height: 20px; border-radius: 50%; border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.chip button:hover { background: var(--hover); color: var(--text); }
+.chip button svg { width: 12px; height: 12px; }
+.chip-suggest { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px dashed var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+.chip-suggest:hover { color: var(--accent-strong); border-color: var(--accent); }
+.chip-suggest svg { width: 12px; height: 12px; }
+.grant-row { display: grid; grid-template-columns: minmax(0,1fr) 130px auto; gap: 8px; align-items: start; }
+.agent-opts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.agent-opt { position: relative; }
+.agent-opt input { position: absolute; opacity: 0; }
+.agent-opt .box { display: block; height: 100%; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); cursor: pointer; background: var(--bg); }
+.agent-opt .box strong { display: block; font-weight: 600; }
+.agent-opt .box small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.agent-opt input:checked + .box { border-color: var(--accent); background: var(--accent-soft); }
+.agent-opt input:focus-visible + .box { box-shadow: var(--focus); }
+.agent-opt input:disabled + .box { opacity: .5; cursor: not-allowed; }
+details.adv { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); }
+details.adv > summary { cursor: pointer; padding: 10px 12px; font-weight: 560; list-style: none; display: flex; align-items: center; gap: 8px; }
+details.adv > summary::-webkit-details-marker { display: none; }
+details.adv > summary svg { transition: transform .15s; }
+details.adv[open] > summary svg { transform: rotate(90deg); }
+details.adv > .adv-body { padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 14px; }
+
+/* Dialog */
+dialog { border: 1px solid var(--border-strong); border-radius: 12px; background: var(--panel); color: var(--text); padding: 0; width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-shadow: var(--shadow); }
+dialog.wide { width: min(860px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgba(5,7,10,.62); }
+.dlg-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; flex-wrap: wrap; }
+.dlg-sticky { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--border); padding: 12px 22px; margin: 0 -22px -20px; }
+
+/* Toasts */
+#toasts, .dlg-toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; width: min(400px, calc(100vw - 32px)); }
+.dlg-toasts { top: 16px; bottom: auto; }
+.toast { background: var(--panel); border: 1px solid var(--border-strong); border-left: 4px solid var(--accent); border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow); display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; animation: tin .18s ease-out; }
+.toast.error { border-left-color: var(--danger); } .toast.warn { border-left-color: var(--warn); }
+.toast.alert-critical { border-left-color: var(--sev-critical); } .toast.alert-high { border-left-color: var(--sev-high); }
+.toast strong { font-weight: 600; }
+.toast .msg { grid-column: 1; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.toast .fix { grid-column: 1; font-size: 13px; }
+.toast .x { grid-row: 1; grid-column: 2; }
+@keyframes tin { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Feeds, tree, terminal, timeline */
+.feed { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.feed li { display: grid; grid-template-columns: 78px 22px minmax(90px, 150px) minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.feed li:last-child { border-bottom: 0; }
+.feed .t { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
+.feed .sbn { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.feed .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat { color: var(--muted); display: inline-flex; }
+.cat-alert { color: var(--sev-high); } .cat-approval { color: var(--warn); } .cat-network, .cat-dns { color: var(--sev-low); } .cat-control { color: var(--danger-strong); }
+.tree { font-size: 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.proc { display: grid; grid-template-columns: minmax(0, 1fr) 80px 80px 130px 90px; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); align-items: center; }
+.proc:last-child { border-bottom: 0; }
+.proc.head { color: var(--muted); font-size: 12px; font-weight: 600; background: var(--panel-2); }
+.proc .pname { display: flex; flex-direction: column; min-width: 0; }
+.proc .pname b { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.proc .pname .cmd { font-family: var(--mono); font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc.exited { color: var(--muted); }
+.tree-guide { border-left: 1px solid var(--border-strong); }
+.term { background: #0a0c0f; color: #d6dae0; font: 12.5px/1.5 var(--mono); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; height: calc(100vh - 330px); min-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.term .ln { display: block; }
+.term .ln.err { color: #ff9b94; }
+.term .ln .ts { color: #59616d; user-select: none; margin-right: 10px; }
+.tl-min { margin-top: 14px; }
+.tl-min > h4 { position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 1; font-variant-numeric: tabular-nums; }
+.tl-list { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border); }
+.tl-item { position: relative; display: grid; grid-template-columns: 70px 22px minmax(0,1fr) auto; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm); align-items: start; font-size: 13px; }
+.tl-item::before { content: ""; position: absolute; left: -20px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
+.tl-item.sev-dot-medium::before { background: var(--sev-medium); } .tl-item.sev-dot-high::before { background: var(--sev-high); } .tl-item.sev-dot-critical::before { background: var(--sev-critical); }
+.tl-item.hl { background: color-mix(in srgb, var(--warn) 16%, transparent); outline: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); }
+.tl-item.alertself { background: var(--danger-soft); }
+.tl-item .t { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.tl-item .txt { overflow-wrap: anywhere; }
+.tl-item .meta { font-size: 12px; color: var(--faint); }
+.alert-card { display: grid; grid-template-columns: 4px minmax(0,1fr); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.alert-card + .alert-card { margin-top: 10px; }
+.alert-card .strip { background: var(--sev-info); }
+.alert-card .strip.sev-bg-low { background: var(--sev-low); } .alert-card .strip.sev-bg-medium { background: var(--sev-medium); } .alert-card .strip.sev-bg-high { background: var(--sev-high); } .alert-card .strip.sev-bg-critical { background: var(--sev-critical); }
+.alert-card .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.alert-card .title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.alert-card .expl { font-size: 14px; overflow-wrap: anywhere; }
+.alert-card .rec { font-size: 13.5px; overflow-wrap: anywhere; }
+.alert-card .rec b { color: var(--accent-strong); font-weight: 600; }
+.alert-card .meta { font-size: 12px; color: var(--faint); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.alert-card.unseen { border-color: var(--border-strong); }
+.crumbs { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.crumbs button { background: none; border: 0; color: var(--accent-strong); cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.crumbs .sep { color: var(--faint); }
+.file-row { display: grid; grid-template-columns: 22px minmax(0,1fr) 90px 170px; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); align-items: center; font-size: 13px; }
+.file-row:last-child { border-bottom: 0; }
+.file-row button.link { background: none; border: 0; color: var(--accent-strong); cursor: pointer; text-align: left; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toolbar { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.toolbar .field { min-width: 150px; }
+.verify-ok { color: var(--ok); font-weight: 600; } .verify-bad { color: var(--danger-strong); font-weight: 600; }
+.cap-area { margin-top: 14px; }
+.cap-row { display: grid; grid-template-columns: minmax(160px, 260px) 120px minmax(0,1fr); gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--border); align-items: start; font-size: 13.5px; }
+.cap-row:last-child { border-bottom: 0; }
+.cap-row.unsupported { color: var(--faint); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+@media (max-width: 820px) {
+  #app { grid-template-columns: 1fr; grid-template-rows: 56px auto auto; height: auto; min-height: 100vh; }
+  main, .main-scroll { overflow: visible; }
+  .term { height: 60vh; }
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 34vh; }
+  .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .sbn { display: none; }
+  .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
+  .cap-row { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand" id="brand"></div>
+    <div class="pills" id="pills" aria-label="System status"></div>
+    <button type="button" class="btn-stop" id="stopAll"></button>
+  </header>
+  <aside class="sidebar" aria-label="Sandboxes">
+    <div class="sidebar-head">
+      <div class="label" id="sbLabel">Sandboxes</div>
+      <button type="button" class="btn btn-primary btn-lg" id="newSb"></button>
+    </div>
+    <ul class="sb-list" id="sbList" aria-labelledby="sbLabel"></ul>
+    <div class="sidebar-foot"><button type="button" class="nav-btn" id="navSystem"></button></div>
+  </aside>
+  <main>
+    <div id="offline"></div>
+    <div id="approvals" role="region" aria-label="Pending network approval requests" aria-live="polite"></div>
+    <div id="header"></div>
+    <div class="main-scroll" id="scroll"><div class="content" id="content"></div></div>
+  </main>
+</div>
+<dialog id="dlg" aria-modal="true"></dialog>
+<div id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+<script>
+'use strict';
+(() => {
+// ---------------------------------------------------------------- constants
+const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
+const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control'];
+const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
+const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
+const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
+const CAP_LABEL = { working: 'Working', partial: 'Partial', needs_admin: 'Needs admin', unsupported: 'Unsupported' };
+const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-sonnet-4-6', 'claude-haiku-4-5'];
+const DEFAULT_MODEL = 'claude-opus-5-5';
+const ALLOW_SUGGEST = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com', 'githubusercontent.com', 'crates.io', 'nuget.org'];
+const BLOCK_SUGGEST = ['pastebin.com', 'transfer.sh', 'webhook.site', 'ngrok.io'];
+const NET_MODES = [['ask', 'Ask me'], ['allowlist', 'Allowlist only'], ['blocklist', 'Blocklist']];
+const NET_MODE_HELP = {
+  ask: 'Domains on the allow list connect, blocked ones are refused, and anything else waits for you to decide.',
+  allowlist: 'Only domains on the allow list can be reached. Everything else is refused without asking.',
+  blocklist: 'Everything is allowed except domains on the block list. Least strict.'
+};
+const ANALYZER_MODES = [
+  ['alert_only', 'Alert only', 'Raise alerts, never act on its own.'],
+  ['suspend_on_high', 'Pause on high', 'Pause the sandbox when a high or critical alert is raised.'],
+  ['terminate_on_critical', 'Terminate on critical', 'Terminate the sandbox when a critical alert is raised.']
+];
+const TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['processes', 'Processes'], ['terminal', 'Terminal'], ['files', 'Files'], ['network', 'Network'], ['usage', 'API usage'], ['alerts', 'Alerts'], ['audit', 'Audit'], ['timeline', 'Timeline']];
+const FEED_CAP = 500;
+const LS_SEEN = 'agentwarden.alertsSeenSeq';
+
+// ---------------------------------------------------------------- state (single object)
+const S = {
+  online: null,            // null = unknown, true/false
+  unauth: false,           // true after any 401: the session is not authorised (C1)
+  live: { syncing: false, queue: [], incomplete: 0 }, // SSE gap/lag backfill state (C4)
+  status: null,            // /api/status
+  sandboxes: [],
+  sbLoaded: false,
+  selectedId: null,
+  view: 'sandbox',         // 'sandbox' | 'system'
+  tab: 'overview',
+  agents: null,            // /api/agents/detect
+  approvals: [],           // with _recv timestamp
+  alerts: [],              // newest first
+  alertsSeenSeq: Number(localStorage.getItem(LS_SEEN) || 0),
+  maxSeq: 0,
+  sse: 'connecting',
+  es: null, sseBackoff: 1000,
+  feed: { items: [], paused: false, buffer: [], onlySelected: false, category: '' },
+  cache: {},               // sandbox id -> per-sandbox event cache
+  hist: {},                // sandbox id -> [{t, mem, cpu}]
+  verify: null,            // /api/audit/verify result
+  audit: { rows: [], filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, version: 0 },
+  timeline: { sandbox: '', events: [], evidence: new Set(), alert: null, loading: false, version: 0, key: '' },
+  files: {},               // sandbox id -> {path, entries, error, loading}
+  analyzerCfg: null,
+  showExited: true,
+};
+const mounted = { key: '', tab: null, el: null };
+
+// ---------------------------------------------------------------- DOM helpers (never innerHTML with data)
+const $ = (sel, root = document) => root.querySelector(sel);
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  let value;
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'value') value = v;
+      else if (k === 'checked') el.checked = !!v;
+      else if (k === 'key') el._key = String(v);
+      else if (k.startsWith('on') && typeof v === 'function') { const t = k.slice(2); (el._on || (el._on = {}))[t] = v; el.addEventListener(t, dispatchOn); }
+      else if (k === 'dataset') Object.assign(el.dataset, v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  add(el, kids);
+  if (value !== undefined) el.value = value;
+  return el;
+}
+function add(el, kids) {
+  for (const k of kids.flat(Infinity)) {
+    if (k == null || k === false) continue;
+    el.append(k instanceof Node ? k : String(k));
+  }
+  return el;
+}
+// Event handlers are looked up on the element when the event fires, so morph() can hand a kept
+// node the fresh handler (with fresh data) without re-registering listeners.
+function dispatchOn(ev) { const f = this._on && this._on[ev.type]; if (f) return f.call(this, ev); }
+// Patch the live node `a` to look like the freshly built node `b`, keeping `a` (and so any pending
+// click, hover or text selection on it) whenever the tag and key match. Returns the node to keep.
+// Never uses innerHTML: it only copies attributes, text and handlers.
+const FORM_TAGS = new Set(['INPUT', 'SELECT', 'TEXTAREA', 'DIALOG']);
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName || a._key !== b._key) return b;
+  if (a.nodeType === 3 || a.nodeType === 8) { if (a.data !== b.data) a.data = b.data; return a; }
+  if (a.nodeType !== 1) return b;
+  if (FORM_TAGS.has(a.nodeName)) return a === document.activeElement ? a : b;
+  for (const at of [...a.attributes]) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+  for (const at of b.attributes) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+  if (b._on) { for (const t of Object.keys(b._on)) a.addEventListener(t, dispatchOn); }
+  a._on = b._on;
+  morphChildren(a, b);
+  return a;
+}
+function morphChildren(a, b) {
+  const olds = [...a.childNodes], news = [...b.childNodes];
+  const keyed = new Map(), unkeyed = [];
+  for (const o of olds) { if (o._key != null) keyed.set(o._key, o); else unkeyed.push(o); }
+  let u = 0;
+  const result = news.map(n => {
+    let o = null;
+    if (n._key != null) { o = keyed.get(n._key) || null; if (o) keyed.delete(n._key); }
+    else if (u < unkeyed.length) o = unkeyed[u++];
+    return o ? morph(o, n) : n;
+  });
+  const keep = new Set(result);
+  for (const o of olds) if (!keep.has(o) && o.parentNode === a) o.remove();
+  result.forEach((r, i) => { const cur = a.childNodes[i]; if (cur !== r) a.insertBefore(r, cur || null); });
+}
+/** Update `container` in place so its children match `kids` (nodes/strings/arrays). */
+function patch(container, ...kids) {
+  const tmp = document.createElement('div');
+  add(tmp, kids);
+  preserveFocus(container, () => morphChildren(container, tmp));
+}
+function slot(root, name, ...kids) {
+  const el = root && root.querySelector(`[data-slot="${name}"]`);
+  if (!el) return;
+  patch(el, kids);
+}
+// While a mouse/pen/touch button is held, hold back re-renders and run them once the click has
+// been dispatched, so a poll or live event can never swap a button out between mousedown and mouseup.
+let ptrHeld = false, ptrTimer = null;
+const deferredRenders = new Set();
+function releasePtr() { ptrHeld = false; clearTimeout(ptrTimer); const fns = [...deferredRenders]; deferredRenders.clear(); fns.forEach(f => f()); }
+document.addEventListener('pointerdown', () => { ptrHeld = true; clearTimeout(ptrTimer); ptrTimer = setTimeout(releasePtr, 5000); }, true);
+document.addEventListener('pointerup', () => setTimeout(releasePtr, 0), true);
+document.addEventListener('pointercancel', releasePtr, true);
+window.addEventListener('blur', releasePtr);
+// The click itself is dispatched after pointerup: by then its target is fixed, so the click's own
+// handlers render at once (capture phase lifts the hold) and anything held back runs right after them.
+window.addEventListener('click', () => { if (ptrHeld) { ptrHeld = false; clearTimeout(ptrTimer); } }, true);
+window.addEventListener('click', () => { if (deferredRenders.size) releasePtr(); });
+const gated = fn => { const g = () => { if (ptrHeld) { deferredRenders.add(g); return; } deferredRenders.delete(g); fn(); }; return g; };
+function preserveFocus(container, fn) {
+  const a = document.activeElement;
+  const key = a && container.contains(a) ? a.dataset.fkey : null;
+  let sel = null;
+  try { if (key && typeof a.selectionStart === 'number') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { /* not a text control */ }
+  fn();
+  if (!key) return;
+  const n = container.querySelector(`[data-fkey="${CSS.escape(key)}"]`);
+  if (!n) return;
+  if (n !== document.activeElement) n.focus({ preventScroll: true });
+  if (sel && n !== a) try { n.setSelectionRange(sel[0], sel[1], sel[2] || 'none'); } catch { /* not a text control */ }
+}
+const NS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+  shield: ['M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z', 'M9 12l2 2 4-4'],
+  plus: ['M12 5v14M5 12h14'],
+  play: ['M7 5l12 7-12 7V5z'],
+  pause: ['M8 5v14M16 5v14'],
+  stop: ['M6 6h12v12H6z'],
+  netoff: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M3 12h18', 'M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z', 'M4 4l16 16'],
+  globe: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M3 12h18', 'M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z'],
+  lock: ['M6 11h12v9H6z', 'M9 11V8a3 3 0 0 1 6 0v3'],
+  unlock: ['M6 11h12v9H6z', 'M9 11V8a3 3 0 0 1 5.8-1'],
+  camera: ['M4 8h4l2-3h4l2 3h4v11H4z', 'M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0z'],
+  trash: ['M4 7h16', 'M10 11v6M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
+  download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+  folder: ['M3 6h6l2 2h10v11H3z'],
+  file: ['M6 3h8l4 4v14H6z', 'M14 3v4h4'],
+  terminal: ['M4 5h16v14H4z', 'M8 10l3 2-3 2', 'M13 15h4'],
+  cpu: ['M7 7h10v10H7z', 'M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4'],
+  dns: ['M4 5h16v5H4z', 'M4 14h16v5H4z', 'M8 7.5h.01M8 16.5h.01'],
+  api: ['M13 3L5 14h6l-1 7 8-11h-6l1-7z'],
+  alert: ['M12 4l9 16H3z', 'M12 10v4', 'M12 17h.01'],
+  approval: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6', 'M12 17h.01'],
+  policy: ['M4 6h16M4 12h16M4 18h16', 'M15 4v4M8 10v4M17 16v4'],
+  sandbox: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M4 7.5l8 4.5 8-4.5', 'M12 12v9'],
+  power: ['M12 3v9', 'M6.5 6.5a8 8 0 1 0 11 0'],
+  refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
+  search: ['M17 11a6 6 0 1 1-12 0a6 6 0 1 1 12 0z', 'M20 20l-4.5-4.5'],
+  chevron: ['M9 6l6 6-6 6'],
+  check: ['M5 12l5 5 9-10'],
+  x: ['M6 6l12 12M18 6L6 18'],
+  restore: ['M4 12a8 8 0 1 0 2.3-5.7', 'M4 4v5h5'],
+  settings: ['M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z', 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'],
+  link: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'],
+  activity: ['M3 12h4l3-8 4 16 3-8h4'],
+  clock: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M12 7v5l3 2'],
+  dollar: ['M12 3v18', 'M16 7h-6a2.5 2.5 0 0 0 0 5h4a2.5 2.5 0 0 1 0 5H7'],
+  list: ['M8 6h12M8 12h12M8 18h12', 'M4 6h.01M4 12h.01M4 18h.01'],
+  eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z', 'M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z'],
+};
+const CAT_ICON = { filesystem: 'file', process: 'cpu', terminal: 'terminal', network: 'globe', dns: 'dns', api: 'api', sandbox: 'sandbox', policy: 'policy', approval: 'approval', alert: 'alert', control: 'power' };
+function icon(name, cls) {
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', 'i' + (cls ? ' ' + cls : ''));
+  for (const d of ICONS[name] || ICONS.list) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p); }
+  return svg;
+}
+function catIcon(cat) {
+  const c = CATS.includes(cat) ? cat : 'control';
+  return h('span', { class: 'cat cat-' + c, title: c }, icon(CAT_ICON[c] || 'list'));
+}
+function spark(values, max) {
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'spark'); svg.setAttribute('viewBox', '0 0 100 40'); svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const vals = values.length ? values : [0];
+  const m = Math.max(max || 0, ...vals, 1e-9);
+  const n = Math.max(vals.length - 1, 1);
+  const pts = vals.map((v, i) => `${(i / n * 100).toFixed(2)},${(38 - (v / m) * 34).toFixed(2)}`);
+  const poly = document.createElementNS(NS, 'polygon'); poly.setAttribute('points', `0,40 ${pts.join(' ')} 100,40`);
+  const line = document.createElementNS(NS, 'polyline'); line.setAttribute('points', pts.join(' '));
+  svg.append(poly, line);
+  return svg;
+}
+
+// ---------------------------------------------------------------- formatting
+const pick = (v, list, dflt) => list.includes(v) ? v : dflt;
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + ' ' + u[i];
+}
+const fmtCost = n => '$' + (Number(n) || 0).toFixed(4);
+const fmtNum = n => (Number(n) || 0).toLocaleString();
+function fmtTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleTimeString(); }
+function fmtDateTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleString(); }
+function fmtDur(ms) {
+  if (ms == null || ms === '') return '—'; ms = Number(ms);
+  if (!isFinite(ms)) return '—';
+  if (ms < 1000) return Math.round(ms) + ' ms';
+  if (ms < 60000) return (ms / 1000).toFixed(1) + ' s';
+  const m = Math.floor(ms / 60000); return m + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+}
+function fmtAgo(ts) {
+  const d = new Date(ts); if (isNaN(d)) return '—';
+  const s = Math.round((Date.now() - d) / 1000);
+  if (s < 5) return 'just now'; if (s < 60) return s + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago'; return d.toLocaleDateString();
+}
+function base(p) { if (!p) return ''; const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return s.slice(i + 1) || s; }
+function trunc(s, n) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function qs(o) { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== '' && v != null) p.set(k, v); return p.toString(); }
+const sevBadge = s => { const v = pick(s, SEVS, 'info'); return h('span', { class: 'badge sev sev-' + v }, v); };
+const resBadge = r => { const v = pick(r, RESULTS, 'ok'); return h('span', { class: 'badge res-' + v }, v); };
+const statusBadge = s => { const v = pick(s, SB_STATUSES, 'created'); return h('span', { class: 'badge status-pill status-' + v }, v); };
+function sbById(id) { return S.sandboxes.find(s => s.id === id) || null; }
+function sbName(id) { if (!id) return 'System'; const s = sbById(id); return s ? s.name : id; }
+const selected = () => sbById(S.selectedId);
+const isActive = sb => sb && (sb.status === 'running' || sb.status === 'paused');
+function hostPort(n) { if (!n || !n.host) return ''; return n.host + (n.port ? ':' + n.port : ''); }
+function details(e) { return e && e.details && typeof e.details === 'object' ? e.details : {}; }
+
+/** Plain-language sentence for an event. The daemon sends one with every event (`summary`,
+ *  computed by warden-core's humanize module); describeLocal is the fallback. Text only, never HTML. */
+function describe(e) { return e && typeof e.summary === 'string' && e.summary ? e.summary : describeLocal(e); }
+function toneClass(e) { const t = e && e.tone; return 'tone-' + (['ok', 'info', 'blocked', 'warning', 'danger'].includes(t) ? t : 'ok'); }
+function describeLocal(e) {
+  const d = details(e), p = e.process || {}, n = e.network || {};
+  const img = base(p.image || e.resource) || 'process';
+  const res = e.resource || '';
+  const hp = hostPort(n) || res;
+  const tail = (e.result && e.result !== 'ok') ? ` (${e.result})` : '';
+  switch (e.action) {
+    case 'process.start': return `Started ${img}${p.pid != null ? ' (pid ' + p.pid + ')' : ''}${p.cmdline ? ': ' + trunc(p.cmdline, 160) : ''}`;
+    case 'process.exit': { const c = exitCode(d); return `${img}${p.pid != null ? ' (pid ' + p.pid + ')' : ''} exited${c != null ? ' with code ' + c : ''}`; }
+    case 'terminal.output': return String(d.line ?? '');
+    case 'file.create': return `Created ${res}${tail}`;
+    case 'file.modify': return `Modified ${res}${tail}`;
+    case 'file.delete': return `Deleted ${res}${tail}`;
+    case 'file.rename': return `Renamed ${res}${tail}`;
+    case 'file.access': return `Accessed ${res}${tail}`;
+    case 'network.connect': return `Connected to ${hp}${tail}`;
+    case 'network.close': return `Closed connection to ${hp} (${fmtBytes(n.bytes_out)} out, ${fmtBytes(n.bytes_in)} in${d.duration_ms != null ? ', ' + fmtDur(d.duration_ms) : ''})`;
+    case 'network.blocked': return `Blocked connection to ${hp}${d.reason ? ': ' + d.reason : ''}`;
+    case 'network.http': return `HTTP ${d.method || ''} ${hp}${typeof d.path === 'string' && d.path ? trunc(d.path, 160) : ''}`.replace(/\s+/g, ' ');
+    case 'network.disconnect': return 'Network disconnected: all connections refused';
+    case 'network.reconnect': return 'Network reconnected (the network rules still apply)';
+    case 'dns.resolve': return `Looked up ${n.host || res}${Array.isArray(d.ips) && d.ips.length ? ' → ' + d.ips.slice(0, 4).join(', ') : ''}${tail}`;
+    case 'approval.requested': return `Asked for permission to reach ${hp}`;
+    case 'approval.decided': return `Network request to ${hp} was ${d.allow === true ? 'allowed' : d.allow === false ? 'blocked' : 'decided'}${d.remember ? ' (remembered)' : ''}`;
+    case 'api.request': return `AI request${d.model ? ' to ' + d.model : ''}`;
+    case 'api.response': return `AI reply from ${d.model || 'model'}: ${fmtNum(d.input_tokens)} in / ${fmtNum(d.output_tokens)} out tokens, ${fmtCost(d.cost_usd)}`;
+    case 'api.blocked': return `AI request blocked${d.reason ? ': ' + d.reason : ''}`;
+    case 'api.redaction': {
+      // details.redacted is a map of secret kind -> count (gateway.rs).
+      const r = d.redacted && typeof d.redacted === 'object' && !Array.isArray(d.redacted) ? d.redacted : {};
+      const kinds = Object.keys(r);
+      const total = kinds.reduce((s, k) => s + (Number(r[k]) || 0), 0);
+      return `Removed ${total || 'some'} secret${total === 1 ? '' : 's'} from an AI request${kinds.length ? ' (' + kinds.map(k => `${k} ×${fmtNum(r[k])}`).join(', ') + ')' : ''}${r.provider_key ? '. The stored Anthropic API key itself appeared in the prompt' : ''}`;
+    }
+    case 'api.auth_failed': return 'An AI request used an invalid sandbox token';
+    case 'policy.update': return 'Sandbox rules were changed';
+    case 'policy.update_failed': return `Couldn't apply the new folder access${d.error ? ': ' + d.error : ''}`;
+    case 'approval.flood': return `Refused a request to reach ${hp}: ${d.pending != null ? d.pending + ' requests are' : 'too many requests are'} already waiting for your decision`;
+    case 'policy.limit': return `Hit a resource limit${d.limit ? ': ' + d.limit : res ? ': ' + res : ''}`;
+    case 'alert.raised': return String(d.title || 'Security alert');
+    case 'monitor.error': return `Monitoring problem${d.path ? ' for ' + d.path : d.pipe ? ' on ' + d.pipe : ''}${d.error ? ': ' + d.error : ''}`;
+    // Daemon, settings and audit-log events (main.rs, api.rs, warden-core audit.rs).
+    case 'daemon.start': return `AgentWarden started${d.version ? ' (version ' + d.version + ')' : ''}${d.audit_chain_ok === false ? '. WARNING: the audit log failed its integrity check' + (d.audit_problem ? ': ' + d.audit_problem : '') : ''}`;
+    case 'daemon.stop': return 'AgentWarden stopped';
+    case 'settings.api_key': return d.stored ? `AI API key saved${d.protection ? ', encrypted with ' + d.protection : ''}` : 'AI API key removed';
+    case 'analyzer.online': return 'Security analyst connected';
+    case 'analyzer.config': return `Security analyst settings changed${d.mode ? ' (mode: ' + d.mode + (d.ai_enabled === false ? ', AI review off' : '') + ')' : ''}`;
+    case 'audit.export': return `Audit log exported${d.sandbox ? ' for ' + sbName(d.sandbox) : ''}`;
+    case 'audit.recovered': return `Audit log repaired after an interrupted write${d.repair === 'partial_record_removed' ? `: an incomplete last record (${fmtBytes(d.dropped_bytes)}) was moved to quarantine` : d.repair === 'newline_added' ? ': a missing line ending was added' : ''}`;
+    case 'audit.repair_failed': return `Couldn't repair the audit log's incomplete last record${d.error ? ': ' + d.error : ''}; new records are held in memory`;
+    case 'audit.write_failed': return `WARNING: couldn't write to the audit log${d.error ? ': ' + d.error : ''}. Records from #${d.first_unwritten_seq ?? '?'} are held in memory`;
+    case 'audit.write_recovered': return `Audit log writes recovered${Number(d.dropped_records) > 0 ? `; ${fmtNum(d.dropped_records)} record${Number(d.dropped_records) === 1 ? ' was' : 's were'} lost` : '; all delayed records were written'}`;
+    case 'audit.head_mismatch': return `WARNING: the audit log does not match its saved checkpoint${d.problem ? ': ' + d.problem : ''}`;
+    case 'audit.head_missing': return 'The audit log has no saved checkpoint yet (first start of this version); earlier truncation cannot be detected';
+    default: {
+      if (e.action && e.action.startsWith('sandbox.')) {
+        const verb = { create: 'Sandbox created', start: 'Agent started', exited: 'Agent exited', pause: 'Sandbox paused', resume: 'Sandbox resumed', terminate: 'Agent terminated', destroy: 'Sandbox destroyed', snapshot: 'Snapshot taken', restore: 'Snapshot restored', revoke: 'Permissions revoked' }[e.action.slice(8)];
+        if (verb) return verb + (d.reason ? ': ' + d.reason : d.label ? ': ' + d.label : '');
+      }
+      return `${e.action || e.category || 'event'}${res ? ' ' + res : ''}${tail}`;
+    }
+  }
+}
+function exitCode(d) { const v = d.exit_code ?? d.code ?? d.exit_status; return v == null ? null : v; }
+
+// ---------------------------------------------------------------- API
+class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+async function api(method, path, body) {
+  // After a 401 nothing is sent again until the page is reloaded (see setUnauthorized).
+  if (S.unauth) throw new ApiError(401, 'This browser session is not authorised to use AgentWarden.');
+  const init = { method, headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' };
+  if (method !== 'GET') {
+    init.headers['X-Warden'] = '1';
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body ?? {});
+  }
+  let res;
+  try { res = await fetch(path, init); } catch (_) { setOnline(false); throw new ApiError(0, 'The AgentWarden service could not be reached.'); }
+  setOnline(true);
+  if (res.status === 401) { setUnauthorized(); throw new ApiError(401, 'This browser session is not authorised to use AgentWarden.'); }
+  const text = await res.text();
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch (_) { data = null; } }
+  if (!res.ok) {
+    const msg = (data && typeof data.error === 'string' && data.error) || (text && text.length < 300 ? text : '') || res.statusText || ('HTTP ' + res.status);
+    throw new ApiError(res.status, msg);
+  }
+  return data;
+}
+function fixFor(err) {
+  if (err.status === 0) return 'Check that the AgentWarden service (wardend) is running on this PC, then try again.';
+  if (err.status === 403) return 'The service refused the request as a safety precaution. Reload this page and try again.';
+  if (err.status === 404) return 'It may already have been removed. The list has been refreshed.';
+  if (err.status === 409) return 'The sandbox is not in a state that allows this right now. Wait a moment and try again.';
+  if (err.status === 400 || err.status === 422) return 'The service could not accept these values. Adjust them and try again.';
+  if (err.status === 401) return 'Open AgentWarden from the link printed by the launcher or the wardend console, then reload this page.';
+  if (err.status >= 500) return 'Something went wrong inside the service. Try again; if it keeps happening, check the wardend log in the data folder.';
+  return 'Try again in a moment.';
+}
+async function act(what, fn, okMsg) {
+  try {
+    const r = await fn();
+    if (okMsg) toast('ok', okMsg);
+    return r === undefined ? true : r;
+  } catch (err) {
+    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, fixFor(err)); // 401: the banner explains it
+    if (err.status === 404) refreshSandboxes();
+    return null;
+  }
+}
+// C1: every /api request needs the session cookie set by /auth?t=<token>. Without it the service
+// answers 401. Show one clear banner and stop all polling and the event stream until reload.
+function setUnauthorized() {
+  if (S.unauth) return;
+  S.unauth = true;
+  if (S.es) { S.es.close(); S.es = null; }
+  S.sse = 'stopped'; S.approvals = [];
+  renderApprovals(); renderOffline(); renderPills();
+}
+function setOnline(v) {
+  if (S.online === v) return;
+  const was = S.online;
+  S.online = v;
+  if (!v) { S.approvals = []; renderApprovals(); }
+  renderOffline(); renderPills();
+  if (v && was === false && !S.unauth) { refreshAll(); connectSSE(); }
+}
+
+// ---------------------------------------------------------------- toasts
+function toast(kind, title, msg, fix, opts = {}) {
+  if (kind === 'error' && S.unauth) return; // the "not authorised" banner already explains every failure
+  // A modal dialog sits in the top layer, so while one is open show toasts inside it.
+  const dlg = $('#dlg');
+  let box = $('#toasts');
+  if (dlg.open) {
+    box = dlg.querySelector('.dlg-toasts');
+    if (!box) { box = h('div', { class: 'dlg-toasts', role: 'region', 'aria-label': 'Notifications', 'aria-live': 'polite' }); dlg.append(box); }
+  }
+  while (box.children.length >= 5) box.firstElementChild.remove();
+  const role = kind === 'error' || kind.startsWith('alert') ? 'alert' : 'status';
+  const el = h('div', { class: 'toast ' + kind, role },
+    h('strong', {}, title),
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm x', 'aria-label': 'Dismiss notification', onclick: () => el.remove() }, icon('x')),
+    msg ? h('div', { class: 'msg' }, msg) : null,
+    fix ? h('div', { class: 'fix' }, fix) : null,
+    opts.action ? h('div', { class: 'row', style: 'margin-top:6px' }, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { el.remove(); opts.action.fn(); } }, opts.action.label)) : null);
+  box.append(el);
+  const ms = kind === 'ok' ? 4500 : kind === 'error' ? 14000 : 10000;
+  setTimeout(() => el.remove(), ms);
+}
+
+// ---------------------------------------------------------------- dialogs
+function openDialog(build, wide) {
+  const dlg = $('#dlg');
+  const prev = document.activeElement;
+  dlg.replaceChildren(); dlg.className = wide ? 'wide' : '';
+  return new Promise(resolve => {
+    let done = false;
+    const close = v => {
+      if (done) return; done = true;
+      dlg.close(); dlg.replaceChildren();
+      resolve(v);
+      if (prev && document.contains(prev)) prev.focus();
+    };
+    dlg.append(build(close));
+    dlg.oncancel = ev => { ev.preventDefault(); close(null); };
+    dlg.showModal();
+    const f = dlg.querySelector('[autofocus]') || dlg.querySelector('input,select,textarea,button');
+    if (f) f.focus();
+  });
+}
+function confirmDialog({ title, body, confirm, danger = true }) {
+  return openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(true); } },
+    h('h2', { id: 'dlgTitle' }, title),
+    [].concat(body).map(p => typeof p === 'string' ? h('p', { class: 'muted' }, p) : p),
+    h('div', { class: 'dlg-actions' },
+      h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(false) }, 'Cancel'),
+      h('button', { type: 'submit', class: danger ? 'btn btn-danger' : 'btn btn-primary' }, confirm))));
+}
+function promptDialog({ title, label, value = '', confirm, multiline, hint }) {
+  return openDialog(close => {
+    const id = 'pd' + Math.random().toString(36).slice(2);
+    const inp = multiline ? h('textarea', { class: 'input', id, rows: 5, autofocus: true }, value) : h('input', { class: 'input', id, value, autofocus: true });
+    return h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(inp.value); } },
+      h('h2', {}, title),
+      h('div', { class: 'field' }, h('label', { for: id }, label), inp, hint ? h('div', { class: 'hint' }, hint) : null),
+      h('div', { class: 'dlg-actions' },
+        h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
+        h('button', { type: 'submit', class: 'btn btn-primary' }, confirm)));
+  });
+}
+
+// ---------------------------------------------------------------- polling & data
+function loop(fn, interval) {
+  const tick = async () => {
+    if (S.unauth) return; // stopped until the page is reloaded
+    try { await fn(); } catch (_) { /* surfaced via offline banner */ }
+    if (S.unauth) return;
+    setTimeout(tick, typeof interval === 'function' ? interval() : interval);
+  };
+  tick();
+}
+async function pollStatus() {
+  try { S.status = await api('GET', '/api/status'); } catch (_) { /* offline handled */ }
+  renderPills(); renderStopAll();
+  if (S.view === 'system' || S.tab === 'alerts') updateMounted();
+}
+async function refreshSandboxes() {
+  if (S.online === false) return;
+  let list;
+  try { list = await api('GET', '/api/sandboxes'); } catch (_) { return; }
+  if (!Array.isArray(list)) return;
+  S.sandboxes = list.slice().sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
+  const firstLoad = !S.sbLoaded;
+  S.sbLoaded = true;
+  const now = Date.now();
+  for (const sb of S.sandboxes) {
+    const st = sb.stats || {};
+    const arr = S.hist[sb.id] || (S.hist[sb.id] = []);
+    arr.push({ t: now, mem: Number(st.memory_bytes) || 0, cpu: Number(st.cpu_time_ms) || 0 });
+    if (arr.length > 90) arr.shift();
+  }
+  const before = S.selectedId;
+  if (!S.selectedId || !sbById(S.selectedId)) S.selectedId = S.sandboxes[0] ? S.sandboxes[0].id : null;
+  if (before !== S.selectedId || firstLoad) { remount(); }
+  renderChrome();
+  updateMounted();
+}
+async function pollApprovals() {
+  if (S.online === false) return;
+  let list;
+  try { list = await api('GET', '/api/approvals'); } catch (_) { return; }
+  if (!Array.isArray(list)) return;
+  const now = Date.now();
+  const prevIds = new Set(S.approvals.map(a => a.id));
+  S.approvals = list.map(a => ({ ...a, _recv: now }));
+  const fresh = S.approvals.filter(a => !prevIds.has(a.id));
+  if (fresh.length && document.hidden) document.title = `(${S.approvals.length}) Approval needed · AgentWarden`;
+  if (!S.approvals.length) document.title = 'AgentWarden';
+  renderApprovals();
+  renderPills();
+  if (S.tab === 'network' || S.tab === 'overview') updateMounted();
+}
+async function loadAlerts() {
+  try {
+    const list = await api('GET', '/api/alerts?limit=300');
+    if (Array.isArray(list)) {
+      const seen = new Set(S.alerts.map(a => a.seq));
+      for (const a of list) if (!seen.has(a.seq)) S.alerts.push(a);
+      S.alerts.sort((a, b) => b.seq - a.seq);
+    }
+  } catch (_) { /* offline */ }
+  renderPills(); renderTabs(); updateMounted();
+}
+async function loadInitialFeed() {
+  try {
+    const list = await api('GET', '/api/events?limit=150');
+    if (Array.isArray(list)) {
+      const asc = list.slice().sort((a, b) => a.seq - b.seq);
+      for (const e of asc) ingest(e, true);
+    }
+  } catch (_) { /* offline */ }
+}
+async function verifyAudit(showToast) {
+  try {
+    const v = await api('GET', '/api/audit/verify');
+    S.verify = Object.assign({}, v || {}, { _at: Date.now() });
+    if (showToast) {
+      if (S.verify.ok) toast('ok', 'Audit chain intact', `${fmtNum(S.verify.records)} records verified.`);
+      else toast('error', 'Audit chain is broken', `First bad record: #${S.verify.first_bad_seq ?? '?'}. ${S.verify.reason || ''}`, 'Export the forensic log now and keep a copy; records after this point may have been altered.');
+    }
+  } catch (err) {
+    if (showToast) toast('error', "Couldn't verify the audit log", err.message, fixFor(err));
+  }
+  renderPills();
+  if (S.tab === 'audit') updateMounted();
+}
+function refreshAll() {
+  pollStatus(); refreshSandboxes(); pollApprovals(); loadAlerts();
+  if (S.selectedId && S.cache[S.selectedId]) loadCache(S.selectedId);
+}
+
+// ---------------------------------------------------------------- live events (SSE)
+function connectSSE() {
+  if (S.unauth) return;
+  if (S.es) { S.es.close(); S.es = null; }
+  S.sse = 'connecting'; renderPills();
+  let es;
+  try { es = new EventSource('/api/events/stream'); } catch (_) { scheduleSSE(); return; }
+  S.es = es;
+  es.onopen = () => { S.sse = 'live'; S.sseBackoff = 1000; renderPills(); backfill(); };
+  es.onmessage = m => {
+    let e; try { e = JSON.parse(m.data); } catch (_) { return; }
+    if (e && typeof e.seq === 'number') liveEvent(e);
+  };
+  // C4: the service tells us when this stream fell behind and events were skipped.
+  es.addEventListener('lagged', () => { catchUp(false); });
+  es.onerror = () => {
+    if (S.unauth) { es.close(); if (S.es === es) S.es = null; return; }
+    S.sse = 'reconnecting'; renderPills();
+    if (es.readyState === EventSource.CLOSED) {
+      es.close(); if (S.es === es) S.es = null;
+      // An EventSource hides the HTTP status; ask once so a 401 shows the sign-in banner.
+      pollStatus(); scheduleSSE();
+    }
+  };
+}
+function scheduleSSE() {
+  if (S.unauth) return;
+  const wait = S.sseBackoff; S.sseBackoff = Math.min(S.sseBackoff * 2, 15000);
+  setTimeout(() => { if (!S.es && !S.unauth) connectSSE(); }, wait);
+}
+async function backfill() {
+  if (!S.maxSeq) return;
+  try {
+    // If the daemon started with a fresh audit log, sequence numbers restart: drop local caches.
+    const head = await api('GET', '/api/events?limit=1');
+    if (Array.isArray(head) && (!head.length || head[0].seq < S.maxSeq)) {
+      S.maxSeq = 0; S.feed.items = []; S.feed.buffer = []; S.cache = {}; S.alerts = []; S.live.queue = [];
+      S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
+      await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
+      return;
+    }
+  } catch (_) { return; }
+  catchUp(true);
+}
+/** A live SSE event. Sequence numbers are contiguous, so a jump means events were missed. */
+function liveEvent(e) {
+  const L = S.live;
+  if (L.syncing) { L.queue.push(e); if (L.queue.length > 5000) L.queue.shift(); return; }
+  if (S.maxSeq && e.seq > S.maxSeq + 1) { L.queue.push(e); catchUp(false); return; }
+  ingest(e, false);
+}
+function noteMissing(n) { if (n > 0) { S.live.incomplete += n; renderOffline(); } }
+const CATCHUP_PAGE = 500;
+/**
+ * C3/C4: fetch everything after the last event we have, oldest first, page by page until caught up,
+ * then fold in live events that arrived meanwhile. Queued live events are only an optimisation:
+ * anything dropped from the queue is fetched again by since_seq.
+ */
+async function catchUp(quiet) {
+  const L = S.live;
+  if (L.syncing || S.unauth) return;
+  L.syncing = true;
+  let retry = false;
+  try {
+    for (let pages = 0; pages < 400; pages++) {
+      const from = S.maxSeq;
+      let list;
+      try { list = await api('GET', '/api/events?' + qs({ since_seq: from, limit: CATCHUP_PAGE })); }
+      catch (_) { retry = true; break; }
+      const page = (Array.isArray(list) ? list : []).filter(e => e && typeof e.seq === 'number' && e.seq > from).sort((a, b) => a.seq - b.seq);
+      if (from && page.length && page[0].seq > from + 1) noteMissing(page[0].seq - from - 1); // evicted from the service's memory
+      for (const e of page) ingest(e, quiet);
+      if (page.length >= CATCHUP_PAGE) continue;
+      // Caught up as of this request: add queued live events while they are contiguous.
+      L.queue.sort((a, b) => a.seq - b.seq);
+      while (L.queue.length && L.queue[0].seq <= S.maxSeq + 1) ingest(L.queue.shift(), quiet);
+      if (!L.queue.length) break;
+      if (!page.length) { // the service has nothing between us and the queued events: they are gone
+        noteMissing(L.queue[0].seq - S.maxSeq - 1);
+        while (L.queue.length) ingest(L.queue.shift(), quiet);
+        break;
+      }
+    }
+  } finally {
+    L.syncing = false;
+  }
+  if (retry) setTimeout(() => { if (S.live.queue.length) catchUp(quiet); }, 2000);
+  else if (L.queue.length) catchUp(quiet);
+}
+let sbRefreshTimer = null;
+function ingest(e, quiet) {
+  if (typeof e.seq !== 'number' || e.seq <= S.maxSeq) return;
+  S.maxSeq = e.seq;
+  feedPush(e);
+  if (e.sandbox_id && S.cache[e.sandbox_id]) cacheAdd(S.cache[e.sandbox_id], e);
+  if (e.category === 'alert') {
+    S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
+    if (!quiet && SEV_RANK[e.severity] >= 3) {
+      const d = details(e);
+      toast('alert-' + pick(e.severity, SEVS, 'high'), `${e.severity === 'critical' ? 'Critical' : 'High'} alert in ${sbName(e.sandbox_id)}`, String(d.title || ''), String(d.explanation || ''), { action: { label: 'View evidence', fn: () => showEvidence(e) } });
+    }
+    if (S.view === 'sandbox' && S.tab === 'alerts') markAlertsSeen();
+    renderTabs(); renderSidebar();
+  }
+  if (e.category === 'approval') pollApprovals();
+  if (['sandbox', 'control', 'policy'].includes(e.category)) {
+    clearTimeout(sbRefreshTimer); sbRefreshTimer = setTimeout(refreshSandboxes, 250);
+  }
+  timelinePush(e);
+  invalidate();
+}
+let invTimer = null;
+function invalidate() {
+  if (invTimer) return;
+  invTimer = setTimeout(() => { invTimer = null; renderPills(); updateMounted(); }, 400);
+}
+
+// per-sandbox event cache (processes, files, terminal, network, api)
+async function loadCache(id) {
+  const c = S.cache[id] = { seqs: new Set(), procs: new Map(), files: [], net: [], term: [], api: [], loading: true, termVersion: 0 };
+  const cats = [['process', 1000], ['filesystem', 500], ['terminal', 1000], ['network', 500], ['dns', 300], ['api', 300]];
+  const results = await Promise.allSettled(cats.map(([category, limit]) => api('GET', '/api/events?' + qs({ sandbox: id, category, limit }))));
+  const all = [];
+  for (const r of results) if (r.status === 'fulfilled' && Array.isArray(r.value)) all.push(...r.value);
+  all.sort((a, b) => a.seq - b.seq).forEach(e => cacheAdd(c, e));
+  c.files.sort((a, b) => b.seq - a.seq); c.net.sort((a, b) => b.seq - a.seq); c.api.sort((a, b) => b.seq - a.seq); c.term.sort((a, b) => a.seq - b.seq);
+  c.loading = false; c.termVersion++;
+  if (S.selectedId === id) { if (S.tab === 'terminal') remount(); else updateMounted(); }
+}
+function cacheAdd(c, e) {
+  if (c.seqs.has(e.seq)) return;
+  c.seqs.add(e.seq);
+  switch (e.category) {
+    case 'process': procEvent(c, e); break;
+    case 'filesystem': c.files.unshift(e); if (c.files.length > 1000) c.files.length = 1000; break;
+    case 'terminal': c.term.push(e); if (c.term.length > 5000) c.term.shift(); break;
+    case 'network': case 'dns': c.net.unshift(e); if (c.net.length > 1000) c.net.length = 1000; break;
+    case 'api': c.api.unshift(e); if (c.api.length > 500) c.api.length = 500; break;
+  }
+}
+function procEvent(c, e) {
+  const p = e.process || {};
+  if (p.pid == null) return;
+  if (e.action === 'process.start') {
+    c.procs.set(p.pid, { pid: p.pid, ppid: p.ppid, image: p.image || e.resource || '', cmdline: p.cmdline || '', started: e.ts, running: true, exit: null, ended: null });
+  } else if (e.action === 'process.exit') {
+    const x = c.procs.get(p.pid) || { pid: p.pid, ppid: p.ppid, image: p.image || e.resource || '', cmdline: p.cmdline || '', started: null };
+    x.running = false; x.ended = e.ts; x.exit = exitCode(details(e));
+    c.procs.set(p.pid, x);
+  }
+}
+function ensureCache(id) { if (id && !S.cache[id]) loadCache(id); return id ? S.cache[id] : null; }
+
+// activity feed
+function feedPush(e) {
+  const f = S.feed;
+  if (f.paused) { f.buffer.unshift(e); if (f.buffer.length > FEED_CAP) f.buffer.length = FEED_CAP; updatePauseBtn(); return; }
+  f.items.unshift(e); if (f.items.length > FEED_CAP) f.items.length = FEED_CAP;
+  if (mounted.tab === 'activity' && mounted.el) {
+    const list = mounted.el.querySelector('[data-feed]');
+    if (list && feedPasses(e)) {
+      const empty = list.querySelector('[data-empty]'); if (empty) empty.remove();
+      list.prepend(feedRow(e));
+      while (list.children.length > FEED_CAP) list.lastElementChild.remove();
+    }
+  }
+}
+function feedPasses(e) {
+  if (S.feed.onlySelected && e.sandbox_id !== S.selectedId) return false;
+  if (S.feed.category && e.category !== S.feed.category) return false;
+  return true;
+}
+function feedRow(e) {
+  return h('li', {},
+    h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+    catIcon(e.category),
+    h('span', { class: 'sbn', title: e.sandbox_id || '' }, sbName(e.sandbox_id)),
+    h('span', { class: 'txt ' + toneClass(e), title: describe(e) }, describe(e)),
+    h('span', { class: 'row', style: 'gap:4px;flex-wrap:nowrap' }, e.result && e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
+}
+function updatePauseBtn() {
+  const b = mounted.el && mounted.el.querySelector('[data-pause]');
+  if (!b) return;
+  b.replaceChildren(icon(S.feed.paused ? 'play' : 'pause'), S.feed.paused ? `Resume feed${S.feed.buffer.length ? ' (' + S.feed.buffer.length + ' new)' : ''}` : 'Pause feed');
+}
+
+// timeline live append
+function timelinePush(e) {
+  const t = S.timeline;
+  if (t.alert || !t.key) return;
+  if (t.sandbox && e.sandbox_id !== t.sandbox) return;
+  t.events.push(e); if (t.events.length > 2000) t.events.shift();
+  t.version++;
+}
+
+// ---------------------------------------------------------------- chrome rendering
+const renderChrome = gated(() => { renderSidebar(); renderPills(); renderStopAll(); renderHeader(); renderTabs(); });
+function renderBrand() {
+  $('#brand').replaceChildren(icon('shield'), h('span', {}, 'AgentWarden'));
+  $('#newSb').replaceChildren(icon('plus'), 'New sandbox');
+  $('#newSb').onclick = () => openNewSandbox();
+  $('#navSystem').replaceChildren(icon('settings'), 'Settings & capabilities');
+  $('#navSystem').onclick = () => { S.view = 'system'; renderChrome(); remount(); };
+}
+function renderOffline() {
+  const el = $('#offline');
+  if (S.unauth) {
+    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('lock'),
+      h('div', { class: 'grow' }, h('strong', {}, 'This session is not authorised. '),
+        'The AgentWarden service refused this page because it was not opened with the sign-in link. Open AgentWarden from the link printed by the launcher or in the wardend console window. Live updates have stopped, so the information below may be out of date.'),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => location.reload() }, icon('refresh'), 'Reload page')));
+    return;
+  }
+  if (S.live.incomplete) {
+    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('alert'),
+      h('div', { class: 'grow' }, h('strong', {}, 'The live view is incomplete. '),
+        `${fmtNum(S.live.incomplete)} event${S.live.incomplete === 1 ? '' : 's'} could not be loaded into this page (they are no longer in the service's in-memory window). They are still in the audit log on disk: export the forensic log to see them. Reload the page to start a fresh live view.`),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.live.incomplete = 0; renderOffline(); } }, 'Dismiss')));
+    if (S.online !== false) return;
+  }
+  if (S.online === false) {
+    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('power'),
+      h('div', { class: 'grow' }, h('strong', {}, 'The AgentWarden service is offline. '),
+        `This page cannot reach wardend at ${location.host || '127.0.0.1:7878'}, so the information below may be out of date. Start the AgentWarden service; this page reconnects automatically.`),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Retry now')));
+  } else el.replaceChildren();
+}
+const renderPills = gated(() => {
+  const st = S.status, an = st && st.analyzer;
+  const pills = [];
+  pills.push(h('span', { key: 'conn', class: 'pill', title: 'Connection to the AgentWarden service' },
+    h('span', { class: 'dot ' + (S.unauth || S.online === false ? 'bad' : S.online ? 'ok' : '') }), S.unauth ? 'Not authorised' : S.online === false ? 'Service offline' : S.online ? 'Service connected' : 'Connecting…'));
+  pills.push(h('span', { key: 'sse', class: 'pill', title: 'Real-time event stream' },
+    h('span', { class: 'dot ' + (S.unauth ? 'bad' : S.sse === 'live' ? 'ok pulse' : 'warn') }), S.unauth ? 'Live updates stopped' : S.sse === 'live' ? (S.live.syncing ? 'Live · catching up…' : 'Live') : 'Reconnecting stream…'));
+  if (an && S.online !== false && !S.unauth) {
+    const aiTxt = an.online ? (an.ai_available ? ' · AI on' : ' · rules only') : '';
+    pills.push(h('button', { key: 'an', type: 'button', class: 'pill', title: an.last_error ? 'Last error: ' + an.last_error : 'Security analyst status', onclick: () => goTab('alerts') },
+      h('span', { class: 'dot ' + (an.online ? (an.last_error ? 'warn' : 'ok') : 'bad') }), `Analyst ${an.online ? 'online' : 'offline'}${aiTxt}`));
+  }
+  const unseen = S.alerts.filter(a => a.seq > S.alertsSeenSeq);
+  const maxSev = unseen.reduce((m, a) => Math.max(m, SEV_RANK[a.severity] || 0), -1);
+  pills.push(h('button', { key: 'alerts', type: 'button', class: 'pill', onclick: () => goTab('alerts') },
+    h('span', { class: 'dot ' + (maxSev >= 3 ? 'bad' : maxSev >= 1 ? 'warn' : unseen.length ? '' : 'ok') }),
+    unseen.length ? `${unseen.length} new alert${unseen.length === 1 ? '' : 's'}` : 'No new alerts'));
+  if (S.approvals.length) pills.push(h('span', { key: 'appr', class: 'pill', style: 'color:var(--warn);border-color:var(--warn)' }, h('span', { class: 'dot warn' }), `${S.approvals.length} waiting for approval`));
+  const v = S.verify;
+  pills.push(h('button', { key: 'audit', type: 'button', class: 'pill', title: 'Open the audit explorer', onclick: () => goTab('audit') },
+    h('span', { class: 'dot ' + (!v ? '' : v.ok ? 'ok' : 'bad') }),
+    !v ? 'Audit chain not checked' : v.ok ? `Audit chain intact · ${fmtNum(v.records)}` : 'Audit chain BROKEN'));
+  patch($('#pills'), pills);
+});
+function renderStopAll() {
+  const b = $('#stopAll');
+  const n = S.sandboxes.filter(isActive).length;
+  patch(b, icon('stop'), 'STOP ALL AGENTS' + (n ? ` (${n})` : ''));
+  b.title = n ? `Terminate all ${n} running or paused sandboxes` : 'No agents are running';
+  b.onclick = stopAll;
+}
+const renderSidebar = gated(() => {
+  const ul = $('#sbList');
+  const items = S.sandboxes.map(sb => {
+    const u = sb.usage || {};
+    const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && a.seq > S.alertsSeenSeq).length;
+    return h('li', { key: 'sb-' + sb.id }, h('button', {
+      type: 'button', class: 'sb-item', 'data-fkey': 'sb-' + sb.id,
+      'aria-current': S.view === 'sandbox' && sb.id === S.selectedId ? 'true' : 'false',
+      onclick: () => selectSandbox(sb.id)
+    },
+      h('span', { class: 'dot ' + pick(sb.status, SB_STATUSES, '') + (sb.status === 'running' ? ' pulse' : ''), title: sb.status }),
+      h('span', { class: 'name' }, sb.name || sb.id),
+      h('span', { class: 'cost', title: 'API cost so far' }, fmtCost(u.cost_usd)),
+      h('span', { class: 'sub' }, `${sb.status || 'unknown'} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · offline' : ''}`)));
+  });
+  patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet. Create one to run an AI agent safely.' : 'Loading sandboxes…'));
+  $('#navSystem').setAttribute('aria-current', S.view === 'system' ? 'true' : 'false');
+});
+function agentLabel(sb) {
+  const a = sb.agent || {};
+  if (a.kind === 'reference') return 'Reference agent';
+  const cmd = String(a.command || '').trim();
+  return cmd ? trunc(base(cmd.replace(/^"([^"]+)".*$/, '$1').split(' ')[0]), 28) : 'Custom command';
+}
+function renderApprovals() {
+  const box = $('#approvals');
+  const ids = S.approvals.map(a => a.id).join('|');
+  if (box.dataset.ids !== ids) {
+    box.dataset.ids = ids;
+    // Patched in place by approval id, so a new request never replaces the buttons of another one.
+    box.className = S.approvals.length ? 'approvals' : '';
+    patch(box, S.approvals.map(a => {
+        const target = hostPort(a);
+        return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
+          icon('approval'),
+          h('div', { class: 'what' },
+            h('div', {}, h('span', { class: 'muted' }, `${sbName(a.sandbox_id)} wants to connect to `), h('strong', {}, target || 'an unknown host')),
+            h('div', { class: 'ttl', 'data-ttl': '' }, '')),
+          h('div', { class: 'row' },
+            h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
+            h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow'),
+            h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
+            h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, title: 'Block now and add the host to the block list', onclick: () => decide(a, false, true) }, 'Always block')));
+    }));
+  }
+  tickApprovals();
+}
+function tickApprovals() {
+  for (const a of S.approvals) {
+    const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
+    if (!el) continue;
+    const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
+    el.textContent = `Sandbox network request · ${left > 0 ? `blocked automatically in ${left} s if you don't answer` : 'expiring…'}`;
+  }
+}
+async function decide(a, allow, remember) {
+  const ok = await act(allow ? 'allow the connection' : 'block the connection', () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
+  if (ok) {
+    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${hostPort(a)}`, remember ? `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.` : 'This decision applies once.');
+    S.approvals = S.approvals.filter(x => x.id !== a.id);
+    renderApprovals(); renderPills();
+    if (remember) refreshSandboxes();
+  } else pollApprovals();
+}
+
+const renderHeader = gated(() => {
+  const el = $('#header');
+  const sb = selected();
+  if (S.view !== 'sandbox') { el.replaceChildren(); return; }
+  const parts = [];
+  if (sb) {
+    const net = sb.network || {};
+    parts.push(h('div', { key: 'title', class: 'sb-title' },
+      h('h1', {}, sb.name || sb.id), statusBadge(sb.status),
+      net.connected === false ? h('span', { class: 'badge res-blocked' }, icon('netoff'), 'Network disconnected') : null,
+      h('span', { class: 'spacer' })),
+      h('div', { key: 'meta', class: 'sb-meta' },
+        h('span', {}, 'ID ', h('code', {}, sb.id)),
+        h('span', {}, agentLabel(sb)),
+        sb.created ? h('span', {}, 'Created ' + fmtDateTime(sb.created)) : null,
+        sb.pid ? h('span', {}, 'PID ', h('code', {}, String(sb.pid))) : null),
+      emergencyBar(sb));
+  }
+  // The tabs are built here too, so patching the header never empties and refills the tab list.
+  parts.push(h('div', { key: 'tabs', class: 'tabs', role: 'tablist', 'aria-label': 'Sandbox views', id: 'tablist' }, tabButtons()));
+  patch(el, h('div', { key: 'sb-header:' + (sb ? sb.id : ''), class: 'sb-header' }, ...parts));
+});
+function emergencyBar(sb) {
+  const st = sb.status, active = isActive(sb), net = sb.network || {};
+  const btns = [];
+  if (!active) btns.push(h('button', { type: 'button', class: 'btn btn-primary btn-lg', 'data-fkey': 'em-start', onclick: () => startSandbox(sb) }, icon('play'), st === 'created' ? 'Start agent' : 'Run agent again'));
+  if (st === 'paused') btns.push(h('button', { type: 'button', class: 'btn btn-lg btn-warn', 'data-fkey': 'em-pause', onclick: () => control(sb, 'resume') }, icon('play'), 'Resume agent'));
+  else btns.push(h('button', { type: 'button', class: 'btn btn-lg', 'data-fkey': 'em-pause', disabled: st !== 'running', onclick: () => control(sb, 'pause') }, icon('pause'), 'Pause agent'));
+  btns.push(h('button', { type: 'button', class: 'btn btn-lg btn-danger', 'data-fkey': 'em-term', disabled: !active, onclick: () => terminate(sb) }, icon('stop'), 'Terminate agent'));
+  btns.push(net.connected === false
+    ? h('button', { type: 'button', class: 'btn btn-lg btn-warn', 'data-fkey': 'em-net', 'aria-pressed': 'true', onclick: () => setNetwork(sb, true) }, icon('globe'), 'Reconnect network')
+    : h('button', { type: 'button', class: 'btn btn-lg btn-danger-outline', 'data-fkey': 'em-net', 'aria-pressed': 'false', onclick: () => setNetwork(sb, false) }, icon('netoff'), 'Disconnect network'));
+  btns.push(h('button', { type: 'button', class: 'btn btn-lg btn-danger-outline', 'data-fkey': 'em-revoke', onclick: () => revoke(sb) }, icon('lock'), 'Revoke permissions'));
+  btns.push(h('button', { type: 'button', class: 'btn btn-lg', 'data-fkey': 'em-snap', onclick: () => snapshot(sb) }, icon('camera'), 'Take snapshot'));
+  btns.push(h('a', { class: 'btn btn-lg', 'data-fkey': 'em-export', href: '/api/audit/export?' + qs({ sandbox: sb.id }), download: `agentwarden-${sb.id}-forensic.ndjson` }, icon('download'), 'Export forensic log'));
+  btns.push(h('a', { class: 'btn btn-lg', 'data-fkey': 'em-report', href: '/api/audit/export?' + qs({ sandbox: sb.id, format: 'report' }), download: `agentwarden-${sb.id}-report.txt`, title: 'Everything this agent did, in plain language' }, icon('download'), 'Readable report'));
+  btns.push(h('button', { type: 'button', class: 'btn btn-lg btn-danger-outline', 'data-fkey': 'em-destroy', onclick: () => destroy(sb) }, icon('trash'), 'Destroy sandbox'));
+  for (const b of btns) b._key = b.getAttribute('data-fkey');
+  return h('div', { key: 'emergency', class: 'emergency', role: 'group', 'aria-label': 'Emergency controls for ' + (sb.name || sb.id) }, h('span', { key: 'elabel', class: 'elabel' }, 'Controls'), ...btns);
+}
+function tabButtons() {
+  const unseen = S.alerts.filter(a => a.seq > S.alertsSeenSeq && (!S.selectedId || a.sandbox_id === S.selectedId)).length;
+  const pend = S.approvals.filter(a => a.sandbox_id === S.selectedId).length;
+  return TABS.map(([id, label]) => {
+    const count = id === 'alerts' && unseen ? h('span', { class: 'count hot' }, String(unseen)) : id === 'network' && pend ? h('span', { class: 'count hot' }, String(pend)) : null;
+    return h('button', {
+      key: 'tab-' + id, type: 'button', role: 'tab', class: 'tab', id: 'tab-' + id, 'data-fkey': 'tab-' + id,
+      'aria-selected': S.tab === id ? 'true' : 'false', 'aria-controls': 'content', tabindex: S.tab === id ? '0' : '-1',
+      onclick: () => goTab(id), onkeydown: tabKeys
+    }, label, count);
+  });
+}
+const renderTabs = gated(() => {
+  const tl = $('#tablist');
+  if (tl) patch(tl, tabButtons());
+});
+function tabKeys(ev) {
+  const i = TABS.findIndex(t => t[0] === S.tab);
+  let j = null;
+  if (ev.key === 'ArrowRight') j = (i + 1) % TABS.length;
+  else if (ev.key === 'ArrowLeft') j = (i - 1 + TABS.length) % TABS.length;
+  else if (ev.key === 'Home') j = 0; else if (ev.key === 'End') j = TABS.length - 1;
+  if (j == null) return;
+  ev.preventDefault(); goTab(TABS[j][0]);
+  const b = $('#tab-' + TABS[j][0]); if (b) b.focus();
+}
+function goTab(id) {
+  S.view = 'sandbox'; S.tab = id;
+  if (id === 'alerts') markAlertsSeen();
+  renderChrome(); remount();
+}
+function selectSandbox(id) {
+  const changed = S.selectedId !== id || S.view !== 'sandbox';
+  S.selectedId = id; S.view = 'sandbox';
+  if (changed) { renderChrome(); remount(); }
+}
+function markAlertsSeen() {
+  const top = S.alerts.reduce((m, a) => Math.max(m, a.seq), 0);
+  if (top > S.alertsSeenSeq) { S.alertsSeenSeq = top; try { localStorage.setItem(LS_SEEN, String(top)); } catch (_) { /* ignore */ } }
+}
+
+// ---------------------------------------------------------------- tab mounting
+function remount() {
+  const el = $('#content');
+  const key = S.view === 'system' ? 'system' : S.tab + ':' + (S.selectedId || '');
+  mounted.key = key; mounted.tab = S.view === 'system' ? 'system' : S.tab; mounted.el = el;
+  el.replaceChildren();
+  el.setAttribute('role', S.view === 'system' ? 'region' : 'tabpanel');
+  if (S.view === 'sandbox') el.setAttribute('aria-labelledby', 'tab-' + S.tab); else el.removeAttribute('aria-labelledby');
+  const view = VIEWS[mounted.tab];
+  view.mount(el, selected());
+  view.update && view.update(el, selected());
+  $('#scroll').scrollTop = 0;
+}
+const updateMounted = gated(() => {
+  if (!mounted.el) return;
+  const view = VIEWS[mounted.tab];
+  if (view && view.update) view.update(mounted.el, selected());
+});
+function needSandbox(el, what) {
+  el.replaceChildren(emptyState(S.sandboxes.length ? 'Select a sandbox' : 'No sandboxes yet',
+    S.sandboxes.length ? `Choose a sandbox on the left to see its ${what}.` : 'A sandbox runs an AI agent in an isolated Windows AppContainer, with only the folders and websites you allow.', !S.sandboxes.length));
+}
+function emptyState(title, text, cta) {
+  return h('div', { class: 'empty card' }, h('h3', {}, title), h('p', {}, text),
+    cta ? h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox') : null);
+}
+function card(title, iconName, actions, ...body) {
+  return h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h3', {}, iconName ? icon(iconName) : null, title), actions || null), ...body);
+}
+function slotDiv(name, extra) { return h('div', Object.assign({ 'data-slot': name }, extra || {})); }
+
+const VIEWS = {};
+
+// ---- Overview
+VIEWS.overview = {
+  mount(el, sb) {
+    if (!sb) { el.append(S.sbLoaded ? welcome() : h('p', { class: 'muted' }, 'Loading sandboxes…')); return; }
+    el.append(h('div', { class: 'grid' }, slotDiv('res'), slotDiv('agent'), slotDiv('cost'), slotDiv('net'), slotDiv('alerts'), slotDiv('snaps'), slotDiv('loop')));
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const st = sb.stats || {}, lim = sb.limits || {}, hist = S.hist[sb.id] || [];
+    const memLimit = (Number(lim.memory_mb) || 0) * 1048576;
+    const memPct = memLimit ? Math.min(100, (st.memory_bytes || 0) / memLimit * 100) : 0;
+    // The job CPU limit (JOBOBJECT_CPU_RATE_CONTROL) is a share of ALL logical processors, so show
+    // usage in the same unit: CPU time per wall time, divided by the processor count.
+    const ncpuReported = Number(st.logical_cpus) || Number(S.status && S.status.logical_cpus) || 0;
+    const ncpuGuess = !ncpuReported;
+    const ncpu = Math.max(1, Math.round(ncpuReported || Number(navigator.hardwareConcurrency) || 1));
+    const cpuSeries = [];
+    for (let i = 1; i < hist.length; i++) { const dt = hist[i].t - hist[i - 1].t; cpuSeries.push(dt > 0 ? Math.min(100, Math.max(0, (hist[i].cpu - hist[i - 1].cpu) / dt * 100 / ncpu)) : 0); }
+    const cpuNow = cpuSeries.length ? cpuSeries[cpuSeries.length - 1] : 0;
+    slot(el, 'res', card('Resources', 'cpu', h('span', { class: 'faint', style: 'font-size:12px' }, 'updates every 2 s'),
+      h('div', { class: 'tiles' },
+        tile('Memory', fmtBytes(st.memory_bytes), `peak ${fmtBytes(st.peak_memory_bytes)}${memLimit ? ' · limit ' + fmtBytes(memLimit) : ''}`),
+        tile('CPU', cpuNow.toFixed(1) + '%', `of total CPU (${ncpu} logical processor${ncpu === 1 ? '' : 's'}${ncpuGuess ? ', as reported by this browser' : ''}) · limit ${lim.cpu_percent ?? '—'}% · total ${fmtDur(st.cpu_time_ms)}`),
+        tile('Processes', `${fmtNum(st.active_processes)} running`, `${fmtNum(st.total_processes)} started · max ${lim.max_processes ?? '—'}`),
+        tile('Disk I/O', fmtBytes((st.io_read_bytes || 0) + (st.io_write_bytes || 0)), `${fmtBytes(st.io_read_bytes)} read · ${fmtBytes(st.io_write_bytes)} written`)),
+      h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, 'Memory', h('span', { class: 'spacer' }), memLimit ? memPct.toFixed(0) + '% of limit' : ''),
+        bar(memPct), spark(hist.map(x => x.mem), memLimit || 0)),
+      h('div', { class: 'section' }, h('div', { class: 'muted', style: 'font-size:12px' }, 'CPU (% of total CPU, last 3 min)'), spark(cpuSeries, 100))));
+    const a = sb.agent || {};
+    slot(el, 'agent', card('Agent', 'sandbox', null, h('dl', { class: 'kv' },
+      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : 'Custom command'),
+      a.kind !== 'reference' ? [h('dt', {}, 'Command'), h('dd', {}, h('code', {}, a.command || '—'))] : null,
+      h('dt', {}, 'Model'), h('dd', {}, h('code', {}, a.model || '—')),
+      h('dt', {}, 'Task'), h('dd', { style: 'white-space:pre-wrap' }, a.task ? trunc(a.task, 600) : h('span', { class: 'faint' }, 'No task given')),
+      h('dt', {}, 'Workspace'), h('dd', {}, h('code', {}, sb.workspace || '—')),
+      h('dt', {}, 'Folder access'), h('dd', {}, (sb.grants || []).length ? (sb.grants || []).map(g => h('div', {}, h('code', {}, g.path), ' ', h('span', { class: 'badge' }, g.access))) : h('span', { class: 'faint' }, 'Workspace only')),
+      h('dt', {}, 'Identity'), h('dd', {}, sb.identity ? [h('code', {}, sb.identity.name), h('div', { class: 'faint mono' }, sb.identity.sid)] : '—'))));
+    const u = sb.usage || {}, g = sb.gateway || {};
+    slot(el, 'cost', card('API cost', 'dollar', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-usage', onclick: () => goTab('usage') }, 'Show details'),
+      h('div', { class: 'tiles' }, tile('Spent', fmtCost(u.cost_usd), g.budget_usd ? `of ${fmtCost(g.budget_usd)} budget` : 'no budget limit'),
+        tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked`)),
+      budgetBar(u.cost_usd, g.budget_usd)));
+    const net = sb.network || {}, c = S.cache[sb.id];
+    const pend = S.approvals.filter(x => x.sandbox_id === sb.id);
+    const blockedN = c ? c.net.filter(e => e.result === 'blocked' || e.result === 'denied').length : null;
+    slot(el, 'net', card('Network', 'globe', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-net', onclick: () => goTab('network') }, 'Show connections'),
+      h('dl', { class: 'kv' },
+        h('dt', {}, 'Status'), h('dd', {}, net.connected === false ? h('span', { class: 'verify-bad' }, 'Disconnected (all traffic refused)') : 'Connected through the AgentWarden proxy'),
+        h('dt', {}, 'Mode'), h('dd', {}, (NET_MODES.find(m => m[0] === net.mode) || [0, net.mode || '—'])[1]),
+        h('dt', {}, 'Allowed'), h('dd', {}, (net.allow || []).length ? (net.allow || []).join(', ') : h('span', { class: 'faint' }, 'none')),
+        h('dt', {}, 'Blocked'), h('dd', {}, (net.block || []).length ? (net.block || []).join(', ') : h('span', { class: 'faint' }, 'none')),
+        h('dt', {}, 'Private addresses'), h('dd', {}, net.block_private === false ? 'Allowed' : 'Blocked'),
+        blockedN != null ? [h('dt', {}, 'Refused so far'), h('dd', {}, fmtNum(blockedN))] : null),
+      pend.length ? h('div', { class: 'callout warn section' }, `${pend.length} connection request${pend.length > 1 ? 's are' : ' is'} waiting for your decision (see the banner above).`) : null));
+    const alerts = S.alerts.filter(x => x.sandbox_id === sb.id).slice(0, 3);
+    slot(el, 'alerts', card('Latest alerts', 'alert', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-alerts', onclick: () => goTab('alerts') }, 'Show all alerts'),
+      alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, 'The security analyst has not raised any alerts for this sandbox.')));
+    const snaps = sb.snapshots || [];
+    slot(el, 'snaps', card('Snapshots', 'camera', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-snap', onclick: () => snapshot(sb) }, icon('camera'), 'Take snapshot'),
+      snaps.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Taken'), h('th', { class: 'num' }, 'Files'), h('th', { class: 'num' }, 'Size'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
+        h('tbody', {}, snaps.slice().reverse().map(s => h('tr', {}, h('td', {}, s.label || h('span', { class: 'faint' }, 'Untitled')), h('td', { class: 'nowrap' }, fmtDateTime(s.created)), h('td', { class: 'num' }, fmtNum(s.files)), h('td', { class: 'num' }, fmtBytes(s.bytes)),
+          h('td', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'restore-' + s.id, onclick: () => restore(sb, s) }, icon('restore'), 'Restore')))))))
+        : h('p', { class: 'muted' }, 'No snapshots yet. A snapshot saves the workspace folder so you can roll back what the agent changed.')));
+    if (!sb.loopback_enabled) {
+      slot(el, 'loop', card('Third-party agent networking', 'link', null,
+        h('p', { class: 'muted' }, a.kind === 'reference'
+          ? 'The reference agent talks to AgentWarden over named pipes and does not need this.'
+          : 'Agents such as Python or Node tools reach the AgentWarden proxy and AI gateway over 127.0.0.1. Windows blocks loopback for sandboxed apps until an administrator allows it for this sandbox.'),
+        h('p', { class: 'muted' }, 'When you click the button, Windows shows an administrator (UAC) prompt. Only this sandbox gets access to the local proxy and gateway; it still cannot reach the internet directly.'),
+        h('button', { type: 'button', class: 'btn', 'data-fkey': 'loopback', onclick: () => loopback(sb) }, icon('link'), 'Allow third-party agent networking (admin)')));
+    } else slot(el, 'loop', card('Third-party agent networking', 'link', null, h('p', { class: 'muted' }, h('span', { class: 'verify-ok' }, 'Enabled. '), 'This sandbox can reach the local proxy and AI gateway over 127.0.0.1.')));
+  }
+};
+function tile(k, v, s) { return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null); }
+function bar(pct, cls) { const p = Math.max(0, Math.min(100, pct || 0)); return h('div', { class: 'bar ' + (cls || (p >= 90 ? 'bad' : p >= 70 ? 'warn' : '')), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(p)) }, h('span', { style: `width:${p.toFixed(1)}%` })); }
+function budgetBar(cost, budget) {
+  if (!budget) return h('p', { class: 'faint section', style: 'font-size:12.5px' }, 'No spending limit is set for this sandbox.');
+  const pct = (Number(cost) || 0) / budget * 100;
+  return h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, `Budget used: ${pct.toFixed(1)}%`, h('span', { class: 'spacer' }), `${fmtCost(Math.max(0, budget - (cost || 0)))} left`), bar(pct),
+    pct >= 100 ? h('p', { class: 'verify-bad', style: 'font-size:12.5px;margin-top:6px' }, 'Budget reached: the gateway now refuses further AI requests.') : null);
+}
+function welcome() {
+  return h('div', { class: 'stack' },
+    h('div', { class: 'card', style: 'padding:28px' },
+      h('h2', {}, 'Run AI agents without handing over your computer'),
+      h('p', { class: 'muted', style: 'margin-top:8px;max-width:720px' }, 'Each sandbox runs an agent in an isolated Windows AppContainer. It can only use its own workspace, the folders you grant, and the websites you allow. Every file change, process, connection and AI request is recorded in a tamper-evident audit log, and a security analyst watches for risky behaviour.'),
+      h('ol', { class: 'muted', style: 'max-width:720px;line-height:1.8' },
+        h('li', {}, 'Click ', h('b', {}, 'New sandbox'), ', describe the task and pick an agent.'),
+        h('li', {}, 'Optionally grant a project folder and allow the websites it needs.'),
+        h('li', {}, 'Click ', h('b', {}, 'Create and start'), '. You approve any other connection as it happens.')),
+      h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox')));
+}
+
+// ---- Activity (global real-time feed)
+VIEWS.activity = {
+  mount(el) {
+    const sbOpt = S.selectedId ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: S.feed.onlySelected, onchange: ev => { S.feed.onlySelected = ev.target.checked; renderFeedList(el); } }), `Only ${sbName(S.selectedId)}`) : null;
+    el.append(
+      h('div', { class: 'toolbar' },
+        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Live activity'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Everything the agents do, across all sandboxes, as it happens. Shows the latest 500 events.')),
+        h('span', { class: 'spacer' }),
+        sbOpt,
+        h('div', { class: 'field' }, h('label', { for: 'feedCat' }, 'Category'),
+          h('select', { class: 'input', id: 'feedCat', value: S.feed.category, onchange: ev => { S.feed.category = ev.target.value; renderFeedList(el); } },
+            h('option', { value: '' }, 'All categories'), CATS.map(c => h('option', { value: c }, c)))),
+        h('button', { type: 'button', class: 'btn', 'data-pause': '', onclick: togglePause })),
+      h('ul', { class: 'feed', 'data-feed': '', 'aria-label': 'Activity feed' }));
+    updatePauseBtn(); renderFeedList(el);
+  }
+};
+function renderFeedList(el) {
+  const list = el.querySelector('[data-feed]'); if (!list) return;
+  const rows = S.feed.items.filter(feedPasses).slice(0, FEED_CAP).map(feedRow);
+  list.replaceChildren(...rows);
+  if (!rows.length) list.append(h('li', { 'data-empty': '', style: 'display:block' }, h('span', { class: 'muted' }, 'No activity yet. Events appear here the moment an agent does something.')));
+}
+function togglePause() {
+  const f = S.feed;
+  f.paused = !f.paused;
+  if (!f.paused) {
+    f.items = f.buffer.concat(f.items).slice(0, FEED_CAP); f.buffer = [];
+    if (mounted.tab === 'activity') renderFeedList(mounted.el);
+  }
+  updatePauseBtn();
+}
+
+// ---- Processes
+VIEWS.processes = {
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'processes');
+    ensureCache(sb.id);
+    el.append(h('div', { class: 'toolbar' },
+      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Process tree'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Every program the agent started, nested under the program that launched it.')),
+      h('span', { class: 'spacer' }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: S.showExited, onchange: ev => { S.showExited = ev.target.checked; updateMounted(); } }), 'Show exited processes')),
+      slotDiv('sum'), slotDiv('tree'));
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const c = S.cache[sb.id];
+    if (!c || c.loading) { slot(el, 'tree', h('p', { class: 'muted' }, 'Loading process history…')); return; }
+    const procs = [...c.procs.values()];
+    const running = procs.filter(p => p.running).length;
+    slot(el, 'sum', h('div', { class: 'tiles', style: 'margin-bottom:12px' }, tile('Running now', fmtNum(running)), tile('Started in total', fmtNum(procs.length)), tile('Exited', fmtNum(procs.length - running)), tile('Exited with error', fmtNum(procs.filter(p => !p.running && p.exit != null && Number(p.exit) !== 0).length))));
+    const visible = S.showExited ? procs : procs.filter(p => p.running);
+    if (!visible.length) { slot(el, 'tree', emptyState('No processes', procs.length ? 'All processes have exited. Tick "Show exited processes" to see them.' : 'Processes appear here when the agent starts running.')); return; }
+    const byPid = new Map(visible.map(p => [p.pid, p]));
+    const kids = new Map();
+    const roots = [];
+    for (const p of visible) {
+      if (p.ppid != null && p.ppid !== p.pid && byPid.has(p.ppid)) { if (!kids.has(p.ppid)) kids.set(p.ppid, []); kids.get(p.ppid).push(p); }
+      else roots.push(p);
+    }
+    const order = (a, b) => String(a.started || '').localeCompare(String(b.started || '')) || a.pid - b.pid;
+    const rows = [h('div', { class: 'proc head', role: 'row' }, h('span', {}, 'Program'), h('span', {}, 'PID'), h('span', { class: 'c-ppid' }, 'Parent'), h('span', { class: 'c-start' }, 'Started'), h('span', {}, 'State'))];
+    const seen = new Set();
+    const walk = (p, depth) => {
+      if (seen.has(p.pid) || rows.length > 3000) return; seen.add(p.pid);
+      rows.push(h('div', { class: 'proc' + (p.running ? '' : ' exited'), role: 'row' },
+        h('span', { class: 'pname', style: `padding-left:${Math.min(depth, 12) * 18}px` },
+          h('b', {}, h('span', { class: 'dot ' + (p.running ? 'running' : 'exited') }), base(p.image) || 'unknown'),
+          p.cmdline ? h('span', { class: 'cmd', title: p.cmdline }, p.cmdline) : null),
+        h('span', { class: 'mono' }, String(p.pid)),
+        h('span', { class: 'mono faint c-ppid' }, p.ppid != null ? String(p.ppid) : '—'),
+        h('span', { class: 'faint c-start', title: p.started ? fmtDateTime(p.started) : '' }, p.started ? fmtTime(p.started) : '—'),
+        h('span', {}, p.running ? h('span', { class: 'badge status-running' }, 'running')
+          : h('span', { class: 'badge' + (p.exit != null && Number(p.exit) !== 0 ? ' res-error' : ''), title: p.ended ? 'Exited ' + fmtDateTime(p.ended) : '' }, p.exit != null ? 'exit ' + p.exit : 'exited'))));
+      (kids.get(p.pid) || []).sort(order).forEach(k => walk(k, depth + 1));
+    };
+    roots.sort(order).forEach(r => walk(r, 0));
+    slot(el, 'tree', h('div', { class: 'tree', role: 'table', 'aria-label': 'Process tree' }, rows));
+  }
+};
+
+// ---- Terminal
+VIEWS.terminal = {
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'terminal output');
+    ensureCache(sb.id);
+    const pre = h('div', { class: 'term', 'data-term': '', role: 'log', 'aria-label': 'Terminal output', tabindex: '0' });
+    pre._last = -1;
+    el.append(h('div', { class: 'toolbar' },
+      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Terminal output'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the agent printed to its console. Shown as plain text; nothing here is executed.')),
+      h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { pre.scrollTop = pre.scrollHeight; } }, 'Jump to latest')), pre);
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const c = S.cache[sb.id], pre = el.querySelector('[data-term]');
+    if (!pre) return;
+    if (!c || c.loading) { if (!pre.childElementCount) pre.textContent = 'Loading…'; return; }
+    if (pre._ver !== c.termVersion) { pre.replaceChildren(); pre._last = -1; pre._ver = c.termVersion; }
+    const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    const frag = document.createDocumentFragment();
+    for (const e of c.term) {
+      if (e.seq <= pre._last) continue;
+      // stdout and stderr share one pipe (windows.rs), so lines carry no stream label.
+      frag.append(h('span', { class: 'ln' }, h('span', { class: 'ts' }, fmtTime(e.ts)), String(details(e).line ?? '')));
+      pre._last = e.seq;
+    }
+    if (frag.childNodes.length) {
+      if (pre.firstChild && pre.firstChild.nodeType === 3) pre.replaceChildren();
+      pre.append(frag);
+      while (pre.childElementCount > 5000) pre.firstElementChild.remove();
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    }
+    if (!pre.childElementCount && !pre.firstChild) pre.append(h('span', { class: 'faint' }, 'No output yet.'));
+  }
+};
+
+// ---- Files
+VIEWS.files = {
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'files');
+    ensureCache(sb.id);
+    const f = S.files[sb.id] || (S.files[sb.id] = { path: '', entries: null, error: null, loading: false });
+    el.append(h('div', { class: 'grid-2' },
+      h('div', { class: 'stack' },
+        card('Workspace', 'folder', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => browse(sb.id, f.path) }, icon('refresh'), 'Refresh'),
+          h('p', { class: 'faint', style: 'font-size:12.5px' }, h('code', {}, sb.workspace || '')),
+          slotDiv('crumbs'), slotDiv('list')),
+        grantsEditor(sb)),
+      card('File activity', 'file', null, h('p', { class: 'muted', style: 'font-size:13px' }, 'Files the agent created, changed, deleted or tried to open.'), slotDiv('fact'))));
+    browse(sb.id, f.path);
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const ged = el.querySelector('[data-grants-editor]'); if (ged && ged._sync) ged._sync(sb.grants);
+    const f = S.files[sb.id];
+    if (f) {
+      const parts = f.path ? f.path.split('/').filter(Boolean) : [];
+      slot(el, 'crumbs', h('nav', { class: 'crumbs', 'aria-label': 'Folder path' },
+        h('button', { type: 'button', 'data-fkey': 'crumb-root', onclick: () => browse(sb.id, '') }, 'workspace'),
+        parts.map((p, i) => [h('span', { class: 'sep' }, '/'), h('button', { type: 'button', 'data-fkey': 'crumb-' + i, onclick: () => browse(sb.id, parts.slice(0, i + 1).join('/')) }, p)])));
+      if (f.loading && !f.entries) slot(el, 'list', h('p', { class: 'muted' }, 'Loading…'));
+      else if (f.error) slot(el, 'list', h('div', { class: 'callout bad' }, `Couldn't list this folder: ${f.error}`));
+      else if (f.entries) {
+        const ents = f.entries.slice().sort((a, b) => (b.dir - a.dir) || String(a.name).localeCompare(String(b.name)));
+        slot(el, 'list', ents.length ? h('div', { class: 'tree', style: 'margin-top:8px' }, ents.map((e, i) => h('div', { class: 'file-row' },
+          icon(e.dir ? 'folder' : 'file'),
+          e.dir ? h('button', { type: 'button', class: 'link', 'data-fkey': 'fe-' + i, onclick: () => browse(sb.id, (f.path ? f.path + '/' : '') + e.name) }, e.name) : h('span', { class: 'trunc', title: e.name }, e.name),
+          h('span', { class: 'faint num' }, e.dir ? '' : fmtBytes(e.size)),
+          h('span', { class: 'faint', style: 'font-size:12px' }, e.modified ? fmtDateTime(e.modified) : ''))))
+          : h('p', { class: 'muted', style: 'margin-top:8px' }, 'This folder is empty.'));
+      }
+    }
+    const c = S.cache[sb.id];
+    if (!c || c.loading) { slot(el, 'fact', h('p', { class: 'muted' }, 'Loading…')); return; }
+    slot(el, 'fact', c.files.length ? h('div', { class: 'table-wrap', style: 'max-height:640px;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Action'), h('th', {}, 'Path'), h('th', {}, 'Result'))),
+      h('tbody', {}, c.files.slice(0, 400).map(e => h('tr', {},
+        h('td', { class: 'nowrap faint' }, fmtTime(e.ts)),
+        h('td', { class: 'nowrap' }, String(e.action || '').replace('file.', '')),
+        h('td', { class: 'trunc mono', title: describe(e) }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : (e.resource || '')),
+        h('td', {}, resBadge(e.result), SEV_RANK[e.severity] > 0 ? [' ', sevBadge(e.severity)] : null))))))
+      : h('p', { class: 'muted' }, 'No file activity recorded yet.'));
+  }
+};
+async function browse(id, path) {
+  const f = S.files[id] || (S.files[id] = { path: '', entries: null, error: null, loading: false });
+  f.path = path; f.loading = true; f.error = null;
+  updateMounted();
+  try { const list = await api('GET', `/api/sandboxes/${encodeURIComponent(id)}/files?` + qs({ path })); f.entries = Array.isArray(list) ? list : []; }
+  catch (err) { f.error = err.message; f.entries = null; }
+  f.loading = false;
+  if (S.selectedId === id) updateMounted();
+}
+// Three-way merge used by the policy editors: `base` is the server state the editor started from,
+// `draft` the user's edited copy, `cur` the server state now. Changes made elsewhere (an approval
+// remembered with "Always allow/block", Revoke permissions, another tab) are applied to the draft
+// without losing the user's own edits, and a full-replacement save never silently undoes them.
+function rebaseList(base, draft, cur) {
+  const b = new Set(base), c = new Set(cur);
+  const out = draft.filter(x => !(b.has(x) && !c.has(x)));      // removed elsewhere
+  for (const x of cur) if (!b.has(x) && !out.includes(x)) out.push(x); // added elsewhere
+  return out;
+}
+const grantKey = p => String(p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+function rebaseGrants(base, draft, cur) {
+  const bm = new Map(base.map(g => [grantKey(g.path), g])), cm = new Map(cur.map(g => [grantKey(g.path), g]));
+  const out = [], seen = new Set();
+  for (const r of draft) {
+    const k = grantKey(r.path);
+    if (!k) { out.push(r); continue; }                 // a row the user is still filling in
+    if (seen.has(k)) continue;
+    if (bm.has(k) && !cm.has(k)) continue;              // revoked or removed elsewhere: never re-grant it
+    seen.add(k);
+    const was = bm.get(k), now = cm.get(k);
+    if (was && now && r.access === was.access && now.access !== was.access) r.access = now.access; // follow the outside change
+    out.push(r);
+  }
+  for (const g of cur) { const k = grantKey(g.path); if (!bm.has(k) && !seen.has(k)) { seen.add(k); out.push({ path: g.path, access: g.access }); } }
+  return out;
+}
+function grantsEditor(sb) {
+  const snap = list => (Array.isArray(list) ? list : []).map(g => ({ path: String(g.path ?? ''), access: g.access }));
+  let base = snap(sb.grants), saving = false;
+  const rows = snap(sb.grants);
+  const note = h('div', { class: 'callout warn', role: 'status', hidden: true });
+  const box = h('div', { class: 'stack' });
+  const sync = list => {
+    if (saving) return;
+    const cur = snap(list);
+    if (JSON.stringify(cur) === JSON.stringify(base)) return;
+    const before = JSON.stringify(rows.map(r => [r.path, r.access]));
+    const merged = rebaseGrants(base, rows, cur);
+    base = cur;
+    if (JSON.stringify(merged.map(r => [r.path, r.access])) === before) return;
+    rows.splice(0, rows.length, ...merged);
+    draw();
+    note.textContent = 'Folder access was changed outside this editor (for example, permissions were revoked). The list now shows the current folders plus your unsaved changes. Check it before saving.';
+    note.hidden = false;
+  };
+  // preserveFocus keeps the caret in the row being typed in when an outside change redraws the list.
+  const draw = () => preserveFocus(box, () => box.replaceChildren(...grantRows(rows, draw), h('div', { class: 'row' },
+    h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { rows.push({ path: '', access: 'read' }); draw(); const ins = box.querySelectorAll('input'); if (ins.length) ins[ins.length - 1].focus(); } }, icon('plus'), 'Add folder'),
+    h('span', { class: 'spacer' }),
+    h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: async () => {
+      // PUT /policy replaces the whole grant list: merge in the latest server state first.
+      await refreshSandboxes();
+      sync((selected() || sb).grants);
+      const clean = rows.filter(r => r.path.trim()).map(r => ({ path: r.path.trim(), access: r.access }));
+      saving = true;
+      const r = await act('save folder access', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, { grants: clean }), 'Folder access saved');
+      if (r) await refreshSandboxes();
+      saving = false;
+      if (r) { const fresh = snap((selected() || sb).grants); base = fresh; rows.splice(0, rows.length, ...snap(fresh)); note.hidden = true; draw(); }
+      else sync((selected() || sb).grants);
+    } }, 'Save folder access'))));
+  draw();
+  const c = card('Folder access', 'lock', null, h('p', { class: 'muted', style: 'font-size:13px' }, 'Folders outside the workspace the agent may read or change. Everything else on your PC stays off-limits.'), note, box);
+  c.setAttribute('data-grants-editor', ''); c._sync = sync;
+  return c;
+}
+// Each row object gets a stable key, so a redraw can put focus back on the same row's control.
+const grantRowKeys = new WeakMap();
+let grantRowSeq = 0;
+const grantRowKey = r => { let k = grantRowKeys.get(r); if (!k) { k = 'gr' + (++grantRowSeq); grantRowKeys.set(r, k); } return k; };
+function grantRows(rows, redraw) {
+  if (!rows.length) return [h('p', { class: 'faint', style: 'font-size:13px' }, 'No extra folders. The agent can only use its own workspace.')];
+  return rows.map((r, i) => {
+    const rk = grantRowKey(r), pid = rk + 'p' + Math.random().toString(36).slice(2, 6), aid = pid + 'a';
+    return h('div', { class: 'grant-row' },
+      h('div', { class: 'field' }, h('label', { for: pid, class: i ? 'sr-only' : '' }, 'Folder path'),
+        h('input', { class: 'input mono', id: pid, 'data-fkey': rk + '-path', value: r.path, placeholder: 'C:\\Users\\you\\Documents\\project', spellcheck: 'false', oninput: ev => { r.path = ev.target.value; } })),
+      h('div', { class: 'field' }, h('label', { for: aid, class: i ? 'sr-only' : '' }, 'Access'),
+        h('select', { class: 'input', id: aid, 'data-fkey': rk + '-access', value: r.access, onchange: ev => { r.access = ev.target.value; } }, h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and write'))),
+      h('div', { class: 'field' }, i ? null : h('span', { class: 'flabel', 'aria-hidden': 'true' }, '\u00a0'),
+        h('button', { type: 'button', class: 'btn btn-ghost', 'data-fkey': rk + '-rm', 'aria-label': `Remove folder ${r.path || i + 1}`, onclick: () => { rows.splice(i, 1); redraw(); } }, icon('x'), 'Remove')));
+  });
+}
+
+// ---- Network
+VIEWS.network = {
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'network activity');
+    ensureCache(sb.id);
+    el._netFilter = '';
+    el.append(slotDiv('pending'),
+      h('div', { class: 'grid-2' }, networkPolicyEditor(sb), slotDiv('hosts')),
+      h('div', { class: 'section' }, h('div', { class: 'toolbar' }, h('h3', {}, 'Connection history'), h('span', { class: 'spacer' }),
+        h('div', { class: 'field' }, h('label', { for: 'netRes' }, 'Show'),
+          h('select', { class: 'input', id: 'netRes', onchange: ev => { el._netFilter = ev.target.value; updateMounted(); } },
+            h('option', { value: '' }, 'All connections and lookups'), h('option', { value: 'refused' }, 'Blocked or denied only'), h('option', { value: 'network' }, 'Connections only'), h('option', { value: 'dns' }, 'DNS lookups only')))),
+        slotDiv('table')));
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const ned = el.querySelector('[data-net-editor]'); if (ned && ned._sync) ned._sync(sb.network);
+    const pend = S.approvals.filter(a => a.sandbox_id === sb.id);
+    slot(el, 'pending', pend.length ? h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, `${pend.length} pending request${pend.length > 1 ? 's' : ''}: `), pend.map(hostPort).join(', '), '. Use the banner at the top to allow or block.') : null);
+    const c = S.cache[sb.id];
+    if (!c || c.loading) { slot(el, 'table', h('p', { class: 'muted' }, 'Loading connection history…')); return; }
+    const hosts = new Map();
+    for (const e of c.net) {
+      const host = (e.network && e.network.host) || e.resource; if (!host) continue;
+      const x = hosts.get(host) || { host, n: 0, refused: 0, out: 0, inn: 0 };
+      x.n++; if (e.result === 'blocked' || e.result === 'denied') x.refused++;
+      if (e.action === 'network.close' && e.network) { x.out += Number(e.network.bytes_out) || 0; x.inn += Number(e.network.bytes_in) || 0; }
+      hosts.set(host, x);
+    }
+    const top = [...hosts.values()].sort((a, b) => b.n - a.n).slice(0, 12);
+    slot(el, 'hosts', card('Hosts contacted', 'globe', null, top.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Host'), h('th', { class: 'num' }, 'Events'), h('th', { class: 'num' }, 'Refused'), h('th', { class: 'num' }, 'Sent'), h('th', { class: 'num' }, 'Received'))),
+      h('tbody', {}, top.map(x => h('tr', {}, h('td', { class: 'trunc mono' }, x.host), h('td', { class: 'num' }, fmtNum(x.n)), h('td', { class: 'num' + (x.refused ? ' verify-bad' : '') }, fmtNum(x.refused)), h('td', { class: 'num' }, fmtBytes(x.out)), h('td', { class: 'num' }, fmtBytes(x.inn)))))))
+      : h('p', { class: 'muted' }, 'The agent has not contacted any host yet.')));
+    const flt = el._netFilter || '';
+    const rows = c.net.filter(e => !flt || (flt === 'refused' ? (e.result === 'blocked' || e.result === 'denied') : e.category === flt)).slice(0, 500);
+    slot(el, 'table', rows.length ? h('div', { class: 'table-wrap', style: 'max-height:560px;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Event'), h('th', {}, 'Host'), h('th', { class: 'num' }, 'Port'), h('th', {}, 'Result'), h('th', { class: 'num' }, 'Sent'), h('th', { class: 'num' }, 'Received'), h('th', { class: 'num' }, 'Duration'), h('th', {}, 'Details'))),
+      h('tbody', {}, rows.map(e => {
+        const n = e.network || {}, d = details(e);
+        const extra = e.category === 'dns' ? (Array.isArray(d.ips) ? d.ips.join(', ') : '') : [n.ip, n.protocol, d.reason].filter(Boolean).join(' · ');
+        return h('tr', {},
+          h('td', { class: 'nowrap faint', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+          h('td', { class: 'nowrap' }, String(e.action || '')),
+          h('td', { class: 'trunc mono', title: n.host || e.resource || '' }, n.host || e.resource || '—'),
+          h('td', { class: 'num' }, n.port ? String(n.port) : '—'),
+          h('td', {}, resBadge(e.result)),
+          h('td', { class: 'num' }, n.bytes_out != null ? fmtBytes(n.bytes_out) : '—'),
+          h('td', { class: 'num' }, n.bytes_in != null ? fmtBytes(n.bytes_in) : '—'),
+          h('td', { class: 'num' }, d.duration_ms != null ? fmtDur(d.duration_ms) : '—'),
+          h('td', { class: 'trunc faint', title: extra }, extra));
+      }))))
+      : h('p', { class: 'muted' }, flt ? 'Nothing matches this filter.' : 'No network activity yet.'));
+  }
+};
+function networkPolicyEditor(sb) {
+  const snap = n => { n = n || {}; return { mode: n.mode || 'ask', allow: [...(n.allow || [])], block: [...(n.block || [])], block_private: n.block_private !== false }; };
+  let base = snap(sb.network), saving = false;
+  const draft = snap(sb.network);
+  const help = h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:6px 0 0' }, NET_MODE_HELP[draft.mode] || '');
+  const seg = modeSeg('pol-mode', draft, help);
+  const allowEd = chipEditor({ label: 'Allowed domains', values: draft.allow, suggestions: ALLOW_SUGGEST, id: 'pol-allow', hint: 'Subdomains are included: github.com also allows api.github.com.' });
+  const blockEd = chipEditor({ label: 'Blocked domains', values: draft.block, suggestions: BLOCK_SUGGEST, id: 'pol-block' });
+  const bp = h('input', { type: 'checkbox', checked: draft.block_private, onchange: ev => { draft.block_private = ev.target.checked; } });
+  const note = h('div', { class: 'callout', role: 'status', hidden: true });
+  const setMode = m => { draft.mode = m; const r = seg.querySelector(`input[value="${CSS.escape(m)}"]`); if (r) r.checked = true; help.textContent = NET_MODE_HELP[m] || ''; };
+  const reset = n => {
+    base = snap(n); const f = snap(n);
+    draft.allow.splice(0, draft.allow.length, ...f.allow); draft.block.splice(0, draft.block.length, ...f.block);
+    setMode(f.mode); draft.block_private = f.block_private; bp.checked = f.block_private;
+    allowEd._redraw(); blockEd._redraw(); note.hidden = true;
+  };
+  // Pick up rule changes made elsewhere ("Always allow" / "Always block" in the approvals banner,
+  // another window) without discarding the user's unsaved edits.
+  const sync = n => {
+    if (saving) return;
+    const cur = snap(n);
+    if (JSON.stringify(cur) === JSON.stringify(base)) return;
+    const allow = rebaseList(base.allow, draft.allow, cur.allow), block = rebaseList(base.block, draft.block, cur.block);
+    const listsChanged = JSON.stringify([allow, block]) !== JSON.stringify([draft.allow, draft.block]);
+    draft.allow.splice(0, draft.allow.length, ...allow); draft.block.splice(0, draft.block.length, ...block);
+    if (draft.mode === base.mode && cur.mode !== base.mode) setMode(cur.mode);
+    if (draft.block_private === base.block_private && cur.block_private !== base.block_private) { draft.block_private = cur.block_private; bp.checked = cur.block_private; }
+    base = cur;
+    if (listsChanged) {
+      allowEd._redraw(); blockEd._redraw();
+      note.textContent = 'These rules were changed outside this editor (for example with "Always allow" or "Always block"). The lists above include those changes and keep your unsaved edits.';
+      note.hidden = false;
+    }
+  };
+  const c = card('Network rules', 'policy', null,
+    h('div', { class: 'stack', style: 'gap:14px' },
+      note, seg, help, allowEd, blockEd,
+      h('label', { class: 'check' }, bp, 'Block private and local network addresses (recommended)'),
+      h('div', { class: 'row' }, h('span', { class: 'spacer' }),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+          // PUT /policy replaces the whole network policy: merge in the latest server state first,
+          // so remembered approvals are not dropped by a save from an older copy.
+          await refreshSandboxes();
+          sync((selected() || sb).network);
+          const cur = (selected() || sb).network || {};
+          const body = { network: { mode: draft.mode, allow: [...draft.allow], block: [...draft.block], connected: cur.connected !== false, block_private: draft.block_private } };
+          saving = true;
+          const r = await act('save the network rules', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'Network rules saved');
+          if (r) await refreshSandboxes();
+          saving = false;
+          if (r) reset((selected() || sb).network); else sync((selected() || sb).network);
+        } }, 'Save network rules'))));
+  c.setAttribute('data-net-editor', ''); c._sync = sync;
+  return c;
+}
+function modeSeg(name, draft, helpEl) {
+  return h('fieldset', {}, h('legend', {}, 'Network access'),
+    h('div', { class: 'seg', role: 'radiogroup' }, NET_MODES.map(([v, l]) => h('label', {},
+      h('input', { type: 'radio', name, value: v, checked: draft.mode === v, onchange: () => { draft.mode = v; if (helpEl) helpEl.textContent = NET_MODE_HELP[v]; } }), h('span', {}, l)))));
+}
+function normDomain(s) {
+  let v = String(s || '').trim().toLowerCase();
+  v = v.replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/\.$/, '');
+  return v;
+}
+const DOMAIN_RE = /^(\*\.)?([a-z0-9-]+\.)+[a-z0-9-]{2,}$|^\d{1,3}(\.\d{1,3}){3}$/;
+function chipEditor({ label, values, suggestions, id, hint }) {
+  const chips = h('div', { class: 'chips', 'aria-live': 'polite' });
+  const sugg = h('div', { class: 'chips' });
+  const err = h('div', { class: 'err', id: id + '-err' });
+  const inp = h('input', { class: 'input mono', id, placeholder: 'example.com', spellcheck: 'false', autocomplete: 'off', 'aria-describedby': id + '-err',
+    onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addVal(inp.value); } },
+    oninput: () => { err.textContent = ''; inp.removeAttribute('aria-invalid'); } });
+  function addVal(raw) {
+    const v = normDomain(raw);
+    if (!v) return;
+    if (!DOMAIN_RE.test(v)) { err.textContent = `"${trunc(raw, 60)}" doesn't look like a domain. Use a form like example.com.`; inp.setAttribute('aria-invalid', 'true'); return; }
+    if (!values.includes(v)) values.push(v);
+    inp.value = ''; draw();
+  }
+  function draw() {
+    chips.replaceChildren(...values.map((v, i) => h('span', { class: 'chip' }, v, h('button', { type: 'button', 'aria-label': `Remove ${v}`, onclick: () => { values.splice(i, 1); draw(); inp.focus(); } }, icon('x')))));
+    if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'None yet'));
+    const rest = (suggestions || []).filter(s => !values.includes(s));
+    sugg.replaceChildren(...(rest.length ? [h('span', { class: 'faint', style: 'font-size:12px;align-self:center' }, 'Suggestions:')] : []),
+      ...rest.map(s => h('button', { type: 'button', class: 'chip-suggest', 'aria-label': `Add ${s}`, onclick: () => { values.push(s); draw(); } }, icon('plus'), s)));
+  }
+  draw();
+  const field = h('div', { class: 'field' }, h('label', { for: id }, label), chips,
+    h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: () => addVal(inp.value) }, 'Add')),
+    err, hint ? h('div', { class: 'hint' }, hint) : null, sugg);
+  field._redraw = draw;
+  return field;
+}
+
+// ---- API usage
+VIEWS.usage = {
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'API usage');
+    ensureCache(sb.id);
+    el.append(slotDiv('kpi'), h('div', { class: 'grid-2 section' }, slotDiv('models'), gatewayEditor(sb)),
+      h('div', { class: 'section' }, h('h3', { style: 'margin-bottom:10px' }, 'Recent AI requests'), slotDiv('calls')));
+  },
+  update(el, sb) {
+    if (!sb) return;
+    const u = sb.usage || {}, g = sb.gateway || {};
+    slot(el, 'kpi', card('API usage and cost', 'dollar', null,
+      h('div', { class: 'tiles' },
+        tile('Cost', fmtCost(u.cost_usd), g.budget_usd ? `budget ${fmtCost(g.budget_usd)}` : 'no budget limit'),
+        tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked by the gateway`),
+        tile('Input tokens', fmtNum(u.input_tokens)), tile('Output tokens', fmtNum(u.output_tokens)),
+        tile('Cache reads', fmtNum(u.cache_read_tokens)), tile('Cache writes', fmtNum(u.cache_write_tokens))),
+      budgetBar(u.cost_usd, g.budget_usd)));
+    const bm = Object.entries(u.by_model || {});
+    const maxCost = Math.max(1e-9, ...bm.map(([, m]) => Number(m.cost_usd) || 0));
+    slot(el, 'models', card('By model', 'api', null, bm.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Input'), h('th', { class: 'num' }, 'Output'), h('th', { class: 'num' }, 'Cost'), h('th', { style: 'width:22%' }, h('span', { class: 'sr-only' }, 'Share of cost')))),
+      h('tbody', {}, bm.sort((a, b) => (b[1].cost_usd || 0) - (a[1].cost_usd || 0)).map(([name, m]) => h('tr', {},
+        h('td', { class: 'mono' }, name), h('td', { class: 'num' }, fmtNum(m.requests)), h('td', { class: 'num' }, fmtNum(m.input_tokens)), h('td', { class: 'num' }, fmtNum(m.output_tokens)), h('td', { class: 'num' }, fmtCost(m.cost_usd)),
+        h('td', {}, bar((Number(m.cost_usd) || 0) / maxCost * 100, 'ok')))))))
+      : h('p', { class: 'muted' }, 'No AI requests yet.')));
+    const c = S.cache[sb.id];
+    if (!c || c.loading) { slot(el, 'calls', h('p', { class: 'muted' }, 'Loading…')); return; }
+    const rows = c.api.slice(0, 200);
+    slot(el, 'calls', rows.length ? h('div', { class: 'table-wrap', style: 'max-height:520px;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Event'), h('th', {}, 'Model'), h('th', { class: 'num' }, 'Status'), h('th', { class: 'num' }, 'In'), h('th', { class: 'num' }, 'Out'), h('th', { class: 'num' }, 'Cost'), h('th', { class: 'num' }, 'Latency'), h('th', {}, 'Notes'))),
+      h('tbody', {}, rows.map(e => {
+        const d = details(e);
+        const note = e.action === 'api.response' ? (d.stop_reason || '') + (d.stream ? ' · stream' : '') : describe(e);
+        return h('tr', {},
+          h('td', { class: 'nowrap faint', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+          h('td', { class: 'nowrap' }, String(e.action || '').replace('api.', ''), e.result !== 'ok' ? [' ', resBadge(e.result)] : null),
+          h('td', { class: 'mono' }, d.model || '—'),
+          h('td', { class: 'num' }, d.status != null ? String(d.status) : '—'),
+          h('td', { class: 'num' }, d.input_tokens != null ? fmtNum(d.input_tokens) : '—'),
+          h('td', { class: 'num' }, d.output_tokens != null ? fmtNum(d.output_tokens) : '—'),
+          h('td', { class: 'num' }, d.cost_usd != null ? fmtCost(d.cost_usd) : '—'),
+          h('td', { class: 'num' }, d.latency_ms != null ? fmtDur(d.latency_ms) : '—'),
+          h('td', { class: 'trunc faint', title: note }, note));
+      }))))
+      : h('p', { class: 'muted' }, 'No AI requests recorded yet.'));
+  }
+};
+function gatewayEditor(sb) {
+  const g = sb.gateway || {};
+  const draft = { budget: g.budget_usd ?? 5, models: [...(g.allowed_models || [])], redact: g.redact !== false, cap: g.max_tokens_cap ?? 32000 };
+  const err = h('div', { class: 'err' });
+  return card('AI gateway rules', 'policy', null, h('div', { class: 'stack', style: 'gap:14px' },
+    h('div', { class: 'form-grid' },
+      h('div', { class: 'field' }, h('label', { for: 'gw-budget' }, 'Budget (USD)'), h('input', { class: 'input', id: 'gw-budget', type: 'number', min: '0', step: '0.5', value: String(draft.budget), oninput: ev => { draft.budget = ev.target.value; } }), h('div', { class: 'hint' }, '0 means no limit.')),
+      h('div', { class: 'field' }, h('label', { for: 'gw-cap' }, 'Max tokens per request'), h('input', { class: 'input', id: 'gw-cap', type: 'number', min: '1', step: '1000', value: String(draft.cap), oninput: ev => { draft.cap = ev.target.value; } }))),
+    modelChips('gw-models', draft.models),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.redact, onchange: ev => { draft.redact = ev.target.checked; } }), 'Remove secrets (keys, tokens, private keys) from prompts before they leave this PC'),
+    err,
+    h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+      const budget = Number(draft.budget), cap = Number(draft.cap);
+      if (!(budget >= 0) || !(cap >= 1)) { err.textContent = 'Enter a budget of 0 or more and a token limit of at least 1.'; return; }
+      err.textContent = '';
+      const cur = (selected() || sb).gateway || {};
+      const body = { gateway: { enabled: cur.enabled !== false, allowed_models: draft.models, max_tokens_cap: Math.round(cap), budget_usd: budget, redact: draft.redact } };
+      const r = await act('save the AI gateway rules', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'AI gateway rules saved');
+      if (r) refreshSandboxes();
+    } }, 'Save gateway rules'))));
+}
+function modelChips(id, values) {
+  const chips = h('div', { class: 'chips' });
+  const inp = h('input', { class: 'input mono', id, list: id + '-dl', placeholder: 'Any model', spellcheck: 'false', onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addM(); } } });
+  function addM() { const v = inp.value.trim(); if (v && !values.includes(v)) values.push(v); inp.value = ''; draw(); }
+  function draw() {
+    chips.replaceChildren(...values.map((v, i) => h('span', { class: 'chip' }, v, h('button', { type: 'button', 'aria-label': `Remove ${v}`, onclick: () => { values.splice(i, 1); draw(); } }, icon('x')))));
+    if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Any model is allowed'));
+  }
+  draw();
+  return h('div', { class: 'field' }, h('label', { for: id }, 'Allowed models'), chips,
+    h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: addM }, 'Add model')),
+    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m }))),
+    h('div', { class: 'hint' }, 'Leave empty to allow any model.'));
+}
+
+// ---- Alerts (+ analyzer health/config)
+VIEWS.alerts = {
+  mount(el, sb) {
+    el._flt = { sandbox: '', sev: '' };
+    const f = el._flt;
+    el.append(h('div', { class: 'grid-2' }, slotDiv('health'), analyzerConfigCard()),
+      h('div', { class: 'toolbar section' },
+        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Security alerts'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the security analyst noticed, explained in plain language. Select "Show evidence" to see exactly what happened.')),
+        h('span', { class: 'spacer' }),
+        h('div', { class: 'field' }, h('label', { for: 'alSb' }, 'Sandbox'), h('select', { class: 'input', id: 'alSb', value: f.sandbox, onchange: ev => { f.sandbox = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
+        h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s))))),
+      slotDiv('list'));
+  },
+  update(el) {
+    const an = S.status && S.status.analyzer;
+    slot(el, 'health', card('Security analyst', 'eye', null, an ? h('dl', { class: 'kv' },
+      h('dt', {}, 'Status'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Online' : 'Offline'), an.last_seen ? h('span', { class: 'faint' }, ` · last seen ${fmtAgo(an.last_seen)}`) : null),
+      h('dt', {}, 'AI analysis'), h('dd', {}, an.ai_available ? 'Available' : h('span', { class: 'muted' }, 'Not available: rule-based checks only')),
+      h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour)),
+      h('dt', {}, 'Last error'), h('dd', {}, an.last_error ? h('span', { class: 'verify-bad' }, an.last_error) : h('span', { class: 'faint' }, 'None')))
+      : h('p', { class: 'muted' }, 'Waiting for status…'),
+      an && !an.online ? h('div', { class: 'callout warn section' }, 'The analyst is not running, so no new alerts will be raised. Sandboxes are still isolated and everything is still recorded. Start warden-analyzer to resume analysis.') : null,
+      an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to enable AI explanations. Rule-based detection keeps working without one.') : null));
+    const f = el._flt;
+    const list = S.alerts.filter(a => (!f.sandbox || a.sandbox_id === f.sandbox) && (!f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]));
+    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', S.alerts.length ? 'No alerts match these filters.' : 'Nothing suspicious has been detected. Alerts appear here as soon as the analyst flags something.'));
+  }
+};
+function alertCard(a) {
+  const d = details(a);
+  const sev = pick(a.severity, SEVS, 'info');
+  const ev = Array.isArray(d.evidence_seq) ? d.evidence_seq.filter(n => Number.isFinite(Number(n))) : [];
+  return h('article', { class: 'alert-card' + (a.seq > S.alertsSeenSeq ? ' unseen' : '') },
+    h('div', { class: 'strip sev-bg-' + sev }),
+    h('div', { class: 'body' },
+      h('div', { class: 'row' }, sevBadge(sev), d.ai ? h('span', { class: 'badge badge-ai', title: 'Found by AI analysis' }, 'AI') : h('span', { class: 'badge', title: 'Found by a detection rule' }, 'Rule'),
+        h('span', { class: 'title grow' }, String(d.title || 'Security alert'))),
+      d.explanation ? h('div', { class: 'expl' }, String(d.explanation)) : null,
+      d.recommended_action ? h('div', { class: 'rec' }, h('b', {}, 'What to do: '), String(d.recommended_action)) : null,
+      d.action_taken && d.action_taken !== 'none' ? h('div', { class: 'rec' }, h('b', {}, 'Already done: '), String(d.action_taken)) : null,
+      h('div', { class: 'meta' },
+        h('span', {}, sbName(a.sandbox_id)), h('span', { title: fmtDateTime(a.ts) }, fmtAgo(a.ts)),
+        d.rule ? h('span', {}, 'Rule ', h('code', {}, String(d.rule))) : null,
+        h('span', {}, '#' + a.seq),
+        h('span', { class: 'spacer' }),
+        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ev-' + a.seq, onclick: () => showEvidence(a) }, icon('clock'), ev.length ? `Show evidence (${ev.length} event${ev.length > 1 ? 's' : ''})` : 'Show in timeline'))));
+}
+function analyzerConfigCard() {
+  const body = h('div', { class: 'stack', style: 'gap:12px' }, h('p', { class: 'muted' }, 'Loading settings…'));
+  const c = card('Analyst settings', 'settings', null, body);
+  (async () => {
+    let cfg;
+    try { cfg = await api('GET', '/api/analyzer/config'); } catch (err) {
+      cfg = S.status && S.status.analyzer && S.status.analyzer.config;
+      if (!cfg) { body.replaceChildren(h('div', { class: 'callout bad' }, `Couldn't load the analyst settings: ${err.message}. ${fixFor(err)}`)); return; }
+    }
+    const d = { mode: cfg.mode || 'alert_only', ai_enabled: !!cfg.ai_enabled, model: cfg.model || '', max_calls_per_hour: cfg.max_calls_per_hour ?? 60 };
+    const modeHelp = h('div', { class: 'hint' }, (ANALYZER_MODES.find(m => m[0] === d.mode) || [])[2] || '');
+    const err = h('div', { class: 'err' });
+    body.replaceChildren(
+      h('div', { class: 'field' }, h('label', { for: 'an-mode' }, 'When something risky happens'),
+        h('select', { class: 'input', id: 'an-mode', value: d.mode, onchange: ev => { d.mode = ev.target.value; modeHelp.textContent = (ANALYZER_MODES.find(m => m[0] === d.mode) || [])[2] || ''; } }, ANALYZER_MODES.map(([v, l]) => h('option', { value: v }, l))), modeHelp),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.ai_enabled, onchange: ev => { d.ai_enabled = ev.target.checked; } }), 'Use AI to analyse activity and explain alerts'),
+      h('div', { class: 'form-grid' },
+        h('div', { class: 'field' }, h('label', { for: 'an-model' }, 'Analyst model'), h('input', { class: 'input mono', id: 'an-model', list: 'an-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value.trim(); } }), h('datalist', { id: 'an-model-dl' }, MODELS.map(m => h('option', { value: m })))),
+        h('div', { class: 'field' }, h('label', { for: 'an-max' }, 'Max AI calls per hour'), h('input', { class: 'input', id: 'an-max', type: 'number', min: '0', step: '1', value: String(d.max_calls_per_hour), oninput: ev => { d.max_calls_per_hour = ev.target.value; } }))),
+      err,
+      h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+        const n = Number(d.max_calls_per_hour);
+        if (!Number.isInteger(n) || n < 0) { err.textContent = 'Enter a whole number of 0 or more for AI calls per hour.'; return; }
+        err.textContent = '';
+        const body2 = { mode: d.mode, ai_enabled: d.ai_enabled, model: d.model, max_calls_per_hour: n };
+        const r = await act('save the analyst settings', () => api('PUT', '/api/analyzer/config', body2), 'Analyst settings saved');
+        if (r) pollStatus();
+      } }, 'Save analyst settings')));
+  })();
+  return c;
+}
+function showEvidence(a) {
+  const d = details(a);
+  const seqs = (Array.isArray(d.evidence_seq) ? d.evidence_seq : []).map(Number).filter(Number.isFinite);
+  S.timeline = { sandbox: a.sandbox_id || '', events: [], evidence: new Set(seqs), alert: a, loading: true, version: 0, key: '', pending: true };
+  if (a.sandbox_id && sbById(a.sandbox_id)) S.selectedId = a.sandbox_id;
+  goTab('timeline');
+}
+
+// ---- Audit explorer
+VIEWS.audit = {
+  mount(el) {
+    const f = S.audit.filters;
+    let deb = null;
+    const run = () => { clearTimeout(deb); deb = setTimeout(() => loadAudit(true), 250); };
+    const exportHref = () => '/api/audit/export' + (f.sandbox ? '?' + qs({ sandbox: f.sandbox }) : '');
+    const exp = h('a', { class: 'btn', href: exportHref(), download: 'agentwarden-forensic.ndjson' }, icon('download'), 'Export forensic log');
+    const reportHref = () => '/api/audit/export?' + qs(f.sandbox ? { sandbox: f.sandbox, format: 'report' } : { format: 'report' });
+    const rep = h('a', { class: 'btn', href: reportHref(), download: 'agentwarden-report.txt', title: 'Everything that happened, in plain language' }, icon('download'), 'Readable report');
+    const sync = () => { exp.setAttribute('href', exportHref()); rep.setAttribute('href', reportHref()); };
+    el.append(
+      h('div', { class: 'toolbar' },
+        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Audit explorer'), h('span', { class: 'muted', style: 'font-size:13px' }, 'The complete, hash-chained record of everything that happened. Records cannot be changed without breaking the chain.')),
+        h('span', { class: 'spacer' }),
+        h('button', { type: 'button', class: 'btn', onclick: () => verifyAudit(true) }, icon('shield'), 'Verify integrity'), rep, exp),
+      slotDiv('verify'),
+      h('div', { class: 'toolbar', role: 'search' },
+        h('div', { class: 'field grow', style: 'min-width:220px' }, h('label', { for: 'auQ' }, 'Search'), h('input', { class: 'input', id: 'auQ', type: 'search', value: f.q, placeholder: 'host, path, command, text…', oninput: ev => { f.q = ev.target.value; run(); } })),
+        h('div', { class: 'field' }, h('label', { for: 'auCat' }, 'Category'), h('select', { class: 'input', id: 'auCat', value: f.category, onchange: ev => { f.category = ev.target.value; loadAudit(true); } }, h('option', { value: '' }, 'All'), CATS.map(c => h('option', { value: c }, c)))),
+        h('div', { class: 'field' }, h('label', { for: 'auSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'auSev', value: f.severity, onchange: ev => { f.severity = ev.target.value; loadAudit(true); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s)))),
+        h('div', { class: 'field' }, h('label', { for: 'auSb' }, 'Sandbox'), h('select', { class: 'input', id: 'auSb', value: f.sandbox, onchange: ev => { f.sandbox = ev.target.value; sync(); loadAudit(true); } }, h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
+        h('button', { type: 'button', class: 'btn', onclick: () => loadAudit(true) }, icon('refresh'), 'Show newest')),
+      slotDiv('table'), slotDiv('more'));
+    if (!S.verify) verifyAudit(false);
+    loadAudit(true);
+  },
+  update(el) {
+    const v = S.verify;
+    slot(el, 'verify', v ? h('div', { class: 'callout ' + (v.ok ? '' : 'bad'), style: 'margin-bottom:12px' },
+      v.ok ? [h('span', { class: 'verify-ok' }, `Chain intact: ${fmtNum(v.records)} records`), h('span', { class: 'muted' }, ` · checked ${fmtAgo(v._at)} · head `), h('span', { class: 'hash' }, trunc(v.head_hash || '', 24))]
+        : [h('span', { class: 'verify-bad' }, `Chain broken at record #${v.first_bad_seq ?? '?'}`), h('span', {}, ` · ${v.reason || 'unknown reason'}`), h('div', { class: 'muted', style: 'margin-top:4px' }, `${fmtNum(v.records)} records were checked. Export the forensic log now and keep a copy; records from #${v.first_bad_seq ?? '?'} on may have been altered or removed.`)]) : null);
+    const tb = el.querySelector('[data-slot="table"]');
+    if (tb && tb._ver === S.audit.version) return;
+    if (tb) tb._ver = S.audit.version;
+    const rows = S.audit.rows;
+    if (!rows.length) { slot(el, 'table', S.audit.loading ? h('p', { class: 'muted' }, 'Searching…') : emptyState('No records found', 'Nothing matches these filters. Try a shorter search or a different category.')); slot(el, 'more'); return; }
+    const tbody = h('tbody', {});
+    for (const e of rows) {
+      const tr = h('tr', { key: 'au-' + e.seq },
+        h('td', {}, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-expanded': 'false', 'aria-label': `Show full record #${e.seq}`, onclick: ev => toggleAuditRow(ev.currentTarget, ev.currentTarget.closest('tr'), e) }, icon('chevron'))),
+        h('td', { class: 'num mono' }, String(e.seq)),
+        h('td', { class: 'nowrap', title: fmtDateTime(e.ts) }, fmtDateTime(e.ts)),
+        h('td', { class: 'trunc', style: 'max-width:140px' }, sbName(e.sandbox_id)),
+        h('td', { class: 'nowrap' }, catIcon(e.category), ' ', String(e.action || '')),
+        h('td', { class: 'what ' + toneClass(e) }, describe(e)),
+        h('td', {}, resBadge(e.result)), h('td', {}, sevBadge(e.severity)),
+        h('td', { class: 'faint nowrap' }, String(e.source || '')));
+      tbody.append(tr);
+    }
+    slot(el, 'table', h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr-only' }, 'Expand')), h('th', { class: 'num' }, 'Seq'), h('th', {}, 'Time'), h('th', {}, 'Sandbox'), h('th', {}, 'Action'), h('th', {}, 'What happened'), h('th', {}, 'Result'), h('th', {}, 'Severity'), h('th', {}, 'Source'))), tbody)));
+    slot(el, 'more', h('div', { class: 'row', style: 'margin-top:10px' }, h('span', { class: 'muted' }, `${fmtNum(rows.length)} records shown, newest first`), h('span', { class: 'spacer' }),
+      S.audit.done ? h('span', { class: 'faint' }, 'Reached the oldest matching record') : h('button', { type: 'button', class: 'btn', 'data-fkey': 'au-more', disabled: S.audit.loading, onclick: () => loadAudit(false) }, 'Load older records')));
+  }
+};
+function toggleAuditRow(btn, tr, e) {
+  const open = btn.getAttribute('aria-expanded') === 'true';
+  btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+  btn.firstChild.style.transform = open ? '' : 'rotate(90deg)';
+  if (open) { if (tr.nextSibling && tr.nextSibling.classList.contains('expand-row')) tr.nextSibling.remove(); return; }
+  tr.after(h('tr', { class: 'expand-row' }, h('td', { colspan: '9' },
+    h('dl', { class: 'kv', style: 'margin-bottom:8px;grid-template-columns:90px minmax(0,1fr)' },
+      h('dt', {}, 'Hash'), h('dd', { class: 'hash' }, String(e.hash || '')), h('dt', {}, 'Prev hash'), h('dd', { class: 'hash' }, String(e.prev_hash || '')), h('dt', {}, 'ID'), h('dd', { class: 'hash' }, String(e.id || ''))),
+    h('pre', { class: 'json' }, JSON.stringify(e, null, 2)))));
+}
+let auditReq = 0;
+async function loadAudit(reset) {
+  const a = S.audit, f = a.filters;
+  const my = ++auditReq;
+  if (reset) { a.rows = []; a.done = false; }
+  a.loading = true; a.version++; updateMounted();
+  const before = !reset && a.rows.length ? a.rows[a.rows.length - 1].seq : '';
+  try {
+    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: f.sandbox, min_severity: f.severity, before_seq: before, limit: 100 }));
+    if (my !== auditReq) return;
+    const got = Array.isArray(list) ? list : [];
+    a.rows = a.rows.concat(got); a.done = got.length < 100;
+  } catch (err) {
+    if (my !== auditReq) return;
+    toast('error', "Couldn't search the audit log", err.message, fixFor(err));
+  }
+  a.loading = false; a.version++; updateMounted();
+}
+
+// ---- Timeline
+VIEWS.timeline = {
+  mount(el, sb) {
+    const t = S.timeline;
+    if (t.alert && t.pending) t.pending = false;
+    else S.timeline = { sandbox: sb ? sb.id : '', events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' };
+    const t2 = S.timeline;
+    el.append(h('div', { class: 'toolbar' },
+      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Timeline'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Reconstruct what happened, in order, minute by minute.')),
+      h('span', { class: 'spacer' }),
+      h('div', { class: 'field' }, h('label', { for: 'tlSb' }, 'Sandbox'), h('select', { class: 'input', id: 'tlSb', value: t2.sandbox, onchange: ev => { S.timeline = { sandbox: ev.target.value, events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' }; loadTimeline(); } },
+        h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
+      h('button', { type: 'button', class: 'btn', onclick: () => loadTimeline() }, icon('refresh'), 'Refresh')),
+      slotDiv('ev'), slotDiv('tl'));
+    loadTimeline();
+  },
+  update(el) {
+    const t = S.timeline;
+    slot(el, 'ev', t.alert ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' },
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, 'Evidence for: '), String(details(t.alert).title || 'alert'), h('div', { class: 'muted', style: 'font-size:13px' }, evidenceSummary(t))),
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.timeline = { sandbox: t.sandbox, events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' }; loadTimeline(); } }, 'Show full timeline'))) : null);
+    const box = el.querySelector('[data-slot="tl"]');
+    if (!box || box._ver === t.version + ':' + t.loading) return;
+    box._ver = t.version + ':' + t.loading;
+    if (t.loading && !t.events.length) { slot(el, 'tl', h('p', { class: 'muted' }, 'Loading timeline…')); return; }
+    if (!t.events.length) { slot(el, 'tl', emptyState('Nothing recorded yet', 'Events appear here as soon as the sandbox is created or the agent does something.')); return; }
+    const groups = [];
+    let cur = null;
+    for (const e of t.events) {
+      const d = new Date(e.ts);
+      const key = isNaN(d) ? '?' : `${d.toLocaleDateString()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      if (!cur || cur.key !== key) { cur = { key, items: [] }; groups.push(cur); }
+      cur.items.push(e);
+    }
+    const alertSeq = t.alert ? t.alert.seq : null;
+    let firstHl = null;
+    const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} event${g.items.length > 1 ? 's' : ''}`)),
+      h('ol', { class: 'tl-list' }, g.items.map(e => {
+        const hl = t.evidence.has(e.seq), self = e.seq === alertSeq;
+        const li = h('li', { class: `tl-item sev-dot-${pick(e.severity, SEVS, 'info')}${hl ? ' hl' : ''}${self ? ' alertself' : ''}`, tabindex: hl || self ? '-1' : null },
+          h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+          catIcon(e.category),
+          h('div', { class: 'txt ' + toneClass(e) }, describe(e), h('div', { class: 'meta' }, `#${e.seq} · ${e.action}`, t.sandbox ? '' : ` · ${sbName(e.sandbox_id)}`, hl ? ' · evidence' : '', e.process && e.process.pid != null && e.category !== 'process' ? ` · pid ${e.process.pid}` : '')),
+          h('span', { class: 'row', style: 'gap:4px' }, e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
+        if ((hl || self) && !firstHl) firstHl = li;
+        return li;
+      }))));
+    const atBottom = (() => { const sc = $('#scroll'); return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60; })();
+    slot(el, 'tl', t.events.length >= 2000 ? h('p', { class: 'faint' }, 'Showing the most recent 2,000 events. Use the Audit explorer to search older records.') : null, nodes);
+    if (firstHl) firstHl = box.querySelector('.tl-item.hl, .tl-item.alertself'); // the live node (slot patches in place)
+    if (t.alert && firstHl && !box._scrolled) { box._scrolled = true; firstHl.scrollIntoView({ block: 'center' }); firstHl.focus({ preventScroll: true }); }
+    else if (!t.alert && atBottom && t.key && box._initial) { $('#scroll').scrollTop = $('#scroll').scrollHeight; }
+    box._initial = true;
+  }
+};
+function evidenceSummary(t) {
+  if (!t.evidence.size) return 'This alert lists no evidence events; showing the activity around it.';
+  if (t.loading && !t.missing) return `Loading ${t.evidence.size} evidence event${t.evidence.size > 1 ? 's' : ''}…`;
+  const missing = (t.missing || []).length, skipped = (t.skipped || []).length, shown = t.evidence.size - missing - skipped;
+  const parts = [shown ? `${shown} highlighted event${shown > 1 ? 's' : ''} led to this alert, each shown with the events just before and after it. Events between these windows are not shown; use Show full timeline or the Audit explorer for them.` : 'None of the evidence events could be shown here.'];
+  if (missing) parts.push(`${missing} evidence event${missing > 1 ? 's are' : ' is'} no longer in the service's in-memory log (#${t.missing.slice(0, 8).join(', #')}${missing > 8 ? ', …' : ''}). They are still in the audit log on disk: export the forensic log to see them.`);
+  if (skipped) parts.push(`${skipped} more evidence event${skipped > 1 ? 's are' : ' is'} not shown because this view loads at most 60; search for them in the Audit explorer.`);
+  return parts.join(' ');
+}
+let tlReq = 0;
+async function loadTimeline() {
+  const t = S.timeline, my = ++tlReq;
+  t.loading = true; t.version++; updateMounted();
+  try {
+    let list;
+    if (t.alert) {
+      // Fetch a small window around each evidence event and around the alert itself, instead of
+      // one big range: a flood of events between evidence and alert can then never push the
+      // evidence out of the result. Each window spans at most 31 seqs, so limit 40 never truncates.
+      const anchors = [...new Set([...t.evidence, t.alert.seq])].filter(Number.isFinite).sort((a, b) => a - b).slice(0, 60);
+      const pages = await Promise.all(anchors.map(s => api('GET', '/api/events?' + qs({ sandbox: t.sandbox, since_seq: Math.max(0, s - 21), before_seq: s + 11, limit: 40 }))));
+      const bySeq = new Map();
+      for (const p of pages) for (const e of (Array.isArray(p) ? p : [])) if (e && typeof e.seq === 'number') bySeq.set(e.seq, e);
+      list = [...bySeq.values()];
+      const asked = new Set(anchors), notShown = [...t.evidence].filter(s => !bySeq.has(s));
+      t.missing = notShown.filter(s => asked.has(s));   // asked for, but no longer in the service's memory
+      t.skipped = notShown.filter(s => !asked.has(s));  // beyond the number of windows this view loads
+    } else {
+      list = await api('GET', '/api/events?' + qs({ sandbox: t.sandbox, limit: 500 }));
+    }
+    if (my !== tlReq) return;
+    t.events = (Array.isArray(list) ? list : []).slice().sort((a, b) => a.seq - b.seq);
+    t.key = t.alert ? '' : 'live:' + t.sandbox;
+  } catch (err) {
+    if (my !== tlReq) return;
+    toast('error', "Couldn't load the timeline", err.message, fixFor(err));
+  }
+  t.loading = false; t.version++; updateMounted();
+}
+
+// ---- System: settings & capabilities
+VIEWS.system = {
+  mount(el) {
+    const keyInp = h('input', { class: 'input mono', id: 'apiKey', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…' });
+    const err = h('div', { class: 'err' });
+    el.append(h('h2', { style: 'margin-bottom:14px' }, 'Settings & capabilities'),
+      h('div', { class: 'grid-2' },
+        card('Anthropic API key', 'lock', null,
+          slotDiv('keystate'),
+          h('p', { class: 'muted', style: 'font-size:13px' }, 'Used by the AI gateway and the security analyst. It is stored encrypted with Windows DPAPI and never shown again. Agents never see it: each sandbox gets its own temporary gateway token instead.'),
+          h('form', { class: 'stack', onsubmit: async ev => {
+            ev.preventDefault();
+            const key = keyInp.value.trim();
+            if (!key) { err.textContent = 'Paste your API key first.'; keyInp.setAttribute('aria-invalid', 'true'); keyInp.focus(); return; }
+            err.textContent = ''; keyInp.removeAttribute('aria-invalid');
+            const r = await act('save the API key', () => api('POST', '/api/settings/api-key', { key }), 'API key saved');
+            keyInp.value = '';
+            if (r) pollStatus();
+          } },
+            h('div', { class: 'field' }, h('label', { for: 'apiKey' }, 'New API key'), keyInp, err),
+            h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save API key'), h('span', { class: 'spacer' }), slotDiv('keydel'))),
+          ),
+        slotDiv('about')),
+      h('section', { class: 'card section' },
+        h('div', { class: 'card-head' }, h('h3', {}, icon('shield'), 'Protection capabilities on this PC')),
+        h('p', { class: 'muted', style: 'font-size:13px' }, 'What AgentWarden can enforce here, reported honestly by the service. Anything not marked Working is limited or unavailable.'),
+        h('div', { class: 'legend' }, CAP_STATUSES.map(s => h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'badge st-' + s }, CAP_LABEL[s]),
+          { working: 'active and enforced', partial: 'works with a known limitation', needs_admin: 'needs a one-time admin step', unsupported: 'not available in this build or OS' }[s]))),
+        slotDiv('caps')));
+  },
+  update(el) {
+    const st = S.status;
+    slot(el, 'keystate', st ? h('p', {}, 'Status: ', st.api_key_configured ? h('span', { class: 'verify-ok' }, 'Configured') : h('span', { class: 'verify-bad' }, 'Not configured')) : h('p', { class: 'muted' }, 'Checking…'));
+    slot(el, 'keydel', st && st.api_key_configured ? h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'key-del', onclick: async () => {
+      if (!await confirmDialog({ title: 'Remove the stored API key?', body: ['The AI gateway and the AI analyst stop working until you add a key again. Running agents will get errors on their next AI request.'], confirm: 'Remove API key' })) return;
+      const r = await act('remove the API key', () => api('DELETE', '/api/settings/api-key'), 'API key removed');
+      if (r) pollStatus();
+    } }, icon('trash'), 'Remove stored key') : null);
+    slot(el, 'about', card('About this installation', 'settings', null, st ? h('dl', { class: 'kv' },
+      h('dt', {}, 'Version'), h('dd', {}, String(st.version || '—')),
+      h('dt', {}, 'Operating system'), h('dd', {}, String(st.os || '—')),
+      h('dt', {}, 'Data folder'), h('dd', {}, h('code', {}, String(st.data_dir || '—'))),
+      h('dt', {}, 'Audit records'), h('dd', {}, st.audit ? fmtNum(st.audit.seq) : '—'),
+      h('dt', {}, 'Audit head hash'), h('dd', { class: 'hash' }, st.audit ? String(st.audit.head_hash || '') : '—'),
+      h('dt', {}, 'Integrity'), h('dd', {}, S.verify ? (S.verify.ok ? h('span', { class: 'verify-ok' }, 'Chain intact') : h('span', { class: 'verify-bad' }, 'Chain broken')) : 'Not checked yet', ' ', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-verify', onclick: () => verifyAudit(true) }, 'Verify integrity')))
+      : h('p', { class: 'muted' }, S.online === false ? 'The service is offline.' : 'Loading…')));
+    const caps = (st && Array.isArray(st.capabilities)) ? st.capabilities : [];
+    if (!caps.length) { slot(el, 'caps', h('p', { class: 'muted' }, st ? 'The service reported no capabilities.' : 'Loading…')); return; }
+    const areas = new Map();
+    for (const c of caps) { const a = c.area || 'other'; if (!areas.has(a)) areas.set(a, []); areas.get(a).push(c); }
+    const counts = CAP_STATUSES.map(s => [s, caps.filter(c => c.status === s).length]).filter(x => x[1]);
+    slot(el, 'caps', h('p', { class: 'section' }, counts.map(([s, n]) => h('span', { class: 'badge st-' + s, style: 'margin-right:6px' }, `${n} ${CAP_LABEL[s].toLowerCase()}`))),
+      [...areas.entries()].map(([area, list]) => h('div', { class: 'cap-area' }, h('h4', { style: 'text-transform:capitalize;margin-bottom:6px' }, area),
+        h('div', { class: 'tree' }, list.map(c => { const s = pick(c.status, CAP_STATUSES, 'unsupported'); return h('div', { class: 'cap-row ' + s }, h('b', {}, String(c.name || '')), h('span', {}, h('span', { class: 'badge st-' + s }, CAP_LABEL[s])), h('span', { class: s === 'unsupported' ? 'faint' : 'muted' }, String(c.detail || ''))); })))));
+  }
+};
+
+// ---------------------------------------------------------------- sandbox actions
+const sbPath = (sb, p) => `/api/sandboxes/${encodeURIComponent(sb.id)}${p || ''}`;
+const quoted = sb => `“${sb.name || sb.id}”`;
+async function control(sb, what) {
+  const label = { pause: 'pause the agent', resume: 'resume the agent' }[what];
+  const r = await act(label, () => api('POST', sbPath(sb, '/' + what), { reason: 'user' }), what === 'pause' ? `Paused ${quoted(sb)}` : `Resumed ${quoted(sb)}`);
+  if (r) refreshSandboxes();
+}
+async function terminate(sb) {
+  if (!await confirmDialog({ title: `Terminate ${quoted(sb)}?`, body: ['All of the agent\'s processes are stopped immediately. Unsaved work inside the sandbox may be lost. The workspace, snapshots and audit log are kept.'], confirm: 'Terminate agent' })) return;
+  const r = await act('terminate the agent', () => api('POST', sbPath(sb, '/terminate'), { reason: 'user' }), `Terminated ${quoted(sb)}`);
+  if (r) refreshSandboxes();
+}
+async function setNetwork(sb, connected) {
+  const r = await act(connected ? 'reconnect the network' : 'disconnect the network', () => api('POST', sbPath(sb, '/network'), { connected }),
+    connected ? `Network reconnected for ${quoted(sb)}` : `Network disconnected for ${quoted(sb)}. All connections are refused.`);
+  if (r) refreshSandboxes();
+}
+async function revoke(sb) {
+  if (!await confirmDialog({ title: `Revoke permissions of ${quoted(sb)}?`, body: ['This removes the sandbox\'s access to every folder you granted and cuts its network access. The agent keeps only its own workspace. You can grant access again later.'], confirm: 'Revoke permissions' })) return;
+  const r = await act('revoke permissions', () => api('POST', sbPath(sb, '/revoke'), { reason: 'user' }), `Permissions revoked for ${quoted(sb)}`);
+  if (r) refreshSandboxes();
+}
+async function snapshot(sb) {
+  const label = await promptDialog({ title: `Take a snapshot of ${quoted(sb)}`, label: 'Label', value: 'Snapshot ' + new Date().toLocaleString(), confirm: 'Take snapshot', hint: 'Saves a copy of the workspace folder so you can restore it later.' });
+  if (label == null) return;
+  const r = await act('take a snapshot', () => api('POST', sbPath(sb, '/snapshot'), { label: label.trim() }), 'Snapshot saved');
+  if (r) refreshSandboxes();
+}
+async function restore(sb, snap) {
+  if (!await confirmDialog({ title: `Restore ${quoted(sb)} to “${snap.label || snap.id}”?`, body: [`The workspace is replaced with the snapshot taken ${fmtDateTime(snap.created)}. Changes made since then are lost. Take a snapshot first if you may need them.`], confirm: 'Restore snapshot' })) return;
+  const r = await act('restore the snapshot', () => api('POST', sbPath(sb, '/restore'), { snapshot_id: snap.id }), 'Snapshot restored');
+  if (r) { refreshSandboxes(); if (S.files[sb.id]) browse(sb.id, S.files[sb.id].path); }
+}
+async function destroy(sb) {
+  if (!await confirmDialog({ title: `Destroy ${quoted(sb)}?`, body: ['The agent is stopped and the sandbox, its workspace folder, snapshots and Windows identity are deleted. This cannot be undone.', 'The audit log keeps its record of what happened. Export the forensic log first if you need a separate copy.'], confirm: 'Destroy sandbox' })) return;
+  const r = await act('destroy the sandbox', () => api('DELETE', sbPath(sb)), `Destroyed ${quoted(sb)}`);
+  if (r) { delete S.cache[sb.id]; if (S.selectedId === sb.id) S.selectedId = null; refreshSandboxes(); }
+}
+async function loopback(sb) {
+  const r = await act('allow agent networking', () => api('POST', sbPath(sb, '/loopback'), { reason: 'user' }), 'Requested. Approve the Windows administrator prompt to finish.');
+  if (r) setTimeout(refreshSandboxes, 1500);
+}
+async function startSandbox(sb) {
+  const task = await promptDialog({ title: `Start ${quoted(sb)}`, label: 'Task for the agent', value: (sb.agent && sb.agent.task) || '', multiline: true, confirm: 'Start agent', hint: 'Plain language is fine. The agent sees it in task.txt inside its workspace.' });
+  if (task == null) return;
+  const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`);
+  if (r) refreshSandboxes();
+}
+async function stopAll() {
+  const targets = S.sandboxes.filter(isActive);
+  if (!targets.length) { toast('ok', 'No agents are running', 'There is nothing to stop.'); return; }
+  const ok = await confirmDialog({ title: `Stop all ${targets.length} agent${targets.length > 1 ? 's' : ''}?`,
+    body: ['Every running or paused sandbox is terminated immediately:', h('ul', {}, targets.map(t => h('li', {}, t.name || t.id))), 'Workspaces, snapshots and the audit log are kept.'], confirm: 'Stop all agents' });
+  if (!ok) return;
+  const res = await Promise.allSettled(targets.map(t => api('POST', sbPath(t, '/terminate'), { reason: 'stop all' })));
+  const failed = res.map((r, i) => r.status === 'rejected' ? targets[i] : null).filter(Boolean);
+  if (failed.length) toast('error', `Couldn't stop ${failed.length} agent${failed.length > 1 ? 's' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Try Terminate on each sandbox, or restart the AgentWarden service.');
+  else toast('ok', 'All agents stopped', `${targets.length} sandbox${targets.length > 1 ? 'es' : ''} terminated.`);
+  refreshSandboxes();
+}
+
+// ---------------------------------------------------------------- new sandbox flow
+async function loadAgents() {
+  try { const list = await api('GET', '/api/agents/detect'); S.agents = Array.isArray(list) ? list : []; }
+  catch (_) { S.agents = S.agents || []; }
+}
+function quoteCmd(p) { p = String(p || ''); return /\s/.test(p) && !/^".*"$/.test(p) ? `"${p}"` : p; }
+async function openNewSandbox() {
+  if (S.agents == null) await loadAgents();
+  const n = S.sandboxes.length + 1;
+  const d = {
+    name: `Sandbox ${n}`, agentKey: 'reference', command: '', model: DEFAULT_MODEL, task: '',
+    grants: [], mode: 'ask', allow: [], block: [], block_private: true,
+    budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
+  };
+  const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Talks to Claude through the AgentWarden gateway. No setup needed.', kind: 'reference' }]
+    .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.kind === 'reference' ? 'reference' : 'command', command: quoteCmd(a.path), disabled: a.launchable === false })))
+    .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
+  await openDialog(close => {
+    const errs = {};
+    const fieldErr = k => (errs[k] = h('div', { class: 'err', id: 'nd-err-' + k, role: 'alert' }));
+    const setErr = (k, inp, msg) => { errs[k].textContent = msg || ''; if (inp) { if (msg) inp.setAttribute('aria-invalid', 'true'); else inp.removeAttribute('aria-invalid'); } return !msg; };
+
+    const nameInp = h('input', { class: 'input', id: 'nd-name', value: d.name, maxlength: '80', required: true, 'aria-describedby': 'nd-err-name',
+      oninput: ev => { d.name = ev.target.value; setErr('name', nameInp, ''); }, onblur: () => vName() });
+    const vName = () => setErr('name', nameInp, d.name.trim() ? '' : 'Give the sandbox a name so you can find it later.');
+
+    const cmdInp = h('input', { class: 'input mono', id: 'nd-cmd', value: d.command, spellcheck: 'false', placeholder: 'python agent.py --task task.txt', 'aria-describedby': 'nd-err-cmd',
+      oninput: ev => { d.command = ev.target.value; setErr('cmd', cmdInp, ''); }, onblur: () => vCmd() });
+    const isCmd = () => (options.find(o => o.key === d.agentKey) || {}).kind === 'command';
+    const vCmd = () => setErr('cmd', cmdInp, isCmd() && !d.command.trim() ? 'Enter the command to run, for example python agent.py.' : '');
+    const cmdField = h('div', { class: 'field' }, h('label', { for: 'nd-cmd' }, 'Command to run'), cmdInp, fieldErr('cmd'), h('div', { class: 'hint' }, 'Runs with the workspace as its current folder. Third-party agents usually also need the networking step shown after creation.'));
+    const syncCmd = () => { cmdField.style.display = isCmd() ? '' : 'none'; };
+
+    const agentOpts = h('div', { class: 'agent-opts' }, options.map(o => h('label', { class: 'agent-opt' },
+      h('input', { type: 'radio', name: 'nd-agent', value: o.key, checked: d.agentKey === o.key, disabled: o.disabled,
+        onchange: () => { d.agentKey = o.key; if (o.kind === 'command' && o.command != null && (o.key !== 'custom' || !d.command)) { d.command = o.command; cmdInp.value = o.command; } syncCmd(); } }),
+      h('span', { class: 'box' }, h('strong', {}, o.label), h('small', {}, o.desc)))));
+    syncCmd();
+
+    const grantsBox = h('div', { class: 'stack', oninput: () => { grantsErr.textContent = ''; } });
+    const grantsErr = h('div', { class: 'err', role: 'alert' });
+    const drawGrants = () => grantsBox.replaceChildren(...grantRows(d.grants, drawGrants),
+      h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { d.grants.push({ path: '', access: 'read' }); drawGrants(); const ins = grantsBox.querySelectorAll('input'); if (ins.length) ins[ins.length - 1].focus(); } }, icon('plus'), 'Add folder')));
+    drawGrants();
+
+    const modeHelp = h('div', { class: 'hint' }, NET_MODE_HELP[d.mode]);
+    const num = (id, label, key, attrs, hint) => {
+      const inp = h('input', Object.assign({ class: 'input', id, type: 'number', value: String(d[key]), 'aria-describedby': 'nd-err-' + key, oninput: ev => { d[key] = ev.target.value; setErr(key, inp, ''); }, onblur: () => vNum(key, inp, attrs) }, attrs));
+      inp._attrs = attrs;
+      return h('div', { class: 'field' }, h('label', { for: id }, label), inp, fieldErr(key), hint ? h('div', { class: 'hint' }, hint) : null);
+    };
+    const vNum = (key, inp, a) => {
+      const v = Number(d[key]); const min = Number(a.min), max = a.max != null ? Number(a.max) : Infinity;
+      return setErr(key, inp, d[key] === '' || !isFinite(v) || v < min || v > max ? `Enter a number${a.max != null ? ` from ${a.min} to ${a.max}` : ` of ${a.min} or more`}.` : '');
+    };
+    const budgetF = num('nd-budget', 'Spending limit (USD)', 'budget', { min: '0', step: '0.5' }, '0 means no limit.');
+    const capF = num('nd-cap', 'Max tokens per request', 'cap', { min: '1', step: '1000' });
+    const memF = num('nd-mem', 'Memory limit (MB)', 'memory', { min: '64', step: '256' });
+    const cpuF = num('nd-cpu', 'CPU limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
+    const procF = num('nd-procs', 'Max processes', 'procs', { min: '1', step: '1' });
+
+    let busy = false;
+    const submit = async start => {
+      if (busy) return;
+      const checks = [vName(), vCmd(), ...[budgetF, capF, memF, cpuF, procF].map(f => { const inp = f.querySelector('input'); return vNum(inp.getAttribute('aria-describedby').replace('nd-err-', ''), inp, inp._attrs); })];
+      const grantInputs = [...grantsBox.querySelectorAll('input')];
+      let badGrant = null;
+      d.grants.forEach((g, i) => {
+        const bad = g.path.trim() && !/^([a-zA-Z]:[\\/]|\\\\)/.test(g.path.trim());
+        if (grantInputs[i]) { if (bad) grantInputs[i].setAttribute('aria-invalid', 'true'); else grantInputs[i].removeAttribute('aria-invalid'); }
+        if (bad && !badGrant) badGrant = g;
+      });
+      grantsErr.textContent = badGrant ? `"${trunc(badGrant.path, 80)}" is not a full Windows path. Use a form like C:\\Users\\you\\Documents\\project.` : '';
+      if (checks.includes(false) || badGrant) {
+        const first = $('#dlg [aria-invalid="true"]'); if (first) { const det = first.closest('details'); if (det) det.open = true; first.focus(); }
+        return;
+      }
+      busy = true; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = true; });
+      const opt = options.find(o => o.key === d.agentKey) || options[0];
+      const agent = { kind: opt.kind, model: d.model.trim() || DEFAULT_MODEL };
+      if (opt.kind === 'command') agent.command = d.command.trim();
+      if (d.task.trim()) agent.task = d.task.trim();
+      const body = {
+        name: d.name.trim(), agent,
+        grants: d.grants.filter(g => g.path.trim()).map(g => ({ path: g.path.trim(), access: g.access })),
+        network: { mode: d.mode, allow: d.allow, block: d.block, connected: true, block_private: d.block_private },
+        gateway: { enabled: true, allowed_models: d.models, max_tokens_cap: Math.round(Number(d.cap)), budget_usd: Number(d.budget), redact: d.redact },
+        limits: { memory_mb: Math.round(Number(d.memory)), cpu_percent: Math.round(Number(d.cpu)), max_processes: Math.round(Number(d.procs)) },
+      };
+      const created = await act('create the sandbox', () => api('POST', '/api/sandboxes', body));
+      if (!created || !created.id) { busy = false; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = false; }); return; }
+      close(true);
+      S.selectedId = created.id; S.view = 'sandbox'; S.tab = 'overview';
+      if (start) {
+        const ok = await act('start the agent', () => api('POST', `/api/sandboxes/${encodeURIComponent(created.id)}/start`, agent.task ? { task: agent.task } : {}));
+        if (ok) toast('ok', `Started “${created.name || body.name}”`, 'Watch its activity live in this view.');
+      } else toast('ok', `Created “${created.name || body.name}”`, 'Select Start agent when you are ready.');
+      await refreshSandboxes();
+      renderChrome(); remount();
+    };
+
+    const form = h('form', { class: 'dlg-body', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(true); } },
+      h('div', {}, h('h2', {}, 'New sandbox'), h('p', { class: 'muted', style: 'margin-top:4px' }, 'The defaults are safe: the agent gets its own empty workspace, no access to your files, and must ask before reaching any website.')),
+      h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
+      h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts),
+      cmdField,
+      h('div', { class: 'field' }, h('label', { for: 'nd-task' }, 'Task'),
+        h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }),
+        h('div', { class: 'hint' }, 'Describe what the agent should do. You can leave this empty for agents that do not need it.')),
+      h('fieldset', {}, h('legend', {}, 'Folder access'), h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Optional. Grant folders the agent may read or change. Nothing else on your PC is visible to it.'), grantsBox, grantsErr),
+      h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
+        chipEditor({ label: 'Allowed domains', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: 'Subdomains are included.' })),
+      h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'Advanced: blocked domains, AI budget and resource limits'),
+        h('div', { class: 'adv-body' },
+          chipEditor({ label: 'Blocked domains', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), 'Block private and local network addresses (recommended)'),
+          h('h4', {}, 'AI gateway'),
+          h('div', { class: 'form-grid' },
+            h('div', { class: 'field' }, h('label', { for: 'nd-model' }, 'Model for the agent'), h('input', { class: 'input mono', id: 'nd-model', list: 'nd-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value; } }), h('datalist', { id: 'nd-model-dl' }, MODELS.map(m => h('option', { value: m })))),
+            budgetF, capF),
+          modelChips('nd-models', d.models),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.redact, onchange: ev => { d.redact = ev.target.checked; } }), 'Remove secrets (keys, tokens, private keys) from prompts before they leave this PC'),
+          h('h4', {}, 'Resource limits'),
+          h('div', { class: 'form-grid' }, memF, cpuF, procF))),
+      h('div', { class: 'dlg-actions dlg-sticky' },
+        h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
+        h('button', { type: 'button', class: 'btn', 'data-submit': '', onclick: () => submit(false) }, 'Create without starting'),
+        h('button', { type: 'submit', class: 'btn btn-primary', 'data-submit': '' }, icon('play'), 'Create and start')));
+    setTimeout(() => nameInp.select(), 0);
+    return form;
+  }, true);
+}
+
+// ---------------------------------------------------------------- boot
+function boot() {
+  renderBrand(); renderChrome(); renderOffline(); remount();
+  setInterval(tickApprovals, 1000);
+  setInterval(() => { if (S.verify && S.view === 'sandbox' && S.tab === 'audit') updateMounted(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = 'AgentWarden'; });
+  (async () => {
+    await pollStatus();
+    await refreshSandboxes();
+    await loadInitialFeed();
+    loadAlerts();
+    verifyAudit(false);
+    connectSSE();
+    loop(pollStatus, () => S.online === false ? 3000 : 5000);
+    loop(refreshSandboxes, 2000);
+    loop(pollApprovals, 1500);
+    loop(() => { if (S.online !== false) return loadAlerts(); }, 60000);
+  })();
+}
+boot();
+})();
+</script>
+</body>
+</html>

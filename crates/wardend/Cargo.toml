@@ -1,0 +1,30 @@
+[package]
+name = "wardend"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+chrono.workspace = true
+warden-core = { path = "../warden-core" }
+warden-platform = { path = "../warden-platform" }
+warden-secrets = { path = "../warden-secrets" }
+axum = "0.8"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+notify = "8"
+async-stream = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+# OS CSPRNG for the per-run API tokens (already in Cargo.lock).
+getrandom = "0.4"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

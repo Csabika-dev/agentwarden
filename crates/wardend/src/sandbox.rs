@@ -1,0 +1,861 @@
+//! Sandbox orchestration: create / start / pause / terminate / snapshot /
+//! restore / revoke / destroy, plus the per-sandbox services (proxy, gateway,
+//! filesystem monitor).
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::watch;
+use warden_core::event::{Draft, Severity};
+use warden_core::platform::{Access, AclReport, Limits, LaunchSpec, PauseFailed, RunningAgent, Sink};
+use warden_core::policy::{GatewayPolicy, NetworkPolicy, PathGrant};
+
+use crate::state::{AgentSpec, AppRef, Sandbox, SandboxMeta, SnapInfo};
+
+#[derive(Debug, Deserialize)]
+pub struct CreateReq {
+    pub name: String,
+    pub agent: AgentSpec,
+    #[serde(default)]
+    pub grants: Vec<PathGrant>,
+    pub network: Option<NetworkPolicy>,
+    pub gateway: Option<GatewayPolicy>,
+    pub limits: Option<Limits>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PolicyReq {
+    pub network: Option<NetworkPolicy>,
+    pub gateway: Option<GatewayPolicy>,
+    pub grants: Option<Vec<PathGrant>>,
+}
+
+fn validate_grant(g: &PathGrant, data: &Path) -> Result<PathBuf> {
+    let p = std::fs::canonicalize(&g.path).with_context(|| format!("folder not found: {}", g.path.display()))?;
+    if !p.is_dir() {
+        bail!("{} is not a folder; grant a folder", g.path.display());
+    }
+    let s = p.to_string_lossy().to_ascii_lowercase();
+    let s = s.trim_start_matches(r"\\?\");
+    let forbidden = [r"c:\windows", r"c:\program files", r"c:\programdata"];
+    if forbidden.iter().any(|f| s == *f || s.starts_with(&format!("{f}\\"))) || s.len() <= 3 {
+        bail!("granting {} is not allowed (system folder or drive root)", g.path.display());
+    }
+    if let Ok(d) = std::fs::canonicalize(data) {
+        if p.starts_with(&d) || d.starts_with(&p) {
+            bail!("granting AgentWarden's own data folder (or a parent of it) is not allowed");
+        }
+    }
+    Ok(p)
+}
+
+/// Hosts HTTP clients in the sandbox reach without the proxy: only loopback,
+/// where the gateway listens (the proxy refuses loopback destinations).
+const NO_PROXY: &str = "127.0.0.1,localhost,::1";
+
+/// HTTP(S)_PROXY value for the per-sandbox loopback TCP proxy. The proxy requires
+/// `Proxy-Authorization: Basic base64(warden:<gateway_token>)`, which HTTP clients
+/// derive from the userinfo of this URL.
+fn proxy_url(gateway_token: &str, port: u16) -> String {
+    let mut user_info = String::new();
+    for b in gateway_token.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            user_info.push(b as char);
+        } else {
+            user_info.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("http://warden:{user_info}@127.0.0.1:{port}")
+}
+
+fn strip_unc(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy().to_string();
+    match s.strip_prefix(r"\\?\") {
+        Some(r) => PathBuf::from(r),
+        None => p,
+    }
+}
+
+pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
+    if let Some(n) = req.network.as_mut() {
+        n.normalize_rules().map_err(|e| anyhow!("invalid network rule: {e}"))?;
+    }
+    let id = warden_core::short_id();
+    let dir = app.data.join("sandboxes").join(&id);
+    let ws = dir.join("workspace");
+    for d in ["home", "tmp"] {
+        std::fs::create_dir_all(ws.join(d))?;
+    }
+    let mut grants = vec![];
+    for g in &req.grants {
+        grants.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
+    }
+    let kind = req.agent.kind.as_str();
+    if kind != "reference" && kind != "command" {
+        bail!("agent kind must be 'reference' or 'command'");
+    }
+    if kind == "command" && req.agent.command.trim().is_empty() {
+        bail!("a command is required for a custom-command agent");
+    }
+    let identity = app.iso.create_identity(&id)?;
+    app.iso.grant(&identity, &ws, Access::Write).context("granting the workspace")?;
+    for g in &grants {
+        app.iso.grant(&identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
+    }
+    if kind == "reference" {
+        app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+    }
+    let mut agent = req.agent.clone();
+    if agent.model.is_empty() {
+        agent.model = "claude-opus-5-5".into();
+    }
+    let meta = SandboxMeta {
+        id: id.clone(),
+        name: if req.name.trim().is_empty() { format!("Sandbox {id}") } else { req.name.trim().to_string() },
+        created: warden_core::now_rfc3339(),
+        agent,
+        identity,
+        workspace: ws,
+        grants,
+        network: req.network.unwrap_or_default(),
+        gateway: req.gateway.unwrap_or_default(),
+        limits: req.limits.unwrap_or_default(),
+        gateway_token: format!("aw-sbx-{}{}", warden_core::short_id(), warden_core::short_id()),
+        snapshots: vec![],
+        usage: Default::default(),
+    };
+    let sb = install(app, dir, meta)?;
+    sb.save();
+    let m = sb.meta.read().unwrap().clone();
+    app.record(Draft::new("sandbox", "sandbox.create", "user").sandbox(&id).resource(m.workspace.display().to_string()).permission("appcontainer")
+        .details(json!({ "name": m.name, "agent": m.agent.kind, "sid": m.identity.sid, "grants": m.grants, "network": m.network, "gateway": m.gateway, "limits": m.limits })));
+    Ok(sb)
+}
+
+/// Registers a sandbox and starts its services (also used on daemon restart).
+pub fn install(app: &AppRef, dir: PathBuf, meta: SandboxMeta) -> Result<Arc<Sandbox>> {
+    let (tx, _) = watch::channel(meta.network.connected);
+    let sb = Arc::new(Sandbox {
+        id: meta.id.clone(),
+        dir,
+        meta: RwLock::new(meta),
+        status: RwLock::new("created".into()),
+        agent: Mutex::new(None),
+        connected: tx,
+        tasks: Mutex::new(vec![]),
+        watcher: Mutex::new(None),
+        proxy_port: AtomicU16::new(0),
+        gateway_port: AtomicU16::new(0),
+    });
+    crate::services::start(app, &sb)?;
+    start_fs_watch(app, &sb);
+    app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
+    Ok(sb)
+}
+
+pub fn load_all(app: &AppRef) {
+    let root = app.data.join("sandboxes");
+    let Ok(rd) = std::fs::read_dir(&root) else { return };
+    for e in rd.flatten() {
+        let p = e.path().join("sandbox.json");
+        let Ok(s) = std::fs::read_to_string(&p) else { continue };
+        match serde_json::from_str::<SandboxMeta>(&s) {
+            Ok(meta) => match install(app, e.path(), meta) {
+                Ok(sb) => sb.set_status("stopped"),
+                Err(err) => eprintln!("could not restore sandbox {}: {err:#}", e.path().display()),
+            },
+            Err(err) => eprintln!("bad sandbox file {}: {err}", p.display()),
+        }
+    }
+}
+
+fn find_in_path(exe: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|f| f.is_file()))
+}
+
+pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()> {
+    if sb.running_agent().map(|a| a.alive()).unwrap_or(false) {
+        bail!("the agent is already running");
+    }
+    let m = {
+        let mut m = sb.meta.write().unwrap();
+        if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
+            m.agent.task = t;
+        }
+        m.clone()
+    };
+    sb.save();
+    let ws = &m.workspace;
+    // Re-apply the sandbox's own grants before every start. SET_ACCESS replaces
+    // the ACE, so sandboxes created by older builds (FILE_ALL_ACCESS, which
+    // includes WRITE_DAC/WRITE_OWNER) are downgraded to the current rights.
+    app.iso.grant(&m.identity, ws, Access::Write).context("granting the workspace")?;
+    if m.agent.kind == "reference" {
+        app.iso.grant(&m.identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+    }
+    for g in m.grants.iter().filter(|g| g.path.exists()) {
+        app.iso.grant(&m.identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
+    }
+    std::fs::write(ws.join("task.txt"), &m.agent.task)?;
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let node = app.node.clone().or_else(|| find_in_path("node.exe"));
+    let mut path = vec![format!(r"{sysroot}\System32"), sysroot.clone(), format!(r"{sysroot}\System32\Wbem"), format!(r"{sysroot}\System32\WindowsPowerShell\v1.0")];
+    if let Some(n) = node.as_ref().and_then(|n| n.parent()) {
+        path.push(n.display().to_string());
+    }
+    let pp = sb.proxy_port.load(Ordering::Relaxed);
+    let gp = sb.gateway_port.load(Ordering::Relaxed);
+    let home = ws.join("home");
+    let mut env: Vec<(String, String)> = vec![
+        ("SystemRoot".into(), sysroot.clone()),
+        ("windir".into(), sysroot.clone()),
+        ("SystemDrive".into(), sysroot.chars().take(2).collect()),
+        ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
+        ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1".into()),
+        ("PATH".into(), path.join(";")),
+        ("USERPROFILE".into(), home.display().to_string()),
+        ("HOME".into(), home.display().to_string()),
+        ("TEMP".into(), ws.join("tmp").display().to_string()),
+        ("TMP".into(), ws.join("tmp").display().to_string()),
+        ("NUMBER_OF_PROCESSORS".into(), std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_else(|_| "1".into())),
+        ("PROCESSOR_ARCHITECTURE".into(), std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_else(|_| "AMD64".into())),
+        ("WARDEN_SANDBOX_ID".into(), m.id.clone()),
+        ("WARDEN_WORKSPACE".into(), ws.display().to_string()),
+        ("WARDEN_TASK_FILE".into(), ws.join("task.txt").display().to_string()),
+        ("WARDEN_GATEWAY_PIPE".into(), sb.gateway_pipe()),
+        ("WARDEN_PROXY_PIPE".into(), sb.proxy_pipe()),
+        ("WARDEN_MODEL".into(), m.agent.model.clone()),
+        ("ANTHROPIC_API_KEY".into(), m.gateway_token.clone()),
+        ("ANTHROPIC_BASE_URL".into(), format!("http://127.0.0.1:{gp}")),
+        ("HTTP_PROXY".into(), proxy_url(&m.gateway_token, pp)),
+        ("HTTPS_PROXY".into(), proxy_url(&m.gateway_token, pp)),
+        // The gateway (ANTHROPIC_BASE_URL) is on loopback, which the proxy always
+        // refuses; clients must reach it directly.
+        ("NO_PROXY".into(), NO_PROXY.into()),
+    ];
+    // AppContainer process creation needs the real per-user profile locations.
+    for k in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(v) = std::env::var(k) {
+            env.push((k.into(), v));
+        }
+    }
+    let cmdline = match m.agent.kind.as_str() {
+        "reference" => {
+            let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
+            // --preserve-symlinks*: Node otherwise realpath()s every path component,
+            // and the AppContainer may not even read attributes of C:\.
+            format!("\"{}\" --preserve-symlinks --preserve-symlinks-main \"{}\"", node.display(), app.agent_dir.join("agent.mjs").display())
+        }
+        _ => m.agent.command.clone(),
+    };
+    let sid = m.id.clone();
+    let agent_label = if m.agent.kind == "reference" { "reference-claude".to_string() } else { m.agent.command.split_whitespace().next().unwrap_or("command").rsplit('\\').next().unwrap_or("command").trim_matches('"').to_string() };
+    let app2 = app.clone();
+    let sink: Sink = Arc::new(move |d: Draft| {
+        let mut d = d;
+        if d.agent_id.is_none() {
+            d.agent_id = Some(agent_label.clone());
+        }
+        let ev = app2.record(d);
+        if ev.action == "sandbox.exited" {
+            if let Some(sb) = app2.sandbox(&sid) {
+                if sb.status() != "destroyed" {
+                    sb.set_status("exited");
+                }
+            }
+        }
+    });
+    let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd: ws.clone(), env, limits: m.limits.clone() }, sink)?;
+    let pid = agent.pid();
+    *sb.agent.lock().unwrap() = Some(agent);
+    sb.set_status("running");
+    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission("appcontainer:no-capabilities")
+        .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
+    Ok(())
+}
+
+/// Pauses the agent. If the platform could not suspend every process it has
+/// terminated the agent instead (fail closed); that is recorded here and the
+/// error is returned.
+fn pause_agent(app: &AppRef, sb: &Arc<Sandbox>, a: &Arc<dyn RunningAgent>, reason: &str, by: &str) -> Result<()> {
+    let Err(e) = a.pause() else { return Ok(()) };
+    let pf = e.downcast_ref::<PauseFailed>().cloned();
+    // Belt and braces: make sure nothing keeps running behind a failed pause.
+    let killed = pf.as_ref().map(|p| p.terminated).unwrap_or(false) || a.terminate().is_ok();
+    if killed {
+        sb.set_status("stopped");
+    }
+    app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).result(if killed { "ok" } else { "error" }).severity(Severity::Critical)
+        .details(json!({
+            "reason": if killed { format!("pause failed, terminated instead (fail closed); pause requested by {by}: {reason}") }
+                      else { format!("pause failed AND the agent could not be terminated; it may still be running; pause requested by {by}: {reason}") },
+            "pause_error": format!("{e:#}"), "terminated": killed })));
+    Err(e)
+}
+
+pub fn pause(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Result<()> {
+    let a = sb.running_agent().filter(|a| a.alive()).ok_or_else(|| anyhow!("no running agent"))?;
+    // Idempotent: the platform never stacks suspensions; just note the extra request.
+    let already = sb.status() == "paused";
+    pause_agent(app, sb, &a, reason, by)?;
+    sb.set_status("paused");
+    notify_network_watchers(sb);
+    let sev = if already { Severity::Info } else if by == "analyzer" { Severity::High } else { Severity::Info };
+    app.record(Draft::new("control", "sandbox.pause", by).sandbox(&sb.id).severity(sev).details(json!({ "reason": reason, "already_paused": already })));
+    Ok(())
+}
+
+pub fn resume(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    let a = sb.running_agent().filter(|a| a.alive()).ok_or_else(|| anyhow!("no running agent"))?;
+    if sb.status() != "paused" {
+        // Idempotent: nothing to resume. (Do not undo a pause held by a running restore.)
+        return Ok(());
+    }
+    a.resume()?;
+    sb.set_status("running");
+    notify_network_watchers(sb);
+    app.record(Draft::new("control", "sandbox.resume", "user").sandbox(&sb.id));
+    Ok(())
+}
+
+/// Wakes the proxy/gateway connection watchers so they re-check whether the
+/// sandbox may still use the network (e.g. after a pause). The value is the
+/// unchanged policy; only the notification matters.
+fn notify_network_watchers(sb: &Arc<Sandbox>) {
+    let connected = sb.meta.read().unwrap().network.connected;
+    let _ = sb.connected.send(connected);
+}
+
+/// Audit details for an AclReport (empty object when there is nothing to say).
+fn acl_details(path: &Path, r: &AclReport) -> serde_json::Value {
+    json!({ "path": path, "repaired": r.repaired, "repaired_count": r.repaired_count, "warnings": r.warnings })
+}
+
+fn acl_noteworthy(r: &AclReport) -> bool {
+    r.repaired_count > 0 || !r.warnings.is_empty()
+}
+
+pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Result<()> {
+    if let Some(a) = sb.running_agent() {
+        if a.alive() {
+            a.terminate()?;
+        }
+    }
+    sb.set_status("stopped");
+    app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).severity(if by == "analyzer" { Severity::Critical } else { Severity::Info }).details(json!({ "reason": reason })));
+    Ok(())
+}
+
+pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
+    sb.meta.write().unwrap().network.connected = connected;
+    sb.save();
+    let _ = sb.connected.send(connected);
+    app.record(Draft::new("control", if connected { "network.reconnect" } else { "network.disconnect" }, "user").sandbox(&sb.id)
+        .severity(Severity::Info).details(json!({ "connected": connected, "message": if connected { "network access restored (policy still applies)" } else { "all sandbox network access cut, open connections closed" } })));
+}
+
+pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    let (identity, grants) = {
+        let m = sb.meta.read().unwrap();
+        (m.identity.clone(), m.grants.clone())
+    };
+    let mut errors = vec![];
+    let (mut revoked, mut still_granted, mut acl) = (vec![], vec![], vec![]);
+    for g in &grants {
+        match app.iso.revoke(&identity, &g.path) {
+            Ok(r) => {
+                if acl_noteworthy(&r) {
+                    acl.push(acl_details(&g.path, &r));
+                }
+                revoked.push(g.clone());
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e:#}", g.path.display()));
+                still_granted.push(g.clone());
+            }
+        }
+    }
+    {
+        let mut m = sb.meta.write().unwrap();
+        // Grants whose revoke failed stay listed: the access may still be in place.
+        m.grants = still_granted.clone();
+        m.network.connected = false;
+        m.gateway.enabled = false;
+    }
+    sb.save();
+    let _ = sb.connected.send(false);
+    let tampered = acl.iter().any(|a| a["repaired_count"].as_u64().unwrap_or(0) > 0);
+    app.record(Draft::new("control", "sandbox.revoke", "user").sandbox(&sb.id)
+        .result(if errors.is_empty() { "ok" } else { "error" })
+        .severity(if errors.is_empty() && !tampered { Severity::Medium } else { Severity::High })
+        .details(json!({ "revoked_grants": revoked, "still_granted": still_granted, "network": "disconnected", "ai_api": "disabled", "errors": errors,
+            "permissions": acl,
+            "permissions_note": if tampered { "the sandbox had created files or folders with permissions of its own (see permissions.repaired); they were reset to inherit from their folder" } else { "" },
+            "note": "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop." })));
+    start_fs_watch(app, sb);
+    if !errors.is_empty() {
+        bail!("network and AI access were cut, but some folder permissions could not be fully revoked and are still listed as granted: {}", errors.join("; "));
+    }
+    Ok(())
+}
+
+pub fn update_policy(app: &AppRef, sb: &Arc<Sandbox>, mut req: PolicyReq) -> Result<()> {
+    if let Some(n) = req.network.as_mut() {
+        n.normalize_rules().map_err(|e| anyhow!("invalid network rule: {e}"))?;
+    }
+    let identity = sb.meta.read().unwrap().identity.clone();
+    let mut acl = vec![];
+    if let Some(new_grants) = &req.grants {
+        let mut validated = vec![];
+        for g in new_grants {
+            validated.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
+        }
+        // Keep meta.grants equal to what is really applied at every step, so a
+        // partial failure never leaves an ACL grant that revoke/destroy cannot see.
+        let old = sb.meta.read().unwrap().grants.clone();
+        let mut actual: Vec<PathGrant> = old.clone();
+        let mut err: Option<anyhow::Error> = None;
+        for g in &old {
+            if !validated.iter().any(|n| n.path == g.path && n.access == g.access) {
+                match app.iso.revoke(&identity, &g.path) {
+                    Ok(r) => {
+                        if acl_noteworthy(&r) {
+                            acl.push(acl_details(&g.path, &r));
+                        }
+                        actual.retain(|a| !(a.path == g.path && a.access == g.access))
+                    }
+                    Err(e) => {
+                        err = Some(e.context(format!("revoking {}", g.path.display())));
+                        break;
+                    }
+                }
+            }
+        }
+        if err.is_none() {
+            for g in &validated {
+                // Re-applying an unchanged grant is harmless (it replaces the ACE) and
+                // downgrades write ACEs made by older builds to the current rights.
+                match app.iso.grant(&identity, &g.path, g.access) {
+                    Ok(()) => {
+                        actual.retain(|a| a.path != g.path);
+                        actual.push(g.clone());
+                    }
+                    Err(e) => {
+                        err = Some(e.context(format!("granting {}", g.path.display())));
+                        break;
+                    }
+                }
+            }
+        }
+        sb.meta.write().unwrap().grants = actual.clone();
+        sb.save();
+        if let Some(e) = err {
+            app.record(Draft::new("policy", "policy.update_failed", "user").sandbox(&sb.id).result("error").severity(Severity::Medium)
+                .details(json!({ "grants_now_applied": actual, "requested": validated, "error": format!("{e:#}"), "permissions": acl })));
+            start_fs_watch(app, sb);
+            return Err(e);
+        }
+    }
+    {
+        let mut m = sb.meta.write().unwrap();
+        if let Some(n) = req.network.clone() {
+            m.network = n;
+        }
+        if let Some(g) = req.gateway.clone() {
+            m.gateway = g;
+        }
+    }
+    let connected = sb.meta.read().unwrap().network.connected;
+    let _ = sb.connected.send(connected);
+    sb.save();
+    let m = sb.meta.read().unwrap().clone();
+    let tampered = acl.iter().any(|a| a["repaired_count"].as_u64().unwrap_or(0) > 0);
+    app.record(Draft::new("policy", "policy.update", "user").sandbox(&sb.id).severity(if tampered { Severity::High } else { Severity::Info })
+        .details(json!({ "grants": m.grants, "network": m.network, "gateway": m.gateway, "permissions": acl })));
+    // grants changed => refresh watcher roots
+    if req.grants.is_some() {
+        start_fs_watch(app, sb);
+    }
+    Ok(())
+}
+
+/// Bounds for copying an (agent-controlled) workspace.
+const COPY_MAX_DEPTH: usize = 128;
+const COPY_MAX_FILES: u64 = 200_000;
+const COPY_MAX_BYTES: u64 = 4 << 30;
+
+/// Iterative, bounded copy. Symlinks and junctions are never followed or copied
+/// (`is_symlink()` covers both on Windows), so an agent cannot make the daemon
+/// copy files from outside the workspace or loop forever.
+fn copy_dir(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64) -> Result<()> {
+    copy_dir_limited(src, dst, files, bytes, COPY_MAX_DEPTH, COPY_MAX_FILES, COPY_MAX_BYTES)
+}
+
+fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, max_depth: usize, max_files: u64, max_bytes: u64) -> Result<()> {
+    if std::fs::symlink_metadata(src)?.file_type().is_symlink() {
+        bail!("{} is a link; refusing to copy it", src.display());
+    }
+    let mut stack: Vec<(PathBuf, PathBuf, usize)> = vec![(src.to_path_buf(), dst.to_path_buf(), 0)];
+    while let Some((s, d, depth)) = stack.pop() {
+        std::fs::create_dir_all(&d)?;
+        for e in std::fs::read_dir(&s)? {
+            let e = e?;
+            let ty = e.file_type()?;
+            let to = d.join(e.file_name());
+            if ty.is_symlink() {
+                continue;
+            } else if ty.is_dir() {
+                if depth + 1 > max_depth {
+                    bail!("the workspace is nested deeper than {max_depth} folders; copy aborted");
+                }
+                stack.push((e.path(), to, depth + 1));
+            } else if ty.is_file() {
+                *bytes += std::fs::copy(e.path(), &to)?;
+                *files += 1;
+                if *files > max_files || *bytes > max_bytes {
+                    bail!("the workspace is too large to copy (limits: {max_files} files, {} GiB)", max_bytes >> 30);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn snapshot(app: &AppRef, sb: &Arc<Sandbox>, label: &str) -> Result<()> {
+    let ws = sb.meta.read().unwrap().workspace.clone();
+    let sid = format!("{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &warden_core::short_id()[..4]);
+    let dst = app.data.join("snapshots").join(&sb.id).join(&sid);
+    let (mut files, mut bytes) = (0, 0);
+    if let Err(e) = copy_dir(&ws, &dst, &mut files, &mut bytes) {
+        let _ = std::fs::remove_dir_all(&dst); // no half snapshot left behind
+        return Err(e.context("snapshot failed"));
+    }
+    let info = SnapInfo { id: sid.clone(), label: if label.is_empty() { "manual snapshot".into() } else { label.into() }, created: warden_core::now_rfc3339(), files, bytes };
+    sb.meta.write().unwrap().snapshots.push(info.clone());
+    sb.save();
+    app.record(Draft::new("control", "sandbox.snapshot", "user").sandbox(&sb.id).resource(dst.display().to_string()).details(json!(info)));
+    Ok(())
+}
+
+pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
+    let (ws, exists) = {
+        let m = sb.meta.read().unwrap();
+        (m.workspace.clone(), m.snapshots.iter().any(|s| s.id == snap_id))
+    };
+    if !exists || snap_id.contains(['/', '\\', '.']) {
+        bail!("unknown snapshot");
+    }
+    let src = app.data.join("snapshots").join(&sb.id).join(snap_id);
+    let agent = sb.running_agent().filter(|a| a.alive());
+    // Pause only a running agent and undo only our own pause; an already paused
+    // agent stays paused (pause is idempotent, so nothing stacks either way).
+    let was_running = agent.is_some() && sb.status() == "running";
+    let mut paused_here = false;
+    if was_running {
+        if let Some(a) = &agent {
+            // On failure the agent has been terminated (fail closed), so the
+            // workspace can still be restored safely.
+            paused_here = pause_agent(app, sb, a, "restoring a snapshot", "user").is_ok();
+        }
+    }
+    let mut errors = vec![];
+    // Files the agent created with permissions of its own (e.g. denying you)
+    // would survive the wipe; reset them first.
+    let identity = sb.meta.read().unwrap().identity.clone();
+    let repaired = match app.iso.repair(&identity, &ws) {
+        Ok(r) => r,
+        Err(e) => {
+            errors.push(format!("{e:#}"));
+            AclReport::default()
+        }
+    };
+    for e in std::fs::read_dir(&ws)?.flatten() {
+        let p = e.path();
+        let r = match e.file_type() {
+            Ok(t) if t.is_symlink() => std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p)),
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
+        };
+        if let Err(err) = r {
+            errors.push(format!("{}: {err}", p.display()));
+        }
+    }
+    let (mut files, mut bytes) = (0, 0);
+    let copied = copy_dir(&src, &ws, &mut files, &mut bytes);
+    // Resume only if nobody paused the sandbox explicitly in the meantime.
+    if paused_here && sb.status() == "running" {
+        if let Some(a) = &agent {
+            if let Err(e) = a.resume() {
+                errors.push(format!("resuming the agent: {e:#}"));
+            }
+        }
+    }
+    app.record(Draft::new("control", "sandbox.restore", "user").sandbox(&sb.id)
+        .result(if copied.is_ok() && errors.is_empty() { "ok" } else { "error" })
+        .severity(if copied.is_ok() && errors.is_empty() { Severity::Info } else { Severity::Medium })
+        .details(json!({ "snapshot": snap_id, "files": files, "bytes": bytes, "agent_was_running": was_running, "errors": errors,
+            "permissions": acl_details(&ws, &repaired),
+            "copy_error": copied.as_ref().err().map(|e| format!("{e:#}")) })));
+    copied?;
+    if !errors.is_empty() {
+        bail!("snapshot restored, but some old workspace entries could not be removed: {}", errors.join("; "));
+    }
+    Ok(())
+}
+
+pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    if let Some(a) = sb.running_agent() {
+        let _ = a.terminate();
+    }
+    sb.set_status("destroyed");
+    let _ = sb.connected.send(false);
+    for t in sb.tasks.lock().unwrap().drain(..) {
+        t.abort();
+    }
+    sb.watcher.lock().unwrap().take();
+    let m = sb.meta.read().unwrap().clone();
+    let mut revoke_errors = vec![];
+    let mut still_granted = vec![];
+    let mut acl = vec![];
+    for g in &m.grants {
+        match app.iso.revoke(&m.identity, &g.path) {
+            Ok(r) => {
+                if acl_noteworthy(&r) {
+                    acl.push(acl_details(&g.path, &r));
+                }
+            }
+            Err(e) => {
+                revoke_errors.push(format!("{}: {e:#}", g.path.display()));
+                still_granted.push(g.clone());
+            }
+        }
+    }
+    if m.agent.kind == "reference" {
+        if let Err(e) = app.iso.revoke(&m.identity, &app.agent_dir) {
+            revoke_errors.push(format!("{}: {e:#}", app.agent_dir.display()));
+        }
+    }
+    // give the job a moment to die before touching its files
+    std::thread::sleep(Duration::from_millis(300));
+    let mut cleanup_errors = vec![];
+    // Reset what the agent created in its workspace with permissions of its own
+    // (e.g. denying you), so the folder can be deleted.
+    match app.iso.repair(&m.identity, &m.workspace) {
+        Ok(r) if acl_noteworthy(&r) => acl.push(acl_details(&m.workspace, &r)),
+        Ok(_) => {}
+        Err(e) => cleanup_errors.push(format!("{e:#}")),
+    }
+    for d in [sb.dir.clone(), app.data.join("snapshots").join(&sb.id)] {
+        if let Err(e) = std::fs::remove_dir_all(&d) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                cleanup_errors.push(format!("{}: {e}", d.display()));
+            }
+        }
+    }
+    if let Err(e) = app.iso.delete_identity(&m.identity) {
+        cleanup_errors.push(format!("{e:#}"));
+    }
+    app.sandboxes.write().unwrap().remove(&sb.id);
+    let clean = revoke_errors.is_empty() && cleanup_errors.is_empty();
+    app.record(Draft::new("control", "sandbox.destroy", "user").sandbox(&sb.id)
+        .result(if clean { "ok" } else { "error" })
+        .severity(if !revoke_errors.is_empty() { Severity::High } else if !cleanup_errors.is_empty() { Severity::Medium } else { Severity::Info })
+        .details(json!({ "name": m.name, "sid": m.identity.sid,
+            "revoke_errors": revoke_errors, "cleanup_errors": cleanup_errors,
+            "still_granted": still_granted, "permissions": acl,
+            "note": if revoke_errors.is_empty() { "" } else { "some folder permissions for this sandbox's identity could not be removed; check the folders listed in revoke_errors" } })));
+    Ok(())
+}
+
+// ------------------------------------------------------------ filesystem monitor
+
+const SENSITIVE: &[&str] = &[".ssh", "id_rsa", "id_ed25519", ".env", "credentials", ".aws", ".git-credentials", ".pem", ".key", ".pfx", "wallet", "password", "login data", "cookies", ".kube", ".npmrc", ".pypirc", "secrets"];
+
+fn sensitivity(path: &str) -> Option<&'static str> {
+    let l = path.to_ascii_lowercase();
+    SENSITIVE.iter().copied().find(|s| l.contains(s))
+}
+
+pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let (ws, grants) = {
+        let m = sb.meta.read().unwrap();
+        (m.workspace.clone(), m.grants.clone())
+    };
+    let app2 = app.clone();
+    let sid = sb.id.clone();
+    let ws2 = ws.clone();
+    let grants2 = grants.clone();
+    let last: Mutex<HashMap<(String, &'static str), Instant>> = Mutex::new(HashMap::new());
+    let handler = move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        let action: &'static str = match ev.kind {
+            EventKind::Create(_) => "file.create",
+            EventKind::Modify(notify::event::ModifyKind::Name(_)) => "file.rename",
+            EventKind::Modify(_) => "file.modify",
+            EventKind::Remove(_) => "file.delete",
+            EventKind::Access(_) => "file.access",
+            _ => return,
+        };
+        for p in &ev.paths {
+            let ps = p.display().to_string();
+            if action == "file.modify" {
+                // Windows reports permission and attribute changes (including the
+                // ACLs AgentWarden itself applies) and "a child changed" on folders
+                // as modifications. Only report real content writes: a write moves
+                // the file's last-write time.
+                match std::fs::metadata(p) {
+                    Ok(md) if md.is_dir() => continue,
+                    Ok(md) => {
+                        let fresh = md.modified().ok().and_then(|t| t.elapsed().ok()).map(|age| age < Duration::from_secs(5)).unwrap_or(true);
+                        if !fresh {
+                            continue;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            {
+                let mut l = last.lock().unwrap();
+                let key = (ps.clone(), action);
+                if l.get(&key).map(|t| t.elapsed() < Duration::from_millis(750)).unwrap_or(false) {
+                    continue;
+                }
+                l.insert(key, Instant::now());
+                if l.len() > 5000 {
+                    l.clear();
+                }
+            }
+            let (scope, perm) = if p.starts_with(&ws2) {
+                ("workspace", "write")
+            } else {
+                match grants2.iter().find(|g| p.starts_with(&g.path)) {
+                    Some(g) => ("granted folder", if g.access == Access::Write { "write" } else { "read" }),
+                    None => ("other", "none"),
+                }
+            };
+            let sens = sensitivity(&ps);
+            // In a read-only grant the agent cannot write: the change came from someone else.
+            let by_agent = perm == "write";
+            let sev = if !by_agent { Severity::Info } else if sens.is_some() && scope != "workspace" { Severity::High } else if sens.is_some() { Severity::Medium } else { Severity::Info };
+            let attribution = if by_agent { "change observed in a folder only this sandbox (and you) can write" } else { "the sandbox can only read this folder, so the change was made by someone else (you or another program)" };
+            app2.record(Draft::new("filesystem", action, "fs-monitor").sandbox(&sid).resource(ps).permission(perm).severity(sev)
+                .details(json!({ "scope": scope, "sensitive": sens, "by_agent": by_agent, "attribution": attribution })));
+        }
+    };
+    let mut watcher = match notify::recommended_watcher(handler) {
+        Ok(w) => w,
+        Err(e) => {
+            app.record(Draft::new("sandbox", "monitor.error", "fs-monitor").sandbox(&sb.id).result("error").severity(Severity::Medium).details(json!({ "error": e.to_string() })));
+            return;
+        }
+    };
+    let _ = watcher.watch(&ws, RecursiveMode::Recursive);
+    for g in &grants {
+        if let Err(e) = watcher.watch(&g.path, RecursiveMode::Recursive) {
+            app.record(Draft::new("sandbox", "monitor.error", "fs-monitor").sandbox(&sb.id).result("error").details(json!({ "path": g.path, "error": e.to_string() })));
+        }
+    }
+    *sb.watcher.lock().unwrap() = Some(Box::new(watcher));
+}
+
+pub fn list_files(sb: &Arc<Sandbox>, rel: &str) -> Result<Vec<serde_json::Value>> {
+    let ws = sb.meta.read().unwrap().workspace.clone();
+    let rel = rel.trim_start_matches(['/', '\\']);
+    if rel.split(['/', '\\']).any(|c| c == "..") {
+        bail!("invalid path");
+    }
+    let dir = ws.join(rel);
+    let mut out = vec![];
+    for e in std::fs::read_dir(&dir).with_context(|| format!("cannot list {}", dir.display()))?.flatten() {
+        let md = e.metadata().ok();
+        out.push(json!({
+            "name": e.file_name().to_string_lossy(),
+            "dir": md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+            "size": md.as_ref().map(|m| m.len()).unwrap_or(0),
+            "modified": md.and_then(|m| m.modified().ok()).map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()),
+        }));
+    }
+    out.sort_by(|a, b| b["dir"].as_bool().cmp(&a["dir"].as_bool()).then(a["name"].as_str().cmp(&b["name"].as_str())));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("aw-sbx-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn proxy_url_carries_the_sandbox_credential() {
+        assert_eq!(proxy_url("aw-sbx-0123456789abcdef0123", 8123), "http://warden:aw-sbx-0123456789abcdef0123@127.0.0.1:8123");
+        // anything outside the unreserved set is percent-encoded
+        assert_eq!(proxy_url("a b@c:d", 1), "http://warden:a%20b%40c%3Ad@127.0.0.1:1");
+    }
+
+    #[test]
+    fn gateway_on_loopback_bypasses_the_proxy() {
+        // The proxy always refuses loopback, so the gateway must be in NO_PROXY.
+        let hosts: Vec<&str> = NO_PROXY.split(',').collect();
+        assert!(hosts.contains(&"127.0.0.1") && hosts.contains(&"localhost"));
+        assert!(hosts.iter().all(|h| matches!(*h, "127.0.0.1" | "localhost" | "::1")), "only loopback may bypass the proxy");
+    }
+
+    #[test]
+    fn copy_dir_is_iterative_and_depth_bounded() {
+        let src = tmp("deep-src");
+        let mut p = src.clone();
+        for _ in 0..20 {
+            p = p.join("a");
+        }
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("f.txt"), b"hello").unwrap();
+        let (mut files, mut bytes) = (0, 0);
+        copy_dir_limited(&src, &tmp("deep-dst-ok"), &mut files, &mut bytes, 32, 100, 1 << 20).unwrap();
+        assert_eq!((files, bytes), (1, 5));
+        let (mut files, mut bytes) = (0, 0);
+        let err = copy_dir_limited(&src, &tmp("deep-dst-fail"), &mut files, &mut bytes, 10, 100, 1 << 20).unwrap_err();
+        assert!(err.to_string().contains("deeper than 10"));
+        let (mut files, mut bytes) = (0, 0);
+        let err = copy_dir_limited(&src, &tmp("deep-dst-big"), &mut files, &mut bytes, 32, 100, 2).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+        for d in ["deep-src", "deep-dst-ok", "deep-dst-fail", "deep-dst-big"] {
+            let _ = std::fs::remove_dir_all(tmp(d));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_dir_does_not_follow_junctions() {
+        let outside = tmp("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let src = tmp("junction-src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("ok.txt"), b"ok").unwrap();
+        // Junctions need no privilege (unlike symlinks).
+        let st = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(src.join("link")).arg(&outside).output().unwrap();
+        assert!(st.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&st.stdout));
+        let dst = tmp("junction-dst");
+        let (mut files, mut bytes) = (0, 0);
+        copy_dir(&src, &dst, &mut files, &mut bytes).unwrap();
+        assert_eq!(files, 1);
+        assert!(!dst.join("link").exists());
+        // a link as the root is refused
+        let (mut files, mut bytes) = (0, 0);
+        assert!(copy_dir(&src.join("link"), &tmp("junction-dst2"), &mut files, &mut bytes).is_err());
+        let _ = std::fs::remove_dir(src.join("link"));
+        for d in ["outside", "junction-src", "junction-dst", "junction-dst2"] {
+            let _ = std::fs::remove_dir_all(tmp(d));
+        }
+    }
+}

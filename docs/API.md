@@ -1,0 +1,207 @@
+# AgentWarden daemon API (v0.1)
+
+Base URL: `http://127.0.0.1:7878`. JSON everywhere. The daemon binds to loopback only.
+
+Being on loopback is **not** what protects this API. Sandboxed agents run in an AppContainer with no
+network capability, but once a sandbox gets the loopback exemption (needed by third-party agents
+that use `HTTP(S)_PROXY` over TCP) it can reach every 127.0.0.1 port, this one included. Any other
+local process can reach it too. Every `/api/*` request therefore has to be authenticated.
+
+## Authentication
+
+On every start, wardend generates two random 32-byte tokens (64 hex characters) and writes them,
+overwriting the previous ones:
+
+| File | Token | Used by |
+|---|---|---|
+| `<data>/secrets/api.token` | API (user) token | dashboard, scripts run by the user |
+| `<data>/secrets/analyzer.token` | analyzer token | `warden-analyzer` |
+
+No sandbox can be granted access to the data folder, so a sandboxed agent cannot read either file.
+Tokens change on every daemon restart. Each file is replaced atomically (temporary file + rename),
+so a client that polls for it never reads a partial token.
+
+Only one daemon can use a data folder: wardend holds an exclusive lock on
+`<data>/secrets/wardend.lock` and binds its port **before** it generates or writes any token or
+starts the analyzer. A second wardend with the same `--data`, or one whose port is taken, exits with
+an error without touching the running daemon's token files.
+
+Every request except `GET /` and `GET /auth` (so every `/api/*` request, GET, the SSE stream and
+the export included) must carry **one** of:
+
+- the cookie `warden_session=<API token>` (the dashboard), or
+- the header `Authorization: Bearer <API token or analyzer token>`.
+
+Tokens are compared in constant time. A missing or wrong token gives `401 {"error": "..."}`.
+
+Dashboard sign-in: wardend prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>` at startup
+(`--open`, which the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
+`warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. `GET /`
+without a valid cookie returns a short page telling the user to open AgentWarden from that link.
+
+Other checks, applied to every request:
+
+- **Host**: must be exactly `127.0.0.1`, `localhost` or `[::1]`, with an optional `:port`
+  (DNS-rebinding guard). Anything else gives 403.
+- **Origin**: if present, must be `http://<Host>`. Otherwise 403.
+- **Fetch metadata**: a request (other than `/` and `/auth`) whose `Sec-Fetch-Site` is present and is not `same-origin`
+  or `none` (that is, one started by another site or another localhost port) gives 403.
+- **CSRF header**: every mutating request (POST/PUT/DELETE) must send `X-Warden: 1`. Otherwise 403.
+
+Actor attribution: `X-Warden-Actor: analyzer` marks an action (pause, terminate, ...) as taken by the
+analyzer **only** when the request uses the analyzer token; otherwise the actor is `user`.
+`POST /api/alerts` and `POST /api/analyzer/heartbeat` accept only the analyzer token (403 otherwise).
+
+Example (PowerShell):
+
+```powershell
+$t = Get-Content "$data\secrets\api.token"
+Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization = "Bearer $t" }
+```
+
+## Event (the normalized audit record)
+
+```json
+{
+  "seq": 42, "id": "uuid", "ts": "2026-12-11T10:00:00.123Z",
+  "sandbox_id": "a1b2c3d4e5", "agent_id": "reference", "os": "windows",
+  "category": "process", "action": "process.start",
+  "resource": "C:\\Windows\\System32\\cmd.exe",
+  "process": {"pid": 123, "ppid": 100, "image": "...", "cmdline": "..."},
+  "network": {"host": "github.com", "port": 443, "ip": "1.2.3.4", "protocol": "https-connect", "bytes_out": 10, "bytes_in": 20},
+  "permission": "appcontainer", "result": "ok", "severity": "info",
+  "source": "os-monitor", "details": {}, "prev_hash": "...", "hash": "..."
+}
+```
+
+- `category`: `filesystem | process | terminal | network | dns | api | sandbox | policy | approval | alert | control`
+- `severity`: `info < low < medium < high < critical`
+- `result`: `ok | denied | blocked | error | pending`
+- `source`: `os-monitor | fs-monitor | proxy | gateway | analyzer | user | daemon`
+- Actions: `sandbox.create|start|exited|pause|resume|terminate|destroy|snapshot|restore|revoke`,
+  `process.start|exit`, `terminal.output` (details.line), `file.create|modify|delete|rename|access`,
+  `network.connect|close|blocked|http`, `dns.resolve` (details.ips), `approval.requested|decided`,
+  `api.request|response|blocked|redaction|auth_failed`, `policy.update|limit`, `alert.raised`.
+- `network.close` details: `{duration_ms}`; bytes in `network.bytes_out/bytes_in`.
+- `api.response` details: `{model, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, stop_reason, stream}`.
+- `alert.raised` (category `alert`, source `analyzer`) details:
+  `{title, explanation, rule, evidence_seq: [int], recommended_action, ai: bool, action_taken}`.
+
+## Endpoints
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/status` | | `{version, os, capabilities:[{area,name,status,detail}], api_key_configured, analyzer:{online,last_seen,ai_available,calls_last_hour,last_error,config}, audit:{seq,head_hash}, data_dir}` — `status` ∈ `working, partial, needs_admin, unsupported` |
+| GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC |
+| GET | `/api/sandboxes` | | `[Sandbox]` |
+| POST | `/api/sandboxes` | `CreateSandbox` | `Sandbox` |
+| GET | `/api/sandboxes/:id` | | `Sandbox` |
+| PUT | `/api/sandboxes/:id/policy` | `{network?, gateway?, grants?}` | `Sandbox` |
+| POST | `/api/sandboxes/:id/start` | `{task?}` | `Sandbox` |
+| POST | `/api/sandboxes/:id/pause` `resume` `terminate` `revoke` `loopback` | `{reason?}` | `Sandbox` |
+| POST | `/api/sandboxes/:id/network` | `{connected: bool}` | `Sandbox` |
+| POST | `/api/sandboxes/:id/snapshot` | `{label?}` | `Sandbox` |
+| POST | `/api/sandboxes/:id/restore` | `{snapshot_id}` | `Sandbox` |
+| DELETE | `/api/sandboxes/:id` | | `{ok:true}` |
+| GET | `/api/sandboxes/:id/files?path=` | relative path inside workspace | `[{name, dir, size, modified}]` |
+| GET | `/api/events` | `q, category, sandbox, min_severity, since_seq, before_seq, limit` | `[Event]`; order: see below |
+| GET | `/api/events/stream` | | Server-Sent Events: `data: <Event JSON>` per event, plus `event: lagged` (see below) |
+| GET | `/api/audit/verify` | | `{ok, records, first_bad_seq, reason, head_hash}` |
+| GET | `/api/audit/export` | `sandbox?` (a sandbox id), `format?` (`report`) | NDJSON download (forensic export), streamed; `format=report` gives a plain-language text report instead |
+| GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s}]` |
+| POST | `/api/approvals/:id` | `{allow: bool, remember: bool}` | `{ok}` |
+| GET | `/api/alerts` | `limit?` | `[Event]` (category `alert`) |
+| POST | `/api/alerts` | `{sandbox_id, severity, title, explanation, rule, evidence_seq, recommended_action, ai, action_taken}` (analyzer token only) | `Event` |
+| POST | `/api/settings/api-key` | `{key}` | `{ok}` (stored DPAPI-encrypted, never returned) |
+| DELETE | `/api/settings/api-key` | | `{ok}` |
+| GET/PUT | `/api/analyzer/config` | `{mode, ai_enabled, model, max_calls_per_hour}` | same |
+| POST | `/api/analyzer/heartbeat` | `{ai_available, calls_last_hour, last_error, version}` (analyzer token only) | `{ok}` |
+
+`mode` ∈ `alert_only | suspend_on_high | terminate_on_critical`.
+
+### Event order (`GET /api/events`)
+
+`limit` defaults to 500 (maximum 5000). The query covers the daemon's in-memory window of recent
+events; older events are in the audit file (`/api/audit/export`).
+
+- Without `since_seq`: the newest matching events, **newest first**. `before_seq=<n>` restricts this
+  to events with `seq < n` (still newest first), for paging backwards.
+- With `since_seq=<n>`: the **oldest** up-to-`limit` matching events with `seq > n`, in **ascending**
+  `seq` order. To catch up, repeat with `since_seq` set to the last `seq` received until a page
+  has fewer than `limit` events.
+
+### Live stream and lag (`GET /api/events/stream`)
+
+Each event arrives as `data: <Event JSON>`. The daemon keeps a bounded buffer per client; a client
+that falls too far behind gets
+
+```
+event: lagged
+data: {"missed": <n>}
+```
+
+and the stream continues with newer events. `<n>` events were skipped for this client. Clients must
+treat a `lagged` event, or any gap in `seq`, as a signal to backfill with
+`GET /api/events?since_seq=<last seen seq>&limit=500`, repeated until caught up. Keep-alive comments
+are sent every 15 s.
+
+### Plain-language summaries
+
+Every event served by the API (`/api/events`, `/api/events/stream`, `/api/alerts`) carries two extra
+fields that are **not** part of the hashed record: `summary`, one plain-language sentence
+(for example "The agent started Command Prompt to read the file …\.ssh\id_rsa (an SSH private key,
+used to log in to servers)."), and `tone` (`ok`, `info`, `blocked`, `warning`, `danger`). They are
+computed on read by `warden_core::humanize`, so the wording can improve without touching the chain.
+Encoded PowerShell commands are decoded in the summary. The same sentences are used in the readable
+report and in the Windows Event Log entries.
+
+### Forensic export (`GET /api/audit/export`)
+
+The first line is `{export, generated, sandbox, chain_verification, note}`; then the original audit
+records follow, one per line, unchanged (filtered to one sandbox if `sandbox` is given). The export
+covers the log as it was when verification ran, is streamed rather than built in memory, and is
+itself recorded as an `audit.export` event.
+
+### Sandbox
+
+```json
+{
+  "id": "a1b2c3d4e5", "name": "Research agent", "created": "...",
+  "status": "created|running|paused|stopped|exited",
+  "agent": {"kind": "reference|command", "command": "", "task": "", "model": "claude-opus-5-5"},
+  "workspace": "C:\\...\\workspace",
+  "identity": {"name": "agentwarden.a1b2c3d4e5", "sid": "S-1-15-2-..."},
+  "grants": [{"path": "C:\\Users\\me\\Documents\\proj", "access": "read|write"}],
+  "network": {"mode": "allowlist|blocklist|ask", "allow": [], "block": [], "connected": true, "block_private": true},
+  "gateway": {"enabled": true, "allowed_models": [], "max_tokens_cap": 32000, "budget_usd": 5.0, "redact": true},
+  "limits": {"memory_mb": 2048, "cpu_percent": 50, "max_processes": 64},
+  "endpoints": {"proxy_pipe": "\\\\.\\pipe\\...", "gateway_pipe": "...", "proxy_tcp": "127.0.0.1:PORT", "gateway_tcp": "127.0.0.1:PORT"},
+  "loopback_enabled": false,
+  "pid": 1234,
+  "stats": {"active_processes": 1, "total_processes": 3, "memory_bytes": 0, "peak_memory_bytes": 0, "cpu_time_ms": 0, "io_read_bytes": 0, "io_write_bytes": 0},
+  "usage": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0, "blocked": 0,
+            "by_model": {"claude-opus-5-5": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}}},
+  "snapshots": [{"id": "s1", "label": "before run", "created": "...", "files": 3, "bytes": 1024}]
+}
+```
+
+`CreateSandbox` = `{name, agent:{kind, command?, task?, model?}, grants?, network?, gateway?, limits?}`.
+
+## Sandbox environment (what the agent process sees)
+
+| Variable | Meaning |
+|---|---|
+| `WARDEN_SANDBOX_ID` | sandbox id |
+| `WARDEN_WORKSPACE` | the only writable folder |
+| `WARDEN_TASK_FILE` | `<workspace>\task.txt` |
+| `WARDEN_GATEWAY_PIPE` | named pipe speaking HTTP/1.1 to the AI API gateway (Anthropic Messages API shape, `/v1/messages`) |
+| `WARDEN_PROXY_PIPE` | named pipe speaking HTTP proxy protocol (`CONNECT host:443` and absolute-URI HTTP) |
+| `ANTHROPIC_API_KEY` | a per-sandbox gateway token — **not** the real key |
+| `ANTHROPIC_BASE_URL`, `HTTP(S)_PROXY` | TCP equivalents (only reachable after the loopback exemption). `HTTP(S)_PROXY` is `http://warden:<gateway token>@127.0.0.1:<port>`: the TCP proxy requires that sandbox's own credential (`Proxy-Authorization: Basic`, 407 otherwise) |
+
+The loopback exemption opens all of 127.0.0.1 to that sandbox, not just its own proxy and gateway
+ports. The daemon API stays protected by its tokens (see Authentication); other local services
+that trust loopback callers do not get that protection. `"loopback_enabled"` in `Sandbox` is
+refreshed in the background (every 30 s, and several times after a loopback request), so it can
+lag the real state by up to that long.
+| `WARDEN_MODEL` | model to use |

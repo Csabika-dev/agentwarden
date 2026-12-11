@@ -1,0 +1,17 @@
+{
+  "name": "agentwarden-reference-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reference AI agent that runs inside an AgentWarden sandbox and talks to the outside only via named pipes",
+  "type": "module",
+  "main": "agent.mjs",
+  "scripts": {
+    "start": "node agent.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0"
+  }
+}

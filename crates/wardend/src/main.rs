@@ -1,0 +1,149 @@
+//! wardend: the AgentWarden daemon. Orchestrates sandboxes, runs the network
+//! proxy and AI API gateway, keeps the audit log and serves the dashboard.
+mod api;
+mod approvals;
+mod detect;
+mod gateway;
+mod proxy;
+mod sandbox;
+mod services;
+mod state;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use warden_core::event::{Draft, Severity};
+
+struct Args {
+    data: PathBuf,
+    port: u16,
+    agent_dir: PathBuf,
+    analyzer: bool,
+    open: bool,
+}
+
+fn parse_args() -> Args {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ".".into());
+    let mut a = Args { data: PathBuf::from("warden-data"), port: 7878, agent_dir: PathBuf::from("agent"), analyzer: true, open: false };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--data" => a.data = it.next().map(PathBuf::from).unwrap_or(a.data),
+            "--port" => a.port = it.next().and_then(|p| p.parse().ok()).unwrap_or(a.port),
+            "--agent-dir" => a.agent_dir = it.next().map(PathBuf::from).unwrap_or(a.agent_dir),
+            "--no-analyzer" => a.analyzer = false,
+            "--open" => a.open = true,
+            "-h" | "--help" => {
+                println!("wardend [--data DIR] [--port 7878] [--agent-dir DIR] [--no-analyzer] [--open]");
+                std::process::exit(0);
+            }
+            other => eprintln!("ignoring unknown argument {other}"),
+        }
+    }
+    if !a.agent_dir.exists() && exe_dir.join("agent").exists() {
+        a.agent_dir = exe_dir.join("agent");
+    }
+    a
+}
+
+fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Child> {
+    let exe = std::env::current_exe().ok()?.with_file_name(if cfg!(windows) { "warden-analyzer.exe" } else { "warden-analyzer" });
+    if !exe.exists() {
+        eprintln!("analyzer binary not found next to wardend; security analysis disabled");
+        return None;
+    }
+    std::process::Command::new(exe).args(["--daemon", &format!("http://127.0.0.1:{port}"), "--data", &data.display().to_string()]).spawn().ok()
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = parse_args();
+    std::fs::create_dir_all(&args.data)?;
+    let data = std::fs::canonicalize(&args.data)?;
+    let data = PathBuf::from(data.to_string_lossy().trim_start_matches(r"\\?\"));
+    let agent_dir = std::fs::canonicalize(&args.agent_dir).map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(args.agent_dir.clone());
+
+    // Single-instance guard, before anything is written. A second wardend with the
+    // same --data (e.g. the launcher double-clicked) must not overwrite the token
+    // files of the daemon that is already running, nor start a second analyzer.
+    // The lock is held for the life of the process (released by the OS on exit),
+    // and the port is bound before the tokens are generated and written.
+    let _instance_lock = state::lock_data_dir(&data)?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], args.port));
+    let listener = tokio::net::TcpListener::bind(addr).await
+        .map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e} (is another AgentWarden daemon already running?)"))?;
+
+    let iso = warden_platform::native();
+    let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), iso.os())?;
+    audit.set_notifier(Arc::new(state::OsLogNotifier));
+    let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
+        .or_else(|| Some(PathBuf::from(r"C:\Program Files\nodejs\node.exe")).filter(|p| p.exists()));
+    // Per-run API credentials (docs/API.md, "Authentication"). Written only after
+    // the data-dir lock and the port are ours, and before the analyzer is spawned
+    // so it finds its token; overwritten on every start.
+    let tokens = state::ApiTokens::generate()?;
+    tokens.write(&data)?;
+    let app = Arc::new(state::App::new(data.clone(), tokens, audit, iso, agent_dir, node)?);
+
+    let check = app.audit.verify();
+    app.record(Draft::new("control", "daemon.start", "daemon").severity(if check.ok { Severity::Info } else { Severity::Critical })
+        .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": check.ok, "audit_records": check.records, "audit_problem": check.reason, "data_dir": data })));
+    sandbox::load_all(&app);
+
+    // Loopback-exemption cache: checked on a blocking thread every 30 s, never
+    // inline in API handlers (each check starts CheckNetIsolation.exe).
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || a.refresh_loopback()).await;
+                tokio::time::sleep(state::LOOPBACK_REFRESH).await;
+            }
+        });
+    }
+
+    // Housekeeping: detect sandboxes whose agent exited while paused etc.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let sbs: Vec<_> = app.sandboxes.read().unwrap().values().cloned().collect();
+                for sb in sbs {
+                    if let Some(a) = sb.running_agent() {
+                        if !a.alive() && matches!(sb.status().as_str(), "running" | "paused") {
+                            sb.set_status("exited");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let mut analyzer = if args.analyzer { spawn_analyzer(&data, args.port) } else { None };
+    let url = format!("http://127.0.0.1:{}", args.port);
+    // The dashboard link carries the per-run token; /auth swaps it for an
+    // HttpOnly cookie. The token is hex, so it is safe on a cmd command line.
+    let dash = format!("{url}/auth?t={}", app.tokens.user);
+    println!("AgentWarden daemon listening on {url}  (data: {})", data.display());
+    println!("Dashboard: {dash}");
+    if args.open {
+        #[cfg(windows)]
+        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &dash]).spawn();
+    }
+    let app2 = app.clone();
+    axum::serve(listener, api::router(app.clone()))
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            app2.record(Draft::new("control", "daemon.stop", "daemon"));
+            app2.audit.anchor_now("shutdown");
+        })
+        .await?;
+    if let Some(c) = analyzer.as_mut() {
+        let _ = c.kill();
+    }
+    Ok(())
+}

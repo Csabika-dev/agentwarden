@@ -1,0 +1,7 @@
+/target
+/bin
+/warden-data
+/demo-data
+/demo-out
+/agent/node_modules
+*.log

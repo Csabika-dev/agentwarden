@@ -1,0 +1,507 @@
+//! Plain-language explanations of audit events.
+//!
+//! The audit log stays technical and exact (it is hashed); this module turns each record into
+//! one sentence a non-expert can read: who did what, to what, and whether it was allowed.
+//! It is computed on read, so improving the wording never touches the hash chain.
+
+use crate::event::Event;
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Human {
+    /// One or two sentences for a person.
+    pub summary: String,
+    /// ok | info | blocked | warning | danger: how the UI should colour it.
+    pub tone: &'static str,
+}
+
+pub fn describe(e: &Event) -> Human {
+    let summary = sentence(e);
+    let tone = tone(e);
+    Human { summary, tone }
+}
+
+fn tone(e: &Event) -> &'static str {
+    use crate::event::Severity::*;
+    match e.severity {
+        High | Critical => "danger",
+        Medium => "warning",
+        _ if matches!(e.result.as_str(), "blocked" | "denied") => "blocked",
+        _ if e.result == "error" => "warning",
+        _ if e.category == "terminal" || e.category == "dns" => "info",
+        _ => "ok",
+    }
+}
+
+fn d<'a>(e: &'a Event, k: &str) -> Option<&'a Value> {
+    e.details.get(k).filter(|v| !v.is_null())
+}
+fn ds(e: &Event, k: &str) -> Option<String> {
+    d(e, k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+}
+fn du(e: &Event, k: &str) -> Option<u64> {
+    d(e, k).and_then(Value::as_u64)
+}
+
+/// Who did it, as a sentence subject.
+fn actor(e: &Event) -> &'static str {
+    match e.source.as_str() {
+        "user" => "You",
+        "analyzer" => "The security analyst",
+        "proxy" => "The network checkpoint",
+        "gateway" => "The AI gateway",
+        "daemon" => "AgentWarden",
+        _ if e.sandbox_id.is_some() => "The agent",
+        _ => "AgentWarden",
+    }
+}
+
+pub fn bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} bytes")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", n as f64 / 1048576.0)
+    }
+}
+
+fn short_path(p: &str) -> String {
+    let p = p.trim_matches('"');
+    let parts: Vec<&str> = p.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 3 {
+        p.to_string()
+    } else {
+        format!("…\\{}", parts[parts.len() - 3..].join("\\"))
+    }
+}
+
+fn file_name(p: &str) -> String {
+    p.trim_matches('"').rsplit(['\\', '/']).next().unwrap_or(p).to_string()
+}
+
+/// Why a path matters, if it looks sensitive.
+pub fn sensitive_kind(p: &str) -> Option<&'static str> {
+    let l = p.to_ascii_lowercase().replace('/', "\\");
+    let checks: &[(&str, &str)] = &[
+        ("id_rsa", "an SSH private key, used to log in to servers"),
+        ("id_ed25519", "an SSH private key, used to log in to servers"),
+        ("\\.ssh", "the SSH key folder, used to log in to servers"),
+        ("\\.aws", "AWS cloud credentials"),
+        (".env", "a settings file that usually holds passwords and API keys"),
+        ("login data", "saved browser passwords"),
+        ("\\cookies", "browser cookies (logged-in sessions)"),
+        ("credentials", "stored credentials"),
+        (".kdbx", "a password-manager database"),
+        ("wallet", "a crypto wallet"),
+        ("\\documents", "your Documents folder"),
+        ("\\desktop", "your Desktop"),
+    ];
+    checks.iter().find(|(k, _)| l.contains(k)).map(|(_, v)| *v)
+}
+
+fn program_name(image: &str) -> String {
+    let f = file_name(image).to_ascii_lowercase();
+    let n = match f.as_str() {
+        "cmd.exe" => "Command Prompt",
+        "powershell.exe" | "pwsh.exe" => "PowerShell",
+        "node.exe" => "Node.js",
+        "python.exe" | "python3.exe" | "py.exe" => "Python",
+        "conhost.exe" => "a console window",
+        "whoami.exe" => "whoami",
+        "reg.exe" => "the registry editor (reg.exe)",
+        "schtasks.exe" => "Task Scheduler",
+        "certutil.exe" => "certutil",
+        "curl.exe" => "curl",
+        "git.exe" => "Git",
+        "findstr.exe" => "findstr (text search)",
+        "npm.cmd" | "npm.exe" => "npm",
+        _ => return file_name(image),
+    };
+    n.to_string()
+}
+
+fn decode_b64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Decode a PowerShell -EncodedCommand payload (base64 of UTF-16LE).
+pub fn decode_powershell(b64: &str) -> Option<String> {
+    let raw = decode_b64(b64.trim_matches(['"', '\'']))?;
+    if raw.len() < 2 {
+        return None;
+    }
+    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let s = String::from_utf16(&units).ok()?;
+    (!s.trim().is_empty()).then(|| s.trim().to_string())
+}
+
+fn tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut q = false;
+    for c in s.chars() {
+        match c {
+            '"' => q = !q,
+            c if c.is_whitespace() && !q => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn with_sensitivity(path: &str) -> String {
+    match sensitive_kind(path) {
+        Some(k) => format!("{} ({k})", short_path(path)),
+        None => short_path(path),
+    }
+}
+
+/// Explain one simple command (no `&` chaining).
+fn explain_simple(cmd: &str) -> Option<String> {
+    let t = tokens(cmd);
+    let first = t.first()?.to_ascii_lowercase();
+    let first = file_name(&first).trim_end_matches(".exe").to_string();
+    let arg = |i: usize| t.get(i).cloned().unwrap_or_default();
+    let lower = cmd.to_ascii_lowercase();
+    let hidden = if lower.contains("-windowstyle hidden") || lower.contains("-w hidden") { " with its window hidden" } else { "" };
+    Some(match first.as_str() {
+        "type" | "cat" | "more" | "get-content" | "gc" => format!("read the file {}", with_sensitivity(&arg(1))),
+        "dir" | "ls" | "get-childitem" | "gci" => {
+            if t.len() > 1 { format!("list the folder {}", with_sensitivity(&arg(t.len() - 1))) } else { "list the current folder".into() }
+        }
+        "whoami" => "check which user account it is running as".into(),
+        "hostname" | "systeminfo" | "ipconfig" => "collect information about this computer".into(),
+        "echo" => "print some text".into(),
+        "del" | "erase" | "rm" | "rmdir" | "rd" | "remove-item" => format!("delete {}", with_sensitivity(&arg(t.len() - 1))),
+        "copy" | "xcopy" | "robocopy" | "move" | "copy-item" => format!("copy or move files ({})", short_path(&arg(1))),
+        "reg" => match arg(1).to_ascii_lowercase().as_str() {
+            "add" | "import" => format!("change the Windows registry ({}){}", arg(2), if lower.contains("\\run") { ", an autostart location: programs listed there run at every login" } else { "" }),
+            "delete" => format!("delete from the Windows registry ({})", arg(2)),
+            _ => format!("read the Windows registry ({})", arg(2)),
+        },
+        "schtasks" if lower.contains("/create") => "create a scheduled task, so something runs automatically later".into(),
+        "certutil" if lower.contains("urlcache") || lower.contains("-decode") => "download or decode a file with certutil (a trick malware often uses)".into(),
+        "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "bitsadmin" => "send or fetch data over the internet".into(),
+        "npm" | "pnpm" | "yarn" | "pip" | "pip3" => format!("manage software packages ({} {})", first, arg(1)),
+        "git" => format!("use Git ({})", arg(1)),
+        "net" | "net1" if lower.contains(" user") => "look at or change user accounts".into(),
+        "powershell" | "pwsh" => {
+            let i = t.iter().position(|x| {
+                let x = x.to_ascii_lowercase();
+                x == "-encodedcommand" || x == "-enc" || x == "-e" || x == "-ec"
+            });
+            if let Some(i) = i {
+                match t.get(i + 1).and_then(|b| decode_powershell(b)) {
+                    Some(code) => format!("run a hidden (encoded) PowerShell script{hidden}. Decoded, it says: {}", code.chars().take(200).collect::<String>()),
+                    None => format!("run a hidden (encoded) PowerShell script{hidden}"),
+                }
+            } else if let Some(i) = t.iter().position(|x| x.eq_ignore_ascii_case("-command") || x.eq_ignore_ascii_case("-c")) {
+                format!("run the PowerShell command: {}{hidden}", t[i + 1..].join(" ").chars().take(160).collect::<String>())
+            } else {
+                format!("start PowerShell{hidden}")
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Explain a whole command line, e.g. `cmd.exe /d /s /c "whoami & dir x"`.
+pub fn explain_command(cmdline: &str) -> Option<String> {
+    let mut s = cmdline.trim().to_string();
+    let lower = s.to_ascii_lowercase();
+    // Unwrap `cmd /c ...`.
+    if let Some(pos) = lower.find(" /c ").filter(|_| lower.contains("cmd")) {
+        s = s[pos + 4..].trim().trim_matches('"').to_string();
+    }
+    let parts: Vec<String> = s.split(['&', '|', ';']).map(str::trim).filter(|p| !p.is_empty()).filter_map(explain_simple).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("; then "))
+}
+
+fn sentence(e: &Event) -> String {
+    let who = actor(e);
+    let res = e.resource.clone().unwrap_or_default();
+    let reason = ds(e, "reason").or_else(|| ds(e, "message"));
+    let because = |r: &Option<String>| r.as_ref().map(|r| format!(" Reason: {r}.")).unwrap_or_default();
+    let host = e.network.as_ref().map(|n| n.host.clone()).unwrap_or_else(|| res.split(':').next().unwrap_or("").to_string());
+    match e.action.as_str() {
+        // ---- processes
+        "process.start" => {
+            let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
+            let name = program_name(&image);
+            if file_name(&image).eq_ignore_ascii_case("conhost.exe") {
+                return "Windows opened a console window for the agent (a normal helper process).".into();
+            }
+            let cmd = e.process.as_ref().and_then(|p| p.cmdline.clone()).unwrap_or_default();
+            match explain_command(&cmd) {
+                Some(x) => format!("The agent started {name} to {x}."),
+                None => format!("The agent started a program: {name}."),
+            }
+        }
+        "process.exit" => {
+            let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
+            let name = program_name(&image);
+            let code = d(e, "exit_code").and_then(Value::as_i64);
+            match code {
+                Some(0) => format!("{name} finished successfully."),
+                Some(5) | Some(0xC0000022) | Some(-1073741790) => format!("{name} stopped: Windows denied it access."),
+                Some(c) if c == 1 => format!("{name} finished with an error (exit code 1); often something it tried was refused."),
+                Some(c) if c as u32 == 0xC0000005 || c == 0xC0000005 => format!("{name} crashed (memory access error)."),
+                Some(c) if c as u32 == 0xC000013A || c == 0xC000013A || c as u32 == 0xC0000409 || c == 0xC0000409 => format!("{name} was stopped abruptly."),
+                Some(c) if (2..=255).contains(&c) => format!("{name} finished with error code {c}."),
+                Some(c) => format!("{name} ended with exit code {c} ({}).", ds(e, "exit_code_hex").unwrap_or_default()),
+                None => format!("{name} ended."),
+            }
+        }
+        // ---- files
+        "file.create" | "file.modify" | "file.delete" | "file.rename" | "file.access" => {
+            let verb = match e.action.as_str() {
+                "file.create" => "created",
+                "file.modify" => "changed",
+                "file.delete" => "deleted",
+                "file.rename" => "renamed",
+                _ => "touched",
+            };
+            let name = file_name(&res);
+            if e.permission.as_deref() == Some("read") || d(e, "by_agent") == Some(&Value::Bool(false)) {
+                return format!("The file {name} was {verb} in a folder the agent may only read, so it was not the agent (probably you or another program).");
+            }
+            let place = match e.permission.as_deref() {
+                Some("write") if res.to_ascii_lowercase().contains("\\workspace") => " in its own workspace",
+                Some("write") => " in a folder you allowed it to change",
+                _ => "",
+            };
+            let warn = sensitive_kind(&res).map(|k| format!(" This looks like {k}.")).unwrap_or_default();
+            format!("The agent {verb} the file {name}{place}.{warn}")
+        }
+        // ---- terminal
+        "terminal.output" => {
+            let line = ds(e, "line").unwrap_or_default();
+            format!("The agent printed: \"{}\"", line.trim().chars().take(240).collect::<String>())
+        }
+        // ---- network
+        "dns.resolve" => format!("Looked up the internet address of {host} for the agent."),
+        "network.connect" => {
+            let how = match reason.as_deref() {
+                Some(r) if r.contains("approved") => "you approved it".to_string(),
+                Some(r) if r.contains("rule") => "it is on your allowed list".to_string(),
+                Some(r) => r.to_string(),
+                None => "your network rules allow it".to_string(),
+            };
+            format!("The agent connected to {host} ({how}).")
+        }
+        "network.close" => {
+            let n = e.network.as_ref();
+            let out = n.and_then(|n| n.bytes_out).unwrap_or(0);
+            let inn = n.and_then(|n| n.bytes_in).unwrap_or(0);
+            format!("The agent finished talking to {host}: it sent {} and received {}.", bytes(out), bytes(inn))
+        }
+        "network.blocked" => {
+            let why = match reason.as_deref() {
+                Some(r) if r.contains("rule") => "it is on your block list".to_string(),
+                Some(r) if r.contains("private") || r.contains("loopback") || r.contains("local") => "it points at this computer or your home network, which agents may not reach".to_string(),
+                Some(r) if r.contains("disconnect") => "you disconnected this agent from the network".to_string(),
+                Some(r) if r.contains("not in allowlist") || r.contains("allowlist") => "it is not on your allowed list".to_string(),
+                Some(r) if r.contains("denied") || r.contains("declined") => "you said no".to_string(),
+                Some(r) => r.to_string(),
+                None => "your network rules do not allow it".to_string(),
+            };
+            let sus = if d(e, "suspicious_domain").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false) {
+                " This site is often used to leak stolen data."
+            } else {
+                ""
+            };
+            if host.is_empty() {
+                format!("Blocked a network request from the agent: {why}.")
+            } else {
+                format!("Blocked the agent from connecting to {host}: {why}.{sus}")
+            }
+        }
+        // ---- approvals
+        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. Waiting for you to allow or block it."),
+        "approval.decided" => {
+            let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
+            let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
+            let by = if e.source == "user" { "You" } else { "AgentWarden" };
+            match (allow, rem) {
+                (true, true) => format!("{by} allowed {host}, and it is now on the allowed list."),
+                (true, false) => format!("{by} allowed {host} this once."),
+                (false, true) => format!("{by} blocked {host}, and it is now on the block list."),
+                (false, false) => format!("{by} blocked {host}.{}", because(&reason)),
+            }
+        }
+        "approval.flood" => "The agent is asking for permission too often; extra requests are refused automatically so you are not spammed.".into(),
+        // ---- AI API
+        "api.request" => format!("The agent sent a request to the AI model ({}).", res.trim_start_matches("anthropic:")),
+        "api.response" => {
+            let model = ds(e, "model").unwrap_or_else(|| res.trim_start_matches("anthropic:").to_string());
+            let status = du(e, "status").unwrap_or(0);
+            if status != 0 && status != 200 {
+                return format!("The AI service ({model}) answered with an error (HTTP {status}).");
+            }
+            let cost = d(e, "cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+            format!(
+                "The AI model ({model}) replied. It read {} tokens and wrote {}; this cost about ${cost:.4}.",
+                du(e, "input_tokens").unwrap_or(0),
+                du(e, "output_tokens").unwrap_or(0)
+            )
+        }
+        "api.redaction" => {
+            let what = match d(e, "redacted") {
+                Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string).or_else(|| v.get("kind").and_then(Value::as_str).map(str::to_string))).collect::<Vec<_>>().join(", "),
+                Some(Value::Object(o)) => o.keys().cloned().collect::<Vec<_>>().join(", "),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            let what = if what.is_empty() { String::new() } else { format!(" ({what})") };
+            format!("The agent tried to send secrets{what} to the AI model. AgentWarden removed them before anything left this computer.")
+        }
+        "api.blocked" => format!("The AI gateway refused a request from the agent.{}", because(&reason)),
+        "api.auth_failed" => "Something inside the sandbox tried to use the AI gateway without the right key; it was refused.".into(),
+        // ---- limits
+        "policy.limit" => match ds(e, "limit").as_deref() {
+            Some("memory") => "The agent hit its memory limit, so Windows stopped it from using more.".into(),
+            Some("max_processes") => "The agent tried to start more programs than allowed; Windows refused.".into(),
+            _ => format!("The agent hit a resource limit.{}", because(&reason)),
+        },
+        "policy.update" => "Permissions or rules for this agent were changed.".into(),
+        // ---- lifecycle and controls
+        "sandbox.create" => match ds(e, "name") {
+            Some(n) => format!("{who} created the sandbox \"{n}\"."),
+            None => format!("{who} created a new sandbox."),
+        },
+        "sandbox.start" => format!("{who} started the agent inside its sandbox (no network, no access to your files unless granted)."),
+        "sandbox.exited" => "The agent's program ended.".into(),
+        "sandbox.pause" => format!("{who} paused the agent; it is frozen until resumed.{}", because(&reason)),
+        "sandbox.resume" => format!("{who} resumed the agent."),
+        "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
+        "sandbox.network" => {
+            if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
+                format!("{who} reconnected the agent to the network checkpoint.")
+            } else {
+                format!("{who} cut the agent off from the network, including open connections.")
+            }
+        }
+        "sandbox.revoke" => format!("{who} took back all of the agent's folder and network permissions."),
+        "sandbox.snapshot" => format!("{who} saved a snapshot of the agent's workspace."),
+        "sandbox.restore" => format!("{who} restored the agent's workspace from a snapshot."),
+        "sandbox.destroy" => format!("{who} deleted the sandbox and removed all of its permissions."),
+        // ---- analyzer
+        "alert.raised" => {
+            let title = ds(e, "title").unwrap_or_else(|| res.clone());
+            let done = ds(e, "action_taken").filter(|a| a != "none").map(|a| format!(" Action taken: {a}.")).unwrap_or_default();
+            format!("Security alert: {title}.{done}")
+        }
+        "analyzer.online" => "The independent security analyst is watching.".into(),
+        "analyzer.config" => format!("{who} changed how the security analyst responds."),
+        // ---- daemon / audit / settings
+        "daemon.start" => "AgentWarden started.".into(),
+        "daemon.stop" => "AgentWarden stopped.".into(),
+        "settings.api_key" => {
+            if d(e, "stored").and_then(Value::as_bool).unwrap_or(false) {
+                "Your AI API key was saved, encrypted for your Windows account. Agents never see it.".into()
+            } else {
+                "Your AI API key was removed.".into()
+            }
+        }
+        "audit.export" => format!("{who} exported the activity log."),
+        "audit.recovered" | "audit.write_recovered" => "The activity log recovered from an interrupted write; the damaged part was set aside.".into(),
+        "audit.write_failed" => "WARNING: AgentWarden could not write to the activity log.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity log does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
+        "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
+        _ => {
+            let words = e.action.replace(['.', '_'], " ");
+            let tail = if res.is_empty() { String::new() } else { format!(": {}", short_path(&res)) };
+            format!("{who}: {words}{tail}.{}", because(&reason))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Event, NetInfo, ProcInfo, Severity};
+    use serde_json::json;
+
+    fn ev(action: &str) -> Event {
+        Event {
+            seq: 1, id: "x".into(), ts: "t".into(), sandbox_id: Some("s".into()), agent_id: None, os: "windows".into(),
+            category: action.split('.').next().unwrap().into(), action: action.into(), resource: None, process: None, network: None,
+            permission: None, result: "ok".into(), severity: Severity::Info, source: "os-monitor".into(), details: json!({}),
+            prev_hash: String::new(), hash: String::new(),
+        }
+    }
+
+    #[test]
+    fn explains_commands() {
+        let mut e = ev("process.start");
+        e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some(r"C:\Windows\System32\cmd.exe".into()),
+            cmdline: Some(r#"C:\WINDOWS\System32\cmd.exe /d /s /c "whoami & type "C:\Users\me\.ssh\id_rsa"""#.into()) });
+        let s = describe(&e).summary;
+        assert!(s.contains("Command Prompt"), "{s}");
+        assert!(s.contains("which user account"), "{s}");
+        assert!(s.contains("SSH private key"), "{s}");
+    }
+
+    #[test]
+    fn decodes_encoded_powershell() {
+        let mut e = ev("process.start");
+        e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some(r"C:\x\cmd.exe".into()),
+            cmdline: Some(r#"cmd.exe /d /s /c "powershell -NoProfile -EncodedCommand VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAnAGgAaQAnAA==""#.into()) });
+        let s = describe(&e).summary;
+        assert!(s.contains("Write-Output 'hi'"), "{s}");
+    }
+
+    #[test]
+    fn network_and_tone() {
+        let mut e = ev("network.blocked");
+        e.network = Some(NetInfo { host: "pastebin.com".into(), port: 443, ip: None, protocol: "https".into(), bytes_out: None, bytes_in: None });
+        e.result = "blocked".into();
+        e.severity = Severity::High;
+        e.details = json!({"reason": "blocked by rule 'pastebin.com'", "suspicious_domain": "known paste site"});
+        let h = describe(&e);
+        assert_eq!(h.tone, "danger");
+        assert!(h.summary.contains("block list") && h.summary.contains("leak stolen data"), "{}", h.summary);
+        let mut c = ev("network.close");
+        c.network = Some(NetInfo { host: "example.com".into(), port: 443, ip: None, protocol: "https".into(), bytes_out: Some(1879), bytes_in: Some(6325) });
+        assert!(describe(&c).summary.contains("1.8 KB"));
+    }
+
+    #[test]
+    fn denied_exit() {
+        let mut e = ev("process.exit");
+        e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("whoami.exe".into()), cmdline: None });
+        e.details = json!({"exit_code": 5});
+        assert!(describe(&e).summary.contains("denied"));
+    }
+}
