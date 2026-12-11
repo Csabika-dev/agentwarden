@@ -1553,6 +1553,7 @@ dependencies = [
  "warden-core",
  "warden-platform",
  "warden-secrets",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

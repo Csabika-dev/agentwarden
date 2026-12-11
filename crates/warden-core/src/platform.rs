@@ -39,11 +39,15 @@ pub struct Limits {
     pub memory_mb: u64,
     pub cpu_percent: u32,
     pub max_processes: u32,
+    /// Low-impact (gaming) mode: every process of the sandbox runs at below-normal
+    /// priority, so games and other foreground programs always come first.
+    #[serde(default)]
+    pub low_priority: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory_mb: 2048, cpu_percent: 50, max_processes: 64 }
+        Self { memory_mb: 2048, cpu_percent: 50, max_processes: 64, low_priority: false }
     }
 }
 
