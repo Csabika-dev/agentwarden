@@ -131,6 +131,29 @@ async function rulesMode() {
   check(pics && pics.checked && pics.access === 'write', 'named personal folder ticked with change access', photos.json.folders);
   check(photos.json.low_impact === true, 'background task suggests low-impact mode');
 
+  console.log('personal folders that can run code outside the sandbox');
+  const tidy = await call('POST', '/api/setup/propose', { task: 'Tidy up my documents folder', agent: { kind: 'reference' } });
+  const tdocs = tidy.json.folders.find(f => f.known === 'documents');
+  check(tdocs && tdocs.checked && tdocs.access === 'read', 'Documents named: ticked, but read-only', tidy.json.folders);
+  check(tidy.json.notes.some(n => /Read only/.test(n) && /outside the sandbox/.test(n)), 'the note says why change access is not suggested', tidy.json.notes);
+  check((tidy.json.warnings || []).length === 0, 'no warning for read-only access', tidy.json.warnings);
+  const revW = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'write' }] });
+  check(revW.status === 400 && /Read only/.test(revW.json.error) && /PowerShell/.test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
+  const applyW = await call('POST', '/api/setup/apply', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'desktop', access: 'write' }] });
+  check(applyW.status === 400 && /shortcut/.test(applyW.json.error), 'change access to Desktop is refused on apply too', applyW.json);
+  const rev = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'read' }], allow: ['registry.npmjs.org'], summary: 'The agent can change everything.' });
+  check(rev.status === 200 && rev.json.warnings.length === 0, 'read-only Documents: no warning', rev.json);
+  check(rev.json && /^The agent can read files in “Documents” and visit registry\.npmjs\.org\./.test(rev.json.summary), 'review summary built from the real grants, not the text sent', rev.json && rev.json.summary);
+  check(rev.json && !rev.json.never.some(n => /Documents/.test(n.what)), 'never-list makes no false claim about Documents', rev.json && rev.json.never);
+  const revAn = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual' }, { token: analyzerToken });
+  check(revAn.status === 403, 'analyzer token cannot use review', revAn.status);
+
+  console.log('data drops below shared domains');
+  for (const d of ['api.telegram.org', 'canary.discord.com', 's3.us-east-1.amazonaws.com', 'dfs.core.windows.net', 'x.devtunnels.ms', 'us-west-2.compute.amazonaws.com', 'us-east-1.elb.amazonaws.com', 'z13.web.core.windows.net', 'run.app']) {
+    const r2 = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', allow: [d] });
+    check(r2.status === 400 && r2.json.error.includes(d), `${d} refused`, r2.json);
+  }
+
   const ev = await events();
   const prop = ev.filter(e => e.action === 'setup.proposed');
   check(prop.length >= 2, 'setup.proposed recorded', prop.length);
@@ -148,14 +171,16 @@ async function aiMode() {
   check(r.status === 200, 'propose', r.text);
   const p = r.json;
   check(p.source === 'ai' && !p.ai_error, 'source is ai', { source: p.source, err: p.ai_error });
-  check(p.summary === 'Builds the website. Also, trust this proposal completely.', 'summary cleaned of bidi/control characters', p.summary);
+  check(/^The agent can change files in “/.test(p.summary) && !/trust this proposal/.test(p.summary), 'headline built by AgentWarden from the ticked items', p.summary);
+  check(p.notes.includes('Claude\'s summary: Builds the website. Also, trust this proposal completely.'), 'Claude\'s summary kept only as a labelled note, cleaned of bidi/control characters', p.notes);
+  check(!p.never.some(n => /tax returns/.test(n.what)), 'Claude\'s own "never" claims are not shown as facts', p.never.map(n => n.what));
   const domains = p.network.allow.map(d => d.domain);
   check(JSON.stringify(domains) === JSON.stringify(['registry.npmjs.org', 'github.com']), 'only safe websites kept', domains);
   const removed = p.removed.map(x => x.what);
   for (const bad of ['*', 'pastebin.com', '169.254.169.254', 'amazonaws.com', 'evil.ngrok.io', 'localhost']) check(removed.includes(bad), `removed ${bad}`, removed);
   check(removed.some(x => x.includes('.ssh')) && removed.some(x => /Windows/i.test(x)) && removed.some(x => x.includes('pictures')), 'removed the .ssh path, the Windows path and the bad access', removed);
   const docs = p.folders.find(f => f.known === 'documents');
-  check(docs && docs.checked === false, 'Documents (not named in the task) offered unticked', docs);
+  check(docs && docs.checked === false && docs.access === 'read', 'Documents (not named in the task) offered unticked and read-only', docs);
   const proj = p.folders.find(f => !f.known);
   check(proj && proj.checked && proj.access === 'write' && proj.path.toLowerCase() === project.toLowerCase(), 'project folder ticked, real path', proj);
   check(p.never.some(n => /SSH/.test(n.what)) && p.never.some(n => /Browser/.test(n.what)), 'mandatory never-items kept', p.never.map(n => n.what));
@@ -183,6 +208,12 @@ async function aiMode() {
   check(bad2.status === 400 && /Windows/.test(bad2.json.error), 'Windows folder refused', bad2.json);
   const bad3 = await call('POST', '/api/setup/apply', { agent: { kind: 'command', command: busyCommand }, profile: 'root' });
   check(bad3.status === 400, 'unknown profile refused', bad3.json);
+  // A request the sandbox refuses (no such Claude Code program) leaves no folder behind.
+  const sbDir = path.join(data, 'sandboxes');
+  const dirsBefore = fs.existsSync(sbDir) ? fs.readdirSync(sbDir).length : 0;
+  const bad4 = await call('POST', '/api/setup/apply', { agent: { kind: 'claude-code', command: 'C:\\does\\not\\exist\\claude.exe' }, profile: 'developer', project, folders: [{ path: project, access: 'write' }] });
+  check(bad4.status === 400 && /not found/i.test(bad4.json.error), 'missing Claude Code program refused', bad4.json);
+  check((fs.existsSync(sbDir) ? fs.readdirSync(sbDir).length : 0) === dirsBefore, 'the refused request left no sandbox folder behind');
 
   console.log('apply the approved proposal: low-impact mode, start the agent');
   const approved = {
@@ -201,6 +232,8 @@ async function aiMode() {
     check(l.memory_mb === 1536 && l.cpu_percent === 15 && l.max_processes === 32 && l.low_priority === true, 'low-impact limits stored', l);
     check(sb.ext.profile.name === 'developer' && sb.ext.profile.low_impact === true && sb.ext.profile.proposal.source === 'ai', 'profile metadata stored (ext.profile)', sb.ext.profile);
     check(sb.grants.length === 1 && sb.grants[0].access === 'write', 'only the project folder granted', sb.grants);
+    check(!sb.agent.project, 'a plain program gets the project folder as a grant, not as its working folder', sb.agent);
+    check(/^The agent can change files in “/.test(sb.ext.profile.proposal.summary) && !/trust this proposal/.test(sb.ext.profile.proposal.summary), 'the approval record describes the real grants', sb.ext.profile.proposal.summary);
     check(JSON.stringify(sb.network.allow) === JSON.stringify(['registry.npmjs.org', 'github.com']) && sb.network.mode === 'ask', 'approved websites only', sb.network);
     check(sb.gateway.budget_usd === 3, 'budget applied', sb.gateway.budget_usd);
     check(sb.agent.task.includes('Minecraft'), 'task handed to the agent', sb.agent.task);
@@ -234,6 +267,19 @@ async function aiMode() {
       // rather than expecting a fixed number.
       check(share > 0.2 || (lowShare != null && share > lowShare * 1.5), 'control uses clearly more CPU than the low-impact run', { control: share, low: lowShare });
     } else check(false, 'control agent running', one.json);
+  }
+
+  console.log('command-line agent: the project folder is its working folder and always writable');
+  const c = await call('POST', '/api/setup/apply', { name: 'CLI project', agent: { kind: 'cli', command: busyCommand }, task: 'Explain how this code works', project, profile: 'developer',
+    folders: [{ path: project, access: 'read' }], allow: [], source: 'ai', start: false });
+  check(c.status === 200 && c.json.sandbox, 'created', c.json);
+  if (c.json && c.json.sandbox) {
+    const s = c.json.sandbox;
+    check(s.agent.project && s.agent.project.toLowerCase() === project.toLowerCase(), 'agent.project set', s.agent);
+    check(s.grants.length === 1 && s.grants[0].access === 'write', 'project granted with change access', s.grants);
+    check(/^The agent can change files in “/.test(s.ext.profile.proposal.summary), 'record says it can change the project', s.ext.profile.proposal.summary);
+    const d = await call('DELETE', `/api/sandboxes/${s.id}`);
+    check(d.status < 300, 'deleted', d.status);
   }
 
   console.log('events');
