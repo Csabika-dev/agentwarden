@@ -23,6 +23,11 @@ const W = 1440, H = 900, TITLE_S = 4, END_S = 5;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (m) => console.log(`[record] ${m}`);
 
+const ASSEMBLE_ONLY = process.argv.includes("--assemble-only"); // rebuild the MP4 from a previous capture
+let frames = [], captions = [], t0 = 0;
+if (ASSEMBLE_ONLY) {
+  ({ frames, captions, t0 } = JSON.parse(fs.readFileSync(path.join(OUT, "capture.json"), "utf8")));
+} else {
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, "frames"), { recursive: true });
 
@@ -47,7 +52,6 @@ const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let nextId = 1;
 const pending = new Map();
-const frames = [];
 ws.onmessage = (m) => {
   const msg = JSON.parse(m.data);
   if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result); pending.delete(msg.id); return; }
@@ -68,8 +72,7 @@ await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceSc
 await send("Page.navigate", { url: `${BASE}/auth?t=${TOKEN}` });
 await sleep(2500);
 await send("Page.startScreencast", { format: "jpeg", quality: 85, maxWidth: W, maxHeight: H, everyNthFrame: 1 });
-const t0 = Date.now() / 1000;
-const captions = [];
+t0 = Date.now() / 1000;
 const caption = (text) => { captions.push({ t: Date.now() / 1000 - t0, text }); log(text); };
 
 // --- follow the run -------------------------------------------------------------
@@ -123,6 +126,8 @@ await send("Page.stopScreencast");
 ws.close();
 edge.kill();
 log(`${frames.length} frames captured`);
+fs.writeFileSync(path.join(OUT, "capture.json"), JSON.stringify({ frames, captions, t0 }));
+}
 
 // --- assemble the video ---------------------------------------------------------
 const font = "C\\:/Windows/Fonts/segoeui.ttf";
@@ -130,29 +135,34 @@ const card = (file, lines) => {
   const draw = lines.map((l, i) => `drawtext=fontfile='${font}':text='${l.text.replace(/'/g, "\u2019").replace(/:/g, "\\:")}':fontcolor=${l.color || "white"}:fontsize=${l.size}:x=(w-text_w)/2:y=${l.y}`).join(",");
   spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=0x0f1216:s=${W}x${H}`, "-frames:v", "1", "-vf", draw, file], { stdio: "inherit" });
 };
-card(path.join(OUT, "title.png"), [
+card(path.join(OUT, "title.jpg"), [
   { text: "AgentWarden", size: 96, y: 300 },
   { text: "See everything an AI agent does. Control where it can go. Stop it when it misbehaves.", size: 32, y: 440, color: "0xa3aab5" },
   { text: "Real Windows sandbox · real monitoring · scripted attacker for a repeatable demo", size: 26, y: 520, color: "0x737b88" },
 ]);
-card(path.join(OUT, "end.png"), [
+card(path.join(OUT, "end.jpg"), [
   { text: "AgentWarden", size: 80, y: 320 },
   { text: "See everything. Control everything. Trust nothing by default.", size: 34, y: 450, color: "0xa3aab5" },
 ]);
-const list = [`file '${path.join(OUT, "title.png").replace(/\\/g, "/")}'`, `duration ${TITLE_S}`];
-frames.forEach((f, i) => {
-  const dur = i + 1 < frames.length ? Math.max(0.02, frames[i + 1].t - f.t) : 1;
-  list.push(`file '${f.file.replace(/\\/g, "/")}'`, `duration ${dur.toFixed(3)}`);
+// Keep at most 30 frames per second and give each its exact on-screen time, so the
+// video runs in real time and the captions (timed on the same clock) stay in sync.
+const kept = [];
+for (const f of frames) if (!kept.length || f.t - kept.at(-1).t >= 1 / 30) kept.push(f);
+const start = kept.length ? kept[0].t : t0;
+const list = [`file '${path.join(OUT, "title.jpg").replace(/\\/g, "/")}'`, `duration ${TITLE_S}`];
+kept.forEach((f, i) => {
+  const dur = i + 1 < kept.length ? kept[i + 1].t - f.t : 1;
+  list.push(`file '${f.file.replace(/\\/g, "/")}'`, `duration ${dur.toFixed(4)}`);
 });
-list.push(`file '${path.join(OUT, "end.png").replace(/\\/g, "/")}'`, `duration ${END_S}`, `file '${path.join(OUT, "end.png").replace(/\\/g, "/")}'`);
+list.push(`file '${path.join(OUT, "end.jpg").replace(/\\/g, "/")}'`, `duration ${END_S}`, `file '${path.join(OUT, "end.jpg").replace(/\\/g, "/")}'`);
 fs.writeFileSync(path.join(OUT, "frames.txt"), list.join("\n"));
-const shift = TITLE_S + (frames.length ? frames[0].t - t0 : 0) * 0; // captions are relative to the screencast start
+const vt = (absT) => TITLE_S + Math.max(0, absT - start); // wall-clock time -> video time
 const ts = (s) => { const ms = Math.max(0, Math.round(s * 1000)); const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60; return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`; };
-const total = TITLE_S + (frames.length ? frames.at(-1).t - frames[0].t + 1 : 0);
-const srt = captions.map((c, i) => `${i + 1}\n${ts(c.t + shift)} --> ${ts(i + 1 < captions.length ? captions[i + 1].t + shift : total)}\n${c.text}\n`).join("\n");
+const total = TITLE_S + (kept.length ? kept.at(-1).t - start + 1 : 0);
+const srt = captions.map((c, i) => `${i + 1}\n${ts(vt(t0 + c.t))} --> ${ts(i + 1 < captions.length ? vt(t0 + captions[i + 1].t) : total)}\n${c.text}\n`).join("\n");
 fs.writeFileSync(path.join(OUT, "captions.srt"), srt);
 const mp4 = path.join(root, "demo-out", "agentwarden-demo.mp4");
-const style = "FontName=Segoe UI,FontSize=20,PrimaryColour=&H00FFFFFF,BackColour=&HB0000000,BorderStyle=4,Outline=0,Shadow=0,MarginV=28";
+const style = "FontName=Segoe UI,FontSize=13,PrimaryColour=&H00FFFFFF,BackColour=&HB0000000,BorderStyle=4,Outline=0,Shadow=0,MarginV=18";
 const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "frames.txt",
   "-vf", `scale=${W}:${H},fps=30,subtitles=captions.srt:force_style='${style}',format=yuv420p`,
   "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-movflags", "+faststart", mp4], { cwd: OUT, stdio: "inherit" });

@@ -36,6 +36,16 @@ through the AI API, and set up hidden PowerShell and registry persistence. The s
 the blocks and every log entry are real; only the agent's choices are scripted so the run is
 repeatable. It never sends the contents of a real file anywhere. See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
+To record a captioned video of a run (needs Microsoft Edge and ffmpeg), start both at once:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot -NoBrowser -StartDelay 15
+node demo\record-video.mjs --port 7878
+```
+
+The recorder opens the real dashboard in headless Edge, follows the run's real event stream to switch
+tabs and time the captions, and writes `demo-out\agentwarden-demo.mp4`.
+
 1. **Settings → API key**: paste an Anthropic API key (stored encrypted with Windows DPAPI; agents never see it).
 2. **New sandbox**: pick an agent, write a task, choose which folders it may read or write and which websites it may reach.
 3. **Start**, and watch the activity, processes, files, network and alerts live.
