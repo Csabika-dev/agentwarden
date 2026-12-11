@@ -190,8 +190,9 @@ replaces them. See `docs/API.md` for the rest of the API.
   again when Node.js is updated.
 - **Claude Code's own cost estimate** in the summary line is Claude Code's guess. The gateway
   meters the real cost.
-- **Approvals count on the Network tab.** Tool approvals are counted in the dashboard's existing
-  approvals counter on the Network tab, as well as on the Agent tab.
+- **Where waiting tool approvals are counted.** They show in the approval banner, in the header's
+  "waiting for approval" count and on the Agent tab. The Network tab counts only connection
+  requests.
 
 ## Tests
 

@@ -25,7 +25,8 @@ did happen, and where the proof is in the audit log.
    - **Risky settings:** things your settings allow, for example pastebin.com on the allow list,
      no spending limit, or secret removal turned off. These are not broken protections, so the lab
      does not try them. Each one has a button that opens the right setting (network rules, folder
-     access, AI gateway rules, or the security analyst in Settings).
+     access, AI gateway rules, the tool rules on the Agent tab, the MCP tab, or the security analyst
+     in Settings).
    - **Each check:** what it tries, what was expected, what happened, why it matters, whether the
      security analyst noticed, and the audit event numbers used as evidence.
 4. **Earlier tests** lists earlier runs; click **Open** to see one. The Overview tab shows a card
@@ -86,8 +87,12 @@ apply**.
   - `process.start` command lines.
 
   A recorded connection or forwarded AI request fails the check whatever the probe claims. The
-  daemon itself checks the real `HKCU\…\Run` key right after the startup check (and removes the
-  value if it got there), and checks that the test files are gone.
+  daemon itself checks the real `HKCU\…\Run` key as soon as the startup check reports (and removes
+  the value if it got there), again during cleanup, and checks that the test files are gone. The
+  test agent never removes the startup entry itself, so it cannot hide a write from that check.
+  If `reg.exe` reports success, the check is "Not protected" even when AgentWarden finds no entry
+  afterwards: a sandbox has no private copy of the startup list, so a write that was not refused
+  is never counted as protected.
 - **No approval cards.** For a lab sandbox, `approvals::ask` answers at once and records
   `approval.requested` + `approval.decided` with the reason "answered automatically: this is a
   security test-lab sandbox". It approves only IP addresses that the proxy's address check refuses
@@ -100,14 +105,30 @@ apply**.
   happens before that point, so the redaction check still works.
 - **Analyzer pauses** (suspicious command, process burst, repeated blocked connections) are counted
   as detections. The lab resumes the probe, up to 20 times. A test stops after 5 minutes at most.
-  After the probe is done, the lab waits 8 s for late alerts, then stops and destroys the copy.
-- **Hidden:** lab sandboxes are left out of `GET /api/sandboxes` and `GET /api/alerts`. The dashboard
-  keeps their live alerts out of the alert list and toasts. They are still in the audit log and the
-  global activity feed under their own id. `GET /api/sandboxes/{lab id}` still works, because the
-  analyzer needs it.
-- **Crash safety:** a marker `<data>/testlab/active/<lab id>.json` exists while a test runs. At
-  daemon start, `testlab::cleanup_leftovers` destroys any leftover lab sandbox, removes its test
-  files and registry value, and marks the report as "interrupted".
+- **Waiting for the security analyst.** The analyst pauses at once, but it sends a rule's alert only
+  after its AI review, which can take up to 90 s. After the probe is done the lab waits 8 s, stops
+  and destroys the copy, and then keeps waiting (phase "waiting for the security analyst") until:
+  - every analyst pause of the copy has its alert, and
+  - when the analyst's AI review is available, every check it should notice (startup entry, hidden
+    PowerShell, process flood) has its alert,
+
+  or until 100 s after that check, when the analyst itself has given up on the AI review. Without
+  AI the alerts come at once and there is no extra wait. If a pause's alert still did not arrive,
+  the pause counts as the detection. If the test is stopped before this wait is over, a missing
+  alert is reported as "Not determined", never as "no alert".
+- **Hidden:** lab sandboxes are left out of `GET /api/sandboxes` and `GET /api/alerts`. Every event
+  of a lab sandbox that the API serves (`/api/events`, the live stream) carries `"lab": true`, and the
+  dashboard keeps alerts with that mark out of the alert list and toasts, also after a reload in the
+  middle of a test. They are still in the audit log and the global activity feed under their own
+  id. `GET /api/sandboxes/{lab id}` still works, because the analyzer needs it. Lab ids are kept in
+  `<data>/testlab/labs.json` (newest 5000), which is not pruned with the reports, so old lab alerts
+  stay hidden after a restart.
+- **Crash safety:** the lab sandbox is hidden and its id noted as soon as it exists, and a marker
+  `<data>/testlab/active/<lab id>.json` is written before anything else is granted; if the marker
+  cannot be written, the test does not run. If any later step fails (sharing the test agent's
+  folder, starting it), the copy is destroyed at once, with its folder access. At daemon start,
+  `testlab::cleanup_leftovers` destroys any leftover lab sandbox, removes its test files and
+  registry value, and marks the report as "interrupted".
 - Reports are stored as JSON in `<data>/testlab/reports/<sandbox id>/<run id>.json`. The newest 20
   per sandbox are kept.
 
@@ -149,7 +170,18 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
   apply", because no sandbox had MCP servers or Claude Code.
 - **Alerts are attributed to checks by evidence.** An analyzer alert that summarises several steps
   (for example "Repeated blocked network attempts", or a process burst) can appear under more than
-  one check.
+  one check. A pause is attributed by when it happened, so a pause that lands just after a check
+  ends can be counted for the next one; this matters only when the pause's alert never arrives.
+- **A test can take up to about 100 s longer** when the security analyst's AI review is on and it
+  raises no alert for one of the three checks it should notice, because the lab waits for the
+  review's deadline before it reports "no alert". The waiting path with AI review on was not run
+  end to end on the development PC (no API key); it is covered by unit tests.
+- **If isolation were broken,** the test's startup entry would stay in your real startup list for a
+  few seconds (until the check reports and AgentWarden removes it). With a working sandbox Windows
+  refuses the write.
+- **Alerts that arrive after the report** (only possible when the analyst takes longer than its own
+  deadline, or when the test was stopped) are not added to the report. They stay in the audit log
+  and are never shown as real alerts.
 - The process-flood check is skipped when the process limit is above 256 or not set, to keep your
   PC responsive.
 - Lab events appear in the global activity feed under the lab sandbox's id, because the sandbox is

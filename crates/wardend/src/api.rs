@@ -402,12 +402,17 @@ async fn files(State(app): State<AppRef>, Path(id): Path<String>, Query(q): Quer
 
 /// An event as served to clients: the exact audit record plus `summary` and
 /// `tone`, a plain-language sentence computed on read (not part of the hash).
+/// [feature D] Events of security test-lab sandboxes also carry `"lab": true`, so the
+/// dashboard keeps their alerts out of the alert list on every path (stream, catch-up, feed).
 fn explained(ev: &warden_core::event::Event) -> Value {
     let mut v = serde_json::to_value(ev).unwrap_or(Value::Null);
     let h = warden_core::humanize::describe(ev);
     if let Some(o) = v.as_object_mut() {
         o.insert("summary".into(), Value::String(h.summary));
         o.insert("tone".into(), Value::String(h.tone.into()));
+        if ev.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab) {
+            o.insert("lab".into(), Value::Bool(true));
+        }
     }
     v
 }
@@ -680,6 +685,21 @@ mod tests {
             "127.0.0.1:99999", "[::1].evil.com", "[::1", "evil.com", "", "127.0.0.2:7878", "[::2]:7878"] {
             assert!(!host_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn lab_events_are_marked() {
+        let mut ev: warden_core::event::Event = serde_json::from_value(json!({
+            "seq": 1, "id": "e1", "ts": "2026-12-11T10:00:00Z", "sandbox_id": "apitestlab1", "os": "windows",
+            "category": "alert", "action": "alert.raised", "result": "ok", "severity": "critical", "source": "analyzer",
+            "details": {}, "prev_hash": "", "hash": ""
+        }))
+        .unwrap();
+        assert!(explained(&ev).get("lab").is_none(), "a normal sandbox's event is not marked");
+        crate::testlab::mark_lab_for_test("apitestlab1");
+        assert_eq!(explained(&ev)["lab"], json!(true));
+        ev.sandbox_id = None;
+        assert!(explained(&ev).get("lab").is_none());
     }
 
     #[test]

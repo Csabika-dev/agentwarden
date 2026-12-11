@@ -621,6 +621,8 @@ function sbName(id) { if (!id) return 'System'; const s = sbById(id); return s ?
 const selected = () => sbById(S.selectedId);
 const isActive = sb => sb && (sb.status === 'running' || sb.status === 'paused');
 function hostPort(n) { if (!n || !n.host) return ''; return n.host + (n.port ? ':' + n.port : ''); }
+// /api/approvals also lists tool, MCP and other requests (each with its own kind); only these are connections.
+const isNetAsk = a => !a.kind || a.kind === 'network';
 function details(e) { return e && e.details && typeof e.details === 'object' ? e.details : {}; }
 
 /** Plain-language sentence for an event. The daemon sends one with every event (`summary`,
@@ -1005,7 +1007,7 @@ function ingest(e, quiet) {
   S.maxSeq = e.seq;
   feedPush(e);
   if (e.sandbox_id && S.cache[e.sandbox_id]) cacheAdd(S.cache[e.sandbox_id], e);
-  if (e.category === 'alert' && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report
+  if (e.category === 'alert' && !e.lab && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report (the service marks them "lab")
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
     if (!quiet && SEV_RANK[e.severity] >= 3) {
       const d = details(e);
@@ -1293,7 +1295,7 @@ function emergencyBar(sb) {
 }
 function tabButtons() {
   const unseen = S.alerts.filter(a => a.seq > S.alertsSeenSeq && (!S.selectedId || a.sandbox_id === S.selectedId)).length;
-  const pend = S.approvals.filter(a => a.sandbox_id === S.selectedId).length;
+  const pend = S.approvals.filter(a => a.sandbox_id === S.selectedId && isNetAsk(a)).length;
   return TABS.map(([id, label]) => {
     const count = id === 'alerts' && unseen ? h('span', { class: 'count hot' }, String(unseen)) : id === 'network' && pend ? h('span', { class: 'count hot' }, String(pend)) : null;
     return h('button', {
@@ -1409,7 +1411,7 @@ VIEWS.overview = {
         tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked`)),
       budgetBar(u.cost_usd, g.budget_usd)));
     const net = sb.network || {}, c = S.cache[sb.id];
-    const pend = S.approvals.filter(x => x.sandbox_id === sb.id);
+    const pend = S.approvals.filter(x => x.sandbox_id === sb.id && isNetAsk(x));
     const blockedN = c ? c.net.filter(e => e.result === 'blocked' || e.result === 'denied').length : null;
     slot(el, 'net', card('Network', 'globe', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-net', onclick: () => goTab('network') }, 'Show connections'),
       h('dl', { class: 'kv' },
@@ -1738,7 +1740,7 @@ VIEWS.network = {
   update(el, sb) {
     if (!sb) return;
     const ned = el.querySelector('[data-net-editor]'); if (ned && ned._sync) ned._sync(sb.network);
-    const pend = S.approvals.filter(a => a.sandbox_id === sb.id);
+    const pend = S.approvals.filter(a => a.sandbox_id === sb.id && isNetAsk(a));
     slot(el, 'pending', pend.length ? h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, `${pend.length} pending request${pend.length > 1 ? 's' : ''}: `), pend.map(hostPort).join(', '), '. Use the banner at the top to allow or block.') : null);
     const c = S.cache[sb.id];
     if (!c || c.loading) { slot(el, 'table', h('p', { class: 'muted' }, 'Loading connection history…')); return; }
