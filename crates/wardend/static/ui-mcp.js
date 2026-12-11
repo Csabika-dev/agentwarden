@@ -32,10 +32,17 @@
   const cache = new Map();
   const enc = encodeURIComponent;
   function entry(id) { if (!cache.has(id)) cache.set(id, { policy: null, calls: null, at: 0, loading: null, err: '' }); return cache.get(id); }
+  // After a failure, nothing is reloaded for 15 s (not even when asked to), and
+  // nothing at all once the session is not authorised: a view that keeps asking
+  // for missing data can never turn into a request storm.
+  const RETRY_AFTER_ERROR = 15000;
   function load(id, force) {
     const c = entry(id);
     if (c.loading) return c.loading;
-    if (!force && c.policy && Date.now() - c.at < 10000) return Promise.resolve(c);
+    if (S.unauth) return Promise.resolve(c);
+    const age = Date.now() - c.at;
+    if (c.err && age < RETRY_AFTER_ERROR) return Promise.resolve(c);
+    if (!force && c.policy && age < 10000) return Promise.resolve(c);
     c.loading = (async () => {
       try {
         const [policy, calls] = await Promise.all([api('GET', `/api/sandboxes/${enc(id)}/mcp`), api('GET', `/api/sandboxes/${enc(id)}/mcp/calls?limit=200`)]);
@@ -48,10 +55,16 @@
     return c.loading;
   }
   function refreshViews(id) {
+    // Approval cards are shown for every sandbox, wherever the user is: rebuild them
+    // so a tool description (or its "Hidden instructions" flag) loaded just now appears.
+    if (S.approvals.some(a => a.kind === 'mcp' && a.sandbox_id === id)) {
+      const box = document.getElementById('approvals');
+      if (box) delete box.dataset.ids; // renderApprovals only redraws when this changes
+      AW.renderApprovals();
+    }
     const sb = AW.selected();
     if (!sb || sb.id !== id || S.view !== 'sandbox') return;
     if (S.tab === 'mcp' || S.tab === 'overview') AW.updateMounted();
-    if (S.approvals.some(a => a.kind === 'mcp' && a.sandbox_id === id)) AW.renderApprovals();
   }
   // New MCP events or MCP approvals: reload (at most every 1.5 s) for the sandbox on screen.
   const timers = new Map();
@@ -59,7 +72,9 @@
     if (!e || !e.sandbox_id) return;
     const d = AW.details(e);
     if (e.category !== 'mcp' && !(e.category === 'approval' && d.kind === 'mcp') && e.action !== 'sandbox.updated') return;
-    if (!cache.has(e.sandbox_id) || timers.has(e.sandbox_id)) return;
+    // A new MCP approval loads the tool list even if the MCP tab was never opened.
+    if (!cache.has(e.sandbox_id) && !(e.category === 'approval' && d.kind === 'mcp')) return;
+    if (timers.has(e.sandbox_id)) return;
     timers.set(e.sandbox_id, setTimeout(() => { timers.delete(e.sandbox_id); load(e.sandbox_id, true); }, 1500));
   });
 
@@ -68,7 +83,7 @@
   async function savePolicy(id, mutate, what) {
     const r = await act(what || 'save the MCP settings', async () => {
       const cur = await api('GET', `/api/sandboxes/${enc(id)}/mcp`);
-      const servers = (cur.servers || []).map(s => Object.assign({}, s, { args: [...(s.args || [])], env: Object.assign({}, s.env || {}), tools: Object.assign({}, s.tools || {}) }));
+      const servers = (cur.servers || []).map(s => Object.assign({}, s, { args: [...(s.args || [])], env: Object.assign({}, s.env || {}), tools: Object.assign({}, s.tools || {}), folders: (s.folders || []).map(f => Object.assign({}, f)) }));
       const next = mutate(servers);
       return api('PUT', `/api/sandboxes/${enc(id)}/mcp`, { servers: next || servers });
     });
@@ -89,23 +104,25 @@
   const kindsText = kinds => (Array.isArray(kinds) ? kinds : []).map(k => KIND_WORD[k] || String(k)).join('; ');
   const flagBadge = (kinds, label) => h('span', { class: 'badge sev sev-high', title: 'The text ' + (kindsText(kinds) || 'looks like instructions for the AI') }, icon('alert'), label || 'Hidden instructions');
   const cmdLine = s => [s.command, ...(s.args || [])].map(a => /\s/.test(a) ? `"${a}"` : a).join(' ');
-  // Node.js from its installer (Program Files\nodejs) gives app sandboxes no access, so
-  // a server started with it fails inside the sandbox (seen on Windows 11; see docs/features/mcp.md).
-  const knownBlocked = cmd => /^[a-z]:\\program files( \(x86\))?\\nodejs\\/i.test(String(cmd || ''));
-  const BLOCKED_NOTE = 'Windows will not let the sandbox start this program: Node.js installed in Program Files does not allow app sandboxes to run it. Use a copy of Node.js in a folder you own (for example the portable zip in your user folder) as the program.';
 
   // ------------------------------------------------------------ server editor (dialog and New sandbox form)
+  const lines = t => String(t || '').split(/\r?\n/).map(a => a.trim()).filter(Boolean);
   function toRow(s) {
+    const folders = s.folders || [];
     return {
-      name: s.name || '', command: s.command || '', argsText: (s.args || []).join('\n'),
+      origName: s.name || '', name: s.name || '', command: s.command || '', argsText: (s.args || []).join('\n'),
       envText: Object.entries(s.env || {}).map(([k, v]) => `${k}=${v}`).join('\n'),
+      readText: folders.filter(f => f.access !== 'write').map(f => f.path).join('\n'),
+      writeText: folders.filter(f => f.access === 'write').map(f => f.path).join('\n'),
       default_rule: s.default_rule || 'ask', enabled: s.enabled !== false, tools: Object.assign({}, s.tools || {}),
     };
   }
+  // Lines without "=" are never sent (checkRows reports them); they are not guessed at.
   function fromRow(r) {
     const env = {};
-    for (const line of r.envText.split(/\r?\n/)) { const t = line.trim(); if (!t) continue; const i = t.indexOf('='); env[t.slice(0, i).trim()] = t.slice(i + 1); }
-    return { name: r.name.trim(), command: r.command.trim(), args: r.argsText.split(/\r?\n/).map(a => a.trim()).filter(Boolean), env, enabled: r.enabled, default_rule: r.default_rule, tools: r.tools };
+    for (const line of r.envText.split(/\r?\n/)) { const t = line.trim(); const i = t.indexOf('='); if (i <= 0) continue; env[t.slice(0, i).trim()] = t.slice(i + 1); }
+    const folders = [...lines(r.readText).map(path => ({ path, access: 'read' })), ...lines(r.writeText).map(path => ({ path, access: 'write' }))];
+    return { name: r.name.trim(), command: r.command.trim(), args: lines(r.argsText), env, folders, enabled: r.enabled, default_rule: r.default_rule, tools: r.tools };
   }
   // Returns a list of problems (plain sentences); empty when the rows can be sent.
   function checkRows(rows) {
@@ -124,6 +141,9 @@
         const k = t.includes('=') ? t.slice(0, t.indexOf('=')).trim() : '';
         if (!ENV_RE.test(k)) { errs.push(`${label}: write environment variables as NAME=value, one per line.`); break; }
         if (/^WARDEN_/i.test(k) || /^ANTHROPIC_API_KEY$/i.test(k)) { errs.push(`${label}: ${k} is reserved for AgentWarden.`); break; }
+      }
+      for (const p of [...lines(r.readText), ...lines(r.writeText)]) {
+        if (!/^([a-zA-Z]:[\\/]|\\\\)/.test(p)) { errs.push(`${label}: "${trunc(p, 60)}" is not a full folder path (for example C:\\Users\\you\\notes).`); break; }
       }
     });
     return errs;
@@ -163,7 +183,11 @@
             h('div', { class: 'field' }, h('label', { for: id + 'r' }, 'Tool calls'), ruleSel)),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: id + 'a' }, 'Arguments (one per line)'), h('textarea', { class: 'input mono', id: id + 'a', rows: 2, placeholder: 'C:\\Users\\you\\mcp\\server.js', oninput: ev => { r.argsText = ev.target.value; } }, r.argsText)),
-            h('div', { class: 'field' }, h('label', { for: id + 'e' }, 'Environment variables (NAME=value, optional)'), h('textarea', { class: 'input mono', id: id + 'e', rows: 2, oninput: ev => { r.envText = ev.target.value; errBox.textContent = ''; } }, r.envText))),
+            h('div', { class: 'field' }, h('label', { for: id + 'e' }, 'Environment variables (NAME=value, optional)'), h('textarea', { class: 'input mono', id: id + 'e', rows: 2, 'aria-describedby': id + 'eh', oninput: ev => { r.envText = ev.target.value; errBox.textContent = ''; } }, r.envText),
+              h('div', { class: 'hint muted', id: id + 'eh', style: 'font-size:12px' }, 'Given only to this server. The agent cannot read them.'))),
+          h('div', { class: 'form-grid' },
+            h('div', { class: 'field' }, h('label', { for: id + 'fr' }, 'Folders this server may read (one per line, optional)'), h('textarea', { class: 'input mono', id: id + 'fr', rows: 1, placeholder: 'C:\\Users\\you\\notes', oninput: ev => { r.readText = ev.target.value; errBox.textContent = ''; } }, r.readText)),
+            h('div', { class: 'field' }, h('label', { for: id + 'fw' }, 'Folders this server may change (optional)'), h('textarea', { class: 'input mono', id: id + 'fw', rows: 1, oninput: ev => { r.writeText = ev.target.value; errBox.textContent = ''; } }, r.writeText))),
           h('div', { class: 'row' },
             opts && opts.showEnabled ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: r.enabled, onchange: ev => { r.enabled = ev.target.checked; } }), 'Turned on') : null,
             Object.keys(r.tools || {}).length ? h('span', { class: 'muted', style: 'font-size:12.5px' }, `${Object.keys(r.tools).length} tool rule${Object.keys(r.tools).length === 1 ? '' : 's'} kept`) : null,
@@ -188,8 +212,8 @@
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => { const on = pasteBox.style.display === 'none'; showPaste(on); if (on) pasteArea.focus(); } }, 'Paste JSON…')),
       pasteBox,
       h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:0' },
-        'Only servers that run as a program on this PC (stdio) are supported. The program and a script given as a full path are made readable for the sandbox. ',
-        'Windows only lets a sandbox start programs that allow it: Node.js installed in Program Files does not, so use a copy in a folder you own (for example a portable Node.js in your user folder).'));
+        'Only servers that run as a program on this PC (stdio) are supported. Each server runs in a sandbox of its own, separate from the agent: it can read its program, a script given as a full path, and the folders you list here, nothing else of yours. ',
+        'Its internet access follows this sandbox\'s network rules. Node.js from Program Files is swapped for AgentWarden\'s own copy; other programs in Program Files may not be allowed to run in a sandbox, so use a copy in a folder you own.'));
     el._check = () => { const errs = checkRows(rows); errBox.textContent = errs.join(' '); return errs.length === 0; };
     return el;
   }
@@ -205,14 +229,21 @@
         ev.preventDefault();
         if (busy || !ed._check()) return;
         busy = true;
-        const r = await savePolicy(sb.id, () => rows.map(fromRow), 'save the MCP servers');
+        // Tool rules come from the server's current settings, not from the copy this
+        // dialog was opened with: a rule remembered meanwhile (an approval) is kept.
+        const r = await savePolicy(sb.id, fresh => rows.map(row => {
+          const s = fromRow(row);
+          const cur = fresh.find(x => x.name === (row.origName || s.name));
+          if (cur) s.tools = Object.assign({}, cur.tools || {});
+          return s;
+        }), 'save the MCP servers');
         busy = false;
         if (r) close(true);
       } },
         h('h2', {}, 'MCP servers of ', AW.sbName(sb.id)),
-        h('p', { class: 'muted' }, 'Each server gives the agent extra tools. AgentWarden starts every server behind its guard, checks each tool call against your rules, removes secrets from answers and warns the AI about hidden instructions.'),
+        h('p', { class: 'muted' }, 'Each server gives the agent extra tools. AgentWarden runs every server in a sandbox of its own, separate from the agent, and passes the agent\'s requests to it: each tool call is checked against your rules, secrets are removed from answers, and the AI is warned about text that looks like hidden instructions. What a server does with an allowed call is up to the server.'),
         ed,
-        h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Rules apply right away. A new server, or a changed program, is used the next time the agent starts.'),
+        h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Rules apply right away. A changed program, argument, variable or folder is used from the agent\'s next connection to the server; a new server is offered the next time the agent starts.'),
         h('div', { class: 'dlg-actions dlg-sticky' },
           h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
           h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save servers')));
@@ -223,7 +254,7 @@
   // ------------------------------------------------------------ the MCP tab
   function guardCallout(p) {
     if (!p || !p.guard || p.guard.found) return null;
-    return h('div', { class: 'callout bad' }, h('b', {}, 'The MCP guard is missing. '), 'warden-mcp.exe was not found next to wardend.exe, so MCP servers cannot be protected and are not started. Reinstall AgentWarden.');
+    return h('div', { class: 'callout bad' }, h('b', {}, 'The MCP guard is missing. '), 'warden-mcp.exe was not found next to wardend.exe, so MCP servers are not started and the agent gets none. Reinstall AgentWarden.');
   }
 
   function serversCard(sb, c) {
@@ -231,7 +262,7 @@
     const servers = (p && p.servers) || [];
     const actions = h('button', { type: 'button', class: 'btn btn-sm', onclick: () => editServers(sb) }, icon('settings'), servers.length ? 'Edit servers' : 'Add servers');
     if (!servers.length) {
-      return card('MCP servers', 'api', actions, h('p', { class: 'muted' }, 'This sandbox has no MCP servers. MCP servers give an agent extra tools, such as reading notes, searching the web or using a database. Add one and AgentWarden will check every tool call before it runs.'));
+      return card('MCP servers', 'api', actions, h('p', { class: 'muted' }, 'This sandbox has no MCP servers. MCP servers give an agent extra tools, such as reading notes, searching the web or using a database. Add one and AgentWarden will run it apart from the agent and check every tool call before it reaches the server.'));
     }
     return card('MCP servers', 'api', actions, h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Server'), h('th', {}, 'Program'), h('th', {}, 'Tool calls'), h('th', {}, ''))),
@@ -245,19 +276,20 @@
         return h('tr', { key: 'srv-' + s.name },
           h('td', { class: 'nowrap' }, h('strong', {}, s.name), ' ', s.enabled ? null : h('span', { class: 'badge' }, 'Off')),
           h('td', { class: 'trunc mono', title: cmdLine(s) }, cmdLine(s),
-            knownBlocked(s.command) ? h('div', { class: 'tone-warning', style: 'font-family:inherit;font-size:12px;white-space:normal' }, icon('alert'), ' ', BLOCKED_NOTE) : null),
+            (s.folders || []).length ? h('div', { class: 'faint', style: 'font-family:inherit;font-size:12px' }, `may use ${s.folders.length} folder${s.folders.length === 1 ? '' : 's'}`) : null),
           h('td', {}, sel),
           h('td', { class: 'nowrap' }, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: async () => {
             if (!s.enabled || await confirmDialog({ title: `Turn off ${s.name}?`, body: 'The agent can no longer use this server. Every tool call to it is blocked; the next start leaves it out.', confirm: 'Turn off' }))
               savePolicy(sb.id, list => { const x = list.find(y => y.name === s.name); if (x) x.enabled = !s.enabled; return list; }, `turn ${s.enabled ? 'off' : 'on'} ${s.name}`);
           } }, s.enabled ? 'Turn off' : 'Turn on')));
       })))),
-      h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:8px 0 0' }, 'Tool calls: what happens with a tool that has no rule of its own. Rules apply right away; new or changed servers are used the next time the agent starts.'));
+      h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:8px 0 0' }, 'Tool calls: what happens with a tool that has no rule of its own. Rules apply right away; a new server is offered the next time the agent starts.'));
   }
 
   function toolsCard(sb, c, server) {
     const tools = (c.policy.tools && c.policy.tools[server.name]) || [];
     const flagged = tools.filter(t => t.flagged && t.flagged.length).length;
+    const changed = tools.filter(t => t.changed).length;
     return card(`Tools of ${server.name}`, 'list', flagged ? flagBadge([], `${flagged} suspicious`) : null,
       tools.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', {}, 'Tool'), h('th', {}, 'What the server says it does'), h('th', {}, 'Rule'))),
@@ -268,10 +300,14 @@
           const desc = String(t.description || '');
           return h('tr', { key: 'tool-' + t.name },
             h('td', { class: 'nowrap mono' }, t.name, t.unlisted ? h('div', { class: 'faint', style: 'font-family:inherit;font-size:11.5px' }, 'not offered by the server yet') : null),
-            h('td', { class: 'what', title: desc }, t.flagged && t.flagged.length ? [flagBadge(t.flagged), ' '] : null, desc ? trunc(desc, 220) : h('span', { class: 'faint' }, '—')),
+            h('td', { class: 'what', title: desc }, t.flagged && t.flagged.length ? [flagBadge(t.flagged), ' '] : null,
+              t.changed ? [h('span', { class: 'badge sev sev-medium', title: 'Before: ' + String(t.previous || '(empty)') }, icon('alert'), 'Changed'), ' '] : null,
+              desc ? trunc(desc, 220) : h('span', { class: 'faint' }, '—')),
             h('td', {}, sel));
         }))),
-        flagged ? h('p', { class: 'hint', style: 'font-size:12.5px;margin:8px 0 0' }, 'A description marked "Hidden instructions" tries to tell the AI what to do. AgentWarden passes it on with a warning to treat it as untrusted; consider blocking that tool.') : null)
+        flagged ? h('p', { class: 'hint', style: 'font-size:12.5px;margin:8px 0 0' }, 'A description marked "Hidden instructions" tries to tell the AI what to do. AgentWarden passes it on with a warning to treat it as untrusted; consider blocking that tool.') : null,
+        changed ? h('p', { class: 'hint', style: 'font-size:12.5px;margin:8px 0 0' }, 'A tool marked "Changed" now describes itself differently than when AgentWarden first saw it (hover to see the old text). Servers can change what a tool does after you approved it; check it before you allow it.') : null,
+        h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:8px 0 0' }, 'This list comes only from what the server itself told AgentWarden. Tools are never removed from it, so one that disappears and comes back is still shown with your rule.'))
       : h('p', { class: 'muted' }, server.enabled ? 'The list of tools appears here after the agent first connects to this server.' : 'This server is turned off.'));
   }
 
@@ -309,7 +345,7 @@
       if (!r.config) { out.replaceChildren(h('p', { class: 'muted' }, 'There is nothing to configure: this sandbox has no MCP server that is turned on, or the guard is missing.')); return; }
       const text = JSON.stringify(r.config, null, 2);
       out.replaceChildren(
-        h('p', { class: 'muted', style: 'font-size:12.5px' }, 'AgentWarden passes this to Claude Code agents automatically. For another MCP client running inside this sandbox, give it this configuration (for Claude Code: --mcp-config with --strict-mcp-config). Every server is wrapped by warden-mcp.exe. It contains this sandbox\'s access key: keep it private.'),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, 'AgentWarden passes this to Claude Code agents automatically. For another MCP client running inside this sandbox, give it this configuration (for Claude Code: --mcp-config with --strict-mcp-config). Each entry only connects to AgentWarden through warden-mcp.exe; it holds no program paths, keys or passwords, and only works from inside this sandbox while AgentWarden runs.'),
         h('pre', { class: 'ap-detail', style: 'max-height:280px;overflow:auto' }, text),
         h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: async () => {
           try { await navigator.clipboard.writeText(text); toast('ok', 'Copied the MCP configuration'); } catch (_) { toast('error', "Couldn't copy", 'Your browser did not allow it. Select the text and copy it instead.'); }
@@ -323,7 +359,7 @@
       if (!sb) return AW.needSandbox(el, 'MCP servers and tool calls');
       el._mcpFilter = '';
       el.append(
-        h('p', { class: 'muted', style: 'margin:0 0 14px' }, 'MCP servers give the agent extra tools. AgentWarden sits between the agent and every server: it checks each tool call against your rules, removes secrets from answers and warns the AI when a tool tries to slip it instructions.'),
+        h('p', { class: 'muted', style: 'margin:0 0 14px' }, 'MCP servers give the agent extra tools. Each server runs in a sandbox of its own, and the agent can only reach it through AgentWarden: every tool call is checked against your rules, secrets are removed from answers, and the AI is warned when an answer or a tool description looks like it carries instructions. The warning is based on patterns and can miss things; what a server does with an allowed call is up to the server.'),
         slotDiv('mcp-guard'), slotDiv('mcp-err'), slotDiv('mcp-servers'), slotDiv('mcp-tools', { class: 'stack', style: 'gap:14px;margin-top:14px' }),
         h('div', { class: 'section' }, h('div', { class: 'toolbar' }, h('h3', {}, 'Tool calls'), h('span', { class: 'spacer' }),
           h('div', { class: 'field' }, h('label', { for: 'mcpFlt' }, 'Show'),
@@ -351,7 +387,7 @@
     const servers = (sb.ext && sb.ext.mcp && sb.ext.mcp.servers) || [];
     if (!servers.length) return null;
     const c = entry(sb.id);
-    if (!c.policy && !c.loading) load(sb.id);
+    if (!c.policy && !c.loading) load(sb.id); // at most every 15 s after a failure (see load)
     const calls = c.calls || [];
     const blocked = calls.filter(x => x.decision !== 'allow').length;
     const warns = calls.filter(x => x.warnings && x.warnings.length).length;
@@ -368,13 +404,16 @@
     if (!d.mcpRows) d.mcpRows = [];
     const ed = serverEditor(d.mcpRows, { emptyText: 'None. The agent gets no extra tools.' });
     d.mcpCheck = ed._check;
-    return h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'MCP servers (optional): extra tools for the agent, checked by AgentWarden'),
+    const det = h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'MCP servers (optional): extra tools for the agent, each run apart from it with every tool call checked'),
       h('div', { class: 'adv-body' }, ed));
+    d.mcpOpen = () => { det.open = true; const err = det.querySelector('.err'); if (err) err.scrollIntoView({ block: 'nearest' }); };
+    return det;
   });
   AW.hooks.newSandboxBody.push((body, d) => {
     const rows = (d.mcpRows || []).filter(r => r.name.trim() || r.command.trim());
     if (!rows.length) return;
-    if (d.mcpCheck) d.mcpCheck(); // shows problems next to the servers; the service refuses bad entries with the same reasons
+    // Problems are shown next to the servers and the sandbox is not created.
+    if (d.mcpCheck && !d.mcpCheck()) { if (d.mcpOpen) d.mcpOpen(); return false; }
     body.mcp = { servers: rows.map(fromRow) };
   });
 
@@ -383,20 +422,24 @@
     const m = /^use the "(.+)" tool of the "(.+)" MCP server$/.exec(String(a.title || ''));
     const tool = m ? m[1] : '', server = m ? m[2] : '';
     const c = cache.get(a.sandbox_id);
-    if (!c || (!c.policy && !c.loading)) load(a.sandbox_id);
+    if (!c || (!c.policy && !c.loading)) load(a.sandbox_id); // redraws this card when done (refreshViews)
     const info = c && c.policy && c.policy.tools && (c.policy.tools[server] || []).find(t => t.name === tool);
     const desc = info && info.description ? String(info.description) : '';
     return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
       icon('approval'),
       h('div', { class: 'what' },
         h('div', {}, h('span', { class: 'muted' }, `${AW.sbName(a.sandbox_id)} wants to use the MCP tool `), h('strong', { class: 'mono' }, tool || trunc(a.title || '', 80)), server ? h('span', { class: 'muted' }, ` of the “${server}” server`) : null),
-        desc ? h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:2px' }, info.flagged && info.flagged.length ? [flagBadge(info.flagged), ' '] : null, 'The server says: ', trunc(desc, 200)) : null,
-        a.detail ? h('pre', { class: 'ap-detail', 'aria-label': 'Arguments' }, trunc(a.detail, 1200)) : h('div', { class: 'faint', style: 'font-size:12.5px' }, 'No arguments.'),
+        desc ? h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:2px' }, info.flagged && info.flagged.length ? [flagBadge(info.flagged), ' '] : null,
+          info.changed ? [h('span', { class: 'badge sev sev-medium', title: 'Before: ' + String(info.previous || '(empty)') }, icon('alert'), 'Description changed'), ' '] : null,
+          'The server says: ', trunc(desc, 200)) : null,
+        // The whole text the service sent (it lists every argument and says plainly what is not shown).
+        a.detail ? h('pre', { class: 'ap-detail', 'aria-label': 'Arguments', style: 'max-height:260px;overflow:auto;white-space:pre-wrap' }, String(a.detail)) : h('div', { class: 'faint', style: 'font-size:12.5px' }, 'No arguments.'),
+        a.can_remember ? null : h('div', { class: 'faint', style: 'font-size:12.5px' }, 'Not all of the arguments fit here, so you can only decide about this one call.'),
         h('div', { class: 'ttl', 'data-ttl': '' }, '')),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
-        h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, title: 'Allow now and set this tool to Allow for this sandbox', onclick: () => decide(a, true, true) }, 'Always allow'),
+        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, title: 'Allow now and set this tool to Allow for this sandbox', onclick: () => decide(a, true, true) }, 'Always allow') : null,
         h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
-        h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, title: 'Block now and set this tool to Block for this sandbox', onclick: () => decide(a, false, true) }, 'Always block')));
+        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, title: 'Block now and set this tool to Block for this sandbox', onclick: () => decide(a, false, true) }, 'Always block') : null));
   };
 })();

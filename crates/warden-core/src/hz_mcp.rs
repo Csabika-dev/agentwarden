@@ -32,6 +32,10 @@ fn clip(s: &str, n: usize) -> String {
 
 fn tool_of(e: &Event) -> String {
     let (s, t) = server_tool(e);
+    if let Some(m) = ds(e, "method") {
+        let what = if m == "prompts/get" { "a prompt" } else { "a resource" };
+        return format!("{what} of the \"{s}\" MCP server");
+    }
     if t.is_empty() {
         format!("a tool of the \"{s}\" MCP server")
     } else {
@@ -110,7 +114,9 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "mcp.result" => {
             let size = bytes(du(e, "bytes").unwrap_or(0));
-            let mut s = if d(e, "is_error").and_then(Value::as_bool).unwrap_or(false) {
+            let mut s = if ds(e, "method").is_some() {
+                format!("AgentWarden checked {t} before the agent saw it ({size}).")
+            } else if d(e, "is_error").and_then(Value::as_bool).unwrap_or(false) {
                 format!("{} answered with an error ({size}).", capital(&t))
             } else {
                 format!("{} answered ({size}).", capital(&t))
@@ -146,7 +152,14 @@ pub fn sentence(e: &Event) -> Option<String> {
                 _ => String::new(),
             };
             let list = if names.is_empty() { String::new() } else { format!(": {}{more}", names.join(", ")) };
-            format!("The \"{server}\" MCP server offers {n} tool{}{list}.{flagged}", if n == 1 { "" } else { "s" })
+            let changed = match d(e, "changed") {
+                Some(Value::Array(a)) if !a.is_empty() => {
+                    let c: Vec<String> = a.iter().filter_map(Value::as_str).take(6).map(|x| clip(x, 80)).collect();
+                    format!(" The description of {} changed since AgentWarden first saw it: check what it does now.", c.join(", "))
+                }
+                _ => String::new(),
+            };
+            format!("The \"{server}\" MCP server offers {n} tool{}{list}.{flagged}{changed}", if n == 1 { "" } else { "s" })
         }
         "mcp.policy" => {
             let n = match d(e, "servers") {
@@ -163,18 +176,26 @@ pub fn sentence(e: &Event) -> Option<String> {
                 format!("You set {t} to: {}.", rule_words(&r))
             }
         }
-        "mcp.server_start" => format!("The \"{server}\" MCP server started inside the sandbox, behind AgentWarden's guard."),
+        "mcp.server_start" => format!("The \"{server}\" MCP server started in a sandbox of its own, separate from the agent. AgentWarden checks every message between them."),
         "mcp.server_exit" => match d(e, "code").and_then(Value::as_i64) {
             Some(0) => format!("The \"{server}\" MCP server stopped."),
             Some(c) => format!("The \"{server}\" MCP server stopped with exit code {c}."),
             None => format!("The \"{server}\" MCP server stopped."),
         },
-        "mcp.server_error" => format!("The \"{server}\" MCP server could not be started: {}.", ds(e, "message").map(|m| clip(m.trim_end_matches('.'), 500)).unwrap_or_else(|| "unknown error".into())),
+        "mcp.server_error" => {
+            let msg = ds(e, "message").map(|m| clip(m.trim_end_matches('.'), 500)).unwrap_or_else(|| "unknown error".into());
+            if server.is_empty() {
+                format!("AgentWarden could not prepare this sandbox's MCP servers: {msg}.")
+            } else {
+                format!("Problem with the \"{server}\" MCP server: {msg}.")
+            }
+        }
         "mcp.message_dropped" => {
             let why = match ds(e, "reason").as_deref() {
                 Some("too_large") => "it was too large to check",
                 Some("invalid_json") => "it was not valid JSON, so it could not be checked",
                 Some("unexpected_response") => "it answered a request nobody sent",
+                Some("unsupported") => "it uses an MCP feature AgentWarden cannot check (tasks)",
                 _ => "it could not be checked",
             };
             if ds(e, "direction").as_deref() == Some("to_server") {
@@ -212,6 +233,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
         "mcp.result" if d(e, "redacted").and_then(Value::as_object).is_some_and(|o| !o.is_empty()) => "warning",
         "mcp.result" if d(e, "is_error").and_then(Value::as_bool).unwrap_or(false) => "info",
         "mcp.tools" if matches!(d(e, "flagged"), Some(Value::Array(a)) if !a.is_empty()) => "warning",
+        "mcp.tools" if matches!(d(e, "changed"), Some(Value::Array(a)) if !a.is_empty()) => "warning",
         "mcp.server_error" => "warning",
         "mcp.server_exit" if e.result != "ok" => "warning",
         "mcp.tools" | "mcp.policy" | "mcp.rule" | "mcp.server_start" | "mcp.server_exit" => "info",
@@ -286,6 +308,19 @@ mod tests {
         assert_eq!(describe(&e).summary, "The \"files\" MCP server stopped with exit code 3.");
         let e = ev("mcp.message_dropped", "blocked", json!({ "server": "files", "direction": "to_server", "reason": "invalid_json" }));
         assert!(describe(&e).summary.contains("not valid JSON"));
+        let e = ev("mcp.message_dropped", "blocked", json!({ "server": "files", "direction": "to_server", "reason": "unsupported" }));
+        assert!(describe(&e).summary.contains("cannot check (tasks)"), "{}", describe(&e).summary);
+        let e = ev("mcp.server_start", "ok", json!({ "server": "files" }));
+        assert!(describe(&e).summary.contains("sandbox of its own"), "{}", describe(&e).summary);
+        let mut e = ev("mcp.server_error", "error", json!({ "server": "", "message": "warden-mcp.exe was not found" }));
+        e.resource = None;
+        assert!(describe(&e).summary.starts_with("AgentWarden could not prepare"), "{}", describe(&e).summary);
+        let mut e = ev("mcp.result", "ok", json!({ "server": "files", "method": "resources/read", "bytes": 10 }));
+        e.resource = Some("files/resources/read".into());
+        assert_eq!(describe(&e).summary, "AgentWarden checked a resource of the \"files\" MCP server before the agent saw it (10 bytes).");
+        let e = ev("mcp.tools", "ok", json!({ "server": "files", "count": 1, "names": ["rm"], "changed": ["rm"] }));
+        assert!(describe(&e).summary.contains("The description of rm changed"), "{}", describe(&e).summary);
+        assert_eq!(describe(&e).tone, "warning");
         let e = ev("mcp.rule", "ok", json!({ "server": "files", "tool": "read_note", "rule": "block", "how": "dashboard" }));
         assert_eq!(describe(&e).summary, "You set the \"read_note\" tool of the \"files\" MCP server to: always blocked.");
         // Other features' events are left alone.

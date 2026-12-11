@@ -1,41 +1,47 @@
 // End-to-end test of AgentWarden's MCP security gateway against a running
 // (test) daemon. Runs OUTSIDE the sandbox, as the user.
 //
-//   node tests/mcp-e2e.mjs --port 7892 --data <daemon data folder>
-//        [--server-node <node.exe the sandbox may run>] [--blocked-program <exe it may not run>]
-//        [--analyzer off] [--keep]
+//   node tests/mcp-e2e.mjs --port 7893 --data <daemon data folder>
+//        [--blocked-program <exe a sandbox may not run>] [--analyzer off] [--keep]
+//        [--claude <claude.exe> --mock-log <file> [--claude-only]]
 //
-// --server-node: Node.js installed with its installer (Program Files) cannot be started
-// from inside a sandbox; pass a copy in a folder you own (e.g. %TEMP%\aw-mcp-node\node.exe).
 // --analyzer off: skip the analyzer checks when the daemon runs with --no-analyzer.
+// --claude: also run real Claude Code in a sandbox with the sample server as "notes". The
+//   daemon must forward to tests/mock-anthropic.mjs started with --steps (see docs/features/mcp.md):
+//   mcp__notes__read_note, mcp__notes__delete_everything, mcp__notes__fetch_page.
 //
 // What it does:
-// 1. Checks policy validation over the API (HTTP/SSE servers refused, bad names refused).
+// 1. Checks policy validation over the API (HTTP/SSE servers refused, bad names and folders refused).
 // 2. Creates a `command` sandbox whose agent is tests/mcp-client.mjs, with the sample
-//    MCP server (demo/mcp-sample/server.js) wrapped by warden-mcp, starts it, and answers
-//    the MCP approval requests through the API (allow once, block, always allow).
-// 3. Verifies what the client saw inside the sandbox, the audit events, the
-//    redaction, the injection flags, the remembered rule and the history API.
-// 4. Runs warden-mcp outside the sandbox over real stdio pipes (the transport Claude Code
-//    uses) against the same daemon, and once with AgentWarden unreachable (fail closed).
-// 5. Deletes the sandbox (unless --keep).
+//    MCP server (demo/mcp-sample/server.js) and an environment value that stands in for a
+//    secret, starts it, and answers the MCP approval requests through the API.
+// 3. Verifies what the client saw inside the sandbox, that the server ran in a sandbox of
+//    its own, that the secret never reached the agent's config, workspace or the audit
+//    log, the redaction, the injection flags, the remembered rule and the history API.
+// 4. Runs warden-mcp connect outside the sandbox over real stdio pipes (the transport
+//    Claude Code uses), and once with AgentWarden unreachable (fail closed).
+// 5. Deletes the sandbox (unless --keep), which removes the server's sandbox identity.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const argv = process.argv.slice(2);
 const opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
-const port = Number(opt('--port') || 7892);
+const port = Number(opt('--port') || 7893);
 const data = opt('--data');
 const keep = argv.includes('--keep');
-if (!data) { console.error('usage: node tests/mcp-e2e.mjs --port <port> --data <data folder> [--server-node <exe>] [--blocked-program <exe>] [--analyzer off] [--keep]'); process.exit(2); }
+if (!data) { console.error('usage: node tests/mcp-e2e.mjs --port <port> --data <data folder> [--blocked-program <exe>] [--analyzer off] [--keep] [--claude <exe> --mock-log <file>]'); process.exit(2); }
+if (port === 7878) { console.error('refusing to run against port 7878 (the real AgentWarden)'); process.exit(2); }
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
 const base = `http://127.0.0.1:${port}`;
 const node = process.execPath;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Stands in for an API key a user gives an MCP server.
+const SECRET = 'aw-e2e-mcp-secret-6f1d2c9b0a7e';
 
 let failures = 0, passes = 0;
 function check(name, ok, info) {
@@ -51,18 +57,35 @@ async function api(method, p, body) {
   let v = null; try { v = JSON.parse(text); } catch { v = text; }
   return { status: r.status, body: v };
 }
+async function waitEvents(id, pred, ms = 20000) {
+  const end = Date.now() + ms;
+  let ev = [];
+  while (Date.now() < end) {
+    ev = (await api('GET', `/api/events?sandbox=${id}&limit=3000`)).body;
+    if (Array.isArray(ev) && pred(ev)) return ev;
+    await sleep(500);
+  }
+  return Array.isArray(ev) ? ev : [];
+}
+function filesUnder(dir, out = []) {
+  let list = [];
+  try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const d of list) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) filesUnder(p, out); else out.push(p);
+  }
+  return out;
+}
 
-// Node.js for the MCP server. A program started from INSIDE a sandbox must allow app
-// sandboxes to run it; Node.js installed with its installer in Program Files does not,
-// so pass a copy in a folder you own with --server-node (see docs/features/mcp.md).
-const serverNode = opt('--server-node') || node;
+// The server's program: node.exe as installed. AgentWarden runs its own copy of
+// Node.js in the server's sandbox when this is Node.js from Program Files.
 const sampleServer = path.join(repo, 'demo', 'mcp-sample', 'server.js');
-const policy = {
+const policy = name => ({
   servers: [{
-    name: 'sample', command: serverNode, args: [sampleServer], default_rule: 'ask',
+    name, command: node, args: [sampleServer], default_rule: 'ask', env: { SAMPLE_API_KEY: SECRET },
     tools: { read_note: 'allow', delete_everything: 'block', fetch_page: 'allow' },
   }],
-};
+});
 
 // ---------------------------------------------------------------- 1. validation
 async function validation(id) {
@@ -74,6 +97,8 @@ async function validation(id) {
   check('reserved environment variable refused', r.status === 400 && /reserved/.test(r.body.error), r.body);
   r = await api('PUT', `/api/sandboxes/${id}/mcp`, { servers: [{ name: 'x', command: 'no-such-program-xyz' }] });
   check('missing program refused', r.status === 400 && /not found/.test(r.body.error), r.body);
+  r = await api('PUT', `/api/sandboxes/${id}/mcp`, { servers: [{ name: 'x', command: 'node', folders: [{ path: 'C:\\Windows', access: 'read' }] }] });
+  check('system folder for a server refused', r.status === 400 && /not allowed/.test(r.body.error), r.body);
   r = await api('GET', `/api/sandboxes/${id}/mcp`);
   check('failed updates left the policy unchanged', r.status === 200 && r.body.servers.length === 1 && r.body.servers[0].name === 'sample', r.body);
   check('command resolved to a full path', /\\node\.exe$/i.test(r.body.servers[0].command), r.body.servers[0].command);
@@ -86,7 +111,7 @@ async function sandboxRun() {
   let r = await api('POST', '/api/sandboxes', {
     name: 'MCP gateway e2e', agent: { kind: 'command', command: clientCmd },
     grants: [{ path: path.join(repo, 'tests'), access: 'read' }],
-    mcp: policy,
+    mcp: policy('sample'),
   });
   check('sandbox created with an MCP policy', r.status === 200 && r.body.id, r.body);
   if (r.status !== 200) return null;
@@ -98,7 +123,9 @@ async function sandboxRun() {
   r = await api('GET', `/api/sandboxes/${id}/mcp/config`);
   const cfg = r.body.config;
   const s = cfg && cfg.mcpServers && cfg.mcpServers.sample;
-  check('config wraps the server with warden-mcp', s && /warden-mcp\.exe$/i.test(s.command) && s.args[0] === '--server' && s.args[1] === 'sample' && s.args[2] === '--', s);
+  check('config only connects to AgentWarden (warden-mcp connect --pipe)', s && /warden-mcp\.exe$/i.test(s.command) && s.args[0] === 'connect' && s.args[2] === 'sample' && s.args[3] === '--pipe' && /^\\\\\.\\pipe\\agentwarden-/.test(s.args[4]), s);
+  const cfgText = JSON.stringify(cfg);
+  check('config holds no secret, environment, program or script', !cfgText.includes(SECRET) && !/SAMPLE_API_KEY|server\.js|node\.exe/i.test(cfgText) && !s.env, cfgText);
   fs.writeFileSync(path.join(sb.workspace, 'mcp-config.json'), JSON.stringify(cfg, null, 2));
 
   r = await api('POST', `/api/sandboxes/${id}/start`, {});
@@ -138,7 +165,7 @@ async function sandboxRun() {
   const firstList = seen.find(x => /"list_files"/.test(x.title));
   check('approval card for list_files offers "always"', !!firstList && firstList.can_remember === true, firstList);
   const addAsk = seen.find(x => /"add_numbers"/.test(x.title));
-  check('approval detail has pretty arguments', addAsk && /"a": 2/.test(addAsk.detail) && addAsk.can_remember === true && addAsk.kind_label === 'MCP tool request', addAsk);
+  check('approval detail lists every argument', addAsk && /^a: 2$/m.test(addAsk.detail) && /^b: 3$/m.test(addAsk.detail) && addAsk.can_remember === true && addAsk.kind_label === 'MCP tool request', addAsk);
 
   // What the client saw inside the sandbox.
   let res = null;
@@ -147,6 +174,7 @@ async function sandboxRun() {
     const step = n => res.steps.find(s => s.step === n) || {};
     check('client finished without errors', res.ok === true && !res.error, res.error);
     check('initialize answered by the real server', step('initialize').server && step('initialize').server.name === 'agentwarden-sample', step('initialize'));
+    check('MCP tasks are not offered to the agent', step('initialize').tasks_offered === false, step('initialize'));
     const tl = step('tools_list');
     check('tools/list passed through', tl.names && tl.names.length === 5, tl.names);
     check('poisoned tool description marked for the AI', tl.descriptions && /^\[AgentWarden security notice/.test(tl.descriptions.add_numbers), tl.descriptions && tl.descriptions.add_numbers);
@@ -162,11 +190,14 @@ async function sandboxRun() {
     check('fake AWS key redacted before the agent saw it', /\[REDACTED:aws_access_key\]/.test(page.text) && !/AKIAIOSFODNN7EXAMPLE/.test(page.text), page.text);
     check('invalid JSON answered with a parse error, not forwarded', step('invalid_json').answered_with_parse_error === true, step('invalid_json'));
     check('connection still works after a tools/call notification', step('ping_after_notification_call').ok === true, step('ping_after_notification_call'));
-    check('warden-mcp exited cleanly with the server', res.guard_exit_code === 0, res.guard_exit_code);
+    check('task-based calls and tasks/* refused', step('tasks_refused').call_error === -32602 && step('tasks_refused').tasks_error === -32601, step('tasks_refused'));
+    check('the config the agent got holds no secret', step('config').text && !step('config').text.includes(SECRET) && step('config').has_env === false, step('config'));
   }
+  const leakFiles = filesUnder(sb.workspace).filter(f => { try { return fs.readFileSync(f, 'utf8').includes(SECRET); } catch { return false; } });
+  check('the secret is in no file of the agent\'s workspace', leakFiles.length === 0, leakFiles);
 
-  // Audit events.
-  const ev = (await api('GET', `/api/events?sandbox=${id}&limit=2000`)).body;
+  // Audit events (the server's exit is recorded a moment after the agent closed its connection).
+  const ev = await waitEvents(id, e => e.some(x => x.action === 'mcp.server_exit'));
   const mcp = ev.filter(e => e.category === 'mcp');
   const by = a => mcp.filter(e => e.action === a);
   const calls = by('mcp.call');
@@ -179,8 +210,11 @@ async function sandboxRun() {
   check('injection flagged in the page answer (high)', inj.some(e => e.details.where === 'result' && e.details.tool === 'fetch_page' && e.severity === 'high'), inj.map(e => e.details));
   check('tool poisoning flagged in add_numbers description (high)', inj.some(e => e.details.where === 'tool_description' && e.details.tool === 'add_numbers' && e.severity === 'high'), inj.map(e => e.details));
   check('tool list recorded', by('mcp.tools').length === 1 && by('mcp.tools')[0].details.count === 5, by('mcp.tools').map(e => e.details));
-  check('server start and clean exit recorded', by('mcp.server_start').length === 1 && by('mcp.server_exit').some(e => e.details.code === 0), [...by('mcp.server_start'), ...by('mcp.server_exit')].map(e => e.details));
+  const start = by('mcp.server_start')[0];
+  check('server started once, in a sandbox identity of its own', by('mcp.server_start').length === 1 && start.details.sid && start.details.sid !== sb.identity.sid && /\.mcp\./.test(start.details.identity), start && start.details);
+  check('server stopped cleanly after the agent closed the connection', by('mcp.server_exit').some(e => e.details.code === 0 && e.details.stopped_by === 'agent_closed'), by('mcp.server_exit').map(e => e.details));
   check('invalid JSON recorded as held back', by('mcp.message_dropped').some(e => e.details.reason === 'invalid_json'), by('mcp.message_dropped').map(e => e.details));
+  check('task-based requests recorded as held back', by('mcp.message_dropped').filter(e => e.details.reason === 'unsupported').length === 2, by('mcp.message_dropped').map(e => e.details));
   check('"always allow" stored as a rule (event)', by('mcp.rule').some(e => e.details.tool === 'add_numbers' && e.details.rule === 'allow'), by('mcp.rule').map(e => e.details));
   const apReq = ev.filter(e => e.action === 'approval.requested' && e.details.kind === 'mcp');
   const apDec = ev.filter(e => e.action === 'approval.decided' && e.details.kind === 'mcp');
@@ -194,11 +228,16 @@ async function sandboxRun() {
     check('analyzer raised "Repeated blocked MCP tool calls" (3+ refusals within 60 s)', /Repeated blocked MCP tool calls/.test(al), al);
     check('high-severity warnings paused the sandbox until resumed', pauses >= 1, pauses);
   }
-  const procs = ev.filter(e => e.action === 'process.start').map(e => (e.process && e.process.image) || e.resource || '');
-  check('warden-mcp ran inside the sandbox', procs.some(p => /warden-mcp\.exe$/i.test(p)), procs);
-  check('the real MCP server (node) ran inside the sandbox', procs.filter(p => /node\.exe$/i.test(p)).length >= 2, procs);
+  const procs = ev.filter(e => e.action === 'process.start');
+  const img = e => (e.process && e.process.image) || e.resource || '';
+  const serverProcs = procs.filter(e => e.agent_id === 'mcp:sample').map(img);
+  const agentProcs = procs.filter(e => e.agent_id !== 'mcp:sample').map(img);
+  check('the server\'s host (warden-mcp) and node ran in the server\'s own job', serverProcs.some(p => /warden-mcp\.exe$/i.test(p)) && serverProcs.some(p => /node\.exe$/i.test(p)), serverProcs);
+  check('the server never ran in the agent\'s job', !agentProcs.some(p => /warden-mcp\.exe$/i.test(p)) && agentProcs.filter(p => /node\.exe$/i.test(p)).length === 1, agentProcs);
   const leak = (await api('GET', `/api/events?q=AKIAIOSFODNN7EXAMPLE&limit=50`)).body;
   check('the fake key appears nowhere in the audit log', Array.isArray(leak) && leak.length === 0, leak.length);
+  const leak2 = (await api('GET', `/api/events?q=${encodeURIComponent(SECRET)}&limit=50`)).body;
+  check('the server\'s secret appears nowhere in the audit log', Array.isArray(leak2) && leak2.length === 0, Array.isArray(leak2) ? leak2.map(e => e.action) : leak2);
 
   // History and policy APIs.
   const hist = (await api('GET', `/api/sandboxes/${id}/mcp/calls?limit=50`)).body;
@@ -220,9 +259,9 @@ async function sandboxRun() {
 }
 
 // ---------------------------------------------------------------- 4. stdio transport, outside the sandbox
-function runGuard(cfgServer, envOverride, script) {
+function runRelay(cfgServer, args, script) {
   return new Promise(resolve => {
-    const child = spawn(cfgServer.command, cfgServer.args, { env: { ...process.env, ...cfgServer.env, ...envOverride }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(cfgServer.command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let buf = '', stderr = '';
     const pending = new Map();
     child.stdout.setEncoding('utf8');
@@ -246,33 +285,34 @@ function runGuard(cfgServer, envOverride, script) {
 async function stdioOutside(ctx) {
   const s = ctx.cfg.mcpServers.sample;
   const t = r => (r.result && r.result.content || []).map(c => c.text).join('\n');
-  const a = await runGuard(s, {}, async (req, out) => {
+  const a = await runRelay(s, s.args, async (req, out) => {
     out.init = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stdio-check', version: '1' } });
     out.allowed = await req('tools/call', { name: 'read_note', arguments: { name: 'ideas' } });
     out.blocked = await req('tools/call', { name: 'delete_everything', arguments: {} });
   });
-  check('stdio transport (outside the sandbox): initialize', a.out.init && a.out.init.result && a.out.init.result.serverInfo.name === 'agentwarden-sample', a);
+  check('stdio transport (warden-mcp connect): initialize', a.out.init && a.out.init.result && a.out.init.result.serverInfo.name === 'agentwarden-sample', a);
   check('stdio transport: allowed call answered', /dashboard/.test(t(a.out.allowed || {})), a.out.allowed);
   check('stdio transport: blocked call refused', /^Blocked by AgentWarden/.test(t(a.out.blocked || {})), a.out.blocked);
-  check('stdio transport: guard exit code 0', a.code === 0, { code: a.code, stderr: a.stderr.slice(-500) });
+  check('stdio transport: relay exit code 0', a.code === 0, { code: a.code, stderr: a.stderr.slice(-500) });
 
-  const b = await runGuard(s, { WARDEN_GATEWAY_PIPE: '\\\\.\\pipe\\agentwarden-no-such-sandbox-gateway' }, async (req, out) => {
+  const bad = s.args.map(x => (/^\\\\\.\\pipe\\/.test(x) ? '\\\\.\\pipe\\agentwarden-no-such-sandbox-mcp-x' : x));
+  const b = await runRelay(s, bad, async (req, out) => {
     out.init = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stdio-check', version: '1' } });
     out.call = await req('tools/call', { name: 'read_note', arguments: { name: 'todo' } });
   });
   check('fail closed: AgentWarden unreachable -> call refused', /^Blocked by AgentWarden: AgentWarden could not be reached/.test(t(b.out.call || {})), b.out.call);
-  check('fail closed: the server never saw the call', !/Buy milk/.test(t(b.out.call || {})), b.out.call);
+  check('fail closed: initialize answered with an error', b.out.init && b.out.init.error && /could not be reached/.test(b.out.init.error.message), b.out.init);
 }
 
 // ---------------------------------------------------------------- 5. a program the sandbox may not run
 // Optional (--blocked-program <exe>): a server whose program Windows refuses to start
-// from inside the sandbox must fail with a clear, recorded explanation.
+// in the server's sandbox must fail with a clear, recorded explanation.
 async function blockedProgram(exe) {
   const clientCmd = `"${node}" --preserve-symlinks --preserve-symlinks-main "${path.join(repo, 'tests', 'mcp-client.mjs')}" mcp-config.json`;
   const r = await api('POST', '/api/sandboxes', {
     name: 'MCP blocked program e2e', agent: { kind: 'command', command: clientCmd },
     grants: [{ path: path.join(repo, 'tests'), access: 'read' }],
-    mcp: { servers: [{ name: 'sysnode', command: exe, args: [sampleServer], default_rule: 'allow' }] },
+    mcp: { servers: [{ name: 'sysprog', command: exe, args: [sampleServer], default_rule: 'allow' }] },
   });
   check('sandbox with a system-owned server program created', r.status === 200, r.body);
   if (r.status !== 200) return;
@@ -281,16 +321,69 @@ async function blockedProgram(exe) {
   fs.writeFileSync(path.join(r.body.workspace, 'mcp-config.json'), JSON.stringify(cfg));
   await api('POST', `/api/sandboxes/${id}/start`, {});
   for (let i = 0; i < 120; i++) { const s = await api('GET', `/api/sandboxes/${id}`); if (s.body.status !== 'running') break; await sleep(250); }
-  const ev = (await api('GET', `/api/events?sandbox=${id}&limit=200`)).body;
+  const ev = await waitEvents(id, e => e.some(x => x.action === 'mcp.server_error'));
   const err = ev.find(e => e.action === 'mcp.server_error');
-  check('refused server program explained in plain words', err && /does not let programs inside the sandbox start/.test(err.summary) && /folder you own/.test(err.summary), err ? err.summary : ev.map(e => e.action));
-  check('the server did not start unguarded', !ev.some(e => e.action === 'mcp.server_start'), ev.map(e => e.action));
+  check('refused server program explained in plain words', err && /does not let the server's sandbox start/.test(err.summary) && /folder you own/.test(err.summary), err ? err.summary : ev.map(e => e.action));
+  check('the server did not start', !ev.some(e => e.action === 'mcp.server_start'), ev.map(e => e.action));
   await api('DELETE', `/api/sandboxes/${id}`);
+}
+
+// ---------------------------------------------------------------- 6. real Claude Code
+// Optional (--claude <claude.exe> --mock-log <file>): Claude Code inside a sandbox uses the
+// sample server as "notes" through warden-mcp connect; the mock provider asks for
+// read_note (allowed), delete_everything (blocked by rule) and fetch_page (allowed, cleaned).
+async function claudeRun(claude, mockLog) {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-mcp-claude-'));
+  const mockBefore = mockLog && fs.existsSync(mockLog) ? fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).length : 0;
+  await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-mcp-e2e-0000000000000000000000' });
+  const r = await api('POST', '/api/sandboxes', {
+    name: 'MCP Claude Code e2e', agent: { kind: 'claude-code', command: claude, task: 'Use the notes tools.', project },
+    grants: [{ path: project, access: 'write' }],
+    mcp: policy('notes'),
+  });
+  check('Claude Code sandbox with an MCP server created', r.status === 200, r.body);
+  if (r.status !== 200) return;
+  const sb = r.body, id = sb.id;
+  await api('POST', `/api/sandboxes/${id}/start`, {});
+  let st = 'running';
+  for (let i = 0; i < 600 && (st === 'running' || st === 'created'); i++) {
+    await sleep(500);
+    const s = await api('GET', `/api/sandboxes/${id}`);
+    st = s.body.status;
+    if (st === 'paused') { await api('POST', `/api/sandboxes/${id}/resume`, {}); st = 'running'; }
+  }
+  check('Claude Code finished', st === 'exited' || st === 'stopped', st);
+  const ev = (await waitEvents(id, e => e.some(x => x.action === 'mcp.server_exit'))).slice().reverse();
+  const calls = ev.filter(e => e.action === 'mcp.call').map(e => `${e.details.tool}:${e.details.decision}`);
+  check('Claude Code: read_note allowed, delete_everything blocked, fetch_page allowed', JSON.stringify(calls) === JSON.stringify(['read_note:allow', 'delete_everything:block', 'fetch_page:allow']), calls);
+  const res = ev.filter(e => e.action === 'mcp.result');
+  check('Claude Code: the page answer was cleaned', res.some(e => e.details.tool === 'fetch_page' && e.details.redacted && e.details.redacted.aws_access_key === 1 && e.details.injection === true), res.map(e => e.details));
+  const start = ev.find(e => e.action === 'sandbox.start');
+  check('Claude Code: the recorded command line holds no MCP secret', start && !start.resource.includes(SECRET) && !/SAMPLE_API_KEY/.test(start.resource), start && start.resource.slice(0, 600));
+  const procs = ev.filter(e => e.action === 'process.start');
+  const img = e => (e.process && e.process.image) || e.resource || '';
+  check('Claude Code: warden-mcp connect ran in the agent\'s job, the server in its own', procs.some(e => e.agent_id !== 'mcp:notes' && /warden-mcp\.exe$/i.test(img(e))) && procs.some(e => e.agent_id === 'mcp:notes' && /node\.exe$/i.test(img(e))), procs.map(e => `${e.agent_id}:${path.basename(img(e))}`));
+  const out = ev.filter(e => e.action === 'terminal.output').map(e => String(e.details.line));
+  // The final answer spans several output lines, starting at "Finished:".
+  const fi = out.findIndex(l => /^Finished:/.test(l));
+  const fin = fi < 0 ? '' : out.slice(fi, fi + 6).join('\n');
+  check('Claude Code got the note, the refusal and the cleaned page', /Buy milk/.test(fin) && /Blocked by AgentWarden/.test(fin) && /AgentWarden security notice/.test(fin) && !/AKIAIOSFODNN7EXAMPLE/.test(fin), fin.slice(0, 1500));
+  const settingsCopy = path.join(sb.workspace, 'agentwarden-claude-settings.json');
+  check('the workspace copy of the MCP config holds no secret', fs.existsSync(settingsCopy) && !fs.readFileSync(settingsCopy, 'utf8').includes(SECRET), settingsCopy);
+  const leak = (await api('GET', `/api/events?q=${encodeURIComponent(SECRET)}&limit=50`)).body;
+  check('Claude Code: the server\'s secret appears nowhere in the audit log', Array.isArray(leak) && leak.length === 0, Array.isArray(leak) ? leak.map(e => e.action) : leak);
+  if (mockLog) {
+    const lines = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).slice(mockBefore).map(l => JSON.parse(l));
+    // Newer Claude Code builds offer MCP tools through ToolSearch, so they need not be in the list.
+    check('the mock provider got the results of the MCP tool calls', lines.some(l => l.has_tool_result), lines.length);
+  }
+  if (!keep) await api('DELETE', `/api/sandboxes/${id}`);
+  try { fs.rmSync(project, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
 // ---------------------------------------------------------------- main
 if (opt('--blocked-program')) await blockedProgram(opt('--blocked-program'));
-const ctx = await sandboxRun();
+const ctx = argv.includes('--claude-only') ? null : await sandboxRun();
 if (ctx) {
   await stdioOutside(ctx);
   if (!keep) {
@@ -298,5 +391,6 @@ if (ctx) {
     check('test sandbox deleted', d.status === 200, d.body);
   } else console.log(`kept sandbox ${ctx.id}`);
 }
+if (opt('--claude')) await claudeRun(opt('--claude'), opt('--mock-log'));
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

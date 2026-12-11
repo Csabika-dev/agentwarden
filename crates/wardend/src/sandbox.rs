@@ -301,6 +301,13 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
+    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
+    let mut logged = serde_json::Value::String(cmdline);
+    crate::gateway::redact(&mut logged, &mut Default::default());
+    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
+    if m.gateway_token.len() >= 8 {
+        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
+    }
     app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission("appcontainer:no-capabilities")
         .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
     Ok(())
@@ -672,6 +679,8 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     }
     // [feature A] programs the agent was allowed to run (claude.exe, warden-bridge.exe, ...).
     revoke_errors.extend(crate::agents::release_runtime(app, &m.identity, &m.agent));
+    // [mcp] the MCP servers' own sandboxes and what they (and the agent's relay) were given.
+    revoke_errors.extend(crate::mcp::release_runtime(app, &m.identity, &m.ext.mcp, &sb.id, &sb.dir));
     // give the job a moment to die before touching its files
     std::thread::sleep(Duration::from_millis(300));
     let mut cleanup_errors = vec![];

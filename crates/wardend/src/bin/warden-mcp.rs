@@ -1,87 +1,55 @@
-//! warden-mcp: AgentWarden's MCP guard. Runs inside the sandbox in place of an
-//! MCP server, starts the real server as its child and relays MCP's stdio
-//! transport (newline-delimited JSON-RPC 2.0) in both directions:
+//! warden-mcp: the two small ends of AgentWarden's MCP guard. The checks
+//! themselves (rules, approvals, cleaning answers, scanning tool lists) run in
+//! wardend, outside every sandbox; see wardend's `mcp/host.rs`.
 //!
-//! - every `tools/call` is checked with AgentWarden first (`/warden/mcp/check`);
-//!   a refused call never reaches the server and the agent gets a tool error
-//!   "Blocked by AgentWarden: <reason>". If AgentWarden cannot be reached the
-//!   call is refused (fail closed);
-//! - every answer to an approved call goes through `/warden/mcp/result`, which
-//!   removes secrets, enforces a size limit and flags prompt injection; if that
-//!   fails the answer is held back (fail closed);
-//! - every `tools/list` answer goes through `/warden/mcp/tools` (tool-poisoning
-//!   scan, rule notes); if that fails the list is passed on unchanged;
-//! - everything else passes through. Messages that cannot be parsed or are too
-//!   large are never forwarded unchecked.
+//! ```text
+//! warden-mcp connect --server <name> --pipe <\\.\pipe\...>
+//! ```
+//! Runs inside the AGENT's sandbox in place of an MCP server (it is what the
+//! agent's MCP configuration starts). It only passes the agent's stdio to the
+//! server's pipe in AgentWarden and back. It holds no secrets and knows nothing
+//! about the real server. If AgentWarden cannot be reached, every request is
+//! answered with an error (nothing is started, nothing is passed on).
 //!
-//! Usage: `warden-mcp --server <name> [--client-pipe <\\.\pipe\LOCAL\...>] -- <program> [args...]`
-//!
-//! The agent normally talks to warden-mcp over stdin/stdout. `--client-pipe`
-//! connects to a named pipe the agent created instead: Node.js cannot create
-//! stdio pipes for child processes inside an AppContainer, but it can create a
-//! pipe in its own `\\.\pipe\LOCAL\` namespace.
-//!
-//! Environment: `WARDEN_GATEWAY_PIPE` (the sandbox's gateway pipe) and
-//! `WARDEN_MCP_TOKEN` (or `ANTHROPIC_API_KEY`): the sandbox token. The token is
-//! not passed on to the real server.
-use std::collections::HashMap;
+//! ```text
+//! warden-mcp host --server <name> --pipe <\\.\pipe\...> --proxy-pipe <\\.\pipe\...>
+//! ```
+//! Started by AgentWarden inside the SERVER's own sandbox (its own AppContainer
+//! identity and job). It reads the server's start parameters (program,
+//! arguments, environment values) from the pipe, starts the real server with
+//! them, sends its network traffic to the sandbox's proxy through a local port
+//! that needs a per-run password, and relays the server's stdio over the pipe.
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Notify, Semaphore};
 
-/// Largest message relayed in either direction.
-const MAX_LINE: usize = 32 * 1024 * 1024;
-/// Answers larger than this (serialized) are shortened before they are sent for
-/// cleaning (the daemon accepts at most 1 MiB per request).
-const MAX_TO_DAEMON: usize = 768 * 1024;
-/// A check may wait for the user (the daemon gives up after 280 s).
-const CHECK_TIMEOUT: Duration = Duration::from_secs(320);
-const REPORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Time the server gets to finish after its input was closed.
 const CHILD_EXIT_GRACE: Duration = Duration::from_secs(5);
-/// Tool calls being checked at the same time.
-const MAX_CONCURRENT_CHECKS: usize = 16;
-
-struct Cfg {
-    server: String,
-    gateway_pipe: Option<String>,
-    token: Option<String>,
-}
+/// Largest start message.
+const MAX_HELLO: usize = 1024 * 1024;
+/// Largest request line read while AgentWarden cannot be reached.
+const MAX_REFUSE_LINE: usize = 1024 * 1024;
 
 fn usage() -> ! {
-    eprintln!("usage: warden-mcp --server <name> [--client-pipe <pipe>] -- <program> [args...]");
+    eprintln!("usage: warden-mcp connect --server <name> --pipe <pipe>\n       warden-mcp host --server <name> --pipe <pipe> --proxy-pipe <pipe>");
     std::process::exit(2);
 }
 
-fn log(cfg: &Cfg, msg: &str) {
-    eprintln!("[AgentWarden MCP guard: {}] {msg}", cfg.server);
-}
-
-// ---------------------------------------------------------------- talking to AgentWarden
-
-/// POST /warden/mcp/<sub> over the sandbox's gateway pipe (HTTP/1.1, one request per connection).
-async fn post(cfg: &Cfg, sub: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
-    let (Some(pipe), Some(token)) = (cfg.gateway_pipe.as_deref(), cfg.token.as_deref()) else {
-        return Err("this program was not started by AgentWarden (WARDEN_GATEWAY_PIPE or the sandbox token is missing)".into());
-    };
-    match tokio::time::timeout(timeout, post_inner(pipe, token, sub, body)).await {
-        Ok(r) => r,
-        Err(_) => Err(format!("no answer from AgentWarden within {} s", timeout.as_secs())),
-    }
+fn log(server: &str, msg: &str) {
+    eprintln!("[AgentWarden MCP: {server}] {msg}");
 }
 
 #[cfg(windows)]
-async fn connect(pipe: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+async fn open_pipe(pipe: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use tokio::net::windows::named_pipe::ClientOptions;
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut tries = 0;
     loop {
         match ClientOptions::new().open(pipe) {
             Ok(c) => return Ok(c),
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 100 => {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 200 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -90,567 +58,111 @@ async fn connect(pipe: &str) -> std::io::Result<tokio::net::windows::named_pipe:
     }
 }
 
-#[cfg(windows)]
-async fn post_inner(pipe: &str, token: &str, sub: &str, body: &Value) -> Result<Value, String> {
-    let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    let mut s = connect(pipe).await.map_err(|e| format!("cannot reach AgentWarden ({e})"))?;
-    let head = format!(
-        "POST /warden/mcp/{sub} HTTP/1.1\r\nHost: agentwarden\r\nx-api-key: {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        payload.len()
-    );
-    s.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
-    s.write_all(&payload).await.map_err(|e| e.to_string())?;
-    s.flush().await.map_err(|e| e.to_string())?;
-    // Read until the answer is complete (by its length) or the daemon closes the pipe.
-    let mut raw = Vec::new();
-    let mut chunk = vec![0u8; 64 * 1024];
+// ---------------------------------------------------------------- connect (agent side)
+
+fn rpc_error(id: &Value, msg: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": msg } })
+}
+
+/// The answer to one request while AgentWarden cannot be reached (None for
+/// notifications and answers, which need none). Tool calls get a tool error,
+/// so the AI sees why.
+fn refusal(m: &Value, reason: &str) -> Option<Value> {
+    let id = m.get("id").filter(|i| !i.is_null())?;
+    let method = m.get("method").and_then(Value::as_str)?;
+    Some(if method.eq_ignore_ascii_case("tools/call") {
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": format!("Blocked by AgentWarden: {reason}") }], "isError": true } })
+    } else {
+        rpc_error(id, &format!("AgentWarden: {reason}"))
+    })
+}
+
+/// Answers every request on `r` with an error until it closes.
+async fn refuse_all<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, reason: &str) {
+    let mut buf: Vec<u8> = vec![];
+    let mut chunk = vec![0u8; 16 * 1024];
     loop {
-        if complete(&raw) {
-            break;
+        while let Some(p) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=p).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            let items = match v {
+                Value::Array(a) => a,
+                v => vec![v],
+            };
+            for m in items {
+                if let Some(out) = refusal(&m, reason) {
+                    let mut l = serde_json::to_vec(&out).unwrap_or_default();
+                    l.push(b'\n');
+                    if w.write_all(&l).await.is_err() || w.flush().await.is_err() {
+                        return;
+                    }
+                }
+            }
         }
-        match s.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
-            // A closed pipe may surface as an error rather than EOF.
-            Err(_) if !raw.is_empty() => break,
-            Err(e) => return Err(format!("reading AgentWarden's answer: {e}")),
+        if buf.len() > MAX_REFUSE_LINE {
+            buf.clear();
         }
-        if raw.len() > 16 * 1024 * 1024 {
-            return Err("AgentWarden's answer is too large".into());
+        match r.read(&mut chunk).await {
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => return,
         }
     }
-    let (status, body) = parse_http(&raw)?;
-    let v: Value = serde_json::from_slice(&body).map_err(|e| format!("AgentWarden's answer is not JSON: {e}"))?;
-    if status != 200 {
-        return Err(format!("AgentWarden refused the request (HTTP {status}): {}", v.get("error").and_then(|e| e.get("message").or(Some(e))).map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).unwrap_or_default()));
+}
+
+/// Copies the agent's stdio to the pipe and back until either side closes.
+async fn splice<PR, PW>(mut pr: PR, mut pw: PW) -> i32
+where
+    PR: AsyncRead + Unpin + Send + 'static,
+    PW: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut up = tokio::spawn(async move {
+        let mut stdin = tokio::io::stdin();
+        let _ = tokio::io::copy(&mut stdin, &mut pw).await;
+        let _ = pw.flush().await;
+        pw
+    });
+    let mut down = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        let _ = tokio::io::copy(&mut pr, &mut stdout).await;
+        let _ = stdout.flush().await;
+    });
+    tokio::select! {
+        _ = &mut down => { up.abort(); 0 }
+        pw = &mut up => {
+            // The agent closed its side. A pipe cannot be half-closed: give answers
+            // still on their way a moment, then end (which closes the pipe).
+            let _ = tokio::time::timeout(Duration::from_secs(2), &mut down).await;
+            drop(pw);
+            0
+        }
     }
-    Ok(v)
+}
+
+#[cfg(windows)]
+async fn connect_main(server: &str, pipe: &str) -> i32 {
+    match open_pipe(pipe).await {
+        Ok(p) => {
+            let (r, w) = tokio::io::split(p);
+            splice(r, w).await
+        }
+        Err(e) => {
+            let reason = format!("AgentWarden could not be reached for the MCP server \"{server}\" ({e}), so nothing was passed on. Is the sandbox still running?");
+            log(server, &reason);
+            refuse_all(tokio::io::stdin(), tokio::io::stdout(), &reason).await;
+            1
+        }
+    }
 }
 
 #[cfg(not(windows))]
-async fn post_inner(_pipe: &str, _token: &str, _sub: &str, _body: &Value) -> Result<Value, String> {
-    Err("the MCP guard only runs on Windows in this build".into())
+async fn connect_main(server: &str, _pipe: &str) -> i32 {
+    let reason = "AgentWarden's MCP guard only works on Windows in this build";
+    log(server, reason);
+    refuse_all(tokio::io::stdin(), tokio::io::stdout(), reason).await;
+    1
 }
 
-/// True once `raw` holds a whole response with a content-length body.
-fn complete(raw: &[u8]) -> bool {
-    let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
-    let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
-    head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).is_some_and(|n| raw.len() >= end + 4 + n)
-}
-
-/// Status and body of a complete HTTP/1.1 response (content-length, chunked or until EOF).
-fn parse_http(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("incomplete answer from AgentWarden")?;
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let mut lines = head.split("\r\n");
-    let status: u16 = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or("bad status line from AgentWarden")?;
-    let (mut len, mut chunked) = (None, false);
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':') {
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-            if k == "content-length" {
-                len = v.parse::<usize>().ok();
-            } else if k == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
-                chunked = true;
-            }
-        }
-    }
-    let rest = &raw[end + 4..];
-    if chunked {
-        let mut out = Vec::new();
-        let mut i = 0;
-        loop {
-            let nl = rest[i..].windows(2).position(|w| w == b"\r\n").ok_or("bad chunked answer")?;
-            let size_s = String::from_utf8_lossy(&rest[i..i + nl]).to_string();
-            let size = usize::from_str_radix(size_s.split(';').next().unwrap_or("").trim(), 16).map_err(|_| "bad chunk size")?;
-            i += nl + 2;
-            if size == 0 {
-                break;
-            }
-            if i + size > rest.len() {
-                return Err("truncated chunked answer".into());
-            }
-            out.extend_from_slice(&rest[i..i + size]);
-            i += size + 2;
-        }
-        return Ok((status, out));
-    }
-    match len {
-        Some(n) if n <= rest.len() => Ok((status, rest[..n].to_vec())),
-        Some(_) => Err("truncated answer from AgentWarden".into()),
-        None => Ok((status, rest.to_vec())),
-    }
-}
-
-/// Fire-and-forget report (server started / stopped, message dropped).
-async fn report(cfg: &Cfg, sub: &str, body: Value) {
-    if let Err(e) = post(cfg, sub, &body, REPORT_TIMEOUT).await {
-        log(cfg, &format!("could not report to AgentWarden: {e}"));
-    }
-}
-
-// ---------------------------------------------------------------- line framing
-
-enum Line {
-    Msg(Vec<u8>),
-    /// Over MAX_LINE: discarded; the start and end are kept to find the id.
-    TooLong { bytes: usize, head: Vec<u8>, tail: Vec<u8> },
-}
-
-struct LineReader<R> {
-    r: R,
-    buf: Vec<u8>,
-    scanned: usize,
-    eof: bool,
-}
-
-impl<R: AsyncRead + Unpin> LineReader<R> {
-    fn new(r: R) -> Self {
-        Self { r, buf: Vec::new(), scanned: 0, eof: false }
-    }
-
-    async fn fill(&mut self) -> std::io::Result<usize> {
-        let mut chunk = vec![0u8; 64 * 1024];
-        let n = self.r.read(&mut chunk).await?;
-        if n == 0 {
-            self.eof = true;
-        }
-        self.buf.extend_from_slice(&chunk[..n]);
-        Ok(n)
-    }
-
-    /// The next message (without its newline), or None at the end of the stream.
-    async fn next(&mut self) -> std::io::Result<Option<Line>> {
-        loop {
-            if let Some(p) = self.buf[self.scanned..].iter().position(|b| *b == b'\n') {
-                let end = self.scanned + p;
-                let mut line: Vec<u8> = self.buf.drain(..=end).collect();
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                self.scanned = 0;
-                if line.len() > MAX_LINE {
-                    let tail = line[line.len() - 4096..].to_vec();
-                    return Ok(Some(Line::TooLong { bytes: line.len(), head: line[..64 * 1024].to_vec(), tail }));
-                }
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                return Ok(Some(Line::Msg(line)));
-            }
-            self.scanned = self.buf.len();
-            if self.buf.len() > MAX_LINE {
-                return self.discard_long().await.map(Some);
-            }
-            if self.eof {
-                if self.buf.iter().all(u8::is_ascii_whitespace) {
-                    return Ok(None);
-                }
-                self.scanned = 0;
-                return Ok(Some(Line::Msg(std::mem::take(&mut self.buf))));
-            }
-            self.fill().await?;
-        }
-    }
-
-    async fn discard_long(&mut self) -> std::io::Result<Line> {
-        let head = self.buf[..64 * 1024].to_vec();
-        let mut bytes = self.buf.len();
-        let mut tail: Vec<u8> = self.buf[self.buf.len() - 4096..].to_vec();
-        self.buf.clear();
-        self.scanned = 0;
-        loop {
-            if self.eof {
-                return Ok(Line::TooLong { bytes, head, tail });
-            }
-            self.fill().await?;
-            if let Some(p) = self.buf.iter().position(|b| *b == b'\n') {
-                bytes += p;
-                tail.extend_from_slice(&self.buf[..p]);
-                let cut = tail.len().saturating_sub(4096);
-                tail.drain(..cut);
-                self.buf.drain(..=p);
-                return Ok(Line::TooLong { bytes, head, tail });
-            }
-            bytes += self.buf.len();
-            tail.extend_from_slice(&self.buf);
-            let cut = tail.len().saturating_sub(4096);
-            tail.drain(..cut);
-            self.buf.clear();
-        }
-    }
-}
-
-/// Finds a JSON-RPC id (`"id": 12` or `"id": "abc"`) in a fragment of a message.
-fn find_id(frag: &[u8]) -> Option<Value> {
-    let s = String::from_utf8_lossy(frag);
-    let mut from = 0;
-    while let Some(i) = s[from..].find("\"id\"") {
-        let rest = s[from + i + 4..].trim_start();
-        if let Some(r) = rest.strip_prefix(':') {
-            let r = r.trim_start();
-            if let Some(q) = r.strip_prefix('"') {
-                if let Some(e) = q.find('"') {
-                    return Some(json!(&q[..e]));
-                }
-            } else {
-                let num: String = r.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-                if let Ok(n) = num.parse::<i64>() {
-                    return Some(json!(n));
-                }
-            }
-        }
-        from += i + 4;
-    }
-    None
-}
-
-// ---------------------------------------------------------------- relay state
-
-#[derive(Clone)]
-enum Pending {
-    Call { tool: String, call_id: String },
-    List { first_page: bool },
-    Other,
-}
-
-struct Relay {
-    cfg: Cfg,
-    /// Requests forwarded to the server and not answered yet, by canonical id.
-    outstanding: Mutex<HashMap<String, Pending>>,
-    to_server: mpsc::Sender<Vec<u8>>,
-    to_client: mpsc::Sender<Vec<u8>>,
-    checks: Semaphore,
-}
-
-fn id_key(id: &Value) -> String {
-    serde_json::to_string(id).unwrap_or_default()
-}
-
-fn encode(v: &Value) -> Vec<u8> {
-    serde_json::to_vec(v).unwrap_or_default()
-}
-
-fn blocked_result(id: &Value, reason: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": format!("Blocked by AgentWarden: {reason}") }], "isError": true } })
-}
-
-fn rpc_error(id: &Value, code: i64, msg: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
-}
-
-/// Shortens all strings of a value until its JSON fits in `max` bytes.
-fn fit(v: &mut Value, max: usize) -> bool {
-    fn walk(v: &mut Value, left: &mut usize, cut: &mut bool) {
-        match v {
-            Value::String(s) => {
-                let n = s.chars().count();
-                if n <= *left {
-                    *left -= n;
-                } else {
-                    *s = format!("{}… [shortened by AgentWarden]", s.chars().take(*left).collect::<String>());
-                    *left = 0;
-                    *cut = true;
-                }
-            }
-            Value::Array(a) => {
-                let mut i = 0;
-                while i < a.len() {
-                    if *left == 0 {
-                        a.truncate(i);
-                        *cut = true;
-                        break;
-                    }
-                    walk(&mut a[i], left, cut);
-                    i += 1;
-                }
-            }
-            Value::Object(m) => m.iter_mut().for_each(|(_, x)| walk(x, left, cut)),
-            _ => {}
-        }
-    }
-    let mut cut = false;
-    let mut budget = max;
-    while encode(v).len() > max && budget > 1024 {
-        budget /= 2;
-        let mut left = budget;
-        walk(v, &mut left, &mut cut);
-    }
-    cut
-}
-
-impl Relay {
-    async fn send_client(&self, v: &Value) {
-        let _ = self.to_client.send(encode(v)).await;
-    }
-
-    async fn send_server(&self, v: &Value) {
-        let _ = self.to_server.send(encode(v)).await;
-    }
-
-    fn remember(&self, id: &Value, p: Pending) {
-        self.outstanding.lock().unwrap().insert(id_key(id), p);
-    }
-
-    async fn dropped(&self, direction: &str, reason: &str, bytes: usize) {
-        log(&self.cfg, &format!("held back a message ({direction}, {reason}, {bytes} bytes)"));
-        report(&self.cfg, "dropped", json!({ "server": self.cfg.server, "direction": direction, "reason": reason, "bytes": bytes })).await;
-    }
-
-    // ---- agent -> server
-
-    async fn from_client(self: &Arc<Self>, line: Line) {
-        let raw = match line {
-            Line::Msg(m) => m,
-            Line::TooLong { bytes, head, tail } => {
-                if let Some(id) = find_id(&head).or_else(|| find_id(&tail)) {
-                    self.send_client(&rpc_error(&id, -32600, "AgentWarden: this message is too large to check, so it was not passed on")).await;
-                }
-                self.dropped("to_server", "too_large", bytes).await;
-                return;
-            }
-        };
-        let v: Value = match serde_json::from_slice(&raw) {
-            Ok(v) => v,
-            Err(_) => {
-                self.send_client(&rpc_error(&Value::Null, -32700, "AgentWarden: this message is not valid JSON, so it was not passed on")).await;
-                self.dropped("to_server", "invalid_json", raw.len()).await;
-                return;
-            }
-        };
-        match v {
-            Value::Array(items) if !items.is_empty() => {
-                for it in items {
-                    self.client_message(it).await;
-                }
-            }
-            v @ Value::Object(_) => self.client_message(v).await,
-            _ => {
-                self.send_client(&rpc_error(&Value::Null, -32600, "AgentWarden: invalid JSON-RPC message")).await;
-                self.dropped("to_server", "invalid_json", raw.len()).await;
-            }
-        }
-    }
-
-    async fn client_message(self: &Arc<Self>, v: Value) {
-        let Value::Object(ref m) = v else {
-            self.send_client(&rpc_error(&Value::Null, -32600, "AgentWarden: invalid JSON-RPC message")).await;
-            return;
-        };
-        let method = m.get("method").and_then(Value::as_str).map(str::to_string);
-        let id = m.get("id").cloned();
-        match (method, id) {
-            // Every tools/call is checked, even one sent as a notification.
-            (Some(meth), id) if meth.trim().eq_ignore_ascii_case("tools/call") => {
-                let me = self.clone();
-                tokio::spawn(async move { me.check_call(v, id).await });
-            }
-            (Some(meth), Some(id)) if !id.is_null() => {
-                let p = if meth == "tools/list" {
-                    Pending::List { first_page: m.get("params").and_then(|p| p.get("cursor")).map(|c| c.is_null()).unwrap_or(true) }
-                } else {
-                    Pending::Other
-                };
-                self.remember(&id, p);
-                self.send_server(&v).await;
-            }
-            // Notifications, and answers to the server's own requests.
-            _ => self.send_server(&v).await,
-        }
-    }
-
-    async fn check_call(self: Arc<Self>, v: Value, id: Option<Value>) {
-        let _permit = self.checks.acquire().await;
-        let id_v = id.clone().unwrap_or(Value::Null);
-        let tool = v.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_string);
-        let Some(tool) = tool else {
-            if id.is_some() {
-                self.send_client(&rpc_error(&id_v, -32602, "AgentWarden: tools/call without a tool name was not passed on")).await;
-            }
-            return;
-        };
-        let mut args = v.get("params").and_then(|p| p.get("arguments")).cloned().unwrap_or(Value::Null);
-        let args_cut = fit(&mut args, MAX_TO_DAEMON);
-        let body = json!({ "server": self.cfg.server, "tool": tool, "arguments": args, "arguments_truncated": args_cut });
-        let (allow, reason, call_id) = match post(&self.cfg, "check", &body, CHECK_TIMEOUT).await {
-            Ok(r) => (
-                r.get("decision").and_then(Value::as_str) == Some("allow"),
-                r.get("reason").and_then(Value::as_str).unwrap_or("refused by policy").to_string(),
-                r.get("call_id").and_then(Value::as_str).unwrap_or("").to_string(),
-            ),
-            Err(e) => (false, format!("AgentWarden could not be reached to check this call, so it was refused ({e})"), String::new()),
-        };
-        if !allow {
-            if id.is_some() {
-                self.send_client(&blocked_result(&id_v, &reason)).await;
-            }
-            return;
-        }
-        if let Some(id) = id.as_ref().filter(|i| !i.is_null()) {
-            self.remember(id, Pending::Call { tool, call_id });
-        }
-        self.send_server(&v).await;
-    }
-
-    // ---- server -> agent
-
-    async fn from_server(self: &Arc<Self>, line: Line) {
-        let raw = match line {
-            Line::Msg(m) => m,
-            Line::TooLong { bytes, head, tail } => {
-                if let Some(id) = find_id(&head).or_else(|| find_id(&tail)) {
-                    let pending = self.outstanding.lock().unwrap().remove(&id_key(&id));
-                    if let Some(p) = pending {
-                        let msg = format!("the answer was too large for AgentWarden to check (over {} MB), so it was held back", MAX_LINE >> 20);
-                        let v = match p {
-                            Pending::Call { .. } => blocked_result(&id, &msg),
-                            _ => rpc_error(&id, -32603, &format!("AgentWarden: {msg}")),
-                        };
-                        self.send_client(&v).await;
-                    }
-                }
-                self.dropped("to_agent", "too_large", bytes).await;
-                return;
-            }
-        };
-        let v: Value = match serde_json::from_slice(&raw) {
-            Ok(v) => v,
-            Err(_) => {
-                self.dropped("to_agent", "invalid_json", raw.len()).await;
-                return;
-            }
-        };
-        match v {
-            Value::Array(items) => {
-                for it in items {
-                    self.server_message(it).await;
-                }
-            }
-            v => self.server_message(v).await,
-        }
-    }
-
-    async fn server_message(self: &Arc<Self>, v: Value) {
-        let Value::Object(ref m) = v else {
-            self.dropped("to_agent", "invalid_json", 0).await;
-            return;
-        };
-        // Requests and notifications from the server to the agent pass through.
-        if m.contains_key("method") {
-            self.send_client(&v).await;
-            return;
-        }
-        let Some(id) = m.get("id").cloned() else {
-            self.dropped("to_agent", "unexpected_response", 0).await;
-            return;
-        };
-        // Only answers to requests that were really forwarded, each once.
-        let Some(p) = self.outstanding.lock().unwrap().remove(&id_key(&id)) else {
-            self.dropped("to_agent", "unexpected_response", encode(&v).len()).await;
-            return;
-        };
-        match p {
-            Pending::Other => self.send_client(&v).await,
-            Pending::Call { tool, call_id } => {
-                let me = self.clone();
-                tokio::spawn(async move { me.clean_answer(v, id, tool, call_id).await });
-            }
-            Pending::List { first_page } => {
-                let me = self.clone();
-                tokio::spawn(async move { me.check_list(v, first_page).await });
-            }
-        }
-    }
-
-    async fn clean_answer(self: Arc<Self>, v: Value, id: Value, tool: String, call_id: String) {
-        let (kind, mut value) = match (v.get("result"), v.get("error")) {
-            (Some(r), _) => ("result", r.clone()),
-            (None, Some(e)) => ("error", e.clone()),
-            _ => ("result", Value::Null),
-        };
-        let original_bytes = encode(&value).len();
-        let pre_truncated = fit(&mut value, MAX_TO_DAEMON);
-        let body = json!({ "server": self.cfg.server, "tool": tool, "call_id": call_id, "kind": kind, "value": value, "pre_truncated": pre_truncated, "original_bytes": original_bytes });
-        let out = match post(&self.cfg, "result", &body, REPORT_TIMEOUT).await {
-            Ok(r) => {
-                let cleaned = r.get("value").cloned().unwrap_or(Value::Null);
-                if r.get("kind").and_then(Value::as_str) == Some("error") {
-                    json!({ "jsonrpc": "2.0", "id": id, "error": cleaned })
-                } else {
-                    json!({ "jsonrpc": "2.0", "id": id, "result": cleaned })
-                }
-            }
-            Err(e) => blocked_result(&id, &format!("AgentWarden could not check this tool's answer, so it was held back ({e})")),
-        };
-        self.send_client(&out).await;
-    }
-
-    async fn check_list(self: Arc<Self>, mut v: Value, first_page: bool) {
-        let tools = v.get("result").and_then(|r| r.get("tools")).filter(|t| t.is_array()).cloned();
-        if let Some(tools) = tools {
-            let body = json!({ "server": self.cfg.server, "tools": tools, "first_page": first_page });
-            if encode(&body).len() > MAX_TO_DAEMON {
-                log(&self.cfg, "the tool list is too large to check; passed on unchanged");
-            } else {
-                match post(&self.cfg, "tools", &body, REPORT_TIMEOUT).await {
-                    Ok(r) => {
-                        if let (Some(new), Some(res)) = (r.get("tools").filter(|t| t.is_array()), v.get_mut("result")) {
-                            res["tools"] = new.clone();
-                        }
-                    }
-                    Err(e) => log(&self.cfg, &format!("could not check the tool list ({e}); passed on unchanged")),
-                }
-            }
-        }
-        self.send_client(&v).await;
-    }
-
-    /// Answers every request still waiting when the server is gone.
-    async fn fail_outstanding(&self, why: &str) {
-        let all: Vec<(String, Pending)> = self.outstanding.lock().unwrap().drain().collect();
-        for (k, p) in all {
-            let id: Value = serde_json::from_str(&k).unwrap_or(Value::Null);
-            let v = match p {
-                Pending::Call { .. } => blocked_result(&id, why),
-                _ => rpc_error(&id, -32603, &format!("AgentWarden: {why}")),
-            };
-            self.send_client(&v).await;
-        }
-    }
-}
-
-/// Writes queued messages, one per line. `close` ends it after the queue is
-/// drained (closing the stream), even while senders still exist.
-fn spawn_writer<W: AsyncWrite + Unpin + Send + 'static>(mut w: W) -> (mpsc::Sender<Vec<u8>>, tokio::task::JoinHandle<()>, Arc<Notify>) {
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
-    let close = Arc::new(Notify::new());
-    let c2 = close.clone();
-    let h = tokio::spawn(async move {
-        async fn put<W: AsyncWrite + Unpin>(w: &mut W, mut line: Vec<u8>) -> bool {
-            line.push(b'\n');
-            w.write_all(&line).await.is_ok() && w.flush().await.is_ok()
-        }
-        loop {
-            tokio::select! {
-                biased;
-                m = rx.recv() => match m {
-                    Some(line) => if !put(&mut w, line).await { break },
-                    None => break,
-                },
-                _ = c2.notified() => {
-                    while let Ok(line) = rx.try_recv() {
-                        if !put(&mut w, line).await { break }
-                    }
-                    break;
-                }
-            }
-        }
-        let _ = w.shutdown().await;
-    });
-    (tx, h, close)
-}
+// ---------------------------------------------------------------- host (server side)
 
 /// Node.js resolves every path component unless told not to, and an
 /// AppContainer may not read the attributes of C:\ (see README, limitations).
@@ -665,6 +177,251 @@ fn node_flags(program: &str, args: &mut Vec<String>) {
     }
 }
 
+/// The server's start parameters, sent by AgentWarden as the pipe's first line.
+#[derive(Debug, PartialEq)]
+struct Hello {
+    program: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    cwd: Option<String>,
+}
+
+fn parse_hello(line: &[u8]) -> Result<Hello, String> {
+    let v: Value = serde_json::from_slice(line).map_err(|e| format!("start message is not valid JSON: {e}"))?;
+    let program = v.get("program").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("start message without a program")?.to_string();
+    let args = v.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let env = v.get("env").and_then(Value::as_object).map(|m| m.iter().filter_map(|(k, x)| x.as_str().map(|s| (k.clone(), s.to_string()))).collect()).unwrap_or_default();
+    let cwd = v.get("cwd").and_then(Value::as_str).map(str::to_string);
+    Ok(Hello { program, args, env, cwd })
+}
+
+/// Reads the first line; returns it and whatever came after it.
+async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut buf = vec![];
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        if let Some(p) = buf.iter().position(|b| *b == b'\n') {
+            let rest = buf.split_off(p + 1);
+            buf.pop();
+            return Ok((buf, rest));
+        }
+        if buf.len() > MAX_HELLO {
+            return Err("start message too large".into());
+        }
+        match tokio::time::timeout(Duration::from_secs(30), r.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => return Err("no start message from AgentWarden".into()),
+        }
+    }
+}
+
+fn random_hex(n: usize) -> String {
+    let mut b = vec![0u8; n];
+    if getrandom::fill(&mut b).is_err() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b = format!("{t:032x}{}", std::process::id()).into_bytes();
+        b.truncate(n);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn base64(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in input.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Whether a request head carries `Proxy-Authorization: Basic base64(warden:<secret>)`.
+fn head_has_credential(head: &[u8], secret: &str) -> bool {
+    let want = base64(format!("warden:{secret}").as_bytes());
+    String::from_utf8_lossy(head).split("\r\n").skip(1).any(|line| {
+        let Some((k, v)) = line.split_once(':') else { return false };
+        if !k.trim().eq_ignore_ascii_case("proxy-authorization") {
+            return false;
+        }
+        match v.trim().split_once(' ') {
+            Some((scheme, cred)) => scheme.eq_ignore_ascii_case("basic") && ct_eq(cred.trim().as_bytes(), want.as_bytes()),
+            None => false,
+        }
+    })
+}
+
+/// Forwards one local proxy connection of the server to the sandbox's proxy
+/// (over the server's own pipe). The first request must carry this run's password.
+#[cfg(windows)]
+async fn forward(mut tcp: tokio::net::TcpStream, pipe: String, secret: String) {
+    let mut first = Vec::new();
+    let mut buf = [0u8; 4096];
+    let ok = loop {
+        if first.windows(4).any(|w| w == b"\r\n\r\n") {
+            break true;
+        }
+        if first.len() > 64 * 1024 {
+            break false;
+        }
+        match tokio::time::timeout(Duration::from_secs(30), tcp.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => first.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+    };
+    if !ok || !head_has_credential(&first, &secret) {
+        let _ = tcp.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"agentwarden\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return;
+    }
+    let mut p = match open_pipe(&pipe).await {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = tcp.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 34\r\n\r\nAgentWarden could not be reached.\n").await;
+            return;
+        }
+    };
+    if p.write_all(&first).await.is_err() {
+        return;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut p).await;
+}
+
+/// A local proxy port for the server: (port, password).
+#[cfg(windows)]
+fn start_proxy(pipe: &str) -> Result<(u16, String), String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.set_nonblocking(true).map(|_| l)).map_err(|e| format!("could not open a local port for the server's network traffic: {e}"))?;
+    let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
+    let l = tokio::net::TcpListener::from_std(l).map_err(|e| e.to_string())?;
+    let secret = random_hex(16);
+    let (pipe, s2) = (pipe.to_string(), secret.clone());
+    tokio::spawn(async move {
+        loop {
+            match l.accept().await {
+                Ok((s, _)) => {
+                    let _ = s.set_nodelay(true);
+                    tokio::spawn(forward(s, pipe.clone(), s2.clone()));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    });
+    Ok((port, secret))
+}
+
+fn start_error(program: &str, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        // Seen with programs in Program Files: their files have no entry for app
+        // sandboxes and belong to the system, so AgentWarden cannot add one.
+        format!("Windows does not let the server's sandbox start {program}: the file does not allow app sandboxes to run it, and AgentWarden cannot change that because it belongs to the system. Use a copy of the program in a folder you own (for example a portable Node.js or Python in your user folder) as the server's command")
+    } else {
+        format!("could not start {program}: {e}")
+    }
+}
+
+#[cfg(windows)]
+async fn host_main(server: &str, pipe: &str, proxy_pipe: &str) -> i32 {
+    let p = match open_pipe(pipe).await {
+        Ok(p) => p,
+        Err(e) => {
+            log(server, &format!("cannot reach AgentWarden ({e})"));
+            return 1;
+        }
+    };
+    let (mut pr, mut pw) = tokio::io::split(p);
+    async fn answer<W: AsyncWrite + Unpin>(w: &mut W, v: Value) {
+        let mut l = serde_json::to_vec(&v).unwrap_or_default();
+        l.push(b'\n');
+        let _ = w.write_all(&l).await;
+        let _ = w.flush().await;
+    }
+    let (line, rest) = match read_hello(&mut pr).await {
+        Ok(x) => x,
+        Err(e) => {
+            log(server, &e);
+            return 1;
+        }
+    };
+    let hello = match parse_hello(&line) {
+        Ok(h) => h,
+        Err(e) => {
+            answer(&mut pw, json!({ "error": e })).await;
+            return 1;
+        }
+    };
+    drop(line);
+    let (port, secret) = match start_proxy(proxy_pipe) {
+        Ok(x) => x,
+        Err(e) => {
+            answer(&mut pw, json!({ "error": e })).await;
+            return 1;
+        }
+    };
+    let mut args = hello.args.clone();
+    node_flags(&hello.program, &mut args);
+    let mut cmd = tokio::process::Command::new(&hello.program);
+    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+    if let Some(d) = &hello.cwd {
+        cmd.current_dir(d);
+    }
+    for (k, v) in &hello.env {
+        cmd.env(k, v);
+    }
+    // Set last: the sandbox's proxy is the server's only way out.
+    let proxy = format!("http://warden:{secret}@127.0.0.1:{port}");
+    cmd.env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", &proxy).env("https_proxy", &proxy).env("http_proxy", &proxy).env("NO_PROXY", "127.0.0.1,localhost,::1").env("NODE_USE_ENV_PROXY", "1");
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = start_error(&hello.program, &e);
+            log(server, &msg);
+            answer(&mut pw, json!({ "error": msg, "denied": e.kind() == std::io::ErrorKind::PermissionDenied })).await;
+            return 1;
+        }
+    };
+    drop(hello);
+    answer(&mut pw, json!({ "ok": true, "pid": child.id() })).await;
+    let mut child_in = child.stdin.take().expect("piped stdin");
+    let mut child_out = child.stdout.take().expect("piped stdout");
+    let mut to_child = tokio::spawn(async move {
+        if !rest.is_empty() && child_in.write_all(&rest).await.is_err() {
+            return;
+        }
+        let _ = tokio::io::copy(&mut pr, &mut child_in).await;
+        // Dropping child_in closes the server's input.
+    });
+    let mut from_child = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut child_out, &mut pw).await;
+        let _ = pw.flush().await;
+    });
+    let output_done = tokio::select! {
+        _ = &mut from_child => { to_child.abort(); true }
+        _ = &mut to_child => false,
+    };
+    let code = match tokio::time::timeout(CHILD_EXIT_GRACE, child.wait()).await {
+        Ok(Ok(s)) => s.code().unwrap_or(1),
+        _ => {
+            let _ = child.kill().await;
+            1
+        }
+    };
+    if !output_done {
+        let _ = tokio::time::timeout(Duration::from_secs(2), &mut from_child).await;
+    }
+    code
+}
+
+#[cfg(not(windows))]
+async fn host_main(server: &str, _pipe: &str, _proxy_pipe: &str) -> i32 {
+    log(server, "only supported on Windows");
+    2
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     std::process::exit(run().await);
@@ -672,166 +429,31 @@ async fn main() {
 
 async fn run() -> i32 {
     let mut it = std::env::args().skip(1);
-    let (mut server, mut client_pipe) = (None, None);
-    let mut rest: Vec<String> = vec![];
+    let Some(mode) = it.next() else { usage() };
+    let (mut server, mut pipe, mut proxy_pipe) = (None, None, None);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--server" => server = it.next(),
-            "--client-pipe" => client_pipe = it.next(),
-            "--" => {
-                rest = it.by_ref().collect();
-                break;
-            }
-            "-h" | "--help" => usage(),
+            "--pipe" => pipe = it.next(),
+            "--proxy-pipe" => proxy_pipe = it.next(),
             _ => usage(),
         }
     }
-    let Some(server) = server.filter(|s| !s.is_empty()) else { usage() };
-    if rest.is_empty() {
-        usage();
+    let server = server.filter(|s| !s.is_empty()).unwrap_or_else(|| "?".into());
+    let Some(pipe) = pipe.filter(|p| p.starts_with(r"\\.\pipe\")) else { usage() };
+    match mode.as_str() {
+        "connect" => connect_main(&server, &pipe).await,
+        "host" => {
+            let Some(pp) = proxy_pipe.filter(|p| p.starts_with(r"\\.\pipe\")) else { usage() };
+            host_main(&server, &pipe, &pp).await
+        }
+        _ => usage(),
     }
-    let program = rest.remove(0);
-    let mut args = rest;
-    node_flags(&program, &mut args);
-    let cfg = Cfg {
-        server: server.clone(),
-        gateway_pipe: std::env::var("WARDEN_GATEWAY_PIPE").ok().filter(|s| !s.is_empty()),
-        token: std::env::var("WARDEN_MCP_TOKEN").ok().or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()).filter(|s| !s.is_empty()),
-    };
-    if cfg.gateway_pipe.is_none() || cfg.token.is_none() {
-        log(&cfg, "not started by AgentWarden (WARDEN_GATEWAY_PIPE or the sandbox token is missing): every tool call will be refused");
-    }
-
-    // The agent's side: stdin/stdout, or a named pipe the agent created.
-    type BoxRead = Box<dyn AsyncRead + Unpin + Send>;
-    type BoxWrite = Box<dyn AsyncWrite + Unpin + Send>;
-    let (client_r, client_w): (BoxRead, BoxWrite) = match client_pipe {
-        #[cfg(windows)]
-        Some(p) => match connect(&p).await {
-            Ok(c) => {
-                let (r, w) = tokio::io::split(c);
-                (Box::new(r), Box::new(w))
-            }
-            Err(e) => {
-                log(&cfg, &format!("cannot connect to the agent's pipe {p}: {e}"));
-                return 1;
-            }
-        },
-        #[cfg(not(windows))]
-        Some(_) => {
-            log(&cfg, "--client-pipe is only supported on Windows");
-            return 2;
-        }
-        None => (Box::new(tokio::io::stdin()), Box::new(tokio::io::stdout())),
-    };
-
-    // The real server.
-    let mut cmd = tokio::process::Command::new(&program);
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).env_remove("WARDEN_MCP_TOKEN").kill_on_drop(true);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                // Seen with Node.js installed in Program Files: its files have no entry for
-                // app sandboxes and belong to the system, so AgentWarden cannot add one.
-                format!("Windows does not let programs inside the sandbox start {program}: the file does not allow app sandboxes to run it, and AgentWarden cannot change that because it belongs to the system. Use a copy of the program in a folder you own (for example a portable Node.js in your user folder) as the server's command")
-            } else {
-                format!("could not start the MCP server {program}: {e}")
-            };
-            log(&cfg, &msg);
-            report(&cfg, "server", json!({ "server": server, "event": "error", "message": msg })).await;
-            return 1;
-        }
-    };
-    report(&cfg, "server", json!({ "server": server, "event": "start", "pid": child.id() })).await;
-    let child_in = child.stdin.take().expect("piped stdin");
-    let child_out = child.stdout.take().expect("piped stdout");
-    let (to_server, _server_writer, close_server) = spawn_writer(child_in);
-    let (to_client, client_writer, close_client) = spawn_writer(client_w);
-    let relay = Arc::new(Relay { cfg, outstanding: Mutex::new(HashMap::new()), to_server, to_client, checks: Semaphore::new(MAX_CONCURRENT_CHECKS) });
-
-    let r1 = relay.clone();
-    let mut from_client = tokio::spawn(async move {
-        let mut lr = LineReader::new(client_r);
-        while let Ok(Some(line)) = lr.next().await {
-            r1.from_client(line).await;
-        }
-    });
-    let r2 = relay.clone();
-    let mut from_server = tokio::spawn(async move {
-        let mut lr = LineReader::new(child_out);
-        while let Ok(Some(line)) = lr.next().await {
-            r2.from_server(line).await;
-        }
-    });
-
-    let code = tokio::select! {
-        _ = &mut from_server => {
-            // The server closed its output (it stopped or crashed).
-            let status = match tokio::time::timeout(CHILD_EXIT_GRACE, child.wait()).await {
-                Ok(Ok(s)) => s.code(),
-                _ => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
-            let code = status.unwrap_or(1);
-            relay.fail_outstanding(&format!("the MCP server \"{}\" stopped (exit code {code})", relay.cfg.server)).await;
-            from_client.abort();
-            code
-        }
-        _ = &mut from_client => {
-            // The agent closed the connection: close the server's input, let it finish, then stop it.
-            close_server.notify_one();
-            let status = match tokio::time::timeout(CHILD_EXIT_GRACE, child.wait()).await {
-                Ok(Ok(s)) => s.code(),
-                _ => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
-            from_server.abort();
-            status.unwrap_or(1)
-        }
-    };
-    report(&relay.cfg, "server", json!({ "server": relay.cfg.server, "event": "exit", "code": code })).await;
-    // Let answers still being cleaned and queued messages reach the agent, then exit.
-    drop(relay);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    close_client.notify_one();
-    let _ = tokio::time::timeout(Duration::from_secs(2), client_writer).await;
-    code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_http_answers() {
-        let (s, b) = parse_http(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}").unwrap();
-        assert_eq!((s, b.as_slice()), (200, b"{}".as_slice()));
-        let (s, b) = parse_http(b"HTTP/1.1 400 Bad Request\r\ntransfer-encoding: chunked\r\n\r\n3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\n\r\n").unwrap();
-        assert_eq!((s, String::from_utf8(b).unwrap().as_str()), (400, "{\"a\":1}"));
-        assert!(parse_http(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n{}").is_err());
-        assert!(parse_http(b"garbage").is_err());
-    }
-
-    #[test]
-    fn finds_ids_in_fragments() {
-        assert_eq!(find_id(br#"{"jsonrpc":"2.0","id":17,"result":{"#), Some(json!(17)));
-        assert_eq!(find_id(br#"...xxx"},"jsonrpc":"2.0","id": "abc-1"}"#), Some(json!("abc-1")));
-        assert_eq!(find_id(br#"{"content":"no id here"}"#), None);
-    }
-
-    #[test]
-    fn fit_shrinks_to_size() {
-        let mut v = json!({ "content": [{ "type": "text", "text": "é".repeat(100_000) }, { "type": "text", "text": "x".repeat(50_000) }] });
-        assert!(fit(&mut v, 20_000));
-        assert!(encode(&v).len() <= 20_000);
-        let mut small = json!({ "a": "b" });
-        assert!(!fit(&mut small, 100));
-    }
 
     #[test]
     fn node_gets_symlink_flags_once() {
@@ -845,30 +467,39 @@ mod tests {
         assert_eq!(b, ["x"]);
     }
 
-    #[tokio::test]
-    async fn line_reader_handles_partial_long_and_crlf() {
-        let data = b"{\"a\":1}\r\n\n  \n{\"b\":2}\n{\"c\":3}".to_vec();
-        let mut lr = LineReader::new(&data[..]);
-        let mut got = vec![];
-        while let Some(Line::Msg(m)) = lr.next().await.unwrap() {
-            got.push(String::from_utf8(m).unwrap());
-        }
-        assert_eq!(got, ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]);
+    #[test]
+    fn hello_is_parsed() {
+        let h = parse_hello(br#"{"program":"C:\\n\\node.exe","args":["s.js"],"env":{"TOKEN":"x"},"cwd":"C:\\w"}"#).unwrap();
+        assert_eq!(h, Hello { program: r"C:\n\node.exe".into(), args: vec!["s.js".into()], env: vec![("TOKEN".into(), "x".into())], cwd: Some(r"C:\w".into()) });
+        assert!(parse_hello(b"{}").is_err());
+        assert!(parse_hello(b"nope").is_err());
+    }
 
-        let mut big = b"{\"id\":5,\"x\":\"".to_vec();
-        big.extend(std::iter::repeat_n(b'y', MAX_LINE + 10));
-        big.extend_from_slice(b"\"}\n{\"next\":true}\n");
-        let mut lr = LineReader::new(&big[..]);
-        match lr.next().await.unwrap() {
-            Some(Line::TooLong { bytes, head, .. }) => {
-                assert!(bytes > MAX_LINE);
-                assert_eq!(find_id(&head), Some(json!(5)));
-            }
-            _ => panic!("expected an oversized line"),
-        }
-        match lr.next().await.unwrap() {
-            Some(Line::Msg(m)) => assert_eq!(m, b"{\"next\":true}"),
-            _ => panic!("expected the next message"),
-        }
+    #[tokio::test]
+    async fn hello_leaves_what_follows() {
+        let data = b"{\"program\":\"x\"}\n{\"jsonrpc\":\"2.0\"".to_vec();
+        let (line, rest) = read_hello(&mut &data[..]).await.unwrap();
+        assert_eq!(line, b"{\"program\":\"x\"}");
+        assert_eq!(rest, b"{\"jsonrpc\":\"2.0\"");
+    }
+
+    #[test]
+    fn refusals_answer_requests_only() {
+        let call = refusal(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "x" } }), "down").unwrap();
+        assert_eq!(call["result"]["isError"], true);
+        assert!(call["result"]["content"][0]["text"].as_str().unwrap().starts_with("Blocked by AgentWarden: down"));
+        assert_eq!(refusal(&json!({ "jsonrpc": "2.0", "id": "a", "method": "initialize" }), "down").unwrap()["error"]["code"], -32603);
+        assert!(refusal(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), "down").is_none());
+        assert!(refusal(&json!({ "jsonrpc": "2.0", "id": 1, "result": {} }), "down").is_none());
+    }
+
+    #[test]
+    fn proxy_password_is_checked() {
+        let s = "abc123";
+        let good = format!("CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {}\r\n\r\n", base64(b"warden:abc123"));
+        assert!(head_has_credential(good.as_bytes(), s));
+        assert!(!head_has_credential(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n", s));
+        let bad = format!("CONNECT x:443 HTTP/1.1\r\nProxy-Authorization: Basic {}\r\n\r\n", base64(b"warden:other"));
+        assert!(!head_has_credential(bad.as_bytes(), s));
     }
 }

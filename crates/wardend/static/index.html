@@ -2432,7 +2432,10 @@ async function openNewSandbox() {
         limits: { memory_mb: Math.round(Number(d.memory)), cpu_percent: Math.round(Number(d.cpu)), max_processes: Math.round(Number(d.procs)) },
       };
       // Feature scripts may add their own settings (tools, mcp, profile, ...).
-      for (const f of AW.hooks.newSandboxBody) { try { f(body, d, opt); } catch (err) { console.error(err); } }
+      // [feature B] a hook that returns false has shown a problem in its own fields: do not send.
+      let vetoed = false;
+      for (const f of AW.hooks.newSandboxBody) { try { if (f(body, d, opt) === false) vetoed = true; } catch (err) { console.error(err); } }
+      if (vetoed) { busy = false; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = false; }); return; }
       const created = await act('create the sandbox', () => api('POST', '/api/sandboxes', body));
       if (!created || !created.id) { busy = false; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = false; }); return; }
       close(true);
