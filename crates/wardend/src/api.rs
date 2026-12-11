@@ -277,7 +277,8 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
 
 async fn list(State(app): State<AppRef>) -> Json<Vec<Value>> {
     let sbs: Vec<Arc<Sandbox>> = app.sandboxes.read().unwrap().values().cloned().collect();
-    let mut v: Vec<Value> = sbs.iter().map(|s| app.sandbox_json(s)).collect();
+    // [feature D] Security test-lab sandboxes are temporary and hidden from the list.
+    let mut v: Vec<Value> = sbs.iter().filter(|s| !crate::testlab::is_lab(&s.id)).map(|s| app.sandbox_json(s)).collect();
     v.sort_by(|a, b| b["created"].as_str().cmp(&a["created"].as_str()));
     Json(v)
 }
@@ -568,7 +569,9 @@ struct LimitQ {
 }
 
 async fn alerts(State(app): State<AppRef>, Query(q): Query<LimitQ>) -> Json<Value> {
-    Json(Value::Array(app.audit.query(&Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() }).iter().map(explained).collect()))
+    // [feature D] Alerts about security test-lab sandboxes belong to the test report, not to the alert list.
+    Json(Value::Array(app.audit.query(&Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() }).iter()
+        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()))
 }
 
 #[derive(Deserialize)]

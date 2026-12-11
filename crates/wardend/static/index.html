@@ -1005,7 +1005,7 @@ function ingest(e, quiet) {
   S.maxSeq = e.seq;
   feedPush(e);
   if (e.sandbox_id && S.cache[e.sandbox_id]) cacheAdd(S.cache[e.sandbox_id], e);
-  if (e.category === 'alert') {
+  if (e.category === 'alert' && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
     if (!quiet && SEV_RANK[e.severity] >= 3) {
       const d = details(e);

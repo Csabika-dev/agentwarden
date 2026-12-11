@@ -63,6 +63,11 @@ fn store() -> &'static Mutex<HashMap<String, Pending>> {
 
 /// Asks the user and waits for the answer (deny on timeout or cancellation).
 pub async fn ask(app: &AppRef, spec: AskSpec) -> Answer {
+    // [feature D] Security test-lab sandboxes never show an approval card: denied at once.
+    if crate::testlab::is_lab(&spec.sandbox_id) {
+        crate::testlab::record_auto_denied_ask(app, &spec.sandbox_id, &spec.kind, &spec.resource, &spec.title);
+        return Answer { allow: false, remember: false, by_user: false };
+    }
     let id = format!("ask-{}", warden_core::short_id());
     let (tx, rx) = oneshot::channel();
     {
