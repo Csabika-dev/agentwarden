@@ -119,6 +119,34 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 
 `mode` ∈ `alert_only | suspend_on_high | terminate_on_critical`.
 
+### Feature endpoints
+
+Each feature has its own page with the full request and answer shapes. All need the dashboard
+token; requests that change something also need `X-Warden: 1`.
+
+| Method | Path | What it does | Details |
+|---|---|---|---|
+| GET/PUT | `/api/sandboxes/:id/tools` | Claude Code tool rules: `{preset, tools:{tool:rule}, commands:{first word:rule}}`; GET also returns the defaults and presets | [agents.md](features/agents.md) |
+| GET/PUT | `/api/sandboxes/:id/mcp` | MCP servers of a sandbox, their tools and rules; `{"restore": true}` turns servers back on after a revoke | [mcp.md](features/mcp.md) |
+| GET | `/api/sandboxes/:id/mcp/calls` | MCP tool call history | [mcp.md](features/mcp.md) |
+| GET | `/api/sandboxes/:id/mcp/config` | `mcpServers` config for the agent (relay entries only, no secrets) | [mcp.md](features/mcp.md) |
+| POST | `/api/sandboxes/:id/mcp/servers/:name/tools/:tool` | `{rule: allow\|ask\|block\|default}` | [mcp.md](features/mcp.md) |
+| GET | `/api/sandboxes/:id/changes` | Files the last run created, changed or deleted | [changes.md](features/changes.md) |
+| GET | `/api/sandboxes/:id/changes/diff` | Diff of one file | [changes.md](features/changes.md) |
+| POST | `/api/sandboxes/:id/changes/restore` | Put one file back | [changes.md](features/changes.md) |
+| POST | `/api/sandboxes/:id/changes/undo` | Undo everything the run changed | [changes.md](features/changes.md) |
+| GET | `/api/sandboxes/:id/changes/patch` | Download the changes as a patch | [changes.md](features/changes.md) |
+| GET/POST | `/api/sandboxes/:id/testlab` | Overview / start a security test run | [testlab.md](features/testlab.md) |
+| GET | `/api/sandboxes/:id/testlab/:run` | One test report | [testlab.md](features/testlab.md) |
+| POST | `/api/sandboxes/:id/testlab/cancel` | Stop the running test | [testlab.md](features/testlab.md) |
+| GET | `/api/setup/profiles`, `/api/setup/folders` | Security profiles; the known personal folders | [setup.md](features/setup.md) |
+| POST | `/api/setup/check-folder`, `/api/setup/pick-folder` | Check a folder; open the Windows folder picker | [setup.md](features/setup.md) |
+| POST | `/api/setup/propose` | Task-based permission proposal (rules, or Claude through the gateway); applies nothing | [setup.md](features/setup.md) |
+| POST | `/api/setup/review`, `/api/setup/apply` | Check exactly what is ticked; create (and start) the sandbox | [setup.md](features/setup.md) |
+
+The AI gateway's budget rules and the sandbox's own `/warden/*` channel are described in
+[gateway.md](features/gateway.md).
+
 ### Event order (`GET /api/events`)
 
 `limit` defaults to 500 (maximum 5000). The query covers the daemon's in-memory window of recent
@@ -168,7 +196,7 @@ itself recorded as an `audit.export` event.
 {
   "id": "a1b2c3d4e5", "name": "Research agent", "created": "...",
   "status": "created|running|paused|stopped|exited",
-  "agent": {"kind": "reference|command", "command": "", "task": "", "model": "claude-opus-5-5"},
+  "agent": {"kind": "reference|command|claude-code|cli", "command": "", "task": "", "model": "claude-opus-5-5", "project": "C:\\...\\proj"},
   "workspace": "C:\\...\\workspace",
   "identity": {"name": "agentwarden.a1b2c3d4e5", "sid": "S-1-15-2-..."},
   "grants": [{"path": "C:\\Users\\me\\Documents\\proj", "access": "read|write"}],
@@ -185,7 +213,8 @@ itself recorded as an `audit.export` event.
 }
 ```
 
-`CreateSandbox` = `{name, agent:{kind, command?, task?, model?}, grants?, network?, gateway?, limits?}`.
+`CreateSandbox` = `{name, agent:{kind, command?, task?, model?, project?}, grants?, network?, gateway?, limits?, mcp?}`.
+`limits` also takes `low_priority: true` (low-impact mode: below-normal CPU priority).
 
 ## Sandbox environment (what the agent process sees)
 

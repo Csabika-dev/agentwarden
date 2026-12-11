@@ -53,8 +53,21 @@ The recorder opens the real dashboard in headless Edge, follows the run's real e
 tabs and time the captions, and writes `demo-out\agentwarden-demo.mp4`.
 
 1. **Settings → API key**: paste an Anthropic API key (stored encrypted with Windows DPAPI; agents never see it).
-2. **New sandbox**: pick an agent, write a task, choose which folders it may read or write and which websites it may reach.
+2. **Protect my PC** (easy setup): pick an agent (Claude Code, another command-line agent, or the
+   reference agent), describe the task, and AgentWarden proposes only the folders, websites and tool
+   permissions that task needs. You tick what to allow. Or use **New sandbox** to set everything by hand.
 3. **Start**, and watch the activity, processes, files, network and alerts live.
+
+## Protecting real coding agents
+
+| Feature | What it does | Details |
+|---|---|---|
+| **Claude Code in a sandbox** | Runs Claude Code (or any command-line agent) in the AppContainer with only its project folder writable. Every tool call goes through AgentWarden first: allowed, blocked, or held for your approval by tool and by command (presets careful / balanced / developer / trusting). Approvals show the whole command; a command with hidden characters or text that looks like a secret is blocked rather than shown cut short. | [agents.md](docs/features/agents.md) |
+| **MCP security gateway** | Each MCP server runs in its own sandbox, started by AgentWarden. The agent only gets a relay. Every tool call is checked against your rules (allow / ask / block per tool); answers are cleaned of secrets and scanned for prompt injection; poisoned tool descriptions are flagged. Server secrets never reach the agent. | [mcp.md](docs/features/mcp.md) |
+| **Changes and Undo** | Saves a checkpoint of the folders the agent may change before each run, lists every file it created, changed or deleted with a diff, and puts back one file or everything. | [changes.md](docs/features/changes.md) |
+| **Security test lab** | One click runs 15 real attacks (SSH key theft, uploads, secrets to the AI, persistence, hidden PowerShell, process flood, MCP and tool abuse) in a hidden copy of the sandbox and reports which protections held, in plain words. | [testlab.md](docs/features/testlab.md) |
+| **Easy setup and task-based permissions** | Profiles (Casual, Developer, Strict, Research, Custom), a proposal built from the task (by rules, or by Claude through the gateway, whose answer is checked and can never exceed the rules), a review of exactly what is ticked, and a low-impact mode for gaming (at most 15% of the processor, at below-normal priority). | [setup.md](docs/features/setup.md) |
+| **Budget you can trust** | The AI gateway reserves the worst case of every request (fallback models, cache writes, compaction) before it is sent, so the spending limit holds. | [gateway.md](docs/features/gateway.md) |
 
 ## Logs a person can read
 
@@ -76,6 +89,9 @@ as text. The hashed audit records stay exact; the sentences are computed when yo
 | Which websites it can reach | The sandbox has no network capability at all. Its only way out is the AgentWarden proxy (an ACL-protected named pipe), which enforces allowlist / blocklist / **ask me** per domain, blocks private/loopback addresses, and logs DNS + every connection. |
 | Which AI models, how many tokens, how much money | The AI API gateway. The sandbox holds a per-sandbox token; the real key stays in DPAPI storage. Model allowlist, max_tokens cap, USD budget, secret redaction. |
 | CPU / memory / process count | Job Object limits. |
+| What Claude Code's tools may do | A hook inside the sandbox asks the daemon before every tool call; rules per tool and per command, approvals in the dashboard. A closed, stopped or revoked sandbox gets no to everything. |
+| Which MCP tools it may call | MCP servers run under their own AppContainer identity; the daemon relays and checks every message. |
+| Undo | Checkpoints of the granted folders before each run; per-file restore or undo everything. |
 | Automatic response | Analyzer mode: alert only / pause on high / terminate on critical. |
 | Emergency | Pause, resume, terminate, disconnect network (cuts open connections too), revoke all permissions, snapshot / restore, destroy, export forensic log, STOP ALL. |
 
@@ -108,7 +124,9 @@ Crates:
 | `warden-secrets` | DPAPI-encrypted API key storage |
 | `wardend` | Daemon: REST + SSE API, dashboard, sandbox lifecycle, proxy, gateway, approvals, fs monitor |
 | `warden-analyzer` | Independent security analyst: deterministic rules + Claude analysis with plain-language explanations |
-| `agent/` | Reference agent (Node, official Anthropic SDK) that talks only through the sandbox pipes |
+| `agent/` | Reference agent (Node, official Anthropic SDK) that talks only through the sandbox pipes; `lab-probe.js` for the test lab |
+| `warden-bridge` (in `wardend`) | Runs inside the sandbox with Claude Code: loopback forwarders to the sandbox pipes and the tool-check hook |
+| `warden-mcp` (in `wardend`) | `connect`: the agent's relay to an MCP server; `host`: starts the real server in its own sandbox |
 
 API contract: [docs/API.md](docs/API.md).
 
@@ -142,7 +160,19 @@ cargo test --workspace          # audit chain tamper detection, policy, proxy pa
 cargo run -p warden-platform --example smoke   # launches cmd.exe in a real AppContainer and tries to escape
 ```
 
-The end-to-end run used during development (mock Anthropic upstream via `WARDEN_UPSTREAM`) showed:
+End-to-end tests run against a separate test daemon (never the one on port 7878), with a mock
+Anthropic upstream (`WARDEN_UPSTREAM`, `tests/mock-anthropic.mjs`):
+
+| Test | Covers |
+|---|---|
+| `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool approvals allowed and denied, no key, a command-line agent, and a hostile agent that turns its workspace into a junction |
+| `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool) through the relay: rules, approvals, redaction, injection flags, secrets never in the agent's config or the log, revoke, fail closed; `--claude` runs real Claude Code with it |
+| `tests/changes-e2e.mjs` | Checkpoints, diffs, per-file restore, undo everything, undoing the undo, junction tricks |
+| `tests/setup-e2e.mjs` | Profiles, task-based proposals (rules and AI, including a malicious AI answer), review and apply, low-impact mode on real processes |
+
+How to start each one is in its header and in the feature docs.
+
+The first end-to-end run used during development (mock Anthropic upstream via `WARDEN_UPSTREAM`) showed:
 - the sandboxed agent wrote to its workspace, but `dir Documents` / `type .ssh\id_rsa` got **Access is denied** from Windows;
 - `https://example.com` went through the proxy (bytes logged), `pastebin.com` was blocked;
 - the gateway metered tokens and cost; the agent never saw the real key;
@@ -160,6 +190,15 @@ it); write grants no longer include WRITE_DAC and revoke repairs permissions the
 created; pause freezes the whole job atomically; the gateway refuses server-side tools and odd paths
 and reserves budget before forwarding; the audit chain anchors its head (and to the Windows Event Log).
 
+A second review covered the five new features (Claude Code, MCP, Changes, test lab, easy setup):
+56 findings were confirmed by independent skeptics. All were fixed in six groups, each fix checked by a
+separate reviewer, and the reviewers' own objections fixed again. The largest change: MCP servers moved
+out of the agent's sandbox into their own, because a hijacked agent could otherwise read a server's
+secrets or start it without the guard. Others: AgentWarden never follows a link the agent planted in its
+workspace, Undo brings back deleted folders and cannot be pushed out by a flood of junk files, the test
+lab never reports "Protected" for a check that failed, and the AI permission proposal can never grant
+more than the rules allow. Each feature page ends with an honest list of what is still not covered.
+
 ## Known limitations
 
 - File reads and individual access denials are not observable without admin (ETW / minifilter); denials show up in the agent's own output and exit codes.
@@ -169,3 +208,6 @@ and reserves budget before forwarding; the audit chain anchors its head (and to 
 - DNS: the sandbox has no DNS; the proxy resolves names. Whether Windows' DNS client service could be abused as a side channel from an AppContainer has not been evaluated.
 - Node.js inside an AppContainer cannot create stdio pipes for child processes (libuv spins on access denied); the reference agent uses file handles instead. Third-party Node-based agents may hit this.
 - GUI agents (desktop apps) are detected but cannot be sandboxed in this build.
+- Command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no per-tool checks (they have no hook for it).
+- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
+- MCP servers over HTTP/SSE are not supported yet; stdio servers are.

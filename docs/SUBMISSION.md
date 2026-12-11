@@ -27,7 +27,7 @@ What I added during the event week:
 ## Solution and features (built December 11 to 13)
 
 ### 1. One-click sandbox
-- Pick an agent (built-in Claude agent, any command, or one of the AI tools it detects on your PC), write a task, choose folders and websites, then Start.
+- Pick an agent (Claude Code, the built-in Claude agent, any command, or one of the AI tools it detects on your PC), write a task, choose folders and websites, then Start.
 - Each sandbox is a real **Windows AppContainer** with no capabilities: no network, no access to your files. It is wrapped in a **Job Object** with memory, CPU and process limits.
 - **You decide where it can act:** per-folder read or write grants, enforced by Windows file permissions. Its own workspace is the only folder it can write to by default.
 - **Detects installed AI agents:** Claude Code, Codex, Gemini CLI, Aider, Cursor, VS Code, Claude desktop, Ollama.
@@ -74,12 +74,37 @@ Pause, resume, terminate, disconnect network, revoke all permissions, snapshot a
 - A local web dashboard (127.0.0.1 only, token-authenticated) with these tabs: Overview, Activity, Processes, Terminal, Files, Network, API usage, Alerts, Audit, Timeline, and Settings.
 - A **capability page** that says honestly what works, what needs admin rights, and what isn't supported on each OS.
 
-### 10. Security-reviewed
+### 10. Claude Code, protected
+- Runs real Claude Code (or any command-line agent) inside the sandbox, with only its project folder writable. Your API key stays with AgentWarden; Claude Code gets a throwaway token.
+- **Every tool call is checked first.** A hook inside the sandbox asks AgentWarden before Claude Code runs a command, edits a file or fetches a page. Presets (careful, balanced, developer, trusting) plus rules per tool and per command; "ask" shows the whole command in the dashboard with Allow once / Always / Block.
+- A command with invisible characters, or text that looks like a secret key, is blocked instead of being shown cut short, so you never approve something you could not read.
+
+### 11. MCP security gateway
+- Each MCP tool server runs in **its own sandbox**, started by AgentWarden; the agent only gets a relay. Server secrets (API tokens in its environment) never reach the agent, its command line or the log.
+- Every tool call is checked against your rules (allow / ask / block per tool). Answers are cleaned of secrets and scanned for prompt injection; poisoned tool descriptions are flagged and the analyst raises an alert.
+
+### 12. Changes and Undo
+- Before each run AgentWarden saves a checkpoint of the folders the agent may change. Afterwards you see every file it created, changed or deleted, with a diff, and can put back one file or **undo everything** (and undo the undo).
+
+### 13. Security test lab
+- One click runs 15 real attacks against a hidden copy of the sandbox: reading the SSH key, uploads to pastebin, secrets to the AI, a startup entry, hidden PowerShell, a process flood, an unknown MCP server, a dangerous command through Claude Code's tools. The report says in plain words which protections held and which settings are risky.
+
+### 14. Protect my PC: task-based permissions
+- Describe the task ("make a website for my Minecraft server") and AgentWarden proposes only the folders, websites and tool permissions it needs, each with a checkbox and a reason. The proposal comes from rules or from Claude through the gateway; Claude's answer is treated as untrusted and can never grant more than the rules allow.
+- Security profiles (Casual, Developer, Strict, Research, Custom), the Windows folder picker, and a **low-impact mode** for gaming: at most 15% of the processor at below-normal priority.
+
+### 15. Security-reviewed, twice
 Before submitting, I ran a multi-agent security review of my own code: 9 reviewers, and 3 independent skeptics per finding. It confirmed 53 issues, and I fixed them. The biggest:
 - An exempted sandbox could call the dashboard API. The API is now token-authenticated.
 - Write grants let an agent keep its own access after a revoke.
 - The gateway let server-side tools carry data out.
 - Audit-chain hashing was fragile.
+
+A second review covered the new features (items 10 to 14). It confirmed 56 issues. Each fix was checked by a separate reviewer, and every objection was fixed again. The biggest:
+- MCP servers ran inside the agent's own sandbox, so a hijacked agent could read their secrets. They now run in sandboxes of their own.
+- An agent could plant a link in its workspace and get AgentWarden to grant access to another folder. AgentWarden now refuses to follow links.
+- A flood of junk files could push real files out of an Undo checkpoint.
+- The AI spending limit could be exceeded through fallback models and cache writes.
 
 ## Technical approach and how AI is used
 
@@ -87,6 +112,8 @@ Before submitting, I ran a multi-agent security review of my own code: 9 reviewe
 - **Daemon** (`wardend`, Rust + tokio + axum + hyper): REST and live event stream, proxy, AI gateway, approvals, file watcher, sandbox lifecycle.
 - **AI security analyst** (`warden-analyzer`, a separate Rust process): rules, then Claude (`claude-opus-5-5`) with structured JSON output. The prompt treats event data as untrusted, and refusals fall back automatically.
 - **Reference agent** (Node + official Anthropic SDK): a tool-using Claude agent that can only reach the outside through the sandbox pipes.
+- **`warden-bridge`** runs inside the sandbox next to Claude Code: it forwards Claude Code's network and API traffic to the sandbox pipes and answers its tool-check hook. **`warden-mcp`** is the agent's relay to an MCP server, and starts the real server in its own sandbox.
+- **AI is also used to set up protection:** the task-based proposal asks Claude which folders and websites a task needs, then AgentWarden validates every item against fixed rules.
 - **AI is used twice, on purpose:** once as the agent being contained, and once as the defender that explains and responds. The defender runs outside the sandbox and is never controlled by the agent.
 
 ## Real-world impact
@@ -100,6 +127,7 @@ Before submitting, I ran a multi-agent security review of my own code: 9 reviewe
 - Windows is the working platform. The Linux and macOS backends sit behind the same interface but are not built yet, and the dashboard says so.
 - File *reads* outside the granted folders are blocked but not individually logged, because that needs admin-level tracing. HTTPS content is not inspected, by design: only host, port, bytes and timing are recorded.
 - Third-party agents that use their own TCP proxy settings need a one-time admin "loopback exemption".
+- Per-tool checks work for Claude Code. Other command-line agents get folder, network and AI-gateway protection, but no per-tool checks. MCP servers over HTTP are not supported yet.
 
 ## Links
 
