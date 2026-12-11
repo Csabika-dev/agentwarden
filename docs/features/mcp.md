@@ -88,6 +88,10 @@ agent ──stdio──▶ warden-mcp.exe ──stdio──▶ real MCP server  
   size limit of 256 K characters, injection scan) and the agent gets the cleaned
   version. Answers to `tools/list` go through `/warden/mcp/tools` (poisoning
   scan, invalid tool names dropped, rule notes added to descriptions).
+- Once the sandbox is stopped, has exited, is revoked (disconnected) or has AI
+  access off, every tool call is refused ("Blocked by AgentWarden: the sandbox is
+  not running", and similar) and recorded with `by: sandbox_closed`, whatever the
+  rules say. No new approval question reaches you. See [gateway.md](gateway.md).
 - **Fails closed:** if AgentWarden cannot be reached, a tool call is refused
   and an answer that could not be checked is held back. Only the tool list is
   passed on unchanged if the check fails (it carries no data from your PC).
@@ -182,5 +186,10 @@ path when saved. Environment names starting with `WARDEN_` and
   answers the approval cards over the API (allow once, block, always allow),
   resumes the sandbox when the analyst pauses it, and checks what the client saw,
   the audit events, redaction, injection flags, analyzer alerts, the remembered
-  rule, the history API, plain stdio outside the sandbox and the fail-closed
-  path. Use `--analyzer off` if the daemon runs with `--no-analyzer`.
+  rule, the history API and the fail-closed path. It also runs `warden-mcp` over
+  plain stdio outside the sandbox: with the token of a second sandbox that is
+  still running (the allowed call is answered, the rule-blocked call is refused
+  by the rule), then after that sandbox is cut off from the network, and with the
+  first sandbox's token after its agent exited (both times every call is refused
+  because the sandbox is closed). Use `--analyzer off` if the daemon runs with
+  `--no-analyzer`.

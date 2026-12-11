@@ -196,6 +196,10 @@ replaces them. See `docs/API.md` for the rest of the API.
     short redacted excerpt.
   - Nothing that comes from the sandbox can change the tool settings. Only your answers and
     your edits can.
+  - Once a sandbox is stopped, has exited, is revoked (disconnected) or has AI access off, every
+    tool check is answered "no" and no new question reaches you. An answer you give to an older
+    question is then recorded but not applied. If the hook stops waiting, its question is removed
+    from the dashboard. See [gateway.md](gateway.md).
 - **Gateway compatibility.**
   - The AI gateway accepts the `anthropic-beta` values Claude Code sends, for example
     `claude-code-*`, `interleaved-thinking-*`, `context-management-*`, `fine-grained-tool-streaming-*`
