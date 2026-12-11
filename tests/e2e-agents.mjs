@@ -10,12 +10,19 @@
 //   node tests/e2e-agents.mjs claude  --port 7891 --data DIR --claude PATH\claude.exe --project DIR [--answer allow|deny] [--mock-log FILE]
 //   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
 //   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
+//   node tests/e2e-agents.mjs links   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
+//
+// `links` plays a hostile agent that turned its workspace (then its settings folder) into a
+// junction to another folder: the start must be refused, nothing may be granted, written or
+// moved through the junction, and destroying the sandbox must leave the other folder alone.
+// It makes the junctions itself (as you), in a new folder next to --project.
 //
 // `claude` needs an API key configured in the test daemon (any value works with the
 // mock: POST /api/settings/api-key); `nokey` needs none. Each scenario destroys the
 // sandbox it created unless --keep is given. Exit code 0 = every check passed.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const [scenario, ...rest] = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -187,8 +194,51 @@ try {
   }
 }
 
+async function linksScenario() {
+  const claude = opt('--claude', '');
+  const project = opt('--project', '');
+  const other = path.join(path.dirname(project), `${path.basename(project)}-other-${Date.now()}`);
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'keep.txt'), 'belongs to another project');
+  fs.writeFileSync(path.join(other, 'settings.json'), '{}');
+  const junction = (link, target) => execFileSync('cmd.exe', ['/c', 'mklink', '/J', link, target]);
+  const acl = p => execFileSync('icacls.exe', [p]).toString();
+  const sb = await api('POST', '/api/sandboxes', {
+    name: 'e2e links', agent: { kind: 'claude-code', command: claude, task: 'Say hello.', project },
+    grants: [{ path: project, access: 'write' }],
+  });
+  const ws = sb.workspace, sid = sb.identity.sid;
+  console.log(`created sandbox ${sb.id}`);
+  const start = async () => { try { await api('POST', `/api/sandboxes/${sb.id}/start`, {}); return ''; } catch (e) { return e.message; } };
+  try {
+    fs.rmSync(ws, { recursive: true, force: true });
+    junction(ws, other);
+    let err = await start();
+    check(/replaced by a link/.test(err), 'start refused: the workspace is a junction', err.slice(0, 120));
+    check(!acl(other).includes(sid), 'the other folder got no access entry for the sandbox');
+    check(!fs.existsSync(path.join(other, 'task.txt')), 'nothing was written through the junction');
+    const t = (await events(sb.id)).find(e => e.action === 'sandbox.tamper');
+    check(t && t.severity === 'high', 'a high-severity sandbox.tamper event names the path', t && t.resource);
+    fs.rmdirSync(ws);
+    fs.mkdirSync(path.join(ws, 'home'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'tmp'), { recursive: true });
+    junction(path.join(ws, 'home', '.claude'), other);
+    err = await start();
+    check(/\.claude/.test(err) && /replaced by a link/.test(err), 'start refused: the settings folder is a junction');
+    check(fs.existsSync(path.join(other, 'settings.json')), 'no settings file in the other folder was moved aside');
+  } finally {
+    await cleanup(sb.id);
+    if (!flag('--keep')) {
+      check(fs.existsSync(path.join(other, 'keep.txt')), 'destroying the sandbox left the other folder alone');
+      check(!acl(other).includes(sid), 'still no access entry on the other folder');
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  }
+}
+
 try {
   if (scenario === 'claude') await claudeScenario(true);
+  else if (scenario === 'links') await linksScenario();
   else if (scenario === 'nokey') await claudeScenario(false);
   else if (scenario === 'cli') await cliScenario();
   else { console.error(`unknown scenario ${scenario}`); process.exit(2); }

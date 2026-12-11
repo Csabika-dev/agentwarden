@@ -201,15 +201,65 @@ pub fn current_user_sid() -> Result<String> {
 
 // ---------------------------------------------------------------- ACLs
 
+/// Opens `path` itself for reading and changing its permissions. A junction,
+/// mount point or symbolic link at `path` is opened as the link, never as what
+/// it points to. With `check_link`, also returns whether `path` is such a link
+/// (that needs read-attributes access; without it the answer is `false`).
+fn open_no_follow(path: &Path, check_link: bool) -> Result<(H, bool)> {
+    let wp = wide_path_long(path);
+    unsafe {
+        let h = CreateFileW(
+            wp.as_ptr(),
+            READ_CONTROL | WRITE_DAC | if check_link { FILE_READ_ATTRIBUTES } else { 0 },
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            bail!("opening {} to change its permissions failed: {}", path.display(), std::io::Error::last_os_error());
+        }
+        let h = H(h);
+        if !check_link {
+            return Ok((h, false));
+        }
+        let mut info: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed();
+        if GetFileInformationByHandleEx(h.0, FileAttributeTagInfo, &mut info as *mut _ as *mut c_void, std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) == 0 {
+            return Err(last_err(&format!("reading the attributes of {}", path.display())));
+        }
+        Ok((h, info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && is_name_surrogate(info.ReparseTag)))
+    }
+}
+
+/// Reparse points that lead to another name (junctions, mount points, symbolic
+/// links), as opposed to ones that only change how a file is stored (OneDrive
+/// placeholders, deduplicated files), which are the real folder or file.
+fn is_name_surrogate(tag: u32) -> bool {
+    tag & 0x2000_0000 != 0
+}
+
+/// Sets or removes the ACE for `sid` on `path` (inherited by everything below).
+///
+/// `path` is opened without following a reparse point, and the permissions are
+/// changed through that handle. A grant (`SET_ACCESS`/`GRANT_ACCESS`) on a
+/// junction, mount point or symbolic link is refused: the link's target is a
+/// string that can mean something else by the time it is followed (for example a
+/// drive letter that now leads elsewhere), and a sandbox can turn a folder it may
+/// change into such a link. Revoking on a link changes only the link itself.
 fn set_acl(path: &Path, sid: &str, mask: u32, mode: ACCESS_MODE) -> Result<()> {
     let sid = string_to_sid(sid)?;
-    let wp = wide_path_long(path);
+    let granting = mode != REVOKE_ACCESS;
+    let (h, is_link) = open_no_follow(path, granting)?;
+    if is_link {
+        bail!("{} is a link (junction, mount point or symbolic link); AgentWarden does not grant access through links", path.display());
+    }
     unsafe {
         let mut old: *mut ACL = null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        let r = GetNamedSecurityInfoW(wp.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut old, null_mut(), &mut sd);
+        let r = GetSecurityInfo(h.0, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut old, null_mut(), &mut sd);
         if r != 0 {
-            bail!("GetNamedSecurityInfo({}) failed: {}", path.display(), std::io::Error::from_raw_os_error(r as i32));
+            bail!("GetSecurityInfo({}) failed: {}", path.display(), std::io::Error::from_raw_os_error(r as i32));
         }
         let ea = EXPLICIT_ACCESS_W {
             grfAccessPermissions: mask,
@@ -229,11 +279,13 @@ fn set_acl(path: &Path, sid: &str, mask: u32, mode: ACCESS_MODE) -> Result<()> {
             LocalFree(sd as _);
             bail!("SetEntriesInAcl failed: {}", std::io::Error::from_raw_os_error(r as i32));
         }
-        let r = SetNamedSecurityInfoW(wp.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null());
+        // Through the handle: the system still passes inheritable ACEs on to what is
+        // below a folder, the same way SetNamedSecurityInfo does.
+        let r = SetSecurityInfo(h.0, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null());
         LocalFree(new as _);
         LocalFree(sd as _);
         if r != 0 {
-            bail!("SetNamedSecurityInfo({}) failed: {}", path.display(), std::io::Error::from_raw_os_error(r as i32));
+            bail!("SetSecurityInfo({}) failed: {}", path.display(), std::io::Error::from_raw_os_error(r as i32));
         }
     }
     Ok(())
@@ -513,6 +565,21 @@ fn walk_tree(root: &Path, sid_str: &str, remove_sandbox: bool) -> TreeReport {
     rep
 }
 
+/// Whether `path` itself is a link: a junction, mount point or symbolic link
+/// (std reports name-surrogate reparse points as symlinks).
+fn is_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The walk result for a granted path that has become a link: nothing below it
+/// is examined or changed, because that would follow the link.
+fn link_report(path: &Path) -> TreeReport {
+    TreeReport {
+        warnings: vec![format!("{}: is now a link (junction or symbolic link); it was not followed, and what it points to was left unchanged", path.display())],
+        ..Default::default()
+    }
+}
+
 /// Turns a walk into the Isolator result: Err if anything may remain.
 fn tree_result(what: &str, path: &Path, mut errors: Vec<String>, rep: TreeReport) -> Result<AclReport> {
     errors.extend(rep.errors);
@@ -765,6 +832,10 @@ impl Isolator for WindowsIsolator {
         if let Err(e) = set_acl(path, &id.sid, 0, REVOKE_ACCESS) {
             errors.push(format!("{e:#}"));
         }
+        if is_reparse_point(path) {
+            // Replaced by a link since it was granted: never follow it (see set_acl).
+            return tree_result("revoking the sandbox's access to", path, errors, link_report(path));
+        }
         // Then every entry below: leftover sandbox ACEs (older builds granted
         // WRITE_DAC; stale inherited ACEs below protected folders) and objects
         // the sandbox created with permissions of its own choosing.
@@ -776,6 +847,9 @@ impl Isolator for WindowsIsolator {
         match std::fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AclReport::default()),
             _ => {}
+        }
+        if is_reparse_point(path) {
+            return tree_result("resetting sandbox-made permissions in", path, vec![], link_report(path));
         }
         tree_result("resetting sandbox-made permissions in", path, vec![], walk_tree(path, &id.sid, false))
     }
@@ -1491,6 +1565,61 @@ mod tests {
         assert!(!has_explicit_allow(&root, sid.0).unwrap());
         assert!(!has_explicit_allow(&sub, sid.0).unwrap(), "revoke must clean explicit ACEs below the root");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let st = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+        assert!(st.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&st.stdout));
+    }
+
+    /// Whether `sid` has any allow ACE (explicit or inherited) on `path`.
+    fn any_allow(path: &Path, sid: PSID) -> bool {
+        let wp = wide_path_long(path);
+        unsafe {
+            let mut dacl: *mut ACL = null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            assert_eq!(GetNamedSecurityInfoW(wp.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd), 0);
+            let found = aces(dacl).iter().any(|(hdr, _, s)| is_allow(hdr.AceType) && EqualSid(*s, sid) != 0);
+            LocalFree(sd as _);
+            found
+        }
+    }
+
+    #[test]
+    fn grants_never_follow_links() {
+        let base = std::env::temp_dir().join(format!("aw-acl-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("home").join("f.txt"), b"x").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+        let id = Identity { name: "agentwarden.test".into(), sid: "S-1-15-2-11-22-33-44-55-66-78".into() };
+        let sid = string_to_sid(&id.sid).unwrap();
+        let iso = WindowsIsolator::new();
+        // A junction below the granted folder: the inheritable ACE reaches real
+        // children but is not carried through the junction to its target.
+        junction(&root.join("link"), &outside);
+        iso.grant(&id, &root, Access::Write).unwrap();
+        assert!(has_explicit_allow(&root, sid.0).unwrap());
+        assert!(any_allow(&root.join("home").join("f.txt"), sid.0), "children inherit the grant");
+        assert!(!any_allow(&outside, sid.0), "the grant must not follow a junction below the root");
+        assert!(!any_allow(&outside.join("secret.txt"), sid.0));
+        iso.revoke(&id, &root).unwrap();
+        // The granted folder itself replaced by a junction: refused, target untouched.
+        let ws2 = base.join("ws2");
+        junction(&ws2, &outside);
+        let err = iso.grant(&id, &ws2, Access::Write).unwrap_err();
+        assert!(format!("{err:#}").contains("is a link"), "{err:#}");
+        assert!(!any_allow(&outside, sid.0), "a junction at the root must not be followed");
+        // Revoking and repairing a link leave its target alone and say so.
+        let rep = iso.revoke(&id, &ws2).unwrap();
+        assert!(rep.warnings.iter().any(|w| w.contains("not followed")));
+        assert!(iso.repair(&id, &ws2).unwrap().warnings.iter().any(|w| w.contains("not followed")));
+        let _ = std::fs::remove_dir(&ws2);
+        let _ = std::fs::remove_dir(root.join("link"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Previous suspend count of every thread of `pid` (probe: suspend + resume).

@@ -84,6 +84,8 @@ pub fn sentence(e: &Event) -> Option<String> {
                 ("user", false) => "You said no, so it was blocked.".to_string(),
                 ("timeout", _) => "Nobody answered in time, so it was blocked.".to_string(),
                 ("invalid", _) => "The request was malformed, so it was blocked.".to_string(),
+                ("too_large", _) => "It was too large for AgentWarden to check in full, so it was blocked.".to_string(),
+                ("too_long", _) => "The command was too long to show you in full for approval, so it was blocked.".to_string(),
                 ("mcp", _) => "Allowed here; AgentWarden's MCP guard checks MCP tools.".to_string(),
                 (_, true) => format!("Allowed by {why}."),
                 (_, false) => format!("Blocked by {why}."),
@@ -121,7 +123,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "tool.project_drive" => {
             let drive = ds(e, "drive").filter(|d| d.len() == 2 && d.ends_with(':')).unwrap_or_else(|| "a drive letter".into());
             let project = ds(e, "project").map(|p| clip(&p, 200)).unwrap_or_else(|| "the project folder".into());
-            format!("While Claude Code runs, the project folder {project} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. This gives no extra access, and the drive is removed when Claude Code stops.")
+            format!("While Claude Code runs, the project folder {project} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. The sandbox can still open only what its folder permissions allow, and the drive is removed when Claude Code stops.")
         }
         _ => return None,
     })
@@ -177,6 +179,10 @@ mod tests {
         assert!(describe(&e).summary.contains("change the file C:\\p\\a.js. Nobody answered in time"));
         let e = ev("tool", "tool.request", "ok", "hook", json!({"tool": "mcp__files__delete_file", "decided_by": "mcp"}));
         assert!(describe(&e).summary.contains("the \"delete_file\" tool of the \"files\" MCP server"));
+        let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_long"}));
+        assert!(describe(&e).summary.ends_with("too long to show you in full for approval, so it was blocked."));
+        let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_large"}));
+        assert!(describe(&e).summary.contains("too large for AgentWarden to check in full"));
     }
 
     #[test]
@@ -196,6 +202,7 @@ mod tests {
         let e = ev("tool", "tool.project_drive", "ok", "daemon", json!({"drive": "Z:", "project": "C:\\Users\\me\\site"}));
         let h = describe(&e);
         assert!(h.summary.starts_with("While Claude Code runs, the project folder C:\\Users\\me\\site also appears as drive Z:"), "{}", h.summary);
+        assert!(!h.summary.contains("no extra access"), "{}", h.summary);
         assert_eq!(h.tone, "info");
     }
 

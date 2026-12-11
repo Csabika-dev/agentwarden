@@ -385,6 +385,8 @@ impl App {
             "pid": agent.as_ref().map(|a| a.pid()),
             "stats": agent.as_ref().map(|a| a.stats()),
             "usage": m.usage, "snapshots": m.snapshots, "ext": m.ext,
+            // [feature A] the drive letter showing the project while Claude Code runs
+            "agent_drive": crate::agents::project_drive(&m.id).map(|(letter, project)| json!({ "letter": letter, "project": project })),
         })
     }
 }

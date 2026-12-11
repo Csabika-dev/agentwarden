@@ -427,6 +427,10 @@ fn sentence(e: &Event) -> String {
         "sandbox.snapshot" => format!("{who} saved a snapshot of the agent's workspace."),
         "sandbox.restore" => format!("{who} restored the agent's workspace from a snapshot."),
         "sandbox.destroy" => format!("{who} deleted the sandbox and removed all of its permissions."),
+        "sandbox.tamper" => format!(
+            "AgentWarden did not start the agent: {} was replaced by a link to another place, which could be used to reach folders this sandbox was never given. Nothing was done through the link. Remove the link or delete the sandbox.",
+            if res.is_empty() { "a folder of this sandbox".to_string() } else { short_path(&res) }
+        ),
         // ---- analyzer
         "alert.raised" => {
             let title = ds(e, "title").unwrap_or_else(|| res.clone());
@@ -514,5 +518,15 @@ mod tests {
         e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("whoami.exe".into()), cmdline: None });
         e.details = json!({"exit_code": 5});
         assert!(describe(&e).summary.contains("denied"));
+    }
+
+    #[test]
+    fn workspace_link_refused() {
+        let mut e = ev("sandbox.tamper");
+        e.resource = Some(r"C:\data\sandboxes\abc\workspace".into());
+        e.severity = Severity::High;
+        let h = describe(&e);
+        assert!(h.summary.starts_with("AgentWarden did not start the agent:") && h.summary.contains("workspace") && h.summary.contains("Nothing was done through the link"), "{}", h.summary);
+        assert_eq!(h.tone, "danger");
     }
 }

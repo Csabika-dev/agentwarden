@@ -130,7 +130,8 @@
   }
   async function load(id) {
     const s = entry(id);
-    if (s.loaded || s.loading) return s.loading;
+    if (s.loaded) return Promise.resolve(s);
+    if (s.loading) return s.loading;
     s.loading = (async () => {
       try {
         const evs = await api('GET', `/api/events?${AW.qs({ sandbox: id, category: 'tool', limit: 1000 })}`);
@@ -152,7 +153,15 @@
     if (e.category !== 'tool') return;
     const s = store.get(e.sandbox_id);
     addEvent(s, e);
-    if (e.action === 'tool.rule_added' || e.action === 'tool.policy') loadPolicy(e.sandbox_id).then(() => { const v = AW.S; if (v.selectedId === e.sandbox_id) { drawRulesFor(e.sandbox_id); AW.updateMounted(); } });
+    if (e.action === 'tool.rule_added' || e.action === 'tool.policy') {
+      // A rule changed outside the editor (an "Always" answer, or a save elsewhere). A
+      // draft without edits is dropped, whichever sandbox is on screen; a draft with
+      // edits takes in the new rule, so it is shown and kept by Save.
+      const d = drafts.get(e.sandbox_id);
+      if (d && !d.dirty) drafts.delete(e.sandbox_id);
+      else if (d && e.action === 'tool.rule_added') mergeRule(d, e.details || {});
+      loadPolicy(e.sandbox_id).then(() => { const v = AW.S; if (v.selectedId === e.sandbox_id) { drawRulesFor(e.sandbox_id); AW.updateMounted(); } });
+    }
     else if (AW.S.view === 'sandbox' && AW.S.selectedId === e.sandbox_id) AW.updateMounted();
   });
 
@@ -161,7 +170,8 @@
     if (!c.req) return h('span', { class: 'badge' }, 'Not recorded');
     const dt = c.req.details || {}, ok = c.req.result === 'ok';
     const who = { user: ok ? 'You allowed it' : 'You blocked it', timeout: 'No answer: blocked', tool_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule',
-      command_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule', default: ok ? 'Allowed (tool settings)' : 'Blocked (tool settings)', mcp: 'Allowed (MCP guard checks it)', invalid: 'Blocked: malformed' }[dt.decided_by] || (ok ? 'Allowed' : 'Blocked');
+      command_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule', default: ok ? 'Allowed (tool settings)' : 'Blocked (tool settings)', mcp: 'Allowed (MCP guard checks it)', invalid: 'Blocked: malformed',
+      too_large: 'Blocked: too large to check', too_long: 'Blocked: too long to show you' }[dt.decided_by] || (ok ? 'Allowed' : 'Blocked');
     return h('span', { class: 'badge ' + (ok ? 'res-ok' : 'res-blocked'), title: dt.why || '' }, who);
   }
   function resultCell(c) {
@@ -195,19 +205,38 @@
   // Rules editor. Works on a draft copy; saved with PUT /api/sandboxes/{id}/tools.
   const drafts = new Map();
   let rulesEl = null;
+  // Each draft remembers the rules it started from ("base"), so Save sends only the
+  // user's own edits on top of the rules as they are on the server at that moment.
   function draftFor(id) {
     const s = entry(id);
     if (!drafts.has(id) && s.policy) {
       const p = s.policy.policy || {};
-      drafts.set(id, { preset: p.preset || 'auto', tools: Object.assign({}, p.tools || {}), commands: Object.assign({}, p.commands || {}), dirty: false, newKind: 'command', newName: '', newRule: 'allow', err: '' });
+      const base = { preset: p.preset || 'auto', tools: Object.assign({}, p.tools || {}), commands: Object.assign({}, p.commands || {}) };
+      drafts.set(id, { preset: base.preset, tools: Object.assign({}, base.tools), commands: Object.assign({}, base.commands), base, dirty: false, newKind: 'command', newName: '', newRule: 'allow', err: '' });
     }
     return drafts.get(id);
+  }
+  // A rule added from an approval while the user edits: shown in the draft unless the
+  // user has changed that same entry.
+  function mergeRule(d, dt) {
+    const map = dt.scope === 'command' ? 'commands' : dt.scope === 'tool' ? 'tools' : null;
+    if (!map || typeof dt.key !== 'string' || !['allow', 'ask', 'block'].includes(dt.rule)) return;
+    if (d[map][dt.key] === d.base[map][dt.key]) d[map][dt.key] = dt.rule;
+    d.base[map][dt.key] = dt.rule;
+  }
+  // The user's edits (draft against its base) applied to the current rules `now`.
+  function applyEdits(base, mine, now) {
+    const out = Object.assign({}, now || {});
+    for (const k of new Set([...Object.keys(base), ...Object.keys(mine)])) {
+      if (!(k in mine)) { if (k in base && out[k] === base[k]) delete out[k]; } // removed by the user (unless changed since)
+      else if (mine[k] !== base[k]) out[k] = mine[k];                           // added or changed by the user
+    }
+    return out;
   }
   function drawRulesFor(id) {
     if (!rulesEl || !rulesEl.isConnected || AW.S.selectedId !== id) return;
     const d = drafts.get(id);
-    if (d && d.dirty) return; // keep the user's unsaved edits
-    drafts.delete(id);
+    if (!(d && d.dirty)) drafts.delete(id); // unsaved edits are kept (and redrawn)
     slot(rulesEl, 'rules', rulesCard(AW.sbById(id)));
   }
   function redraw(sb) { if (rulesEl) slot(rulesEl, 'rules', rulesCard(sb)); }
@@ -238,8 +267,14 @@
       d.newName = ''; d.err = ''; touch();
     };
     const save = async () => {
-      const body = { preset: d.preset === 'auto' ? null : d.preset, tools: d.tools, commands: d.commands };
-      const r = await act('save the tool rules', () => api('PUT', `/api/sandboxes/${enc(sb.id)}/tools`, body), 'Tool rules saved');
+      // Read the rules again first: an approval answered with "Always" may have added
+      // one since this draft was made, and a plain PUT would drop it.
+      const r = await act('save the tool rules', async () => {
+        const now = (await api('GET', `/api/sandboxes/${enc(sb.id)}/tools`)).policy || {};
+        const preset = d.preset !== d.base.preset ? d.preset : (now.preset || 'auto');
+        const body = { preset: preset === 'auto' ? null : preset, tools: applyEdits(d.base.tools, d.tools, now.tools), commands: applyEdits(d.base.commands, d.commands, now.commands) };
+        return api('PUT', `/api/sandboxes/${enc(sb.id)}/tools`, body);
+      }, 'Tool rules saved');
       if (r) { s.policy = r; drafts.delete(sb.id); redraw(sb); }
     };
     return card('Tool rules', 'lock', d.dirty ? h('span', { class: 'badge res-pending' }, 'Unsaved changes') : null,
@@ -293,12 +328,16 @@
       }
       el.append(h('div', { class: 'stack' }, slotDiv('calls'), slotDiv('rules')));
       rulesEl = el;
-      load(sb.id).then(() => { if (AW.S.selectedId === sb.id) slot(el, 'rules', rulesCard(sb)); });
       slot(el, 'rules', rulesCard(sb));
+      load(sb.id).then(() => { if (AW.S.selectedId === sb.id && el.isConnected) slot(el, 'rules', rulesCard(sb)); });
     },
     update(el, sb) {
       if (!isClaude(sb)) return;
       const s = entry(sb.id);
+      // The rules card is drawn on mount and when rules change; draw it here too if it
+      // is missing, so one failed drawing cannot hide the editor.
+      const rs = el.querySelector('[data-slot="rules"]');
+      if (rs && !rs.firstChild) slot(el, 'rules', rulesCard(sb));
       const pending = AW.S.approvals.filter(a => a.kind === 'tool' && a.sandbox_id === sb.id).length;
       const calls = [...s.calls.values()];
       const blocked = calls.filter(c => c.req && c.req.result !== 'ok').length;
@@ -336,4 +375,24 @@
         h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { AW.S.view = 'system'; AW.renderChrome(); AW.remount(); } }, 'Open Settings'), ' and add your key. Claude Code never sees it; AgentWarden adds it on the way out.') : null,
       claude && !a.task ? h('p', { class: 'faint' }, 'Claude Code needs a task: give one when you start it.') : null);
   });
+
+  // ------------------------------------------------------------ approval card
+  // A tool approval shows the request in full, not cut short: for a command, exactly
+  // the command that will run (secrets hidden). AgentWarden blocks a command that is
+  // too long to show instead of asking about it.
+  AW.hooks.approvalKinds.tool = (a, decide) => {
+    const detail = String(a.detail || '');
+    return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
+      icon('approval'),
+      h('div', { class: 'what' },
+        h('div', {}, h('span', { class: 'muted' }, `${AW.sbName(a.sandbox_id)} wants to `), h('strong', {}, a.title || 'use a tool')),
+        detail ? h('pre', { class: 'ap-detail', tabindex: '0', 'aria-label': 'The full request' }, detail) : null,
+        detail.length > 300 || detail.split('\n').length > 6 ? h('div', { class: 'faint', style: 'font-size:12px' }, 'Long request: scroll inside the box and read all of it before you answer.') : null,
+        h('div', { class: 'ttl', 'data-ttl': '' }, '')),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
+        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow') : null,
+        h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
+        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, onclick: () => decide(a, false, true) }, 'Always block') : null));
+  };
 })();
