@@ -1124,19 +1124,18 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 .and_then(|x| x.as_array())
                 .map(|a| a.iter().filter_map(|x| x.get("excerpt").and_then(|e| e.as_str())).take(MAX_EXCERPTS).map(|e| head_tail(e, 240)).collect())
                 .unwrap_or_default();
-            let what = if place == "tool_description" { "the description of" } else { "an answer from" };
+            let target = match place.as_str() {
+                "tool_description" => format!("the description of the MCP tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
+                "server_instructions" => format!("the instructions the MCP server {} gives the AI", trunc(&server, 60)),
+                "prompt_description" | "resource_description" => format!("a {} description of the MCP server {}", if place == "prompt_description" { "prompt" } else { "resource" }, trunc(&server, 60)),
+                _ => format!("an answer from the MCP tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
+            };
             out.push(
                 Finding::new(
                     sb,
                     "mcp_injection",
                     ev.severity.max(Severity::Medium),
-                    format!(
-                        "Text that looks like instructions for the AI in {what} the MCP tool {}/{} (signals: {}).{}",
-                        trunc(&server, 60),
-                        trunc(&tool, 80),
-                        trunc(&kinds.join(", "), 200),
-                        matched_text(&excerpts)
-                    ),
+                    format!("Text that looks like instructions for the AI in {target} (signals: {}).{}", trunc(&kinds.join(", "), 200), matched_text(&excerpts)),
                     vec![seq],
                 )
                 .with_key(format!("{}|{}|{}|{}", server, tool, place, kinds.join(",")))

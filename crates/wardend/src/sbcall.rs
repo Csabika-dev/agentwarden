@@ -50,7 +50,7 @@ fn plain_name(v: Option<&Value>) -> Option<String> {
 }
 
 /// The refusal for a decision request from a closed sandbox, or None to dispatch normally.
-fn refuse_if_closed(app: &AppRef, sb: &Arc<Sandbox>, area: &str, sub: &str, v: &Value) -> Option<(StatusCode, Value)> {
+pub(crate) fn refuse_if_closed(app: &AppRef, sb: &Arc<Sandbox>, area: &str, sub: &str, v: &Value) -> Option<(StatusCode, Value)> {
     let decision = match (area, sub) {
         ("agent", "hook") => v.get("event").and_then(Value::as_str) == Some("PreToolUse"),
         ("mcp", "check") => true,

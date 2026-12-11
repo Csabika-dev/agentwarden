@@ -97,12 +97,18 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     let id = warden_core::short_id();
     let dir = app.data.join("sandboxes").join(&id);
     let ws = dir.join("workspace");
-    for d in ["home", "tmp"] {
-        std::fs::create_dir_all(ws.join(d))?;
-    }
     let mut grants = vec![];
     for g in &req.grants {
         grants.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
+    }
+    if let Some(mp) = req.mcp.as_ref() {
+        // [mcp] a server whose program, files or folders the agent may change is refused.
+        let mut writable = vec![ws.clone()];
+        writable.extend(grants.iter().filter(|g| g.access == Access::Write).map(|g| g.path.clone()));
+        crate::mcp::check_writable(mp, &writable)?;
+    }
+    for d in ["home", "tmp"] {
+        std::fs::create_dir_all(ws.join(d))?;
     }
     crate::agents::validate_agent(app, &mut req.agent)?;
     let kind = req.agent.kind.as_str();
@@ -116,7 +122,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     }
     crate::agents::grant_runtime(app, &identity, &req.agent)?;
     if let Some(mp) = req.mcp.as_ref() {
-        crate::mcp::grant_runtime(app, &identity, mp)?;
+        crate::mcp::grant_runtime(app, &identity, mp, &grants)?;
     }
     let mut agent = req.agent.clone();
     if agent.model.is_empty() {
@@ -139,6 +145,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         ext: crate::state::SandboxExt {
             tools: req.tools.unwrap_or_default(),
             mcp: req.mcp.unwrap_or_default(),
+            mcp_revoked: false,
             changes: Default::default(),
             profile: req.profile.unwrap_or_default(),
         },
@@ -280,7 +287,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         app.iso.grant(&m.identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
     }
     crate::agents::grant_runtime(app, &m.identity, &m.agent)?;
-    crate::mcp::grant_runtime(app, &m.identity, &m.ext.mcp)?;
+    crate::mcp::grant_runtime(app, &m.identity, &m.ext.mcp, &m.grants)?;
     std::fs::write(ws.join("task.txt"), &m.agent.task)?;
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let node = app.node.clone().or_else(|| find_in_path("node.exe"));
@@ -370,6 +377,13 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
+    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
+    let mut logged = serde_json::Value::String(cmdline);
+    crate::gateway::redact(&mut logged, &mut Default::default());
+    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
+    if m.gateway_token.len() >= 8 {
+        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
+    }
     app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission("appcontainer:no-capabilities")
         .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
     Ok(())
@@ -459,10 +473,17 @@ pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
 pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     crate::asks::cancel_for(app, &sb.id, "the sandbox's permissions were revoked");
     let (identity, grants) = {
-        let m = sb.meta.read().unwrap();
+        let mut m = sb.meta.write().unwrap();
+        // [mcp] set first, so no MCP server is prepared or started from now on.
+        m.ext.mcp_revoked = true;
         (m.identity.clone(), m.grants.clone())
     };
     let mut errors = vec![];
+    // [mcp] the MCP servers hold folder access of their own (their own sandbox
+    // identities): stop them, close the agent's connection points to them, and
+    // take that access back. They stay off until the user turns them back on.
+    let mcp_errors = crate::mcp::host::release(app, &sb.id, &sb.dir);
+    errors.extend(mcp_errors.iter().map(|e| format!("MCP server access: {e}")));
     let (mut revoked, mut still_granted, mut acl) = (vec![], vec![], vec![]);
     for g in &grants {
         match app.iso.revoke(&identity, &g.path) {
@@ -491,13 +512,13 @@ pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     app.record(Draft::new("control", "sandbox.revoke", "user").sandbox(&sb.id)
         .result(if errors.is_empty() { "ok" } else { "error" })
         .severity(if errors.is_empty() && !tampered { Severity::Medium } else { Severity::High })
-        .details(json!({ "revoked_grants": revoked, "still_granted": still_granted, "network": "disconnected", "ai_api": "disabled", "errors": errors,
+        .details(json!({ "revoked_grants": revoked, "still_granted": still_granted, "network": "disconnected", "ai_api": "disabled", "mcp_servers": "stopped and switched off", "errors": errors,
             "permissions": acl,
             "permissions_note": if tampered { "the sandbox had created files or folders with permissions of its own (see permissions.repaired); they were reset to inherit from their folder" } else { "" },
             "note": "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop." })));
     start_fs_watch(app, sb);
     if !errors.is_empty() {
-        bail!("network and AI access were cut, but some folder permissions could not be fully revoked and are still listed as granted: {}", errors.join("; "));
+        bail!("network and AI access were cut and MCP servers were stopped, but some folder permissions could not be fully revoked: {}", errors.join("; "));
     }
     Ok(())
 }
@@ -556,6 +577,7 @@ pub fn update_policy(app: &AppRef, sb: &Arc<Sandbox>, mut req: PolicyReq) -> Res
             app.record(Draft::new("policy", "policy.update_failed", "user").sandbox(&sb.id).result("error").severity(Severity::Medium)
                 .details(json!({ "grants_now_applied": actual, "requested": validated, "error": format!("{e:#}"), "permissions": acl })));
             start_fs_watch(app, sb);
+            crate::mcp::grants_changed(app, sb);
             return Err(e);
         }
     }
@@ -578,6 +600,8 @@ pub fn update_policy(app: &AppRef, sb: &Arc<Sandbox>, mut req: PolicyReq) -> Res
     // grants changed => refresh watcher roots
     if req.grants.is_some() {
         start_fs_watch(app, sb);
+        // [mcp] servers whose files the agent may now change are stopped.
+        crate::mcp::grants_changed(app, sb);
     }
     Ok(())
 }
@@ -765,6 +789,8 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     }
     // [feature A] programs the agent was allowed to run (claude.exe, warden-bridge.exe, ...).
     revoke_errors.extend(crate::agents::release_runtime(app, &m.identity, &m.agent));
+    // [mcp] the MCP servers' own sandboxes and what they (and the agent's relay) were given.
+    revoke_errors.extend(crate::mcp::release_runtime(app, &m.identity, &m.ext.mcp, &m.grants, &sb.id, &sb.dir));
     // give the job a moment to die before touching its files
     std::thread::sleep(Duration::from_millis(300));
     let mut cleanup_errors = vec![];
