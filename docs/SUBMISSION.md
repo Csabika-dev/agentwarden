@@ -104,5 +104,5 @@ Before submitting, I ran a multi-agent security review of my own code: 9 reviewe
 ## Links
 
 - Demo video: _(YouTube/Vimeo link)_
-- Code: _(GitHub link)_
+- Code: https://github.com/Csabika-dev/agentwarden
 - Architecture diagram: `docs/architecture.svg`
