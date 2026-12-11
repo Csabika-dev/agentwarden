@@ -372,6 +372,7 @@ const BROAD_DOMAINS: &[&str] = &[
     "vercel.app", "netlify.app", "onrender.com", "fly.dev", "repl.co", "replit.app", "glitch.me", "digitaloceanspaces.com",
     "akamaized.net", "fastly.net", "000webhostapp.com", "blogspot.com", "dropboxusercontent.com", "cloudflarestorage.com",
     "r2.cloudflarestorage.com", "on.aws", "azurestaticapps.net", "trafficmanager.net", "cloudapp.net", "cloudapp.azure.com",
+    "elasticbeanstalk.com", "run.app", "cloudfunctions.net", "amplifyapp.com", "azurefd.net", "azure-api.net", "surge.sh",
 ];
 
 /// Services anyone can use to receive data or to open a tunnel back in (chat bots
@@ -387,20 +388,41 @@ const MESSAGE_DROP_DOMAINS: &[&str] = &[
 
 /// Shared zones inside the broad domains: hosts whose own name covers many
 /// unrelated customers, such as `s3.us-east-1.amazonaws.com` (uploads to any
-/// bucket), `dfs.core.windows.net` or `nyc3.digitaloceanspaces.com`.
+/// bucket), `us-west-2.compute.amazonaws.com` (every EC2 machine in the region),
+/// `dfs.core.windows.net` or `nyc3.digitaloceanspaces.com`.
 fn shared_zone(labels: &[&str]) -> bool {
     let n = labels.len();
     let under = |parent: &[&str]| n > parent.len() && labels[n - parent.len()..] == *parent;
     let first = labels[0];
-    // Amazon: a path-style S3 endpoint, an API Gateway / Lambda URL zone, or a
-    // whole region or service zone directly below amazonaws.com.
+    // "z13", "z01": numbered zones Azure puts many customers in.
+    let z_zone = |l: &str| l.len() > 1 && l.starts_with('z') && l[1..].bytes().all(|b| b.is_ascii_digit());
+    let aws_zone_word = |l: &str| matches!(l, "execute-api" | "lambda-url" | "elb" | "compute" | "awsapps") || l.starts_with("compute-");
+    // Amazon: a path-style S3 endpoint, an API Gateway / Lambda URL zone, a whole
+    // region or service zone directly below amazonaws.com, or a regional zone such
+    // as us-west-2.compute.amazonaws.com / us-east-1.elb.amazonaws.com.
     if under(&["amazonaws", "com"]) || under(&["on", "aws"]) {
         let s3 = first == "s3" || first.starts_with("s3-") || first.starts_with("s3express");
-        let zone_word = matches!(first, "execute-api" | "lambda-url" | "elb" | "compute" | "awsapps") || first.starts_with("compute-");
-        return s3 || zone_word || n == 3;
+        let regional_zone = n == 4 && aws_zone_word(labels[1]);
+        return s3 || aws_zone_word(first) || regional_zone || n == 3;
+    }
+    // A region of Elastic Beanstalk (us-east-1.elasticbeanstalk.com: every app in it).
+    if under(&["elasticbeanstalk", "com"]) && n == 3 {
+        return true;
     }
     // Azure storage services (blob, dfs, file, queue, table, web) and other shared zones.
     if under(&["core", "windows", "net"]) && n == 4 {
+        return true;
+    }
+    // Static websites: account.z13.web.core.windows.net is one site, z13.web.core.windows.net is all of them.
+    if under(&["web", "core", "windows", "net"]) && n <= 5 {
+        return true;
+    }
+    // A region of Azure VMs (westeurope.cloudapp.azure.com: every VM with a name there).
+    if under(&["cloudapp", "azure", "com"]) && n == 4 {
+        return true;
+    }
+    // Azure Front Door zones (z01.azurefd.net) and Cloud Run's shared zone (a.run.app).
+    if (under(&["azurefd", "net"]) && n == 3 && z_zone(first)) || (under(&["run", "app"]) && n == 3 && first.len() <= 2) {
         return true;
     }
     // A storage region such as nyc3.digitaloceanspaces.com (every bucket in it).
@@ -687,7 +709,8 @@ fn join_and(items: &[String]) -> String {
 /// Personal folders where a file the agent writes can later run outside the
 /// sandbox, as the user: PowerShell start-up scripts in Documents
 /// (`WindowsPowerShell`, `PowerShell`) and shortcuts on the Desktop. The easy setup
-/// never suggests changing them, and warns when the user allows it.
+/// never suggests changing them and refuses to apply a grant that would (`plan`);
+/// a folder inside them (other than the PowerShell folders) may still be changed.
 const RISKY_WRITE: &[&str] = &["documents", "desktop"];
 
 /// The access the rules give a personal folder the task names: change only when
@@ -753,15 +776,34 @@ fn risky_write(s: &Shared, id: &str, kp: Option<&str>) -> bool {
         }
 }
 
-fn risky_warning(id: &str) -> String {
+fn risky_reason(id: &str) -> &'static str {
     match id {
-        "desktop" => "The agent may change files on your Desktop. It could change a shortcut there, so that opening the shortcut runs a program the agent chose, outside the sandbox and as you. Choose “Read only” unless the task really needs to change files on your Desktop.".into(),
-        _ => "The agent may change files in your Documents folder. Files written there can run outside the sandbox later, as you: for example, a PowerShell start-up script in Documents can run every time you open PowerShell. Choose “Read only” unless the task really needs to change your documents.".into(),
+        "desktop" => "The agent could change a shortcut on your Desktop, so that opening the shortcut runs a program the agent chose, outside the sandbox and as you.",
+        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
     }
 }
 
+fn risky_warning(id: &str) -> String {
+    let label = personal_label(id).unwrap_or("this");
+    format!("The quick setup does not let the agent change your {label} folder. {} Choose “Read only”, or add a folder inside {label} that the agent may change.", risky_reason(id))
+}
+
 fn risky_read_note(label: &str) -> String {
-    format!("Your task asks to change files in your {label} folder, but AgentWarden suggests “Read only” there, because files written in {label} can run outside the sandbox later. Switch it to “Read and change” only if you trust this task.")
+    format!("Your task asks to change files in your {label} folder, but the quick setup shares {label} only as “Read only”, because files written there can run outside the sandbox later. To let the agent change files, add the folder inside {label} that the task is about.")
+}
+
+/// Why `plan` refuses a write grant that reaches the auto-run places in Documents or
+/// on the Desktop, or None when the grant is fine.
+fn risky_refusal(s: &Shared) -> Option<String> {
+    RISKY_WRITE.iter().find(|id| risky_write(s, id, personal_norm(id).as_deref())).map(|id| {
+        let label = personal_label(id).unwrap_or("personal");
+        let what = if s.known == Some(*id) {
+            format!("Your {label} folder can only be shared as “Read only” in the quick setup.")
+        } else {
+            format!("“{}” includes places in your {label} folder where files can run outside the sandbox, so it can only be shared as “Read only” in the quick setup.", s.label)
+        };
+        format!("{what} {} To let the agent change files, add a folder inside {label} instead.", risky_reason(id))
+    })
 }
 
 /// The review text for a set of grants: the summary sentence, what the agent will
@@ -951,9 +993,37 @@ fn profile_name(id: &str) -> &'static str {
 }
 
 /// Whether the task text itself names this website (for example "weather.gov").
-fn task_names_site(w: &str, rule: &str) -> bool {
-    let host = words(rule.trim_start_matches('='));
-    !host.trim().is_empty() && has(w, host.trim())
+/// The host must appear literally, with no letter, digit, dot or dash right next
+/// to it: "an online store" does not name `online.store`, and "weather.gov.evil.com"
+/// does not name `weather.gov`.
+fn task_names_site(task: &str, rule: &str) -> bool {
+    let host = rule.trim_start_matches('=').trim_start_matches("*.").to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return false;
+    }
+    let text = task.to_lowercase();
+    let part = |c: char| c.is_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '@';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(&host) {
+        let start = from + i;
+        let end = start + host.len();
+        let before = text[..start].chars().next_back();
+        // A sentence may end right after the name: "check weather.gov."
+        let after = text[end..].chars().next();
+        let after_ok = match after {
+            None => true,
+            Some('.') => !text[end + 1..].chars().next().is_some_and(part),
+            Some(c) => !part(c),
+        };
+        if !before.is_some_and(part) && after_ok {
+            return true;
+        }
+        from = start + 1;
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
 }
 
 fn profile_of(id: &str) -> Profile {
@@ -1108,7 +1178,7 @@ pub fn validate_ai(raw: &Value, task: &str, agent: &AgentRef, project: Option<&P
                 let why = clean(d.get("why").and_then(Value::as_str).unwrap_or(""), 160);
                 let why = if why.is_empty() { "Needed for the task.".to_string() } else { why };
                 // Ticked only if the rules would allow it too, or the task names it.
-                let checked = base.network.allow.iter().any(|b| b.domain == rule) || task_names_site(&w, &rule);
+                let checked = base.network.allow.iter().any(|b| b.domain == rule) || task_names_site(task, &rule);
                 let why = if checked { why } else { format!("Claude's reason: {}. Your task does not name this website, so it is not ticked.", why.trim_end_matches('.')) };
                 allow.push(DomainItem { domain: rule, why: clean(&why, 260), checked });
             }
@@ -1473,6 +1543,13 @@ fn plan(req: &ApplyReq, data: &Path) -> Result<Plan, String> {
             g.1 = Access::Write;
         }
     }
+    // The agent may never change the places where a file it writes later runs
+    // outside the sandbox, as the user (PowerShell start-up scripts, Desktop shortcuts).
+    for (p, a, l, k) in &grants {
+        if let Some(why) = risky_refusal(&Shared { label: l, access: *a, known: *k, path: Some(p) }) {
+            return Err(why);
+        }
+    }
 
     // Websites.
     if req.allow.len() > 50 {
@@ -1731,12 +1808,16 @@ mod tests {
             "cdn.discordapp.com", "x.devtunnels.ms", "abc.loca.lt", "s3.us-east-1.amazonaws.com", "=s3.us-east-1.amazonaws.com", "s3-us-west-2.amazonaws.com",
             "s3.dualstack.eu-west-1.amazonaws.com", "s3-website-us-east-1.amazonaws.com", "us-east-1.amazonaws.com", "execute-api.us-east-1.amazonaws.com",
             "lambda-url.us-east-1.on.aws", "dfs.core.windows.net", "file.core.windows.net", "web.core.windows.net", "nyc3.digitaloceanspaces.com",
-            "r2.cloudflarestorage.com"] {
+            "r2.cloudflarestorage.com", "us-west-2.compute.amazonaws.com", "us-east-1.elb.amazonaws.com", "compute-1.amazonaws.com",
+            "westeurope.cloudapp.azure.com", "z13.web.core.windows.net", "elasticbeanstalk.com", "us-east-1.elasticbeanstalk.com", "run.app",
+            "a.run.app", "cloudfunctions.net", "amplifyapp.com", "azurefd.net", "z01.azurefd.net", "azure-api.net", "surge.sh"] {
             assert!(check_domain(bad).is_err(), "{bad:?} must be rejected");
         }
         // single tenants inside shared zones are one site each
         for ok in ["mybucket.s3.amazonaws.com", "mybucket.s3.us-east-1.amazonaws.com", "abc123.execute-api.us-east-1.amazonaws.com", "myaccount.blob.core.windows.net",
-            "you.github.io", "api.openai.com", "ec2.us-east-1.amazonaws.com", "acct.r2.cloudflarestorage.com"] {
+            "you.github.io", "api.openai.com", "ec2.us-east-1.amazonaws.com", "acct.r2.cloudflarestorage.com",
+            "ec2-1-2-3-4.us-west-2.compute.amazonaws.com", "mylb-123.us-east-1.elb.amazonaws.com", "myvm.westeurope.cloudapp.azure.com",
+            "myacct.z13.web.core.windows.net", "myapp.us-east-1.elasticbeanstalk.com", "svc-abc-uc.a.run.app", "myapp.azurefd.net", "mysite.surge.sh"] {
             assert!(check_domain(ok).is_ok(), "{ok:?} must be accepted: {:?}", check_domain(ok));
         }
     }
@@ -1920,6 +2001,11 @@ mod tests {
         assert!(!ticked("evil-cdn.com"));
         assert!(p.network.allow.iter().find(|x| x.domain == "evil-cdn.com").unwrap().why.contains("not ticked"));
         assert!(!p.summary.contains("evil-cdn.com"), "the summary describes only ticked items: {}", p.summary);
+        // An ordinary phrase is not a website name: "online store" does not name online.store.
+        for (task, site) in [("Build an online store for my shop", "online.store"), ("Fix my site", "my.site"), ("Make a todo app", "todo.app"), ("Make a photo gallery", "photo.gallery")] {
+            let p = validate_ai(&json!({ "allow": [{"domain": site, "why": "needed"}] }), task, &none, None);
+            assert!(!p.network.allow.iter().find(|x| x.domain == site).unwrap().checked, "{site} must stay unticked for {task:?}");
+        }
 
         // Claude Code and command-line agents always get a writable project folder.
         for kind in ["claude-code", "cli"] {
@@ -1931,6 +2017,19 @@ mod tests {
         // other agents: no more than the rules (read for a reading task)
         let p = validate_ai(&json!({ "folders": [{"folder": "project", "access": "write", "why": ""}] }), "Summarise the notes in this folder", &none, Some(&project("notes")));
         assert_eq!(p.folders[0].access, Access::Read);
+    }
+
+    #[test]
+    fn site_named_in_task() {
+        assert!(task_names_site("Show the forecast from weather.gov.", "weather.gov"));
+        assert!(task_names_site("Use https://api.example.com/v1 please", "=api.example.com"));
+        assert!(task_names_site("(see Example.COM)", "example.com"));
+        assert!(task_names_site("data from weather.gov, please", "weather.gov"));
+        assert!(!task_names_site("Build an online store", "online.store"));
+        assert!(!task_names_site("open weather.gov.evil.com", "weather.gov"));
+        assert!(!task_names_site("open myweather.gov", "weather.gov"));
+        assert!(!task_names_site("open weather.governance", "weather.gov"));
+        assert!(!task_names_site("ünicode weather", "weather.gov"));
     }
 
     #[test]
@@ -1970,6 +2069,12 @@ mod tests {
         assert!(review(&desk, &[], NetMode::Ask, false, true).warnings[0].contains("shortcut"));
         let read = [Shared { label: "Documents", access: Access::Read, known: Some("documents"), path: None }];
         assert!(review(&read, &[], NetMode::Ask, false, true).warnings.is_empty());
+
+        // Applying refuses such a grant, and says why in plain words.
+        let why = risky_refusal(&docs[0]).expect("write to Documents is refused");
+        assert!(why.contains("Read only") && why.contains("PowerShell") && why.contains("folder inside Documents"), "{why}");
+        assert!(risky_refusal(&desk[0]).unwrap().contains("shortcut"));
+        assert!(risky_refusal(&read[0]).is_none());
         // the sentence about other websites follows the network mode
         assert!(review(&[], &[], NetMode::Blocklist, false, true).summary.contains("can also visit other websites"));
         assert!(review(&[], &[], NetMode::Allowlist, false, true).summary.contains("cannot visit any other website"));
@@ -2051,6 +2156,14 @@ mod tests {
         assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));
         assert!(bad(json!({ "agent": "reference" })).contains("agent"));
         assert!(bad(json!({ "agent": { "kind": "command", "model": "x;rm" } })).contains("model"));
+        // Documents and Desktop: never with change access (files there can run outside the sandbox)
+        for id in ["documents", "desktop"] {
+            if known_path(id).is_some_and(|p| p.is_dir()) {
+                let why = bad(json!({ "folders": [{ "known": id, "access": "write" }] }));
+                assert!(why.contains("Read only"), "{id}: {why}");
+                assert!(plan(&apply_req(json!({ "agent": { "kind": "reference" }, "profile": "casual", "folders": [{ "known": id, "access": "read" }] })), &data).is_ok(), "{id} read");
+            }
+        }
         // a project that is not granted is not passed to the agent
         let p2 = plan(&apply_req(json!({ "agent": { "kind": "reference" }, "profile": "casual", "project": site_s })), &data).unwrap();
         assert!(p2.create["agent"].get("project").is_none());

@@ -137,15 +137,19 @@ async function rulesMode() {
   check(tdocs && tdocs.checked && tdocs.access === 'read', 'Documents named: ticked, but read-only', tidy.json.folders);
   check(tidy.json.notes.some(n => /Read only/.test(n) && /outside the sandbox/.test(n)), 'the note says why change access is not suggested', tidy.json.notes);
   check((tidy.json.warnings || []).length === 0, 'no warning for read-only access', tidy.json.warnings);
-  const rev = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'write' }], allow: ['registry.npmjs.org'], summary: 'The agent can only read one file.' });
-  check(rev.status === 200 && rev.json.warnings.length === 1 && /outside the sandbox/.test(rev.json.warnings[0]) && /PowerShell/.test(rev.json.warnings[0]), 'review warns plainly about changes in Documents', rev.json);
-  check(rev.json && /^The agent can change files in “Documents” and visit registry\.npmjs\.org\./.test(rev.json.summary), 'review summary built from the real grants, not the text sent', rev.json && rev.json.summary);
-  check(rev.json && !rev.json.never.some(n => /Documents/.test(n.what)) && !rev.json.never.some(n => /how your PC or your apps work/.test(n.why)), 'never-list makes no false claim about Documents', rev.json && rev.json.never);
+  const revW = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'write' }] });
+  check(revW.status === 400 && /Read only/.test(revW.json.error) && /PowerShell/.test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
+  const applyW = await call('POST', '/api/setup/apply', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'desktop', access: 'write' }] });
+  check(applyW.status === 400 && /shortcut/.test(applyW.json.error), 'change access to Desktop is refused on apply too', applyW.json);
+  const rev = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'read' }], allow: ['registry.npmjs.org'], summary: 'The agent can change everything.' });
+  check(rev.status === 200 && rev.json.warnings.length === 0, 'read-only Documents: no warning', rev.json);
+  check(rev.json && /^The agent can read files in “Documents” and visit registry\.npmjs\.org\./.test(rev.json.summary), 'review summary built from the real grants, not the text sent', rev.json && rev.json.summary);
+  check(rev.json && !rev.json.never.some(n => /Documents/.test(n.what)), 'never-list makes no false claim about Documents', rev.json && rev.json.never);
   const revAn = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual' }, { token: analyzerToken });
   check(revAn.status === 403, 'analyzer token cannot use review', revAn.status);
 
   console.log('data drops below shared domains');
-  for (const d of ['api.telegram.org', 'canary.discord.com', 's3.us-east-1.amazonaws.com', 'dfs.core.windows.net', 'x.devtunnels.ms']) {
+  for (const d of ['api.telegram.org', 'canary.discord.com', 's3.us-east-1.amazonaws.com', 'dfs.core.windows.net', 'x.devtunnels.ms', 'us-west-2.compute.amazonaws.com', 'us-east-1.elb.amazonaws.com', 'z13.web.core.windows.net', 'run.app']) {
     const r2 = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', allow: [d] });
     check(r2.status === 400 && r2.json.error.includes(d), `${d} refused`, r2.json);
   }

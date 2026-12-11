@@ -21,6 +21,9 @@
   const PROFILE_ORDER = ['casual', 'developer', 'strict', 'research'];
   // Agent kinds that start in a project folder (agents.rs BRIDGED_KINDS).
   const BRIDGED = ['claude-code', 'cli'];
+  // Files written in these can run outside the sandbox later (PowerShell start-up
+  // scripts, Desktop shortcuts), so the quick setup shares them read-only.
+  const READ_ONLY_FOLDERS = ['documents', 'desktop'];
 
   // ------------------------------------------------------------ styles (static text only)
   document.head.append(h('style', {}, `
@@ -270,15 +273,18 @@
           const cid = 'awp-f' + i;
           const locked = bridged && isProject(f);
           if (locked) f.access = 'write';
+          const readOnly = !locked && READ_ONLY_FOLDERS.includes(f.known);
+          if (readOnly) f.access = 'read';
           return h('div', { class: 'aw-perm' },
             h('input', { type: 'checkbox', id: cid, checked: f.checked, onchange: ev => { f.checked = ev.target.checked; refreshReview(); } }),
             h('label', { for: cid, class: 'aw-what' }, f.label, f.personal ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Personal folder') : null,
               f.path && !f.personal ? h('span', { class: 'aw-path mono faint', style: 'display:block;font-size:12px;font-weight:400' }, f.path) : null),
-            h('select', { class: 'input', 'aria-label': `Access to ${f.label}`, value: f.access, disabled: locked, 'aria-describedby': locked ? cid + '-lock' : null,
+            h('select', { class: 'input', 'aria-label': `Access to ${f.label}`, value: f.access, disabled: locked, 'aria-describedby': locked || readOnly ? cid + '-lock' : null,
               onchange: ev => { f.access = ev.target.value; refreshReview(); } },
-              h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and change')),
-            f.why || locked ? h('div', { class: 'aw-why', id: locked ? cid + '-lock' : null }, f.why || '',
-              locked ? `${f.why ? ' ' : ''}${opt().kind === 'claude-code' ? 'Claude Code' : 'A command-line agent'} works in this folder and needs to change files in it. Untick it to keep the agent in its own empty workspace instead.` : '') : null);
+              h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write', disabled: readOnly }, 'Read and change')),
+            f.why || locked || readOnly ? h('div', { class: 'aw-why', id: locked || readOnly ? cid + '-lock' : null }, f.why || '',
+              locked ? `${f.why ? ' ' : ''}${opt().kind === 'claude-code' ? 'Claude Code' : 'A command-line agent'} works in this folder and needs to change files in it. Untick it to keep the agent in its own empty workspace instead.` : '',
+              readOnly && !/Read only/.test(f.why || '') ? `${f.why ? ' ' : ''}Shared as “Read only”, because files written in ${f.label} could run outside the sandbox later. To let the agent change files, add a folder inside ${f.label} instead.` : '') : null);
         }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace.')]));
         drawFolders();
         let addingFolder = false;
@@ -379,6 +385,10 @@
               drawReview(r || {});
             } catch (e) {
               if (seq !== reviewSeq) return;
+              // The old summary described the old ticks: never leave it on screen.
+              summaryEl.textContent = 'AgentWarden could not check your current choices, so there is no summary for them yet.';
+              neverBox.replaceChildren();
+              warnBox.replaceChildren();
               reviewErr.textContent = `This can't be applied as it is: ${e.message || 'the choices could not be checked.'}`;
             }
           }, 150);
