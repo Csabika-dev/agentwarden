@@ -127,12 +127,19 @@ replaces them. See `docs/API.md` for the rest of the API.
   AgentWarden runs as you, so following such a link could give the sandbox access to a folder
   it was never given.
   - Before each start, AgentWarden checks the workspace, `home`, `tmp`, `task.txt`, Claude
-    Code's settings folder and files, every granted folder and the project folder. If one of them
-    is a junction or symbolic link, the agent does not start. A high-severity `sandbox.tamper`
-    event says which path it was.
+    Code's settings folder and files, every granted folder and the project folder. It also checks
+    each folder on the way to these paths that lies inside the workspace or inside a folder the
+    sandbox may write (Windows follows a junction anywhere in a path, so with write access to
+    `C:\code` and read access to `C:\code\lib\x`, the agent could turn `C:\code\lib` into a link).
+    If one of them is a junction or symbolic link, the agent does not start. A high-severity
+    `sandbox.tamper` event says which path it was.
   - The folder permissions are set through a handle that opens the folder itself, never what a
     link points to. Granting access on a link is refused. Inherited permissions do not pass
     through junctions below a granted folder (tested).
+  - Restoring a snapshot first checks that the workspace folder itself is not a link (the agent
+    is paused or stopped at that moment, so it cannot change this afterwards). If it is a link,
+    nothing is deleted or copied, and a high-severity `sandbox.tamper` event is recorded. Links
+    inside the workspace are removed, never followed.
   - Revoking, repairing and destroying do not follow a link either: the link is removed, and what
     it points to is left alone.
 - **Commands run with PowerShell, not Git Bash.** Git Bash (MSYS2) cannot start inside an
@@ -171,9 +178,16 @@ replaces them. See `docs/API.md` for the rest of the API.
   secrets are redacted, and it is recorded as `tool.request` with the decision and the reason.
   - An "ask" decision goes to AgentWarden's approvals: it shows in the dashboard and in
     `/api/approvals`, and waits up to 9 minutes. Claude Code's hook timeout is 10 minutes.
-  - For a command, the approval shows the complete command (with secrets hidden). A command
-    longer than 4,000 characters cannot be shown in full, so it is blocked instead of asked
-    about (`decided_by: too_long`), and Claude Code is told to use a shorter command.
+  - For a command, the approval shows the complete command, exactly as it will run. A command
+    that cannot be shown that way is blocked instead of asked about, and Claude Code is told why:
+    - longer than 4,000 characters (`decided_by: too_long`);
+    - something in it looks like a secret key or password (`decided_by: hidden_text`). Hiding it
+      would not be safe: the hidden part could just as well be more commands;
+    - it contains invisible characters, or characters that change the order in which text is
+      shown (control characters, zero-width characters, right-to-left overrides and similar;
+      `decided_by: hidden_text`). Line breaks and tabs are fine.
+  - For other tools, the approval shows the tool's input. Invisible characters are written out
+    as `\u{...}`. Secrets in it are hidden, and the approval says so.
   - If a tool request is larger than about 900 KB, `warden-bridge` shortens its long strings
     to fit. A rule decided on shortened text might not match what would run, so a shortened
     command is always blocked (`decided_by: too_large`). Other tools are decided by their name,
@@ -224,8 +238,11 @@ replaces them. See `docs/API.md` for the rest of the API.
   followed"), and the agent's own access is still checked by Windows on the folder it reaches.
   You or another program following such a link would reach the folder the letter shows at that
   time.
-- **Links are checked when a sandbox starts.** While the agent runs, it can make new links; the
-  check before the next start catches the paths AgentWarden itself uses. Other parts of
+- **Links are checked when a sandbox starts, and before a snapshot is restored.** While the agent
+  runs, it can make new links; the check before the next start catches the paths AgentWarden
+  itself uses. Revoking a granted folder that lies inside another folder the sandbox may write
+  does not check the folders on the way for links; at worst AgentWarden removes this sandbox's own
+  permissions in the folder the link leads to. Other parts of
   AgentWarden that read the workspace (snapshots, the change list) skip links on their own.
   Hard links are not checked: Windows lets a sandbox make a hard link only to a file it may
   already change, so writing through one gives it nothing new.
@@ -233,8 +250,14 @@ replaces them. See `docs/API.md` for the rest of the API.
   stops the sandbox from starting. Grant the real folder instead (AgentWarden resolves links
   when you add a folder).
 - **Approvals show commands of up to 4,000 characters.** Longer commands that need your approval
-  are blocked. Secrets in a command (API keys, tokens) are hidden in the approval, so you do not
-  see those characters.
+  are blocked. So are commands that contain something that looks like a secret, or invisible
+  characters: AgentWarden cannot show them to you in full. A command that legitimately needs a
+  key must read it from a file or an environment variable. Look-alike letters (for example a
+  Cyrillic "а" in place of a Latin "a") are not detected; they show on screen, but may be hard
+  to tell apart.
+- **Approvals for other tools may not show everything.** For a file write or a web request, very
+  long input is cut short (the approval says how much is not shown), and secrets are hidden.
+  These tools are decided by their name, and what they do is still limited by the sandbox.
 - **Command-line agents get no per-tool checks.** Codex, Gemini CLI, aider and scripts have no
   hook interface that AgentWarden uses yet. For them, AgentWarden enforces the network, the
   gateway and the folders, but does not see their individual tool calls. The Agent tab says so.

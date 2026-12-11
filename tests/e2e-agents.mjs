@@ -14,7 +14,8 @@
 //
 // `links` plays a hostile agent that turned its workspace (then its settings folder) into a
 // junction to another folder: the start must be refused, nothing may be granted, written or
-// moved through the junction, and destroying the sandbox must leave the other folder alone.
+// moved through the junction, restoring a snapshot must neither delete nor copy anything
+// through it, and destroying the sandbox must leave the other folder alone.
 // It makes the junctions itself (as you), in a new folder next to --project.
 //
 // `claude` needs an API key configured in the test daemon (any value works with the
@@ -211,6 +212,8 @@ async function linksScenario() {
   console.log(`created sandbox ${sb.id}`);
   const start = async () => { try { await api('POST', `/api/sandboxes/${sb.id}/start`, {}); return ''; } catch (e) { return e.message; } };
   try {
+    fs.writeFileSync(path.join(ws, 'from-snapshot.txt'), 'snapshot content');
+    const snap = (await api('POST', `/api/sandboxes/${sb.id}/snapshot`, { label: 'e2e' })).snapshots.at(-1).id;
     fs.rmSync(ws, { recursive: true, force: true });
     junction(ws, other);
     let err = await start();
@@ -219,6 +222,11 @@ async function linksScenario() {
     check(!fs.existsSync(path.join(other, 'task.txt')), 'nothing was written through the junction');
     const t = (await events(sb.id)).find(e => e.action === 'sandbox.tamper');
     check(t && t.severity === 'high', 'a high-severity sandbox.tamper event names the path', t && t.resource);
+    let rerr = '';
+    try { await api('POST', `/api/sandboxes/${sb.id}/restore`, { snapshot_id: snap }); } catch (e) { rerr = e.message; }
+    check(/replaced by a link/.test(rerr), 'restoring a snapshot refused: the workspace is a junction', rerr.slice(0, 120));
+    check(fs.existsSync(path.join(other, 'keep.txt')) && fs.existsSync(path.join(other, 'settings.json')), 'restore deleted nothing in the other folder');
+    check(!fs.existsSync(path.join(other, 'from-snapshot.txt')), 'restore copied nothing into the other folder');
     fs.rmdirSync(ws);
     fs.mkdirSync(path.join(ws, 'home'), { recursive: true });
     fs.mkdirSync(path.join(ws, 'tmp'), { recursive: true });

@@ -171,7 +171,7 @@
     const dt = c.req.details || {}, ok = c.req.result === 'ok';
     const who = { user: ok ? 'You allowed it' : 'You blocked it', timeout: 'No answer: blocked', tool_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule',
       command_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule', default: ok ? 'Allowed (tool settings)' : 'Blocked (tool settings)', mcp: 'Allowed (MCP guard checks it)', invalid: 'Blocked: malformed',
-      too_large: 'Blocked: too large to check', too_long: 'Blocked: too long to show you' }[dt.decided_by] || (ok ? 'Allowed' : 'Blocked');
+      too_large: 'Blocked: too large to check', too_long: 'Blocked: too long to show you', hidden_text: 'Blocked: part of it could not be shown to you' }[dt.decided_by] || (ok ? 'Allowed' : 'Blocked');
     return h('span', { class: 'badge ' + (ok ? 'res-ok' : 'res-blocked'), title: dt.why || '' }, who);
   }
   function resultCell(c) {
@@ -216,12 +216,12 @@
     }
     return drafts.get(id);
   }
-  // A rule added from an approval while the user edits: shown in the draft unless the
-  // user has changed that same entry.
+  // A rule added from an approval while the user edits: shown in the draft, and kept
+  // by Save. The approval answer is newer than any edit of that same entry, so it wins.
   function mergeRule(d, dt) {
     const map = dt.scope === 'command' ? 'commands' : dt.scope === 'tool' ? 'tools' : null;
     if (!map || typeof dt.key !== 'string' || !['allow', 'ask', 'block'].includes(dt.rule)) return;
-    if (d[map][dt.key] === d.base[map][dt.key]) d[map][dt.key] = dt.rule;
+    d[map][dt.key] = dt.rule;
     d.base[map][dt.key] = dt.rule;
   }
   // The user's edits (draft against its base) applied to the current rules `now`.
@@ -378,8 +378,9 @@
 
   // ------------------------------------------------------------ approval card
   // A tool approval shows the request in full, not cut short: for a command, exactly
-  // the command that will run (secrets hidden). AgentWarden blocks a command that is
-  // too long to show instead of asking about it.
+  // the command that will run. AgentWarden blocks a command it cannot show that way
+  // (too long, holding something that looks like a secret, or invisible characters)
+  // instead of asking about it.
   AW.hooks.approvalKinds.tool = (a, decide) => {
     const detail = String(a.detail || '');
     return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
