@@ -385,7 +385,8 @@ fn hold(r: &mut HashMap<String, f64>, id: &str, spent: f64, budget: f64, plan: i
 #[derive(Debug, Clone, PartialEq)]
 struct Attempt {
     model: Option<String>,
-    /// Per-entry max_tokens override of an explicit fallback entry.
+    /// Per-entry max_tokens override of an explicit fallback entry. It bounds that attempt's
+    /// output on its own and may be larger than the top-level max_tokens.
     max_tokens: Option<u64>,
     fast: bool,
 }
@@ -412,44 +413,206 @@ fn attempts(v: &Value, model: &str, default_fallbacks: bool) -> Vec<Attempt> {
     out
 }
 
-fn attempt_cost(a: &Attempt, input: u64, output: u64) -> f64 {
-    let t = Tokens { input, output, fast: a.fast, ..Default::default() };
+/// Rate at which the prompt may be billed: plain input, or a cache write (1.25x for the
+/// default 5-minute cache, 2x for the 1-hour cache).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PromptRate {
+    Input,
+    CacheWrite5m,
+    CacheWrite1h,
+}
+
+/// Request features that raise what one request can cost beyond "prompt plus max_tokens".
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CostShape {
+    prompt: PromptRate,
+    /// `inference_geo: "us"` (US-only inference) bills every token at 1.1x.
+    us_only: bool,
+    /// A server-side compaction edit may add a summarizing pass before the answer.
+    compaction: bool,
+}
+
+impl Default for CostShape {
+    fn default() -> Self {
+        CostShape { prompt: PromptRate::Input, us_only: false, compaction: false }
+    }
+}
+
+/// Largest output one generation can have on any model we know (128K). Server-side
+/// compaction's summary is not bounded by max_tokens, so it is budgeted at this size.
+const MAX_GENERATION_TOKENS: u64 = 128_000;
+
+/// The most expensive rate the prompt may be billed at: any `cache_control` lets the
+/// provider write the prompt to the cache, and a `ttl: "1h"` one at twice the input rate.
+fn prompt_rate(v: &Value) -> PromptRate {
+    fn walk(v: &Value, best: &mut PromptRate) {
+        match v {
+            Value::Object(m) => {
+                if let Some(cc) = m.get("cache_control").filter(|c| !c.is_null()) {
+                    if cc.get("ttl").and_then(Value::as_str) == Some("1h") {
+                        *best = PromptRate::CacheWrite1h;
+                    } else if *best == PromptRate::Input {
+                        *best = PromptRate::CacheWrite5m;
+                    }
+                }
+                m.values().for_each(|x| walk(x, best));
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, best)),
+            _ => {}
+        }
+    }
+    let mut best = PromptRate::Input;
+    walk(v, &mut best);
+    best
+}
+
+/// Whether `context_management.edits` asks for server-side compaction.
+fn wants_compaction(v: &Value) -> bool {
+    v.pointer("/context_management/edits")
+        .and_then(Value::as_array)
+        .is_some_and(|edits| edits.iter().any(|e| e.get("type").and_then(Value::as_str).is_some_and(|t| t.starts_with("compact"))))
+}
+
+/// `inference_geo`: absent or "global" (standard price) or "us" (1.1x). Returns whether the
+/// US-only premium applies. Other values are refused: AgentWarden would not know their price.
+fn check_inference_geo(v: &Value) -> Result<bool, String> {
+    match v.get("inference_geo") {
+        None => Ok(false),
+        Some(Value::String(s)) if s == "global" => Ok(false),
+        Some(Value::String(s)) if s == "us" => Ok(true),
+        Some(_) => Err("`inference_geo` must be \"global\" or \"us\" (other values have no known price, so the spending budget could not be enforced)".into()),
+    }
+}
+
+fn cost_shape(v: &Value, us_only: bool) -> CostShape {
+    CostShape { prompt: prompt_rate(v), us_only, compaction: wants_compaction(v) }
+}
+
+/// Cost of one billed pass on attempt `a`'s model: `input` prompt tokens at the shape's
+/// prompt rate plus `output` tokens.
+fn attempt_cost(a: &Attempt, input: u64, output: u64, shape: CostShape) -> f64 {
+    let mut t = Tokens { output, fast: a.fast, us_only: shape.us_only, ..Default::default() };
+    match shape.prompt {
+        PromptRate::Input => t.input = input,
+        PromptRate::CacheWrite5m => t.cache_write_5m = input,
+        PromptRate::CacheWrite1h => t.cache_write_1h = input,
+    }
     match &a.model {
         Some(m) => pricing::cost_of(m, &t).0,
         None => pricing::cost_at_max(&t),
     }
 }
 
+/// Output allowance of attempt `a` when the request's top-level max_tokens is `top` and every
+/// allowance is capped at `cap`. An entry without its own max_tokens inherits the top-level one;
+/// an entry's own value is used as given (it may be larger than the top-level one).
+fn allowance(a: &Attempt, top: u64, cap: u64) -> u64 {
+    a.max_tokens.unwrap_or(top).min(cap)
+}
+
+/// Upper bound of what the whole request can cost when every output allowance is capped at `cap`.
+///
+/// - Every attempt of the fallback chain is counted with its full allowance (a refusal
+///   mid-stream is billed and the next attempt then runs). A later attempt also re-reads the
+///   earlier attempts' partial output as context, so that is added to its prompt.
+/// - A compaction pass re-reads the prompt and writes a summary of up to MAX_GENERATION_TOKENS
+///   (at the most expensive model of the chain); the summary may then be part of the prompt.
+/// - The prompt is priced at the most expensive rate the request can trigger (cache writes),
+///   and every token at the US-only premium when `inference_geo` is "us".
+fn request_cost(attempts: &[Attempt], est_input: u64, top: u64, cap: u64, shape: CostShape) -> f64 {
+    let mut total = 0.0;
+    let mut prompt = est_input;
+    if shape.compaction {
+        total += attempts.iter().map(|a| attempt_cost(a, est_input, MAX_GENERATION_TOKENS, shape)).fold(0.0, f64::max);
+        prompt = prompt.saturating_add(MAX_GENERATION_TOKENS);
+    }
+    for a in attempts {
+        let out = allowance(a, top, cap);
+        total += attempt_cost(a, prompt, out, shape);
+        prompt = prompt.saturating_add(out);
+    }
+    total
+}
+
 /// Smallest output allowance worth sending when max_tokens is lowered to fit the budget.
 const MIN_FIT_TOKENS: u64 = 1_024;
 
-/// Worst-case cost of one attempt of the request (estimated prompt plus all of max_tokens, at
-/// the most expensive model it may run on), with max_tokens lowered if needed so that it fits
-/// `available`. Returns (estimate, max_tokens to send), or None if not even MIN_FIT_TOKENS fit.
-///
-/// A refusal that arrives mid-stream is billed and then followed by the fallback attempt; the
-/// settlement charges every attempt the provider reports, so that rare case can exceed this
-/// estimate by the refused attempt's partial output.
-fn plan_budget(attempts: &[Attempt], est_input: u64, max_tokens: u64, available: f64) -> Option<(f64, u64)> {
-    let out_of = |a: &Attempt, top: u64| a.max_tokens.map_or(top, |m| m.min(top));
-    let worst = |top: u64| attempts.iter().map(|a| attempt_cost(a, est_input, out_of(a, top))).fold(0.0, f64::max);
-    let est = worst(max_tokens);
+/// Upper bound of what the request can cost (see [`request_cost`]), with the output allowances
+/// lowered if needed so that it fits `available`. Returns (estimate, cap): every max_tokens of
+/// the request (top level and fallback entries) must be lowered to at most `cap` before it is
+/// sent ([`apply_cap`]); `cap` is at least every allowance when nothing needs lowering.
+/// None if not even MIN_FIT_TOKENS fit.
+fn plan_budget(attempts: &[Attempt], est_input: u64, max_tokens: u64, available: f64, shape: CostShape) -> Option<(f64, u64)> {
+    let full = attempts.iter().map(|a| allowance(a, max_tokens, u64::MAX)).max().unwrap_or(max_tokens);
+    let est = request_cost(attempts, est_input, max_tokens, full, shape);
     if est <= available {
-        return Some((est, max_tokens));
+        return Some((est, full));
     }
-    // Cost is linear in output tokens for a fixed prompt: find the largest allowance that fits every attempt.
-    let mut fit = max_tokens;
-    for a in attempts {
-        let base = attempt_cost(a, est_input, 0);
-        let per_token = (attempt_cost(a, est_input, 1_000_000) - base) / 1_000_000.0;
-        let allowed = if per_token > 0.0 { ((available - base) / per_token).floor().max(0.0) as u64 } else { max_tokens };
-        fit = fit.min(allowed);
-    }
-    if fit < MIN_FIT_TOKENS {
+    if request_cost(attempts, est_input, max_tokens, MIN_FIT_TOKENS.min(full), shape) > available {
         return None;
     }
-    let est = worst(fit);
-    (est <= available).then_some((est, fit))
+    // The cost never falls when the cap rises: binary search for the largest cap that fits.
+    let (mut lo, mut hi) = (MIN_FIT_TOKENS.min(full), full);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if request_cost(attempts, est_input, max_tokens, mid, shape) <= available {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo < MIN_FIT_TOKENS {
+        return None;
+    }
+    Some((request_cost(attempts, est_input, max_tokens, lo, shape), lo))
+}
+
+/// Lowers every max_tokens of the request (top level and fallback entries) to at most `cap`.
+/// Returns (old top-level value if it was lowered, whether a fallback entry was lowered).
+fn apply_cap(v: &mut Value, cap: u64) -> (Option<u64>, bool) {
+    let top = v.get("max_tokens").and_then(Value::as_u64).filter(|t| *t > cap);
+    if top.is_some() {
+        v["max_tokens"] = json!(cap);
+    }
+    let mut entries_changed = false;
+    if let Some(entries) = v.get_mut("fallbacks").and_then(|f| f.as_array_mut()) {
+        for e in entries {
+            if e.get("max_tokens").and_then(Value::as_u64).is_some_and(|m| m > cap) {
+                e["max_tokens"] = json!(cap);
+                entries_changed = true;
+            }
+        }
+    }
+    (top, entries_changed)
+}
+
+/// Token-count fields must be plain whole numbers. Anything else (64000.0, "64000", null)
+/// would slip past the max_tokens cap and the budget, which only read whole numbers.
+/// A /v1/messages request must name max_tokens (the provider requires it too), so what is
+/// reserved is always what is sent.
+fn check_token_fields(v: &Value, route: Route) -> Result<(), String> {
+    fn whole(x: Option<&Value>, name: &str) -> Result<(), String> {
+        match x {
+            None => Ok(()),
+            Some(n) if n.is_u64() => Ok(()),
+            Some(_) => Err(format!("`{name}` must be a whole number")),
+        }
+    }
+    fn budget(t: Option<&Value>, name: &str) -> Result<(), String> {
+        t.map_or(Ok(()), |t| whole(t.get("budget_tokens"), name))
+    }
+    if route == Route::Messages && v.get("max_tokens").is_none() {
+        return Err("`max_tokens` is required".into());
+    }
+    whole(v.get("max_tokens"), "max_tokens")?;
+    budget(v.get("thinking"), "thinking.budget_tokens")?;
+    if let Some(entries) = v.get("fallbacks").and_then(Value::as_array) {
+        for e in entries {
+            whole(e.get("max_tokens"), "fallbacks[].max_tokens")?;
+            budget(e.get("thinking"), "fallbacks[].thinking.budget_tokens")?;
+        }
+    }
+    Ok(())
 }
 
 fn release(id: &str, est: f64) {
@@ -478,6 +641,8 @@ struct Meter {
     cache_write_1h: u64,
     cache_read: u64,
     speed_fast: Option<bool>,
+    /// `usage.inference_geo`: where the provider says inference ran ("us" bills at 1.1x).
+    inference_geo: Option<String>,
     /// Per-attempt usage (`usage.iterations`): a server-side fallback or compaction bills
     /// several attempts, possibly on different models, while top-level usage covers only
     /// the attempt that produced the returned message. (model, tokens); empty model = request model.
@@ -492,7 +657,7 @@ fn iteration_tokens(it: &Value) -> Tokens {
     let g = |k: &str| it.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
     let write = g("cache_creation_input_tokens");
     let write_1h = it.pointer("/cache_creation/ephemeral_1h_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0).min(write);
-    Tokens { input: g("input_tokens"), output: g("output_tokens"), cache_write_5m: write - write_1h, cache_write_1h: write_1h, cache_read: g("cache_read_input_tokens"), fast: false }
+    Tokens { input: g("input_tokens"), output: g("output_tokens"), cache_write_5m: write - write_1h, cache_write_1h: write_1h, cache_read: g("cache_read_input_tokens"), fast: false, us_only: false }
 }
 
 impl Meter {
@@ -518,6 +683,9 @@ impl Meter {
         }
         if let Some(s) = u.get("speed").and_then(|x| x.as_str()) {
             self.speed_fast = Some(s == "fast");
+        }
+        if let Some(s) = u.get("inference_geo").and_then(|x| x.as_str()) {
+            self.inference_geo = Some(s.chars().take(32).collect());
         }
     }
     fn message(&mut self, m: &Value) {
@@ -561,7 +729,8 @@ impl Meter {
 
 /// Owns the accounting of one forwarded /v1/messages request. It settles exactly once:
 /// explicitly at the end, or from Drop when the client disconnects or the handler is
-/// cancelled. Without final usage it charges the worst case (estimated input, full max_tokens).
+/// cancelled. Without final usage it charges the most the request could have cost (the same
+/// upper bound that was reserved for it), or more if the usage seen so far says so.
 struct Settlement {
     app: AppRef,
     sb: Arc<Sandbox>,
@@ -571,12 +740,19 @@ struct Settlement {
     stream: bool,
     reserved: f64,
     est_input: u64,
+    /// Largest output allowance of any attempt, as forwarded.
     max_output: u64,
+    /// Upper bound of what the forwarded request can cost (see `request_cost`).
+    worst_usd: f64,
     fast_requested: bool,
+    us_only_requested: bool,
     done: bool,
 }
 
 impl Settlement {
+    fn us_only(&self) -> bool {
+        self.us_only_requested || self.meter.inference_geo.as_deref() == Some("us")
+    }
     fn tokens(&self) -> (Tokens, bool) {
         let m = &self.meter;
         let mut t = Tokens {
@@ -586,6 +762,7 @@ impl Settlement {
             cache_write_1h: m.cache_write_1h,
             cache_read: m.cache_read,
             fast: m.speed_fast.unwrap_or(self.fast_requested),
+            us_only: self.us_only(),
         };
         if !m.final_usage {
             if t.prompt() == 0 {
@@ -596,16 +773,18 @@ impl Settlement {
         (t, !m.final_usage)
     }
     /// What to bill, per model: every reported attempt when final usage lists them,
-    /// otherwise the single (possibly worst-case) top-level figure.
-    fn charges(&self) -> (Vec<(String, Tokens)>, bool) {
+    /// otherwise the single top-level figure. The third value is the least that must be
+    /// charged in total: without final usage, the request's upper bound.
+    fn charges(&self) -> (Vec<(String, Tokens)>, bool, f64) {
         let m = &self.meter;
         let fast = m.speed_fast.unwrap_or(self.fast_requested);
+        let us_only = self.us_only();
         if m.final_usage && !m.iterations.is_empty() {
-            let parts = m.iterations.iter().map(|(model, t)| (if model.is_empty() { m.model.clone() } else { model.clone() }, Tokens { fast, ..*t })).collect();
-            return (parts, false);
+            let parts = m.iterations.iter().map(|(model, t)| (if model.is_empty() { m.model.clone() } else { model.clone() }, Tokens { fast, us_only, ..*t })).collect();
+            return (parts, false, 0.0);
         }
         let (t, estimated) = self.tokens();
-        (vec![(m.model.clone(), t)], estimated)
+        (vec![(m.model.clone(), t)], estimated, if estimated { self.worst_usd } else { 0.0 })
     }
     /// Upstream never billed (send failed or error status): drop the hold, charge nothing.
     fn release_only(&mut self) {
@@ -619,8 +798,8 @@ impl Settlement {
             return;
         }
         self.done = true;
-        let (parts, estimated) = self.charges();
-        account(&self.app, &self.sb, &self.meter, &parts, estimated, self.status, self.started, self.stream);
+        let (parts, estimated, floor) = self.charges();
+        account(&self.app, &self.sb, &self.meter, &parts, estimated, floor, self.status, self.started, self.stream);
         release(&self.sb.id, self.reserved);
     }
 }
@@ -632,12 +811,20 @@ impl Drop for Settlement {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], estimated: bool, status: u16, started: Instant, stream: bool) {
+fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], estimated: bool, floor_usd: f64, status: u16, started: Instant, stream: bool) {
     // Every attempt is billed at its own model's rate; an unpriced model at the highest rate.
-    let priced: Vec<(&str, &Tokens, f64, bool)> = parts.iter().map(|(model, t)| {
+    let mut priced: Vec<(&str, &Tokens, f64, bool)> = parts.iter().map(|(model, t)| {
         let (c, known) = pricing::cost_of(model, t);
         (model.as_str(), t, c, known)
     }).collect();
+    // Without final usage, charge at least the request's upper bound (the attempts the
+    // provider may have run are unknown); the difference is booked on the first part.
+    let shortfall = floor_usd - priced.iter().map(|p| p.2).sum::<f64>();
+    if shortfall > 0.0 {
+        if let Some(p) = priced.first_mut() {
+            p.2 += shortfall;
+        }
+    }
     let cost: f64 = priced.iter().map(|p| p.2).sum();
     let price_known = priced.iter().all(|p| p.3);
     let t = parts.iter().fold(Tokens::default(), |a, (_, t)| Tokens {
@@ -647,6 +834,7 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
         cache_write_1h: a.cache_write_1h + t.cache_write_1h,
         cache_read: a.cache_read + t.cache_read,
         fast: a.fast || t.fast,
+        us_only: a.us_only || t.us_only,
     });
     let cache_write = t.cache_write_5m + t.cache_write_1h;
     let (total, budget) = {
@@ -676,9 +864,9 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
             .severity(sev)
             .details(json!({ "model": m.model, "status": status, "input_tokens": t.input, "output_tokens": t.output, "cache_read_tokens": t.cache_read,
                 "cache_write_tokens": cache_write, "cost_usd": cost, "price_known": price_known, "cost_estimated": estimated || !price_known,
-                "usage_complete": !estimated, "fast": t.fast, "latency_ms": started.elapsed().as_millis() as u64,
+                "usage_complete": !estimated, "fast": t.fast, "us_only": t.us_only, "latency_ms": started.elapsed().as_millis() as u64,
                 "stop_reason": m.stop_reason, "stream": stream, "sandbox_total_usd": total, "attempts": attempts,
-                "note": if estimated { Some("response ended before final usage arrived (client disconnected or stream failed); charged the worst case: estimated input plus full max_tokens") }
+                "note": if estimated { Some("response ended before final usage arrived (client disconnected or stream failed); charged the most this request could have cost") }
                         else if !price_known { Some("model has no known price; charged at the highest known rate") } else { None } })),
     );
     if budget > 0.0 && total >= budget {
@@ -789,6 +977,14 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             block(e.clone(), Severity::High);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
         }
+        // Checked before any policy: the cap and the budget must see exactly what is sent.
+        let us_only = match check_token_fields(&v, route).and_then(|_| check_inference_geo(&v)) {
+            Ok(u) => u,
+            Err(e) => {
+                block(e.clone(), Severity::Medium);
+                return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
+            }
+        };
         model = v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
         let stream = v.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
         // count_tokens is free, so only the allowlist applies to it, not the pricing requirement.
@@ -850,46 +1046,42 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let tool_types: Vec<&str> = tool_list.iter().map(|t| t.get("type").and_then(|n| n.as_str()).unwrap_or("custom")).collect();
         let fast = v.get("speed").and_then(|s| s.as_str()) == Some("fast");
 
-        let mut budget_clamped = None;
+        let (mut budget_clamped, mut fallbacks_capped) = (None, false);
         if route == Route::Messages {
-            // Worst case for one attempt of this request: estimated prompt plus every output
-            // token it may generate, at the most expensive model it may run on (the requested
-            // model, explicit fallbacks, or the targets of the provider's default chain).
+            // Upper bound of this request: estimated prompt (at the highest rate it may be billed)
+            // plus every output token of every attempt it may run (the requested model, explicit
+            // fallbacks with their own max_tokens, or the targets of the provider's default
+            // chain), plus a compaction pass if one is asked for. See `request_cost`.
             let est_input = estimate_input_tokens(&v) + 1_000;
-            let mut max_output = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(if policy.max_tokens_cap > 0 { policy.max_tokens_cap as u64 } else { 128_000 });
+            // Present and a whole number: check_token_fields refused anything else.
+            let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
             let runs = attempts(&v, &model, default_fallbacks);
-            let mut reserved = 0.0;
-            if policy.budget_usd > 0.0 {
-                let mut planned = None;
-                let held = reserve(&sb, policy.budget_usd, |available| {
-                    planned = plan_budget(&runs, est_input, max_output, available);
+            let shape = cost_shape(&v, us_only);
+            let mut planned = None;
+            let held = if policy.budget_usd > 0.0 {
+                reserve(&sb, policy.budget_usd, |available| {
+                    planned = plan_budget(&runs, est_input, top, available, shape);
                     planned.map(|p| p.0)
-                });
-                let fit = match held {
-                    Ok(est) => {
-                        reserved = est;
-                        planned.map_or(max_output, |p| p.1)
-                    }
-                    Err((spent, held)) => {
-                        let worst = plan_budget(&runs, est_input, max_output, f64::INFINITY).map_or(0.0, |p| p.0);
-                        block(format!("request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", policy.budget_usd), Severity::Medium);
-                        return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)");
-                    }
-                };
-                if fit < max_output {
-                    // Near the end of the budget: lower max_tokens so the worst case still fits.
-                    budget_clamped = Some(max_output);
-                    max_output = fit;
-                    v["max_tokens"] = json!(fit);
-                    if let Some(entries) = v.get_mut("fallbacks").and_then(|f| f.as_array_mut()) {
-                        for e in entries {
-                            if e.get("max_tokens").and_then(|m| m.as_u64()).is_some_and(|m| m > fit) {
-                                e["max_tokens"] = json!(fit);
-                            }
-                        }
-                    }
+                })
+            } else {
+                // No budget: nothing is held, but the upper bound is still what a request
+                // that ends without final usage is charged.
+                planned = plan_budget(&runs, est_input, top, f64::INFINITY, shape);
+                Ok(0.0)
+            };
+            let reserved = match held {
+                Ok(r) => r,
+                Err((spent, held)) => {
+                    let worst = plan_budget(&runs, est_input, top, f64::INFINITY, shape).map_or(0.0, |p| p.0);
+                    block(format!("request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", policy.budget_usd), Severity::Medium);
+                    return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)");
                 }
-            }
+            };
+            let (worst_usd, cap) = planned.unwrap_or((reserved, u64::MAX));
+            // Near the end of the budget: lower every max_tokens so the upper bound still fits.
+            (budget_clamped, fallbacks_capped) = apply_cap(&mut v, cap);
+            let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
+            let max_output = runs.iter().map(|a| allowance(a, top, cap)).max().unwrap_or(top);
             settlement = Some(Settlement {
                 app: app.clone(),
                 sb: sb.clone(),
@@ -900,14 +1092,16 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 reserved,
                 est_input,
                 max_output,
+                worst_usd,
                 fast_requested: fast,
+                us_only_requested: us_only,
                 done: false,
             });
         }
         let thinking_clamped = fit_thinking(&mut v, beta.as_deref());
         app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
             .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(),
-                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "fallbacks": v.get("fallbacks"), "fast": fast })));
+                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "fallbacks": v.get("fallbacks"), "fast": fast })));
         out_body = Bytes::from(v.to_string());
     }
 
@@ -1172,14 +1366,18 @@ mod tests {
         let runs = attempts(&v, "claude-opus-5-5", true);
         let models: Vec<_> = runs.iter().map(|a| a.model.clone().unwrap()).collect();
         assert_eq!(models, ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-5"]);
-        // 16000 output tokens: the most expensive target is $25/MTok ($0.40), not the table maximum ($50/MTok, $0.80).
-        let (est, mt) = plan_budget(&runs, 0, 16_000, 5.0).unwrap();
+        // 16000 output tokens on each attempt of the chain, at each target's own rate ($20, $25, $25
+        // per MTok), not the table maximum ($50/MTok); later attempts re-read the earlier partial
+        // output as input (16000 tokens at $5, then 32000 at $5).
+        let (est, mt) = plan_budget(&runs, 0, 16_000, 5.0, CostShape::default()).unwrap();
         assert_eq!(mt, 16_000);
-        assert!((est - 0.40).abs() < 1e-9, "{est}");
-        // unknown chain (allowlisted unpriced model): highest rate
+        let want = 16_000.0 * (20.0 + 25.0 + 25.0) / 1e6 + (16_000.0 + 32_000.0) * 5.0 / 1e6;
+        assert!((est - want).abs() < 1e-9, "{est} {want}");
+        // unknown chain (allowlisted unpriced model): highest rate for both attempts
         let runs = attempts(&json!({"fallbacks": "default"}), "mystery-1", true);
         assert_eq!(runs.last().unwrap().model, None);
-        assert!((plan_budget(&runs, 0, 16_000, 5.0).unwrap().0 - 0.80).abs() < 1e-9);
+        let want = 2.0 * 16_000.0 * 50.0 / 1e6 + 16_000.0 * 10.0 / 1e6;
+        assert!((plan_budget(&runs, 0, 16_000, 5.0, CostShape::default()).unwrap().0 - want).abs() < 1e-9);
         // explicit entries carry their own max_tokens and speed
         let v = json!({"speed": "fast", "fallbacks": [{"model": "claude-opus-4-8", "max_tokens": 100, "speed": "standard"}]});
         let runs = attempts(&v, "claude-sonnet-5-5", false);
@@ -1191,17 +1389,140 @@ mod tests {
     fn budget_tail_lowers_max_tokens_instead_of_refusing() {
         let runs = attempts(&json!({}), "claude-opus-5-5", false);
         // $20/MTok output, 1000-token prompt at $4/MTok = $0.004.
-        let (est, mt) = plan_budget(&runs, 1_000, 32_000, 0.20).unwrap();
+        let plain = CostShape::default();
+        let (est, mt) = plan_budget(&runs, 1_000, 32_000, 0.20, plain).unwrap();
         assert!((9_799..=9_800).contains(&mt), "{mt}");
         assert!(est <= 0.20 && est > 0.199);
         // less than MIN_FIT_TOKENS fit: refuse
-        assert!(plan_budget(&runs, 1_000, 32_000, 0.02).is_none());
+        assert!(plan_budget(&runs, 1_000, 32_000, 0.02, plain).is_none());
         // the prompt alone does not fit
-        assert!(plan_budget(&runs, 1_000_000, 32_000, 1.0).is_none());
+        assert!(plan_budget(&runs, 1_000_000, 32_000, 1.0, plain).is_none());
+        // a small request that does not fit is refused rather than raised
+        assert!(plan_budget(&runs, 1_000, 500, 0.001, plain).is_none());
         // hold() applies the plan atomically against what is left
         let mut r = HashMap::new();
-        assert!(hold(&mut r, "sb", 4.90, 5.0, |avail| plan_budget(&runs, 1_000, 32_000, avail).map(|p| p.0)).is_ok());
-        assert!(hold(&mut r, "sb", 4.90, 5.0, |avail| plan_budget(&runs, 1_000, 32_000, avail).map(|p| p.0)).is_err());
+        assert!(hold(&mut r, "sb", 4.90, 5.0, |avail| plan_budget(&runs, 1_000, 32_000, avail, plain).map(|p| p.0)).is_ok());
+        assert!(hold(&mut r, "sb", 4.90, 5.0, |avail| plan_budget(&runs, 1_000, 32_000, avail, plain).map(|p| p.0)).is_err());
+    }
+
+    #[test]
+    fn fallback_entry_max_tokens_above_the_top_level_is_reserved() {
+        // Top level 1024, but the fallback entry may write 32000 tokens on Opus 4.8 ($25/MTok).
+        let v = json!({"model": "claude-opus-5-5", "max_tokens": 1024, "fallbacks": [{"model": "claude-opus-4-8", "max_tokens": 32_000}]});
+        let runs = attempts(&v, "claude-opus-5-5", false);
+        let (est, cap) = plan_budget(&runs, 0, 1024, 5.0, CostShape::default()).unwrap();
+        assert!(cap >= 32_000);
+        let want = 1024.0 * 20.0 / 1e6 + 32_000.0 * 25.0 / 1e6 + 1024.0 * 5.0 / 1e6;
+        assert!((est - want).abs() < 1e-9, "{est} {want}");
+        assert!(est > 0.80);
+        // Near the end of the budget every allowance is lowered, the entry included.
+        let (est, cap) = plan_budget(&runs, 0, 1024, 0.30, CostShape::default()).unwrap();
+        assert!(est <= 0.30 && cap < 32_000 && cap >= MIN_FIT_TOKENS, "{est} {cap}");
+        let mut body = v.clone();
+        assert_eq!(apply_cap(&mut body, cap), (None, true));
+        assert_eq!(body["fallbacks"][0]["max_tokens"], json!(cap));
+        assert_eq!(body["max_tokens"], json!(1024));
+        // an entry without its own max_tokens inherits the (lowered) top level
+        let mut b2 = json!({"max_tokens": 32_000, "fallbacks": [{"model": "claude-opus-4-8"}]});
+        assert_eq!(apply_cap(&mut b2, 5_000), (Some(32_000), false));
+        assert_eq!(b2["max_tokens"], 5_000);
+        assert_eq!(allowance(&attempts(&b2, "claude-opus-5-5", false)[1], 5_000, u64::MAX), 5_000);
+        // What is sent is what was planned: re-planning the clamped body costs no more.
+        let runs2 = attempts(&body, "claude-opus-5-5", false);
+        let top2 = body["max_tokens"].as_u64().unwrap();
+        assert!(request_cost(&runs2, 0, top2, u64::MAX, CostShape::default()) <= 0.30 + 1e-12);
+        // Nothing to lower: apply_cap leaves the body alone.
+        let mut same = v.clone();
+        assert_eq!(apply_cap(&mut same, u64::MAX), (None, false));
+        assert_eq!(same, v);
+    }
+
+    #[test]
+    fn token_fields_must_be_whole_numbers() {
+        let ok = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 2048}, "fallbacks": [{"model": "m", "max_tokens": 100}]});
+        assert!(check_token_fields(&ok, Route::Messages).is_ok());
+        for bad in [
+            json!({"max_tokens": 32000.0}),
+            json!({"max_tokens": "32000"}),
+            json!({"max_tokens": null}),
+            json!({"max_tokens": -1}),
+            json!({"max_tokens": 1e9}),
+            json!({"max_tokens": 10, "fallbacks": [{"model": "m", "max_tokens": 64000.0}]}),
+            json!({"max_tokens": 10, "fallbacks": [{"model": "m", "max_tokens": "64000"}]}),
+            json!({"max_tokens": 10, "thinking": {"type": "enabled", "budget_tokens": 2048.5}}),
+            json!({"max_tokens": 10, "fallbacks": [{"model": "m", "thinking": {"budget_tokens": "9"}}]}),
+            json!({"messages": []}),
+        ] {
+            assert!(check_token_fields(&bad, Route::Messages).is_err(), "{bad}");
+        }
+        // count_tokens takes no max_tokens, but a wrong type is still refused
+        assert!(check_token_fields(&json!({"messages": []}), Route::CountTokens).is_ok());
+        assert!(check_token_fields(&json!({"max_tokens": 1.5}), Route::CountTokens).is_err());
+    }
+
+    #[test]
+    fn cache_writes_geo_and_compaction_raise_the_reservation() {
+        let runs = attempts(&json!({}), "claude-opus-5-5", false);
+        let (input, out) = (100_000u64, 1_000u64);
+        let cost = |v: &Value, us: bool| request_cost(&runs, input, out, u64::MAX, cost_shape(v, us));
+        let plain = cost(&json!({"messages": []}), false);
+        assert!((plain - (0.40 + 0.02)).abs() < 1e-9, "{plain}");
+        // any cache_control: the prompt may be written to the 5-minute cache (1.25x)
+        let five = json!({"messages": [{"role": "user", "content": [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]}]});
+        assert!((cost(&five, false) - (0.50 + 0.02)).abs() < 1e-9);
+        // a 1-hour ttl anywhere (here top-level automatic caching): 2x
+        let hour = json!({"cache_control": {"type": "ephemeral", "ttl": "1h"}, "system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}]});
+        assert_eq!(prompt_rate(&hour), PromptRate::CacheWrite1h);
+        assert!((cost(&hour, false) - (0.80 + 0.02)).abs() < 1e-9);
+        // US-only inference: 1.1x on everything
+        assert!((cost(&json!({}), true) - 1.1 * (0.40 + 0.02)).abs() < 1e-9);
+        assert_eq!(check_inference_geo(&json!({"inference_geo": "us"})), Ok(true));
+        assert_eq!(check_inference_geo(&json!({"inference_geo": "global"})), Ok(false));
+        assert_eq!(check_inference_geo(&json!({})), Ok(false));
+        assert!(check_inference_geo(&json!({"inference_geo": "eu"})).is_err());
+        assert!(check_inference_geo(&json!({"inference_geo": 1})).is_err());
+        // compaction: one extra pass over the prompt writing up to 128K tokens, and the summary may join the prompt
+        let compact = json!({"context_management": {"edits": [{"type": "compact_20260112"}]}});
+        assert!(wants_compaction(&compact));
+        assert!(!wants_compaction(&json!({"context_management": {"edits": [{"type": "clear_tool_uses_20250919"}]}})));
+        let want = (input as f64 * 4.0 + 128_000.0 * 20.0) / 1e6 + ((input + 128_000) as f64 * 4.0 + out as f64 * 20.0) / 1e6;
+        assert!((cost(&compact, false) - want).abs() < 1e-9);
+    }
+
+    #[test]
+    fn settlement_without_final_usage_charges_the_upper_bound() {
+        use crate::approvals::testutil;
+        let app = testutil::app("gw-settle");
+        let sb = testutil::sandbox(&app, "gwsettle1", Default::default());
+        let mut meter = Meter { model: "claude-opus-5-5".into(), ..Default::default() };
+        // The stream started (input reported) and then the client went away.
+        meter.feed_sse(b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"inference_geo\":\"us\"}}}\n");
+        assert_eq!(meter.inference_geo.as_deref(), Some("us"));
+        assert!(!meter.final_usage);
+        let s = Settlement {
+            app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: true, reserved: 0.0,
+            est_input: 2_000, max_output: 1_024, worst_usd: 0.90, fast_requested: false, us_only_requested: false, done: false,
+        };
+        let (parts, estimated, floor) = s.charges();
+        assert!(estimated);
+        assert_eq!(floor, 0.90);
+        assert!(parts[0].1.us_only, "usage said inference ran US-only");
+        drop(s); // settles from Drop, as on a disconnect
+        let spent = sb.meta.read().unwrap().usage.cost_usd;
+        assert!((spent - 0.90).abs() < 1e-9, "{spent}");
+        // With final usage the real figures are charged, not the bound.
+        let mut meter = Meter::default();
+        meter.message(&json!({"model": "claude-opus-5-5", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}));
+        meter.final_usage = true;
+        let s = Settlement {
+            app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: false, reserved: 0.0,
+            est_input: 2_000, max_output: 1_024, worst_usd: 50.0, fast_requested: false, us_only_requested: true, done: false,
+        };
+        let (parts, estimated, floor) = s.charges();
+        assert!(!estimated && floor == 0.0);
+        assert!((pricing::cost_of(&parts[0].0, &parts[0].1).0 - 4.4).abs() < 1e-9, "requested US-only: 1.1x");
+        let mut s = s;
+        s.done = true; // nothing to book for this check
     }
 
     #[test]

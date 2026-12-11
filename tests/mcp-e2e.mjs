@@ -17,7 +17,8 @@
 // 3. Verifies what the client saw inside the sandbox, the audit events, the
 //    redaction, the injection flags, the remembered rule and the history API.
 // 4. Runs warden-mcp outside the sandbox over real stdio pipes (the transport Claude Code
-//    uses) against the same daemon, and once with AgentWarden unreachable (fail closed).
+//    uses) against the same daemon after the agent exited (every call refused: the
+//    sandbox is no longer running), and once with AgentWarden unreachable (fail closed).
 // 5. Deletes the sandbox (unless --keep).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -251,8 +252,11 @@ async function stdioOutside(ctx) {
     out.allowed = await req('tools/call', { name: 'read_note', arguments: { name: 'ideas' } });
     out.blocked = await req('tools/call', { name: 'delete_everything', arguments: {} });
   });
+  // The sandbox's agent has exited by now, so AgentWarden answers no to every call that
+  // still carries its token, even one its rules would allow.
   check('stdio transport (outside the sandbox): initialize', a.out.init && a.out.init.result && a.out.init.result.serverInfo.name === 'agentwarden-sample', a);
-  check('stdio transport: allowed call answered', /dashboard/.test(t(a.out.allowed || {})), a.out.allowed);
+  check('stdio transport: call refused once the sandbox stopped', /^Blocked by AgentWarden: the sandbox is not running/.test(t(a.out.allowed || {})), a.out.allowed);
+  check('stdio transport: the server never saw the refused call', !/dashboard/.test(t(a.out.allowed || {})), a.out.allowed);
   check('stdio transport: blocked call refused', /^Blocked by AgentWarden/.test(t(a.out.blocked || {})), a.out.blocked);
   check('stdio transport: guard exit code 0', a.code === 0, { code: a.code, stderr: a.stderr.slice(-500) });
 

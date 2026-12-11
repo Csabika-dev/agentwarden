@@ -96,7 +96,12 @@ pub struct Tokens {
     pub cache_read: u64,
     /// Fast mode (`speed: "fast"`) bills at 2x.
     pub fast: bool,
+    /// US-only inference (`inference_geo: "us"`) bills every token at 1.1x.
+    pub us_only: bool,
 }
+
+/// Price multiplier of US-only inference.
+pub const US_ONLY_MULTIPLIER: f64 = 1.1;
 
 impl Tokens {
     pub fn prompt(&self) -> u64 {
@@ -105,7 +110,9 @@ impl Tokens {
 }
 
 fn apply(p: Price, t: &Tokens) -> f64 {
-    let mult = if t.fast { 2.0 } else { 1.0 };
+    let fast = if t.fast { 2.0 } else { 1.0 };
+    let geo = if t.us_only { US_ONLY_MULTIPLIER } else { 1.0 };
+    let mult = fast * geo;
     let usd = t.input as f64 * p.input
         + t.output as f64 * p.output
         + t.cache_write_5m as f64 * p.input * 1.25
@@ -179,6 +186,9 @@ mod tests {
         assert!((cost_of("claude-haiku-5-5", &small).0 - (0.01 + 0.5)).abs() < 1e-9);
         assert!((cost_of("claude-haiku-5-5", &big).0 - (100_001.0 * 0.5 / 1e6 + 2.5)).abs() < 1e-9);
         assert_eq!(cost("claude-opus-5-5", 1_000_000, 0, 0, 0), Some(4.0));
+        // US-only inference: 1.1x on top of everything else.
+        assert!((cost_of("claude-opus-5-5", &Tokens { us_only: true, ..t }).0 - 4.4).abs() < 1e-9);
+        assert!((cost_of("claude-opus-5-5", &Tokens { us_only: true, fast: true, ..t }).0 - 8.8).abs() < 1e-9);
     }
 
     #[test]
