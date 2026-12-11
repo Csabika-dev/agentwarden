@@ -91,6 +91,9 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     if let Some(n) = req.network.as_mut() {
         n.normalize_rules().map_err(|e| anyhow!("invalid network rule: {e}"))?;
     }
+    if let Some(mp) = req.mcp.as_mut() {
+        crate::mcp::validate_policy(app, mp)?; // [feature B] before any folder or identity exists, so a bad entry leaves nothing behind
+    }
     let id = warden_core::short_id();
     let dir = app.data.join("sandboxes").join(&id);
     let ws = dir.join("workspace");
