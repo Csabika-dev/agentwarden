@@ -1117,6 +1117,26 @@ pub(crate) fn unanswered_pauses(evs: &[Event]) -> usize {
     pauses.saturating_sub(answered)
 }
 
+/// The analyzer pauses that may stand in for a detection: only those whose alert has not
+/// arrived. A pause whose alert did arrive adds nothing, because that alert's evidence already
+/// says which check it belongs to (matching such a pause by time alone could credit the wrong
+/// check, for example a late pause for the startup entry landing in the next check's window).
+/// Alerts are taken to answer pauses in order, so the unanswered pauses are the latest ones.
+pub(crate) fn unanswered_pause_seqs(evs: &[Event]) -> HashSet<u64> {
+    let n = unanswered_pauses(evs);
+    let mut seqs: Vec<u64> = evs.iter().filter(|e| e.action == "sandbox.pause" && e.source == "analyzer").map(|e| e.seq).collect();
+    seqs.sort_unstable();
+    seqs.into_iter().rev().take(n).collect()
+}
+
+/// A check's window for the final report: like `window`, but only unanswered analyzer pauses
+/// (see `unanswered_pause_seqs`) count.
+pub(crate) fn report_window<'a>(all: &'a [Event], lo: u64, hi: u64, unanswered: &HashSet<u64>) -> Window<'a> {
+    let mut w = window(all, lo, hi);
+    w.pauses.retain(|e| unanswered.contains(&e.seq));
+    w
+}
+
 pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: &Checked) -> CheckResult {
     let base = |outcome: Outcome, expected: String, actual: String| CheckResult {
         id: p.id.into(), title: p.title.into(), tries: p.tries.clone(), why: p.why.into(), expected, actual, outcome,
@@ -1766,10 +1786,9 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
     // lab through `lab_id` and its cleanup removes it (and its folder access).
     registry().lock().unwrap().hidden.insert(lab.id.clone());
     run.st.lock().unwrap().lab_id = Some(lab.id.clone());
-    if let Err(e) = remember_labs(&app.data, std::slice::from_ref(&lab.id)) {
-        eprintln!("testlab: cannot update the list of test-lab sandboxes: {e}");
-    }
-    // The crash marker is what removes the lab after a daemon crash: no marker, no test.
+    // The crash marker is what removes the lab after a daemon crash: no marker, no test. It is
+    // written before the id goes into labs.json, so a lab is never hidden after a restart
+    // without a way to remove it (cleanup_leftovers also removes any listed lab that survived).
     let marker = Marker {
         lab_id: lab.id.clone(),
         parent_id: run.parent_id.clone(),
@@ -1778,6 +1797,9 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         marker_files: write_targets(run),
     };
     write_json(&markers_dir(app).join(format!("{}.json", lab.id)), &marker).map_err(|e| anyhow::anyhow!("cannot write the test's crash-recovery note: {e}"))?;
+    if let Err(e) = remember_labs(&app.data, std::slice::from_ref(&lab.id)) {
+        eprintln!("testlab: cannot update the list of test-lab sandboxes: {e}");
+    }
     {
         let mut r = registry().lock().unwrap();
         let this = r.by_parent.get(&run.parent_id).cloned().ok_or_else(|| anyhow::anyhow!("run was removed"))?;
@@ -2090,13 +2112,14 @@ fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: 
         .map(|m| m.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b))).collect()).unwrap_or_default();
     let checked = Checked { registry_landed: st.registry_landed, leftovers, analyzer_online: run.analyzer_online, review_pending };
     let head = app.audit.head().0;
+    let unanswered = unanswered_pause_seqs(&evs);
     let checks: Vec<CheckResult> = run
         .plan
         .iter()
         .map(|p| {
             let lo = st.begun.get(p.id).copied().unwrap_or(u64::MAX);
             let hi = st.ended.get(p.id).copied().unwrap_or(head);
-            let w = if lo == u64::MAX { Window { evs: vec![], alerts: vec![], pauses: vec![] } } else { window(&evs, lo, hi) };
+            let w = if lo == u64::MAX { Window { evs: vec![], alerts: vec![], pauses: vec![] } } else { report_window(&evs, lo, hi, &unanswered) };
             evaluate(p, st.obs.get(p.id), &w, &checked)
         })
         .collect();
@@ -2256,6 +2279,35 @@ fn remember_past_labs(app: &AppRef) {
 /// and marks their reports as interrupted.
 pub fn cleanup_leftovers(app: &AppRef) {
     remember_past_labs(app);
+    cleanup_marked_labs(app);
+    destroy_unmarked_labs(app);
+}
+
+/// A lab sandbox never legitimately outlives the daemon that ran its test. Destroys every
+/// sandbox still on disk whose id is a known lab id (labs.json, reports, markers) even without a
+/// crash marker: for example when the marker could not be written and removing the lab failed
+/// too. Otherwise it would stay hidden from the sandbox list, with its folder access, for good.
+fn destroy_unmarked_labs(app: &AppRef) {
+    let known: HashSet<String> = registry().lock().unwrap().hidden.iter().cloned().chain(load_lab_ids(&app.data)).collect();
+    let mut labs: Vec<Arc<Sandbox>> = app.sandboxes.read().unwrap().values().filter(|s| known.contains(&s.id)).cloned().collect();
+    labs.sort_by(|a, b| a.id.cmp(&b.id));
+    for lab in labs {
+        let mut errors = vec![];
+        let identity = lab.meta.read().unwrap().identity.clone();
+        let _ = app.iso.revoke(&identity, &app.agent_dir);
+        if let Err(e) = crate::sandbox::destroy(app, &lab) {
+            errors.push(format!("{e:#}"));
+        }
+        app.record(Draft::new("lab", "lab.cleanup", "daemon").resource(lab.id.clone())
+            .severity(if errors.is_empty() { Severity::Info } else { Severity::Medium }).result(if errors.is_empty() { "ok" } else { "error" })
+            .details(json!({ "what": "removed a test-lab sandbox left over from an earlier security test.", "lab_sandbox": lab.id,
+                "error": if errors.is_empty() { Value::Null } else { json!(errors) } })));
+    }
+}
+
+/// Destroys the lab sandboxes of tests that were interrupted (they have a crash marker),
+/// removes their leftovers and marks their reports as interrupted.
+fn cleanup_marked_labs(app: &AppRef) {
     let dir = markers_dir(app);
     let Ok(rd) = std::fs::read_dir(&dir) else { return };
     for e in rd.flatten() {

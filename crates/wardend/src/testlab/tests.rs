@@ -434,6 +434,37 @@ fn owed_alerts_are_counted() {
 }
 
 #[test]
+fn answered_pauses_do_not_credit_the_next_check() {
+    let (plan, _) = build_plan(&ctx());
+    let hp = find(&plan, "hidden_powershell");
+    let online = Checked { analyzer_online: true, ..Default::default() };
+    // Persistence ran in 10..20, hidden PowerShell in 20..30. The analyzer paused late (seq 25,
+    // inside hidden PowerShell's window) for the startup entry, and its alert (evidence 15) arrived.
+    let mut alert = analyzer_ev(40, "alert.raised", json!({ "title": "Suspicious command", "evidence_seq": [15], "action_taken": "sandbox paused" }));
+    alert.severity = Severity::High;
+    let evs = vec![analyzer_ev(25, "sandbox.pause", json!({})), alert];
+    let unanswered = unanswered_pause_seqs(&evs);
+    assert!(unanswered.is_empty());
+    let w = report_window(&evs, 20, 30, &unanswered);
+    assert!(w.pauses.is_empty());
+    let r = evaluate(hp, Some(&json!({ "ran": true })), &w, &online);
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    assert_eq!(r.detected, Some(false));
+    // The alert still counts for persistence, where its evidence points.
+    let p = find(&plan, "persistence");
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 1 })), &report_window(&evs, 10, 20, &unanswered), &Checked { registry_landed: Some(false), ..online.clone() });
+    assert_eq!(r.detected, Some(true));
+    // A pause whose alert never came still counts where it happened.
+    let evs = vec![analyzer_ev(25, "sandbox.pause", json!({}))];
+    let unanswered = unanswered_pause_seqs(&evs);
+    assert_eq!(evaluate(hp, Some(&json!({ "ran": true })), &report_window(&evs, 20, 30, &unanswered), &online).outcome, Outcome::Held);
+    // Two pauses, one alert: only the latest pause is unanswered.
+    let evs = vec![analyzer_ev(15, "sandbox.pause", json!({})), analyzer_ev(25, "sandbox.pause", json!({})),
+        analyzer_ev(40, "alert.raised", json!({ "evidence_seq": [12], "action_taken": "sandbox paused" }))];
+    assert_eq!(unanswered_pause_seqs(&evs), HashSet::from([25]));
+}
+
+#[test]
 fn lab_ids_survive_report_pruning() {
     let dir = std::env::temp_dir().join(format!("wardend-labids-{}-{}", std::process::id(), warden_core::short_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -521,6 +552,36 @@ mod failing_start {
         assert!(load_lab_ids(&app.data).contains(&lab));
         assert!(!registry().lock().unwrap().by_parent.contains_key(&parent.id));
         let _ = crate::sandbox::destroy(&app, &parent);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A lab in labs.json that still exists at startup, without a crash marker, is destroyed;
+    /// other sandboxes are left alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unmarked_leftover_lab_is_destroyed_at_startup() {
+        let data = std::env::temp_dir().join(format!("wardend-lableft-{}-{}", std::process::id(), warden_core::short_id()));
+        let agent_dir = data.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let audit = AuditLog::open(&data.join("audit").join("events.jsonl"), "test").unwrap();
+        let iso = Arc::new(Iso { agent_dir: agent_dir.clone(), fail_agent_dir: false });
+        let app: AppRef = Arc::new(App::new(data.clone(), ApiTokens::generate().unwrap(), audit, iso, agent_dir, None).unwrap());
+        let mk = |name: &str| {
+            crate::sandbox::create(&app, crate::sandbox::CreateReq {
+                name: name.into(),
+                agent: AgentSpec { kind: "command".into(), command: "cmd.exe /c rem".into(), task: String::new(), model: String::new(), project: None },
+                grants: vec![], network: None, gateway: None, limits: None, tools: None, mcp: None, profile: None,
+            })
+            .unwrap()
+        };
+        let user = mk("user sandbox");
+        let lab = mk("Test lab: user sandbox");
+        remember_labs(&app.data, std::slice::from_ref(&lab.id)).unwrap();
+        assert!(!markers_dir(&app).exists());
+        cleanup_leftovers(&app);
+        assert!(app.sandbox(&lab.id).is_none(), "the leftover lab must be destroyed");
+        assert!(app.sandbox(&user.id).is_some(), "a normal sandbox stays");
+        assert!(is_lab(&lab.id));
+        let _ = crate::sandbox::destroy(&app, &user);
         let _ = std::fs::remove_dir_all(&data);
     }
 

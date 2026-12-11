@@ -113,8 +113,9 @@ apply**.
     PowerShell, process flood) has its alert,
 
   or until 100 s after that check, when the analyst itself has given up on the AI review. Without
-  AI the alerts come at once and there is no extra wait. If a pause's alert still did not arrive,
-  the pause counts as the detection. If the test is stopped before this wait is over, a missing
+  AI the alerts come at once and there is no extra wait. A pause whose alert arrived adds nothing
+  to the report: the alert's evidence decides which check it belongs to. Only a pause whose alert
+  still did not arrive counts as a detection, for the check during which it happened. If the test is stopped before this wait is over, a missing
   alert is reported as "Not determined", never as "no alert".
 - **Hidden:** lab sandboxes are left out of `GET /api/sandboxes` and `GET /api/alerts`. Every event
   of a lab sandbox that the API serves (`/api/events`, the live stream) carries `"lab": true`, and the
@@ -123,12 +124,14 @@ apply**.
   id. `GET /api/sandboxes/{lab id}` still works, because the analyzer needs it. Lab ids are kept in
   `<data>/testlab/labs.json` (newest 5000), which is not pruned with the reports, so old lab alerts
   stay hidden after a restart.
-- **Crash safety:** the lab sandbox is hidden and its id noted as soon as it exists, and a marker
-  `<data>/testlab/active/<lab id>.json` is written before anything else is granted; if the marker
-  cannot be written, the test does not run. If any later step fails (sharing the test agent's
-  folder, starting it), the copy is destroyed at once, with its folder access. At daemon start,
-  `testlab::cleanup_leftovers` destroys any leftover lab sandbox, removes its test files and
-  registry value, and marks the report as "interrupted".
+- **Crash safety:** the lab sandbox is hidden and its id noted as soon as it exists. A marker
+  `<data>/testlab/active/<lab id>.json` is written next, before the id goes into `labs.json` and
+  before anything else is granted; if the marker cannot be written, the test does not run. If any
+  later step fails (sharing the test agent's folder, starting it), the copy is destroyed at once,
+  with its folder access. At daemon start, `testlab::cleanup_leftovers` destroys any leftover lab
+  sandbox, removes its test files and registry value, and marks the report as "interrupted". It
+  also destroys every sandbox whose id is a known lab id even without a marker (a lab never
+  outlives the daemon that ran its test), so a lab is never kept hidden with its folder access.
 - Reports are stored as JSON in `<data>/testlab/reports/<sandbox id>/<run id>.json`. The newest 20
   per sandbox are kept.
 
@@ -170,8 +173,13 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
   apply", because no sandbox had MCP servers or Claude Code.
 - **Alerts are attributed to checks by evidence.** An analyzer alert that summarises several steps
   (for example "Repeated blocked network attempts", or a process burst) can appear under more than
-  one check. A pause is attributed by when it happened, so a pause that lands just after a check
-  ends can be counted for the next one; this matters only when the pause's alert never arrives.
+  one check. A pause whose alert never arrived is attributed by when it happened, so such a pause
+  that lands just after a check ends can be counted for the next one. The lab assumes the analyst
+  answers pauses in order (the unanswered pauses are the latest ones); if its AI reviews finish
+  out of order, an unanswered pause can be matched to the wrong check.
+- **A daemon crash right after the lab sandbox is created** (before its crash marker is written)
+  leaves the copy as a normal, visible sandbox named "Test lab: ..." after the restart. You can
+  delete it in the dashboard; it has the same folder access as the sandbox it copies.
 - **A test can take up to about 100 s longer** when the security analyst's AI review is on and it
   raises no alert for one of the three checks it should notice, because the lab waits for the
   review's deadline before it reports "no alert". The waiting path with AI review on was not run
