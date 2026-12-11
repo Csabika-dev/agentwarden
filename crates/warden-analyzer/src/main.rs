@@ -135,9 +135,10 @@ fn save_state(path: &Path, last_seq: u64) -> std::io::Result<()> {
 struct Args {
     daemon: String,
     data: PathBuf,
+    exit_with_parent: bool,
 }
 
-const USAGE: &str = "usage: warden-analyzer [--daemon http://127.0.0.1:7878] [--data <data_dir>]";
+const USAGE: &str = "usage: warden-analyzer [--daemon http://127.0.0.1:7878] [--data <data_dir>] [--exit-with-parent]";
 
 fn default_data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("WARDEN_DATA_DIR") {
@@ -154,6 +155,7 @@ fn default_data_dir() -> PathBuf {
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut daemon = "http://127.0.0.1:7878".to_string();
     let mut data: Option<PathBuf> = None;
+    let mut exit_with_parent = false;
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
@@ -171,6 +173,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         match flag {
             "--daemon" => daemon = value()?,
             "--data" => data = Some(PathBuf::from(value()?)),
+            "--exit-with-parent" => exit_with_parent = true,
             "-h" | "--help" => return Err(USAGE.to_string()),
             "-V" | "--version" => return Err(format!("warden-analyzer {}", env!("CARGO_PKG_VERSION"))),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
@@ -180,7 +183,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if !(daemon.starts_with("http://") || daemon.starts_with("https://")) {
         return Err(format!("--daemon must be an http(s) URL\n{USAGE}"));
     }
-    Ok(Args { daemon, data: data.unwrap_or_else(default_data_dir) })
+    Ok(Args { daemon, data: data.unwrap_or_else(default_data_dir), exit_with_parent })
 }
 
 #[tokio::main]
@@ -193,6 +196,17 @@ async fn main() {
             std::process::exit(if msg.starts_with("usage") || msg.starts_with("warden-analyzer ") { 0 } else { 2 });
         }
     };
+    if args.exit_with_parent {
+        // Started by wardend: stdin is a pipe only wardend holds. End of input means
+        // wardend is gone, so stop instead of attaching to some later daemon.
+        std::thread::spawn(|| {
+            let mut sink = [0u8; 64];
+            let mut stdin = std::io::stdin();
+            while matches!(std::io::Read::read(&mut stdin, &mut sink), Ok(n) if n > 0) {}
+            eprintln!("warden-analyzer: AgentWarden daemon exited; stopping");
+            std::process::exit(0);
+        });
+    }
     let (daemon, ai) = match (Daemon::new(&args.daemon, &args.data), Ai::new()) {
         (Ok(d), Ok(a)) => (d, a),
         (Err(e), _) | (_, Err(e)) => {
@@ -721,6 +735,8 @@ mod tests {
         assert_eq!(a.daemon, "http://localhost:1");
         assert!(args(&["--daemon"]).is_err());
         assert!(args(&["--bogus"]).is_err());
+        assert!(args(&["--exit-with-parent"]).unwrap().exit_with_parent);
+        assert!(!args(&[]).unwrap().exit_with_parent);
         assert!(args(&["--daemon", "ftp://x"]).is_err());
         assert_eq!(args(&[]).unwrap().daemon, "http://127.0.0.1:7878");
     }

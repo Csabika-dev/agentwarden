@@ -54,7 +54,14 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
         eprintln!("analyzer binary not found next to wardend; security analysis disabled");
         return None;
     }
-    std::process::Command::new(exe).args(["--daemon", &format!("http://127.0.0.1:{port}"), "--data", &data.display().to_string()]).spawn().ok()
+    // The analyzer's stdin is a pipe that only this process holds. If wardend exits for
+    // any reason (even when it is killed), the OS closes the pipe and the analyzer stops,
+    // so a leftover analyzer never attaches to a later daemon and duplicates its alerts.
+    std::process::Command::new(exe)
+        .args(["--daemon", &format!("http://127.0.0.1:{port}"), "--data", &data.display().to_string(), "--exit-with-parent"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .ok()
 }
 
 #[tokio::main]
