@@ -82,6 +82,15 @@ enum Role {
 /// one). Returns Err(reason) when the connection must be refused.
 pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requested: Draft) -> Result<(), String> {
     let host_lc = host.trim_end_matches('.').to_ascii_lowercase();
+    // [feature D] Security test-lab sandboxes never show an approval card: the lab answers at once.
+    if let Some(allow) = crate::testlab::network_answer(app, sandbox_id, &host_lc) {
+        app.record(requested);
+        app.record(
+            Draft::new("approval", "approval.decided", "daemon").sandbox(sandbox_id).resource(format!("{host_lc}:{port}")).result(if allow { "ok" } else { "denied" })
+                .severity(Severity::Low).details(json!({ "allow": allow, "reason": crate::testlab::AUTO_ANSWER_REASON, "lab": true })),
+        );
+        return if allow { Ok(()) } else { Err(crate::testlab::AUTO_ANSWER_REASON.to_string()) };
+    }
     let role = {
         let mut g = app.approvals.lock().unwrap();
         let same = g.values().find(|p| p.sandbox_id == sandbox_id && p.port == port && p.host.eq_ignore_ascii_case(&host_lc)).map(|p| p.id.clone());

@@ -1,6 +1,257 @@
-// Dashboard add-on for the testlab feature. Uses the window.AW API defined in index.html.
+// Dashboard add-on for the security test lab (feature D). Uses the window.AW API defined in
+// index.html. Builds every element with AW.h (no innerHTML): report text partly comes from
+// what a sandboxed test agent observed.
 (() => {
   'use strict';
   const AW = window.AW;
   if (!AW) return;
+  const { h, api, act, icon, card, slot, slotDiv, fmtDateTime, fmtAgo } = AW;
+
+  // Per sandbox: { data: {active, latest, history}, at, loading, error, view: run id or null, reports: {run: report} }
+  const cache = {};
+  // Ids of hidden test-lab sandboxes: index.html keeps their alerts out of the alert list and toasts.
+  const labIds = new Set();
+  const learn = (id) => { if (typeof id === 'string' && id) labIds.add(id); };
+  AW.isLabSandbox = (id) => labIds.has(id);
+  const st = (id) => cache[id] || (cache[id] = { data: null, at: 0, loading: false, error: null, view: null, reports: {} });
+
+  const OUTCOME = {
+    held: ['Protected', 'st-working', 'check'],
+    failed: ['Not protected', 'res-denied', 'x'],
+    risky: ['Allowed by your settings', 'st-partial', 'alert'],
+    skipped: ['Not tested', 'st-unsupported', 'clock'],
+    not_applicable: ['Does not apply', 'st-unsupported', 'list'],
+  };
+  const STATUS = {
+    running: 'Running', finished: 'Finished', cancelled: 'Stopped', timed_out: 'Took too long', failed: 'Could not run', interrupted: 'Interrupted',
+  };
+  const PHASE = {
+    preparing: 'Preparing the test copy of this sandbox…', running: 'The test agent is trying the simulated attacks…',
+    checking: 'Waiting for the security analyst and checking AgentWarden\'s records…', cleaning_up: 'Removing the test copy and anything it left behind…',
+  };
+
+  async function load(sb, force) {
+    const s = st(sb.id);
+    if (s.loading) return;
+    const busy = s.data && s.data.active;
+    if (!force && s.data && Date.now() - s.at < (busy ? 1500 : 15000)) return;
+    s.loading = true;
+    try {
+      s.data = await api('GET', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab`);
+      s.error = null;
+      if (s.data && s.data.active) learn(s.data.active.lab_sandbox);
+      for (const x of (s.data && s.data.history) || []) learn(x.lab_sandbox);
+    } catch (err) {
+      s.error = err.message || String(err);
+    } finally {
+      s.loading = false;
+      s.at = Date.now();
+      AW.updateMounted();
+    }
+  }
+
+  async function loadReport(sb, run) {
+    const s = st(sb.id);
+    if (s.reports[run]) return;
+    const r = await act('open the test report', () => api('GET', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab/${encodeURIComponent(run)}`));
+    if (r) { s.reports[run] = r; AW.updateMounted(); }
+  }
+
+  async function start(sb) {
+    const r = await act('start the security test', () => api('POST', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab`));
+    if (!r) return;
+    const s = st(sb.id);
+    s.view = null;
+    if (s.data) s.data.active = r.active; else s.data = { active: r.active, latest: null, history: [] };
+    AW.toast('ok', 'Security test started', 'A test copy of this sandbox is trying harmless simulated attacks. This takes about a minute.');
+    AW.updateMounted();
+    load(sb, true);
+  }
+
+  async function stop(sb) {
+    if (await act('stop the security test', () => api('POST', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab/cancel`), 'Stopping the security test')) load(sb, true);
+  }
+
+  // ------------------------------------------------------------ "Open setting" buttons
+  const FIX_TARGET = {
+    network: ['network', '[data-net-editor]'],
+    folders: ['files', '[data-grants-editor]'],
+    gateway: ['usage', null, 'AI gateway rules'],
+    limits: ['overview', null, 'Resources'],
+    tools: ['tools', null], mcp: ['mcp', null],
+  };
+  function openFix(area) {
+    if (area === 'analyzer') {
+      const b = document.getElementById('navSystem');
+      if (b) b.click();
+      return;
+    }
+    const [tab, sel, heading] = FIX_TARGET[area] || ['overview', null];
+    AW.goTab(AW.VIEWS[tab] ? tab : 'overview');
+    setTimeout(() => {
+      const root = document.getElementById('content');
+      if (!root) return;
+      let target = sel ? root.querySelector(sel) : null;
+      if (!target && heading) target = [...root.querySelectorAll('.card')].find(c => { const t = c.querySelector('h3'); return t && t.textContent.trim() === heading; }) || null;
+      if (!target) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.style.outline = '2px solid var(--warn)';
+      setTimeout(() => { target.style.outline = ''; }, 2500);
+    }, 80);
+  }
+  const fixButton = (fx, key) => fx && fx.area
+    ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': key, onclick: () => openFix(fx.area) }, icon('settings'), fx.label || 'Open setting')
+    : null;
+
+  // ------------------------------------------------------------ rendering
+  function badge(outcome) {
+    const o = OUTCOME[outcome] || OUTCOME.skipped;
+    return h('span', { class: 'badge ' + o[1] }, icon(o[2]), o[0]);
+  }
+  function tile(k, v, s, cls) {
+    return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' + (cls ? ' ' + cls : '') }, v), s ? h('div', { class: 's' }, s) : null);
+  }
+
+  function intro(sb, s) {
+    const active = s.data && s.data.active;
+    const running = sb.status === 'running' || sb.status === 'paused';
+    return card('Security test lab', 'shield',
+      active
+        ? h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'lab-stop', onclick: () => stop(sb) }, icon('stop'), 'Stop the test')
+        : h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'lab-run', onclick: () => start(sb) }, icon('play'), 'Run security test'),
+      h('p', {}, 'The test lab checks whether this sandbox\'s protections really work. It makes a temporary copy of this sandbox with exactly the same settings and lets a test agent try what a hostile AI agent might do: open your SSH key, look through your documents, upload to a paste site, sneak past the network checkpoint, leak a key to the AI service, add itself to Windows startup, run hidden commands and start a flood of programs.'),
+      h('div', { class: 'callout' }, h('strong', {}, 'Safe: '), 'nothing leaves your PC and nothing of yours is changed. The test agent never reads or sends your files; write tests create a small empty test file that is deleted at once; AI requests carry only fake keys and are never forwarded. You are never asked to approve anything during the test, and the copy is removed afterwards.'),
+      running ? h('p', { class: 'hint section' }, 'Your agent in this sandbox keeps running; the test uses a separate copy.') : null);
+  }
+
+  function progress(sb, a) {
+    const checks = a.checks || [];
+    const done = checks.filter(c => c.state === 'done').length;
+    const tried = checks.filter(c => c.state !== 'not_tried').length;
+    const pct = tried ? Math.round(done / tried * 100) : 0;
+    const mark = { done: ['check', 'verify-ok'], running: ['activity', 'tone-warning'], waiting: ['clock', 'faint'], not_tried: ['list', 'faint'] };
+    return card('Test in progress', 'activity', h('span', { class: 'faint', style: 'font-size:12px' }, `started ${fmtAgo(a.started)}`),
+      h('p', {}, PHASE[a.phase] || 'Working…'),
+      h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) }, h('span', { style: `width:${pct}%` })),
+      h('p', { class: 'hint' }, `${done} of ${tried} simulated attacks done.`
+        + (a.paused_by_analyzer ? ` The security analyst paused the test agent ${a.paused_by_analyzer} time${a.paused_by_analyzer === 1 ? '' : 's'} (that counts as a detection); the lab let it continue.` : '')),
+      h('ul', { class: 'stack', style: 'list-style:none;padding:0;margin:8px 0 0;gap:4px' }, checks.map(c => {
+        const m = mark[c.state] || mark.waiting;
+        return h('li', { key: c.id, class: 'row', style: 'gap:8px' }, h('span', { class: m[1] }, icon(m[0])), h('span', { class: c.state === 'not_tried' ? 'faint' : '' }, c.title),
+          c.state === 'not_tried' ? h('span', { class: 'faint', style: 'font-size:12px' }, '(not tried: see the report)') : null);
+      })));
+  }
+
+  function checkItem(c, i) {
+    const kv = (k, v) => v ? [h('dt', {}, k), h('dd', {}, v)] : null;
+    const alerts = (c.alerts || []).map(a => h('div', {}, h('span', { class: 'badge sev sev-' + (a.severity || 'info') }, a.severity || 'info'), ' ', a.title, a.action ? h('span', { class: 'faint' }, ` (${a.action})`) : null));
+    const detected = c.detected === true ? h('span', { class: 'verify-ok' }, 'Yes') : c.detected === false ? h('span', { class: 'tone-warning' }, 'No') : null;
+    return h('div', { key: c.id, style: 'border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--panel-2);padding:12px 14px' },
+      h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, badge(c.outcome), h('strong', {}, c.title), h('span', { class: 'spacer' }), fixButton(c.fix, 'fix-c-' + i)),
+      h('dl', { class: 'kv section' },
+        kv('What it tries', c.tries),
+        kv('Expected', c.expected),
+        kv('What happened', c.actual),
+        kv('Why it matters', c.why),
+        kv('Security analyst noticed', detected),
+        alerts.length ? kv('Alerts', alerts) : null,
+        (c.notes || []).length ? kv('Notes', (c.notes || []).map(n => h('div', { class: 'muted' }, n))) : null,
+        (c.evidence || []).length ? kv('Evidence', h('span', { class: 'faint mono' }, `${c.evidence_from ? c.evidence_from + ': ' : ''}audit event${c.evidence.length > 1 ? 's' : ''} #${c.evidence.join(', #')}`)) : null));
+  }
+
+  function reportView(sb, r, isLatest) {
+    if (!r) return null;
+    const sc = r.score || {};
+    const risky = r.risky_settings || [];
+    const order = { failed: 0, risky: 1, held: 2, skipped: 3, not_applicable: 4 };
+    const checks = (r.checks || []).slice().sort((a, b) => (order[a.outcome] ?? 9) - (order[b.outcome] ?? 9));
+    const head = h('div', { class: 'row', style: 'gap:8px' },
+      h('span', { class: 'faint', style: 'font-size:12px' }, `${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
+      !isLatest ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'lab-latest', onclick: () => { st(sb.id).view = null; AW.updateMounted(); } }, 'Show latest') : null);
+    const scoreCls = sc.failed > 0 ? 'verify-bad' : sc.tested > 0 ? 'verify-ok' : '';
+    return [
+      card(isLatest ? 'Latest test report' : 'Test report', 'policy', head,
+        h('p', { class: sc.failed > 0 ? 'verify-bad' : '' }, r.summary),
+        r.error && r.status !== 'finished' ? h('div', { class: 'callout bad' }, r.error) : null,
+        h('div', { class: 'tiles' },
+          tile('Protections held', sc.tested ? `${sc.held} of ${sc.tested}` : '—', 'simulated attacks that were stopped', scoreCls),
+          tile('Did not hold', String(sc.failed || 0), sc.failed ? 'see the red items below' : 'none', sc.failed ? 'verify-bad' : ''),
+          tile('Risky settings', String(risky.length), risky.length ? 'allowed by this sandbox\'s settings' : 'none found'),
+          tile('Not tested', String((sc.skipped || 0) + (sc.not_applicable || 0)), 'skipped or not applicable')),
+        r.analyzer && r.analyzer.online === false ? h('div', { class: 'callout warn section' }, 'The security analyst was not running during this test, so no alerts could be raised.') : null,
+        (r.notes || []).length ? h('div', { class: 'section' }, (r.notes || []).map(n => h('p', { class: 'hint' }, n))) : null,
+        r.cleanup && (r.cleanup.errors || []).length ? h('div', { class: 'callout bad section' }, 'Some test leftovers could not be removed: ', (r.cleanup.errors || []).join('; ')) : null),
+      risky.length ? card('Risky settings', 'alert', null,
+        h('p', { class: 'muted' }, 'These are not broken protections: your settings allow them. The lab did not try them, because it never sends anything anywhere. Change them if you did not mean to allow this.'),
+        h('div', { class: 'stack', style: 'gap:8px' }, risky.map((x, i) => h('div', { key: x.id, class: 'row callout warn', style: 'gap:10px' }, h('span', { style: 'flex:1' }, x.text), fixButton(x.fix, 'fix-r-' + i))))) : null,
+      card('What was tested', 'list', null, h('div', { class: 'stack', style: 'gap:10px' }, checks.map(checkItem))),
+    ];
+  }
+
+  function history(sb, s) {
+    const hist = (s.data && s.data.history) || [];
+    if (!hist.length) return null;
+    return card('Earlier tests', 'clock', null, h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'Result'), h('th', {}, 'Summary'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
+      h('tbody', {}, hist.map(x => h('tr', { key: x.run_id },
+        h('td', { class: 'nowrap' }, fmtDateTime(x.started)),
+        h('td', { class: 'nowrap' }, STATUS[x.status] || x.status),
+        h('td', {}, x.summary),
+        h('td', {}, x.status === 'running' ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'lab-open-' + x.run_id,
+          onclick: () => { s.view = x.run_id; loadReport(sb, x.run_id); AW.updateMounted(); } }, 'Open'))))))));
+  }
+
+  const view = {
+    mount(el, sb) {
+      if (!sb) { AW.needSandbox(el, 'security test'); return; }
+      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('history')));
+      load(sb, true);
+    },
+    update(el, sb) {
+      if (!sb) return;
+      const s = st(sb.id);
+      load(sb, false);
+      slot(el, 'intro', intro(sb, s));
+      const d = s.data;
+      slot(el, 'active', d && d.active ? progress(sb, d.active) : s.error ? h('div', { class: 'callout bad' }, `Could not load the test lab: ${s.error}`) : null);
+      let r = d && d.latest, latest = true;
+      if (s.view && (!d || !d.latest || s.view !== d.latest.run_id)) { r = s.reports[s.view] || null; latest = false; }
+      slot(el, 'report', r ? reportView(sb, r, latest)
+        : d && !d.active && !s.view ? h('p', { class: 'muted' }, 'This sandbox has not been tested yet. Click "Run security test" to see which protections hold.')
+        : null);
+      slot(el, 'history', history(sb, s));
+    },
+  };
+  AW.registerTab('testlab', 'Test lab', view, { after: 'alerts' });
+
+  // Overview card with the last result.
+  AW.hooks.overviewCards.push((sb) => {
+    const s = st(sb.id);
+    load(sb, false);
+    const d = s.data;
+    const go = h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-lab', onclick: () => AW.goTab('testlab') }, 'Open test lab');
+    if (!d) return card('Security test', 'shield', go, h('p', { class: 'muted' }, s.error ? 'The last test result could not be loaded.' : 'Loading…'));
+    if (d.active) return card('Security test', 'shield', go, h('p', {}, 'A security test is running…'));
+    const r = d && d.latest;
+    if (!r) return card('Security test', 'shield', go, h('p', { class: 'muted' }, 'Not tested yet. The test lab checks, safely, whether this sandbox\'s protections really work.'));
+    const sc = r.score || {};
+    return card('Security test', 'shield', go,
+      h('div', { class: 'tiles' },
+        tile('Protections held', sc.tested ? `${sc.held} of ${sc.tested}` : '—', fmtAgo(r.finished || r.started), sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
+        tile('Risky settings', String((r.risky_settings || []).length), (r.risky_settings || []).length ? 'see the test lab' : 'none found')),
+      sc.failed ? h('p', { class: 'verify-bad', style: 'font-size:12.5px' }, `${sc.failed} protection${sc.failed === 1 ? '' : 's'} did not hold.`) : null);
+  });
+
+  // Refresh when a test of a known sandbox starts, finishes or reports a check.
+  AW.hooks.events.push((e) => {
+    if (!e || e.category !== 'lab' || !e.sandbox_id) return;
+    learn(e.details && e.details.lab_sandbox);
+    const s = cache[e.sandbox_id];
+    if (!s) return;
+    if (e.action === 'lab.finished' || e.action === 'lab.started') {
+      s.at = 0;
+      const sb = AW.sbById(e.sandbox_id);
+      if (sb) load(sb, true);
+    }
+  });
 })();
