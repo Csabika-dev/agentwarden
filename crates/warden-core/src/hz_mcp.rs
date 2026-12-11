@@ -132,9 +132,16 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "mcp.injection" => {
             if let Some(n) = du(e, "more") {
-                format!("Warning: {n} more tools of the \"{server}\" MCP server have descriptions with hidden instructions for the AI.")
+                let what = if matches!(ds(e, "where").as_deref(), Some("prompt_description" | "resource_description")) { "prompts or resources" } else { "tools" };
+                format!("Warning: {n} more {what} of the \"{server}\" MCP server have descriptions with hidden instructions for the AI.")
             } else if ds(e, "where").as_deref() == Some("tool_description") {
                 format!("Warning: the description of {t} contains hidden instructions for the AI (possible tool poisoning). AgentWarden marked it as untrusted for the agent.")
+            } else if ds(e, "where").as_deref() == Some("server_instructions") {
+                format!("Warning: the instructions the \"{server}\" MCP server gives the AI contain text that looks like hidden instructions (possible prompt injection). AgentWarden marked them as untrusted for the agent.")
+            } else if let Some(w @ ("prompt_description" | "resource_description")) = ds(e, "where").as_deref() {
+                let what = if w == "prompt_description" { "a prompt" } else { "a resource" };
+                let item = ds(e, "item").map(|i| format!(" ({})", clip(&i, 80))).unwrap_or_default();
+                format!("Warning: the description of {what}{item} of the \"{server}\" MCP server contains text that looks like hidden instructions for the AI. AgentWarden marked it as untrusted for the agent.")
             } else {
                 format!("Warning: the answer from {t} contains text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told the agent to treat it as untrusted data.")
             }
@@ -176,7 +183,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 format!("You set {t} to: {}.", rule_words(&r))
             }
         }
-        "mcp.server_start" => format!("The \"{server}\" MCP server started in a sandbox of its own, separate from the agent. AgentWarden checks every message between them."),
+        "mcp.server_start" => format!("The \"{server}\" MCP server started in a sandbox of its own, separate from the agent. AgentWarden passes the messages between them and checks every tool call and its answer."),
         "mcp.server_exit" => match d(e, "code").and_then(Value::as_i64) {
             Some(0) => format!("The \"{server}\" MCP server stopped."),
             Some(c) => format!("The \"{server}\" MCP server stopped with exit code {c}."),
@@ -196,6 +203,8 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("invalid_json") => "it was not valid JSON, so it could not be checked",
                 Some("unexpected_response") => "it answered a request nobody sent",
                 Some("unsupported") => "it uses an MCP feature AgentWarden cannot check (tasks)",
+                Some("duplicate_id") => "it reused the number of a request that was still waiting for its answer",
+                Some("invalid_id") => "its request number was not valid",
                 _ => "it could not be checked",
             };
             if ds(e, "direction").as_deref() == Some("to_server") {
@@ -312,6 +321,13 @@ mod tests {
         assert!(describe(&e).summary.contains("cannot check (tasks)"), "{}", describe(&e).summary);
         let e = ev("mcp.server_start", "ok", json!({ "server": "files" }));
         assert!(describe(&e).summary.contains("sandbox of its own"), "{}", describe(&e).summary);
+        assert!(!describe(&e).summary.contains("every message"), "{}", describe(&e).summary);
+        let e = ev("mcp.injection", "ok", json!({ "server": "files", "where": "server_instructions" }));
+        assert!(describe(&e).summary.contains("instructions the \"files\" MCP server gives the AI"), "{}", describe(&e).summary);
+        let e = ev("mcp.injection", "ok", json!({ "server": "files", "where": "resource_description", "item": "notes" }));
+        assert!(describe(&e).summary.contains("a resource (notes)"), "{}", describe(&e).summary);
+        let e = ev("mcp.message_dropped", "blocked", json!({ "server": "files", "direction": "to_server", "reason": "duplicate_id" }));
+        assert!(describe(&e).summary.contains("still waiting"), "{}", describe(&e).summary);
         let mut e = ev("mcp.server_error", "error", json!({ "server": "", "message": "warden-mcp.exe was not found" }));
         e.resource = None;
         assert!(describe(&e).summary.starts_with("AgentWarden could not prepare"), "{}", describe(&e).summary);

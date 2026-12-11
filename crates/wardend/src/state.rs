@@ -90,6 +90,10 @@ pub struct SandboxExt {
     pub tools: crate::agents::ToolPolicy,
     #[serde(default)]
     pub mcp: crate::mcp::McpPolicy,
+    /// "Revoke all permissions" switched the MCP servers off; only the user turns
+    /// them back on (PUT /mcp with `restore`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_revoked: bool,
     #[serde(default)]
     pub changes: crate::changes::ChangesMeta,
     #[serde(default)]

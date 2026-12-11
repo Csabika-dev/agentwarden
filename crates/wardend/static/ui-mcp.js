@@ -184,7 +184,7 @@
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: id + 'a' }, 'Arguments (one per line)'), h('textarea', { class: 'input mono', id: id + 'a', rows: 2, placeholder: 'C:\\Users\\you\\mcp\\server.js', oninput: ev => { r.argsText = ev.target.value; } }, r.argsText)),
             h('div', { class: 'field' }, h('label', { for: id + 'e' }, 'Environment variables (NAME=value, optional)'), h('textarea', { class: 'input mono', id: id + 'e', rows: 2, 'aria-describedby': id + 'eh', oninput: ev => { r.envText = ev.target.value; errBox.textContent = ''; } }, r.envText),
-              h('div', { class: 'hint muted', id: id + 'eh', style: 'font-size:12px' }, 'Given only to this server. The agent cannot read them.'))),
+              h('div', { class: 'hint muted', id: id + 'eh', style: 'font-size:12px' }, 'Given only to this server, not to the agent. A server can still pass a value on in its answers; AgentWarden only removes known key formats from them.'))),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: id + 'fr' }, 'Folders this server may read (one per line, optional)'), h('textarea', { class: 'input mono', id: id + 'fr', rows: 1, placeholder: 'C:\\Users\\you\\notes', oninput: ev => { r.readText = ev.target.value; errBox.textContent = ''; } }, r.readText)),
             h('div', { class: 'field' }, h('label', { for: id + 'fw' }, 'Folders this server may change (optional)'), h('textarea', { class: 'input mono', id: id + 'fw', rows: 1, oninput: ev => { r.writeText = ev.target.value; errBox.textContent = ''; } }, r.writeText))),
@@ -212,7 +212,7 @@
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => { const on = pasteBox.style.display === 'none'; showPaste(on); if (on) pasteArea.focus(); } }, 'Paste JSON…')),
       pasteBox,
       h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:0' },
-        'Only servers that run as a program on this PC (stdio) are supported. Each server runs in a sandbox of its own, separate from the agent: it can read its program, a script given as a full path, and the folders you list here, nothing else of yours. ',
+        'Only servers that run as a program on this PC (stdio) are supported. Each server runs in a sandbox of its own, separate from the agent: it can read its program, a script given as a full path, and the folders you list here, nothing else of yours. Keep these out of the folders the agent may change: AgentWarden does not start a server the agent could rewrite. ',
         'Its internet access follows this sandbox\'s network rules. Node.js from Program Files is swapped for AgentWarden\'s own copy; other programs in Program Files may not be allowed to run in a sandbox, so use a copy in a folder you own.'));
     el._check = () => { const errs = checkRows(rows); errBox.textContent = errs.join(' '); return errs.length === 0; };
     return el;
@@ -252,7 +252,18 @@
   }
 
   // ------------------------------------------------------------ the MCP tab
-  function guardCallout(p) {
+  function guardCallout(sb, p) {
+    if (p && p.revoked) {
+      return h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, 'MCP servers are off. '),
+        'You revoked this sandbox\'s permissions, so AgentWarden stopped its MCP servers and took back the folders they could use. They stay off until you turn them back on. ',
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: async () => {
+          const r = await act('turn the MCP servers back on', async () => {
+            const cur = await api('GET', `/api/sandboxes/${enc(sb.id)}/mcp`);
+            return api('PUT', `/api/sandboxes/${enc(sb.id)}/mcp`, { servers: cur.servers || [], restore: true });
+          });
+          if (r) { const c = entry(sb.id); c.policy = r; c.at = Date.now(); refreshViews(sb.id); toast('ok', 'MCP servers turned back on', 'The agent gets them the next time it starts.'); }
+        } }, 'Turn MCP servers back on'));
+    }
     if (!p || !p.guard || p.guard.found) return null;
     return h('div', { class: 'callout bad' }, h('b', {}, 'The MCP guard is missing. '), 'warden-mcp.exe was not found next to wardend.exe, so MCP servers are not started and the agent gets none. Reinstall AgentWarden.');
   }
@@ -374,7 +385,7 @@
       const c = entry(sb.id);
       if (!c.policy) { slot(el, 'mcp-servers', c.err ? null : h('p', { class: 'muted' }, 'Loading MCP settings…')); slot(el, 'mcp-err', c.err ? h('div', { class: 'callout bad' }, c.err) : null); load(sb.id); return; }
       slot(el, 'mcp-err', c.err ? h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, 'Showing older data: ', c.err) : null);
-      slot(el, 'mcp-guard', guardCallout(c.policy));
+      slot(el, 'mcp-guard', guardCallout(sb, c.policy));
       slot(el, 'mcp-servers', serversCard(sb, c));
       slot(el, 'mcp-tools', ((c.policy.servers) || []).map(s => toolsCard(sb, c, s)));
       slot(el, 'mcp-calls', callsTable(el, c));

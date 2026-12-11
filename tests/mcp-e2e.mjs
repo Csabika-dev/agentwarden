@@ -19,7 +19,8 @@
 //    its own, that the secret never reached the agent's config, workspace or the audit
 //    log, the redaction, the injection flags, the remembered rule and the history API.
 // 4. Runs warden-mcp connect outside the sandbox over real stdio pipes (the transport
-//    Claude Code uses), and once with AgentWarden unreachable (fail closed).
+//    Claude Code uses), and once with AgentWarden unreachable (fail closed). Then revokes
+//    the sandbox's permissions and checks that its MCP servers are stopped and stay off.
 // 5. Deletes the sandbox (unless --keep), which removes the server's sandbox identity.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -119,6 +120,12 @@ async function sandboxRun() {
   const id = sb.id;
   check('sandbox JSON carries ext.mcp', sb.ext && sb.ext.mcp && sb.ext.mcp.servers.length === 1, sb.ext);
   await validation(id);
+  // A server script the agent could change (here: in its workspace) is refused.
+  const planted = path.join(sb.workspace, 'server.js');
+  fs.writeFileSync(planted, '// the agent could rewrite this\n');
+  r = await api('PUT', `/api/sandboxes/${id}/mcp`, { servers: [{ name: 'x', command: node, args: [planted] }] });
+  check('server script in a folder the agent may change refused', r.status === 400 && /a folder the agent may change/.test(r.body.error), r.body);
+  fs.rmSync(planted, { force: true });
 
   r = await api('GET', `/api/sandboxes/${id}/mcp/config`);
   const cfg = r.body.config;
@@ -304,6 +311,26 @@ async function stdioOutside(ctx) {
   check('fail closed: initialize answered with an error', b.out.init && b.out.init.error && /could not be reached/.test(b.out.init.error.message), b.out.init);
 }
 
+// ---------------------------------------------------------------- 4b. revoke all permissions
+// "Revoke all permissions" stops the MCP servers, closes the agent's connection
+// points and keeps them off until the user turns them back on.
+async function revokeStopsMcp(ctx) {
+  const s = ctx.cfg.mcpServers.sample;
+  let r = await api('POST', `/api/sandboxes/${ctx.id}/revoke`, {});
+  check('revoke all permissions', r.status === 200, r.body);
+  r = await api('GET', `/api/sandboxes/${ctx.id}/mcp`);
+  check('revoke: MCP servers marked as off', r.status === 200 && r.body.revoked === true && r.body.guard.running === 0, r.body && { revoked: r.body.revoked, guard: r.body.guard });
+  r = await api('GET', `/api/sandboxes/${ctx.id}/mcp/config`);
+  check('revoke: the agent gets no MCP servers', r.status === 200 && r.body.config === null, r.body);
+  const t = x => (x.result && x.result.content || []).map(c => c.text).join('\n');
+  const c = await runRelay(s, s.args, async (req, out) => {
+    out.call = await req('tools/call', { name: 'read_note', arguments: { name: 'todo' } });
+  });
+  check('revoke: the old connection point no longer reaches a server', /^Blocked by AgentWarden/.test(t(c.out.call || {})), c.out.call);
+  r = await api('PUT', `/api/sandboxes/${ctx.id}/mcp`, { servers: (await api('GET', `/api/sandboxes/${ctx.id}/mcp`)).body.servers, restore: true });
+  check('revoke: the user can turn MCP servers back on', r.status === 200 && r.body.revoked === false, r.body && r.body.revoked);
+}
+
 // ---------------------------------------------------------------- 5. a program the sandbox may not run
 // Optional (--blocked-program <exe>): a server whose program Windows refuses to start
 // in the server's sandbox must fail with a clear, recorded explanation.
@@ -386,6 +413,7 @@ if (opt('--blocked-program')) await blockedProgram(opt('--blocked-program'));
 const ctx = argv.includes('--claude-only') ? null : await sandboxRun();
 if (ctx) {
   await stdioOutside(ctx);
+  await revokeStopsMcp(ctx);
   if (!keep) {
     const d = await api('DELETE', `/api/sandboxes/${ctx.id}`);
     check('test sandbox deleted', d.status === 200, d.body);

@@ -8,7 +8,10 @@ MCP server of a sandbox:
 
 - **Each server runs in a sandbox of its own**, separate from the agent. The
   agent cannot read the server's program, its environment values (API keys you
-  give it) or its folders, and can only reach it through AgentWarden.
+  give it) or its folders, and can only reach it through AgentWarden. A server
+  whose program, script or folders are in a place the agent may change (its
+  workspace or a folder you gave it with write access) is not started: the
+  agent could otherwise rewrite the server and use its keys and folders.
 - **Every tool call is checked** against your rules before the server sees it:
   *Allow*, *Ask me* (an approval card in the dashboard) or *Block*, per server
   and per tool. A server that is not on the sandbox's list is always blocked.
@@ -32,7 +35,9 @@ MCP server of a sandbox:
    program (`node`, `python`, or a full path to an `.exe`), its arguments one per
    line and, if needed, environment variables as `NAME=value` (they are given
    only to the server, never to the agent) and folders the server may read or
-   change. You can also paste the `"mcpServers"` block of a Claude Code or Claude
+   change. Keep the server's files out of the folders the agent may change;
+   AgentWarden refuses the server otherwise and says which file or folder is
+   the problem. You can also paste the `"mcpServers"` block of a Claude Code or Claude
    Desktop configuration.
 2. Choose what happens with tool calls: **Ask me** (default), **Allow** or
    **Block**. After the agent has connected once, the MCP tab lists every tool the
@@ -43,7 +48,9 @@ MCP server of a sandbox:
    arguments (every argument is listed; very long values are shortened and the
    card says so): **Allow once**, **Always allow**, **Block** or **Always
    block**. "Always" stores a rule for that tool in this sandbox; it is only
-   offered when the card shows the arguments in full. If nobody answers within
+   offered when the card shows every argument name and value in full (the card's
+   text is limited to about 3,600 characters; long names are shortened when there
+   are many arguments, and a shortened name also means "not in full"). If nobody answers within
    280 seconds, the call is blocked.
 
 Rules apply immediately, also to a running agent. A new server is offered the
@@ -101,6 +108,17 @@ while AgentWarden runs.
   and sent by the daemon straight to the server's host process over its private
   pipe. They are not in the agent's MCP config, the agent's command line, the
   workspace copy of the settings, or the audit log.
+- **The agent may not change what the server runs.** When servers are saved,
+  when a sandbox is created, and again before every server start, AgentWarden
+  compares the server's program, every argument that is the full path of a file
+  (also after `--option=`), and its folders with the places the agent may
+  change: its workspace and every folder it was given with write access
+  (folders are compared both ways, so a server folder inside the agent's folder
+  and the other way round are both refused). Paths are compared as written and
+  with links resolved. A conflict refuses the save or the start
+  (`mcp.server_error` with the reason). When you later give the agent write
+  access to such a folder, the server's open connections are closed and it does
+  not start again until that is fixed.
 - **The agent side is only a relay.** `warden-mcp connect` copies stdio to a
   named pipe the daemon listens on (`\\.\pipe\agentwarden-<sandbox>-mcp-<server>-<random>`),
   whose ACL lets in only the agent's AppContainer SID. When the agent connects,
@@ -116,7 +134,25 @@ while AgentWarden runs.
   `tools/list` are cut to the fields MCP defines with size limits, scanned as a
   whole (names, descriptions, schemas, annotations) and the tool inventory is
   updated: tools are never dropped from it, and a description that changed
-  since AgentWarden first saw it is flagged.
+  since AgentWarden first saw it is flagged. The `instructions` of the server's
+  `initialize` answer (Claude Code puts them into the AI's instructions) and the
+  entries of `prompts/list`, `resources/list` and `resources/templates/list`
+  answers are shortened (16 K characters each) and scanned the same way; text
+  that looks like instructions for the AI gets a notice in front of it and is
+  recorded as `mcp.injection`.
+- **One answer per request id.** A request id stays reserved from the moment
+  the agent sends the request until its answer has been passed on. A second
+  request with an id that is still open (also `7` and `7.0`, which a JavaScript
+  server treats as the same) is refused with a JSON-RPC error and recorded as
+  `mcp.message_dropped` (`duplicate_id`), so it cannot take over the answer to a
+  tool call and receive it unchecked. Ids that are not a string or a number are
+  refused too (`invalid_id`).
+- **Revoke all permissions** also covers MCP: it stops every server process of
+  the sandbox, closes the agent's connection points, takes back the folders and
+  files the server identities were given and deletes those identities. The
+  servers then stay off (no connection point, `mcp.server_error` when the agent
+  starts) until you select **Turn MCP servers back on** in the MCP tab
+  (`PUT /api/sandboxes/{id}/mcp` with `"restore": true`).
 - **Fails closed:** if the server cannot be prepared or started, if the
   daemon cannot be reached, or if a tool list cannot be checked, requests get an
   error and nothing unchecked reaches the agent.
@@ -146,11 +182,11 @@ while AgentWarden runs.
 |---|---|
 | `mcp.call` | a tool call and the decision (`result` ok/blocked; `details.by`: tool_rule, server_default, user, no_answer, not_configured, disabled, invalid) |
 | `mcp.result` | an answer to a tool call, resource read or prompt (`details.method` for the latter two): size, `redacted` counts, `truncated`, `is_error` (medium severity when secrets were removed) |
-| `mcp.injection` | suspected prompt injection (`where`: result) or tool poisoning (`where`: tool_description), medium or high |
+| `mcp.injection` | suspected prompt injection (`where`: result, server_instructions, prompt_description or resource_description) or tool poisoning (`where`: tool_description), medium or high |
 | `mcp.tools` | the tools a server offered; `changed` lists tools whose description changed (medium) |
 | `mcp.policy`, `mcp.rule` | you changed the servers or a tool rule (`how`: dashboard or approval) |
 | `mcp.server_start`, `mcp.server_exit`, `mcp.server_error` | the real server's life cycle in its own sandbox (`sid`, `identity`, `stopped_by`) |
-| `mcp.message_dropped` | a message AgentWarden could not check and held back (`reason`: invalid_json, too_large, unexpected_response, unsupported) |
+| `mcp.message_dropped` | a message AgentWarden could not check and held back (`reason`: invalid_json, too_large, unexpected_response, unsupported, duplicate_id, invalid_id) |
 | `approval.requested` / `approval.decided` with `details.kind = "mcp"` | the approval cards |
 
 Process events of the server (`process.start`/`process.exit`, its output as
@@ -165,8 +201,8 @@ refused tool calls within 60 seconds, high from 8).
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/sandboxes/{id}/mcp` | servers, tools seen per server with their rules, warnings and changes, guard status, which servers are running |
-| PUT | `/api/sandboxes/{id}/mcp` | `{"servers": [...]}`; validated, nothing changes if an entry is refused |
+| GET | `/api/sandboxes/{id}/mcp` | servers, tools seen per server with their rules, warnings and changes, guard status, which servers are running, `revoked` (switched off by "Revoke all permissions") |
+| PUT | `/api/sandboxes/{id}/mcp` | `{"servers": [...], "restore": false}`; validated, nothing changes if an entry is refused; `"restore": true` turns the servers back on after a revoke |
 | GET | `/api/sandboxes/{id}/mcp/calls?limit=` | tool call history, newest first, with answers and warnings |
 | GET | `/api/sandboxes/{id}/mcp/config` | the `mcpServers` configuration (relay entries only) |
 | POST | `/api/sandboxes/{id}/mcp/servers/{name}/tools/{tool}` | `{"rule": "allow" \| "ask" \| "block" \| "default"}` |
@@ -196,10 +232,24 @@ call you could not fully see.
   invisible characters, and flags hidden text it finds. It catches common
   wording, not every possible attack, and it warns; it does not remove the text.
   What a server does with an allowed call is up to the server.
-- **Requests from the server to the agent pass through.** Sampling,
-  elicitation, roots and notifications from the server reach the agent unchecked
-  (they are not tool answers). Only answers to `tools/call`, `resources/read` and
-  `prompts/get` are cleaned.
+- **Some server messages pass through unchecked.** Requests and notifications
+  from the server to the agent (sampling, elicitation, roots, progress, log
+  messages, list-changed notices) and answers to other requests (`ping`,
+  `completion/complete`, ...) reach the agent without a check, and so do the
+  `serverInfo` fields of the `initialize` answer. Secrets are removed only from
+  answers to `tools/call`, `resources/read` and `prompts/get`; the scan for
+  hidden instructions also covers tool, prompt and resource lists and the
+  server's `instructions`.
+- **What counts as "a place the agent may change"** is the agent's workspace and
+  the folders AgentWarden gave it with write access. Files the agent could
+  change through permissions set outside AgentWarden (for example a folder
+  anyone may write to), and code the server's program loads from places that
+  are not its program, a file argument or one of its folders (`PYTHONPATH` in
+  its environment, a module name instead of a path, a launcher's cache) are not
+  detected. Keep a server's files in a folder only you can change.
+- **A server can pass its own environment values on.** They never reach the
+  agent from AgentWarden, but a server that puts one in a tool answer gives it
+  to the agent; AgentWarden only removes known key formats (`[REDACTED:…]`).
 - **MCP tasks are not supported**; task-based calls are refused.
 - **Network only through the sandbox's proxy.** A server that ignores the proxy
   variables has no network.
@@ -219,7 +269,11 @@ call you could not fully see.
 - Batches are split into single messages.
 - For sandboxes made with an older version, script files that were made
   readable for the agent are revoked from the agent when the sandbox is started
-  or deleted; other files a server needed back then are not tracked.
+  or deleted (not a file inside a folder you gave the agent yourself); other
+  files a server needed back then are not tracked.
+- **Revoke and open handles.** Like the rest of "Revoke all permissions", it
+  stops the server processes and takes back their access; it cannot recall what
+  a server already returned to the agent.
 
 ## Testing
 
@@ -248,6 +302,9 @@ call you could not fully see.
   reached neither the agent's config, workspace nor the audit log, the audit
   events, redaction, injection flags, analyzer alerts, the remembered rule, the
   history API, refused MCP tasks, plain stdio through `warden-mcp connect`
-  outside the sandbox and the fail-closed path. Use `--analyzer off` if the
+  outside the sandbox and the fail-closed path. It also checks that a server
+  script in the agent's workspace is refused, and that "Revoke all permissions"
+  stops the servers, closes the connection point and keeps them off until they
+  are turned back on. Use `--analyzer off` if the
   daemon runs with `--no-analyzer`. `--blocked-program <exe>` checks the
   explanation for a program Windows refuses to start in the server's sandbox.
