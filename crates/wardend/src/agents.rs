@@ -512,6 +512,23 @@ pub fn grant_runtime(app: &AppRef, identity: &Identity, agent: &AgentSpec) -> Re
 }
 
 /// The Node.js folder sandboxes use, without making a copy (for clean-up).
+/// The program a sandbox should run in place of `cmd`: Node.js tools installed in
+/// Program Files (node.exe, npx.cmd, npm.cmd) cannot be started from inside a
+/// sandbox, so they are swapped for the same file in AgentWarden's sandbox copy of
+/// Node.js (made if missing). Anything else is returned unchanged. Used for MCP
+/// servers that Claude Code starts inside the sandbox.
+pub fn sandbox_program(app: &AppRef, cmd: &Path) -> PathBuf {
+    let Some(node) = app.node.clone() else { return cmd.to_path_buf() };
+    let Some(node_dir) = node.parent() else { return cmd.to_path_buf() };
+    if !in_program_files(cmd) || cmd.parent().map(|d| !d.eq(node_dir)).unwrap_or(true) {
+        return cmd.to_path_buf();
+    }
+    match node_runtime(app) {
+        Ok(Some(dir)) => cmd.file_name().map(|f| dir.join(f)).filter(|p| p.is_file()).unwrap_or_else(|| cmd.to_path_buf()),
+        _ => cmd.to_path_buf(),
+    }
+}
+
 fn existing_node_runtime(app: &AppRef) -> Option<PathBuf> {
     let node = app.node.clone()?;
     if !in_program_files(&node) {

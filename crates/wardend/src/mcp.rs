@@ -367,7 +367,7 @@ pub fn grant_runtime(app: &AppRef, identity: &Identity, policy: &McpPolicy) -> R
 /// sandbox has no enabled MCP servers or the guard is missing (never unguarded).
 /// Used by agents::prepare_launch.
 #[allow(dead_code)] // called by agents.rs once feature A uses it
-pub fn claude_mcp_config(_app: &AppRef, sb: &Arc<Sandbox>) -> Option<Value> {
+pub fn claude_mcp_config(app: &AppRef, sb: &Arc<Sandbox>) -> Option<Value> {
     let guard = guard_path()?;
     let (policy, token) = {
         let m = sb.meta.read().unwrap();
@@ -375,7 +375,9 @@ pub fn claude_mcp_config(_app: &AppRef, sb: &Arc<Sandbox>) -> Option<Value> {
     };
     let mut servers = Map::new();
     for s in policy.servers.iter().filter(|s| s.enabled) {
-        let mut args = vec![json!("--server"), json!(s.name), json!("--"), json!(s.command)];
+        // Node.js from Program Files can't start inside a sandbox: use AgentWarden's copy.
+        let program = crate::agents::sandbox_program(app, std::path::Path::new(&s.command));
+        let mut args = vec![json!("--server"), json!(s.name), json!("--"), json!(program.display().to_string())];
         args.extend(s.args.iter().map(|a| json!(a)));
         let mut env: Map<String, Value> = s.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         env.insert("WARDEN_GATEWAY_PIPE".into(), json!(sb.gateway_pipe()));
