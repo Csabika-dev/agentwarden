@@ -19,8 +19,14 @@ powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1
 
 First run builds the binaries (needs Rust and MinGW-w64: `winget install Rustlang.Rustup` and
 `winget install BrechtSanders.WinLibs.POSIX.UCRT`) and installs the reference agent's npm package.
-Then it starts the daemon and opens the dashboard. The dashboard is protected by a per-run token: use
-the link the launcher opens (or prints), `http://127.0.0.1:7878/auth?t=…`.
+Then it starts the daemon in the background (no console window; its output goes to
+`warden-data\wardend.log`) and opens the dashboard. The dashboard is protected by a per-run token:
+use the link the launcher opens (it is also in the log), `http://127.0.0.1:7878/auth?t=…`.
+Running the launcher again while AgentWarden runs just opens the dashboard again. To stop it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1 -Stop
+```
 
 ### Demo
 
