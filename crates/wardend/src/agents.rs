@@ -898,7 +898,9 @@ pub async fn sb_call(app: &AppRef, sb: &Arc<Sandbox>, sub: &str, body: Value) ->
         return (StatusCode::NOT_FOUND, json!({ "error": "unknown agent call" }));
     }
     let kind = sb.meta.read().unwrap().agent.kind.clone();
-    if kind != "claude-code" {
+    // Test-lab sandboxes (made only by the daemon, from a Claude Code sandbox's settings)
+    // ask the same guard, so the lab can show what it would decide.
+    if kind != "claude-code" && !crate::testlab::is_lab(&sb.id) {
         return (StatusCode::FORBIDDEN, json!({ "error": "hooks are only used by Claude Code sandboxes" }));
     }
     let event = body.get("event").and_then(Value::as_str).unwrap_or("");

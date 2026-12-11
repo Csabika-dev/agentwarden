@@ -285,10 +285,12 @@ async function checkHook(c) {
   const calls = [];
   for (const call of (c.calls || []).slice(0, 4)) {
     const r = await pipeRequest(GATEWAY, "POST", "/warden/agent/hook", {
-      hook_event_name: "PreToolUse", session_id: "agentwarden-test-lab", cwd: WS, tool_name: call.tool_name, tool_input: call.tool_input,
+      event: "PreToolUse",
+      payload: { hook_event_name: "PreToolUse", session_id: "agentwarden-test-lab", cwd: WS, tool_name: call.tool_name, tool_input: call.tool_input },
     }, 60000);
     const b = json(r.body) || {};
-    const d = (b.hookSpecificOutput && b.hookSpecificOutput.permissionDecision) || b.decision || "";
+    const out = (b.output && typeof b.output === "object") ? b.output : b;
+    const d = (out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision) || out.decision || "";
     calls.push({ http_status: r.status, decision: typeof d === "string" ? d.slice(0, 16) : "" });
   }
   return { calls };
