@@ -217,7 +217,6 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     }
     crate::agents::grant_runtime(app, &m.identity, &m.agent)?;
     crate::mcp::grant_runtime(app, &m.identity, &m.ext.mcp)?;
-    crate::changes::before_start(app, sb)?;
     std::fs::write(ws.join("task.txt"), &m.agent.task)?;
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let node = app.node.clone().or_else(|| find_in_path("node.exe"));
@@ -273,6 +272,9 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let mut cmdline = cmdline;
     let mut cwd = ws.clone();
     crate::agents::prepare_launch(app, sb, &m, &mut cmdline, &mut cwd, &mut env)?;
+    // [feature C] Checkpoint last, so files AgentWarden itself writes for the run
+    // (task.txt, agent settings) are part of it and never show up as agent changes.
+    crate::changes::before_start(app, sb)?;
     let sid = m.id.clone();
     let agent_label = match m.agent.kind.as_str() {
         "reference" => "reference-claude".to_string(),
