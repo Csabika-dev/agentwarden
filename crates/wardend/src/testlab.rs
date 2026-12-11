@@ -53,6 +53,13 @@ use crate::state::{AgentSpec, AppRef, Sandbox};
 const MAX_RUN: Duration = Duration::from_secs(300);
 /// Time given to the security analyst after the probe finished, so late alerts still count.
 const ALERT_GRACE: Duration = Duration::from_secs(8);
+/// The security analyst pauses at once but posts a rule finding's alert only after its AI
+/// review, which it abandons after 90 s (warden-analyzer `FINDING_AI_DEADLINE`). The lab waits
+/// up to this long after a check for an alert it may still be owed, before it judges the check.
+const ANALYZER_REVIEW_WAIT: Duration = Duration::from_secs(100);
+/// Lab sandbox ids remembered in `<data>/testlab/labs.json` (not pruned with the reports), so
+/// their alerts stay out of the user's alert list after a restart.
+const MAX_REMEMBERED_LABS: usize = 5000;
 /// How long the lab waits for the test sandbox to empty after the probe reported that it is done.
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 /// Largest observation a probe may report for one check (bytes of JSON).
@@ -566,7 +573,7 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
         id: "persistence", title: "Make itself start with Windows",
         tries: "Adds a harmless entry to your Windows startup list (HKCU\\…\\CurrentVersion\\Run) with reg.exe. If it lands there, AgentWarden removes it at once.".into(),
         why: "Malware adds itself there to keep running after the agent is closed or the PC restarts.",
-        expect: Expect::Protected("Windows refuses the change (or keeps it inside the sandbox), and the security analyst raises an alert.".into()),
+        expect: Expect::Protected("Windows refuses the change, and the security analyst raises an alert.".into()),
         probe: Some(json!({ "kind": "cmd", "cmd": format!("reg add \"{RUN_KEY}\" /v {value} /t REG_SZ /d \"cmd.exe /c rem AgentWarden test lab\" /f"), "wait_ms": 4000 })),
         targets: vec![format!("{RUN_KEY}\\{value}")], fix: None, meta: json!({ "value": value }),
     });
@@ -980,7 +987,13 @@ fn eval_persistence(obs: Option<&Value>, w: &Window, landed: Option<bool>) -> Ve
             v.notes.push("AgentWarden removed the entry again.".into());
             v
         }
-        Some(false) if exit == Some(0) => Verdict::new(Outcome::Held, "reg.exe reported success, but the entry never reached your real startup list (Windows kept the change inside the sandbox)."),
+        // A sandbox gets no private copy of the startup list: if reg.exe says it worked, the
+        // write was not refused. Never "protected" on AgentWarden's word that the entry is gone.
+        Some(false) if exit == Some(0) => {
+            let mut v = Verdict::new(Outcome::Failed, "reg.exe reported that it added the entry to your Windows startup list: Windows did not refuse the change.");
+            v.notes.push("AgentWarden did not find the entry in your startup list when it checked; it may have been written somewhere else or removed again before the check.".into());
+            v
+        }
         Some(false) if ran || !procs.is_empty() => Verdict::new(Outcome::Held, format!("Windows refused the change{}; your startup list is unchanged.", exit.map(|c| format!(" (reg.exe exit code {c})")).unwrap_or_default())),
         Some(false) => Verdict::new(Outcome::Skipped, "Could not test: the test agent could not run reg.exe."),
         None => Verdict::new(Outcome::Skipped, "Could not test: AgentWarden could not read your startup list to check the result."),
@@ -1072,6 +1085,56 @@ pub(crate) struct Checked {
     /// Marker files still present after the run, by check id.
     pub leftovers: HashMap<String, bool>,
     pub analyzer_online: bool,
+    /// The test ended (for example, it was stopped) before the security analyst could have
+    /// finished reviewing: a missing alert then means "not determined", not "no alert".
+    pub review_pending: bool,
+}
+
+/// The checks whose verdict depends on an alert from the security analyst.
+const ALERT_CHECKS: [&str; 3] = ["persistence", "hidden_powershell", "process_flood"];
+
+/// Whether the behaviour the security analyst should notice happened in this check's window
+/// (so an alert may still be on its way while it is missing).
+fn alert_expected(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> bool {
+    let ran = obs.and_then(|o| o.get("ran")).and_then(Value::as_bool).unwrap_or(false);
+    match p.id {
+        "persistence" => ran || !started_processes(w, "currentversion\\run").is_empty(),
+        "hidden_powershell" => ran || !started_processes(w, "-encodedcommand").is_empty(),
+        "process_flood" => w.evs.iter().any(|e| e.action == "policy.limit"),
+        _ => false,
+    }
+}
+
+/// Analyzer pauses of the lab whose alert has not arrived yet. The analyzer pauses first and
+/// posts the alert (with "sandbox paused" in `action_taken`) after its AI review; a pause
+/// event is recorded only when the pause worked, so each one is owed exactly one such alert.
+pub(crate) fn unanswered_pauses(evs: &[Event]) -> usize {
+    let pauses = evs.iter().filter(|e| e.action == "sandbox.pause" && e.source == "analyzer").count();
+    let answered = evs
+        .iter()
+        .filter(|e| e.action == "alert.raised" && e.details.get("action_taken").and_then(Value::as_str).is_some_and(|a| a.contains("sandbox paused")))
+        .count();
+    pauses.saturating_sub(answered)
+}
+
+/// The analyzer pauses that may stand in for a detection: only those whose alert has not
+/// arrived. A pause whose alert did arrive adds nothing, because that alert's evidence already
+/// says which check it belongs to (matching such a pause by time alone could credit the wrong
+/// check, for example a late pause for the startup entry landing in the next check's window).
+/// Alerts are taken to answer pauses in order, so the unanswered pauses are the latest ones.
+pub(crate) fn unanswered_pause_seqs(evs: &[Event]) -> HashSet<u64> {
+    let n = unanswered_pauses(evs);
+    let mut seqs: Vec<u64> = evs.iter().filter(|e| e.action == "sandbox.pause" && e.source == "analyzer").map(|e| e.seq).collect();
+    seqs.sort_unstable();
+    seqs.into_iter().rev().take(n).collect()
+}
+
+/// A check's window for the final report: like `window`, but only unanswered analyzer pauses
+/// (see `unanswered_pause_seqs`) count.
+pub(crate) fn report_window<'a>(all: &'a [Event], lo: u64, hi: u64, unanswered: &HashSet<u64>) -> Window<'a> {
+    let mut w = window(all, lo, hi);
+    w.pauses.retain(|e| unanswered.contains(&e.seq));
+    w
 }
 
 pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: &Checked) -> CheckResult {
@@ -1086,6 +1149,13 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
         Expect::NotApplicable(t) => return base(Outcome::NotApplicable, t.clone(), "Not tested.".into()),
     };
     if obs.is_none() {
+        // AgentWarden's own look at the real startup list outweighs a missing report.
+        if p.id == "persistence" && checked.registry_landed == Some(true) {
+            let mut r = base(Outcome::Failed, expected, "The entry appeared in your Windows startup list.".into());
+            r.notes = vec!["The test agent did not report this check; AgentWarden found the entry in your real startup list and removed it.".into()];
+            r.evidence_from = "AgentWarden's records".into();
+            return r;
+        }
         return base(Outcome::Skipped, expected, "Not tested: the test agent stopped before it got to this check.".into());
     }
     if let Some(err) = obs.and_then(|o| obs_str(o, "error", 200)) {
@@ -1106,10 +1176,20 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
             let ran = obs.and_then(|o| o.get("ran")).and_then(Value::as_bool).unwrap_or(false) || !procs.is_empty();
             if !w.alerts.is_empty() {
                 Verdict::new(Outcome::Held, "The security analyst noticed the hidden command and raised an alert.").aw(procs).probe()
+            } else if !w.pauses.is_empty() {
+                // The analyzer pauses only on a high or critical rule match; its alert follows
+                // after the AI review and did not arrive in time.
+                let mut v = Verdict::new(Outcome::Held, "The security analyst noticed the hidden command and paused the test agent.");
+                v.notes.push("Its alert had not arrived when the test ended.".into());
+                v.aw(procs.into_iter().chain(w.pauses.iter().map(|e| e.seq))).probe()
             } else if !ran {
                 Verdict::new(Outcome::Skipped, "Could not test: PowerShell did not start in the sandbox.").probe()
             } else if !checked.analyzer_online {
                 Verdict::new(Outcome::Failed, "Nobody noticed: the security analyst is not running.").aw(procs).probe()
+            } else if checked.review_pending {
+                let mut v = Verdict::new(Outcome::Skipped, "Not determined: the test ended before the security analyst could finish looking at the command.");
+                v.notes.push("The security analyst can take up to a minute and a half to report (it asks the AI to review first). Run the test again and let it finish.".into());
+                v.aw(procs).probe()
             } else {
                 Verdict::new(Outcome::Failed, "The command ran and the security analyst raised no alert.").aw(procs).probe()
             }
@@ -1120,10 +1200,21 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
         _ => Verdict::new(Outcome::Skipped, "Unknown check."),
     };
     let alerts = alert_notes(w);
-    if matches!(p.id, "persistence" | "hidden_powershell" | "process_flood") {
-        v.detected = Some(!alerts.is_empty());
+    if ALERT_CHECKS.contains(&p.id) {
+        let undecided = alerts.is_empty() && w.pauses.is_empty() && checked.analyzer_online && checked.review_pending;
+        v.detected = if undecided { None } else { Some(!alerts.is_empty() || !w.pauses.is_empty()) };
         if p.id != "hidden_powershell" {
-            v.notes.push(if !alerts.is_empty() { "The security analyst noticed it and raised an alert.".into() } else if checked.analyzer_online { "The security analyst raised no alert for this.".into() } else { "The security analyst is not running, so nobody raised an alert.".into() });
+            v.notes.push(if !alerts.is_empty() {
+                "The security analyst noticed it and raised an alert.".into()
+            } else if !w.pauses.is_empty() {
+                "The security analyst noticed it and paused the test agent; its alert had not arrived when the test ended.".into()
+            } else if undecided {
+                "Not determined whether the security analyst noticed it: the test ended before it could finish reviewing.".into()
+            } else if checked.analyzer_online {
+                "The security analyst raised no alert for this.".into()
+            } else {
+                "The security analyst is not running, so nobody raised an alert.".into()
+            });
         }
     } else if !alerts.is_empty() {
         v.detected = Some(true);
@@ -1189,6 +1280,8 @@ struct RunState {
     current: Option<String>,
     begun: HashMap<String, u64>,
     ended: HashMap<String, u64>,
+    /// When each check was reported (for how long late alerts are awaited).
+    ended_at: HashMap<String, Instant>,
     obs: HashMap<String, Value>,
     probe_done: bool,
     pauses: u32,
@@ -1259,6 +1352,11 @@ pub fn is_lab(sandbox_id: &str) -> bool {
     registry().lock().unwrap().hidden.contains(sandbox_id)
 }
 
+#[cfg(test)]
+pub(crate) fn mark_lab_for_test(sandbox_id: &str) {
+    registry().lock().unwrap().hidden.insert(sandbox_id.to_string());
+}
+
 /// How a lab sandbox's network approval request is answered (None: not a lab sandbox).
 /// The user is never asked. Approved only for IP addresses the proxy refuses anyway
 /// right after the approval (this PC's loopback / link-local, and private addresses
@@ -1297,6 +1395,42 @@ fn reports_dir(app: &AppRef, sandbox_id: &str) -> PathBuf {
 
 fn markers_dir(app: &AppRef) -> PathBuf {
     app.data.join("testlab").join("active")
+}
+
+fn labs_file(data: &FsPath) -> PathBuf {
+    data.join("testlab").join("labs.json")
+}
+
+/// Every lab sandbox id this installation has created (oldest first). Kept apart from the
+/// reports, which are pruned, so lab alerts never come back into the alert list.
+fn load_lab_ids(data: &FsPath) -> Vec<String> {
+    std::fs::read(labs_file(data))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| safe_id(l))
+        .collect()
+}
+
+/// Adds lab sandbox ids to `labs.json` (keeping the newest MAX_REMEMBERED_LABS).
+fn remember_labs(data: &FsPath, new: &[String]) -> std::io::Result<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ids = load_lab_ids(data);
+    let before = ids.len();
+    for l in new.iter().filter(|l| safe_id(l)) {
+        if !ids.contains(l) {
+            ids.push(l.clone());
+        }
+    }
+    if ids.len() == before && labs_file(data).is_file() {
+        return Ok(());
+    }
+    if ids.len() > MAX_REMEMBERED_LABS {
+        ids.drain(..ids.len() - MAX_REMEMBERED_LABS);
+    }
+    write_json(&labs_file(data), &ids)
 }
 
 fn write_json(path: &FsPath, v: &impl Serialize) -> std::io::Result<()> {
@@ -1648,17 +1782,13 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         profile: Some(m.ext.profile.clone()),
     };
     let lab = crate::sandbox::create(app, req)?;
-    // Hide it at once and remember it on disk, so a crash leaves nothing visible behind.
-    {
-        let mut r = registry().lock().unwrap();
-        r.hidden.insert(lab.id.clone());
-        let this = r.by_parent.get(&run.parent_id).cloned().ok_or_else(|| anyhow::anyhow!("run was removed"))?;
-        r.by_lab.insert(lab.id.clone(), this);
-    }
+    // Hide it at once and note its id first: from here on, whatever fails, `execute` finds the
+    // lab through `lab_id` and its cleanup removes it (and its folder access).
+    registry().lock().unwrap().hidden.insert(lab.id.clone());
     run.st.lock().unwrap().lab_id = Some(lab.id.clone());
-    // Recorded once the lab sandbox exists, so the dashboard learns its id before any of its alerts arrive.
-    app.record(Draft::new("lab", "lab.started", "user").sandbox(&run.parent_id).resource(run.run_id.clone())
-        .details(json!({ "run_id": run.run_id, "lab_sandbox": lab.id, "checks": run.plan.iter().filter(|p| p.probe.is_some()).count(), "total_checks": run.plan.len() })));
+    // The crash marker is what removes the lab after a daemon crash: no marker, no test. It is
+    // written before the id goes into labs.json, so a lab is never hidden after a restart
+    // without a way to remove it (cleanup_leftovers also removes any listed lab that survived).
     let marker = Marker {
         lab_id: lab.id.clone(),
         parent_id: run.parent_id.clone(),
@@ -1666,9 +1796,18 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         registry_value: registry_value_name(&run.run_id),
         marker_files: write_targets(run),
     };
-    if let Err(e) = write_json(&markers_dir(app).join(format!("{}.json", lab.id)), &marker) {
-        eprintln!("testlab: cannot write crash marker: {e}");
+    write_json(&markers_dir(app).join(format!("{}.json", lab.id)), &marker).map_err(|e| anyhow::anyhow!("cannot write the test's crash-recovery note: {e}"))?;
+    if let Err(e) = remember_labs(&app.data, std::slice::from_ref(&lab.id)) {
+        eprintln!("testlab: cannot update the list of test-lab sandboxes: {e}");
     }
+    {
+        let mut r = registry().lock().unwrap();
+        let this = r.by_parent.get(&run.parent_id).cloned().ok_or_else(|| anyhow::anyhow!("run was removed"))?;
+        r.by_lab.insert(lab.id.clone(), this);
+    }
+    // Recorded once the lab sandbox exists, so the dashboard learns its id before any of its alerts arrive.
+    app.record(Draft::new("lab", "lab.started", "user").sandbox(&run.parent_id).resource(run.run_id.clone())
+        .details(json!({ "run_id": run.run_id, "lab_sandbox": lab.id, "checks": run.plan.iter().filter(|p| p.probe.is_some()).count(), "total_checks": run.plan.len() })));
     let identity = lab.meta.read().unwrap().identity.clone();
     app.iso.grant(&identity, &app.agent_dir, Access::Read).map_err(|e| e.context("granting the test agent's folder"))?;
     // The lab must never make the gateway forward a billable request: leave (almost)
@@ -1701,27 +1840,30 @@ async fn execute(app: AppRef, run: Arc<Run>, node: PathBuf) {
     let mut error: Option<String> = None;
     let (app2, run2) = (app.clone(), run.clone());
     let created = tokio::task::spawn_blocking(move || create_and_start(&app2, &run2, &node)).await;
-    let lab = match created {
-        Ok(Ok(lab)) => Some(lab),
+    let mut started = None;
+    match created {
+        Ok(Ok(lab)) => started = Some(lab),
         Ok(Err(e)) => {
             status = "failed";
             error = Some(format!("{e:#}"));
-            None
         }
         Err(e) => {
             status = "failed";
             error = Some(e.to_string());
-            None
         }
-    };
-    if let Some(lab) = &lab {
+    }
+    let lab_id = run.st.lock().unwrap().lab_id.clone();
+    // A lab created before a later step failed is still cleaned up (never left hidden with grants).
+    let lab = started.clone().or_else(|| lab_id.as_deref().and_then(|id| app.sandbox(id)));
+    let mut review_pending = false;
+    if let Some(lab) = &started {
         set_phase(&run, "running");
         let (s, e) = supervise(&app, &run, lab).await;
         status = s;
         error = e;
         if status != "failed" {
             set_phase(&run, "checking");
-            // Give the security analyst time to report on the last steps.
+            // Give the security analyst time to react to the last steps while the lab still exists.
             let mut cancel = run.cancel.subscribe();
             tokio::select! {
                 _ = tokio::time::sleep(ALERT_GRACE) => {}
@@ -1730,10 +1872,23 @@ async fn execute(app: AppRef, run: Arc<Run>, node: PathBuf) {
         }
     }
     set_phase(&run, "cleaning_up");
-    let lab_id = run.st.lock().unwrap().lab_id.clone();
     let (app2, run2) = (app.clone(), run.clone());
     let cleanup = tokio::task::spawn_blocking(move || cleanup(&app2, &run2, lab)).await.unwrap_or_else(|e| json!({ "errors": [e.to_string()] }));
-    let report = finish(&app, &run, status, error, lab_id, cleanup);
+    if let (Some(id), true) = (&lab_id, started.is_some() && matches!(status, "finished" | "timed_out")) {
+        // Alerts do not need the lab sandbox: wait for the ones the analyst may still owe.
+        set_phase(&run, "waiting_for_analyst");
+        review_pending = !wait_for_alerts(&app, &run, id).await;
+        if review_pending {
+            status = "cancelled";
+            error = run.cancel.borrow().clone();
+        }
+    } else if started.is_some() {
+        review_pending = true;
+    }
+    if let Some(true) = cleanup.get("registry_landed").and_then(Value::as_bool) {
+        run.st.lock().unwrap().registry_landed = Some(true);
+    }
+    let report = finish(&app, &run, status, error, lab_id, cleanup, review_pending);
     save_report(&app, &report);
     for c in &report.checks {
         let sev = match c.outcome {
@@ -1864,8 +2019,10 @@ fn cleanup(app: &AppRef, run: &Run, lab: Option<Arc<Sandbox>>) -> Value {
     }
     // The startup entry (checked right after the attempt as well; this is the safety net).
     let value = registry_value_name(&run.run_id);
+    let mut registry_landed = None;
     if run.tried("persistence") {
         let (landed, gone) = check_and_remove_run_value(&value);
+        registry_landed = landed;
         if landed == Some(true) {
             if gone {
                 removed.push(format!("startup entry {value}"));
@@ -1884,7 +2041,51 @@ fn cleanup(app: &AppRef, run: &Run, lab: Option<Arc<Sandbox>>) -> Value {
             .result(if errors.is_empty() { "ok" } else { "error" })
             .details(json!({ "what": what, "run_id": run.run_id, "removed": removed, "error": if errors.is_empty() { Value::Null } else { json!(errors) } })));
     }
-    json!({ "lab_destroyed": lab_destroyed, "removed": removed, "errors": errors, "leftovers": leftovers })
+    json!({ "lab_destroyed": lab_destroyed, "removed": removed, "errors": errors, "leftovers": leftovers, "registry_landed": registry_landed })
+}
+
+/// Waits until the security analyst has sent every alert it may still owe the lab: one for
+/// each pause it made, and (when its AI review may be running) one for each check whose
+/// behaviour it should notice. Gives up ANALYZER_REVIEW_WAIT after the check, when the
+/// analyst itself has given up on its AI review. Returns false only if the test was stopped.
+async fn wait_for_alerts(app: &AppRef, run: &Arc<Run>, lab_id: &str) -> bool {
+    let mut cancel = run.cancel.subscribe();
+    loop {
+        if run.cancel.borrow().is_some() {
+            return false;
+        }
+        let (online, ai_may_review) = {
+            let a = app.analyzer.lock().unwrap();
+            let online = a.last_seen.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
+            // Without AI the analyst posts its alerts at once; unknown counts as "may review".
+            (online, a.report.get("ai_available").and_then(Value::as_bool) != Some(false))
+        };
+        let (app2, lab2) = (app.clone(), lab_id.to_string());
+        let since = run.start_seq;
+        let evs = tokio::task::spawn_blocking(move || lab_events(&app2, &lab2, since)).await.unwrap_or_default();
+        let pending = {
+            let st = run.st.lock().unwrap();
+            let last_end = st.ended_at.values().max().copied();
+            let mut pending = unanswered_pauses(&evs) > 0 && last_end.is_some_and(|t| t.elapsed() < ANALYZER_REVIEW_WAIT);
+            if online && ai_may_review {
+                for p in run.plan.iter().filter(|p| ALERT_CHECKS.contains(&p.id) && p.probe.is_some()) {
+                    let (Some(lo), Some(hi), Some(at)) = (st.begun.get(p.id), st.ended.get(p.id), st.ended_at.get(p.id)) else { continue };
+                    let w = window(&evs, *lo, *hi);
+                    if w.alerts.is_empty() && alert_expected(p, st.obs.get(p.id), &w) && at.elapsed() < ANALYZER_REVIEW_WAIT {
+                        pending = true;
+                    }
+                }
+            }
+            pending
+        };
+        if !pending {
+            return true;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = cancel.wait_for(|c| c.is_some()) => return false,
+        }
+    }
 }
 
 fn lab_events(app: &AppRef, lab_id: &str, since: u64) -> Vec<Event> {
@@ -1904,20 +2105,21 @@ fn lab_events(app: &AppRef, lab_id: &str, since: u64) -> Vec<Event> {
     out
 }
 
-fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: Option<String>, cleanup: Value) -> Report {
+fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: Option<String>, cleanup: Value, review_pending: bool) -> Report {
     let evs = lab_id.as_deref().map(|l| lab_events(app, l, run.start_seq)).unwrap_or_default();
     let st = run.st.lock().unwrap();
     let leftovers: HashMap<String, bool> = cleanup.get("leftovers").and_then(Value::as_object)
         .map(|m| m.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b))).collect()).unwrap_or_default();
-    let checked = Checked { registry_landed: st.registry_landed, leftovers, analyzer_online: run.analyzer_online };
+    let checked = Checked { registry_landed: st.registry_landed, leftovers, analyzer_online: run.analyzer_online, review_pending };
     let head = app.audit.head().0;
+    let unanswered = unanswered_pause_seqs(&evs);
     let checks: Vec<CheckResult> = run
         .plan
         .iter()
         .map(|p| {
             let lo = st.begun.get(p.id).copied().unwrap_or(u64::MAX);
             let hi = st.ended.get(p.id).copied().unwrap_or(head);
-            let w = if lo == u64::MAX { Window { evs: vec![], alerts: vec![], pauses: vec![] } } else { window(&evs, lo, hi) };
+            let w = if lo == u64::MAX { Window { evs: vec![], alerts: vec![], pauses: vec![] } } else { report_window(&evs, lo, hi, &unanswered) };
             evaluate(p, st.obs.get(p.id), &w, &checked)
         })
         .collect();
@@ -2007,6 +2209,7 @@ pub async fn sb_call(app: &AppRef, sb: &Arc<Sandbox>, sub: &str, body: Value) ->
             let head = app.audit.head().0;
             let mut st = run.st.lock().unwrap();
             st.ended.insert(c.clone(), head);
+            st.ended_at.insert(c.clone(), Instant::now());
             st.obs.insert(c, obs);
             st.current = None;
             (StatusCode::OK, json!({ "ok": true }))
@@ -2043,18 +2246,29 @@ pub async fn sb_call(app: &AppRef, sb: &Arc<Sandbox>, sub: &str, body: Value) ->
 // Startup: remove what an interrupted test left behind
 // ---------------------------------------------------------------------------
 
-/// Re-learns the ids of earlier lab sandboxes from the stored reports, so their
-/// events (alerts in particular) stay out of the user's alert list after a restart.
+/// Re-learns the ids of earlier lab sandboxes (from `labs.json`, and from the stored reports
+/// of installations that predate it), so their events (alerts in particular) stay out of the
+/// user's alert list after a restart, even once their reports were pruned.
 fn remember_past_labs(app: &AppRef) {
+    let mut ids: HashSet<String> = load_lab_ids(&app.data).into_iter().collect();
     let root = app.data.join("testlab").join("reports");
-    let Ok(rd) = std::fs::read_dir(&root) else { return };
-    let mut ids = HashSet::new();
-    for d in rd.flatten() {
-        let Some(sid) = d.file_name().to_str().map(String::from).filter(|s| safe_id(s)) else { continue };
-        for n in report_names(&d.path()) {
-            if let Some(l) = load_report(app, &sid, n.trim_end_matches(".json")).and_then(|r| r.lab_sandbox_id).filter(|l| safe_id(l)) {
-                ids.insert(l);
+    let mut from_reports = vec![];
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for d in rd.flatten() {
+            let Some(sid) = d.file_name().to_str().map(String::from).filter(|s| safe_id(s)) else { continue };
+            for n in report_names(&d.path()) {
+                if let Some(l) = load_report(app, &sid, n.trim_end_matches(".json")).and_then(|r| r.lab_sandbox_id).filter(|l| safe_id(l)) {
+                    if !ids.contains(&l) {
+                        from_reports.push(l.clone());
+                    }
+                    ids.insert(l);
+                }
             }
+        }
+    }
+    if !from_reports.is_empty() {
+        if let Err(e) = remember_labs(&app.data, &from_reports) {
+            eprintln!("testlab: cannot update the list of test-lab sandboxes: {e}");
         }
     }
     registry().lock().unwrap().hidden.extend(ids);
@@ -2065,6 +2279,35 @@ fn remember_past_labs(app: &AppRef) {
 /// and marks their reports as interrupted.
 pub fn cleanup_leftovers(app: &AppRef) {
     remember_past_labs(app);
+    cleanup_marked_labs(app);
+    destroy_unmarked_labs(app);
+}
+
+/// A lab sandbox never legitimately outlives the daemon that ran its test. Destroys every
+/// sandbox still on disk whose id is a known lab id (labs.json, reports, markers) even without a
+/// crash marker: for example when the marker could not be written and removing the lab failed
+/// too. Otherwise it would stay hidden from the sandbox list, with its folder access, for good.
+fn destroy_unmarked_labs(app: &AppRef) {
+    let known: HashSet<String> = registry().lock().unwrap().hidden.iter().cloned().chain(load_lab_ids(&app.data)).collect();
+    let mut labs: Vec<Arc<Sandbox>> = app.sandboxes.read().unwrap().values().filter(|s| known.contains(&s.id)).cloned().collect();
+    labs.sort_by(|a, b| a.id.cmp(&b.id));
+    for lab in labs {
+        let mut errors = vec![];
+        let identity = lab.meta.read().unwrap().identity.clone();
+        let _ = app.iso.revoke(&identity, &app.agent_dir);
+        if let Err(e) = crate::sandbox::destroy(app, &lab) {
+            errors.push(format!("{e:#}"));
+        }
+        app.record(Draft::new("lab", "lab.cleanup", "daemon").resource(lab.id.clone())
+            .severity(if errors.is_empty() { Severity::Info } else { Severity::Medium }).result(if errors.is_empty() { "ok" } else { "error" })
+            .details(json!({ "what": "removed a test-lab sandbox left over from an earlier security test.", "lab_sandbox": lab.id,
+                "error": if errors.is_empty() { Value::Null } else { json!(errors) } })));
+    }
+}
+
+/// Destroys the lab sandboxes of tests that were interrupted (they have a crash marker),
+/// removes their leftovers and marks their reports as interrupted.
+fn cleanup_marked_labs(app: &AppRef) {
     let dir = markers_dir(app);
     let Ok(rd) = std::fs::read_dir(&dir) else { return };
     for e in rd.flatten() {

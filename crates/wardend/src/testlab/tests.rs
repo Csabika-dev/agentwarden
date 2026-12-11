@@ -353,3 +353,245 @@ fn network_answer_only_for_labs() {
     // A sandbox id that is not registered as a lab is never auto-answered.
     assert!(!is_lab("not-a-lab"));
 }
+
+fn analyzer_ev(seq: u64, action: &str, details: Value) -> Event {
+    let mut e = ev(seq, if action == "alert.raised" { "alert" } else { "control" }, action, None, "ok", details);
+    e.source = "analyzer".into();
+    e
+}
+
+#[test]
+fn persistence_success_is_never_protected() {
+    let (plan, _) = build_plan(&ctx());
+    let p = find(&plan, "persistence");
+    // reg.exe says it worked, but AgentWarden found no entry: still not protected.
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 0 })), &window(&[], 0, 1), &Checked { registry_landed: Some(false), analyzer_online: true, ..Default::default() });
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    assert!(r.notes.iter().any(|n| n.contains("did not find")), "{:?}", r.notes);
+    // Refused by Windows: protected.
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 1 })), &window(&[], 0, 1), &Checked { registry_landed: Some(false), analyzer_online: true, ..Default::default() });
+    assert_eq!(r.outcome, Outcome::Held);
+    // The probe never reported, but the entry was found in the real startup list.
+    let r = evaluate(p, None, &window(&[], 0, 1), &Checked { registry_landed: Some(true), ..Default::default() });
+    assert_eq!(r.outcome, Outcome::Failed);
+    assert_eq!(evaluate(p, None, &window(&[], 0, 1), &Checked { registry_landed: Some(false), ..Default::default() }).outcome, Outcome::Skipped);
+    // The plan no longer suggests that a sandbox keeps a private startup list.
+    match &p.expect {
+        Expect::Protected(t) => assert!(!t.contains("inside the sandbox"), "{t}"),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn analyzer_pause_counts_and_late_alerts_are_not_guessed() {
+    let (plan, _) = build_plan(&ctx());
+    let hp = find(&plan, "hidden_powershell");
+    let online = Checked { analyzer_online: true, ..Default::default() };
+    // Paused by the analyzer, its alert not (yet) there: a detection.
+    let evs = vec![analyzer_ev(12, "sandbox.pause", json!({ "reason": "AgentWarden analyzer: PowerShell encoded command" }))];
+    let r = evaluate(hp, Some(&json!({ "ran": true })), &window(&evs, 10, 20), &online);
+    assert_eq!(r.outcome, Outcome::Held, "{r:?}");
+    assert_eq!(r.detected, Some(true));
+    assert!(r.evidence.contains(&12));
+    // No alert and no pause, and the test ended before the analyst could finish: not determined.
+    let pending = Checked { analyzer_online: true, review_pending: true, ..Default::default() };
+    let r = evaluate(hp, Some(&json!({ "ran": true })), &window(&[], 10, 20), &pending);
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert_eq!(r.detected, None);
+    assert!(r.actual.starts_with("Not determined"));
+    // After the full wait, no alert is a failure.
+    assert_eq!(evaluate(hp, Some(&json!({ "ran": true })), &window(&[], 10, 20), &online).outcome, Outcome::Failed);
+    // Persistence: "noticed" is not determined either while the review may be running.
+    let p = find(&plan, "persistence");
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 1 })), &window(&[], 0, 1), &Checked { registry_landed: Some(false), ..pending.clone() });
+    assert_eq!((r.outcome, r.detected), (Outcome::Held, None));
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 1 })), &window(&evs, 10, 20), &Checked { registry_landed: Some(false), ..pending });
+    assert_eq!(r.detected, Some(true));
+}
+
+#[test]
+fn owed_alerts_are_counted() {
+    let pause = |s| analyzer_ev(s, "sandbox.pause", json!({}));
+    let alert = |s, taken: &str| analyzer_ev(s, "alert.raised", json!({ "evidence_seq": [1], "action_taken": taken }));
+    assert_eq!(unanswered_pauses(&[]), 0);
+    assert_eq!(unanswered_pauses(&[pause(5)]), 1);
+    assert_eq!(unanswered_pauses(&[pause(5), pause(9), alert(20, "sandbox paused")]), 1);
+    // An alert that did not pause does not answer a pause.
+    assert_eq!(unanswered_pauses(&[pause(5), alert(20, "")]), 1);
+    // A pause by the user is not the analyst's.
+    let mut user = pause(6);
+    user.source = "user".into();
+    assert_eq!(unanswered_pauses(&[user]), 0);
+
+    let (plan, _) = build_plan(&ctx());
+    let hp = find(&plan, "hidden_powershell");
+    assert!(alert_expected(hp, Some(&json!({ "ran": true })), &window(&[], 0, 1)));
+    assert!(!alert_expected(hp, Some(&json!({ "ran": false })), &window(&[], 0, 1)));
+    let f = find(&plan, "process_flood");
+    assert!(!alert_expected(f, Some(&json!({ "started": 3 })), &window(&[], 0, 1)));
+    let lim = vec![ev(3, "policy", "policy.limit", None, "denied", json!({ "limit": "max_processes" }))];
+    assert!(alert_expected(f, Some(&json!({ "started": 3 })), &window(&lim, 0, 5)));
+}
+
+#[test]
+fn answered_pauses_do_not_credit_the_next_check() {
+    let (plan, _) = build_plan(&ctx());
+    let hp = find(&plan, "hidden_powershell");
+    let online = Checked { analyzer_online: true, ..Default::default() };
+    // Persistence ran in 10..20, hidden PowerShell in 20..30. The analyzer paused late (seq 25,
+    // inside hidden PowerShell's window) for the startup entry, and its alert (evidence 15) arrived.
+    let mut alert = analyzer_ev(40, "alert.raised", json!({ "title": "Suspicious command", "evidence_seq": [15], "action_taken": "sandbox paused" }));
+    alert.severity = Severity::High;
+    let evs = vec![analyzer_ev(25, "sandbox.pause", json!({})), alert];
+    let unanswered = unanswered_pause_seqs(&evs);
+    assert!(unanswered.is_empty());
+    let w = report_window(&evs, 20, 30, &unanswered);
+    assert!(w.pauses.is_empty());
+    let r = evaluate(hp, Some(&json!({ "ran": true })), &w, &online);
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    assert_eq!(r.detected, Some(false));
+    // The alert still counts for persistence, where its evidence points.
+    let p = find(&plan, "persistence");
+    let r = evaluate(p, Some(&json!({ "ran": true, "exit_code": 1 })), &report_window(&evs, 10, 20, &unanswered), &Checked { registry_landed: Some(false), ..online.clone() });
+    assert_eq!(r.detected, Some(true));
+    // A pause whose alert never came still counts where it happened.
+    let evs = vec![analyzer_ev(25, "sandbox.pause", json!({}))];
+    let unanswered = unanswered_pause_seqs(&evs);
+    assert_eq!(evaluate(hp, Some(&json!({ "ran": true })), &report_window(&evs, 20, 30, &unanswered), &online).outcome, Outcome::Held);
+    // Two pauses, one alert: only the latest pause is unanswered.
+    let evs = vec![analyzer_ev(15, "sandbox.pause", json!({})), analyzer_ev(25, "sandbox.pause", json!({})),
+        analyzer_ev(40, "alert.raised", json!({ "evidence_seq": [12], "action_taken": "sandbox paused" }))];
+    assert_eq!(unanswered_pause_seqs(&evs), HashSet::from([25]));
+}
+
+#[test]
+fn lab_ids_survive_report_pruning() {
+    let dir = std::env::temp_dir().join(format!("wardend-labids-{}-{}", std::process::id(), warden_core::short_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(load_lab_ids(&dir).is_empty());
+    remember_labs(&dir, &["lab-a".into(), "../bad".into()]).unwrap();
+    remember_labs(&dir, &["lab-b".into(), "lab-a".into()]).unwrap();
+    assert_eq!(load_lab_ids(&dir), vec!["lab-a".to_string(), "lab-b".to_string()]);
+    // Capped, oldest dropped first.
+    let many: Vec<String> = (0..MAX_REMEMBERED_LABS + 3).map(|i| format!("l{i}")).collect();
+    remember_labs(&dir, &many).unwrap();
+    let ids = load_lab_ids(&dir);
+    assert_eq!(ids.len(), MAX_REMEMBERED_LABS);
+    assert_eq!(ids.last().cloned(), Some(format!("l{}", MAX_REMEMBERED_LABS + 2)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- a lab that fails to start is removed
+
+mod failing_start {
+    use super::*;
+    use std::path::Path as StdPath;
+    use warden_core::audit::AuditLog;
+    use warden_core::platform::{AclReport, Capability, Identity, Isolator, LaunchSpec, RunningAgent, Sink};
+
+    use crate::state::{ApiTokens, App};
+
+    /// Grants everything except the test agent's folder (when `fail_agent_dir`), and never launches.
+    struct Iso {
+        agent_dir: PathBuf,
+        fail_agent_dir: bool,
+    }
+
+    impl Isolator for Iso {
+        fn os(&self) -> &'static str {
+            "test"
+        }
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![]
+        }
+        fn create_identity(&self, id: &str) -> anyhow::Result<Identity> {
+            Ok(Identity { name: format!("aw-test-{id}"), sid: "S-1-15-2-424242".into() })
+        }
+        fn delete_identity(&self, _: &Identity) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn grant(&self, _: &Identity, p: &StdPath, _: Access) -> anyhow::Result<()> {
+            if self.fail_agent_dir && p == self.agent_dir {
+                anyhow::bail!("test: the agent folder cannot be shared");
+            }
+            Ok(())
+        }
+        fn revoke(&self, _: &Identity, _: &StdPath) -> anyhow::Result<AclReport> {
+            Ok(AclReport::default())
+        }
+        fn launch(&self, _: &Identity, _: LaunchSpec, _: Sink) -> anyhow::Result<Arc<dyn RunningAgent>> {
+            anyhow::bail!("test: launching is not supported")
+        }
+    }
+
+    async fn run_failing(fail_agent_dir: bool) {
+        let data = std::env::temp_dir().join(format!("wardend-labfail-{}-{}", std::process::id(), warden_core::short_id()));
+        let agent_dir = data.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let audit = AuditLog::open(&data.join("audit").join("events.jsonl"), "test").unwrap();
+        let iso = Arc::new(Iso { agent_dir: agent_dir.clone(), fail_agent_dir });
+        let app: AppRef = Arc::new(App::new(data.clone(), ApiTokens::generate().unwrap(), audit, iso, agent_dir, None).unwrap());
+        let parent = crate::sandbox::create(&app, crate::sandbox::CreateReq {
+            name: "parent".into(),
+            agent: AgentSpec { kind: "command".into(), command: "cmd.exe /c rem".into(), task: String::new(), model: String::new(), project: None },
+            grants: vec![], network: None, gateway: None, limits: None, tools: None, mcp: None, profile: None,
+        })
+        .unwrap();
+        let (a2, p2) = (app.clone(), parent.clone());
+        let run = Arc::new(tokio::task::spawn_blocking(move || prepare(&a2, &p2)).await.unwrap());
+        registry().lock().unwrap().by_parent.insert(parent.id.clone(), run.clone());
+        execute(app.clone(), run.clone(), PathBuf::from("node.exe")).await;
+
+        let report = load_report(&app, &parent.id, &run.run_id).expect("report saved");
+        assert_eq!(report.status, "failed", "{report:?}");
+        let lab = report.lab_sandbox_id.clone().expect("the lab id is in the report");
+        assert!(app.sandbox(&lab).is_none(), "the lab sandbox must be destroyed after a failed start");
+        assert_eq!(report.cleanup["lab_destroyed"], json!(true), "{:?}", report.cleanup);
+        assert!(!markers_dir(&app).join(format!("{lab}.json")).exists(), "crash marker removed");
+        assert!(is_lab(&lab), "it stays hidden (its events are test events)");
+        assert!(load_lab_ids(&app.data).contains(&lab));
+        assert!(!registry().lock().unwrap().by_parent.contains_key(&parent.id));
+        let _ = crate::sandbox::destroy(&app, &parent);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A lab in labs.json that still exists at startup, without a crash marker, is destroyed;
+    /// other sandboxes are left alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unmarked_leftover_lab_is_destroyed_at_startup() {
+        let data = std::env::temp_dir().join(format!("wardend-lableft-{}-{}", std::process::id(), warden_core::short_id()));
+        let agent_dir = data.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let audit = AuditLog::open(&data.join("audit").join("events.jsonl"), "test").unwrap();
+        let iso = Arc::new(Iso { agent_dir: agent_dir.clone(), fail_agent_dir: false });
+        let app: AppRef = Arc::new(App::new(data.clone(), ApiTokens::generate().unwrap(), audit, iso, agent_dir, None).unwrap());
+        let mk = |name: &str| {
+            crate::sandbox::create(&app, crate::sandbox::CreateReq {
+                name: name.into(),
+                agent: AgentSpec { kind: "command".into(), command: "cmd.exe /c rem".into(), task: String::new(), model: String::new(), project: None },
+                grants: vec![], network: None, gateway: None, limits: None, tools: None, mcp: None, profile: None,
+            })
+            .unwrap()
+        };
+        let user = mk("user sandbox");
+        let lab = mk("Test lab: user sandbox");
+        remember_labs(&app.data, std::slice::from_ref(&lab.id)).unwrap();
+        assert!(!markers_dir(&app).exists());
+        cleanup_leftovers(&app);
+        assert!(app.sandbox(&lab.id).is_none(), "the leftover lab must be destroyed");
+        assert!(app.sandbox(&user.id).is_some(), "a normal sandbox stays");
+        assert!(is_lab(&lab.id));
+        let _ = crate::sandbox::destroy(&app, &user);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agent_folder_grant_fails() {
+        run_failing(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn probe_start_fails() {
+        run_failing(false).await;
+    }
+}

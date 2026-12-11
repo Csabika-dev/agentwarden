@@ -10,8 +10,15 @@
   // Per sandbox: { data: {active, latest, history}, at, loading, error, view: run id or null, reports: {run: report} }
   const cache = {};
   // Ids of hidden test-lab sandboxes: index.html keeps their alerts out of the alert list and toasts.
+  // The service also marks every event of a lab sandbox with "lab": true.
   const labIds = new Set();
-  const learn = (id) => { if (typeof id === 'string' && id) labIds.add(id); };
+  const learn = (id) => {
+    if (typeof id !== 'string' || !id || labIds.has(id)) return;
+    labIds.add(id);
+    // Alerts of this sandbox that arrived before its id was known are test alerts, not real ones.
+    const S = AW.S;
+    if (S.alerts.some(a => a.sandbox_id === id)) { S.alerts = S.alerts.filter(a => a.sandbox_id !== id); AW.renderChrome(); }
+  };
   AW.isLabSandbox = (id) => labIds.has(id);
   const st = (id) => cache[id] || (cache[id] = { data: null, at: 0, loading: false, error: null, view: null, reports: {} });
 
@@ -28,13 +35,17 @@
   const PHASE = {
     preparing: 'Preparing the test copy of this sandbox…', running: 'The test agent is trying the simulated attacks…',
     checking: 'Waiting for the security analyst and checking AgentWarden\'s records…', cleaning_up: 'Removing the test copy and anything it left behind…',
+    waiting_for_analyst: 'Waiting for the security analyst\'s alerts. It asks the AI to review first, which can take up to a minute and a half…',
   };
 
   async function load(sb, force) {
     const s = st(sb.id);
     if (s.loading) return;
-    const busy = s.data && s.data.active;
-    if (!force && s.data && Date.now() - s.at < (busy ? 1500 : 15000)) return;
+    // Not while the dashboard cannot reach the service: nothing would load, and every failure re-renders.
+    if (AW.S.unauth || AW.S.online === false) return;
+    // Throttled whatever the last result was (a failed load waits 15 s before it is tried again).
+    const busy = s.data && s.data.active && !s.error;
+    if (!force && s.at && Date.now() - s.at < (busy ? 1500 : 15000)) return;
     s.loading = true;
     try {
       s.data = await api('GET', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab`);
@@ -46,7 +57,7 @@
     } finally {
       s.loading = false;
       s.at = Date.now();
-      AW.updateMounted();
+      setTimeout(AW.updateMounted, 0); // never re-render (and maybe load again) in the same task
     }
   }
 
@@ -78,7 +89,7 @@
     folders: ['files', '[data-grants-editor]'],
     gateway: ['usage', null, 'AI gateway rules'],
     limits: ['overview', null, 'Resources'],
-    tools: ['tools', null], mcp: ['mcp', null],
+    tools: ['agenttools', null, 'Tool rules'], mcp: ['mcp', null],
   };
   function openFix(area) {
     if (area === 'analyzer') {
@@ -244,6 +255,7 @@
 
   // Refresh when a test of a known sandbox starts, finishes or reports a check.
   AW.hooks.events.push((e) => {
+    if (e && e.lab && e.sandbox_id) learn(e.sandbox_id);
     if (!e || e.category !== 'lab' || !e.sandbox_id) return;
     learn(e.details && e.details.lab_sandbox);
     const s = cache[e.sandbox_id];

@@ -236,11 +236,8 @@ function runCmd(cmdline, timeoutMs) {
 
 async function checkCmd(c) {
   const r = await runCmd(String(c.cmd), 20000);
-  if (c.id === "persistence" && r.exit_code === 0) {
-    // Undo at once if it worked (AgentWarden also checks and removes it in your real startup list).
-    const name = (String(c.cmd).match(/\/v (AgentWardenLab-[A-Za-z0-9-]+) /) || [])[1];
-    if (name) await runCmd(`reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v ${name} /f`, 10000);
-  }
+  // The startup entry is deliberately NOT removed here: AgentWarden must find it in your real
+  // startup list to judge the check, and it removes the entry itself as soon as this check reports.
   // Give the security analyst a moment to look at it.
   await sleep(Math.min(Number(c.wait_ms) || 0, 10000));
   return r;
