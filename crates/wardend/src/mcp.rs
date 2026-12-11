@@ -351,6 +351,9 @@ pub fn grant_runtime(app: &AppRef, identity: &Identity, policy: &McpPolicy) -> R
     let guard = guard_path().ok_or_else(|| anyhow!("warden-mcp.exe was not found next to wardend.exe, so this sandbox's MCP servers cannot be protected; reinstall AgentWarden or turn the MCP servers off"))?;
     app.iso.grant(identity, &guard, Access::Read).context("granting the MCP guard (warden-mcp.exe)")?;
     for f in runtime_files(app, policy) {
+        // The platform never grants through a link; a program the user chose may be one
+        // (for example a WinGet command alias), so it is resolved here, by the daemon.
+        let f = std::fs::canonicalize(&f).map(|p| strip_unc(&p)).unwrap_or(f);
         match app.iso.grant(identity, &f, Access::Read) {
             Ok(()) => {}
             // Usually owned by the system: whether the sandbox may run it then depends on

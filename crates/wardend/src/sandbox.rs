@@ -192,6 +192,66 @@ fn find_in_path(exe: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|f| f.is_file()))
 }
 
+/// Whether `p` itself is a link: a junction, mount point or symbolic link (std
+/// reports every reparse point that leads to another name as a symlink; OneDrive
+/// placeholders are not links). Missing paths are not.
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Paths AgentWarden itself grants, writes, creates or moves files in when the
+/// sandbox starts: the workspace and what it writes there, the folder grants and
+/// the project folder. The agent can change all of them.
+fn start_paths(m: &SandboxMeta) -> Vec<PathBuf> {
+    let ws = &m.workspace;
+    let mut out = vec![ws.clone(), ws.join("home"), ws.join("tmp"), ws.join("task.txt")];
+    out.extend(crate::agents::workspace_paths(m));
+    out.extend(m.grants.iter().map(|g| g.path.clone()));
+    out.extend(m.agent.project.clone());
+    out
+}
+
+/// Folders the sandbox may write (and so turn parts of into links): its workspace
+/// and its write grants.
+fn writable_roots(m: &SandboxMeta) -> Vec<PathBuf> {
+    let mut out = vec![m.workspace.clone()];
+    out.extend(m.grants.iter().filter(|g| g.access == Access::Write).map(|g| g.path.clone()));
+    out
+}
+
+/// The first link on the way to `p`: `p` itself or any folder above it, as far up
+/// as the folders lie inside one of `roots` (the folders the sandbox may change).
+/// Checking only the last part is not enough: Windows follows a junction anywhere
+/// in a path, so with a write grant on C:\code and a read grant on C:\code\lib\x
+/// the agent could turn C:\code\lib into a link.
+fn link_on_the_way(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    p.ancestors().take_while(|a| roots.iter().any(|r| a.starts_with(r))).find(|a| is_link(a)).map(Path::to_path_buf)
+}
+
+/// Refuses to start when one of [`start_paths`] has been replaced by a link, or
+/// lies in a folder that has (see [`link_on_the_way`]).
+///
+/// The agent may change everything in its workspace and in the folders it may
+/// write, which includes deleting a folder's contents and turning the folder into
+/// a junction to somewhere else. Windows only lets a sandbox make a junction to a
+/// place it may write at that moment, but the target is stored as text: a drive
+/// letter in it (such as the project drive) can lead to another folder later.
+/// AgentWarden runs as you, so following such a link would grant or write in a
+/// folder the sandbox was never given. It never does; it stops and says so.
+fn refuse_links(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<()> {
+    let roots = writable_roots(m);
+    let Some(p) = start_paths(m).into_iter().find_map(|p| if is_link(&p) { Some(p) } else { link_on_the_way(&p, &roots) }) else { return Ok(()) };
+    let target = std::fs::read_link(&p).ok();
+    app.record(Draft::new("sandbox", "sandbox.tamper", "daemon").sandbox(&sb.id).resource(p.display().to_string()).result("denied").severity(Severity::High)
+        .details(json!({ "path": p, "link_target": target, "started": false,
+            "message": "a folder or file AgentWarden manages for this sandbox was replaced by a link (junction or symbolic link) to somewhere else; AgentWarden did not follow it and did not start the agent" })));
+    bail!(
+        "{} has been replaced by a link (a junction or symbolic link) to somewhere else, which the agent may have made to reach other folders. \
+         AgentWarden did not follow it and did not start the agent. Remove the link (or delete this sandbox) and start again.",
+        p.display()
+    )
+}
+
 pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()> {
     if sb.running_agent().map(|a| a.alive()).unwrap_or(false) {
         bail!("the agent is already running");
@@ -205,6 +265,10 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     };
     sb.save();
     let ws = &m.workspace;
+    // No agent process is running now, so nothing can swap these paths between this
+    // check and AgentWarden's own work on them below.
+    refuse_links(app, sb, &m)?;
+    crate::agents::revoke_legacy_node_grant(app, &m.identity, &m.agent);
     // Re-apply the sandbox's own grants before every start. SET_ACCESS replaces
     // the ACE, so sandboxes created by older builds (FILE_ALL_ACCESS, which
     // includes WRITE_DAC/WRITE_OWNER) are downgraded to the current rights.
@@ -272,9 +336,14 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let mut cmdline = cmdline;
     let mut cwd = ws.clone();
     crate::agents::prepare_launch(app, sb, &m, &mut cmdline, &mut cwd, &mut env)?;
+    // From here on a failure must not leave the project drive of prepare_launch behind.
+    let undo = |e: anyhow::Error| {
+        crate::agents::agent_exited(&m.id);
+        e
+    };
     // [feature C] Checkpoint last, so files AgentWarden itself writes for the run
     // (task.txt, agent settings) are part of it and never show up as agent changes.
-    crate::changes::before_start(app, sb)?;
+    crate::changes::before_start(app, sb).map_err(undo)?;
     let sid = m.id.clone();
     let agent_label = match m.agent.kind.as_str() {
         "reference" => "reference-claude".to_string(),
@@ -297,7 +366,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             }
         }
     });
-    let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd, env, limits: m.limits.clone() }, sink)?;
+    let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd, env, limits: m.limits.clone() }, sink).map_err(undo)?;
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
@@ -590,7 +659,30 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
             // On failure the agent has been terminated (fail closed), so the
             // workspace can still be restored safely.
             paused_here = pause_agent(app, sb, a, "restoring a snapshot", "user").is_ok();
+            if !paused_here && a.alive() {
+                bail!("the agent could not be paused or stopped, so the snapshot was not restored and nothing was changed");
+            }
         }
+    }
+    // The agent cannot act now (paused, stopped or never started). It may have
+    // emptied its workspace and turned it into a junction to another folder (a drive
+    // letter in the target can even lead somewhere else later). Wiping and copying
+    // through it would delete and write files there as you, so refuse instead.
+    if is_link(&ws) {
+        let target = std::fs::read_link(&ws).ok();
+        app.record(Draft::new("sandbox", "sandbox.tamper", "daemon").sandbox(&sb.id).resource(ws.display().to_string()).result("denied").severity(Severity::High)
+            .details(json!({ "path": ws, "link_target": target, "snapshot": snap_id,
+                "message": "the sandbox's workspace folder was replaced by a link (junction or symbolic link) to somewhere else; AgentWarden did not follow it and did not restore the snapshot" })));
+        if paused_here && sb.status() == "running" {
+            if let Some(a) = &agent {
+                let _ = a.resume();
+            }
+        }
+        bail!(
+            "the workspace folder {} has been replaced by a link (a junction or symbolic link) to somewhere else, which the agent may have made. \
+             AgentWarden did not follow it: nothing was deleted or copied. Delete this sandbox to clean up.",
+            ws.display()
+        );
     }
     let mut errors = vec![];
     // Files the agent created with permissions of its own (e.g. denying you)
@@ -642,6 +734,7 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     if let Some(a) = sb.running_agent() {
         let _ = a.terminate();
     }
+    crate::agents::sandbox_destroyed(&sb.id); // its project drive letter, if one is left
     sb.set_status("destroyed");
     let _ = sb.connected.send(false);
     for t in sb.tasks.lock().unwrap().drain(..) {
@@ -889,5 +982,152 @@ mod tests {
         for d in ["outside", "junction-src", "junction-dst", "junction-dst2"] {
             let _ = std::fs::remove_dir_all(tmp(d));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn start_refuses_links_in_the_workspace() {
+        use crate::state::{ApiTokens, App};
+        let base = tmp("links");
+        let data = base.join("data");
+        let ws = base.join("ws");
+        let project = base.join("project");
+        let outside = base.join("outside");
+        for d in [&data, &ws.join("home"), &ws.join("tmp"), &project, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), "test").unwrap();
+        let app: AppRef = Arc::new(App::new(data.clone(), ApiTokens::generate().unwrap(), audit, Arc::new(warden_core::platform::UnsupportedIsolator("test")), data.join("agent"), None).unwrap());
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test", "created": warden_core::now_rfc3339(), "agent": { "kind": "claude-code", "command": "claude.exe", "project": project },
+            "identity": { "name": "sb1", "sid": "S-1-15-2-1" }, "workspace": ws, "grants": [ { "path": project, "access": "write" } ],
+            "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(), "limits": Limits::default(), "gateway_token": "aw-sbx-test",
+        }))
+        .unwrap();
+        let sb = install_for_test(&app, &base, meta.clone());
+        let junction = |link: &Path| {
+            let st = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(link).arg(&outside).output().unwrap();
+            assert!(st.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&st.stdout));
+        };
+        let paths = start_paths(&meta);
+        for p in [ws.clone(), ws.join("home").join(".claude"), ws.join("task.txt"), ws.join("agentwarden-claude-settings.json"), project.clone()] {
+            assert!(paths.contains(&p), "{} is checked", p.display());
+        }
+        assert!(refuse_links(&app, &sb, &meta).is_ok());
+        // The agent's config folder (where AgentWarden moves settings files aside) as a junction.
+        junction(&ws.join("home").join(".claude"));
+        let err = refuse_links(&app, &sb, &meta).unwrap_err().to_string();
+        assert!(err.contains(".claude") && err.contains("replaced by a link") && err.contains("did not start"), "{err}");
+        let evs = app.audit.query(&warden_core::audit::Filter::default());
+        let t = evs.iter().find(|e| e.action == "sandbox.tamper").expect("a tamper event");
+        assert_eq!(t.severity, Severity::High);
+        std::fs::remove_dir(ws.join("home").join(".claude")).unwrap();
+        // The project folder (a write grant) turned into a junction.
+        std::fs::remove_dir(&project).unwrap();
+        junction(&project);
+        assert!(refuse_links(&app, &sb, &meta).unwrap_err().to_string().contains("project"));
+        std::fs::remove_dir(&project).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    fn junction_to(link: &Path, target: &Path) {
+        let st = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+        assert!(st.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&st.stdout));
+    }
+
+    #[cfg(windows)]
+    fn link_test_app(data: &Path) -> AppRef {
+        use crate::state::{ApiTokens, App};
+        let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), "test").unwrap();
+        Arc::new(App::new(data.to_path_buf(), ApiTokens::generate().unwrap(), audit, Arc::new(warden_core::platform::UnsupportedIsolator("test")), data.join("agent"), None).unwrap())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn start_checks_every_folder_on_the_way_to_a_nested_grant() {
+        let base = tmp("nested");
+        let (data, ws, code, outside) = (base.join("data"), base.join("ws"), base.join("code"), base.join("outside"));
+        for d in [&data, &ws, &code.join("lib").join("x"), &outside.join("x")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let app = link_test_app(&data);
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test", "created": warden_core::now_rfc3339(), "agent": { "kind": "reference", "command": "agent.exe" },
+            "identity": { "name": "sb1", "sid": "S-1-15-2-1" }, "workspace": ws,
+            "grants": [ { "path": code, "access": "write" }, { "path": code.join("lib").join("x"), "access": "read" } ],
+            "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(), "limits": Limits::default(), "gateway_token": "aw-sbx-test",
+        }))
+        .unwrap();
+        let sb = install_for_test(&app, &base, meta.clone());
+        assert!(refuse_links(&app, &sb, &meta).is_ok());
+        // The agent may write C:\code, so it can turn C:\code\lib into a junction; the
+        // read grant on C:\code\lib\x would then land in the junction's target.
+        std::fs::remove_dir_all(code.join("lib")).unwrap();
+        junction_to(&code.join("lib"), &outside);
+        let err = refuse_links(&app, &sb, &meta).unwrap_err().to_string();
+        assert!(err.contains("lib") && err.contains("replaced by a link"), "{err}");
+        // A link above the folders the sandbox may change is not its doing and is not checked.
+        assert_eq!(link_on_the_way(&code.join("lib").join("x"), &[code.join("lib").join("x")]), None);
+        std::fs::remove_dir(code.join("lib")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_refuses_a_workspace_that_is_a_link() {
+        let base = tmp("restore-link");
+        let (data, ws, outside) = (base.join("data"), base.join("ws"), base.join("outside"));
+        for d in [&data, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(outside.join("precious.txt"), b"keep me").unwrap();
+        let app = link_test_app(&data);
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test", "created": warden_core::now_rfc3339(), "agent": { "kind": "reference", "command": "agent.exe" },
+            "identity": { "name": "sb1", "sid": "S-1-15-2-1" }, "workspace": ws, "grants": [],
+            "snapshots": [ { "id": "snap1", "label": "x", "created": warden_core::now_rfc3339(), "files": 1, "bytes": 1 } ],
+            "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(), "limits": Limits::default(), "gateway_token": "aw-sbx-test",
+        }))
+        .unwrap();
+        let sb = install_for_test(&app, &base, meta);
+        let snap = data.join("snapshots").join("sb1").join("snap1");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("from-snapshot.txt"), b"s").unwrap();
+        // The agent emptied its workspace and made it a junction to another folder.
+        junction_to(&ws, &outside);
+        let err = restore(&app, &sb, "snap1").unwrap_err().to_string();
+        assert!(err.contains("replaced by a link") && err.contains("nothing was deleted"), "{err}");
+        assert_eq!(std::fs::read(outside.join("precious.txt")).unwrap(), b"keep me");
+        assert!(!outside.join("from-snapshot.txt").exists());
+        let evs = app.audit.query(&warden_core::audit::Filter::default());
+        assert!(evs.iter().any(|e| e.action == "sandbox.tamper" && e.severity == Severity::High));
+        // A real workspace folder is restored as before.
+        std::fs::remove_dir(&ws).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("junk.txt"), b"j").unwrap();
+        restore(&app, &sb, "snap1").unwrap();
+        assert!(ws.join("from-snapshot.txt").exists() && !ws.join("junk.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    fn install_for_test(app: &AppRef, dir: &Path, meta: SandboxMeta) -> Arc<Sandbox> {
+        use std::sync::atomic::AtomicU16;
+        let (tx, _) = watch::channel(true);
+        let sb = Arc::new(Sandbox {
+            id: meta.id.clone(),
+            dir: dir.to_path_buf(),
+            meta: RwLock::new(meta),
+            status: RwLock::new("stopped".into()),
+            agent: Mutex::new(None),
+            connected: tx,
+            tasks: Mutex::new(vec![]),
+            watcher: Mutex::new(None),
+            proxy_port: AtomicU16::new(0),
+            gateway_port: AtomicU16::new(0),
+        });
+        app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
+        sb
     }
 }

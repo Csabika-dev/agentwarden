@@ -51,8 +51,11 @@ and AI-gateway protection, but without per-tool checks.
 3. Start the sandbox. When Claude Code wants to do something the settings say to ask about, an
    approval appears. "Allow once" and "Deny" apply to this call only. "Always allow" and
    "Always block" add a rule.
+   - For a command, the approval shows the whole command that will run, not a shortened
+     version. A long command scrolls inside its box; read all of it before you answer.
 4. Open the sandbox's **Agent** tab to see every tool call, its decision and its result. Change
-   the preset or the rules there and choose **Save**.
+   the preset or the rules there and choose **Save**. Save keeps rules that were added in the
+   meantime by an "Always" answer: only your own changes are applied.
 
 **Command-line agents:** set the agent to **Command-line agent** and enter the command line, for
 example `codex exec --skip-git-repo-check` or `node my-agent.js`. The agent gets these:
@@ -107,9 +110,38 @@ replaces them. See `docs/API.md` for the rest of the API.
     cannot even be examined. Claude Code's file tools refuse paths whose parent folders they
     cannot examine. Windows PowerShell cannot start programs from such a folder ("Cannot find
     drive ... FileSystem"). At the root of a drive there is nothing above the project.
-  - The drive gives no extra access: the sandbox reaches the same folder with the same grant.
-  - AgentWarden removes the drive when Claude Code exits. This is recorded as
-    `tool.project_drive`.
+  - The drive does not change what the sandbox may open: Windows still checks the project
+    folder's own permissions.
+  - A drive letter is only a name, and it can lead to a different folder later. So AgentWarden
+    never works through links in a sandbox's folders (see "Links are never followed" below),
+    and a sandbox gets its own letter again on its next start. A letter another sandbox has had
+    is given out only when no other letter is free.
+  - The drive is made last, after every check that can fail. AgentWarden removes it when Claude
+    Code exits, when the start fails, when the sandbox is destroyed and when AgentWarden is
+    stopped with Ctrl+C. It is recorded as `tool.project_drive`.
+  - The security analyst treats paths on that drive as paths in the project folder.
+- **Links are never followed.** The agent can change everything in its workspace and in the
+  folders it may write. That includes emptying a folder and turning it into a junction (a link)
+  to somewhere else. Windows lets a sandbox make a junction only to a place it may write at that
+  moment, but the target is stored as text, so a drive letter in it can lead elsewhere later.
+  AgentWarden runs as you, so following such a link could give the sandbox access to a folder
+  it was never given.
+  - Before each start, AgentWarden checks the workspace, `home`, `tmp`, `task.txt`, Claude
+    Code's settings folder and files, every granted folder and the project folder. It also checks
+    each folder on the way to these paths that lies inside the workspace or inside a folder the
+    sandbox may write (Windows follows a junction anywhere in a path, so with write access to
+    `C:\code` and read access to `C:\code\lib\x`, the agent could turn `C:\code\lib` into a link).
+    If one of them is a junction or symbolic link, the agent does not start. A high-severity
+    `sandbox.tamper` event says which path it was.
+  - The folder permissions are set through a handle that opens the folder itself, never what a
+    link points to. Granting access on a link is refused. Inherited permissions do not pass
+    through junctions below a granted folder (tested).
+  - Restoring a snapshot first checks that the workspace folder itself is not a link (the agent
+    is paused or stopped at that moment, so it cannot change this afterwards). If it is a link,
+    nothing is deleted or copied, and a high-severity `sandbox.tamper` event is recorded. Links
+    inside the workspace are removed, never followed.
+  - Revoking, repairing and destroying do not follow a link either: the link is removed, and what
+    it points to is left alone.
 - **Commands run with PowerShell, not Git Bash.** Git Bash (MSYS2) cannot start inside an
   AppContainer: `bash.exe` fails with 0xC0000142. Claude Code finds Git Bash on its own, so
   AgentWarden turns its Bash tool off (`--disallowedTools Bash`) and turns on Claude Code's
@@ -119,24 +151,47 @@ replaces them. See `docs/API.md` for the rest of the API.
     (`CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1`).
   - Hooks are started without a shell.
 - **Node.js inside the sandbox.** The Node.js installer gives its folder permissions without
-  "ALL APPLICATION PACKAGES", so no sandbox can start the installed `node.exe`.
-  - AgentWarden copies the Node.js folder once into its data folder (`runtime\node-...`, about
-    100 MB) and lets each Claude Code or command-line sandbox read that copy.
+  "ALL APPLICATION PACKAGES", so no sandbox can start the installed `node.exe`. A per-user
+  `node.exe` may sit in a general folder (for example `%USERPROFILE%\bin` or `C:\tools`) next to
+  scripts, keys or settings files, which a sandbox must not read.
+  - So, wherever Node.js is installed, AgentWarden copies only `node.exe`, `npm`, `npx` and
+    `corepack` (their command files and their packages) once into its data folder
+    (`runtime\node-...`). Each Claude Code or command-line sandbox may read that copy, never the
+    folder `node.exe` came from.
   - The copy comes first on `PATH`, so `node`, `npm` and `npx` work.
-  - A command-line agent started with the installed `node.exe` is started with the copy.
+  - A command-line agent started with the installed `node.exe`, and an MCP server started with
+    `node.exe`, `npm` or `npx` from that folder, are started with the copy.
+  - Sandboxes made by earlier versions were given read access to a per-user Node.js folder. That
+    access is taken back the first time such a sandbox starts with this version (and when it is
+    destroyed).
   - `NODE_OPTIONS` gets `--preserve-symlinks --preserve-symlinks-main`. Without them Node
     examines every folder above a script, and npm fails.
 - **Grants.** AgentWarden adds read and execute permission for the sandbox on these files:
   - The bridge.
   - `claude.exe`.
   - The Node.js copy.
-  - A command-line agent's program or npm package.
+  - A command-line agent's program or npm package. If the program is a link (for example a
+    WinGet command alias), AgentWarden grants the real file it leads to.
 
   It removes them when the sandbox is destroyed.
 - **Tool decisions.** The `PreToolUse` payload is untrusted. It is size-limited and validated,
   secrets are redacted, and it is recorded as `tool.request` with the decision and the reason.
   - An "ask" decision goes to AgentWarden's approvals: it shows in the dashboard and in
     `/api/approvals`, and waits up to 9 minutes. Claude Code's hook timeout is 10 minutes.
+  - For a command, the approval shows the complete command, exactly as it will run. A command
+    that cannot be shown that way is blocked instead of asked about, and Claude Code is told why:
+    - longer than 4,000 characters (`decided_by: too_long`);
+    - something in it looks like a secret key or password (`decided_by: hidden_text`). Hiding it
+      would not be safe: the hidden part could just as well be more commands;
+    - it contains invisible characters, or characters that change the order in which text is
+      shown (control characters, zero-width characters, right-to-left overrides and similar;
+      `decided_by: hidden_text`). Line breaks and tabs are fine.
+  - For other tools, the approval shows the tool's input. Invisible characters are written out
+    as `\u{...}`. Secrets in it are hidden, and the approval says so.
+  - If a tool request is larger than about 900 KB, `warden-bridge` shortens its long strings
+    to fit. A rule decided on shortened text might not match what would run, so a shortened
+    command is always blocked (`decided_by: too_large`). Other tools are decided by their name,
+    which is never shortened.
   - Results are recorded from `PostToolUse` and `PostToolUseFailure` as `tool.result`, with a
     short redacted excerpt.
   - Nothing that comes from the sandbox can change the tool settings. Only your answers and
@@ -172,10 +227,37 @@ replaces them. See `docs/API.md` for the rest of the API.
   addition to the sandbox's own denial. Folders granted read-only outside the project are
   readable by commands, for example `Get-Content`, but Claude Code's Read tool may refuse them.
 - **A drive letter appears while Claude Code runs.** It is visible in Explorer for the duration
-  of the run. If AgentWarden itself stops while Claude Code runs, the drive stays until you sign
-  out, or until you remove it with `subst Z: /D`. If all letters from P: to Z: are in use, Claude
-  Code cannot start. A disconnected network drive whose letter looks free is skipped only if
-  `subst` refuses it.
+  of the run. If AgentWarden is ended without Ctrl+C (closed, killed or crashed) while Claude
+  Code runs, the drive stays until you sign out, or until you remove it with `subst Z: /D`. If
+  all letters from P: to Z: are in use, Claude Code cannot start. A disconnected network drive
+  whose letter looks free is skipped only if `subst` refuses it.
+- **Which letter a sandbox had is remembered only while AgentWarden runs.** After a restart, or
+  when all other letters are taken, a letter can go to a different sandbox than before. A link an
+  agent left behind that names that letter would then lead to the other sandbox's project. This
+  matters only if something follows the link: AgentWarden itself does not (see "Links are never
+  followed"), and the agent's own access is still checked by Windows on the folder it reaches.
+  You or another program following such a link would reach the folder the letter shows at that
+  time.
+- **Links are checked when a sandbox starts, and before a snapshot is restored.** While the agent
+  runs, it can make new links; the check before the next start catches the paths AgentWarden
+  itself uses. Revoking a granted folder that lies inside another folder the sandbox may write
+  does not check the folders on the way for links; at worst AgentWarden removes this sandbox's own
+  permissions in the folder the link leads to. Other parts of
+  AgentWarden that read the workspace (snapshots, the change list) skip links on their own.
+  Hard links are not checked: Windows lets a sandbox make a hard link only to a file it may
+  already change, so writing through one gives it nothing new.
+- **A link that you made yourself** in place of a granted folder or the project folder also
+  stops the sandbox from starting. Grant the real folder instead (AgentWarden resolves links
+  when you add a folder).
+- **Approvals show commands of up to 4,000 characters.** Longer commands that need your approval
+  are blocked. So are commands that contain something that looks like a secret, or invisible
+  characters: AgentWarden cannot show them to you in full. A command that legitimately needs a
+  key must read it from a file or an environment variable. Look-alike letters (for example a
+  Cyrillic "а" in place of a Latin "a") are not detected; they show on screen, but may be hard
+  to tell apart.
+- **Approvals for other tools may not show everything.** For a file write or a web request, very
+  long input is cut short (the approval says how much is not shown), and secrets are hidden.
+  These tools are decided by their name, and what they do is still limited by the sandbox.
 - **Command-line agents get no per-tool checks.** Codex, Gemini CLI, aider and scripts have no
   hook interface that AgentWarden uses yet. For them, AgentWarden enforces the network, the
   gateway and the folders, but does not see their individual tool calls. The Agent tab says so.
@@ -187,7 +269,9 @@ replaces them. See `docs/API.md` for the rest of the API.
   command-line agents, will fail with "Access is denied". The setup screen does not yet warn
   about this. The failure shows in the agent's output when it starts.
 - **The Node.js copy uses about 100 MB** of disk space in AgentWarden's data folder. It is made
-  again when Node.js is updated.
+  again when Node.js is updated. Global npm packages installed next to `node.exe` (as some
+  version managers do) are not copied, so they cannot be run inside a sandbox; packages in
+  `%APPDATA%\npm` are handled per command-line agent, as before.
 - **Claude Code's own cost estimate** in the summary line is Claude Code's guess. The gateway
   meters the real cost.
 - **Approvals count on the Network tab.** Tool approvals are counted in the dashboard's existing
@@ -197,7 +281,16 @@ replaces them. See `docs/API.md` for the rest of the API.
 
 - Unit tests:
   - `cargo test -p wardend agents` covers presets, decisions, shell parsing, policy validation,
-    argv quoting and settings.
+    argv quoting and settings. It also covers the whole command in approvals, blocking
+    shortened or too-long commands, the Node.js copy holding only Node.js, drive letters staying
+    with their sandbox, and command lines with an unclosed quote.
+  - `cargo test -p wardend sandbox` checks that a start is refused when the workspace, the
+    settings folder or the project folder is a junction.
+  - `cargo test -p warden-platform grants_never_follow_links` checks, on real folders, that a
+    grant on a junction is refused and that inherited permissions do not pass through a junction
+    below a granted folder.
+  - `cargo test -p warden-analyzer project_drive` checks that paths on the project drive count as
+    inside the project.
   - `cargo test -p wardend gateway` covers the beta allow/deny lists, server tools and
     no-retry headers.
   - `cargo test -p wardend --bin warden-bridge` covers the tokenizer, output formatting and the
@@ -213,3 +306,7 @@ replaces them. See `docs/API.md` for the rest of the API.
     Settings > API key.
   - `cli`: a Node agent fetches a site through `HTTPS_PROXY` and reaches the gateway, with no
     loopback exemption.
+  - `links`: plays an agent that turned its workspace, then its settings folder, into a junction
+    to another folder. The start is refused with a `sandbox.tamper` event. Nothing is granted,
+    written or moved through the junction, and destroying the sandbox leaves the other folder
+    alone.

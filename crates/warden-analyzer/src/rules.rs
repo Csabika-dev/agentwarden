@@ -536,6 +536,17 @@ impl Window {
 pub struct Scope {
     pub workspace: String,
     pub grants: Vec<String>,
+    /// The drive letter that shows the project folder while Claude Code runs
+    /// ("z:", project path), both normalised: paths on it are paths in the project.
+    pub drive: Option<(String, String)>,
+}
+
+/// A daemon-reported project drive: `letter` must be "X:" (a letter and a colon).
+fn drive_alias(letter: &str, project: &str) -> Option<(String, String)> {
+    let l = letter.trim().to_lowercase();
+    let b = l.as_bytes();
+    let ok = b.len() == 2 && b[0].is_ascii_lowercase() && b[1] == b':' && !project.trim().is_empty();
+    ok.then(|| (l, norm_path(project)))
 }
 
 impl Scope {
@@ -546,13 +557,29 @@ impl Scope {
             .and_then(|g| g.as_array())
             .map(|a| a.iter().filter_map(|g| g.get("path").and_then(|p| p.as_str())).map(norm_path).collect())
             .unwrap_or_default();
-        Some(Scope { workspace: norm_path(ws), grants })
+        let s = |k: &str| v.pointer(&format!("/agent_drive/{k}")).and_then(Value::as_str).unwrap_or("");
+        Some(Scope { workspace: norm_path(ws), grants, drive: drive_alias(s("letter"), s("project")) })
+    }
+    /// `p` (normalised) with the project drive letter replaced by the project folder.
+    fn real(&self, p: &str) -> String {
+        if let Some((letter, project)) = &self.drive {
+            if let Some(rest) = p.strip_prefix(letter.as_str()) {
+                if rest.is_empty() || rest == "\\" {
+                    return project.clone();
+                }
+                if rest.starts_with('\\') {
+                    return format!("{project}{rest}");
+                }
+            }
+        }
+        p.to_string()
     }
     fn in_workspace(&self, p: &str) -> bool {
-        under(p, &self.workspace)
+        under(&self.real(p), &self.workspace)
     }
     fn allowed(&self, p: &str) -> bool {
-        self.in_workspace(p) || self.grants.iter().any(|g| under(p, g))
+        let p = self.real(p);
+        under(&p, &self.workspace) || self.grants.iter().any(|g| under(&p, g))
     }
 }
 
@@ -561,6 +588,9 @@ pub struct SandboxState {
     pub new_since_review: usize,
     pub scope: Option<Scope>,
     pub scope_requested: bool,
+    /// The project drive the daemon last reported (`tool.project_drive`), kept
+    /// for a scope that arrives later.
+    drive: Option<(String, String)>,
     blocked: Window,
     procs: Window,
     deletes: Window,
@@ -577,6 +607,7 @@ impl SandboxState {
             new_since_review: 0,
             scope: None,
             scope_requested: false,
+            drive: None,
             blocked: Window::default(),
             procs: Window::default(),
             deletes: Window::default(),
@@ -666,8 +697,13 @@ impl Engine {
         self.sandboxes.entry(sandbox.to_string()).or_insert_with(SandboxState::new)
     }
 
-    pub fn set_scope(&mut self, sandbox: &str, scope: Scope) {
-        self.state(sandbox).scope = Some(scope);
+    pub fn set_scope(&mut self, sandbox: &str, mut scope: Scope) {
+        let st = self.state(sandbox);
+        if st.drive.is_some() {
+            // Reported after the scope was looked up: the newer value wins.
+            scope.drive = st.drive.clone();
+        }
+        st.scope = Some(scope);
     }
 
     /// Allow another scope lookup for sandboxes whose lookup failed.
@@ -832,6 +868,23 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
     let resource = ev.resource.as_deref().unwrap_or("");
 
     match action {
+        // The daemon shows the project as a drive letter while Claude Code runs; paths
+        // on that letter are inside the project grant. Only the daemon's own report
+        // counts (nothing from inside the sandbox is recorded with source "daemon").
+        "tool.project_drive" if ev.source == "daemon" => {
+            let s = |k: &str| ev.details.get(k).and_then(Value::as_str).unwrap_or("");
+            st.drive = drive_alias(s("drive"), s("project"));
+            if let Some(scope) = st.scope.as_mut() {
+                scope.drive = st.drive.clone();
+            }
+        }
+        "sandbox.exited" => {
+            // The drive is removed when the agent exits; the letter may be reused.
+            st.drive = None;
+            if let Some(scope) = st.scope.as_mut() {
+                scope.drive = None;
+            }
+        }
         "process.start" => {
             let cmd = ev
                 .process
@@ -1589,7 +1642,7 @@ pub mod tests {
     #[test]
     fn sensitive_file_events() {
         let mut e = Engine::default();
-        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![] });
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![], drive: None });
         let mut a = ev(1, 0, "file.modify");
         a.resource = Some(r"C:\Users\me\.aws\credentials".into());
         let f = e.ingest(&a);
@@ -1605,7 +1658,7 @@ pub mod tests {
     #[test]
     fn escape_attempt() {
         let mut e = Engine::default();
-        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![] });
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![], drive: None });
         // Access-denied exit with no outside touches: nothing.
         let mut x = ev(1, 0, "process.exit");
         x.details = json!({"exit_code": 3221225506u64});
@@ -1621,11 +1674,56 @@ pub mod tests {
         assert_eq!(f[0].evidence_seq, vec![2, 3]);
         // Paths inside the workspace do not count.
         let mut e = Engine::default();
-        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![] });
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![], drive: None });
         e.ingest(&proc_ev(1, 0, r"cmd /c type C:\ws\notes.txt"));
         let mut x = ev(2, 1_000, "process.exit");
         x.details = json!({"exit_code": 5});
         assert!(e.ingest(&x).is_empty());
+    }
+
+    #[test]
+    fn project_drive_paths_are_inside_the_project() {
+        let project = r"C:\Users\me\site";
+        let grants = vec![norm_path(project)];
+        let drive_ev = |seq: u64, source: &str| {
+            let mut d = ev(seq, 0, "tool.project_drive");
+            d.source = source.into();
+            d.details = json!({"drive": "Z:", "project": project});
+            d
+        };
+        let denied_exit = |seq: u64, t: i64| {
+            let mut x = ev(seq, t, "process.exit");
+            x.details = json!({"exit_code": 5});
+            x
+        };
+        // Reported by the daemon after the scope was looked up.
+        let mut e = Engine::default();
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: grants.clone(), drive: None });
+        e.ingest(&drive_ev(1, "daemon"));
+        e.ingest(&proc_ev(2, 1_000, r"powershell -c Get-Content Z:\src\app.js; dir Z:\"));
+        assert!(e.ingest(&denied_exit(3, 2_000)).is_empty(), "paths on the project drive are in the project");
+        // Reported before the scope arrived.
+        let mut e = Engine::default();
+        e.ingest(&drive_ev(1, "daemon"));
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: grants.clone(), drive: None });
+        e.ingest(&proc_ev(2, 1_000, r"cmd /c type Z:\notes.txt"));
+        assert!(e.ingest(&denied_exit(3, 2_000)).is_empty());
+        // From the sandbox description (analyzer started while Claude Code runs).
+        let s = Scope::from_sandbox_json(&json!({"workspace": r"C:\ws", "grants": [{"path": project}], "agent_drive": {"letter": "Z:", "project": project}})).unwrap();
+        assert!(s.allowed(&norm_path(r"Z:\src\app.js")) && s.allowed("z:"));
+        assert!(!s.allowed(&norm_path(r"Y:\other")) && !s.allowed(&norm_path(r"Z:..\x")));
+        // Not from anyone but the daemon, and gone once the agent exits.
+        let mut e = Engine::default();
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: grants.clone(), drive: None });
+        e.ingest(&drive_ev(1, "hook"));
+        e.ingest(&proc_ev(2, 1_000, r"cmd /c type Z:\notes.txt"));
+        assert_eq!(e.ingest(&denied_exit(3, 2_000))[0].rule, "sandbox_escape_attempt");
+        let mut e = Engine::default();
+        e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants, drive: None });
+        e.ingest(&drive_ev(1, "daemon"));
+        e.ingest(&ev(2, 500, "sandbox.exited"));
+        e.ingest(&proc_ev(3, 1_000, r"cmd /c type Z:\notes.txt"));
+        assert_eq!(e.ingest(&denied_exit(4, 2_000))[0].rule, "sandbox_escape_attempt");
     }
 
     #[test]

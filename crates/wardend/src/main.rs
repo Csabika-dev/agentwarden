@@ -154,6 +154,7 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             app2.record(Draft::new("control", "daemon.stop", "daemon"));
+            crate::agents::unmap_all_drives();
             app2.audit.anchor_now("shutdown");
         })
         .await?;
