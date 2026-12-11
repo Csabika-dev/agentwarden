@@ -112,6 +112,42 @@ pub fn check_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The folder `root` sits in, if that is a real folder (not a link, not a file).
+fn real_parent(root: &Path) -> Result<&Path> {
+    let parent = root.parent().filter(|p| !p.as_os_str().is_empty() && root.file_name().is_some()).ok_or_else(|| anyhow!("{} has no parent folder", root.display()))?;
+    let md = std::fs::symlink_metadata(parent).with_context(|| format!("the folder {} is not there either", parent.display()))?;
+    if is_link(&md) {
+        bail!("{} is a link; AgentWarden will not create a folder through it", parent.display());
+    }
+    if !md.is_dir() {
+        bail!("{} is not a folder", parent.display());
+    }
+    Ok(parent)
+}
+
+/// Whether the root folder itself is gone (the agent deleted it, or moved it
+/// away) while the folder it was in is still there as a real folder.
+pub fn root_is_gone(root: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(root), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && real_parent(root).is_ok()
+}
+
+/// Creates the root folder again if it is gone (see `root_is_gone`): one
+/// `create_dir` in its real parent folder, never through a link, then the
+/// usual root check. Returns true when it was created. A root that exists is
+/// only checked (a link or a file there is refused, never replaced).
+pub fn recreate_root(root: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => check_root(root).map(|_| false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            real_parent(root).with_context(|| format!("the folder {} is not there any more and cannot be created again", root.display()))?;
+            std::fs::create_dir(root).with_context(|| format!("cannot create the folder {} again", root.display()))?;
+            check_root(root)?;
+            Ok(true)
+        }
+        Err(e) => bail!("cannot check the folder {} ({e}); stop the agent and try again", root.display()),
+    }
+}
+
 /// Walks `root/rel` one component at a time. Every existing ancestor must be a
 /// real folder (not a link, not a file); the final component is reported as is.
 pub fn inspect(root: &Path, rel: &str) -> Result<Here> {
@@ -337,6 +373,51 @@ mod tests {
         std::fs::set_permissions(&target, p).unwrap();
         replace_with(&src, &target, &sha, 0).unwrap();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_deleted_root_is_created_again_only_in_a_real_folder() {
+        let base = tmp("gone");
+        let root = base.join("Project");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!root_is_gone(&root));
+        assert!(!recreate_root(&root).unwrap(), "an existing folder is left as it is");
+        std::fs::remove_dir(&root).unwrap();
+        assert!(root_is_gone(&root));
+        assert!(recreate_root(&root).unwrap());
+        assert!(root.is_dir());
+        // a file where the folder was is refused, never replaced
+        std::fs::remove_dir(&root).unwrap();
+        std::fs::write(&root, b"x").unwrap();
+        assert!(!root_is_gone(&root));
+        assert!(recreate_root(&root).is_err());
+        std::fs::remove_file(&root).unwrap();
+        // the parent is gone too (for example a drive that is not plugged in): nothing is created
+        let deep = base.join("missing").join("Project");
+        assert!(!root_is_gone(&deep));
+        assert!(recreate_root(&deep).is_err());
+        assert!(!base.join("missing").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_root_is_never_created_through_a_link() {
+        let base = tmp("gone-link");
+        let outside = tmp("gone-link-outside");
+        junction(&base.join("parent"), &outside);
+        let root = base.join("parent").join("Project");
+        assert!(!root_is_gone(&root));
+        assert!(recreate_root(&root).is_err());
+        assert!(!outside.join("Project").exists());
+        // a root that is now a link is refused
+        let root2 = base.join("Project2");
+        junction(&root2, &outside);
+        assert!(recreate_root(&root2).is_err());
+        remove_entry(&root2).unwrap();
+        remove_entry(&base.join("parent")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

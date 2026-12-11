@@ -613,9 +613,96 @@ const COPY_MAX_BYTES: u64 = 4 << 30;
 
 /// Iterative, bounded copy. Symlinks and junctions are never followed or copied
 /// (`is_symlink()` covers both on Windows), so an agent cannot make the daemon
-/// copy files from outside the workspace or loop forever.
+/// copy files from outside the workspace or loop forever. Each folder is checked
+/// again right before it is listed and each file is opened without following a
+/// link (and copied from that handle), so an entry swapped for a link after it
+/// was listed is skipped, not followed. Callers pause the agent first, which
+/// also gives a consistent copy.
 fn copy_dir(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64) -> Result<()> {
     copy_dir_limited(src, dst, files, bytes, COPY_MAX_DEPTH, COPY_MAX_FILES, COPY_MAX_BYTES)
+}
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// The mark of the web is at most a few hundred bytes; a larger stream is not copied.
+#[cfg(windows)]
+const ZONE_ID_MAX: u64 = 64 * 1024;
+
+/// Copies one file without following a link at `src`: the file is opened as is
+/// (FILE_FLAG_OPEN_REPARSE_POINT), checked through that handle, and its content
+/// is read from the same handle. `dst` must not exist yet. Returns None when
+/// `src` turned out to be a link or not a plain file (skipped).
+/// Like a normal Windows copy it keeps the last-write time, the read-only,
+/// hidden, system, archive and not-indexed attributes, and the "downloaded
+/// from the internet" mark (the Zone.Identifier stream), so SmartScreen and
+/// Office Protected View still apply to a restored download. Other alternate
+/// data streams are not copied.
+fn copy_file_no_follow(src: &Path, dst: &Path) -> Result<Option<u64>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut input = opts.open(src).with_context(|| format!("cannot open {}", src.display()))?;
+    let md = input.metadata()?;
+    if md.file_type().is_symlink() || !md.is_file() {
+        return Ok(None);
+    }
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // HIDDEN | SYSTEM | ARCHIVE | NOT_CONTENT_INDEXED, set when the copy is
+        // created (never the link bit; read-only is set after writing).
+        const KEEP: u32 = 0x2 | 0x4 | 0x20 | 0x2000;
+        oo.attributes(md.file_attributes() & KEEP);
+    }
+    let mut out = oo.open(dst).with_context(|| format!("cannot create {}", dst.display()))?;
+    let n = std::io::copy(&mut input, &mut out).with_context(|| format!("copying {}", src.display()))?;
+    if let Ok(t) = md.modified() {
+        let _ = out.set_modified(t);
+    }
+    drop(out);
+    #[cfg(windows)]
+    copy_zone_identifier(src, dst);
+    if md.permissions().readonly() {
+        let mut p = md.permissions();
+        p.set_readonly(true);
+        let _ = std::fs::set_permissions(dst, p);
+    }
+    Ok(Some(n))
+}
+
+/// Copies the Zone.Identifier stream (the mark of the web) of `src` to `dst`,
+/// if there is one. Best effort: a missing, unreadable or oversized stream is
+/// skipped. The stream is opened without following a link: if `src` was
+/// swapped for one, nothing is copied.
+#[cfg(windows)]
+fn copy_zone_identifier(src: &Path, dst: &Path) {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let stream = |p: &Path| {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(":Zone.Identifier");
+        PathBuf::from(s)
+    };
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let Ok(f) = opts.open(stream(src)) else { return };
+    match f.metadata() {
+        Ok(m) if !m.file_type().is_symlink() && m.is_file() && m.len() <= ZONE_ID_MAX => {}
+        _ => return,
+    }
+    let mut buf = vec![];
+    if f.take(ZONE_ID_MAX + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > ZONE_ID_MAX {
+        return;
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new().write(true).create_new(true).open(stream(dst)) {
+        let _ = std::io::Write::write_all(&mut out, &buf);
+    }
 }
 
 fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, max_depth: usize, max_files: u64, max_bytes: u64) -> Result<()> {
@@ -624,6 +711,12 @@ fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, ma
     }
     let mut stack: Vec<(PathBuf, PathBuf, usize)> = vec![(src.to_path_buf(), dst.to_path_buf(), 0)];
     while let Some((s, d, depth)) = stack.pop() {
+        // Checked again right before listing: a folder replaced by a link (or a
+        // file) since it was listed is skipped, never followed.
+        let md = std::fs::symlink_metadata(&s)?;
+        if md.file_type().is_symlink() || !md.is_dir() {
+            continue;
+        }
         std::fs::create_dir_all(&d)?;
         for e in std::fs::read_dir(&s)? {
             let e = e?;
@@ -637,7 +730,8 @@ fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, ma
                 }
                 stack.push((e.path(), to, depth + 1));
             } else if ty.is_file() {
-                *bytes += std::fs::copy(e.path(), &to)?;
+                let Some(n) = copy_file_no_follow(&e.path(), &to)? else { continue };
+                *bytes += n;
                 *files += 1;
                 if *files > max_files || *bytes > max_bytes {
                     bail!("the workspace is too large to copy (limits: {max_files} files, {} GiB)", max_bytes >> 30);
@@ -648,19 +742,151 @@ fn copy_dir_limited(src: &Path, dst: &Path, files: &mut u64, bytes: &mut u64, ma
     Ok(())
 }
 
+/// Pauses a running agent for a snapshot or a restore. Only a running agent is
+/// paused here (an already paused one stays paused; pause never stacks). If the
+/// pause fails the agent is terminated instead (fail closed), so the operation
+/// can still go ahead safely. If the agent could be neither paused nor
+/// terminated it may still be running: then this fails and the caller must not
+/// touch anything. Returns (agent, was_running, paused_here).
+fn hold_agent(app: &AppRef, sb: &Arc<Sandbox>, why: &str) -> Result<(Option<Arc<dyn RunningAgent>>, bool, bool)> {
+    let agent = sb.running_agent().filter(|a| a.alive());
+    let was_running = agent.is_some() && sb.status() == "running";
+    let mut paused_here = false;
+    if was_running {
+        if let Some(a) = &agent {
+            paused_here = pause_agent(app, sb, a, why, "user").is_ok();
+            // pause_agent marks the sandbox "stopped" once it terminated the agent.
+            if !paused_here && sb.status() != "stopped" {
+                bail!("the agent could not be paused or stopped, so it may still be changing the workspace; stop the sandbox and try again");
+            }
+        }
+    }
+    Ok((agent, was_running, paused_here))
+}
+
+/// Undoes `hold_agent`'s own pause, unless someone paused the sandbox
+/// explicitly in the meantime.
+fn release_agent(sb: &Arc<Sandbox>, agent: &Option<Arc<dyn RunningAgent>>, paused_here: bool, errors: &mut Vec<String>) {
+    if paused_here && sb.status() == "running" {
+        if let Some(a) = agent {
+            if let Err(e) = a.resume() {
+                errors.push(format!("resuming the agent: {e:#}"));
+            }
+        }
+    }
+}
+
 pub fn snapshot(app: &AppRef, sb: &Arc<Sandbox>, label: &str) -> Result<()> {
     let ws = sb.meta.read().unwrap().workspace.clone();
     let sid = format!("{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &warden_core::short_id()[..4]);
     let dst = app.data.join("snapshots").join(&sb.id).join(&sid);
     let (mut files, mut bytes) = (0, 0);
-    if let Err(e) = copy_dir(&ws, &dst, &mut files, &mut bytes) {
+    // The agent must not change the workspace (or swap folders for links) while it is copied.
+    let (agent, _, paused_here) = hold_agent(app, sb, "taking a snapshot").context("snapshot not taken")?;
+    let copied = copy_dir(&ws, &dst, &mut files, &mut bytes);
+    let mut errors = vec![];
+    release_agent(sb, &agent, paused_here, &mut errors);
+    if let Err(e) = copied {
         let _ = std::fs::remove_dir_all(&dst); // no half snapshot left behind
         return Err(e.context("snapshot failed"));
     }
     let info = SnapInfo { id: sid.clone(), label: if label.is_empty() { "manual snapshot".into() } else { label.into() }, created: warden_core::now_rfc3339(), files, bytes };
     sb.meta.write().unwrap().snapshots.push(info.clone());
     sb.save();
-    app.record(Draft::new("control", "sandbox.snapshot", "user").sandbox(&sb.id).resource(dst.display().to_string()).details(json!(info)));
+    let mut details = json!(info);
+    if !errors.is_empty() {
+        details["errors"] = json!(errors);
+    }
+    app.record(Draft::new("control", "sandbox.snapshot", "user").sandbox(&sb.id).resource(dst.display().to_string()).details(details));
+    Ok(())
+}
+
+/// The names in a folder.
+fn entry_names(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).with_context(|| format!("cannot list {}", dir.display()))? {
+        out.push(e?.file_name());
+    }
+    Ok(out)
+}
+
+/// Moves `names` from `from` to `to` (renames on one volume: nothing is copied,
+/// links are moved as links). On failure the ones already moved are moved
+/// back, and the error names the entry.
+fn move_all(names: &[std::ffi::OsString], from: &Path, to: &Path) -> Result<()> {
+    for (i, n) in names.iter().enumerate() {
+        if let Err(e) = std::fs::rename(from.join(n), to.join(n)) {
+            for m in names[..i].iter().rev() {
+                let _ = std::fs::rename(to.join(m), from.join(m));
+            }
+            return Err(anyhow!("{} could not be moved ({e}); it may be in use", from.join(n).display()));
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the workspace's contents with the snapshot `src`, so that a failure
+/// at any point leaves the workspace as it was:
+/// 1. the snapshot is copied into a new folder inside the workspace (so the
+///    copies get the workspace's permissions); nothing else changes yet;
+/// 2. the current entries are moved aside into a second folder (renames only);
+/// 3. the copied entries are moved into place;
+/// 4. only then are the earlier entries deleted.
+///
+/// If step 2 or 3 fails, what was moved is moved back. The workspace folder
+/// itself is created again if the agent deleted it.
+fn swap_in_snapshot(src: &Path, ws: &Path, files: &mut u64, bytes: &mut u64, errors: &mut Vec<String>) -> Result<()> {
+    crate::changes::recreate_folder(ws).context("the workspace folder cannot be used")?;
+    // Verbatim path: every name is moved exactly as it is (even one Win32 would rewrite).
+    let ws = std::fs::canonicalize(ws).with_context(|| format!("cannot open {}", ws.display()))?;
+    let tag = warden_core::short_id();
+    let new_name = std::ffi::OsString::from(format!(".agentwarden-restore-new-{tag}"));
+    let old_name = std::ffi::OsString::from(format!(".agentwarden-restore-old-{tag}"));
+    let (new_dir, old_dir) = (ws.join(&new_name), ws.join(&old_name));
+    let unchanged = "the workspace was not changed";
+    std::fs::create_dir(&new_dir).with_context(|| format!("cannot create {}; {unchanged}", new_dir.display()))?;
+    if let Err(e) = copy_dir(src, &new_dir, files, bytes) {
+        let _ = std::fs::remove_dir_all(&new_dir);
+        return Err(e.context(format!("copying the snapshot failed; {unchanged}")));
+    }
+    let current: Vec<std::ffi::OsString> = match entry_names(&ws) {
+        Ok(v) => v.into_iter().filter(|n| *n != new_name && *n != old_name).collect(),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(e.context(unchanged));
+        }
+    };
+    if let Err(e) = std::fs::create_dir(&old_dir) {
+        let _ = std::fs::remove_dir_all(&new_dir);
+        return Err(anyhow!("cannot create {} ({e}); {unchanged}", old_dir.display()));
+    }
+    if let Err(e) = move_all(&current, &ws, &old_dir) {
+        let _ = std::fs::remove_dir_all(&new_dir);
+        if std::fs::remove_dir(&old_dir).is_err() {
+            errors.push(format!("some of the earlier files could not be moved back; they are in {}", old_dir.display()));
+        }
+        return Err(e.context(format!("stop the agent and try again; {unchanged}")));
+    }
+    let moved_in = entry_names(&new_dir).and_then(|incoming| move_all(&incoming, &new_dir, &ws));
+    if let Err(e) = moved_in {
+        // Put the earlier contents back.
+        let back = move_all(&current, &old_dir, &ws);
+        let _ = std::fs::remove_dir_all(&new_dir);
+        return match back {
+            Ok(()) => {
+                let _ = std::fs::remove_dir(&old_dir);
+                Err(e.context(format!("the snapshot could not be put in place; {unchanged}")))
+            }
+            Err(b) => Err(anyhow!("the snapshot could not be put in place ({e:#}), and the earlier files could not all be moved back ({b:#}); they are in {}", old_dir.display())),
+        };
+    }
+    if let Err(e) = std::fs::remove_dir(&new_dir) {
+        errors.push(format!("{}: {e}", new_dir.display()));
+    }
+    // The earlier contents are no longer needed.
+    if let Err(e) = std::fs::remove_dir_all(&old_dir) {
+        errors.push(format!("some earlier files could not be deleted ({e}); they are in {}", old_dir.display()));
+    }
     Ok(())
 }
 
@@ -673,21 +899,20 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
         bail!("unknown snapshot");
     }
     let src = app.data.join("snapshots").join(&sb.id).join(snap_id);
-    let agent = sb.running_agent().filter(|a| a.alive());
-    // Pause only a running agent and undo only our own pause; an already paused
-    // agent stays paused (pause is idempotent, so nothing stacks either way).
-    let was_running = agent.is_some() && sb.status() == "running";
-    let mut paused_here = false;
-    if was_running {
-        if let Some(a) = &agent {
-            // On failure the agent has been terminated (fail closed), so the
-            // workspace can still be restored safely.
-            paused_here = pause_agent(app, sb, a, "restoring a snapshot", "user").is_ok();
-            if !paused_here && a.alive() {
-                bail!("the agent could not be paused or stopped, so the snapshot was not restored and nothing was changed");
-            }
-        }
+    // Checked before anything is touched: the snapshot must be there as a real folder.
+    match std::fs::symlink_metadata(&src) {
+        Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {}
+        _ => bail!("the saved data of this snapshot is missing ({}); the workspace was not changed", src.display()),
     }
+    let (agent, was_running, paused_here) = match hold_agent(app, sb, "restoring a snapshot") {
+        Ok(h) => h,
+        Err(e) => {
+            let msg = format!("{e:#}; the workspace was not changed");
+            app.record(Draft::new("control", "sandbox.restore", "user").sandbox(&sb.id).result("error").severity(Severity::Medium)
+                .details(json!({ "snapshot": snap_id, "files": 0, "bytes": 0, "agent_was_running": true, "errors": [msg], "copy_error": msg })));
+            bail!("{msg}");
+        }
+    };
     // The agent cannot act now (paused, stopped or never started). It may have
     // emptied its workspace and turned it into a junction to another folder (a drive
     // letter in the target can even lead somewhere else later). Wiping and copying
@@ -697,11 +922,7 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
         app.record(Draft::new("sandbox", "sandbox.tamper", "daemon").sandbox(&sb.id).resource(ws.display().to_string()).result("denied").severity(Severity::High)
             .details(json!({ "path": ws, "link_target": target, "snapshot": snap_id,
                 "message": "the sandbox's workspace folder was replaced by a link (junction or symbolic link) to somewhere else; AgentWarden did not follow it and did not restore the snapshot" })));
-        if paused_here && sb.status() == "running" {
-            if let Some(a) = &agent {
-                let _ = a.resume();
-            }
-        }
+        release_agent(sb, &agent, paused_here, &mut vec![]);
         bail!(
             "the workspace folder {} has been replaced by a link (a junction or symbolic link) to somewhere else, which the agent may have made. \
              AgentWarden did not follow it: nothing was deleted or copied. Delete this sandbox to clean up.",
@@ -710,7 +931,7 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
     }
     let mut errors = vec![];
     // Files the agent created with permissions of its own (e.g. denying you)
-    // would survive the wipe; reset them first.
+    // could not be moved or deleted; reset them first.
     let identity = sb.meta.read().unwrap().identity.clone();
     let repaired = match app.iso.repair(&identity, &ws) {
         Ok(r) => r,
@@ -719,36 +940,20 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
             AclReport::default()
         }
     };
-    for e in std::fs::read_dir(&ws)?.flatten() {
-        let p = e.path();
-        let r = match e.file_type() {
-            Ok(t) if t.is_symlink() => std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p)),
-            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p),
-            _ => std::fs::remove_file(&p),
-        };
-        if let Err(err) = r {
-            errors.push(format!("{}: {err}", p.display()));
-        }
-    }
     let (mut files, mut bytes) = (0, 0);
-    let copied = copy_dir(&src, &ws, &mut files, &mut bytes);
-    // Resume only if nobody paused the sandbox explicitly in the meantime.
-    if paused_here && sb.status() == "running" {
-        if let Some(a) = &agent {
-            if let Err(e) = a.resume() {
-                errors.push(format!("resuming the agent: {e:#}"));
-            }
-        }
-    }
+    // No early return between the pause and the resume: the agent must never be
+    // left frozen while its status says "running".
+    let swapped = swap_in_snapshot(&src, &ws, &mut files, &mut bytes, &mut errors);
+    release_agent(sb, &agent, paused_here, &mut errors);
     app.record(Draft::new("control", "sandbox.restore", "user").sandbox(&sb.id)
-        .result(if copied.is_ok() && errors.is_empty() { "ok" } else { "error" })
-        .severity(if copied.is_ok() && errors.is_empty() { Severity::Info } else { Severity::Medium })
+        .result(if swapped.is_ok() && errors.is_empty() { "ok" } else { "error" })
+        .severity(if swapped.is_ok() && errors.is_empty() { Severity::Info } else { Severity::Medium })
         .details(json!({ "snapshot": snap_id, "files": files, "bytes": bytes, "agent_was_running": was_running, "errors": errors,
             "permissions": acl_details(&ws, &repaired),
-            "copy_error": copied.as_ref().err().map(|e| format!("{e:#}")) })));
-    copied?;
+            "copy_error": swapped.as_ref().err().map(|e| format!("{e:#}")) })));
+    swapped?;
     if !errors.is_empty() {
-        bail!("snapshot restored, but some old workspace entries could not be removed: {}", errors.join("; "));
+        bail!("snapshot restored, with problems: {}", errors.join("; "));
     }
     Ok(())
 }
@@ -1155,5 +1360,164 @@ mod tests {
         });
         app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
         sb
+    }
+
+    /// A stopped sandbox with a real workspace folder, for snapshot and restore.
+    fn snap_env(tag: &str) -> (AppRef, Arc<Sandbox>, PathBuf, PathBuf) {
+        use warden_core::audit::AuditLog;
+        use warden_core::platform::UnsupportedIsolator;
+        let base = tmp(&format!("snap-{tag}"));
+        let data = base.join("data");
+        let dir = data.join("sandboxes").join("sb1");
+        let ws = dir.join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let audit = AuditLog::open(&data.join("audit").join("audit.jsonl"), "test").unwrap();
+        let app: AppRef = Arc::new(crate::state::App::new(data.clone(), crate::state::ApiTokens::generate().unwrap(), audit, Arc::new(UnsupportedIsolator("test")), data.join("agent"), None).unwrap());
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test", "created": warden_core::now_rfc3339(), "agent": { "kind": "command", "command": "cmd" },
+            "identity": { "name": "sb1", "sid": "S-1-15-2-1" }, "workspace": ws, "grants": [],
+            "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(),
+            "limits": Limits::default(), "gateway_token": "aw-sbx-test",
+        }))
+        .unwrap();
+        let (tx, _) = watch::channel(true);
+        let sb = Arc::new(Sandbox {
+            id: format!("sb-{}", warden_core::short_id()),
+            dir,
+            meta: RwLock::new(meta),
+            status: RwLock::new("stopped".into()),
+            agent: Mutex::new(None),
+            connected: tx,
+            tasks: Mutex::new(vec![]),
+            watcher: Mutex::new(None),
+            proxy_port: AtomicU16::new(0),
+            gateway_port: AtomicU16::new(0),
+        });
+        (app, sb, ws, base)
+    }
+
+    fn leftovers(ws: &Path) -> Vec<String> {
+        std::fs::read_dir(ws).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".agentwarden-restore")).collect()
+    }
+
+    #[test]
+    fn restore_swaps_the_snapshot_in_and_never_wipes_first() {
+        let (app, sb, ws, base) = snap_env("restore");
+        std::fs::create_dir_all(ws.join("sub")).unwrap();
+        std::fs::write(ws.join("a.txt"), "one").unwrap();
+        std::fs::write(ws.join("sub").join("b.txt"), "b").unwrap();
+        snapshot(&app, &sb, "s1").unwrap();
+        let s1 = sb.meta.read().unwrap().snapshots[0].id.clone();
+        // Changes after the snapshot.
+        std::fs::write(ws.join("a.txt"), "two").unwrap();
+        std::fs::write(ws.join("c.txt"), "c").unwrap();
+        std::fs::remove_dir_all(ws.join("sub")).unwrap();
+        restore(&app, &sb, &s1).unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(ws.join("sub").join("b.txt")).unwrap(), "b");
+        assert!(!ws.join("c.txt").exists());
+        assert!(leftovers(&ws).is_empty(), "{:?}", leftovers(&ws));
+
+        // A file that cannot be moved (held open without delete sharing): the
+        // restore fails and the workspace is exactly as it was.
+        std::fs::write(ws.join("a.txt"), "three").unwrap();
+        std::fs::write(ws.join("held.txt"), "held").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(ws.join("held.txt")).unwrap();
+            let err = restore(&app, &sb, &s1).unwrap_err();
+            assert!(format!("{err:#}").contains("not changed"), "{err:#}");
+            drop(held);
+            assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "three");
+            assert_eq!(std::fs::read_to_string(ws.join("held.txt")).unwrap(), "held");
+            assert_eq!(std::fs::read_to_string(ws.join("sub").join("b.txt")).unwrap(), "b");
+            assert!(leftovers(&ws).is_empty(), "{:?}", leftovers(&ws));
+        }
+
+        // Missing snapshot data: refused before anything is touched.
+        let data = app.data.join("snapshots").join(&sb.id).join(&s1);
+        std::fs::rename(&data, base.join("aside")).unwrap();
+        let err = restore(&app, &sb, &s1).unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "three");
+        std::fs::rename(base.join("aside"), &data).unwrap();
+
+        // The agent deleted the workspace folder itself: it is created again.
+        std::fs::remove_dir_all(&ws).unwrap();
+        restore(&app, &sb, &s1).unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "one");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An agent that can be neither paused nor terminated (both fail).
+    struct StuckAgent;
+    impl RunningAgent for StuckAgent {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn pause(&self) -> Result<()> {
+            bail!("cannot suspend")
+        }
+        fn resume(&self) -> Result<()> {
+            Ok(())
+        }
+        fn terminate(&self) -> Result<()> {
+            bail!("cannot terminate")
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+        fn stats(&self) -> warden_core::platform::Stats {
+            Default::default()
+        }
+    }
+
+    #[test]
+    fn nothing_is_copied_while_an_agent_that_cannot_be_held_runs() {
+        let (app, sb, ws, base) = snap_env("stuck");
+        std::fs::write(ws.join("a.txt"), "one").unwrap();
+        snapshot(&app, &sb, "s1").unwrap();
+        let s1 = sb.meta.read().unwrap().snapshots[0].id.clone();
+        std::fs::write(ws.join("a.txt"), "two").unwrap();
+        *sb.agent.lock().unwrap() = Some(Arc::new(StuckAgent));
+        sb.set_status("running");
+        let err = snapshot(&app, &sb, "s2").unwrap_err();
+        assert!(format!("{err:#}").contains("could not be paused or stopped"), "{err:#}");
+        assert_eq!(sb.meta.read().unwrap().snapshots.len(), 1, "no snapshot taken");
+        let err = restore(&app, &sb, &s1).unwrap_err();
+        assert!(format!("{err:#}").contains("not changed"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "two", "the workspace was not touched");
+        assert!(leftovers(&ws).is_empty(), "{:?}", leftovers(&ws));
+        *sb.agent.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copies_keep_attributes_and_the_mark_of_the_web() {
+        use std::os::windows::fs::MetadataExt;
+        let src = tmp("motw-src");
+        std::fs::create_dir_all(&src).unwrap();
+        let f = src.join("download.exe");
+        std::fs::write(&f, b"MZ").unwrap();
+        let zone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(src.join("download.exe:Zone.Identifier"), zone).unwrap();
+        let st = std::process::Command::new("attrib.exe").arg("+h").arg(&f).output().unwrap();
+        assert!(st.status.success());
+        assert_ne!(std::fs::metadata(&f).unwrap().file_attributes() & 0x2, 0);
+        std::fs::write(src.join("plain.txt"), b"p").unwrap();
+        let dst = tmp("motw-dst");
+        let (mut files, mut bytes) = (0, 0);
+        copy_dir(&src, &dst, &mut files, &mut bytes).unwrap();
+        assert_eq!(files, 2);
+        let out = dst.join("download.exe");
+        assert_eq!(std::fs::read(&out).unwrap(), b"MZ");
+        assert_ne!(std::fs::metadata(&out).unwrap().file_attributes() & 0x2, 0, "still hidden");
+        assert_eq!(std::fs::read_to_string(dst.join("download.exe:Zone.Identifier")).unwrap(), zone, "the mark of the web is kept");
+        assert!(std::fs::read(dst.join("plain.txt:Zone.Identifier")).is_err(), "no mark is added");
+        assert_eq!(std::fs::metadata(dst.join("plain.txt")).unwrap().file_attributes() & 0x2, 0);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
     }
 }

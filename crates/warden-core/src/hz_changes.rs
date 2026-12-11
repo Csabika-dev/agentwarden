@@ -79,13 +79,21 @@ pub fn sentence(e: &Event) -> Option<String> {
         ),
         "changes.checkpoint_partial" => {
             let (n, why) = left_out(e);
-            format!(
+            let mut s = format!(
                 "AgentWarden saved a checkpoint of {} before the agent started ({}), but {} could not be included{}. Changes to those cannot be undone; the Changes tab lists them.",
                 folders_phrase(e),
                 plural(du(e, "files").unwrap_or(0), "file", "files"),
                 plural(n, "item", "items"),
                 if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
-            )
+            );
+            if let Some(k) = du(e, "previously_covered_left_out").filter(|k| *k > 0) {
+                s.push_str(&format!(
+                    " {} the previous checkpoint saved {} not in this one, for example because a folder suddenly holds far more files.",
+                    plural(k, "item", "items"),
+                    if k == 1 { "is" } else { "are" }
+                ));
+            }
+            s
         }
         "changes.restore_file" => {
             let path = ds(e, "path").unwrap_or_default();
@@ -119,6 +127,14 @@ pub fn sentence(e: &Event) -> Option<String> {
                     plural(removed, "item", "items")
                 )
             };
+            let recreated: Vec<&str> = d(e, "folders_recreated").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            if !recreated.is_empty() {
+                // Neutral wording: the agent, the user or another program may have removed it.
+                let names = recreated.iter().map(|l| folder(Some(l.to_string()))).collect::<Vec<_>>().join(" and ");
+                let mut c = names.chars();
+                let names: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+                s.push_str(&format!(" {names} had been deleted or moved away; {} created again.", if recreated.len() == 1 { "it was" } else { "they were" }));
+            }
             if kept > 0 {
                 s.push_str(&format!(" {} left as {} to avoid losing data.", plural(kept, "item was", "items were"), if kept == 1 { "it was" } else { "they were" }));
             }
@@ -188,7 +204,11 @@ mod tests {
         let h = describe(&e);
         assert!(h.summary.contains("but 340 items could not be included: 340 items in the folder Game (more files than a checkpoint saves per folder)"), "{}", h.summary);
         assert!(!h.summary.contains("link"), "{}", h.summary);
+        assert!(!h.summary.contains("previous checkpoint"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
+        let e = ev("changes.checkpoint_partial", "ok", json!({ "files": 10, "previously_covered_left_out": 7, "folders": [] }));
+        let s = describe(&e).summary;
+        assert!(s.ends_with(" 7 items the previous checkpoint saved are not in this one, for example because a folder suddenly holds far more files."), "{s}");
     }
 
     #[test]
@@ -213,6 +233,8 @@ mod tests {
         let h = describe(&e);
         assert!(h.summary.starts_with("Undoing the agent's changes did not work, and nothing was changed"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
+        let e = ev("changes.undo", "ok", json!({ "restored": 2, "removed": 0, "kept": [], "errors": [], "folders_recreated": ["Project"] }));
+        assert!(describe(&e).summary.contains("The folder Project had been deleted or moved away; it was created again."), "{}", describe(&e).summary);
         let e = ev("changes.undo", "ok", json!({ "restored": 0, "removed": 0, "kept": [], "errors": [] }));
         assert!(describe(&e).summary.contains("nothing to put back"));
     }

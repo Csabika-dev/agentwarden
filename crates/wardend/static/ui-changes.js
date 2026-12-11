@@ -54,6 +54,7 @@
     if (!c) return '';
     const when = fmtDateTime(c.created);
     if (c.reason === 'before_undo') return `Just before your undo (${when})`;
+    if (c.failed) return `Start of the run (${when})${c.id === latestRunId ? ', latest' : ''}: not saved`;
     return `Start of the run (${when})${c.id === latestRunId ? ', latest' : ''}`;
   }
   function latestRun(list) {
@@ -191,7 +192,10 @@
     const d = s.data;
     const rows = (d.changes || []);
     const roots = d.roots || [];
-    if (!rows.length && roots.every(r => !r.error)) {
+    if (d.checkpoint_failed) {
+      return h('div', { class: 'callout warn', style: 'margin-top:10px' }, d.message || 'No checkpoint could be saved for this run, so its changes cannot be shown or undone.');
+    }
+    if (!rows.length && roots.every(r => !r.error && !r.gone)) {
       return h('p', { class: 'muted', style: 'margin:14px 0 4px' }, d.checkpoint && d.checkpoint.reason === 'before_undo'
         ? 'Nothing differs from how the files were just before your undo.'
         : 'No changes. The folders look exactly as they did when the run started.');
@@ -204,6 +208,7 @@
         h('div', { class: 'chg-fhead' }, icon('folder'), h('h4', {}, r.label), h('code', { class: 'faint', style: 'font-size:12px' }, r.path),
           h('span', { class: 'spacer' }), h('span', { class: 'muted', style: 'font-size:12.5px' }, counts || 'no changes')),
         r.error ? h('div', { class: 'callout bad', style: 'margin-top:6px' }, `Couldn't compare this folder: ${r.error}`) : null,
+        r.gone ? h('div', { class: 'callout warn', style: 'margin-top:6px' }, 'This whole folder was deleted or moved away. Undo everything creates it again in the same place and puts the saved files back.') : null,
         folders ? h('p', { class: 'faint', style: 'font-size:12.5px;margin:4px 0' }, `Also: ${folders}. Undo everything takes care of folders too.`) : null,
         mine.map((c, i) => {
           const cur = s.sel && s.sel.root === c.root && s.sel.path === c.path;
@@ -264,6 +269,7 @@
   };
   function notCovered(s) {
     const d = s.data;
+    if (d.checkpoint_failed) return h('p', { class: 'muted' }, 'No checkpoint was saved for this run, so nothing from it can be undone.');
     const roots = (d.roots || []).filter(r => (r.not_covered && r.not_covered.count) || r.not_covered_now || r.unknown || r.checkpoint_error);
     if (!roots.length) return h('p', { class: 'muted' }, 'Everything in these folders was saved before the run, so every change can be undone.');
     return [
@@ -279,7 +285,7 @@
           (nc.sample || []).length ? h('details', { class: 'adv', style: 'margin-top:6px' },
             h('summary', {}, icon('chevron'), `Show ${nc.sample.length < nc.count ? 'the first ' + nc.sample.length : 'all ' + nc.sample.length}`),
             h('div', { class: 'adv-body', style: 'gap:2px' }, nc.sample.map(x => h('div', { class: 'mono', style: 'font-size:12px;word-break:break-all' },
-              x.path || '(the whole folder)', x.kind === 'tree' ? '\\ (folder)' : '', h('span', { class: 'faint' }, ` — ${x.reason_text}`))))) : null);
+              x.path || '(the whole folder)', x.kind === 'tree' ? '\\ (folder)' : x.kind === 'partial' ? '\\ (folder, only partly looked at)' : '', h('span', { class: 'faint' }, ` — ${x.reason_text}`))))) : null);
       }),
     ];
   }
@@ -297,7 +303,7 @@
         h('label', { for: 'chg-ck', class: 'muted', style: 'font-size:13px' }, 'Compared with'), sel,
         h('span', { class: 'spacer' }),
         h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'chg-refresh', onclick: () => load(sb) }, icon('refresh'), 'Refresh'),
-        h('a', { class: 'btn btn-sm', 'data-fkey': 'chg-patch', href: sbUrl(sb, '/changes/patch?' + qs({ checkpoint: s.ck })), download: `agentwarden-${sb.id}-changes.patch`, title: 'Every text change in one file, in the standard "patch" format' }, icon('download'), 'Download patch'),
+        d && d.checkpoint_failed ? null : h('a', { class: 'btn btn-sm', 'data-fkey': 'chg-patch', href: sbUrl(sb, '/changes/patch?' + qs({ checkpoint: s.ck })), download: `agentwarden-${sb.id}-changes.patch`, title: 'Every text change in one file, in the standard "patch" format' }, icon('download'), 'Download patch'),
         h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'chg-undo', disabled: blocked, title: isRunning(sb) ? 'Pause or stop the agent first' : (!n ? 'Nothing to undo' : 'Put every file back'), onclick: () => undoAll(sb) }, icon('restore'), 'Undo everything')),
       h('div', { class: 'row faint', style: 'font-size:12.5px' },
         s.thorough
@@ -312,7 +318,8 @@
       h('span', { class: 'chg-chip chg-created' }, icon('plus'), plural(sm.created, 'new', 'new')),
       h('span', { class: 'chg-chip chg-modified' }, icon('file'), plural(sm.modified, 'changed', 'changed')),
       h('span', { class: 'chg-chip chg-deleted' }, icon('trash'), plural(sm.deleted, 'deleted', 'deleted')),
-      ck ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `Checkpoint: ${plural(ck.files, 'file', 'files')} (${fmtBytes(ck.bytes)}) saved ${fmtAgo(ck.created)}${ck.complete ? '' : ' · some files not covered'}`) : null,
+      ck && ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `No checkpoint was saved when this run started (${fmtAgo(ck.created)})`) : null,
+      ck && !ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `Checkpoint: ${plural(ck.files, 'file', 'files')} (${fmtBytes(ck.bytes)}) saved ${fmtAgo(ck.created)}${ck.complete ? '' : ' · some files not covered'}`) : null,
       d.truncated ? h('span', { class: 'badge' }, `showing the first ${(d.changes || []).length.toLocaleString()}`) : null);
   }
 
@@ -365,6 +372,7 @@
     const open = h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-chg', onclick: () => AW.goTab('changes') }, 'Review changes');
     if (!d) return card('Changes', 'file', open, h('p', { class: 'muted' }, o && o.error ? `Couldn't check for changes: ${o.error}` : 'Checking what the agent changed…'));
     if (!d.checkpoint) return card('Changes', 'file', null, h('p', { class: 'muted' }, 'No checkpoint yet. AgentWarden saves one every time the agent starts, so you can see and undo what it changes.'));
+    if (d.checkpoint_failed) return card('Changes', 'file', open, h('div', { class: 'callout warn' }, 'No checkpoint could be saved when this run started, so its changes cannot be shown or undone. See the Changes tab.'));
     const sm = d.summary || {};
     const runLive = isRunning(sb) || sb.status === 'paused';
     return card('Changes', 'file', open,
