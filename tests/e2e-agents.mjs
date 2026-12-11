@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+// End-to-end checks for the agents feature against a running TEST daemon (never the
+// user's own on port 7878). No dependencies.
+//
+// Start the mock provider and a test daemon first, for example (Git Bash):
+//   node tests/mock-anthropic.mjs --port 7991 --log "$TEMP/mock.ndjson" &
+//   WARDEN_UPSTREAM=http://127.0.0.1:7991 wardend.exe --data "$TEMP/aw-agents-data" --port 7891 --agent-dir agent --no-analyzer &
+//
+// Then:
+//   node tests/e2e-agents.mjs claude  --port 7891 --data DIR --claude PATH\claude.exe --project DIR [--answer allow|deny] [--mock-log FILE]
+//   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
+//   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
+//
+// `claude` needs an API key configured in the test daemon (any value works with the
+// mock: POST /api/settings/api-key); `nokey` needs none. Each scenario destroys the
+// sandbox it created unless --keep is given. Exit code 0 = every check passed.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [scenario, ...rest] = process.argv.slice(2);
+const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
+const flag = name => rest.includes(name);
+const PORT = Number(opt('--port', '0'));
+const DATA = opt('--data', '');
+if (!scenario || !PORT || !DATA) { console.error('usage: see the header of this file'); process.exit(2); }
+if (PORT === 7878) { console.error('refusing to run against port 7878 (the real AgentWarden)'); process.exit(2); }
+const TOKEN = fs.readFileSync(path.join(DATA, 'secrets', 'api.token'), 'utf8').trim();
+
+async function api(method, p, body) {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, {
+    method, headers: { Authorization: `Bearer ${TOKEN}`, 'X-Warden': '1', 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let v; try { v = JSON.parse(text); } catch { v = text; }
+  if (!r.ok) throw new Error(`${method} ${p} -> ${r.status}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
+  return v;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let failures = 0;
+const SHELL = ['Bash', 'PowerShell'];
+function check(ok, what, extra) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}${extra ? `  (${extra})` : ''}`);
+  if (!ok) failures++;
+}
+async function waitFor(what, fn, ms = 120000, every = 500) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(every);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+async function events(id) {
+  const all = await api('GET', `/api/events?sandbox=${id}&limit=2000`);
+  return all.reverse();
+}
+async function waitExit(id, ms = 180000) {
+  return waitFor('the agent to exit', async () => {
+    const sb = await api('GET', `/api/sandboxes/${id}`);
+    return ['exited', 'stopped'].includes(sb.status) ? sb : null;
+  }, ms, 1000);
+}
+function printOutput(evs) {
+  console.log('--- agent output (terminal events) ---');
+  for (const e of evs.filter(e => e.action === 'terminal.output')) console.log('  ' + String(e.details.line).slice(0, 300));
+  console.log('--- end of output ---');
+}
+async function cleanup(id) {
+  if (flag('--keep') || !id) return;
+  try { await api('DELETE', `/api/sandboxes/${id}`); console.log(`destroyed sandbox ${id}`); } catch (e) { console.log(`could not destroy ${id}: ${e.message}`); }
+}
+
+async function claudeScenario(withKey) {
+  const claude = opt('--claude', '');
+  const project = opt('--project', '');
+  const answer = opt('--answer', 'allow');
+  const mockLog = opt('--mock-log', '');
+  const mockBefore = mockLog && fs.existsSync(mockLog) ? fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).length : 0;
+  const sb = await api('POST', '/api/sandboxes', {
+    name: `e2e claude-code ${answer}${withKey ? '' : ' (no key)'}`,
+    agent: { kind: 'claude-code', command: claude, task: 'Say hello by running the command echo hello.', project },
+    grants: [{ path: project, access: 'write' }],
+  });
+  console.log(`created sandbox ${sb.id} (${sb.identity.sid})`);
+  check(sb.agent.kind === 'claude-code' && sb.agent.project, 'sandbox has kind claude-code and a project folder', sb.agent.project);
+  try {
+    await api('POST', `/api/sandboxes/${sb.id}/start`, {});
+    if (withKey) {
+      const ap = await waitFor('the Bash approval', async () => (await api('GET', '/api/approvals')).find(a => a.sandbox_id === sb.id && a.kind === 'tool'), 120000);
+      check(/echo hello/.test(ap.title), 'approval asks about the shell command', ap.title);
+      check(ap.can_remember === true, 'approval offers "always" for a simple command', ap.kind_label);
+      await api('POST', `/api/approvals/${encodeURIComponent(ap.id)}`, { allow: answer === 'allow', remember: false });
+      console.log(`answered the approval: ${answer}`);
+    }
+    const done = await waitExit(sb.id);
+    const evs = await events(sb.id);
+    printOutput(evs);
+    const has = (pred) => evs.some(pred);
+    const start = evs.find(e => e.action === 'sandbox.start');
+    check(start && /warden-bridge\.exe"? run/.test(start.resource) && start.permission === 'appcontainer:no-capabilities', 'launched through warden-bridge in an AppContainer with no capabilities');
+    check(has(e => e.action === 'process.start' && /claude\.exe$/i.test(e.process?.image || e.resource || '')), 'claude.exe ran inside the sandbox job');
+    check(has(e => (e.action === 'api.request' && e.details.path === '/v1/messages') || (e.action === 'api.blocked' && e.source === 'gateway')), 'Claude Code requests went through the AI gateway');
+    check(!has(e => e.action === 'api.blocked' && /anthropic-beta/.test(e.details.reason || '')), 'no anthropic-beta refusals');
+    check(!has(e => e.action === 'approval.requested' && e.details.kind === 'network'), 'no network approvals (no non-essential traffic)');
+    const drive = evs.find(e => e.action === 'tool.project_drive');
+    check(drive && /^[P-Z]:$/.test(drive.details.drive), 'the project folder was shown as a drive letter for the run', drive && drive.details.drive);
+    if (drive) {
+      await sleep(1000);
+      check(!fs.existsSync(`${drive.details.drive}\\`), 'the drive letter was removed when Claude Code exited');
+    }
+    if (withKey) {
+      check(has(e => e.action === 'api.response' && e.details.status === 200), 'the gateway forwarded and metered responses');
+      check(has(e => e.action === 'tool.session'), 'SessionStart hook reached AgentWarden');
+      check(has(e => e.action === 'approval.requested' && e.details.kind === 'tool'), 'PreToolUse hook asked the user');
+      const req = evs.find(e => e.action === 'tool.request' && SHELL.includes(e.details.tool));
+      check(req && req.details.decided_by === 'user' && req.result === (answer === 'allow' ? 'ok' : 'denied'), 'tool.request recorded the user decision', req && req.summary);
+      const res = evs.find(e => e.action === 'tool.result' && SHELL.includes(e.details.tool));
+      if (answer === 'allow') {
+        check(res && /hello/.test(res.details.excerpt), 'the shell tool ran inside the sandbox and printed hello (PostToolUse)', res && res.summary);
+        check(has(e => e.action === 'terminal.output' && /^Tool: (Bash|PowerShell) - echo hello/.test(e.details.line)), 'readable output shows the tool call');
+        check(has(e => e.action === 'terminal.output' && /^Result: hello/.test(e.details.line)), 'readable output shows the result');
+        check(has(e => e.action === 'terminal.output' && /^Finished: The command printed: hello/.test(e.details.line)), 'readable output shows the final answer');
+      } else {
+        check(!res, 'the denied command did not run');
+        check(has(e => e.action === 'terminal.output' && /^Finished: The command was not run/.test(e.details.line)), 'Claude was told the command was declined');
+      }
+      const exit = evs.find(e => e.action === 'process.exit' && /warden-bridge\.exe$/i.test(e.process?.image || ''));
+      check(exit && exit.details.exit_code === 0, 'the bridge (and Claude Code) exited cleanly', exit && `exit ${exit.details.exit_code}`);
+      if (mockLog) {
+        const lines = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).slice(mockBefore).map(l => JSON.parse(l));
+        check(lines.some(l => l.reply === 'tool_use') && lines.some(l => l.has_tool_result), 'the mock provider saw the tool call and its result', `${lines.length} requests`);
+        check(lines.every(l => l.key_prefix.startsWith('sk-ant-t')), 'the provider got the configured key, not the sandbox token');
+      }
+    } else {
+      check(has(e => e.action === 'api.blocked' && /no provider API key/.test(e.details.reason || '')), 'the gateway refused for lack of an API key');
+      check(has(e => e.action === 'terminal.output' && /Settings > API key/.test(e.details.line)), 'the output tells the user to add an API key in Settings');
+    }
+    console.log(`final status: ${done.status}`);
+  } finally {
+    await cleanup(sb.id);
+  }
+}
+
+async function cliScenario() {
+  const project = opt('--project', '');
+  const url = opt('--url', 'https://example.com/');
+  const host = new URL(url).hostname;
+  const script = path.join(project, 'fetch-test.mjs');
+  fs.writeFileSync(script, `// written by tests/e2e-agents.mjs
+const url = ${JSON.stringify(url)};
+console.log('proxy ' + (process.env.HTTPS_PROXY || '').replace(/:[^:@/]+@/, ':***@'));
+console.log('base url ' + process.env.ANTHROPIC_BASE_URL);
+try {
+  const r = await fetch(url);
+  const body = await r.text();
+  console.log('fetched ' + url + ' status ' + r.status + ' bytes ' + body.length);
+} catch (e) { console.log('fetch failed: ' + (e.cause ? e.cause.message : e.message)); process.exitCode = 3; }
+try {
+  const r = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/models', { headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY } });
+  console.log('gateway status ' + r.status);
+} catch (e) { console.log('gateway failed: ' + e.message); process.exitCode = 4; }
+`);
+  const node = opt('--node', 'C:\\Program Files\\nodejs\\node.exe');
+  const sb = await api('POST', '/api/sandboxes', {
+    name: 'e2e cli agent',
+    agent: { kind: 'cli', command: `"${node}" --preserve-symlinks --preserve-symlinks-main "${script}"`, project },
+    grants: [{ path: project, access: 'write' }],
+    network: { mode: 'allowlist', allow: [host], block: [], connected: true, block_private: true },
+  });
+  console.log(`created sandbox ${sb.id}`);
+  try {
+    check(sb.loopback_enabled === false, 'the sandbox has no loopback exemption');
+    await api('POST', `/api/sandboxes/${sb.id}/start`, {});
+    await waitExit(sb.id, 120000);
+    const evs = await events(sb.id);
+    printOutput(evs);
+    const out = evs.filter(e => e.action === 'terminal.output').map(e => e.details.line);
+    check(out.some(l => /^fetched .* status 200/.test(l)), `the agent fetched ${url} through HTTPS_PROXY`);
+    check(out.some(l => /^gateway status (200|503)/.test(l)), 'the agent reached the AI gateway through ANTHROPIC_BASE_URL');
+    check(evs.some(e => e.action === 'network.connect' && e.network?.host === host), `the proxy recorded the connection to ${host}`);
+    check(out.some(l => /^proxy http:\/\/warden:\*\*\*@127\.0\.0\.1:\d+/.test(l)), 'HTTPS_PROXY points at the bridge inside the sandbox');
+  } finally {
+    await cleanup(sb.id);
+    try { fs.unlinkSync(script); } catch { /* ignore */ }
+  }
+}
+
+try {
+  if (scenario === 'claude') await claudeScenario(true);
+  else if (scenario === 'nokey') await claudeScenario(false);
+  else if (scenario === 'cli') await cliScenario();
+  else { console.error(`unknown scenario ${scenario}`); process.exit(2); }
+} catch (e) {
+  console.log(`FAIL  ${e.message}`);
+  failures++;
+}
+console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
+process.exit(failures ? 1 : 0);

@@ -33,9 +33,23 @@ fn full(b: impl Into<Bytes>) -> Body {
     Full::new(b.into()).map_err(|n: Infallible| match n {}).boxed()
 }
 
+/// A refusal by the gateway itself. These are policy decisions that a retry would
+/// not change, so `x-should-retry: false` tells SDK clients (Claude Code honours it)
+/// to stop instead of retrying a 429/503 for minutes. See [`err_transient`].
 fn err(status: StatusCode, kind: &str, msg: &str) -> Response<Body> {
+    err_with_retry(status, kind, msg, false)
+}
+
+/// A refusal that may go away by itself (budget held by requests in flight,
+/// provider unreachable): clients may retry.
+fn err_transient(status: StatusCode, kind: &str, msg: &str) -> Response<Body> {
+    err_with_retry(status, kind, msg, true)
+}
+
+fn err_with_retry(status: StatusCode, kind: &str, msg: &str, retry: bool) -> Response<Body> {
     let body = json!({ "type": "error", "error": { "type": kind, "message": format!("AgentWarden gateway: {msg}") } });
-    Response::builder().status(status).header("content-type", "application/json").header("x-agentwarden", "blocked").body(full(body.to_string())).unwrap()
+    Response::builder().status(status).header("content-type", "application/json").header("x-agentwarden", "blocked")
+        .header("x-should-retry", if retry { "true" } else { "false" }).body(full(body.to_string())).unwrap()
 }
 
 fn secret_patterns() -> &'static [(&'static str, Regex)] {
@@ -138,7 +152,50 @@ const BETA_ALLOW: &[&str] = &[
     "mid-conversation-output-config-",
     "mid-conversation-system-clear-at-",
     "computer-use-",
+    // Sent by Claude Code (checked against 2.1.337). Each only changes how the model
+    // works on what it is sent, or what usage it reports.
+    "claude-code-",
+    "per-turn-control-",
+    "mid-conversation-tool-changes-",
+    "thinking-token-count-",
+    // Tool search / tool-use examples. Its server-side parts (tool search and programmatic
+    // tool calling tools) are still refused by `check_egress`, which allows client tools only.
+    "advanced-tool-use-",
+    "structured-outputs-",
+    "token-counting-",
+    "context-1m-",
 ];
+
+/// Query strings the gateway forwards. Claude Code adds `?beta=true`; the models
+/// list may page. Anything else is refused rather than passed on unchecked.
+fn check_query(route: Route, query: Option<&str>) -> Result<(), String> {
+    let Some(q) = query.filter(|q| !q.is_empty()) else { return Ok(()) };
+    for pair in q.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let ok = match k {
+            "beta" => matches!(v, "true" | "false"),
+            "limit" if route == Route::Models => !v.is_empty() && v.len() <= 4 && v.bytes().all(|b| b.is_ascii_digit()),
+            "before_id" | "after_id" if route == Route::Models => model_id_ok(v),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("query parameter '{}' is not permitted by sandbox policy", k.chars().take(40).collect::<String>()));
+        }
+    }
+    Ok(())
+}
+
+/// Plain name of a provider-side tool type, for refusal messages.
+fn server_tool_name(ty: &str) -> &'static str {
+    match ty {
+        t if t.starts_with("web_search") => "web search",
+        t if t.starts_with("web_fetch") => "web fetch",
+        t if t.starts_with("code_execution") => "code execution",
+        t if t.starts_with("mcp") => "remote MCP",
+        t if t.starts_with("tool_search") => "tool search",
+        _ => "this",
+    }
+}
 
 /// Validates a comma-separated anthropic-beta header; returns the normalised value.
 fn check_betas(h: &str) -> Result<String, String> {
@@ -197,7 +254,8 @@ fn check_egress(v: &Value) -> Result<(), String> {
                 None | Some(Value::Null) => {}
                 Some(Value::String(s)) if s == "custom" || CLIENT_TOOL_PREFIXES.iter().any(|p| s.starts_with(p)) => {}
                 Some(other) => {
-                    return Err(format!("server-side tool type {other} is not permitted: it runs on the provider's side, outside the sandbox's network policy"));
+                    let name = server_tool_name(other.as_str().unwrap_or(""));
+                    return Err(format!("server-side tool type {other} is not permitted: the {name} tool runs on the AI provider's servers, outside the sandbox's network policy (tools that run inside the sandbox, such as fetching a page through the sandbox's network rules, still work)"));
                 }
             }
         }
@@ -250,6 +308,28 @@ fn check_fallbacks(v: &Value, policy: &GatewayPolicy) -> Result<(Vec<String>, bo
         }
         Some(_) => Err("unsupported fallbacks value".into()),
     }
+}
+
+/// After max_tokens was lowered (policy cap or budget), a manual thinking budget may no
+/// longer fit below it, which the API rejects unless interleaved thinking is on. Lowers
+/// `thinking.budget_tokens` to fit (API minimum 1024); returns the old value if changed.
+fn fit_thinking(v: &mut Value, beta: Option<&str>) -> Option<u64> {
+    if beta.is_some_and(|b| b.split(',').any(|x| x.starts_with("interleaved-thinking-"))) {
+        return None;
+    }
+    let max = v.get("max_tokens").and_then(Value::as_u64)?;
+    let th = v.get_mut("thinking").filter(|t| t.get("type").and_then(Value::as_str) == Some("enabled"))?;
+    let budget = th.get("budget_tokens").and_then(Value::as_u64)?;
+    if budget < max {
+        return None;
+    }
+    if max > 1024 {
+        th["budget_tokens"] = json!(max - 1);
+    } else {
+        // No valid thinking budget fits; answer without extended thinking.
+        *th = json!({ "type": "disabled" });
+    }
+    Some(budget)
 }
 
 /// Rough upper estimate of prompt tokens: ~1 token per 3 bytes of text, a fixed allowance per image.
@@ -656,6 +736,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         block(format!("endpoint {method} {path} is not permitted"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
     };
+    if let Err(e) = check_query(route, query.as_deref()) {
+        block(e.clone(), Severity::Medium);
+        return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
+    }
     let Some(url) = upstream_url(&app.upstream, &path, query.as_deref()) else {
         block(format!("endpoint {method} {path} could not be forwarded unchanged"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
@@ -789,7 +873,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                     Err((spent, held)) => {
                         let worst = plan_budget(&runs, est_input, max_output, f64::INFINITY).map_or(0.0, |p| p.0);
                         block(format!("request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", policy.budget_usd), Severity::Medium);
-                        return err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)");
+                        return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)");
                     }
                 };
                 if fit < max_output {
@@ -820,9 +904,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 done: false,
             });
         }
+        let thinking_clamped = fit_thinking(&mut v, beta.as_deref());
         app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
             .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(),
-                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "beta": beta, "fallbacks": v.get("fallbacks"), "fast": fast })));
+                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "fallbacks": v.get("fallbacks"), "fast": fast })));
         out_body = Bytes::from(v.to_string());
     }
 
@@ -845,7 +930,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 s.release_only();
             }
             app.record(Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low).details(json!({ "error": e.to_string(), "model": model })));
-            return err(StatusCode::BAD_GATEWAY, "api_error", "upstream provider unreachable");
+            return err_transient(StatusCode::BAD_GATEWAY, "api_error", "upstream provider unreachable");
         }
     };
     let status = resp.status().as_u16();
@@ -969,6 +1054,71 @@ mod tests {
         for bad in ["mcp-client-2025-11-20", "code-execution-2025-08-25", "files-api-2025-04-14", "skills-2025-10-02", "compact-x", "compact-", "prompt-caching-2024-07-31,mcp-client-2025-04-04"] {
             assert!(check_betas(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn claude_code_betas_pass_and_egress_betas_do_not() {
+        // The exact header Claude Code 2.1.337 sends.
+        let cc = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,thinking-display-updates-2026-08-18";
+        assert_eq!(check_betas(cc).unwrap(), cc);
+        for ok in ["structured-outputs-2025-11-13", "token-counting-2024-11-01", "context-1m-2025-08-07"] {
+            assert!(check_betas(ok).is_ok(), "{ok}");
+        }
+        for bad in ["web-search-2025-03-05", "web-fetch-2025-09-10", "mcp-client-2025-11-20", "files-api-2025-04-14", "code-execution-2025-08-25", "skills-2025-10-02",
+            "oauth-2025-04-20", "claude-code-", "claude-code-x", "advanced-tool-use", "claude-code-20250219,files-api-2025-04-14"] {
+            assert!(check_betas(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn query_strings_are_allowlisted() {
+        assert!(check_query(Route::Messages, None).is_ok());
+        assert!(check_query(Route::Messages, Some("")).is_ok());
+        assert!(check_query(Route::Messages, Some("beta=true")).is_ok());
+        assert!(check_query(Route::CountTokens, Some("beta=true")).is_ok());
+        assert!(check_query(Route::Models, Some("limit=20&after_id=claude-opus-5-5")).is_ok());
+        for (r, q) in [(Route::Messages, "beta=yes"), (Route::Messages, "limit=5"), (Route::Messages, "url=https://x"), (Route::Models, "limit=abc"),
+            (Route::Models, "after_id=../x"), (Route::Messages, "beta=true&x=1"), (Route::Messages, "beta")] {
+            assert!(check_query(r, Some(q)).is_err(), "{q}");
+        }
+    }
+
+    #[test]
+    fn server_tools_are_refused_with_a_plain_reason() {
+        let e = check_egress(&json!({"messages": [], "tools": [{"type": "web_search_20250305", "name": "web_search"}]})).unwrap_err();
+        assert!(e.contains("web search tool runs on the AI provider's servers"), "{e}");
+        let e = check_egress(&json!({"messages": [], "tools": [{"type": "tool_search_tool_regex_20251119", "name": "tool_search"}]})).unwrap_err();
+        assert!(e.contains("tool search"), "{e}");
+        // Claude Code's own tools carry no type, or custom: allowed.
+        assert!(check_egress(&json!({"messages": [], "tools": [{"name": "Bash", "input_schema": {}}, {"name": "ToolSearch", "input_schema": {}, "defer_loading": true}]})).is_ok());
+    }
+
+    #[test]
+    fn policy_refusals_tell_clients_not_to_retry() {
+        let r = err(StatusCode::SERVICE_UNAVAILABLE, "api_error", "no key");
+        assert_eq!(r.headers().get("x-should-retry").unwrap(), "false");
+        let r = err_transient(StatusCode::BAD_GATEWAY, "api_error", "unreachable");
+        assert_eq!(r.headers().get("x-should-retry").unwrap(), "true");
+    }
+
+    #[test]
+    fn thinking_budget_follows_a_lowered_max_tokens() {
+        let mut v = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 63999}});
+        assert_eq!(fit_thinking(&mut v, None), Some(63999));
+        assert_eq!(v["thinking"]["budget_tokens"], 31999);
+        // interleaved thinking allows a budget above max_tokens
+        let mut v = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 63999}});
+        assert_eq!(fit_thinking(&mut v, Some("claude-code-20250219,interleaved-thinking-2025-05-14")), None);
+        assert_eq!(v["thinking"]["budget_tokens"], 63999);
+        // nothing to do
+        let mut v = json!({"max_tokens": 32000, "thinking": {"type": "adaptive"}});
+        assert_eq!(fit_thinking(&mut v, None), None);
+        let mut v = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 1024}});
+        assert_eq!(fit_thinking(&mut v, None), None);
+        // too small for any thinking budget
+        let mut v = json!({"max_tokens": 1000, "thinking": {"type": "enabled", "budget_tokens": 2000}});
+        assert_eq!(fit_thinking(&mut v, None), Some(2000));
+        assert_eq!(v["thinking"], json!({"type": "disabled"}));
     }
 
     #[test]

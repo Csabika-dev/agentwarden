@@ -473,7 +473,9 @@ fn walk_tree(root: &Path, sid_str: &str, remove_sandbox: bool) -> TreeReport {
         }
     };
     check_entry(root, sid.0, sid_str, remove_sandbox, &mut rep);
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    // A single granted file (e.g. an agent's program) has nothing below it to walk.
+    let root_is_dir = std::fs::symlink_metadata(root).map(|m| m.is_dir()).unwrap_or(true);
+    let mut stack: Vec<(PathBuf, usize)> = if root_is_dir { vec![(root.to_path_buf(), 0)] } else { vec![] };
     while let Some((dir, depth)) = stack.pop() {
         let rd = match std::fs::read_dir(&dir) {
             Ok(r) => r,

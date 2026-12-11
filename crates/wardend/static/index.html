@@ -1396,7 +1396,7 @@ VIEWS.overview = {
       h('div', { class: 'section' }, h('div', { class: 'muted', style: 'font-size:12px' }, 'CPU (% of total CPU, last 3 min)'), spark(cpuSeries, 100))));
     const a = sb.agent || {};
     slot(el, 'agent', card('Agent', 'sandbox', null, h('dl', { class: 'kv' },
-      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : 'Custom command'),
+      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : a.kind === 'claude-code' ? 'Claude Code' : a.kind === 'cli' ? 'Command-line agent' : 'Custom command'), // [feature A] agent kind labels
       a.kind !== 'reference' ? [h('dt', {}, 'Command'), h('dd', {}, h('code', {}, a.command || '—'))] : null,
       h('dt', {}, 'Model'), h('dd', {}, h('code', {}, a.model || '—')),
       h('dt', {}, 'Task'), h('dd', { style: 'white-space:pre-wrap' }, a.task ? trunc(a.task, 600) : h('span', { class: 'faint' }, 'No task given')),
@@ -1429,7 +1429,8 @@ VIEWS.overview = {
         h('tbody', {}, snaps.slice().reverse().map(s => h('tr', {}, h('td', {}, s.label || h('span', { class: 'faint' }, 'Untitled')), h('td', { class: 'nowrap' }, fmtDateTime(s.created)), h('td', { class: 'num' }, fmtNum(s.files)), h('td', { class: 'num' }, fmtBytes(s.bytes)),
           h('td', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'restore-' + s.id, onclick: () => restore(sb, s) }, icon('restore'), 'Restore')))))))
         : h('p', { class: 'muted' }, 'No snapshots yet. A snapshot saves the workspace folder so you can roll back what the agent changed.')));
-    if (!sb.loopback_enabled) {
+    if (a.kind === 'claude-code' || a.kind === 'cli') slot(el, 'loop'); // [feature A] bridged agents reach the proxy and gateway without the loopback exemption
+    else if (!sb.loopback_enabled) {
       slot(el, 'loop', card('Third-party agent networking', 'link', null,
         h('p', { class: 'muted' }, a.kind === 'reference'
           ? 'The reference agent talks to AgentWarden over named pipes and does not need this.'

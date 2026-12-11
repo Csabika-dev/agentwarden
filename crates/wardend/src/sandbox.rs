@@ -284,6 +284,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         }
         let ev = app2.record(d);
         if ev.action == "sandbox.exited" {
+            crate::agents::agent_exited(&sid); // [feature A] removes the project drive letter
             if let Some(sb) = app2.sandbox(&sid) {
                 if sb.status() != "destroyed" {
                     sb.set_status("exited");
@@ -664,6 +665,8 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
             revoke_errors.push(format!("{}: {e:#}", app.agent_dir.display()));
         }
     }
+    // [feature A] programs the agent was allowed to run (claude.exe, warden-bridge.exe, ...).
+    revoke_errors.extend(crate::agents::release_runtime(app, &m.identity, &m.agent));
     // give the job a moment to die before touching its files
     std::thread::sleep(Duration::from_millis(300));
     let mut cleanup_errors = vec![];

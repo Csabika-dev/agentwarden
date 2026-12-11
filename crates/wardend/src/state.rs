@@ -26,6 +26,10 @@ pub struct AgentSpec {
     pub task: String,
     #[serde(default)]
     pub model: String,
+    /// Project folder the agent works in (its current folder). Must be one of the
+    /// sandbox's write grants; used by Claude Code. None: the workspace.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
