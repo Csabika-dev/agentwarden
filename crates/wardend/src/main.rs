@@ -1,7 +1,14 @@
 //! wardend: the AgentWarden daemon. Orchestrates sandboxes, runs the network
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
+mod agents;
 mod api;
 mod approvals;
+mod asks;
+mod changes;
+mod mcp;
+mod sbcall;
+mod setup;
+mod testlab;
 mod detect;
 mod gateway;
 mod proxy;

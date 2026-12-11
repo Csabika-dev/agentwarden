@@ -331,6 +331,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .cap-row { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
 </style>
 </head>
 <body>
@@ -363,7 +364,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 // ---------------------------------------------------------------- constants
 const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control'];
+const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup'];
 const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
@@ -999,6 +1000,7 @@ async function catchUp(quiet) {
 }
 let sbRefreshTimer = null;
 function ingest(e, quiet) {
+  for (const f of AW.hooks.events) { try { f(e); } catch (err) { console.error(err); } }
   if (typeof e.seq !== 'number' || e.seq <= S.maxSeq) return;
   S.maxSeq = e.seq;
   feedPush(e);
@@ -1198,6 +1200,7 @@ function renderApprovals() {
     // Patched in place by approval id, so a new request never replaces the buttons of another one.
     box.className = S.approvals.length ? 'approvals' : '';
     patch(box, S.approvals.map(a => {
+        if (a.kind && a.kind !== 'network') return genericApproval(a);
         const target = hostPort(a);
         return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
           icon('approval'),
@@ -1213,18 +1216,35 @@ function renderApprovals() {
   }
   tickApprovals();
 }
+// Approvals other than network connections (tool calls, MCP calls, permission proposals): see asks.rs.
+function genericApproval(a) {
+  const custom = AW.hooks.approvalKinds[a.kind];
+  if (custom) { try { const el = custom(a, decide); if (el) return el; } catch (err) { console.error(err); } }
+  return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
+    icon('approval'),
+    h('div', { class: 'what' },
+      h('div', {}, h('span', { class: 'muted' }, `${sbName(a.sandbox_id)} wants to `), h('strong', {}, a.title || 'do something that needs your approval')),
+      a.detail ? h('pre', { class: 'ap-detail' }, trunc(a.detail, 1200)) : null,
+      h('div', { class: 'ttl', 'data-ttl': '' }, '')),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
+      a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow') : null,
+      h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
+      a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, onclick: () => decide(a, false, true) }, 'Always block') : null));
+}
 function tickApprovals() {
   for (const a of S.approvals) {
     const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
     if (!el) continue;
     const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
-    el.textContent = `Sandbox network request · ${left > 0 ? `blocked automatically in ${left} s if you don't answer` : 'expiring…'}`;
+    el.textContent = `${a.kind && a.kind !== 'network' ? (a.kind_label || 'Request') : 'Sandbox network request'} · ${left > 0 ? `blocked automatically in ${left} s if you don't answer` : 'expiring…'}`;
   }
 }
 async function decide(a, allow, remember) {
-  const ok = await act(allow ? 'allow the connection' : 'block the connection', () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
+  const generic = a.kind && a.kind !== 'network';
+  const ok = await act(allow ? (generic ? 'allow the request' : 'allow the connection') : (generic ? 'block the request' : 'block the connection'), () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
   if (ok) {
-    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${hostPort(a)}`, remember ? `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.` : 'This decision applies once.');
+    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${generic ? trunc(a.title || 'the request', 80) : hostPort(a)}`, remember ? (generic ? 'AgentWarden will remember this choice for this sandbox.' : `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.`) : 'This decision applies once.');
     S.approvals = S.approvals.filter(x => x.id !== a.id);
     renderApprovals(); renderPills();
     if (remember) refreshSandboxes();
@@ -1350,7 +1370,7 @@ const VIEWS = {};
 VIEWS.overview = {
   mount(el, sb) {
     if (!sb) { el.append(S.sbLoaded ? welcome() : h('p', { class: 'muted' }, 'Loading sandboxes…')); return; }
-    el.append(h('div', { class: 'grid' }, slotDiv('res'), slotDiv('agent'), slotDiv('cost'), slotDiv('net'), slotDiv('alerts'), slotDiv('snaps'), slotDiv('loop')));
+    el.append(h('div', { class: 'grid' }, slotDiv('res'), slotDiv('agent'), slotDiv('cost'), slotDiv('net'), slotDiv('alerts'), slotDiv('snaps'), slotDiv('loop'), slotDiv('ext')));
   },
   update(el, sb) {
     if (!sb) return;
@@ -1417,6 +1437,8 @@ VIEWS.overview = {
         h('p', { class: 'muted' }, 'When you click the button, Windows shows an administrator (UAC) prompt. Only this sandbox gets access to the local proxy and gateway; it still cannot reach the internet directly.'),
         h('button', { type: 'button', class: 'btn', 'data-fkey': 'loopback', onclick: () => loopback(sb) }, icon('link'), 'Allow third-party agent networking (admin)')));
     } else slot(el, 'loop', card('Third-party agent networking', 'link', null, h('p', { class: 'muted' }, h('span', { class: 'verify-ok' }, 'Enabled. '), 'This sandbox can reach the local proxy and AI gateway over 127.0.0.1.')));
+    // Cards added by feature scripts (static/ui-*.js) through AW.hooks.overviewCards.
+    slot(el, 'ext', ...AW.hooks.overviewCards.map(f => { try { return f(sb); } catch (err) { console.error(err); return null; } }).filter(Boolean));
   }
 };
 function tile(k, v, s) { return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null); }
@@ -2333,7 +2355,7 @@ async function openNewSandbox() {
     budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
   };
   const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Talks to Claude through the AgentWarden gateway. No setup needed.', kind: 'reference' }]
-    .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.kind === 'reference' ? 'reference' : 'command', command: quoteCmd(a.path), disabled: a.launchable === false })))
+    .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
     .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
   await openDialog(close => {
     const errs = {};
@@ -2399,6 +2421,7 @@ async function openNewSandbox() {
       const opt = options.find(o => o.key === d.agentKey) || options[0];
       const agent = { kind: opt.kind, model: d.model.trim() || DEFAULT_MODEL };
       if (opt.kind === 'command') agent.command = d.command.trim();
+      else if (opt.kind !== 'reference') agent.command = opt.command || '';
       if (d.task.trim()) agent.task = d.task.trim();
       const body = {
         name: d.name.trim(), agent,
@@ -2407,6 +2430,8 @@ async function openNewSandbox() {
         gateway: { enabled: true, allowed_models: d.models, max_tokens_cap: Math.round(Number(d.cap)), budget_usd: Number(d.budget), redact: d.redact },
         limits: { memory_mb: Math.round(Number(d.memory)), cpu_percent: Math.round(Number(d.cpu)), max_processes: Math.round(Number(d.procs)) },
       };
+      // Feature scripts may add their own settings (tools, mcp, profile, ...).
+      for (const f of AW.hooks.newSandboxBody) { try { f(body, d, opt); } catch (err) { console.error(err); } }
       const created = await act('create the sandbox', () => api('POST', '/api/sandboxes', body));
       if (!created || !created.id) { busy = false; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = false; }); return; }
       close(true);
@@ -2430,6 +2455,7 @@ async function openNewSandbox() {
       h('fieldset', {}, h('legend', {}, 'Folder access'), h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Optional. Grant folders the agent may read or change. Nothing else on your PC is visible to it.'), grantsBox, grantsErr),
       h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
         chipEditor({ label: 'Allowed domains', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: 'Subdomains are included.' })),
+      ...AW.hooks.newSandboxFields.map(f => { try { return f(d, () => options.find(o => o.key === d.agentKey) || options[0]); } catch (err) { console.error(err); return null; } }).filter(Boolean),
       h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'Advanced: blocked domains, AI budget and resource limits'),
         h('div', { class: 'adv-body' },
           chipEditor({ label: 'Blocked domains', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
@@ -2450,6 +2476,31 @@ async function openNewSandbox() {
     return form;
   }, true);
 }
+
+// ---------------------------------------------------------------- add-on API (static/ui-*.js)
+// Feature scripts load after this one and extend the dashboard only through AW.
+const AW = window.AW = {
+  S, $, h, api, act, toast, icon, card, slot, slotDiv, patch, openDialog, confirmDialog, promptDialog,
+  fmtBytes, fmtTime, fmtDateTime, fmtAgo, trunc, base, qs, sbById, sbName, describe, toneClass, details,
+  goTab, selectSandbox, selected, refreshSandboxes, updateMounted, remount, renderChrome, renderApprovals,
+  chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
+  hooks: {
+    overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
+    newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form
+    newSandboxBody: [],     // (body, draft, option) => void, may add fields to the create request
+    approvalKinds: {},      // kind => (approval, decide) => element, custom approval card
+    events: [],             // (event) => void, called for every live event
+  },
+  // Adds a sandbox tab. opts.after: id of the tab to insert after.
+  registerTab(id, label, view, opts) {
+    if (!TABS.some(t => t[0] === id)) {
+      const i = opts && opts.after ? TABS.findIndex(t => t[0] === opts.after) : -1;
+      if (i >= 0) TABS.splice(i + 1, 0, [id, label]); else TABS.push([id, label]);
+    }
+    VIEWS[id] = view;
+    renderChrome();
+  },
+};
 
 // ---------------------------------------------------------------- boot
 function boot() {
@@ -2473,5 +2524,10 @@ function boot() {
 boot();
 })();
 </script>
+<script src="/ui/agents.js"></script>
+<script src="/ui/mcp.js"></script>
+<script src="/ui/changes.js"></script>
+<script src="/ui/testlab.js"></script>
+<script src="/ui/setup.js"></script>
 </body>
 </html>

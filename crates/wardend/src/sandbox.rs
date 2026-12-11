@@ -26,6 +26,12 @@ pub struct CreateReq {
     pub network: Option<NetworkPolicy>,
     pub gateway: Option<GatewayPolicy>,
     pub limits: Option<Limits>,
+    #[serde(default)]
+    pub tools: Option<crate::agents::ToolPolicy>,
+    #[serde(default)]
+    pub mcp: Option<crate::mcp::McpPolicy>,
+    #[serde(default)]
+    pub profile: Option<crate::setup::ProfileMeta>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,13 +101,8 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     for g in &req.grants {
         grants.push(PathGrant { path: strip_unc(validate_grant(g, &app.data)?), access: g.access });
     }
+    crate::agents::validate_agent(app, &mut req.agent)?;
     let kind = req.agent.kind.as_str();
-    if kind != "reference" && kind != "command" {
-        bail!("agent kind must be 'reference' or 'command'");
-    }
-    if kind == "command" && req.agent.command.trim().is_empty() {
-        bail!("a command is required for a custom-command agent");
-    }
     let identity = app.iso.create_identity(&id)?;
     app.iso.grant(&identity, &ws, Access::Write).context("granting the workspace")?;
     for g in &grants {
@@ -109,6 +110,10 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     }
     if kind == "reference" {
         app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+    }
+    crate::agents::grant_runtime(app, &identity, &req.agent)?;
+    if let Some(mp) = req.mcp.as_ref() {
+        crate::mcp::grant_runtime(app, &identity, mp)?;
     }
     let mut agent = req.agent.clone();
     if agent.model.is_empty() {
@@ -128,6 +133,12 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         gateway_token: format!("aw-sbx-{}{}", warden_core::short_id(), warden_core::short_id()),
         snapshots: vec![],
         usage: Default::default(),
+        ext: crate::state::SandboxExt {
+            tools: req.tools.unwrap_or_default(),
+            mcp: req.mcp.unwrap_or_default(),
+            changes: Default::default(),
+            profile: req.profile.unwrap_or_default(),
+        },
     };
     let sb = install(app, dir, meta)?;
     sb.save();
@@ -201,6 +212,9 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     for g in m.grants.iter().filter(|g| g.path.exists()) {
         app.iso.grant(&m.identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
     }
+    crate::agents::grant_runtime(app, &m.identity, &m.agent)?;
+    crate::mcp::grant_runtime(app, &m.identity, &m.ext.mcp)?;
+    crate::changes::before_start(app, sb)?;
     std::fs::write(ws.join("task.txt"), &m.agent.task)?;
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let node = app.node.clone().or_else(|| find_in_path("node.exe"));
@@ -253,8 +267,15 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         }
         _ => m.agent.command.clone(),
     };
+    let mut cmdline = cmdline;
+    let mut cwd = ws.clone();
+    crate::agents::prepare_launch(app, sb, &m, &mut cmdline, &mut cwd, &mut env)?;
     let sid = m.id.clone();
-    let agent_label = if m.agent.kind == "reference" { "reference-claude".to_string() } else { m.agent.command.split_whitespace().next().unwrap_or("command").rsplit('\\').next().unwrap_or("command").trim_matches('"').to_string() };
+    let agent_label = match m.agent.kind.as_str() {
+        "reference" => "reference-claude".to_string(),
+        "command" => m.agent.command.split_whitespace().next().unwrap_or("command").rsplit('\\').next().unwrap_or("command").trim_matches('"').to_string(),
+        other => other.to_string(),
+    };
     let app2 = app.clone();
     let sink: Sink = Arc::new(move |d: Draft| {
         let mut d = d;
@@ -270,7 +291,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             }
         }
     });
-    let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd: ws.clone(), env, limits: m.limits.clone() }, sink)?;
+    let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd, env, limits: m.limits.clone() }, sink)?;
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
@@ -341,6 +362,7 @@ fn acl_noteworthy(r: &AclReport) -> bool {
 }
 
 pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Result<()> {
+    crate::asks::cancel_for(app, &sb.id, "the sandbox was terminated");
     if let Some(a) = sb.running_agent() {
         if a.alive() {
             a.terminate()?;
@@ -360,6 +382,7 @@ pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
 }
 
 pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    crate::asks::cancel_for(app, &sb.id, "the sandbox's permissions were revoked");
     let (identity, grants) = {
         let m = sb.meta.read().unwrap();
         (m.identity.clone(), m.grants.clone())
@@ -609,6 +632,7 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
 }
 
 pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
+    crate::asks::cancel_for(app, &sb.id, "the sandbox was destroyed");
     if let Some(a) = sb.running_agent() {
         let _ = a.terminate();
     }

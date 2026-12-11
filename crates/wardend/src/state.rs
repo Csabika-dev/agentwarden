@@ -17,7 +17,8 @@ use warden_core::policy::{GatewayPolicy, NetworkPolicy, PathGrant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AgentSpec {
-    /// "reference" (built-in Claude agent) or "command" (any program).
+    /// "reference" (built-in Claude agent), "command" (any program), or a kind
+    /// added by agents.rs (e.g. "claude-code").
     pub kind: String,
     #[serde(default)]
     pub command: String,
@@ -74,6 +75,21 @@ pub struct SandboxMeta {
     pub snapshots: Vec<SnapInfo>,
     #[serde(default)]
     pub usage: Usage,
+    /// Settings of the add-on features (agents, MCP, changes, setup). Each feature owns its part.
+    #[serde(default)]
+    pub ext: SandboxExt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SandboxExt {
+    #[serde(default)]
+    pub tools: crate::agents::ToolPolicy,
+    #[serde(default)]
+    pub mcp: crate::mcp::McpPolicy,
+    #[serde(default)]
+    pub changes: crate::changes::ChangesMeta,
+    #[serde(default)]
+    pub profile: crate::setup::ProfileMeta,
 }
 
 pub struct Sandbox {
@@ -364,7 +380,7 @@ impl App {
             "loopback_enabled": self.loopback.read().unwrap().exempt.contains(&m.identity.sid.to_ascii_lowercase()),
             "pid": agent.as_ref().map(|a| a.pid()),
             "stats": agent.as_ref().map(|a| a.stats()),
-            "usage": m.usage, "snapshots": m.snapshots,
+            "usage": m.usage, "snapshots": m.snapshots, "ext": m.ext,
         })
     }
 }

@@ -636,6 +636,18 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             .details(json!({ "reason": "missing or wrong gateway token", "presented_key_prefix": token.as_deref().map(|t| t.chars().take(7).collect::<String>()) })));
         return err(StatusCode::UNAUTHORIZED, "authentication_error", "invalid sandbox gateway token");
     }
+    if path.starts_with("/warden/") {
+        // Calls from the sandbox to AgentWarden itself (hooks, MCP guard, test lab).
+        if method != Method::POST {
+            return err(StatusCode::METHOD_NOT_ALLOWED, "invalid_request_error", "use POST");
+        }
+        let body = match Limited::new(req.into_body(), crate::sbcall::MAX_BODY).collect().await {
+            Ok(b) => b.to_bytes(),
+            Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "invalid_request_error", "request body too large"),
+        };
+        let (status, v) = crate::sbcall::dispatch(&app, &sb, &path, &body).await;
+        return Response::builder().status(status).header("content-type", "application/json").body(full(v.to_string())).unwrap();
+    }
     let block = |reason: String, sev: Severity| {
         sb.meta.write().unwrap().usage.blocked += 1;
         app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(path.clone()).result("blocked").severity(sev).details(json!({ "reason": reason })));

@@ -8,6 +8,11 @@
 pub mod audit;
 pub mod event;
 pub mod humanize;
+pub mod hz_agents;
+pub mod hz_changes;
+pub mod hz_lab;
+pub mod hz_mcp;
+pub mod hz_setup;
 pub mod platform;
 pub mod policy;
 pub mod pricing;

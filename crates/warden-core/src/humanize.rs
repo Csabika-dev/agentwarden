@@ -17,8 +17,19 @@ pub struct Human {
 }
 
 pub fn describe(e: &Event) -> Human {
-    let summary = sentence(e);
-    let tone = tone(e);
+    use crate::{hz_agents, hz_changes, hz_lab, hz_mcp, hz_setup};
+    let summary = hz_agents::sentence(e)
+        .or_else(|| hz_mcp::sentence(e))
+        .or_else(|| hz_changes::sentence(e))
+        .or_else(|| hz_lab::sentence(e))
+        .or_else(|| hz_setup::sentence(e))
+        .unwrap_or_else(|| sentence(e));
+    let tone = hz_agents::tone(e)
+        .or_else(|| hz_mcp::tone(e))
+        .or_else(|| hz_changes::tone(e))
+        .or_else(|| hz_lab::tone(e))
+        .or_else(|| hz_setup::tone(e))
+        .unwrap_or_else(|| tone(e));
     Human { summary, tone }
 }
 
@@ -34,18 +45,18 @@ fn tone(e: &Event) -> &'static str {
     }
 }
 
-fn d<'a>(e: &'a Event, k: &str) -> Option<&'a Value> {
+pub(crate) fn d<'a>(e: &'a Event, k: &str) -> Option<&'a Value> {
     e.details.get(k).filter(|v| !v.is_null())
 }
-fn ds(e: &Event, k: &str) -> Option<String> {
+pub(crate) fn ds(e: &Event, k: &str) -> Option<String> {
     d(e, k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
 }
-fn du(e: &Event, k: &str) -> Option<u64> {
+pub(crate) fn du(e: &Event, k: &str) -> Option<u64> {
     d(e, k).and_then(Value::as_u64)
 }
 
 /// Who did it, as a sentence subject.
-fn actor(e: &Event) -> &'static str {
+pub(crate) fn actor(e: &Event) -> &'static str {
     match e.source.as_str() {
         "user" => "You",
         "analyzer" => "The security analyst",

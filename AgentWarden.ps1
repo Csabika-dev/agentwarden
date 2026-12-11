@@ -19,7 +19,8 @@ if ($Rebuild -or -not (Test-Path $daemon)) {
     Push-Location $root
     try { & $cargo build --release -p wardend -p warden-analyzer; if ($LASTEXITCODE) { throw 'build failed' } } finally { Pop-Location }
     New-Item -ItemType Directory -Force $bin | Out-Null
-    Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release\wardend.exe'), (Join-Path $env:CARGO_TARGET_DIR 'release\warden-analyzer.exe') $bin -Force
+    # wardend, the analyzer, and helper programs that run inside sandboxes (warden-bridge, warden-mcp, ...).
+    Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'release') -Filter '*.exe' | Where-Object { $_.Name -eq 'wardend.exe' -or $_.Name -like 'warden-*.exe' } | Copy-Item -Destination $bin -Force
 }
 
 $agentDir = Join-Path $root 'agent'

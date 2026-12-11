@@ -5,3 +5,4 @@
 /demo-out
 /agent/node_modules
 *.log
+/.claude

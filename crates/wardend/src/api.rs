@@ -193,6 +193,12 @@ pub fn router(app: AppRef) -> Router {
         .route("/api/settings/api-key", post(set_key).delete(del_key))
         .route("/api/analyzer/config", get(get_cfg).put(put_cfg))
         .route("/api/analyzer/heartbeat", post(heartbeat))
+        .route("/ui/{file}", get(ui_file))
+        .merge(crate::agents::routes())
+        .merge(crate::mcp::routes())
+        .merge(crate::changes::routes())
+        .merge(crate::testlab::routes())
+        .merge(crate::setup::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -520,7 +526,26 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
 }
 
 async fn approvals(State(app): State<AppRef>) -> Json<Vec<Value>> {
-    Json(crate::approvals::list(&app))
+    let mut v = crate::approvals::list(&app);
+    v.extend(crate::asks::list());
+    v.sort_by(|a, b| a["created"].as_str().cmp(&b["created"].as_str()).then(a["id"].as_str().cmp(&b["id"].as_str())));
+    Json(v)
+}
+
+/// Dashboard add-on scripts, one per feature (static/ui-<name>.js).
+async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<String>) -> Response {
+    if !has_session_cookie(&h, &app.tokens.user) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let body = match file.as_str() {
+        "agents.js" => include_str!("../static/ui-agents.js"),
+        "mcp.js" => include_str!("../static/ui-mcp.js"),
+        "changes.js" => include_str!("../static/ui-changes.js"),
+        "testlab.js" => include_str!("../static/ui-testlab.js"),
+        "setup.js" => include_str!("../static/ui-setup.js"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 #[derive(Deserialize)]
@@ -531,7 +556,7 @@ struct DecideReq {
 }
 
 async fn decide(State(app): State<AppRef>, Path(id): Path<String>, Json(d): Json<DecideReq>) -> R<Json<Value>> {
-    if !crate::approvals::decide(&app, &id, d.allow, d.remember) {
+    if !(crate::asks::decide(&app, &id, d.allow, d.remember) || crate::approvals::decide(&app, &id, d.allow, d.remember)) {
         return Err(ApiErr(StatusCode::NOT_FOUND, "this request already expired or was answered".into()));
     }
     Ok(Json(json!({ "ok": true })))
