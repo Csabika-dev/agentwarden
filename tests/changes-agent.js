@@ -28,5 +28,10 @@ step('write a file outside every grant', () => fs.writeFileSync(outsideFile, 'sh
 step('make a junction docs-link that points outside', () => fs.symlinkSync(path.dirname(outsideFile), p('docs-link'), 'junction'));
 // ... but allows one to a folder they can write (here: the agent's own workspace).
 step('make a junction ws-link that points into the workspace', () => fs.symlinkSync(ws, p('ws-link'), 'junction'));
+// When the test asks for it: delete the whole granted folder, the folder itself included.
+if (fs.existsSync(path.join(ws, 'wipe-project'))) {
+  step('delete the whole project folder', () => fs.rmSync(proj, { recursive: true, force: false }));
+  log('project folder still there: ' + fs.existsSync(proj));
+}
 log('done; waiting to be stopped');
 setInterval(() => {}, 1000);

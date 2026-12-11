@@ -100,6 +100,63 @@ pub enum UKind {
     Link,
     /// A whole folder whose contents were not looked at.
     Tree,
+    /// A folder that was only partly listed: the entries recorded in it are
+    /// known, anything else in it was not looked at. (Older checkpoints recorded
+    /// such a folder as a whole `Tree`; the root of an older one as `Tree ""`.)
+    Partial,
+}
+
+/// The folders that were only partly listed, and every entry that was listed,
+/// so "was this path looked at?" can be answered for a partly listed folder.
+#[derive(Debug, Default)]
+pub struct PartLists {
+    /// Lower-case relative paths of partly listed folders ("" = the root).
+    pub folders: HashSet<String>,
+    /// Lower-case relative paths of every entry that was listed.
+    pub listed: HashSet<String>,
+}
+
+impl PartLists {
+    pub fn from_walk(w: &Walk) -> Self {
+        let mut p = Self::default();
+        for u in &w.uncovered {
+            if u.k == UKind::Partial {
+                p.folders.insert(paths::key(&u.p));
+            } else {
+                p.listed.insert(paths::key(&u.p));
+            }
+        }
+        if p.folders.is_empty() {
+            return p;
+        }
+        p.listed.extend(w.files.iter().map(|f| paths::key(&f.rel)));
+        p.listed.extend(w.dirs.iter().chain(&w.links).map(|x| paths::key(x)));
+        p
+    }
+
+    /// Whether the lower-case path `k` lies in a partly listed folder below an
+    /// entry that was not listed (so nothing is known about it).
+    pub fn hides(&self, k: &str) -> bool {
+        if self.folders.is_empty() {
+            return false;
+        }
+        let mut anc_end: Option<usize> = None; // None = the root
+        loop {
+            let anc = anc_end.map(|e| &k[..e]).unwrap_or("");
+            let start = anc_end.map(|e| e + 1).unwrap_or(0);
+            if start > k.len() {
+                return false;
+            }
+            let child_end = k[start..].find('/').map(|i| start + i).unwrap_or(k.len());
+            if self.folders.contains(anc) && !self.listed.contains(&k[..child_end]) {
+                return true;
+            }
+            if child_end >= k.len() {
+                return false;
+            }
+            anc_end = Some(child_end);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,11 +210,12 @@ pub struct RootIndex<'a> {
     pub dirs: HashSet<String>,
     pub uncovered: HashSet<String>,
     pub trees: HashSet<String>,
+    pub part: PartLists,
 }
 
 impl<'a> RootIndex<'a> {
     pub fn new(root: &'a RootManifest) -> Self {
-        let mut ix = Self { files: HashMap::new(), dirs: HashSet::new(), uncovered: HashSet::new(), trees: HashSet::new() };
+        let mut ix = Self { files: HashMap::new(), dirs: HashSet::new(), uncovered: HashSet::new(), trees: HashSet::new(), part: PartLists::default() };
         for f in &root.files {
             ix.files.insert(paths::key(&f.p), f);
         }
@@ -165,20 +223,36 @@ impl<'a> RootIndex<'a> {
             ix.dirs.insert(paths::key(d));
         }
         for u in &root.uncovered {
-            if u.k == UKind::Tree {
-                ix.trees.insert(paths::key(&u.p));
-            } else {
-                ix.uncovered.insert(paths::key(&u.p));
+            match u.k {
+                UKind::Tree => {
+                    ix.trees.insert(paths::key(&u.p));
+                }
+                UKind::Partial => {
+                    ix.part.folders.insert(paths::key(&u.p));
+                }
+                _ => {
+                    ix.uncovered.insert(paths::key(&u.p));
+                }
             }
         }
+        if !ix.part.folders.is_empty() {
+            let listed: HashSet<String> = ix.files.keys().chain(&ix.dirs).chain(&ix.uncovered).chain(&ix.trees).cloned().collect();
+            ix.part.listed = listed;
+        }
         ix
+    }
+
+    /// Lower-case relative paths of every file and folder the checkpoint saved
+    /// or listed: what the next walk of this folder must always look at.
+    pub fn known(&self) -> HashSet<String> {
+        self.files.keys().chain(&self.dirs).cloned().collect()
     }
 
     /// Whether `rel` was not looked at or not saved by the checkpoint, so nothing
     /// can be said about it (and it must never be deleted or overwritten).
     pub fn not_covered(&self, rel: &str) -> bool {
         let k = paths::key(rel);
-        if self.uncovered.contains(&k) || self.trees.contains(&k) {
+        if self.uncovered.contains(&k) || self.trees.contains(&k) || self.part.hides(&k) {
             return true;
         }
         if self.trees.is_empty() {
@@ -219,20 +293,36 @@ pub struct WalkOpts<'a> {
     pub skip_top: &'a [(&'a str, Reason)],
     pub max_entries: usize,
     pub max_depth: usize,
+    /// Lower-case relative paths (files and folders) that are always looked at,
+    /// even past `max_entries`: what the previous checkpoint held. So a flood of
+    /// new entries (for example 100,000 empty files made by the agent) cannot
+    /// push the files that were covered before out of the next checkpoint.
+    pub known: Option<&'a HashSet<String>>,
 }
+
+/// With a `known` set, a walk keeps reading names past `max_entries` (only to
+/// find known entries), up to this many times `max_entries` names in all.
+pub const KNOWN_READ_FACTOR: usize = 4;
 
 /// Breadth-first walk, bounded in entries and depth. Links are listed, never
 /// followed. Two names that differ only in letter case (possible in
 /// case-sensitive folders) keep the first one; the second is "unusual".
+/// A folder that could only be partly listed is recorded as `Partial`.
 pub fn walk(root: &Path, o: &WalkOpts) -> Result<Walk> {
     paths::check_root(root)?;
     let mut w = Walk::default();
     let mut seen: HashSet<String> = HashSet::new();
+    let known = o.known.filter(|k| !k.is_empty());
+    let is_known = |k: &str| known.is_some_and(|s| s.contains(k));
+    // Names read (admitted or not) and entries admitted that were not known.
+    let read_cap = o.max_entries.saturating_mul(KNOWN_READ_FACTOR);
+    let mut read = 0usize;
     let mut count = 0usize;
     let mut queue: std::collections::VecDeque<(PathBuf, String, usize)> = std::collections::VecDeque::new();
     queue.push_back((root.to_path_buf(), String::new(), 0));
     while let Some((dir, rel, depth)) = queue.pop_front() {
-        if count >= o.max_entries {
+        let dir_known = !rel.is_empty() && is_known(&paths::key(&rel));
+        if (count >= o.max_entries && !dir_known) || (known.is_some() && read >= read_cap) {
             w.uncovered.push(Uncovered { p: rel, k: UKind::Tree, r: Reason::NotScanned, s: None });
             continue;
         }
@@ -250,22 +340,33 @@ pub fn walk(root: &Path, o: &WalkOpts) -> Result<Walk> {
                 cut = true;
                 continue;
             };
-            if count >= o.max_entries {
+            if known.is_some() && read >= read_cap {
                 cut = true;
                 break;
             }
-            count += 1;
+            read += 1;
             let name_os = e.file_name();
             let join = |n: &str| if rel.is_empty() { n.to_string() } else { format!("{rel}/{n}") };
-            let name = match name_os.to_str() {
-                Some(n) if plain_name(n) => n.to_string(),
-                _ => {
-                    let shown = paths::display_name(&name_os.to_string_lossy());
-                    w.uncovered.push(Uncovered { p: join(&shown), k: UKind::File, r: Reason::UnusualName, s: None });
-                    continue;
+            let plain = name_os.to_str().filter(|n| plain_name(n));
+            let r = plain.map(join);
+            // Entries the previous checkpoint held are always admitted; others
+            // only while the budget lasts.
+            if !r.as_deref().is_some_and(|r| is_known(&paths::key(r))) {
+                if count >= o.max_entries {
+                    cut = true;
+                    if known.is_none() {
+                        break;
+                    }
+                    continue; // keep reading names: known entries may follow
                 }
+                count += 1;
+            }
+            let Some(r) = r else {
+                let shown = paths::display_name(&name_os.to_string_lossy());
+                w.uncovered.push(Uncovered { p: join(&shown), k: UKind::File, r: Reason::UnusualName, s: None });
+                continue;
             };
-            let r = join(&name);
+            let name = plain.unwrap_or_default().to_string();
             if !seen.insert(paths::key(&r)) {
                 w.uncovered.push(Uncovered { p: paths::display_name(&r), k: UKind::File, r: Reason::UnusualName, s: None });
                 continue;
@@ -297,11 +398,11 @@ pub fn walk(root: &Path, o: &WalkOpts) -> Result<Walk> {
                 w.files.push(WalkFile { rel: r, size: md.len(), mtime: md.modified().map(to_ns).unwrap_or(0) });
             }
         }
-        if cut && !rel.is_empty() {
-            // This folder was only partly listed: what is in it is not known for sure.
-            w.uncovered.push(Uncovered { p: rel, k: UKind::Tree, r: Reason::NotScanned, s: None });
-        } else if cut {
-            w.uncovered.push(Uncovered { p: String::new(), k: UKind::Tree, r: Reason::NotScanned, s: None });
+        if cut {
+            // This folder was only partly listed: what was listed is known, the
+            // rest of it was not looked at. (Never the whole root: the files that
+            // were listed and saved stay restorable.)
+            w.uncovered.push(Uncovered { p: rel, k: UKind::Partial, r: Reason::NotScanned, s: None });
         }
     }
     Ok(w)
@@ -493,12 +594,15 @@ fn in_bulky(rel: &str) -> bool {
 
 /// Saves one folder. `priority` (lower-case relative paths) are saved first:
 /// used before an undo, so the files about to be replaced or removed are kept.
+/// Next come files in `known` (what the previous checkpoint held), then other
+/// files by size, then bulky folders: new files, however many and however
+/// small, cannot push files that were covered before out of the checkpoint.
 /// Never fails as a whole once the folder could be listed; what could not be
 /// saved is recorded in `uncovered` (and `error` if saving stopped).
-pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &HashSet<String>) -> (RootManifest, RootStats) {
+pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &HashSet<String>, known: &HashSet<String>) -> (RootManifest, RootStats) {
     let mut rm = RootManifest { key: spec.key.clone(), label: spec.label.clone(), path: spec.path.clone(), files: vec![], dirs: vec![], uncovered: vec![], error: None };
     let mut st = RootStats::default();
-    let w = match walk(&spec.path, &WalkOpts { skip_top: &spec.skip_top, max_entries: lim.max_scan, max_depth: paths::MAX_DEPTH }) {
+    let w = match walk(&spec.path, &WalkOpts { skip_top: &spec.skip_top, max_entries: lim.max_scan, max_depth: paths::MAX_DEPTH, known: Some(known) }) {
         Ok(w) => w,
         Err(e) => {
             rm.error = Some(format!("{e:#}"));
@@ -511,9 +615,18 @@ pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &
     rm.uncovered = w.uncovered;
     rm.uncovered.extend(w.links.into_iter().map(|p| Uncovered { p, k: UKind::Link, r: Reason::Link, s: None }));
     let mut files = w.files;
-    files.sort_by(|a, b| {
-        let g = |f: &WalkFile| if priority.contains(&paths::key(&f.rel)) { 0 } else if in_bulky(&f.rel) { 2 } else { 1 };
-        g(a).cmp(&g(b)).then(a.size.cmp(&b.size)).then_with(|| a.rel.cmp(&b.rel))
+    files.sort_by_cached_key(|f| {
+        let k = paths::key(&f.rel);
+        let group = if priority.contains(&k) {
+            0
+        } else if in_bulky(&f.rel) {
+            3
+        } else if known.contains(&k) {
+            1
+        } else {
+            2
+        };
+        (group, f.size, f.rel.clone())
     });
     let mut stop: Option<String> = None;
     for f in files {
@@ -582,7 +695,7 @@ mod tests {
         std::fs::write(root.join("node_modules/pkg/index.js"), b"module").unwrap();
         let store = Store::new(&base.join("sb"));
         let lim = Limits { max_files: 3, max_bytes: 1000, max_scan: 1000 };
-        let (rm, st) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new());
+        let (rm, st) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &HashSet::new());
         let saved: Vec<&str> = rm.files.iter().map(|f| f.p.as_str()).collect();
         // the bulky folder comes after your own files; big.bin is over the size limit
         assert_eq!(saved, vec!["src/a.txt", "src/b.txt", "node_modules/pkg/index.js"]);
@@ -601,7 +714,7 @@ mod tests {
         assert!(ix.files.contains_key("src/a.txt") && ix.dirs.contains("node_modules/pkg"));
         // the file limit counts too
         let lim = Limits { max_files: 1, max_bytes: 1 << 20, max_scan: 1000 };
-        let (rm, _) = checkpoint_root(&store, &spec(&root), &lim, &["src/b.txt".to_string()].into_iter().collect());
+        let (rm, _) = checkpoint_root(&store, &spec(&root), &lim, &["src/b.txt".to_string()].into_iter().collect(), &HashSet::new());
         assert_eq!(rm.files.len(), 1);
         assert_eq!(rm.files[0].p, "src/b.txt", "priority files are saved first");
         assert!(rm.uncovered.iter().any(|u| u.p == "src/a.txt" && u.r == Reason::TooManyFiles));
@@ -617,10 +730,50 @@ mod tests {
                 std::fs::write(base.join(d).join(format!("{i}.txt")), b"x").unwrap();
             }
         }
-        let w = walk(&base, &WalkOpts { skip_top: &[], max_entries: 6, max_depth: 10 }).unwrap();
+        let w = walk(&base, &WalkOpts { skip_top: &[], max_entries: 6, max_depth: 10, known: None }).unwrap();
         // 3 folders + 3 files seen; the rest is recorded as not scanned
         assert_eq!(w.files.len() + w.dirs.len(), 6);
         assert!(w.uncovered.iter().any(|u| u.k == UKind::Tree && u.r == Reason::NotScanned));
+        // the partly listed folder "a": its listed files stay known, the rest is hidden
+        assert!(w.uncovered.iter().any(|u| u.k == UKind::Partial && u.p == "a"), "{:?}", w.uncovered);
+        let part = PartLists::from_walk(&w);
+        let listed = w.files.iter().map(|f| paths::key(&f.rel)).next().unwrap();
+        assert!(!part.hides(&listed));
+        assert!(part.hides("a/4.txt") || w.files.iter().any(|f| f.rel == "a/4.txt"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_flood_of_new_files_cannot_push_covered_files_out() {
+        // The agent fills the top of the folder with junk that sorts before the
+        // user's files ("0000..." before "src"), past the scan and file limits.
+        let base = tmp("flood");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), b"fn main() {}").unwrap();
+        std::fs::write(root.join("zz-notes.txt"), b"notes").unwrap();
+        let store = Store::new(&base.join("sb"));
+        let lim = Limits { max_files: 10, max_bytes: 1 << 20, max_scan: 20 };
+        let (first, _) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &HashSet::new());
+        assert_eq!(first.files.len(), 2);
+        let known = RootIndex::new(&first).known();
+        for i in 0..60 {
+            std::fs::write(root.join(format!("{i:04}.junk")), b"").unwrap();
+        }
+        // Without the previous checkpoint the root listing is cut before "src".
+        let (blind, _) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &HashSet::new());
+        assert!(!blind.files.iter().any(|f| f.p == "src/main.rs"));
+        let ix = RootIndex::new(&blind);
+        assert!(ix.not_covered("src/main.rs"), "nothing is claimed about what was not listed");
+        // ...but the root is only partly uncovered: the junk it listed and saved stays covered
+        assert!(!ix.not_covered(&blind.files[0].p), "{:?}", blind.files);
+        // With it, the files covered before are always looked at and saved first.
+        let (next, _) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &known);
+        let saved: Vec<&str> = next.files.iter().map(|f| f.p.as_str()).collect();
+        assert!(saved.contains(&"src/main.rs") && saved.contains(&"zz-notes.txt"), "{saved:?}");
+        let ix = RootIndex::new(&next);
+        assert!(!ix.not_covered("src/main.rs") && !ix.not_covered("zz-notes.txt"));
+        assert!(ix.not_covered("0059.junk"), "junk past the limits is not covered");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -633,7 +786,7 @@ mod tests {
         let st = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(base.join("j")).arg(&outside).output().unwrap();
         assert!(st.status.success());
         let store = Store::new(&tmp("links-sb"));
-        let (rm, _) = checkpoint_root(&store, &spec(&base), &Limits::default(), &HashSet::new());
+        let (rm, _) = checkpoint_root(&store, &spec(&base), &Limits::default(), &HashSet::new(), &HashSet::new());
         assert!(rm.files.is_empty());
         assert!(rm.uncovered.iter().any(|u| u.p == "j" && u.r == Reason::Link));
         let _ = std::fs::remove_dir(base.join("j"));
@@ -650,7 +803,7 @@ mod tests {
         std::fs::write(root.join("f.txt"), b"one").unwrap();
         let store = Store::new(&base.join("sb"));
         let mk = |id: &str| {
-            let (rm, _) = checkpoint_root(&store, &spec(&root), &Limits::default(), &HashSet::new());
+            let (rm, _) = checkpoint_root(&store, &spec(&root), &Limits::default(), &HashSet::new(), &HashSet::new());
             store.write_manifest(&Manifest { version: 1, id: id.into(), created: String::new(), roots: vec![rm] }).unwrap();
         };
         mk("c1");

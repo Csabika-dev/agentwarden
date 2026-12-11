@@ -205,6 +205,40 @@ try {
   ok(l2.checkpoints.filter(c => c.reason === 'run').length === 2 && l2.checkpoint.id === l2.checkpoints.filter(c => c.reason === 'run').pop().id, 'a new checkpoint for the new run is the default comparison');
   const u5 = await api('POST', S('/changes/undo'), {});
   ok(u5.status === 200 && same(snapshot(proj), projBefore), 'undo of the second run');
+
+  // ---------------------------------------------------------------- third run: the agent deletes the whole folder
+  const wsPath = (l2.roots || []).find(r => r.key === 'workspace').path;
+  fs.writeFileSync(path.join(wsPath, 'wipe-project'), 'yes');
+  const st3 = await api('POST', S('/start'), {});
+  ok(st3.status === 200, 'start a third run that deletes the whole project folder', st3.text);
+  let out3 = '';
+  for (let i = 0; i < 40 && !/project folder still there/.test(out3); i++) {
+    await sleep(500);
+    const term = (await api('GET', `/api/events?${new URLSearchParams({ sandbox: sb, category: 'terminal', limit: '20' })}`)).json || [];
+    out3 = term.slice().reverse().map(e => (e.details && e.details.line) || '').join('\n');
+  }
+  await api('POST', S('/terminate'), { reason: 'e2e' });
+  await sleep(1000);
+  const wiped = /ok: delete the whole project folder/.test(out3);
+  console.log(`      the agent ${wiped ? 'could' : 'could NOT'} delete the granted folder itself; project folder there now: ${fs.existsSync(proj)}`);
+  if (!fs.existsSync(proj)) {
+    const l3 = (await api('GET', S('/changes'))).json;
+    const r3 = (l3.roots || []).find(r => r.key === 'folder-1');
+    ok(r3 && r3.gone === true && !r3.error && r3.deleted > 0, 'the change list says the folder is gone and lists its files as deleted', r3);
+  }
+  const u6 = await api('POST', S('/changes/undo'), {});
+  ok(u6.status === 200 && (u6.json.errors || []).length === 0 && same(snapshot(proj), projBefore), 'undo brings the whole project folder back', u6.text);
+
+  // ---------------------------------------------------------------- manual snapshot and restore of the workspace
+  const sn = await api('POST', S('/snapshot'), { label: 'e2e' });
+  ok(sn.status === 200, 'take a manual snapshot of the workspace', sn.text);
+  const snaps = ((await api('GET', S(''))).json || {}).snapshots || [];
+  const snapId = snaps.length ? snaps[snaps.length - 1].id : null;
+  const wsBefore = snapshot(wsPath);
+  fs.writeFileSync(path.join(wsPath, 'after-snapshot.txt'), 'new');
+  fs.writeFileSync(path.join(wsPath, 'result.txt'), 'changed');
+  const rs = await api('POST', S('/restore'), { snapshot_id: snapId });
+  ok(rs.status === 200 && same(snapshot(wsPath), wsBefore), 'restoring the snapshot puts the workspace back exactly', rs.text);
 } catch (e) {
   failures++;
   console.error('FAIL  unexpected error:', e);
