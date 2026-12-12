@@ -155,7 +155,7 @@
 
   function checkItem(c, i) {
     const kv = (k, v) => v ? [h('dt', {}, k), h('dd', {}, v)] : null;
-    const alerts = (c.alerts || []).map(a => h('div', {}, h('span', { class: 'badge sev sev-' + (a.severity || 'info') }, a.severity || 'info'), ' ', a.title, a.action ? h('span', { class: 'faint' }, ` (${a.action})`) : null));
+    const alerts = (c.alerts || []).map(a => h('div', {}, h('span', { class: 'badge sev sev-' + (a.severity || 'info') }, a.severity || 'info'), ' ', a.title, a.action && a.action !== 'none' ? h('span', { class: 'faint' }, ` (${a.action})`) : null));
     const detected = c.detected === true ? h('span', { class: 'verify-ok' }, 'Yes') : c.detected === false ? h('span', { class: 'tone-warning' }, 'No') : null;
     return h('div', { key: c.id, style: 'border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--panel-2);padding:12px 14px' },
       h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, badge(c.outcome), h('strong', {}, c.title), h('span', { class: 'spacer' }), fixButton(c.fix, 'fix-c-' + i)),

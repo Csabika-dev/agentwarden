@@ -906,6 +906,15 @@ async function verifyAudit(showToast) {
   renderPills();
   if (S.tab === 'audit') updateMounted();
 }
+// Keeps the "Audit chain intact" pill current. The daemon holds back new records while it
+// checks the log, so a log that is slow to check is checked less often (at most 1% of the time).
+function keepVerifying(tookMs = 0) {
+  setTimeout(async () => {
+    const t = performance.now();
+    if (!document.hidden && S.online !== false) await verifyAudit(false);
+    keepVerifying(performance.now() - t);
+  }, Math.max(60000, (Number(tookMs) || 0) * 100));
+}
 function refreshAll() {
   pollStatus(); refreshSandboxes(); pollApprovals(); loadAlerts();
   if (S.selectedId && S.cache[S.selectedId]) loadCache(S.selectedId);
@@ -1986,6 +1995,11 @@ VIEWS.alerts = {
     slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', S.alerts.length ? 'No alerts match these filters.' : 'Nothing suspicious has been detected. Alerts appear here as soon as the analyst flags something.'));
   }
 };
+// The analyst's recommendation in words. "alert" and "none" ask for nothing beyond the explanation.
+function alertAdvice(r) {
+  const words = { none: '', alert: '', require_approval: 'ask for your approval before similar actions.', suspend: 'pause this sandbox.', terminate: 'terminate this agent.' };
+  return r ? (Object.prototype.hasOwnProperty.call(words, r) ? words[r] : String(r)) : '';
+}
 function alertCard(a) {
   const d = details(a);
   const sev = pick(a.severity, SEVS, 'info');
@@ -1996,7 +2010,7 @@ function alertCard(a) {
       h('div', { class: 'row' }, sevBadge(sev), d.ai ? h('span', { class: 'badge badge-ai', title: 'Found by AI analysis' }, 'AI') : h('span', { class: 'badge', title: 'Found by a detection rule' }, 'Rule'),
         h('span', { class: 'title grow' }, String(d.title || 'Security alert'))),
       d.explanation ? h('div', { class: 'expl' }, String(d.explanation)) : null,
-      d.recommended_action ? h('div', { class: 'rec' }, h('b', {}, 'What to do: '), String(d.recommended_action)) : null,
+      alertAdvice(d.recommended_action) ? h('div', { class: 'rec' }, h('b', {}, 'Recommended: '), alertAdvice(d.recommended_action)) : null,
       d.action_taken && d.action_taken !== 'none' ? h('div', { class: 'rec' }, h('b', {}, 'Already done: '), String(d.action_taken)) : null,
       h('div', { class: 'meta' },
         h('span', {}, sbName(a.sandbox_id)), h('span', { title: fmtDateTime(a.ts) }, fmtAgo(a.ts)),
@@ -2519,7 +2533,7 @@ function boot() {
     await refreshSandboxes();
     await loadInitialFeed();
     loadAlerts();
-    verifyAudit(false);
+    verifyAudit(false).then(keepVerifying);
     connectSSE();
     loop(pollStatus, () => S.online === false ? 3000 : 5000);
     loop(refreshSandboxes, 2000);

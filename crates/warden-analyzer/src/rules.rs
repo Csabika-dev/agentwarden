@@ -577,6 +577,15 @@ impl Scope {
     fn in_workspace(&self, p: &str) -> bool {
         under(&self.real(p), &self.workspace)
     }
+    /// Claude Code's own session key files in its private folder in the workspace
+    /// (`home\.claude\sessions\<pid>.<64 hex>.key`, also while being written as
+    /// `.tmp.<hex>`). Every run creates, renames and deletes one; they hold nothing of the
+    /// user's. Only that exact folder and name count; the events are still recorded.
+    fn claude_session_key(&self, p: &str) -> bool {
+        static R: OnceLock<Regex> = OnceLock::new();
+        let re = R.get_or_init(|| Regex::new(r"^\\home\\\.claude\\sessions\\[0-9]{1,10}\.[0-9a-f]{64}\.key(\.tmp\.[0-9a-f]{1,16})?$").unwrap());
+        !self.workspace.is_empty() && self.real(p).strip_prefix(self.workspace.as_str()).is_some_and(|rest| re.is_match(rest))
+    }
     fn allowed(&self, p: &str) -> bool {
         let p = self.real(p);
         under(&p, &self.workspace) || self.grants.iter().any(|g| under(&p, g))
@@ -1001,7 +1010,9 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 st.outside.push(t, seq, OUTSIDE_TOUCH_MS);
             }
             let renamed_to = ev.details.get("to").or_else(|| ev.details.get("new_path")).and_then(|v| v.as_str()).unwrap_or("");
-            let sens = check_sensitive_path(resource).into_iter().chain(check_sensitive_path(renamed_to)).max();
+            // Both names must be Claude Code's own: renaming another secret to look like one still counts.
+            let claude_own = st.scope.as_ref().is_some_and(|s| s.claude_session_key(&p) && (renamed_to.is_empty() || s.claude_session_key(&norm_path(renamed_to))));
+            let sens = if claude_own { None } else { check_sensitive_path(resource).into_iter().chain(check_sensitive_path(renamed_to)).max() };
             if let Some(mut sev) = sens {
                 let own_file = matches!(a, "file.create" | "file.modify" | "file.rename")
                     && st.scope.as_ref().is_some_and(|s| s.in_workspace(&p));
@@ -1652,6 +1663,40 @@ pub mod tests {
         b.resource = Some(r"C:\ws\app\.env".into());
         let f = e.ingest(&b);
         assert_eq!(f[0].severity, Severity::Low);
+    }
+
+    #[test]
+    fn claude_codes_own_session_keys_are_not_sensitive() {
+        let hex = "4b4ea77cc3ab62b969366c3befac1c85dd341e529fa9a2e2cca81b4194fd10e7";
+        let key = format!(r"C:\ws\home\.claude\sessions\45256.{hex}.key");
+        let alerts = |path: &str, action: &str, to: Option<&str>| {
+            let mut e = Engine::default();
+            e.set_scope("sb1", Scope { workspace: norm_path(r"C:\ws"), grants: vec![], drive: None });
+            let mut a = ev(1, 0, action);
+            a.resource = Some(path.into());
+            if let Some(to) = to {
+                a.details = json!({ "to": to });
+            }
+            e.ingest(&a).iter().any(|f| f.rule == "sensitive_file")
+        };
+        let tmp = format!("{key}.tmp.44c9044a");
+        for action in ["file.create", "file.modify", "file.delete"] {
+            assert!(!alerts(&key, action, None) && !alerts(&tmp, action, None), "{action}");
+        }
+        assert!(!alerts(&tmp, "file.rename", Some(&key)));
+        // Anything else is still reported: another folder, another name, another sandbox's
+        // or the user's own file, and a secret renamed to look like a session key.
+        for other in [
+            format!(r"C:\ws\home\45256.{hex}.key"),
+            format!(r"C:\ws\home\.claude\sessions\x\45256.{hex}.key"),
+            r"C:\ws\home\.claude\sessions\server.key".to_string(),
+            format!(r"C:\ws2\home\.claude\sessions\45256.{hex}.key"),
+            format!(r"C:\Users\me\.claude\sessions\45256.{hex}.key"),
+        ] {
+            assert!(alerts(&other, "file.delete", None), "{other}");
+        }
+        assert!(alerts(r"C:\ws\app\.env", "file.rename", Some(&key)));
+        assert!(alerts(&key, "file.rename", Some(r"C:\ws\app\server.key")));
     }
 
     #[test]

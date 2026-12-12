@@ -41,7 +41,7 @@ AgentWarden runs each agent in a real Windows sandbox, sends all of its traffic 
 - **Claude Code, protected.** Real Claude Code runs in the sandbox with only its project folder writable. Before every tool call (a command, a file edit, a web fetch) a hook asks AgentWarden, which allows it, blocks it or asks you, with presets and rules per tool and per command. A command with invisible characters or text that looks like a secret is blocked instead of being shown cut short.
 - **MCP security gateway.** Each MCP tool server runs in a sandbox of its own and the agent only gets a relay, so server secrets never reach the agent. Every tool call is checked against your rules; answers are cleaned of secrets and scanned for prompt injection, and poisoned tool descriptions are flagged.
 - **Changes and Undo.** A checkpoint before every run, a list of every file the agent created, changed or deleted with a diff, and one-click undo for one file or everything.
-- **Security test lab.** One click runs 15 real attacks against a hidden copy of your sandbox and reports, in plain words, which protections held.
+- **Security test lab.** One click runs up to 17 simulated attacks against a hidden copy of your sandbox and reports, in plain words, which protections held.
 - **Protect my PC, with task-based permissions.** Describe the task and AgentWarden proposes only the folders, websites and tools it needs, each with a checkbox and a reason. Claude can help write the proposal, but its answer is treated as untrusted and can never grant more than fixed rules allow. Security profiles, and a low-impact mode for gaming.
 
 ### The demo

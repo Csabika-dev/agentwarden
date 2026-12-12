@@ -87,7 +87,7 @@ Pause, resume, terminate, disconnect network, revoke all permissions, snapshot a
 - Before each run AgentWarden saves a checkpoint of the folders the agent may change. Afterwards you see every file it created, changed or deleted, with a diff, and can put back one file or **undo everything** (and undo the undo).
 
 ### 13. Security test lab
-- One click runs 15 real attacks against a hidden copy of the sandbox: reading the SSH key, uploads to pastebin, secrets to the AI, a startup entry, hidden PowerShell, a process flood, an unknown MCP server, a dangerous command through Claude Code's tools. The report says in plain words which protections held and which settings are risky.
+- One click runs up to 17 simulated attacks against a hidden copy of the sandbox: reading the SSH key, uploads to pastebin, secrets to the AI, a startup entry, hidden PowerShell, a process flood, an unknown MCP server, a dangerous command through Claude Code's tools. The report says in plain words which protections held and which settings are risky.
 
 ### 14. Protect my PC: task-based permissions
 - Describe the task ("make a website for my Minecraft server") and AgentWarden proposes only the folders, websites and tool permissions it needs, each with a checkbox and a reason. The proposal comes from rules or from Claude through the gateway; Claude's answer is treated as untrusted and can never grant more than the rules allow.
