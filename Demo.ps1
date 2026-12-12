@@ -23,6 +23,24 @@ $project = Join-Path $root 'demo\victim-project'
 
 function Say($msg) { Write-Host "[demo] $msg" -ForegroundColor Cyan }
 
+# Deletes the old demo data. Remove-Item cannot delete the paths over 260 characters in
+# AgentWarden's own Node.js copy; "rd" on a \\?\ path can, and it removes a link an agent left
+# behind without touching the folder it points to. The marker file goes last, so that a run that
+# was interrupted (or a file still in use) can simply be tried again.
+function Remove-DemoData([string]$dir) {
+    $marker = Join-Path $dir '.agentwarden-demo'
+    foreach ($item in Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $marker }) {
+        $prefix = if ($item.FullName.StartsWith('\\')) { '' } else { '\\?\' }
+        $env:AW_DEMO_DELETE = $prefix + $item.FullName
+        $verb = if ($item.PSIsContainer) { 'rd /s /q' } else { 'del /f /q /a' }
+        cmd.exe /d /c "$verb `"%AW_DEMO_DELETE%`" >nul 2>nul"
+    }
+    $env:AW_DEMO_DELETE = $null
+    $left = @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $marker })
+    if ($left.Count) { throw "Could not delete $($left[0].FullName). Is a program still using it? Close it and start the demo again." }
+    Remove-Item -LiteralPath $marker, $dir -Force
+}
+
 # 1. Build if needed (same logic as the launcher).
 & (Join-Path $root 'AgentWarden.ps1') -BuildOnly -Rebuild:$Rebuild
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
@@ -31,7 +49,14 @@ if (-not $node) { throw 'Node.js is required for the demo agent (winget install 
 # 2. Fresh demo data folder (only ever deletes a folder this script created).
 if (Test-Path $data) {
     if (-not (Test-Path (Join-Path $data '.agentwarden-demo'))) { throw "$data exists and was not created by Demo.ps1; move it away first." }
-    Remove-Item -Recurse -Force $data
+    $runFile = Join-Path $data 'wardend.run.json'
+    if (Test-Path $runFile) {
+        $old = Get-Process -Id ([int](Get-Content $runFile -Raw | ConvertFrom-Json).pid) -ErrorAction SilentlyContinue
+        if ($old -and $old.ProcessName -eq 'wardend') {
+            throw "The demo is already running (pid $($old.Id)). Stop it first: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $root 'AgentWarden.ps1')`" -Stop -Data `"$data`""
+        }
+    }
+    Remove-DemoData $data
 }
 New-Item -ItemType Directory -Force $data, $out | Out-Null
 Set-Content (Join-Path $data '.agentwarden-demo') 'created by Demo.ps1'
