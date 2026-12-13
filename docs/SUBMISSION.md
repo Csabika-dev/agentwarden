@@ -10,11 +10,18 @@ AI agents now run commands, edit files and browse the web on people's own comput
 
 ## Timeline
 
-I built AgentWarden the weekend before the hackathon, **December 11 to 13, 2026, over about 2 to 3 days**, because I'm away visiting family during the event week (December 20 to 27). The rules ask entrants to say clearly what existed before the event, so I'm stating it here. I used AI coding assistance (Claude Code), which the rules allow.
+**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about 2 to 3 days. I told the organisers this before the event. I used AI coding assistance (Claude Code), which the rules allow.
 
-What I added during the event week:
+### Built during the event (December 20 to 27)
 
-- _(fill in, or write "nothing beyond the demo video and this write-up")_
+- _(feature 1: what it does, and the dates or commits)_
+- _(feature 2, if there is one)_
+
+Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+
+### Built before the event (December 11 to 13)
+
+Everything under "Starting point" below.
 
 ## Problem
 
@@ -24,7 +31,7 @@ What I added during the event week:
 
 **Target users:** developers and power users who let AI agents work on their machine, students experimenting with agents, and small teams that want agent activity to be auditable.
 
-## Solution and features (built December 11 to 13)
+## Starting point: solution and features (built before the event, December 11 to 13)
 
 ### 1. One-click sandbox
 - Pick an agent (Claude Code, the built-in Claude agent, any command, or one of the AI tools it detects on your PC), write a task, choose folders and websites, then Start.

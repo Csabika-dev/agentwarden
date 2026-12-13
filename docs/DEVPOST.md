@@ -18,9 +18,15 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, javascript, node.js, html
 ## Project story (paste into the main description box)
 
 ### Timeline (please read first)
-I built AgentWarden the weekend before the hackathon, **December 11 to 13, 2026, over about two to three days**, because I'm away visiting family during the event week (December 20 to 27). The rules ask entrants to say clearly what existed before the event, so I'm saying it up front. I used AI coding assistance (Claude Code), which the rules allow.
+**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I used AI coding assistance (Claude Code), which the rules allow.
 
-What I added during the event week: (fill in, or write "only the demo video and this write-up")
+### Built during the event (December 20 to 27)
+- (feature 1: what it does, and the dates or commits)
+- (feature 2, if there is one)
+
+Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+
+Everything below describes AgentWarden as it was before the event, unless it says otherwise.
 
 ### Inspiration
 AI agents like Claude Code, Codex and Cursor now run commands, edit files and browse the web on people's own computers, with all of their permissions. They can read your SSH keys, your browser data and your documents, and they can reach any website.
