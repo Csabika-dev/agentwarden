@@ -22,9 +22,15 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
     imp::snapshot()
 }
 
-#[cfg(not(windows))]
+/// macOS: libproc for the programs, `lsof` (part of macOS) for the connections.
+#[cfg(target_os = "macos")]
 pub fn snapshot() -> anyhow::Result<Snapshot> {
-    anyhow::bail!("watching connections is only built for Windows")
+    crate::macos::netstat_snapshot()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn snapshot() -> anyhow::Result<Snapshot> {
+    anyhow::bail!("watching connections is only built for Windows and macOS")
 }
 
 #[cfg(windows)]
