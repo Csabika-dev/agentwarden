@@ -853,6 +853,7 @@ async function refreshSandboxes() {
   }
   const before = S.selectedId;
   if (!S.selectedId || !sbById(S.selectedId)) S.selectedId = S.sandboxes[0] ? S.sandboxes[0].id : null;
+  if (firstLoad) for (const f of AW.hooks.ready) { try { f(); } catch (err) { console.error(err); } } // [feature U] may choose another start page
   if (before !== S.selectedId || firstLoad) { remount(); }
   renderChrome();
   updateMounted();
@@ -1257,7 +1258,7 @@ async function decide(a, allow, remember) {
   const generic = a.kind && a.kind !== 'network';
   const ok = await act(allow ? (generic ? 'allow the request' : 'allow the connection') : (generic ? 'block the request' : 'block the connection'), () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
   if (ok) {
-    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${generic ? trunc(a.title || 'the request', 80) : hostPort(a)}`, remember ? (generic ? 'AgentWarden will remember this choice for this sandbox.' : `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.`) : 'This decision applies once.');
+    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${generic ? trunc(a.title || 'the request', 80) : hostPort(a)}`, remember ? (a.kind === 'guard' ? 'AgentWarden will remember this choice.' /* [feature U] no sandbox involved */ : generic ? 'AgentWarden will remember this choice for this sandbox.' : `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.`) : 'This decision applies once.');
     S.approvals = S.approvals.filter(x => x.id !== a.id);
     renderApprovals(); renderPills();
     if (remember) refreshSandboxes();
@@ -2516,6 +2517,7 @@ const AW = window.AW = {
     newSandboxBody: [],     // (body, draft, option) => void, may add fields to the create request
     approvalKinds: {},      // kind => (approval, decide) => element, custom approval card
     events: [],             // (event) => void, called for every live event
+    ready: [],              // [feature U] () => void, called once when the list of sandboxes is first known
   },
   // Adds a page of its own to the sidebar. view: {mount(el), update(el)}; opts.icon, opts.badge() => element | null.
   registerPage(id, label, view, opts) {
