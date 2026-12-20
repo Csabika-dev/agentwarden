@@ -86,7 +86,10 @@ fn is_link(md: &std::fs::Metadata) -> bool {
 /// folder above it is a link or junction.
 pub fn plain_dir(s: &str) -> Option<PathBuf> {
     let p = local_path(s)?;
-    for a in p.ancestors().filter(|a| a.parent().is_some()) {
+    // From the drive downwards, so nothing behind a link is touched before the link is seen.
+    let mut above: Vec<&Path> = p.ancestors().filter(|a| a.parent().is_some()).collect();
+    above.reverse();
+    for a in above {
         let md = std::fs::symlink_metadata(a).ok()?;
         if is_link(&md) || !md.is_dir() {
             return None;

@@ -111,18 +111,23 @@ where
     });
 }
 
-/// Reads a part's JSON file. Missing: the default. Damaged: the file is renamed to
-/// `<name>.bad-<time>` so nothing is lost, `health.file_damaged` is recorded so the person
-/// can be told, and the default is returned. Never fails and never panics.
+/// Reads a part's JSON file. Missing: the default. Damaged or unreadable (locked, not
+/// text): the file is renamed to `<name>.bad-<time>` so the next save cannot overwrite it,
+/// `health.file_damaged` is recorded so the person can be told, and the default is
+/// returned. Never fails and never panics.
 pub fn load<T: DeserializeOwned + Default>(app: &AppRef, path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else { return T::default() };
-    match serde_json::from_str(&text) {
+    let parsed = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        Err(e) => Err(e.to_string()),
+    };
+    match parsed {
         Ok(v) => v,
         Err(e) => {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let aside = path.with_file_name(format!("{name}.bad-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
             let kept = std::fs::rename(path, &aside).is_ok();
-            app.record(Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": e.to_string(), "kept_as": kept.then(|| aside.file_name().map(|n| n.to_string_lossy().into_owned())) })));
+            app.record(Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": e, "kept_as": kept.then(|| aside.file_name().map(|n| n.to_string_lossy().into_owned())) })));
             T::default()
         }
     }
@@ -222,5 +227,12 @@ mod tests {
         let evs = app.audit.query(&Filter { category: Some("health".into()), ..Default::default() });
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].action, "health.file_damaged");
+        // A file that exists but cannot be read as text must not look like a missing one:
+        // the next save would overwrite it.
+        let other = app.data.join("part").join("other.json");
+        std::fs::write(&other, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(load::<Cfg>(&app, &other), Cfg::default());
+        assert!(!other.exists(), "the unreadable file is moved away");
+        assert_eq!(app.audit.query(&Filter { category: Some("health".into()), ..Default::default() }).len(), 2);
     }
 }
