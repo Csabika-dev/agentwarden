@@ -137,6 +137,12 @@ pub fn start(app: &AppRef, port: u16) {
     });
 }
 
+/// Lockdown started: every yes the person gave in a Guard session is taken back, and the
+/// questions AgentWarden is asking for a tool are answered no.
+pub fn lockdown_began(app: &AppRef, why: &str) {
+    store::of(app).take_back_yeses(app, why);
+}
+
 /// What the local AI expects a task to need; see `localai`.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Expectation {

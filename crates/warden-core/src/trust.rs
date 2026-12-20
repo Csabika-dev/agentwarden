@@ -497,6 +497,8 @@ impl Ledger {
         match e.action.as_str() {
             "guard.check" => {
                 let cause = match (e.result.as_str(), detail(e, "decided_by")) {
+                    // Lockdown is the person's own switch: what it refuses is not the tool's doing.
+                    (_, Some("lockdown")) => None,
                     ("blocked", _) => Some(guard_block_cause(e)),
                     // Only a "no" the person gave counts, not a question nobody answered in time.
                     ("denied", Some("user" | "you")) => Some(Cause::Refused),

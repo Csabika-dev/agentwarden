@@ -120,7 +120,7 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         // The fact sheet names the search tools but not their arguments.
         "Grep" | "Glob" => search(input, &["path", "target_directory"]),
         "WebFetch" => ActionKind::Web { url: text(input, &["url"]).into() },
-        "WebSearch" => ActionKind::Search { query: text(input, &["query", "search_term"]).into() },
+        "WebSearch" => ActionKind::Web { url: text(input, &["query", "search_term"]).into() },
         _ => ActionKind::Other,
     }
 }
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Read", json!({ "file_path": "C:\\Users\\u\\.ssh\\id_rsa" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\u\\.ssh\\id_rsa".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Delete", json!({ "path": "old.ts" }))).kind, ActionKind::Delete { paths: vec!["old.ts".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "WebFetch", json!({ "url": "https://example.com" }))).kind, ActionKind::Web { url: "https://example.com".into() });
-        assert_eq!(before(D, "preToolUse", &call("preToolUse", "WebSearch", json!({ "search_term": "rust serde" }))).kind, ActionKind::Search { query: "rust serde".into() });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "WebSearch", json!({ "search_term": "rust serde" }))).kind, ActionKind::Web { url: "rust serde".into() });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Task", json!({ "model": "m" }))).kind, ActionKind::Other);
         // A search reads what it finds; a file under a name nobody knows is looked at as text.
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "C:\\Users\\u\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\u\\.ssh".into()] });

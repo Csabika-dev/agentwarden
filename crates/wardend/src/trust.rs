@@ -70,8 +70,14 @@ pub fn is_risky(kind: &str, id: &str) -> bool {
     risky_in(scores(), kind, id)
 }
 
-// Reached only through `is_risky`, which nothing calls until Guard mode (part G) is merged.
-#[allow(dead_code)]
+/// For Guard mode's session list: the score of one subject, as `GET /api/trust` lists it.
+/// None while there is none (too few actions, or the scores are not known yet).
+pub fn brief(app: &AppRef, kind: &str, id: &str) -> Option<Value> {
+    let s = Subject::new(kind, id);
+    let t = read(scores()).ledger.trust(&s, now_ms())?;
+    Some(entry(app, scores(), &s, &t))
+}
+
 fn risky_in(scores: &RwLock<Scores>, kind: &str, id: &str) -> bool {
     let s = read(scores);
     s.waiting.is_some() || s.risky.contains(&Subject::new(kind, id))
