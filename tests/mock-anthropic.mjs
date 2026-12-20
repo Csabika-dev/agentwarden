@@ -2,7 +2,7 @@
 // A tiny stand-in for the Anthropic Messages API, for end-to-end tests without an API key.
 // No dependencies. Point AgentWarden's gateway at it with WARDEN_UPSTREAM=http://127.0.0.1:<port>.
 //
-//   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--command "echo hello"] [--steps steps.json]
+//   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--log-text] [--command "echo hello"] [--steps steps.json]
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
 //   1. A request that offers a shell tool ("Bash", else "PowerShell") gets a reply that asks
@@ -15,7 +15,10 @@
 // Streaming (SSE) and non-streaming replies, POST /v1/messages/count_tokens and GET /v1/models
 // are supported. Every request is appended to --log as one JSON line (method, path, query,
 // anthropic-beta, model, stream, tool names, whether a tool result was present) so a test can
-// check what really reached the "provider".
+// check what really reached the "provider". With --log-text each line also carries `new_text`: the
+// text of every message after the last assistant turn (the prompt or the tool results, and what
+// hooks added: Claude Code sends that as a system message right after them), so a test can check
+// what the model was told.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -27,6 +30,7 @@ const opt = (name, dflt) => {
 const PORT = Number(opt('--port', '0'));
 const LOG = opt('--log', '');
 const COMMAND = opt('--command', 'echo hello');
+const LOG_TEXT = args.includes('--log-text');
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...} }. "shell" means Bash, or PowerShell when
 // Bash is not offered. Without --steps: one shell step running --command.
@@ -61,6 +65,15 @@ function toolResults(body) {
     }
   }
   return out;
+}
+
+/** The text of the messages after the last assistant turn: text blocks and tool results. */
+function newText(body) {
+  const all = body.messages || [];
+  const from = all.map(m => m && m.role).lastIndexOf('assistant') + 1;
+  const text = c => typeof c === 'string' ? c
+    : Array.isArray(c) ? c.map(x => !x ? '' : x.type === 'text' ? x.text : x.type === 'tool_result' ? text(x.content) : '').join('\n') : '';
+  return all.slice(from).map(m => text(m && m.content)).join('\n').slice(0, 20000);
 }
 
 /** Decides the assistant's reply: a list of content blocks and a stop reason. */
@@ -147,6 +160,7 @@ const server = http.createServer((req, res) => {
       has_tool_result: toolResults(body).length > 0, max_tokens: body.max_tokens ?? null,
       thinking: body.thinking ?? null, output_config: body.output_config ?? null,
       top_keys: Object.keys(body),
+      ...(LOG_TEXT ? { new_text: newText(body) } : {}),
     };
     if (req.method === 'POST' && url.pathname === '/v1/messages/count_tokens') {
       log({ ...entry, reply: 'count_tokens' });

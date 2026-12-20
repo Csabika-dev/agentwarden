@@ -380,6 +380,13 @@ pub fn is_secret_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg
     places.norm(&path.to_string_lossy()).is_some_and(|p| places.secret(&p, false).is_some() || places.own(&p))
 }
 
+/// Whether deleting this is everyday clean-up (`node_modules`, `target`, build output, logs):
+/// not worth a copy.
+pub fn is_junk_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
+    let places = paths::Places::new(cwd, cfg, ctx);
+    places.norm(&path.to_string_lossy()).is_some_and(|p| places.junk(&p))
+}
+
 /// The part of an action a person recognises it by: the command, the file, the site.
 pub fn target_of(action: &Action) -> String {
     let t = match &action.kind {
