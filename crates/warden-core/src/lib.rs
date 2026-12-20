@@ -6,6 +6,7 @@
 //! - `pricing`: model price table for the AI API gateway
 //! - `inject`: the prompt-injection scanner
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
+//! - `memory`: what security memory keeps about places where hidden instructions were found
 //! - `humanize`: plain-language sentences for audit events
 pub mod audit;
 pub mod event;
@@ -30,6 +31,7 @@ pub mod hz_netwatch;
 pub mod hz_review;
 pub mod hz_vault;
 pub mod inject;
+pub mod memory;
 pub mod platform;
 pub mod policy;
 pub mod pricing;
