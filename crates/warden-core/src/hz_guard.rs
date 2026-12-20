@@ -143,6 +143,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("too_big") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the file is larger than 20 MB."),
                 Some("session_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: this session's copies already take 500 MB."),
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
+                Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files."),
                 Some("link") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it is a link to another place."),
                 Some(_) => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it."),
             }
@@ -297,7 +298,7 @@ mod tests {
 
         let s = sentence(&ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "C:\\proj\\a.txt", "size": 2048 }))).unwrap();
         assert!(s.starts_with("AgentWarden kept a copy of \"C:\\proj\\a.txt\" (") && s.ends_with("before Claude Code changed it, so you can put it back."), "{s}");
-        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("error", "could not keep a copy")] {
+        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("error", "could not keep a copy")] {
             let e = ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "a", "skipped": why }));
             assert!(sentence(&e).unwrap().contains(text), "{why}");
             assert_eq!(tone(&e), Some("warning"));

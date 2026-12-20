@@ -7,14 +7,32 @@
 //! tool's own format.
 //!
 //! Guard mode is not a sandbox: the tool runs as the user and asks AgentWarden voluntarily.
-use std::path::PathBuf;
+//!
+//! - `dialect.rs`, `claude.rs`: one tool's hook format (the others live in `integrations`).
+//! - `store.rs`: settings, pause, the light, sessions and their counters.
+//! - `backup.rs`: copies of files before they change, and putting them back.
+//! - `hook.rs`: what happens on one hook call.
+//! - `api.rs`: the dashboard's routes.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 
-use axum::extract::State;
-use axum::routing::{get, post};
-use axum::{Json, Router};
-use serde_json::{json, Value};
+use axum::Router;
+use serde_json::json;
+use warden_core::guard::Context;
 
 use crate::state::AppRef;
+
+mod api;
+mod backup;
+mod claude;
+mod dialect;
+mod hook;
+mod store;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)] // the contract the dialects in `integrations` are written against
+pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
 /// `WARDEN_HOME`; everything that reads or writes a tool's settings must go through here.
@@ -23,76 +41,92 @@ pub fn home() -> PathBuf {
 }
 
 /// `%APPDATA%` of [`home`].
+#[allow(dead_code)] // for `integrations`
 pub fn appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Roaming") } else { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming")) }
 }
 
 /// `%LOCALAPPDATA%` of [`home`].
+#[allow(dead_code)] // for `integrations`
 pub fn local_appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Local") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local")) }
-}
-
-/// What a tool's hook message means, in one shape for every tool.
-#[derive(Debug, Clone)]
-pub enum HookEvent {
-    /// The tool is about to do something and waits for the answer.
-    Before(warden_core::guard::Action),
-    /// The tool did something. `output` is what the AI is about to read (a file's text, a
-    /// page, a command's output), as far as the tool reports it.
-    After { action: warden_core::guard::Action, output: String, failed: bool },
-    /// The person's own request to the tool.
-    Prompt { session: String, cwd: Option<PathBuf>, text: String },
-    SessionStart { session: String, cwd: Option<PathBuf> },
-    SessionEnd { session: String },
-}
-
-/// What Guard mode decided, for a dialect to put into the tool's own answer.
-#[derive(Debug, Clone, Default)]
-pub struct Outcome {
-    /// Allow: say nothing, so the tool's own permission questions still apply (never answer
-    /// "allow" where that would skip them). Ask: only when [`Dialect::asks_natively`]; otherwise
-    /// Guard mode has already asked the person itself and passes Allow or Block. Block: refuse.
-    pub rule: warden_core::guard::Rule,
-    /// For the AI: why it was refused and what to do instead (stop, tell the user).
-    pub for_model: String,
-    /// For the person, where the tool shows hook messages.
-    pub for_user: String,
-    /// After an action: a notice to put in front of what the AI reads (possible prompt injection).
-    pub warning: Option<String>,
-}
-
-/// What the hook program prints and how it exits.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct HookReply {
-    pub stdout: Option<String>,
-    pub stderr: Option<String>,
-    pub exit: i32,
-}
-
-/// One AI tool's hook format: reads its messages, writes its answers. No I/O.
-pub trait Dialect: Send + Sync {
-    /// Integration id, as in the hook command line: `warden-guard.exe hook <id> <event>`.
-    fn id(&self) -> &'static str;
-    /// None: an event Guard mode does not handle (answer with nothing, exit 0).
-    fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent>;
-    /// Whether the tool can put a question to the person itself when a hook says "ask".
-    fn asks_natively(&self, event: &str, payload: &Value) -> bool;
-    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply;
 }
 
 /// The dialect for a tool id: Claude Code's is built in (the reference); the others come
 /// from `crate::integrations`.
 pub fn dialect(id: &str) -> Option<&'static dyn Dialect> {
+    if id == claude::Claude.id() {
+        return Some(&claude::Claude);
+    }
     crate::integrations::dialect(id)
 }
+
+/// The port this daemon listens on (0 until [`start`] ran, as in unit tests).
+static PORT: AtomicU16 = AtomicU16::new(0);
+
+/// The name of the small file next to warden-guard.exe.
+const HOOK_FILE: &str = "warden-guard.json";
 
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
 /// It sits next to wardend.exe and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
+/// Each call writes that file again, so it always names this daemon.
 pub fn hook_program() -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe()?.with_file_name("warden-guard.exe");
     anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    if let Some(data) = store::started_data() {
+        write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))?;
+    }
     Ok(exe)
+}
+
+/// What the hook program needs to find this daemon, and to decide the same way when the
+/// daemon is not running: the data folder (token and settings), the port, this process
+/// (so it need not wait for a daemon that is gone) and the files AgentWarden protects.
+fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
+    let own: Vec<PathBuf> = own_paths(data);
+    let body = json!({ "data": data, "port": port, "pid": std::process::id(), "own": own });
+    crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
+}
+
+/// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
+fn own_paths(data: &Path) -> Vec<PathBuf> {
+    let mut own = vec![data.to_path_buf()];
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        own.push(dir);
+    }
+    own.extend(crate::integrations::managed_paths());
+    own
+}
+
+/// The facts about this PC that `assess` cannot look up itself.
+fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
+    // Each test daemon has a home folder of its own, without changing the environment.
+    #[cfg(test)]
+    let home = tests::home_of(&app.data).unwrap_or_else(home);
+    #[cfg(not(test))]
+    let home = home();
+    Context { home, own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), tainted, session_files }
+}
+
+/// Called once when the daemon starts: remembers the port, writes the hook program's
+/// small file, takes in what the hook program decided while the daemon was off, and
+/// keeps sessions saved and the pause on time.
+pub fn start(app: &AppRef, port: u16) {
+    PORT.store(port, Ordering::Relaxed);
+    store::set_started(&app.data);
+    if let Err(e) = hook_program() {
+        eprintln!("Guard mode: the hook program is not ready: {e:#}");
+    }
+    let g = store::of(app);
+    hook::take_in_offline_log(app);
+    let app = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            g.tick(&app);
+        }
+    });
 }
 
 /// What the local AI expects a task to need; see `localai`.
@@ -110,14 +144,6 @@ pub struct Expectation {
     pub writes: bool,
 }
 
-async fn state(State(_app): State<AppRef>) -> Json<Value> {
-    Json(json!({ "light": "green", "light_reason": "Guard mode is not set up yet.", "paused": null, "profile": "casual" }))
-}
-
-async fn hook(State(_app): State<AppRef>, Json(_b): Json<Value>) -> Json<Value> {
-    Json(json!({ "stdout": null, "exit": 0 }))
-}
-
 pub fn routes() -> Router<AppRef> {
-    Router::new().route("/api/guard/state", get(state)).route("/guard/hook", post(hook))
+    api::routes()
 }
