@@ -1,0 +1,682 @@
+//! Tests of protecting and unprotecting, against a home folder made up for each test.
+//! Nothing here reads `guard::home()`: the real settings of the tools on this PC stay out of it.
+use std::sync::Arc;
+
+use super::*;
+use crate::state::ApiTokens;
+
+/// A made-up home folder, removed again when the test ends.
+pub struct Scratch {
+    pub dir: PathBuf,
+    pub env: Env,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub fn scratch(name: &str) -> Scratch {
+    let dir = std::env::temp_dir().join(format!("aw-int-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    let env = Env { appdata: home.join("AppData").join("Roaming"), local_appdata: home.join("AppData").join("Local"), home, data: dir.join("data"), strict: false };
+    for folder in [&env.appdata, &env.local_appdata] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    Scratch { dir, env }
+}
+
+impl Scratch {
+    /// A file that stands for the check program (only its presence matters here).
+    pub fn program(&self) -> PathBuf {
+        let path = self.dir.join("AgentWarden").join("warden-guard.exe");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        path
+    }
+
+    pub fn app(&self) -> AppRef {
+        let data = self.dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let iso: Arc<dyn warden_core::platform::Isolator> = Arc::new(warden_core::platform::UnsupportedIsolator("test"));
+        let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), "test").unwrap();
+        let tokens = ApiTokens { user: "1".repeat(64), analyzer: "2".repeat(64), guard: "9".repeat(64) };
+        Arc::new(App::new(data.clone(), tokens, audit, iso, data, None).unwrap())
+    }
+
+    /// Makes every tool look installed.
+    fn install_all(&self) {
+        for folder in [".claude", ".codex", ".copilot", ".gemini/config", ".cursor", ".grok"] {
+            std::fs::create_dir_all(self.env.home.join(folder)).unwrap();
+        }
+        std::fs::write(self.env.home.join(".gemini").join("settings.json"), "{}\n").unwrap();
+    }
+}
+
+/// The `integration` events recorded so far: (action, tool id).
+pub fn events(app: &App) -> Vec<(String, String)> {
+    let log = std::fs::read_to_string(app.audit.path()).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["category"] == "integration")
+        .map(|e| (e["action"].as_str().unwrap().to_string(), e["details"]["tool_id"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+fn entry_of(env: &Env, program: Option<&Path>, id: &str) -> Value {
+    list_with(env, program).0.into_iter().find(|e| e["id"] == id).unwrap()
+}
+
+fn backups(app: &App) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(app.data.join("integrations").join("backups")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    dirs
+}
+
+const CLAUDE_SETTINGS: &str = "{\r\n  \"model\": \"opus\",\r\n  \"env\": { \"ANTHROPIC_API_KEY\": \"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\" },\r\n  \"hooks\": {\r\n    \"PreToolUse\": [\r\n      { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \"my-lint.exe\" } ] }\r\n    ]\r\n  }\r\n}\r\n";
+
+#[test]
+fn protect_twice_then_remove_gives_back_the_persons_file() {
+    let s = scratch("roundtrip");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    std::fs::write(&file, CLAUDE_SETTINGS).unwrap();
+    assert_eq!(entry_of(&s.env, Some(&program), "claude-code")["status"], "off");
+
+    let entry = protect(&app, &s.env, &program, "claude-code", true, "user").ok().unwrap();
+    assert_eq!((entry["status"].as_str(), entry["level"].as_str(), entry["skill"].as_bool()), (Some("protected"), Some("full"), Some(true)));
+    assert_eq!(entry["next_step"], Value::Null);
+    let protected = std::fs::read_to_string(&file).unwrap();
+    assert!(protected.contains("my-lint.exe") && protected.contains("\"claude-code\"") && protected.contains("\r\n"));
+    let skill = s.env.home.join(".claude").join("skills").join("agentwarden-safety").join("SKILL.md");
+    assert!(std::fs::read_to_string(&skill).unwrap().starts_with("---\nname: agentwarden-safety\n"));
+
+    // The file as it was is in the backup, written before anything changed.
+    let backup = &backups(&app)[0];
+    assert_eq!(std::fs::read_to_string(backup.join("0-settings.json")).unwrap(), CLAUDE_SETTINGS);
+    let index = std::fs::read_to_string(backup.join("index.txt")).unwrap();
+    assert!(index.contains("0-settings.json") && index.contains("(new file)") && index.contains("SKILL.md"), "{index}");
+
+    // A second time: nothing to write, no second backup, no second event.
+    protect(&app, &s.env, &program, "claude-code", true, "user").ok().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), protected);
+    assert_eq!(backups(&app).len(), 1);
+    assert_eq!(events(&app), [("integration.protected".to_string(), "claude-code".to_string())]);
+
+    // The person edits the file in between; removing still takes out exactly AgentWarden's part.
+    let edited = protected.replace("\"opus\"", "\"sonnet\"");
+    std::fs::write(&file, &edited).unwrap();
+    let entry = unprotect(&app, &s.env, Some(&program), "claude-code", true, "user").ok().unwrap();
+    assert_eq!((entry["status"].as_str(), entry["level"].as_str(), entry["skill"].as_bool()), (Some("off"), Some("none"), Some(false)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CLAUDE_SETTINGS.replace("\"opus\"", "\"sonnet\""));
+    assert!(!skill.exists() && !skill.parent().unwrap().exists(), "the skill and its folder are gone");
+    assert_eq!(events(&app).last().unwrap().0, "integration.removed");
+    // Removing again changes nothing.
+    unprotect(&app, &s.env, Some(&program), "claude-code", true, "user").ok().unwrap();
+    assert_eq!(events(&app).len(), 2);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_not_touched() {
+    let s = scratch("unreadable");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let cases: [(&str, PathBuf, &[u8]); 3] = [
+        ("claude-code", claude::ClaudeCode.hook_file(&s.env), b"{ \"hooks\": { \"PreToolUse\": [ "),
+        ("cursor", cursor::Cursor.hook_file(&s.env), b"{ \"version\": 1, \"hooks\": [] }"),
+        ("codex", codex::Codex.hook_file(&s.env), b"\xff\xfe{\x00}\x00"),
+    ];
+    for (id, file, bytes) in cases {
+        std::fs::write(&file, bytes).unwrap();
+        let Err(Fail(status, why)) = protect(&app, &s.env, &program, id, true, "user") else { panic!("{id} must be refused") };
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(why.contains(&file.display().to_string()), "{why}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes, "{id}");
+        assert!(preview(&s.env, Some(&program), id, true, false).is_err());
+        // Removing from a file that cannot be read is refused too. A file that can be read
+        // and merely has nothing of AgentWarden's in it is left alone without complaint.
+        assert_eq!(unprotect(&app, &s.env, Some(&program), id, true, "user").is_err(), id != "cursor", "{id}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes, "{id}");
+    }
+    assert!(backups(&app).is_empty() && events(&app).is_empty());
+    assert!(!s.env.home.join(".agents").exists(), "no skill either: nothing was half done");
+    // The list says why instead of pretending.
+    let entry = entry_of(&s.env, Some(&program), "claude-code");
+    assert_eq!(entry["status"], "off");
+    assert!(entry["checks"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().contains("could not be read")));
+}
+
+#[test]
+fn every_tool_can_be_protected_and_put_back() {
+    let s = scratch("all");
+    let (app, program) = (s.app(), s.program());
+    assert!(list_with(&s.env, Some(&program)).0.iter().all(|e| matches!(e["status"].as_str(), Some("not_installed" | "not_supported"))));
+    // A tool that is not there is not written to.
+    let Err(Fail(status, why)) = protect(&app, &s.env, &program, "codex", true, "user") else { panic!() };
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(why.contains("was not found on this PC"));
+    assert!(!s.env.home.join(".codex").exists());
+
+    s.install_all();
+    let before: Vec<(PathBuf, Option<String>)> = tools().into_iter().map(|t| t.hook_file(&s.env)).map(|f| (f.clone(), std::fs::read_to_string(&f).ok())).collect();
+    for tool in tools() {
+        let entry = protect(&app, &s.env, &program, tool.id(), true, "user").ok().unwrap();
+        // Codex waits for the person's approval in Codex itself; everything else is done.
+        let expected = if tool.id() == "codex" { "needs_attention" } else { "protected" };
+        assert_eq!(entry["status"], expected, "{}", tool.id());
+        assert_eq!(entry["skill"], true);
+        assert_eq!(entry["built_from_docs"], tool.id() != "claude-code");
+        let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), tool.id() != "claude-code");
+        assert!(!entry["limits"].as_array().unwrap().is_empty());
+        // What was written is what the dialect of that tool is registered for.
+        let found = hooks_in(tool, &tool.hook_file(&s.env));
+        assert!(!found.is_empty() && found.iter().all(|o| same_file(&o.program, &program)), "{}", tool.id());
+    }
+    let codex = entry_of(&s.env, Some(&program), "codex");
+    assert!(codex["next_step"].as_str().unwrap().contains("/hooks"));
+    assert_eq!(codex["level"], "advice", "not approved yet: only the skill's advice is in effect");
+    // Waiting for that approval is a step for the person, not something that broke.
+    assert!(list_with(&s.env, Some(&program)).1.is_empty());
+
+    // Self-protection covers every file that now holds a hook, the three skill folders,
+    // and the three other files that can switch a check off or hold its approval.
+    let managed = managed_in(&s.env);
+    assert_eq!(managed.len(), 7 + 3 + 3, "{managed:?}");
+    assert!(managed.contains(&s.env.home.join(".agents").join("skills").join("agentwarden-safety")));
+    for switch in [s.env.home.join(".codex").join("config.toml"), s.env.home.join(".copilot").join("settings.json"), s.env.appdata.join("Code").join("User").join("settings.json")] {
+        assert!(managed.contains(&switch), "{}", switch.display());
+    }
+
+    // The shared skill folder stays until the last tool that reads it is unprotected.
+    let shared = s.env.home.join(".agents").join("skills").join("agentwarden-safety").join("SKILL.md");
+    for (n, tool) in tools().into_iter().enumerate() {
+        assert_eq!(unprotect(&app, &s.env, Some(&program), tool.id(), true, "user").ok().unwrap()["status"], "off", "{}", tool.id());
+        assert_eq!(shared.exists(), n < 6, "after {}", tool.id());
+    }
+    for (file, text) in before {
+        assert_eq!(std::fs::read_to_string(&file).ok(), text, "{}", file.display());
+    }
+    assert!(managed_in(&s.env).is_empty());
+    assert_eq!(events(&app).len(), 14);
+}
+
+#[test]
+fn notices_when_protection_stops_working() {
+    let s = scratch("drift");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    let file = gemini::GeminiCli.hook_file(&s.env);
+    let good = std::fs::read_to_string(&file).unwrap();
+    let status = |program: Option<&Path>| {
+        let e = entry_of(&s.env, program, "gemini");
+        (e["status"].as_str().unwrap().to_string(), e["next_step"].as_str().unwrap_or_default().to_string(), e["checks"].to_string())
+    };
+    assert_eq!(status(Some(&program)).0, "protected");
+    // The daemon cannot find its own check program: what is in the file still counts.
+    assert_eq!(status(None).0, "protected");
+
+    // 1. Someone removed half of it.
+    let doc: Value = jsonedit::value(&good).unwrap();
+    std::fs::write(&file, jsonedit::remove(&good, &[jsonedit::Seg::Key("hooks"), jsonedit::Seg::Key("AfterTool")]).unwrap()).unwrap();
+    assert!(doc["hooks"]["AfterTool"].is_array());
+    let (state, next, checks) = status(Some(&program));
+    assert_eq!(state, "needs_attention");
+    assert!(next.contains("Click Protect") && checks.contains("1 of 2 entries"), "{next} {checks}");
+    // Protect repairs it.
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
+
+    // 2. A setting switches hooks off.
+    std::fs::write(&file, good.replacen('{', "{\n  \"hooksConfig\": { \"enabled\": false },", 1)).unwrap();
+    let (state, next, _) = status(Some(&program));
+    assert_eq!(state, "needs_attention");
+    assert!(next.contains("hooksConfig"), "{next}");
+    std::fs::write(&file, &good).unwrap();
+
+    // 3. The hook points to another copy of AgentWarden, then to a program that is gone.
+    let moved = s.dir.join("Other place").join("warden-guard.exe");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::write(&moved, b"").unwrap();
+    protect(&app, &s.env, &moved, "gemini", false, "user").ok().unwrap();
+    assert_eq!(status(Some(&moved)).0, "protected");
+    assert!(status(Some(&program)).2.contains("another copy of AgentWarden"));
+    assert!(list_with(&s.env, Some(&program)).1.is_empty(), "the other copy still checks: nothing broke");
+    std::fs::remove_file(&moved).unwrap();
+    let (state, _, checks) = status(Some(&program));
+    assert_eq!(state, "needs_attention");
+    assert!(checks.contains("no longer there"), "{checks}");
+
+    // What broke is recorded once, not on every look at the list.
+    let before = events(&app).len();
+    for _ in 0..3 {
+        let (_, broken) = list_with(&s.env, Some(&program));
+        assert_eq!(broken.len(), 1);
+        report_broken(&app, broken);
+    }
+    assert_eq!(events(&app)[before..], [("integration.broken".to_string(), "gemini".to_string())]);
+    // Repaired, then broken again: recorded again.
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    report_broken(&app, list_with(&s.env, Some(&program)).1);
+    std::fs::remove_file(&program).unwrap();
+    report_broken(&app, list_with(&s.env, Some(&program)).1);
+    assert_eq!(events(&app).last().unwrap().0, "integration.broken");
+    assert_eq!(events(&app).iter().filter(|e| e.0 == "integration.broken").count(), 2);
+}
+
+#[test]
+fn a_check_that_vanished_is_reported_and_not_shown_as_off() {
+    let s = scratch("vanished");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let file = gemini::GeminiCli.hook_file(&s.env);
+    let state = || {
+        let e = entry_of(&s.env, Some(&program), "gemini");
+        (e["status"].as_str().unwrap().to_string(), e["level"].as_str().unwrap().to_string(), e["checks"].to_string(), list_with(&s.env, Some(&program)).1.len())
+    };
+    // Never protected: no hooks is simply "off".
+    assert_eq!((state().0.as_str(), state().3), ("off", 0));
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    assert_eq!(state().0, "protected");
+
+    // The tool, a sync program or something unfriendly rewrote the file without the check.
+    std::fs::write(&file, "{}\n").unwrap();
+    let (status, level, checks, broken) = state();
+    assert_eq!((status.as_str(), level.as_str(), broken), ("needs_attention", "none", 1));
+    assert!(checks.contains("is no longer in") && checks.contains("is not checked"), "{checks}");
+    assert!(entry_of(&s.env, Some(&program), "gemini")["next_step"].as_str().unwrap().contains("Click Protect"));
+    // The same for a file that turned into something unreadable, or went away.
+    std::fs::write(&file, "{ \"hooks\": ").unwrap();
+    assert!(state().2.contains("can no longer be read") && state().3 == 1);
+    // Deleting the file makes Gemini CLI look as if it was not installed. Still reported.
+    std::fs::remove_file(&file).unwrap();
+    assert!(!gemini::GeminiCli.installed(&s.env));
+    assert_eq!((state().0.as_str(), state().3), ("needs_attention", 1));
+
+    // Protect puts it back; Remove protection is the way to say "I meant that".
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    assert_eq!((state().0.as_str(), state().3), ("protected", 0));
+    std::fs::remove_file(&file).unwrap();
+    unprotect(&app, &s.env, Some(&program), "gemini", false, "user").ok().unwrap();
+    assert_eq!((state().0.as_str(), state().3), ("not_installed", 0));
+}
+
+#[test]
+fn a_changed_entry_is_not_shown_as_protected() {
+    let s = scratch("tampered");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    // Each change leaves an entry that still starts warden-guard.exe and checks nothing,
+    // or not in time, or without Claude Code waiting for the answer.
+    let cases: [(&str, &str, &str); 5] = [
+        ("gemini", "\"matcher\": \"*\"", "\"matcher\": \"^activate_skill$\""),
+        ("gemini", " BeforeTool\"", " BeforeTool | Out-Null\""),
+        ("claude-code", "\"timeout\": 30", "\"timeout\": 1, \"async\": true"),
+        ("cursor", "\"timeout\": 60", "\"timeout\": 60, \"matcher\": \"Grep\""),
+        ("grok", " PreToolUse\"", " PreToolUse; exit 0\""),
+    ];
+    for (id, from, to) in cases {
+        let tool = known(id).ok().unwrap();
+        let file = tool.hook_file(&s.env);
+        protect(&app, &s.env, &program, id, false, "user").ok().unwrap();
+        let good = std::fs::read_to_string(&file).unwrap();
+        assert!(good.contains(from), "{id}: {from} is not in {good}");
+        std::fs::write(&file, good.replacen(from, to, 1)).unwrap();
+
+        let entry = entry_of(&s.env, Some(&program), id);
+        assert_eq!((entry["status"].as_str(), entry["level"].as_str()), (Some("needs_attention"), Some("none")), "{id} {to}");
+        assert!(entry["checks"].to_string().contains("is not as AgentWarden wrote it"), "{id} {to}: {}", entry["checks"]);
+        assert!(entry["next_step"].as_str().unwrap().contains("Click Protect"));
+        let (_, broken) = list_with(&s.env, Some(&program));
+        assert!(broken.iter().any(|(b, _, p)| *b == id && p.broken), "{id} {to}: recorded as broken");
+
+        assert_eq!(protect(&app, &s.env, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id} {to}");
+        assert_eq!(jsonedit::value(&std::fs::read_to_string(&file).unwrap()).unwrap(), jsonedit::value(&good).unwrap(), "{id} {to}");
+        unprotect(&app, &s.env, Some(&program), id, false, "user").ok().unwrap();
+    }
+}
+
+#[test]
+fn a_change_of_profile_shows_until_protect_is_clicked_again() {
+    let s = scratch("profile");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let strict = Env { strict: true, ..s.env.clone() };
+    for id in ["cursor", "grok", "copilot"] {
+        let tool = known(id).ok().unwrap();
+        protect(&app, &s.env, &program, id, false, "user").ok().unwrap();
+        // The person chooses Strict in Guard mode's settings; the entries are still the old ones.
+        let entry = entry_of(&strict, Some(&program), id);
+        assert_eq!(entry["status"], "needs_attention", "{id}");
+        assert_eq!(entry["level"], tool.level(), "{id}: the check still runs");
+        assert!(entry["checks"].to_string().contains("before you chose the Strict profile"), "{id}: {}", entry["checks"]);
+        assert_eq!(entry["next_step"], "Click Protect to apply the Strict profile.");
+        assert!(list_with(&strict, Some(&program)).1.is_empty(), "{id}: out of date, not broken");
+
+        assert_eq!(protect(&app, &strict, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id}");
+        // And back again.
+        let entry = entry_of(&s.env, Some(&program), id);
+        assert!(entry["status"] == "needs_attention" && entry["checks"].to_string().contains("was written for the Strict profile"), "{id}: {}", entry["checks"]);
+        assert_eq!(protect(&app, &s.env, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id}");
+    }
+}
+
+#[test]
+fn a_failure_halfway_is_recorded_with_what_was_written() {
+    let s = scratch("halfway");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    // A file sits where the skill's folder would go, so the second write cannot happen.
+    std::fs::write(s.env.home.join(".claude").join("skills"), "not a folder").unwrap();
+
+    let Err(Fail(status, why)) = protect(&app, &s.env, &program, "claude-code", true, "user") else { panic!("the skill cannot be written") };
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(why.contains("SKILL.md"), "{why}");
+    // The first file was written, and the log says so instead of saying nothing.
+    assert!(std::fs::read_to_string(&file).unwrap().contains("warden-guard.exe"));
+    let log = std::fs::read_to_string(app.audit.path()).unwrap();
+    let event: Value = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| e["action"] == "integration.protected").expect("recorded");
+    assert_eq!(event["details"]["files"], json!([file]));
+    assert!(event["details"]["failed"].as_str().unwrap().contains("SKILL.md"), "{event}");
+    assert_eq!(event["details"]["skill"], false);
+    // Only what was really created is remembered as created.
+    assert_eq!(lines(&created_list(&app.data)), [file.display().to_string()]);
+    let entry = entry_of(&s.env, Some(&program), "claude-code");
+    assert_eq!((entry["status"].as_str(), entry["skill"].as_bool()), (Some("protected"), Some(false)));
+
+    // Removing takes the half that was written away again.
+    unprotect(&app, &s.env, Some(&program), "claude-code", true, "user").ok().unwrap();
+    assert!(!file.exists());
+    assert_eq!(entry_of(&s.env, Some(&program), "claude-code")["status"], "off");
+    assert_eq!(events(&app).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["integration.protected", "integration.removed"]);
+}
+
+#[test]
+fn a_file_saved_by_someone_else_in_between_is_not_overwritten() {
+    let s = scratch("race");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    std::fs::write(&file, CLAUDE_SETTINGS).unwrap();
+    let changes = plan_protect(&claude::ClaudeCode, &s.env, &program, false).unwrap();
+    // Claude Code saves its settings after AgentWarden read them and before it writes.
+    let theirs = CLAUDE_SETTINGS.replace("\"opus\"", "\"sonnet\"");
+    std::fs::write(&file, &theirs).unwrap();
+    let mut done = vec![];
+    let err = plain(&apply(&app.data, "claude-code-protect", &changes, &mut done).unwrap_err());
+    assert!(err.contains("was changed by another program") && err.contains("Try again"), "{err}");
+    assert!(done.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // Trying again works, on top of their change.
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"sonnet\"") && text.contains("warden-guard.exe"));
+}
+
+#[test]
+fn a_settings_file_that_is_a_link_stays_a_link() {
+    let s = scratch("link");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    let real = s.dir.join("dotfiles").join("claude-settings.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, CLAUDE_SETTINGS).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&real, &file) {
+        // Windows lets only administrators and Developer Mode make links.
+        eprintln!("skipped: no link could be made here ({e})");
+        return;
+    }
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink(), "the link was replaced by a file");
+    assert!(std::fs::read_to_string(&real).unwrap().contains("warden-guard.exe"));
+    unprotect(&app, &s.env, Some(&program), "claude-code", false, "user").ok().unwrap();
+    assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), CLAUDE_SETTINGS);
+}
+
+#[test]
+fn a_huge_settings_file_is_left_alone() {
+    let s = scratch("huge");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".cursor")).unwrap();
+    let file = cursor::Cursor.hook_file(&s.env);
+    // Valid settings, only far too many of them.
+    let huge = format!("{{ \"version\": 1, \"hooks\": {{}}, \"x\": \"{}\" }}", "a".repeat(MAX_FILE as usize));
+    std::fs::write(&file, &huge).unwrap();
+    assert!(read(&file).is_err() && settings(&file).is_none());
+    let Err(Fail(status, why)) = protect(&app, &s.env, &program, "cursor", false, "user") else { panic!("must be refused") };
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(why.contains("larger than 1 MB"), "{why}");
+    assert!(preview(&s.env, Some(&program), "cursor", false, false).is_err());
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), huge.len() as u64);
+    let entry = entry_of(&s.env, Some(&program), "cursor");
+    assert!(entry["status"] == "off" && entry["checks"].to_string().contains("could not be read"), "{entry}");
+    assert!(backups(&app).is_empty() && events(&app).is_empty());
+    // Just under the limit is read as before.
+    std::fs::write(&file, &huge[..huge.len() - 100]).unwrap();
+    assert!(read(&file).unwrap().is_some());
+}
+
+#[test]
+fn an_empty_list_of_the_persons_own_survives_protect_and_remove() {
+    let s = scratch("lists");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let cases = [
+        ("claude-code", "{\n  \"model\": \"x\",\n  \"hooks\": {}\n}\n"),
+        ("codex", "{\n  \"hooks\": {\n    \"PreToolUse\": [],\n    \"Stop\": []\n  }\n}\n"),
+        ("cursor", "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": []\n  }\n}\n"),
+    ];
+    for (id, original) in cases {
+        let file = known(id).ok().unwrap().hook_file(&s.env);
+        std::fs::write(&file, original).unwrap();
+        protect(&app, &s.env, &program, id, false, "user").ok().unwrap();
+        // Written a second time for another profile, so what AgentWarden made has to be
+        // remembered across changes, not worked out from the file as it is then.
+        protect(&app, &Env { strict: true, ..s.env.clone() }, &program, id, false, "user").ok().unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("warden-guard.exe"));
+        unprotect(&app, &s.env, Some(&program), id, false, "user").ok().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original, "{id}");
+    }
+    assert!(lines(&created_list(&app.data)).is_empty(), "nothing is left to remember");
+    // A file AgentWarden made itself goes away whole, as before.
+    let file = grok::Grok.hook_file(&s.env);
+    assert!(!file.exists());
+    protect(&app, &s.env, &program, "grok", false, "user").ok().unwrap();
+    assert_eq!(lines(&created_list(&app.data)), [file.display().to_string()]);
+    unprotect(&app, &s.env, Some(&program), "grok", false, "user").ok().unwrap();
+    assert!(!file.exists());
+
+    // A file AgentWarden made and the person then put their own settings in is theirs
+    // from the moment the protection is removed.
+    let file = gemini::GeminiCli.hook_file(&s.env);
+    std::fs::remove_file(&file).unwrap();
+    let npm = s.env.appdata.join("npm");
+    std::fs::create_dir_all(&npm).unwrap();
+    std::fs::write(npm.join("gemini.cmd"), "").unwrap();
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap().replacen('{', "{\n  \"theme\": \"dark\",", 1);
+    std::fs::write(&file, &theirs).unwrap();
+    unprotect(&app, &s.env, Some(&program), "gemini", false, "user").ok().unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"theme\": \"dark\""));
+    assert!(lines(&created_list(&app.data)).is_empty());
+    let own = "{\n  \"hooks\": {}\n}\n";
+    std::fs::write(&file, own).unwrap();
+    protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
+    unprotect(&app, &s.env, Some(&program), "gemini", false, "user").ok().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), own);
+}
+
+#[test]
+fn the_backup_just_made_is_never_thrown_away() {
+    let s = scratch("prune");
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    std::fs::write(claude::ClaudeCode.hook_file(&s.env), CLAUDE_SETTINGS).unwrap();
+    // Folders with a later date in their name: a clock that was wrong once, or a planted folder.
+    let root = app.data.join("integrations").join("backups");
+    for n in 0..45 {
+        std::fs::create_dir_all(root.join(format!("2999{n:04}-000000000-claude-code-protect"))).unwrap();
+    }
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    let all = backups(&app);
+    assert_eq!(all.len(), 40);
+    let fresh: Vec<&PathBuf> = all.iter().filter(|d| d.join("0-settings.json").is_file()).collect();
+    assert_eq!(fresh.len(), 1, "the backup of this change is there");
+    assert_eq!(std::fs::read_to_string(fresh[0].join("0-settings.json")).unwrap(), CLAUDE_SETTINGS);
+}
+
+#[tokio::test]
+async fn a_request_that_goes_away_keeps_its_turn_until_its_work_is_done() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = scratch("turn");
+    let app = s.app();
+    let (started, finished) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (first_app, s1, f1) = (app.clone(), started.clone(), finished.clone());
+    let first = tokio::spawn(async move {
+        blocking(&first_app, move |_, _, _| {
+            s1.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            f1.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+    });
+    while !started.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // The browser tab is closed: the request is dropped while its work still writes.
+    first.abort();
+    assert!(first.await.is_err_and(|e| e.is_cancelled()));
+    let f2 = finished.clone();
+    let waited = blocking(&app, move |_, _, _| Ok(f2.load(Ordering::SeqCst))).await.ok().unwrap();
+    assert!(waited, "the second change started while the first was still working");
+}
+
+#[test]
+fn the_skill_is_optional_and_a_persons_own_file_is_kept() {
+    let s = scratch("skill");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let skill = s.env.home.join(".copilot").join("skills").join("agentwarden-safety").join("SKILL.md");
+    assert_eq!(protect(&app, &s.env, &program, "copilot", false, "user").ok().unwrap()["skill"], false);
+    assert!(!skill.exists());
+    protect(&app, &s.env, &program, "copilot", true, "user").ok().unwrap();
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), skill_text());
+    // Keep the skill when asked to.
+    unprotect(&app, &s.env, Some(&program), "copilot", false, "user").ok().unwrap();
+    assert!(skill.exists());
+    assert_eq!(entry_of(&s.env, Some(&program), "copilot")["level"], "advice");
+    // A file there that is not AgentWarden's skill is not deleted.
+    std::fs::write(&skill, "---\nname: something-else\n---\nmine\n").unwrap();
+    unprotect(&app, &s.env, Some(&program), "copilot", true, "user").ok().unwrap();
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), "---\nname: something-else\n---\nmine\n");
+}
+
+#[test]
+fn the_preview_shows_every_file_and_hides_secrets() {
+    let s = scratch("preview");
+    let program = s.program();
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    std::fs::write(&file, CLAUDE_SETTINGS).unwrap();
+
+    let shown = preview(&s.env, Some(&program), "claude-code", true, false).ok().unwrap();
+    let files = shown["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!((files[0]["path"].as_str().unwrap(), files[0]["exists"].as_bool()), (file.to_str().unwrap(), Some(true)));
+    let (before, after) = (files[0]["before"].as_str().unwrap(), files[0]["after"].as_str().unwrap());
+    assert!(!before.contains("sk-ant") && !after.contains("sk-ant"), "the key is not shown");
+    assert!(before.contains("\"ANTHROPIC_API_KEY\": \"[hidden]\"") && before.contains("my-lint.exe"));
+    assert!(after.contains("warden-guard.exe") && after.contains("\"claude-code\"") && !before.contains("warden-guard"));
+    assert_eq!((files[1]["exists"].as_bool(), &files[1]["before"]), (Some(false), &Value::Null));
+    assert!(files[1]["after"].as_str().unwrap().contains("name: agentwarden-safety"));
+    // Looking changes nothing.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CLAUDE_SETTINGS);
+    assert!(!s.env.home.join(".claude").join("skills").exists());
+
+    // Without the skill: one file. Already protected: nothing to show. Removing: shown too.
+    assert_eq!(preview(&s.env, Some(&program), "claude-code", false, false).ok().unwrap()["files"].as_array().unwrap().len(), 1);
+    let app = s.app();
+    protect(&app, &s.env, &program, "claude-code", true, "user").ok().unwrap();
+    assert_eq!(preview(&s.env, Some(&program), "claude-code", true, false).ok().unwrap()["files"], json!([]));
+    let removal = preview(&s.env, Some(&program), "claude-code", true, true).ok().unwrap();
+    assert_eq!(removal["files"][1]["after"], Value::Null, "the skill file goes");
+    assert!(!removal["files"][0]["after"].as_str().unwrap().contains("warden-guard"));
+
+    // Without the check program nothing can be written, and the preview says so.
+    let Err(Fail(_, why)) = preview(&s.env, None, "claude-code", true, false) else { panic!() };
+    assert!(why.contains("warden-guard.exe"));
+    assert_eq!(hide_secrets("{ \"password\": \"a\\\"b\", \"tokens\": 5, \"name\": \"x\" }"), "{ \"password\": \"[hidden]\", \"tokens\": 5, \"name\": \"x\" }");
+    // A password inside an address, under a name that says nothing.
+    assert_eq!(hide_secrets("{ \"DATABASE_URL\": \"postgres://admin:hunter2secret@db.example.com:5432/app\" }"), "{ \"DATABASE_URL\": \"postgres://admin:[hidden]@db.example.com:5432/app\" }");
+    assert_eq!(hide_secrets("\"proxy\": \"http://:pw@10.0.0.1:8080\", \"docs\": \"https://example.com:8443/a@b\""), "\"proxy\": \"http://:[hidden]@10.0.0.1:8080\", \"docs\": \"https://example.com:8443/a@b\"");
+}
+
+#[test]
+fn lists_every_tool_and_refuses_what_it_cannot_protect() {
+    let s = scratch("list");
+    let app = s.app();
+    std::fs::create_dir_all(s.env.appdata.join("Claude")).unwrap();
+    std::fs::create_dir_all(s.env.home.join(".cursor")).unwrap();
+    let (list, broken) = list_with(&s.env, None);
+    assert!(broken.is_empty());
+    let ids: Vec<&str> = list.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude-code", "codex", "copilot", "gemini", "cursor", "antigravity", "grok", "chatgpt", "claude-desktop"]);
+    for e in &list {
+        for key in ["id", "name", "icon", "installed", "status", "level", "checks", "limits", "next_step", "files", "skill"] {
+            assert!(e.get(key).is_some(), "{} lacks {key}", e["id"]);
+        }
+        let text = e.to_string().to_lowercase();
+        assert!(!text.contains("cannot be bypassed") && !text.contains("fully protected"), "{}", e["id"]);
+    }
+    let by = |id: &str| list.iter().find(|e| e["id"] == id).unwrap();
+    assert_eq!((by("cursor")["status"].as_str(), by("cursor")["installed"].as_bool()), (Some("off"), Some(true)));
+    assert!(by("cursor")["next_step"].as_str().unwrap().starts_with("Click Protect"));
+    assert_eq!(by("grok")["status"], "not_installed");
+    assert_eq!((by("claude-desktop")["status"].as_str(), by("claude-desktop")["installed"].as_bool(), by("claude-desktop")["level"].as_str()), (Some("not_supported"), Some(true), Some("none")));
+    assert_eq!((by("chatgpt")["status"].as_str(), by("chatgpt")["installed"].as_bool()), (Some("not_supported"), Some(false)));
+
+    let program = s.program();
+    let Err(Fail(status, why)) = protect(&app, &s.env, &program, "chatgpt", true, "user") else { panic!() };
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(why.contains("OpenAI's servers"));
+    let Err(Fail(status, _)) = protect(&app, &s.env, &program, "../../etc", true, "user") else { panic!() };
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(events(&app).is_empty());
+
+    // Every dialect is reachable by its id, and Claude Code's is Guard mode's own.
+    for id in ["codex", "copilot", "gemini", "cursor", "antigravity", "grok"] {
+        assert_eq!(dialect(id).unwrap().id(), id);
+        assert!(hold_seconds(id) < ASK_TIMEOUT);
+    }
+    assert!(dialect("claude-code").is_none() && dialect("chatgpt").is_none());
+    assert_eq!(hold_seconds("claude-code"), 20);
+}
+
+#[test]
+fn the_strict_profile_is_read_from_the_guard_settings() {
+    let s = scratch("strict");
+    let data = s.dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    assert!(!strict_profile(&data));
+    std::fs::write(data.join("guard.json"), r#"{ "profile": "developer" }"#).unwrap();
+    assert!(!strict_profile(&data));
+    std::fs::write(data.join("guard.json"), r#"{ "profile": "strict" }"#).unwrap();
+    assert!(strict_profile(&data));
+}
+
+#[test]
+fn requests_default_to_installing_the_skill() {
+    assert!(request(&Bytes::from_static(b"")).ok().unwrap().skill);
+    assert!(request(&Bytes::from_static(b"  {} ")).ok().unwrap().skill);
+    let req = request(&Bytes::from_static(br#"{ "skill": false, "ids": ["codex"], "remove": true }"#)).ok().unwrap();
+    assert_eq!((req.skill, req.remove, req.ids), (false, true, Some(vec!["codex".to_string()])));
+    assert!(request(&Bytes::from_static(b"not json")).is_err());
+}

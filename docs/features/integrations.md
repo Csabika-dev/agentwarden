@@ -1,0 +1,279 @@
+# Protection for the AI tools on your PC
+
+## What it does
+
+AI coding tools such as Claude Code, Codex or Cursor let you add a "hook": a program the tool starts before
+and after each step, and whose answer decides whether the step goes ahead. AgentWarden uses this to check
+what a tool is about to do on your PC, without putting the tool in a sandbox.
+
+This feature finds the AI tools installed on your PC and connects each one to AgentWarden's check program
+(`warden-guard.exe`, part of Guard mode). It can also give the tool the
+[safety skill](safety-skill.md), a short text that tells the AI how to work carefully.
+
+| Tool | Where AgentWarden writes | How well it is covered |
+|---|---|---|
+| Claude Code | `%USERPROFILE%\.claude\settings.json` | Best. Tried with the real program. |
+| Codex (terminal and desktop app) | `%USERPROFILE%\.codex\hooks.json` | Partial. You must approve the hooks in Codex yourself. |
+| GitHub Copilot (terminal and VS Code) | `%USERPROFILE%\.copilot\hooks\agentwarden.json` | Partial. |
+| Gemini CLI | `%USERPROFILE%\.gemini\settings.json` | Partial. |
+| Cursor / Grok Build (app, `cursor-agent`) | `%USERPROFILE%\.cursor\hooks.json` | Partial. |
+| Antigravity | `%USERPROFILE%\.gemini\config\hooks.json` | Partial. |
+| Grok Build in the terminal (`grok`) | `%USERPROFILE%\.grok\hooks\agentwarden.json` | Partial. |
+| ChatGPT (app and website), Claude desktop app (ordinary chat) | nothing | Not supported: they have no hooks. |
+
+Every tool except Claude Code carries the label **"Built from the tool's documentation; not yet tested with
+the real program."** That is meant literally: the formats were taken from each tool's published
+documentation and source, and none of those programs was run during the build.
+
+A connected tool is "checked", not "sealed". Each tool leaves gaps, and the page lists them for every tool in
+plain words under **Details and limits**. Read them before you rely on the protection.
+
+## How to use it
+
+Open the **Protection** page (or **AI tools** in the sidebar while the Protection page is not there). Each
+tool that was found has a row with its status in words:
+
+- **Protected**: the tool starts AgentWarden's check before each step.
+- **Not protected**: the tool is installed and not connected.
+- **Needs your attention**: the connection was set up but does not work right now, or works but is out of
+  date (for example after you changed the Guard mode profile). The row says which, and what to do.
+- **Not supported yet**: AgentWarden cannot check this tool. The row says why.
+
+**Protect** shows exactly what will be written, file by file: added lines are marked `+`, and the rest of
+your file is shown around them. What looks like a key or password in your settings is shown as `[hidden]`:
+a value under a name such as key, token, secret or password, a password inside an address
+(`postgres://user:password@host`), and keys in the forms the AI gateway knows. A secret under a name that
+says nothing, in a form of its own, is not recognised, so look before you share a screenshot. Nothing is
+changed until you confirm. A tick box decides whether the safety skill is added too.
+
+**Remove protection** shows what will be taken out and removes exactly AgentWarden's own lines. If
+AgentWarden created the file and nothing else is in it, the file is deleted again; a file you already had
+is left with your content, byte for byte. That includes an empty `"hooks": {}` you had before: AgentWarden
+remembers which lists it added itself (`<data>\integrations\created.txt`) and takes away only those.
+
+**Protect all** does the same for every installed tool that is not protected yet, again showing every file
+first.
+
+After protecting, do what the message says: most tools read their settings only when they start. Codex
+is special: it ignores new hooks until you approve them (type `/hooks` in Codex, or open Settings, then
+Hooks, in the desktop app). AgentWarden never approves them for you; until you do, the row stays on
+"Needs your attention". The same happens again after every change to the entries, for example when you
+choose another profile and click Protect: Codex skips a changed hook until you approve it again.
+
+If a tool stops working after AgentWarden was removed or moved, its settings still name a check program
+that is gone. Most tools then go on without the check. Cursor is the exception: it can refuse every step.
+To get out of it, click **Remove protection** for that tool. If AgentWarden is gone altogether, open
+`%USERPROFILE%\.cursor\hooks.json` in an editor and delete the entries whose command contains
+`warden-guard.exe`, or copy your file back from `<data>\integrations\backups\`.
+
+## How it works
+
+The code is in `crates/wardend/src/integrations/`, one file per tool. Each file holds three things:
+
+1. **Detection**: whether the tool's settings folder (or program folder) exists.
+2. **The settings writer**: the entries for that tool's hook file.
+3. **The dialect** (`guard::Dialect`): how to read that tool's hook messages and how to answer in its
+   format. Claude Code's dialect belongs to Guard mode itself.
+
+Shared parts: `jsonedit.rs` changes a JSON file in place, `hookfile.rs` adds and removes hook entries,
+`shell.rs` writes the command line, `payload.rs` holds what the dialects have in common.
+
+### Changing a settings file
+
+- The file is never rewritten from scratch. `jsonedit.rs` inserts or removes text at the right place and
+  leaves every other byte alone: your comments, your order of keys, your indentation, your line endings.
+- After the change the file is read back. If anything except AgentWarden's own entries differs from
+  before, the change is thrown away and the file is not touched.
+- A file that cannot be read as settings (damaged, wrong encoding, unexpected shape, larger than 1 MB) is
+  refused with a message. It is not repaired and not overwritten.
+- Just before a file is written it is read once more. If another program saved it in the meantime, the
+  change is refused ("try again") instead of undoing that program's save.
+- A settings file that is a link (to a dotfiles folder, say) stays a link: the file it leads to is changed.
+- Before anything is written, every file that will change is copied to
+  `<data>\integrations\backups\<time>-<tool>-protect|remove\`, with an `index.txt` that says where each
+  copy came from. The 40 newest backups are kept, and the one just made is never among those thrown away.
+- Files are written through a temporary file and a rename, so each file is either the old or the new
+  version. Protecting can change two files (the settings and the skill). If the second cannot be written,
+  the first stays changed; the message says so, the list shows the result, and the event records which
+  files were written and what failed.
+- Changes are made one at a time, also when a request is abandoned halfway (a closed browser tab).
+- Protecting twice gives the same file. An entry that is already right is left where it is.
+- "AgentWarden's own entries" are the ones that start `warden-guard.exe hook <tool id> …`. Nothing else is
+  ever removed.
+
+### The command line
+
+Every entry runs `<path>\warden-guard.exe hook <tool id> <event>`. How that is written depends on the
+shell the tool uses, because a quoted path alone is only a piece of text to PowerShell: it prints the path
+and reports success, and the check would silently not run.
+
+| Tool | Runs the command through | Form written |
+|---|---|---|
+| Claude Code | nothing (program and arguments) | `"command": "<path>", "args": ["hook", "claude-code", "<event>"]` |
+| Codex, Grok terminal | PowerShell, other shells as fallback | the bare path if it needs no quotes, otherwise `& '<path>' hook …` |
+| Copilot | PowerShell | `& '<path>' hook copilot <event>; exit $LASTEXITCODE` (with a guard for a missing program) |
+| Gemini CLI | PowerShell | `& '<path>' hook gemini <event>` |
+| Cursor | PowerShell, inside Cursor's own wrapper | the bare path with forward slashes, otherwise `& '<path>' hook …` |
+| Antigravity | the Windows command prompt | `"<path>" hook antigravity <event>` |
+
+Antigravity is the one case that cannot always work: the command prompt cannot start a program from a
+folder whose name contains `& ( ) < > @ ^ | % ; , =` (this includes `Program Files (x86)`). AgentWarden
+then refuses to protect Antigravity and says why, instead of writing an entry that would never run.
+
+### What the dialects do
+
+For each tool the dialect turns a hook message into one of: a shell command, a file read, a file write, a
+file deletion, a web address, a web search, a call to a connected tool (MCP), or "something else". After a
+step it hands over what the AI is about to read. Guard mode decides; the dialect writes the answer.
+
+- AgentWarden never loosens a tool's own permission system. "Go on" is written as "no opinion" in each
+  tool's format, so the tool still asks you where it would have asked anyway.
+- Only Claude Code can put a question to you itself. For the other tools Guard mode asks you and holds the
+  hook meanwhile, then answers "refuse" or "go on". The time limit written into those tools' settings
+  leaves room for that (120 seconds before a step).
+- "Stop if the check fails" (`onFailure`, `failClosed`, the exit-code guard for Copilot) is written only
+  when the **Strict** profile is chosen. Otherwise a broken or missing check must not stop your tool.
+- A message AgentWarden cannot read is never treated as "allowed" where the tool would then act on it:
+  Copilot calls with unreadable arguments are refused, and so is a web fetch that names several addresses
+  at once (AgentWarden checks one address at a time). An address is found whatever stands in front of it
+  (`[https://…`, `see:https://…`, `HTTPS://…`) and is handed to Guard mode whole, including a
+  `user@` part, so that Guard mode judges the real host.
+- A file tool whose message names no file in a place AgentWarden knows is handed to Guard mode as a
+  command with the whole message as its text, not as "a file read of nothing".
+- Searching and listing tools (grep, glob, list directory) are handed over as a read of the folder they
+  look in, so the rules for protected folders apply to them. A tool AgentWarden does not know at all is
+  handed over as "something else": refusing those would stop every planning, to-do and newly added tool.
+- Cursor blocks a step when a hook answers nothing, so Cursor always gets a complete answer. Its Windows
+  wrapper puts a byte order mark in front of the message; the dialect reads it anyway.
+
+### Noticing when protection stops working
+
+The list is worked out fresh each time it is requested. A tool counts as protected only if
+
+- its file holds every one of AgentWarden's entries **exactly as AgentWarden would write them now**
+  (matcher, command, time limit and every other member). An entry that still starts `warden-guard.exe`
+  but has another matcher, a word added after the command or `"async": true` may check nothing, so it is
+  reported as changed and not counted;
+- the program the entries point to exists;
+- no setting of the tool switches hooks off;
+- for Codex: Codex holds an approval for each entry as it is now (see below).
+
+Otherwise the row says "Needs your attention" with the reason and the next step. Three kinds are told
+apart: something that worked and stopped (recorded once as `integration.broken`, not once per look at the
+list), a step only you can take (Codex's approval), and a check that still runs but is out of date (written
+for another profile, or pointing at another copy of AgentWarden). In the last case `level` stays what it
+was, because the tool is still checked.
+
+AgentWarden remembers which tools you protected (`<data>\integrations\protected.txt`). If the entries of
+such a tool are gone without "Remove protection" (the tool rewrote its settings, an old copy of the file
+was put back, or something wanted the check out of the way), the row does not fall back to "Not protected"
+without a word: it says the check is no longer there, and that is recorded as `integration.broken`.
+
+There is no background watcher. A problem is noticed when something asks for the list, which the
+Protection page does while it is open. Another part of the service that wants it noticed sooner can call
+`integrations::list(app)` on a timer.
+
+### Codex's approval
+
+Codex stores an approval per hook in `%USERPROFILE%\.codex\config.toml`, under a name made of the hook
+file, the event and the entry's position, with a hash AgentWarden cannot read back into an entry.
+AgentWarden only reads that file. It counts Codex as approved when there is an approval, not switched
+off, under the exact name of each of its entries. An approval that was already there when AgentWarden
+changed the hook file belongs to what was there before (the old entry, or a hook of your own that had
+that position), so AgentWarden notes it in `<data>\integrations\codex-approvals.txt` and does not count
+it for the new entry. When you approve again, Codex stores a new hash and the row turns to "Protected".
+
+### Files that can switch a check off
+
+Some tools keep the switch for hooks, or the approval, in another file than the hooks themselves:
+Codex's `config.toml`, Copilot's `%USERPROFILE%\.copilot\settings.json` and VS Code's
+`%APPDATA%\Code\User\settings.json`. While such a tool is protected, `managed_paths()` names these
+files too, so Guard mode keeps the tools it checks from changing them. The price: a protected Copilot or
+Codex can then not edit those settings files for you either; you change them yourself.
+
+### API
+
+| Request | Answer |
+|---|---|
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `files`, `skill`, plus `best_level`, `built_from_docs`, `restart_hint` |
+| `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
+| `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
+| `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |
+| `POST /api/integrations/protect` `{ids, skill}` | `[{id, ok, error}]`; without `ids`: every installed tool |
+
+`status` is `protected`, `off`, `not_installed`, `needs_attention` or `not_supported`. `level` is what is in
+effect now: `full`, `partial`, `advice` (only the skill) or `none`; `best_level` is what protecting can
+reach for that tool. `skill` defaults to `true`. Only the dashboard user may change anything.
+
+For other parts of the daemon: `integrations::dialect(id)`, `integrations::hold_seconds(id)` (how long
+Guard mode may hold a tool's hook while it asks you), `integrations::managed_paths()` (the files and
+folders above, for self-protection) and `integrations::list(app)`.
+
+### Events
+
+| Event | When | Details |
+|---|---|---|
+| `integration.protected` | something was written for a tool | `tool_id`, `tool`, `files`, `skill`, `level`, `status`, `next_step`; `failed` if a later file could not be written |
+| `integration.removed` | AgentWarden's entries were taken out | `tool_id`, `tool`, `files`, `skill`; `failed` if a later file could not be changed |
+| `integration.broken` | protection that was set up stopped working | `tool_id`, `tool`, `problem`, `next_step` |
+
+`hz_integrations.rs` turns them into sentences such as "You switched on protection for Gemini CLI:
+AgentWarden now checks what it does before it happens. Some gaps remain; the Protection page lists them."
+
+## Testing
+
+- `cargo test -p wardend integrations::` (82 tests). The dialects are tested with the messages and
+  answers from `docs/dev/tool-facts/`: shell, file write, file read, web, MCP; before and after a step;
+  allow, refuse and ask; both shapes Copilot sends; a byte order mark for Cursor.
+- `integrations/hooktest.rs` compiles a tiny stand-in program, copies it as `warden-guard.exe` into eleven
+  folders with awkward names (spaces, brackets, `&`, `'`, a curly `’`, `;`, `$`, non-ASCII letters) and runs each tool's
+  exact command under the shell that tool uses, hidden: directly, Windows PowerShell with each tool's
+  arguments and suffix, Cursor's wrapper, and the command prompt. It checks that the program started, got
+  the message byte for byte, and that its answer and exit code came back. This is how the `; , =` problem
+  with the command prompt was found.
+- `integrations/tests.rs` protects and unprotects every tool in a made-up home folder and compares the
+  files byte for byte. No test reads your real home folder.
+- `node tests/integrations-e2e.mjs <data dir> <port> <home dir>` (66 checks) talks to a running test
+  daemon that was started with `WARDEN_HOME=<home dir>` and a stand-in `warden-guard.exe` next to it:
+  preview, protect and remove byte for byte, a changed entry, a check that vanished, Codex's approvals, a
+  change of profile, a failure halfway, damaged and oversized files, protect all. It stops before it
+  changes anything if the daemon does not work in that folder.
+- All tests, and any manual run, use `WARDEN_HOME` pointing at a temporary folder. The code takes every
+  path from `guard::home()`.
+
+## Limits (honest)
+
+- **Hooks are a courtesy of the tool.** A tool decides when to run its hooks. Each tool has situations
+  where it runs none (an untrusted folder, a special mode, a setting in a project). Those are listed per
+  tool on the page. Hook-based protection is weaker than a sandbox.
+- **If the check fails, most tools go on.** A missing program, a crash or a time-out lets the step through,
+  except in the Strict profile, and Gemini CLI and Antigravity have no "stop instead" setting at all.
+- **Only Claude Code was tried with the real program**, and only that its entries start the check program
+  (Claude Code 2.1.337, settings folder in a temporary place, provider replaced by a mock). All other
+  formats come from documentation. They may be wrong in details, and tools change their formats.
+- **PowerShell 7 was not tested.** This PC has Windows PowerShell 5.1 only. With PowerShell 5.1, Cursor's
+  wrapper garbles non-ASCII letters in the message before AgentWarden sees it. A file or folder whose
+  name has such letters (ü, é, 日本) is then checked under the garbled name, and a rule for it may not match.
+- **A missing check program can stop Cursor.** Cursor allows one command only in a hook, so AgentWarden
+  cannot wrap it in "if the program is there". See "How to use it" for the way out.
+- **Moved settings folders are not found.** `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
+  `GEMINI_CLI_HOME` and `GROK_HOME` are not followed. Project-level settings files are never written.
+- **Codex needs you.** Its hooks do nothing until you approve them in Codex, and again after each change.
+  AgentWarden reads that an approval exists under the right name, not what was approved. If you move or
+  delete a hook of your own in Codex's file so that AgentWarden's entry takes over its position, an
+  approval given for your hook can be taken for AgentWarden's; Codex itself will then say the hook needs
+  review.
+- **A newer Claude Code can ask for one more entry.** After an update that adds an event AgentWarden uses,
+  the row says part of the check is missing until you click Protect again.
+- **The files AgentWarden remembers things in are ordinary files** in its data folder. Whoever can change
+  them can make a vanished check look like "Not protected" again.
+- **Antigravity cannot be protected** when AgentWarden is installed in a folder with `& ( ) < > @ ^ | % ; , =`
+  in its name.
+- **After a step, AgentWarden can warn but usually not take back.** What a tool already showed the AI
+  can be replaced only where the tool allows it.
+- **Drift is noticed on request,** not the moment it happens, and what was done to the tool in the
+  meantime is not known.
+- **The check program itself is part of Guard mode.** Until it is installed next to `wardend.exe`,
+  "Protect" refuses with a message, because an entry that points at nothing would protect nothing.
+- **ChatGPT and ordinary Claude desktop chats** run on their makers' servers and have no hooks. They are
+  listed as not supported.
