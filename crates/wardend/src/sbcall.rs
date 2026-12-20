@@ -56,7 +56,8 @@ pub(crate) fn refuse_if_closed(app: &AppRef, sb: &Arc<Sandbox>, area: &str, sub:
         ("mcp", "check") => true,
         _ => false,
     };
-    if !decision || crate::testlab::is_lab(&sb.id) {
+    // [lockdown] the emergency stop holds for a security test's sandbox too
+    if !decision || (crate::testlab::is_lab(&sb.id) && !crate::lockdown::holds(sb)) {
         return None;
     }
     // Only Claude Code sandboxes use the hook; for any other kind the feature module answers

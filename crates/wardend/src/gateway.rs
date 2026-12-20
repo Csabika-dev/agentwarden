@@ -942,6 +942,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         block(format!("endpoint {method} {path} could not be forwarded unchanged"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
     };
+    // [lockdown] the emergency stop cuts AI access without changing the sandbox's settings
+    if crate::lockdown::holds(&sb) {
+        block("lockdown is on: AI access is cut for every sandbox".into(), Severity::Low);
+        return err(StatusCode::FORBIDDEN, "permission_error", "AgentWarden lockdown is on: AI access is cut until the user ends it");
+    }
     if !policy.enabled || revoked {
         block("AI API access is disabled for this sandbox".into(), Severity::Low);
         return err(StatusCode::FORBIDDEN, "permission_error", "AI API access is disabled for this sandbox");
