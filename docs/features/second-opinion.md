@@ -248,7 +248,7 @@ the review never waits long:
 
 December 20, 2026, on this PC with `gemma4:12b` in Ollama, while about ten other builds were running. 12
 requests in total, the last with `keep_alive: 0`. The requests were the exact ones the product builds
-(printed by the test `print_questions`) and sent by hand, because Guard mode is not merged yet.
+(printed by the test `print_questions`) and sent by hand, before Guard mode was wired in.
 
 | | Time |
 |---|---|
@@ -330,9 +330,10 @@ What follows from it:
 
 ## Limits (honest)
 
-- **Guard mode is not merged yet, so nothing calls `second_opinion` in this tree.** No real AI tool's
-  question has carried a second opinion so far. What is tested is the function itself, with a mock model,
-  and the exact requests by hand against a real model.
+- **Guard mode calls `second_opinion` when it is about to ask**, with the time left before the tool's
+  own hook limit. In `tests/guard-e2e.mjs` (section 14) a real Claude Code question carried a note and a
+  refusal came through, against `tests/mock-ollama.mjs`; no real model was used there. With a real
+  model it was tested by hand only, with the exact requests.
 - **Speed.** On this PC, under load, a loaded `gemma4:12b` took 4.7 to 7.4 seconds of the 8 it gets. On a
   slower PC, or with a larger model, most reviews will run out of time; the page then says so. A smaller
   model is faster and less careful.

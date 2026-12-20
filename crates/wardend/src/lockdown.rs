@@ -345,6 +345,7 @@ pub fn begin(app: &AppRef, by: &str) -> Value {
                 crate::approvals::cancel_for(&app, id, DENIED_WHY);
                 crate::asks::cancel_for(&app, id, DENIED_WHY);
             }
+            crate::guard::lockdown_began(&app, DENIED_WHY);
             let n: usize = waiting.values().sum();
             run.finish(QUESTIONS.into(), Step { name: "questions", sandbox: None, outcome: None, ok: true, ms: 0, us: 0, note: format!("{n} waiting question{} answered \"no\".", if n == 1 { " was" } else { "s were" }), count: n });
         });

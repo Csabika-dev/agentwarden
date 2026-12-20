@@ -227,7 +227,6 @@ fn worth_asking(task: &str) -> bool {
 
 /// Starts working out what `task` normally needs (in the background). Cheap to call; does
 /// nothing when local AI is off.
-#[allow(dead_code)] // called by Guard mode (guard/)
 pub fn expect_in_background(app: &AppRef, session_key: &str, task: &str) {
     let cfg = config(&app.data);
     if !cfg.enabled || cfg.model.is_empty() || !worth_asking(task) {
@@ -264,7 +263,6 @@ async fn answer(app: AppRef, number: u64, key: String, model: String, task: Stri
 }
 
 /// The expectation for a session, once it is ready.
-#[allow(dead_code)] // called by Guard mode (guard/)
 pub fn expectation(session_key: &str) -> Option<Expectation> {
     LocalAi::global().expectation(session_key)
 }

@@ -134,6 +134,8 @@ sandbox's records, and an alert about a falling score would lower the score agai
 - **While the scores are not known**, right after a start or when the audit log cannot
   be read, the two routes answer 503 with a plain sentence instead of an empty list, and
   `is_risky` answers yes for everything: not knowing may only make Guard mode ask more.
+  Guard mode's question then says that the scores are not known yet
+  (`crate::trust::scores_known`), not that the tool caused problems.
   If reading fails, the daemon writes the cause to its console and tries again every
   10 seconds.
 - **A wrong PC clock.** Time in the scores never runs backwards. If the PC's clock is set
@@ -192,7 +194,8 @@ servers that are no longer in their sandbox's settings are not listed.
   `details.session` and `details.tool_id`; `guard.check` with `result` `blocked` (a rule
   stopped it, `details.findings[].category` says what) or `denied`. A `denied` check
   counts as your "no" only when `details.decided_by` is `user` or `you`; any other value
-  (nobody answered in time) costs nothing. `guard.injection`; `guard.session`. Every
+  (nobody answered in time) costs nothing. A check with `decided_by: "lockdown"` costs
+  nothing either: lockdown is the person's own switch. `guard.injection`; `guard.session`. Every
   `guard.check` counts as one checked action. A guard record that names no session is
   not scored.
 - The analyst rules whose alerts take no points are a fixed list in

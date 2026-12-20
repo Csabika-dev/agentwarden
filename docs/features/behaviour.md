@@ -276,6 +276,7 @@ change something (tested).
   which folders can be reached; the security analyst's rules stay the only source of sandbox
   alerts), rules about bursts of new programs, learning per website, a list of recent unusual
   actions on the card, an on/off switch.
-- Until Guard core is merged nothing calls the adviser and nothing writes the records the learner
-  reads: this part was tested by calling the adviser the way Guard core will, and by feeding it
-  records shaped as the event brief's contract says.
+- Guard core now calls the adviser and writes the records the learner reads (a yes carries
+  `decided_by: "you"`, `asked` and `advice`). The adviser needs five sessions over two days of
+  history before it asks, so `tests/guard-e2e.mjs` does not reach it with the real Claude Code:
+  this part is tested by calling the adviser and by feeding it records.

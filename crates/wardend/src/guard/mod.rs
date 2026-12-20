@@ -41,13 +41,11 @@ pub fn home() -> PathBuf {
 }
 
 /// `%APPDATA%` of [`home`].
-#[allow(dead_code)] // for `integrations`
 pub fn appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Roaming") } else { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming")) }
 }
 
 /// `%LOCALAPPDATA%` of [`home`].
-#[allow(dead_code)] // for `integrations`
 pub fn local_appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Local") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local")) }
 }
@@ -135,6 +133,34 @@ pub fn start(app: &AppRef, port: u16) {
             hook::take_in_offline_log(&app);
         }
     });
+}
+
+/// Guard mode's settings as Guard core uses them, for the parts that follow them. An error
+/// when the person's settings file could not be used: then the standard ones are in use, and
+/// a part that keeps its own copy should keep what it had rather than loosen anything.
+pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String> {
+    let g = store::of(app);
+    if g.settings_unusable() {
+        return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
+    }
+    Ok(g.config())
+}
+
+#[cfg(test)]
+pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
+    store::of(app).set_config(app, cfg).unwrap();
+}
+
+/// Something in AgentWarden failed (a panic) while an action was checked: that action may
+/// have gone ahead without every check, so it is recorded and shown on the light.
+pub fn failed(app: &AppRef, part: &'static str) {
+    store::of(app).failed(app, part);
+}
+
+/// Lockdown started: a pause ends, every yes the person gave in a Guard session is taken
+/// back, and the questions AgentWarden is asking for a tool are answered no.
+pub fn lockdown_began(app: &AppRef, why: &str) {
+    store::of(app).take_back_yeses(app, why);
 }
 
 /// What the local AI expects a task to need; see `localai`.

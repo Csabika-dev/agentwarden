@@ -61,7 +61,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    means no.
 4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
    stopped except attempts on AgentWarden itself, everything is still recorded,
-   and the pause ends by itself, also if the PC restarts in between.
+   and the pause ends by itself, also if the PC restarts in between. Lockdown
+  ends a pause for good.
 5. **Sessions** shows each session of a tool: what it was asked to do, what it
    did, what was asked about or blocked, and the files it changed. *Put back*
    returns a file to how it was before the session touched it. AgentWarden keeps
@@ -109,7 +110,10 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   leads to your keys or to AgentWarden's files is judged as that file. A search
   is judged by the folder it looks through and the file pattern it is given.
 - **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
-  async runtime or HTTP library. It reads the tool's message (up to 16 MB),
+  async runtime or HTTP library. It reads the tool's message (up to 16 MB; an
+  action whose message is larger is refused, and a result that large is noted
+  as not checked for hidden instructions; a message nested deeper than 64
+  levels is passed on with the deep part as text, so it is still checked),
   reads its token from `<data>\secrets\guard.token`, posts to the daemon and
   prints the answer. It finds the daemon through `warden-guard.json` next to
   itself, which the daemon writes at every start (data folder, port, process
@@ -121,7 +125,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   goes ahead without an answer leaves a line in `guard\offline.jsonl`, which the
   daemon takes in and reports (`guard.missed`). It is a console program on
   purpose: tools that start hooks through a shell wait only for console
-  programs. Tools start hooks hidden, so no window shows.
+  programs. Tools start hooks hidden, so no window shows. Its test variables
+  (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
+  builds: an AI tool passes the project's environment on to its hooks.
 - **Allow means "no opinion"**: AgentWarden never tells a tool to skip its own
   permission question.
 - **Questions.** `{stdout, stderr, exit}` is the usual answer of `/guard/hook`.
@@ -153,6 +159,54 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
   can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+  Until the trust scores are known (shortly after a start) every action that
+  would go ahead is asked about, and the question says so.
+- **A part that fails** (an adviser, security memory, the local AI's
+  expectation, or Guard core itself panicking) is recorded once
+  (`guard.config` problem `failed`) and turns Guard mode's light yellow until
+  AgentWarden restarts; the tool goes on with what the fixed rules said.
+- **The other parts' opinions** (`crate::advise`). The first message of a
+  session tells every adviser (security memory, the supply chain check, what is
+  normal in the project, the network view, lockdown, the second opinion) before
+  anything of the session is recorded. Before each action they get the fixed
+  rules' assessment, with its findings also where the profile allows them; the
+  strictest answer wins, and it is never looser than the fixed rules. After an
+  action that really ran (not one that was asked about, refused or failed) they
+  are told what it did. A *yes* the person gives is remembered for that session
+  by each adviser's own key and passed back, so the same reason is not asked
+  again; a *block* is never quieted. A yes covers only the reasons the question
+  showed (not the ones behind "and N more"), is taken in only once the files
+  were copied, and is forgotten when the session ends and is resumed. A
+  session without an id keeps no yes. Calls that arrive together at the start
+  of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
+  background: an action that a tainted session would be asked about waits for
+  it once, at most half a second.
+- **One question per action**, with every reason on it: what an adviser blocks,
+  what the fixed rules found, a tainted session, what the advisers ask about,
+  and Guard core's own reasons. Three at most, then "and N more". When asking,
+  the second opinion (if it is on and there is time left before the tool's own
+  limit) can add a line or refuse; a refusal gives the model its fixed sentence.
+- **Lockdown** (the person's emergency stop) refuses everything but reading, also
+  during a pause and also when the daemon cannot be reached (the hook program
+  reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
+  person `FOR_USER`. Lockdown takes back the yeses of every session, answers
+  open questions *no* and ends a pause. Lockdown that starts while an action's
+  files are being copied still refuses it. What the fixed rules block anyway is
+  recorded as `rule`, not `lockdown`. A refusal by lockdown does not count against a tool's
+  trust score, nor as "blocked" in the incident report.
+- **A web search** is a web action (it sends the question to another computer),
+  not a search in files. It is recorded as kind `search`; hidden instructions
+  in its results are recorded with source `search` and no address (the results
+  come from many sites).
+- **Records** (`decided_by`): `rule`, `you` (the person, in AgentWarden or with a
+  `yes` in the tool, which carries `asked` = the question's record), `tool`
+  (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
+  `paused`, `off`, `copy_slow` (the copy took longer than the tool waits). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  `advice` (source and key of each adviser's opinion) and `lab` when true.
+  `guard.injection` carries `source` (`file`, `web`, `search` or the action
+  kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
+  passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
+  (`memory` when only security memory's warning was cleared).
 
 API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
@@ -177,7 +231,13 @@ went ahead unchecked).
   put back; with the daemon stopped the hook does what "when off" says and the
   daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
   stand-in that stops answering) gets a refusal for the action it was asking
-  about; and it measures the hook program's own time.
+  about; and it measures the hook program's own time (200 calls). It then shows
+  the other parts through the real hook: security memory's warning about the
+  project, a private address, a question AgentWarden asks itself (in bypass
+  mode, answered on the dashboard) that is not asked again after a yes, a
+  project marked not trusted, trust and the incident report, lockdown (also with
+  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, and a
+  calm session at the end. `AW_E2E_PORT` picks another port than 7891.
 
 ## Honest limits
 
@@ -228,9 +288,11 @@ went ahead unchecked).
   a deleted folder are copied. Copies are short-lived (the 20 newest sessions
   with copies, 200 sessions in all): many short or scripted sessions push out
   older ones. There is no check for free disk space; a copy that fails is
-  listed as "no copy". Copying waits for at most two minutes (files that a
-  cloud folder has to download first can take longer); after that Claude Code
-  is told no, and other tools get a refusal by exit code. Copies are a
+  listed as "no copy". Copying waits no longer than the tool waits for its
+  hook (20 seconds for Claude Code; files that a cloud folder has to download
+  first can take longer); after that the action is refused (`copy_slow`).
+  Files on a network drive or share are not copied and their paths are not
+  followed: looking at them would make Windows contact that computer. Copies are a
   convenience, not a backup: keep using git, File History or your cloud folder.
 - **What is hidden in the records** is found by patterns (common key shapes,
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords

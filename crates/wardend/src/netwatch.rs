@@ -11,7 +11,7 @@
 //!
 //! Only flagged connections go to the audit log (`netwatch.flagged`), each at most once a day.
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use warden_core::audit::Filter;
 use warden_core::event::{Draft, Event, Severity};
-use warden_core::guard::{Action, ActionKind, Assessment, GuardConfig};
+use warden_core::guard::{Action, ActionKind, Assessment};
 use warden_core::netwatch::{self as core, AgentKind, Book, Concern, Flag, Flagged, Mention, Place, Seen, Settings, Sight, Snapshot, Target, What};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
@@ -130,16 +130,11 @@ fn current() -> Option<Arc<Watch>> {
     WATCH.read().unwrap().clone()
 }
 
-/// The strict profile and the trusted sites, from Guard mode's settings file. No file: the
-/// defaults. A file that cannot be read or understood is an error, and the caller keeps
-/// what it had: a locked or damaged file must not quietly switch the strict profile off.
-fn guard_settings(data: &Path) -> Result<(bool, Vec<String>), String> {
-    let text = match std::fs::read_to_string(data.join("guard.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, vec![])),
-        Err(e) => return Err(e.to_string()),
-    };
-    let cfg: GuardConfig = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+/// The strict profile and the trusted sites, as Guard core uses them. Settings it could not
+/// use are an error, and the caller keeps what it had: a damaged file must not quietly
+/// switch the strict profile off.
+fn guard_settings(app: &AppRef) -> Result<(bool, Vec<String>), String> {
+    let cfg = crate::guard::settings(app)?;
     Ok((cfg.profile == "strict", cfg.trusted_sites))
 }
 
@@ -155,18 +150,35 @@ impl Watch {
         let mut book: Book = crate::follow::load(app, &file);
         book.prune(&warden_core::now_rfc3339());
         let own_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
-        let settings = guard_settings(&app.data);
+        let settings = guard_settings(app);
         let status = Status { settings_error: settings.clone().err(), ..Default::default() };
         let (strict, trusted) = settings.unwrap_or_default();
         let inner = Inner { book, dirty: false, last_save: None, settings: Settings { strict, trusted, own_ports: vec![] }, live: core::Live::new(), status, hour: (Instant::now(), HashMap::new()) };
         Watch { file, me: std::process::id(), own_dir, inner: Mutex::new(inner) }
     }
 
+    fn save_now(&self) {
+        let book = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.dirty {
+                return;
+            }
+            g.book.prune(&warden_core::now_rfc3339());
+            g.dirty = false;
+            g.last_save = Some(Instant::now());
+            g.book.clone()
+        };
+        if let Err(e) = crate::follow::save(&self.file, &book) {
+            self.inner.lock().unwrap().dirty = true;
+            eprintln!("netwatch: the list could not be saved at shutdown: {e:#}");
+        }
+    }
+
     /// One look at the computer. Runs on a blocking thread: it reads the connection table,
     /// the process list and two small files.
     fn look(&self, app: &AppRef) {
         let started = Instant::now();
-        let settings = guard_settings(&app.data);
+        let settings = guard_settings(app);
         let snap = warden_platform::netstat::snapshot();
         self.take_in(app, snap, settings, started);
     }
@@ -339,6 +351,17 @@ impl Watch {
 
     /// Before an action of a tool outside the sandbox: remembers the sites it names and says
     /// whether the person should be asked first. Memory only.
+    /// [`Self::before`] with Guard core's settings as they are now: a profile the person just
+    /// chose applies to the next action, not only after the next look.
+    fn before_now(&self, app: &AppRef, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
+        if let Ok((strict, trusted)) = guard_settings(app) {
+            let mut g = self.inner.lock().unwrap();
+            g.settings.strict = strict;
+            g.settings.trusted = trusted;
+        }
+        self.before(tool, targets, mention)
+    }
+
     fn before(&self, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
         let now = warden_core::now_rfc3339();
         let tool = tool_id(tool);
@@ -450,12 +473,15 @@ impl Adviser for NetAdviser {
         "netwatch"
     }
 
-    fn advise(&self, _app: &AppRef, s: &SessionView, a: &Action, _fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, _fixed: &Assessment) -> Option<Advice> {
         // A sandbox has no way out but the proxy, which refuses these addresses itself.
         if s.origin != Origin::Guard {
             return None;
         }
         let (targets, mention) = match &a.kind {
+            // A tool's web search arrives as Web with its question as the "address": words
+            // are not a computer to contact.
+            ActionKind::Web { url } if !url.contains("://") && (url.contains(char::is_whitespace) || !url.contains(['.', ':'])) => return None,
             ActionKind::Web { url } => (core::targets_in_url(url), Mention::Contact),
             ActionKind::Shell { command } => (core::targets_in_text(command), Mention::Named),
             ActionKind::Mcp { arguments, .. } => (core::targets_in_text(arguments), Mention::Named),
@@ -464,12 +490,20 @@ impl Adviser for NetAdviser {
         if targets.is_empty() {
             return None;
         }
-        let c = self.0.before(&s.tool_id, &targets, mention)?;
+        let c = self.0.before_now(app, &s.tool_id, &targets, mention)?;
         Some(Advice { source: "netwatch", floor: c.floor, reason: c.reason, key: c.key, evidence_seq: vec![] })
     }
 }
 
 /// Starts this part's background work and registers its adviser (see `crate::advise`).
+/// On a clean shutdown: what was learned since the last save is kept, not lost with the
+/// daemon (saves happen at most every `SAVE_EVERY` while it runs).
+pub fn save_now() {
+    if let Some(w) = current() {
+        w.save_now();
+    }
+}
+
 pub fn start(app: &AppRef) {
     let watch = Arc::new(Watch::load(app));
     *WATCH.write().unwrap() = Some(watch.clone());
@@ -605,32 +639,44 @@ mod tests {
         let router = vec![Target { host: "192.168.1.1".into(), port: Some(80) }];
         let nas = vec![Target { host: "192.168.1.20".into(), port: Some(445) }];
         assert_eq!(before(&router), None, "casual: quiet");
-        std::fs::write(app.data.join("guard.json"), r#"{"profile":"strict","trusted_sites":["192.168.1.20"]}"#).unwrap();
+        // Guard core's settings, not a second read of guard.json.
+        let set = |cfg: &str| crate::guard::set_config_for_test(&app, serde_json::from_str(cfg).unwrap());
+        set(r#"{"profile":"strict","trusted_sites":["192.168.1.20"]}"#);
         watch.look(&app);
         let c = before(&router).expect("strict: ask");
         assert_eq!((c.flag, c.floor), (Flag::LocalDevice, Rule::Ask));
         assert_eq!(before(&nas), None, "a trusted address is quiet");
-
-        // A settings file that cannot be understood (damaged, or caught half-written) does not
-        // switch strict off: the last settings that could be read stay, and the page says so.
+        // What is on disk later does not change it: Guard core reads the file once.
         std::fs::write(app.data.join("guard.json"), "{ not json").unwrap();
         watch.look(&app);
         assert!(before(&router).is_some(), "still strict");
-        assert_eq!(before(&nas), None, "still trusted");
-        assert!(watch.status()["guard_settings_error"].is_string());
-        let problems = watch.agents(&app)["problems"].to_string();
-        assert!(problems.contains("Guard mode's settings could not be read"), "{problems}");
-        // Nor does it at the start, where there is nothing to keep: then the defaults apply and it is said.
-        assert!(Watch::load(&app).status()["guard_settings_error"].is_string());
+        assert!(watch.status()["guard_settings_error"].is_null());
 
-        std::fs::write(app.data.join("guard.json"), r#"{"profile":"developer"}"#).unwrap();
+        set(r#"{"profile":"developer"}"#);
         watch.look(&app);
         assert_eq!(before(&router), None, "developer: quiet again");
-        assert!(watch.status()["guard_settings_error"].is_null() && !watch.agents(&app)["problems"].to_string().contains("settings"));
+        // A profile just chosen applies to the next action, without waiting for a look.
+        set(r#"{"profile":"strict"}"#);
+        assert!(watch.before_now(&app, "claude-code", &router, Mention::Contact).is_some(), "strict at once");
+        set(r#"{"profile":"developer"}"#);
+        assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact), None);
+
+        // Settings Guard core could not use are said, and the defaults apply until they are saved.
+        let damaged = crate::api::test_app_for("netwatch-damaged");
+        std::fs::write(damaged.data.join("guard.json"), "{ not json").unwrap();
+        let w = Watch::load(&damaged);
+        assert!(w.status()["guard_settings_error"].is_string());
+        let problems = w.agents(&damaged)["problems"].to_string();
+        assert!(problems.contains("Guard mode's settings could not be read"), "{problems}");
+        crate::guard::set_config_for_test(&damaged, serde_json::from_str(r#"{"profile":"strict"}"#).unwrap());
+        w.look(&damaged);
+        assert!(w.status()["guard_settings_error"].is_null() && !w.agents(&damaged)["problems"].to_string().contains("settings"));
+        assert!(w.before("claude-code", &router, Mention::Contact).is_some(), "the saved settings are used");
+        let _ = std::fs::remove_dir_all(&damaged.data);
         // No settings file at all is not an error: Guard mode was never set up.
-        std::fs::remove_file(app.data.join("guard.json")).unwrap();
-        watch.look(&app);
-        assert!(watch.status()["guard_settings_error"].is_null());
+        let fresh = crate::api::test_app_for("netwatch-fresh");
+        assert!(Watch::load(&fresh).status()["guard_settings_error"].is_null());
+        let _ = std::fs::remove_dir_all(&fresh.data);
         assert!(before(&[Target { host: "169.254.169.254".into(), port: None }]).is_some(), "the metadata address asks in every profile");
 
         // Only a known tool gets a list. Whatever else a hook message claims to be shares one.
@@ -808,6 +854,11 @@ mod tests {
         watch.take_in(&app, Ok(snapshot_of("codex.exe", &[("140.82.112.4", 443)])), ok(), Instant::now());
         assert_eq!(watch.agents(&app)["problems"], json!([]));
         assert!(watch.file.is_file());
+        // What came after the last save is written at a clean shutdown, not only every SAVE_EVERY.
+        watch.take_in(&app, Ok(snapshot_of("codex.exe", &[("140.82.112.5", 443)])), ok(), Instant::now());
+        assert!(!std::fs::read_to_string(&watch.file).unwrap().contains("140.82.112.5"), "not saved yet");
+        watch.save_now();
+        assert!(std::fs::read_to_string(&watch.file).unwrap().contains("140.82.112.5"));
 
         // A look that never comes back cannot say so itself. The age of the last one tells.
         if let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(120)) {

@@ -80,8 +80,14 @@ While lockdown is on:
 - **Guard mode** refuses every action of a protected AI tool except reading files and searching
   in them, where the normal rules would allow that anyway. An action AgentWarden does not
   recognise is refused. The tool's model is told: lockdown is on, do not try another way, stop
-  and tell the person. (`crate::advise` adviser "lockdown", floor Block.) This reaches a tool
-  only through Guard mode's hook: see "Not wired in yet" below.
+  and tell the person. (`crate::advise` adviser "lockdown", floor Block.) This holds during a
+  Guard mode pause too, and when the daemon cannot be reached: the hook program then reads the
+  lockdown file itself. The yeses a person gave in Guard sessions are taken back, open Guard
+  questions are answered "no", and a Guard mode pause ends (`guard.resumed` with `by:
+  "lockdown"`); ending lockdown does not start it again. An action whose files were still being
+  copied when lockdown started is refused too. What the fixed rules block anyway is recorded as
+  their block (`decided_by: "rule"`), so it still counts against the tool. A refusal by lockdown does not lower the tool's trust score and
+  is not listed as "blocked" in the incident report (the summary says how many were refused).
 - **Every decision a sandbox asks for is "no"**: the agent's own tool calls (its hook) and the
   calls of its MCP tools, also in a sandbox that a security test started.
 - **The dashboard** can only do what makes things safer. Allowed: every `GET`,
@@ -164,18 +170,17 @@ The notice is already shown above every page by `ui-lockdown.js` itself.
 `window.AW.lockdown.banner()` returns it only where that was not possible, and null otherwise,
 so placing it never shows the notice twice.
 
-### Not wired in yet
+### Wired into Guard mode
 
-Lockdown is built against the contract of Guard mode, which another part builds. Until that
-part calls the adviser, lockdown stops **sandboxes only**:
-
-- The daemon's answer to `POST /guard/hook` must come from `crate::advise::advise` (the
-  lockdown adviser is registered there and tested through it), and must give the model
-  `FOR_MODEL` and the person `FOR_USER`.
-- The hook program must call `is_on` and `allows` when it cannot reach the daemon.
-- The dashboard takes the number of protected tools from `GET /api/guard/state` (`protected`).
-  While that list is empty it says "No AI tool outside a sandbox is protected by AgentWarden,
-  so lockdown stops sandboxes only".
+- The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
+  refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
+- The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
+  its own format; other tools get exit code 2 with `FOR_MODEL`).
+- `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
+  `protected` is empty the dashboard says "No AI tool outside a sandbox is protected by
+  AgentWarden, so lockdown stops sandboxes only".
+- Tested with the real Claude Code in `tests/guard-e2e.mjs` (section 13), also with the daemon
+  stopped.
 
 The check before a release: with lockdown on, `POST /guard/hook` with a `PreToolUse` event for
 a `Bash` command must answer with a refusal whose text contains `FOR_MODEL`.

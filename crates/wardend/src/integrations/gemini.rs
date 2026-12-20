@@ -120,10 +120,10 @@ fn kind(p: &Value) -> Result<ActionKind, &'static str> {
         // The addresses are part of a sentence ("summarise https://…").
         "web_fetch" => match urls(text(input, &["prompt", "url"])).as_slice() {
             [url] => ActionKind::Web { url: url.clone() },
-            [] => ActionKind::Search { query: text(input, &["prompt"]).into() },
+            [] => ActionKind::Web { url: text(input, &["prompt"]).into() },
             _ => return Err(ONE_ADDRESS),
         },
-        "google_web_search" => ActionKind::Search { query: text(input, &["query"]).into() },
+        "google_web_search" => ActionKind::Web { url: text(input, &["query"]).into() },
         name => match name.strip_prefix("mcp_") {
             Some(rest) => {
                 let (server, tool) = rest.split_once('_').unwrap_or((rest, ""));
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(before(D, "BeforeTool", &call("read_file", json!({ "file_path": "C:\\Users\\me\\.ssh\\id_rsa" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh\\id_rsa".into()] });
         assert_eq!(before(D, "BeforeTool", &call("read_many_files", json!({ "include": ["src/**", ".env"], "exclude": [] }))).kind, ActionKind::Read { paths: vec!["src/**".into(), ".env".into()] });
         assert_eq!(before(D, "BeforeTool", &call("web_fetch", json!({ "prompt": "Summarise https://example.com/page please" }))).kind, ActionKind::Web { url: "https://example.com/page".into() });
-        assert_eq!(before(D, "BeforeTool", &call("google_web_search", json!({ "query": "rust serde" }))).kind, ActionKind::Search { query: "rust serde".into() });
+        assert_eq!(before(D, "BeforeTool", &call("google_web_search", json!({ "query": "rust serde" }))).kind, ActionKind::Web { url: "rust serde".into() });
 
         let mut mcp = call("mcp_github_create_issue", json!({ "title": "x" }));
         mcp["mcp_context"] = json!({ "server_name": "github", "tool_name": "create_issue", "command": "npx", "args": [] });
