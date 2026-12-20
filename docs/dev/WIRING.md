@@ -151,7 +151,7 @@ done: check the code before acting on one.
 - Casual still allows deletes below 'dangerous', including unknown recursive targets and `git reset --hard`, as the brief's casual profile says.
 - With the default `when_off: allow`, an action goes ahead unchecked when the daemon is off or silent for 5 seconds. It is now counted and shown, not prevented.
 - If `guard.json` cannot be read while the daemon is off, the hook program allows.
-- Copies: 300 files per deleted folder; 20 sessions with copies and 200 sessions in all; no free-space check; rebuildable folders inside the project are not copied; a copy slower than two minutes ends in a refusal.
+- Copies: 300 files per deleted folder; 20 sessions with copies and 200 sessions in all; no free-space check; rebuildable folders inside the project are not copied; a copy slower than the tool's hook limit (20 s for Claude Code) ends in a refusal (`decided_by: "copy_slow"`). Wiring pass: files on a network drive or share are not copied.
 - Secrets in records are hidden by pattern; an unusual form stays as typed in the local audit log and session file.
 - The unit tests leave `wardend-g-*` folders in %TEMP% (249 at the end) because the shared test utility never removes them. I did not delete them: I cannot tell mine from other engineers' running tests.
 - The e2e daemon writes `warden-guard.json` into the shared target folder's `debug` directory, as before; it now names a stopped daemon until the next start rewrites it.
@@ -358,7 +358,7 @@ done: check the code before acting on one.
 
 **To wire in or still missing**
 
-- Guard core (part G) must call crate::advise::advise(app, session_view, action, fixed_assessment, quiet) in the /guard/hook handler before answering. Until then the netwatch adviser is registered (netwatch::start, already called in crates/wardend/src/main.rs) but never asked, and nothing appears under 'Sites it named before acting'. The quiet callback must honour the keys net:<address> and net:own:<port> for source 'netwatch'.
+- Guard core (part G) must call crate::advise::advise(app, session_view, action, fixed_assessment, quiet) in the /guard/hook handler before answering. Until then the netwatch adviser is registered (netwatch::start, already called in crates/wardend/src/main.rs) but never asked, and nothing appears under 'Sites it named before acting'. The quiet callback must honour the keys net:<address> and net:own:<port> for source 'netwatch'. Wiring pass: done; an action naming several flagged addresses now has one key joining them all with '+', and netwatch reads Guard core's settings before each action, so a profile just chosen applies at once.
 - Guard core may replace the direct read of <data>\guard.json in guard_settings() in crates/wardend/src/netwatch.rs with its own in-memory settings (profile == "strict", trusted_sites). The function must keep returning an error, not defaults, when the settings cannot be read.
 - Any new helper program that runs under an AI tool and talks to the daemon must be added to OWN_PROGRAMS in crates/warden-core/src/netwatch.rs. warden-guard.exe and warden-tray.exe are already in the list by their planned names; if the real file names differ, change them there, or their connections show as 'AgentWarden's own port' under the tool.
 - The Protection page may show AW.netwatch.card() from crates/wardend/static/ui-netwatch.js. It returns null when nothing stands out, and AW.netwatch.page() opens the Connections page. Nothing calls it yet.

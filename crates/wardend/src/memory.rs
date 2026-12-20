@@ -807,8 +807,6 @@ impl Memory {
     }
 }
 
-// Reached only through `crate::advise`, which nothing calls until Guard core (part G) is merged.
-#[allow(dead_code)]
 impl Adviser for Memory {
     fn name(&self) -> &'static str {
         "memory"
@@ -867,14 +865,17 @@ impl Adviser for Memory {
 /// moment after the first message; see [`session_checked`]) and when nothing is remembered.
 /// `effect == Taint` and `!cleared`: start the session tainted with reason "memory" and
 /// show `plain`.
-#[allow(dead_code)] // called by Guard core (part G) once it is merged
 pub fn session_hit(app: &AppRef, session_key: &str) -> Option<Hit> {
     shared(app)?.session(session_key).0
 }
 
+/// For Guard core: whether security memory runs in this daemon (else nothing is looked up).
+pub fn is_running(app: &AppRef) -> bool {
+    shared(app).is_some()
+}
+
 /// For Guard core: whether the look-up behind [`session_hit`] has finished for this
 /// session, so that "nothing remembered" can be told from "not known yet".
-#[allow(dead_code)] // called by Guard core (part G) once it is merged
 pub fn session_checked(app: &AppRef, session_key: &str) -> bool {
     shared(app).is_some_and(|sh| sh.sessions.lock().unwrap().map.get(session_key).is_some_and(|s| s.check == Check::Done))
 }

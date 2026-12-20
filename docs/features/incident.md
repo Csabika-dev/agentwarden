@@ -56,6 +56,11 @@ screen, and prints cleanly: plain colours, the technical record on a new page, n
     and resume events in force during the session (`guard.paused`, `guard.resumed`).
 - Sentences come from the same plain-language descriptions as the activity feed
   (`warden_core::humanize`). Guard events are written by the Guard core (part G).
+- In a Guard report, "needed your answer" counts each question once (`decided_by` `tool`,
+  `you` or `no_answer`; a yes given in the tool comes later with `asked` and is not counted
+  again; older records say `user`). What lockdown refused is not listed as blocked and does not
+  make the report "something needs a look": the summary says how many actions were refused
+  while lockdown was on.
 - Keys to replace come from the secret kinds that the gateway, the MCP guard and the tool records
   redacted. A Claude Code tool result counts every secret in it, not only those in the short
   excerpt the record keeps. For a Guard session they also come from secret files the tool was

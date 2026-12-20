@@ -219,7 +219,7 @@ security analyst could change here.
 |---|---|---|
 | "Not watching connections outside sandboxes right now" | The last look failed, or the watcher has not come back from one (the reason is given). Sandboxes are not affected. | `GET /api/network/status`: `last_error`, `last_look_age_s`. If it stays, restart AgentWarden. |
 | "Part of this computer's list of connections could not be read" | One of the two tables (IPv4 or IPv6) failed. Connections of that kind are not seen. | Same route, `problems`. |
-| "Guard mode's settings could not be read" | `<data>\guard.json` is locked or damaged. The last settings that could be read stay in use, so the strict profile does not switch off by itself. If AgentWarden started with the file already unreadable, the defaults apply. | Open the Protection page and save the settings again. |
+| "Guard mode's settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started (it kept it as `guard.json.bad`), so the standard settings apply. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
 | "This list could not be saved" | Disk full, folder read-only, or another program holds the file. The page still works. | Free space; the next save clears the notice. |
 | "… flagged connections are listed below but not yet in the audit log" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
 | `questions.odd_address` grows quickly | A harmless way of writing an address is being read as a trick. | Report the command; meanwhile a yes covers that spelling for the session. |
@@ -302,8 +302,16 @@ What an ordinary user **cannot** see, and so this page cannot show:
 
 ## For the integrator
 
-- Guard core calls nothing here directly. The adviser is registered in `netwatch::start` under the
-  name `netwatch`; its keys are `net:<address>` and, for AgentWarden's own ports, `net:own:<port>`.
+- Guard core asks the adviser through `crate::advise` before each action. It is registered in
+  `netwatch::start` under the name `netwatch`; its keys are `net:<address>` and, for
+  AgentWarden's own ports, `net:own:<port>`. An action that names several flagged addresses
+  gets one key naming all of them, most serious first, joined with `+` (`net:a+net:b`), and
+  its question says how many other addresses it names: a yes to it is not a yes to another
+  action that names only one of them. A tool's web search arrives as a web action whose
+  "address" is the question; words without a dot or colon, or with spaces, are not taken for
+  a computer to contact.
+- The list is also saved when AgentWarden stops cleanly (Ctrl+C), not only every few minutes.
+- The strict profile and the trusted sites come from Guard core (`crate::guard::settings`).
 - The watcher needs no process id from the hook program. It attributes by program file name, so a
   process id claimed in a hook message is never trusted.
 - A new helper program that runs under an AI tool and talks to the daemon must be added to

@@ -584,11 +584,26 @@ fn project_script(token: &str) -> Option<String> {
     (script && plain && t.len() <= 200).then_some(t)
 }
 
-/// Whether a hook command is AgentWarden's own: `<own program> hook <tool id> <event>` and nothing more.
+/// Whether a hook command is AgentWarden's own: `<own program> hook <tool id> <event>` and
+/// nothing more, except the exact endings AgentWarden writes for PowerShell (Copilot's hooks
+/// pass the exit code on: `; exit $LASTEXITCODE`, with `if ($null -eq $LASTEXITCODE) { exit N };`
+/// in front where a missing code must not count as "yes").
 fn is_own_hook(tokens: &[String], own: &str) -> bool {
     let norm = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
     let t = if tokens.first().is_some_and(|a| a == "&") { &tokens[1..] } else { tokens };
-    t.len() == 4 && !own.is_empty() && norm(&t[0]) == norm(own) && t[1] == "hook" && TOOL_IDS.contains(&t[2].as_str()) && !t[3].is_empty() && t[3].chars().all(|c| c.is_ascii_alphanumeric())
+    let Some((event, tail)) = t.get(3).map(|e| (e.as_str(), &t[4..])) else { return false };
+    let words = |w: &[&str]| tail.len() == w.len() && tail.iter().zip(w).all(|(a, b)| a == b);
+    let missing = tail.len() == 10 && tail[6].len() == 1 && tail[6].as_bytes()[0].is_ascii_digit() && {
+        let mut w = tail.to_vec();
+        w[6] = "N".into();
+        w == ["if", "($null", "-eq", "$LASTEXITCODE)", "{", "exit", "N", "};", "exit", "$LASTEXITCODE"]
+    };
+    let event = match event.strip_suffix(';') {
+        Some(e) if words(&["exit", "$LASTEXITCODE"]) || missing => e,
+        None if tail.is_empty() => event,
+        _ => return false,
+    };
+    !own.is_empty() && norm(&t[0]) == norm(own) && t[1] == "hook" && TOOL_IDS.contains(&t[2].as_str()) && !event.is_empty() && event.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 impl FileScan {
