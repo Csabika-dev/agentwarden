@@ -912,6 +912,7 @@ mod tests {
             (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
+        assert!([(Method::POST, "/api/memory/import"), (Method::POST, "/api/memory/abc/dismiss"), (Method::DELETE, "/api/memory/abc"), (Method::DELETE, "/api/memory")].iter().all(|(m, p)| !analyzer_may(m, p)), "security memory is changed only by the signed-in person");
 
         // Dashboard bootstrap: / needs the cookie, /auth sets it.
         assert_eq!(send(&r, "GET", "/", &[], "").await.0, StatusCode::UNAUTHORIZED);
