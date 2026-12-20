@@ -400,7 +400,36 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: the start time is field 22 of /proc/<pid>/stat (clock ticks since boot), which
+/// tells a process from a later one that got the same id.
+#[cfg(target_os = "linux")]
+mod os {
+    pub fn started(pid: u32) -> Option<u64> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The program name (field 2) may hold spaces and parentheses: count from the last ')'.
+        let rest = &s[s.rfind(')')? + 1..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.first() == Some(&"Z") {
+            return None; // ended, only not reaped yet
+        }
+        f.get(19)?.parse().ok()
+    }
+    pub fn wait_gone(pid: u32, started: Option<u64>, ms: u32) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms));
+        loop {
+            let now = self::started(pid);
+            if now.is_none() || (started.is_some() && now != started) {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod os {
     pub fn started(_pid: u32) -> Option<u64> {
         None
@@ -939,5 +968,21 @@ mod tests {
         // A journal from before the start time was written down: the id alone decides.
         assert!(Proc { pid: me.pid, started: None }.alive());
         assert!(!Proc { pid: 0, started: None }.alive());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_process_tests {
+    #[test]
+    fn start_times_tell_a_live_process_from_an_ended_one() {
+        let me = std::process::id();
+        let t = super::os::started(me).expect("this process has a start time");
+        assert!(!super::os::wait_gone(me, Some(t), 30), "this process is still running");
+        assert!(super::os::wait_gone(me, Some(t + 1), 0), "another start time is another process");
+        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let pid = child.id();
+        let started = super::os::started(pid);
+        child.wait().unwrap();
+        assert!(super::os::wait_gone(pid, started, 500));
     }
 }
