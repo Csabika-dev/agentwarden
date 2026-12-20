@@ -138,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
     runlater::start(&app);
     publish::start(&app);
     auditcheck::start(&app);
+    trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
 
     // Loopback-exemption cache: checked on a blocking thread every 30 s, never
