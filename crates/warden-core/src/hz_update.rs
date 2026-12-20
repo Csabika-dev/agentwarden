@@ -10,6 +10,9 @@
 //!   details: version (when the signature was good), code, reason, current
 //! - `update.installed`: the new version is running. details: from, to, confirmed_by
 //! - `update.rolled_back`: the new version did not start; the old one is back. details: from, to, reason
+//! - `update.failed`: the files could not be switched to the new version. details: from, to, reason,
+//!   undone (false: not every file could be put back; the next start finishes that)
+//! - `update.held_back`: a verified update has waited a day to be installed. details: version, waiting_for, since
 //! - `update.config`: the user chose how updates are handled. details: mode
 use crate::event::Event;
 use crate::humanize::ds;
@@ -69,6 +72,21 @@ pub fn sentence(e: &Event) -> Option<String> {
             reason().unwrap_or_else(|| "no answer".into()),
             version(e, "from").unwrap_or_else(|| "(unknown)".into())
         ),
+        "update.failed" => format!(
+            "The update to version {} could not be installed ({}). {}",
+            version(e, "to").unwrap_or_else(|| "(unknown)".into()),
+            reason().unwrap_or_else(|| "no reason given".into()),
+            if e.details.get("undone").and_then(|u| u.as_bool()) == Some(false) {
+                "Not every file could be put back: restart AgentWarden, it finishes going back when it starts."
+            } else {
+                "Nothing was changed."
+            }
+        ),
+        "update.held_back" => format!(
+            "Version {} has been ready for more than a day but is not installed yet: AgentWarden is waiting for {}. It installs by itself once that is over.",
+            version(e, "version").unwrap_or_else(|| "(unknown)".into()),
+            ds(e, "waiting_for").map(|w| clip(&w, 120)).unwrap_or_else(|| "something that is still running".into())
+        ),
         "update.config" => match ds(e, "mode").as_deref() {
             Some("auto") => "You set updates to install by themselves.".into(),
             Some("notify") => "You set updates to ask before installing.".into(),
@@ -85,7 +103,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
     }
     Some(match e.action.as_str() {
         "update.refused" => "danger",
-        "update.rolled_back" => "warning",
+        "update.rolled_back" | "update.failed" | "update.held_back" => "warning",
         "update.checked" if e.result == "error" => "warning",
         "update.installed" | "update.verified" => "ok",
         "update.checked" | "update.available" | "update.config" => "info",
@@ -152,6 +170,22 @@ mod tests {
             "The update to version 0.2.0 did not start properly (it did not answer within 60 seconds), so AgentWarden went back to version 0.1.0."
         );
         assert_eq!(tone(&ev("update.rolled_back", json!({}))), Some("warning"));
+    }
+
+    #[test]
+    fn an_update_that_could_not_be_installed_or_has_to_wait() {
+        assert_eq!(
+            say("update.failed", json!({ "from": "0.1.0", "to": "0.2.0", "reason": "cannot replace warden-mcp.exe: Access is denied.", "undone": true })),
+            "The update to version 0.2.0 could not be installed (cannot replace warden-mcp.exe: Access is denied.). Nothing was changed."
+        );
+        let stuck = say("update.failed", json!({ "to": "0.2.0", "reason": "x", "undone": false }));
+        assert!(stuck.contains("Not every file could be put back") && !stuck.contains("Nothing was changed"), "{stuck}");
+        assert_eq!(
+            say("update.held_back", json!({ "version": "0.2.0", "waiting_for": "a paused sandbox to be resumed or stopped" })),
+            "Version 0.2.0 has been ready for more than a day but is not installed yet: AgentWarden is waiting for a paused sandbox to be resumed or stopped. It installs by itself once that is over."
+        );
+        assert_eq!(tone(&ev("update.failed", json!({}))), Some("warning"));
+        assert_eq!(tone(&ev("update.held_back", json!({}))), Some("warning"));
     }
 
     #[test]

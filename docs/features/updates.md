@@ -27,18 +27,26 @@ sentence, and these choices:
 
 - **Check now** looks for a new version right away.
 - **Install now** appears when a version is downloaded and checked. Installing restarts
-  AgentWarden for a few seconds.
-- An update waits while a sandbox is running or paused, while a question from an agent is waiting
-  for your answer, and while a security test is running. The card says what it is waiting for.
+  AgentWarden for a few seconds. An open dashboard page stays signed in.
+- An update waits while a security test is under way, while a sandbox is running or paused, while
+  a question from an agent is waiting for your answer, and until the AI tools that Guard mode
+  watches have been quiet for 5 minutes. The card says what it is waiting for. If a checked
+  update has to wait longer than a day, that is written to the audit log (`update.held_back`).
 - If a release was refused, the card says which one and why. Nothing was changed.
-- If an update failed and AgentWarden went back, the card says so. That version is not installed
-  again by itself; **Try again** installs it once more, and a newer version is installed normally.
+- If an update failed, the card says so, and whether every file is back as it was. That version
+  is not installed again by itself; **Try again** installs it once more, and a newer version is
+  installed normally. A version that this copy is too old for has no **Try again**: it needs a
+  new setup run.
+- The card says "up to date" only after a look that worked. If AgentWarden could not look, it
+  says so, and "Last looked" is the last time the update server answered.
 
 Only an installed copy (in `%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`) updates
 itself. A copy that runs from the source folder says: "Updates: this copy was built from source;
 update it with git."
 
-The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`).
+The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`). If that file
+is there but cannot be read, AgentWarden behaves like **Ask me first** and the card asks you to
+choose again: the choice may have been **Off**, and then nothing must install by itself.
 
 ## For the publisher: making a release
 
@@ -53,11 +61,15 @@ publishes the release. It never publishes anything itself.
      an existing key file is never overwritten.
    - It prints the public key. Put it into `PUBLISHER_KEYS` in `crates/wardend/src/update/mod.rs`.
      Until a key is there, installed copies show "This build cannot update itself".
-   - Keep a backup of the key file's contents in a safe place. If the key is lost, installed copies
-     cannot be updated any more, and people have to install a new copy by hand.
+   - A copy of the key file is **not** a backup: it opens only on this Windows account on this
+     PC. For a spare, make a second key on another PC or account (`-NewKey` there) and put its
+     public key into `PUBLISHER_KEYS` too, before the first release. See "If the publisher key is
+     lost" below.
 2. For every release: set the version in `Cargo.toml` (`[workspace.package]`), then run
    `powershell -ExecutionPolicy Bypass -File .\Release.ps1`.
    - The files go to `%TEMP%\agentwarden-release\<version>` (or `-Out`), never into the repository.
+     The folder is emptied first, so `-Out` must be new, empty, or hold only an earlier run's
+     release files. Any other folder is refused, and nothing in it is touched.
    - The script checks the result the same way an installed copy does.
    - `-From DIR` uses programs that are already built. The version still comes from `Cargo.toml`,
      so use this only with programs built from the same source.
@@ -67,6 +79,17 @@ publishes the release. It never publishes anything itself.
 To change the key later, add the new public key to `PUBLISHER_KEYS` beside the old one, release
 that version signed with the old key, and sign later releases with the new one. A signature file
 can hold up to 8 signatures (one per line).
+
+**If the publisher key is lost** (a new PC, a new Windows account, a reset password):
+
+- With a spare key in `PUBLISHER_KEYS`: sign the next release with the spare. Nothing else changes.
+- Without one: installed copies can never be updated again. Make a new key, build a version with
+  its public key, and tell people to run `Setup.ps1` from that version. This is why the spare
+  belongs in the very first release.
+
+**If the key may have been copied by someone else:** release a version at once that no longer has
+that public key in `PUBLISHER_KEYS`, signed with the other key. Copies that have not taken that
+update yet still trust the old key.
 
 `warden-release.exe` is the small tool behind the script: `new-key`, `public-key`, `manifest`,
 `sign`, `verify`. It uses the same checking code as the updater.
@@ -145,21 +168,44 @@ update\update.log           what the updater did, in plain lines
 ```
 
 1. **Download** each file to `staging`, stopping at the signed size and comparing the SHA-256.
-   A cut connection is an error to retry, not a refusal: the next try is 15 minutes later, or
-   at once when you click.
-2. **Wait** until nothing is running (see "How to use it").
+   A cut connection is an error to retry, not a refusal: the next try is 15 minutes later, then
+   twice as long after every further failure in a row (up to a day), or at once when you click.
+   Every try starts the file from the beginning.
+2. **Wait** until nothing is running (see "How to use it"). The mode is looked at again after the
+   download: a change to **Ask me first** or **Off** in the meantime is respected.
 3. **Switch.** The journal is written first. Each file is checked once more, then replaced. The
    old file gets a second name in `previous`, and the new file is renamed over the installed one.
    That rename is atomic, so the file at each path (for example the hook program that AI tools
    start at any time) is always a complete file, old or new, and is never missing. `wardend.exe`
-   is switched last.
-4. **Restart.** The daemon starts a helper (`wardend.exe --finish-update`, run from the old copy
-   in `previous`) and exits. The helper waits for the old daemon to end, then starts the new one
-   with the same arguments (without `--open`, so no browser window opens), hidden.
+   is switched last. A file that another program (antivirus, a backup) holds for a moment is
+   tried again for 2 seconds before the switch gives up and puts the old files back. If it cannot
+   put every file back either, the journal stays, the card says so, and the next start finishes
+   the job. No new update starts while a journal is there.
+4. **Restart.** The daemon starts a helper (`wardend.exe --finish-update <install folder>`, run
+   from the old copy in `previous`) and exits. The helper waits for the old daemon to end, then
+   starts the new one with the same arguments (without `--open`, so no browser window opens),
+   hidden. The new daemon keeps the dashboard's sign-in from before the restart, so an open page
+   goes on working. Every other start makes a new one.
 5. **Health check.** The helper asks the new daemon for `/api/status` and needs two answers that
-   name the new version, within 60 seconds.
+   name the new version, within 3 minutes (a first start can be slow). A daemon that stops
+   instead of starting is noticed after 10 seconds.
 6. **Roll back** if that fails: the helper stops the daemon it started, puts the old files back
-   (`wardend.exe` first), starts the old version, and the card and the audit log say what happened.
+   (`wardend.exe` first), starts the old version, and the card and the audit log say what
+   happened. The old version is started as soon as `wardend.exe` is back, even if another file is
+   still stuck; the daemon then finishes putting the rest back.
+
+Two rules keep the helper and the journal from being turned against you:
+
+- The helper only works when it runs from `update\previous\<version>\` inside the folder it is
+  given. Started from anywhere else, or with no folder, it ends with exit code 2 before it reads
+  or writes anything. So the installed program cannot be pointed at another folder that holds a
+  made-up journal.
+- A journal is used only if it names two plain versions and only files from the fixed list of
+  program files, with SHA-256 checksums. Anything else is set aside as `journal.bad` and ignored,
+  so nothing in a journal can point outside the install folder.
+
+The daemon and the helper remember each other by process id **and** start time, because Windows
+hands a process id out again quickly: another program that got the same id is not taken for them.
 
 If the PC loses power or a process is stopped at any step, the journal says how far the switch
 got. The daemon that starts next reads it. An old daemon undoes a half-done switch. A new daemon
@@ -170,7 +216,7 @@ that finds a half-done rollback finishes it.
 
 | Call | What it does |
 |---|---|
-| `GET /api/update` | `{mode, current, latest, state, checked, notes_url, error, waiting_for}` plus `message` (the one sentence), `refused` (`{version, code, reason, at}` or null) and `test_source`. |
+| `GET /api/update` | `{mode, current, latest, state, checked, notes_url, error, waiting_for}` plus `message` (the one sentence), `refused` (`{version, code, reason, at}` or null), `can_install` (whether `POST /api/update/install` has something to do) and `test_source`. |
 | `PUT /api/update/config` | `{mode}`: `auto`, `notify` or `off`. |
 | `POST /api/update/check` | Look now. |
 | `POST /api/update/install` | Download and install the available version (also after a failure). |
@@ -180,8 +226,11 @@ that finds a half-done rollback finishes it.
 refused.
 
 Events (category `update`): `update.checked`, `update.available`, `update.verified`,
-`update.refused` (high severity), `update.installed`, `update.rolled_back`, and `update.config`
-when the mode is changed.
+`update.refused` (high severity), `update.installed`, `update.rolled_back`, `update.failed`
+(the switch itself failed; `undone` says whether every file is back), `update.held_back` (a
+checked update has waited longer than a day; once per wait), and `update.config` when the mode is
+changed. A refusal is recorded once for as long as the same bad release stays; when it was gone
+and comes back, it is recorded again.
 
 The dashboard part is `crates/wardend/static/ui-update.js`. It adds `AW.update.card()` and shows
 the card on the Settings page.
@@ -196,11 +245,16 @@ dependency: a widely used and audited implementation, and Windows 10 has no Ed25
 Tests never use GitHub, the real install folder or the registry.
 
 - Unit tests: `cargo test -p wardend update::` and `cargo test -p warden-core hz_update`.
+- The card: `node tests/update-card-check.mjs` runs the card's code against a stand-in for the
+  dashboard (no browser) and checks the badge, the buttons and the notes for each state.
 - End to end: `tests/update-e2e.mjs` runs a real daemon as a simulated installed copy in a
   scratch folder (`WARDEN_HOME` points there) against `tests/mock-release-server.mjs`, a local
   server that answers like GitHub's release addresses and can serve broken releases on request.
-  It covers every refusal, a full update, rollback, and a kill of the daemon or the helper in the
-  middle of every step.
+  It covers every refusal, a full update (with the dashboard's sign-in kept), rollback, a kill
+  of the daemon or the helper in the middle of every step, what the card says when the server is
+  down or a release has no file list, a mode change during the download, the automatic look and
+  the three modes without a click, a rollback with a file that stays stuck, misuse of the helper,
+  and `Release.ps1`.
 
 ```
 node tests/update-e2e.mjs <old dir> <old version> <new dir> <new version> <scratch dir> [port] [scenario,...]
@@ -228,13 +282,29 @@ These exist for the test above and do nothing in a normal copy. They work only w
   the public key. Until then every installed copy says it cannot update itself.
 - **The signature proves who published a release, not that the release is good.** Whoever has the
   private key can publish anything. Keep the key file and your Windows account safe.
+- **The private key is protected by your Windows account, and by nothing else.** Every program
+  that runs as you on that PC can ask Windows to open the key file. Do not run AI agents or
+  untrusted programs on the account that signs releases.
+- **"The guarded AI tools are quiet" is read from the audit log** (the newest `guard` record). It
+  is as good as Guard mode's records are, and an AI tool that is open but has asked nothing for
+  5 minutes counts as quiet. In this build Guard mode records nothing yet, so this wait was
+  tested with made-up records only.
+- **The day after which a waiting update is recorded** counts from when it was checked in this
+  run of the daemon. A restart starts it again.
+- **A download never continues where it stopped.** On a line that is too slow for a file, it
+  starts over, less and less often.
+- **A release without a file list** is reported on the card as "cannot be installed
+  automatically". How GitHub answers in exactly that case was only tested with the local stand-in.
 - **The check for "nothing is running" and the switch are not one step.** A sandbox that is
   started in the instant between them is stopped by the restart.
 - **During the restart (a few seconds) the daemon does not answer.** The hook program is there
   the whole time, but its question to the daemon fails, and it then does what its "when
   AgentWarden is off" setting says.
 - **The health check is simple:** the new daemon answers `/api/status` twice with the right
-  version. A version that starts and breaks later is not rolled back.
+  version. A version that starts and breaks later is not rolled back. A new version that needs
+  longer than 3 minutes to answer is taken out again.
+- **The dashboard's sign-in is kept across an update restart**, so it is not renewed at that one
+  restart. It lives in `<data>\secrets\api.token`, as before.
 - **Two cases need a person.** If the helper is stopped before it has put `wardend.exe` back and
   the new program cannot run at all, nothing starts by itself; run `Setup.ps1` again (the old
   programs are in `update\previous`). And the helper can only stop a daemon it started itself: if

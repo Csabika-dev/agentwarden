@@ -121,12 +121,15 @@ impl Source {
     /// The manifest and signature of the newest release. None: nothing is published.
     pub async fn latest(&self) -> Result<Option<Latest>, Problem> {
         let (res, asked) = self.get(self.url(&format!("releases/latest/download/{MANIFEST_NAME}"))?, SMALL_REQUEST).await?;
-        match res.status() {
-            StatusCode::OK => {}
-            StatusCode::NOT_FOUND => return Ok(None),
-            s => return Err(Problem::Network(format!("the update server answered {}", s.as_u16()))),
-        }
         let tag = asked.iter().find_map(|u| tag_of(&self.base_url, u));
+        match (res.status(), &tag) {
+            (StatusCode::OK, _) => {}
+            (StatusCode::NOT_FOUND, None) => return Ok(None),
+            // The server named a newest release, and that release has no file list. That is
+            // not "up to date": this copy cannot tell, and cannot install it by itself.
+            (StatusCode::NOT_FOUND, Some(t)) => return Err(Problem::Network(format!("the newest release ({}) has no signed file list, so it cannot be installed automatically", shown(t)))),
+            (s, _) => return Err(Problem::Network(format!("the update server answered {}", s.as_u16()))),
+        }
         let manifest = body(res, MAX_MANIFEST_BYTES, "the release's file list").await?;
         // The signature of the same release, even if a newer one is published this instant.
         let sig_path = match &tag {

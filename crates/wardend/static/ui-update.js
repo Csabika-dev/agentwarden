@@ -86,11 +86,13 @@ function refusedNote(r) {
 }
 
 function body(d) {
-  const s = STATE[d.state] || STATE.unsupported;
+  // "Up to date" is only said once AgentWarden has reached the update server.
+  const s = d.state === 'up_to_date' && !d.checked ? ['Not checked yet', 'st-unsupported', 'clock'] : STATE[d.state] || STATE.unsupported;
   const works = d.state !== 'unsupported';
   // Only ever a link to the project's own release page (or the test server in test mode).
   const notes = d.notes_url && (/^https:\/\/github\.com\//.test(d.notes_url) || d.test_source) ? String(d.notes_url) : null;
-  const canInstall = works && d.mode !== 'off' && (d.state === 'available' || d.state === 'ready' || (d.state === 'failed' && d.latest));
+  // The service says whether installing can do something (not for a version that needs a new setup run).
+  const canInstall = works && d.can_install === true;
   return [
     h('p', { style: 'margin:0 0 8px' }, h('span', { class: 'badge ' + s[1] }, icon(s[2]), s[0])),
     h('p', { style: 'margin:0 0 8px' }, String(d.message || '')),
@@ -105,7 +107,7 @@ function body(d) {
         icon('download'), d.state === 'failed' ? 'Try again' : d.state === 'ready' ? 'Install now' : 'Download and install') : null,
       d.mode !== 'off' ? h('button', { type: 'button', class: 'btn', 'data-fkey': 'update-check', disabled: !!st.busy || d.state === 'installing' || d.state === 'downloading', onclick: checkNow },
         icon('refresh'), st.busy === 'check' ? 'Looking…' : 'Check now') : null) : null,
-    canInstall && d.state !== 'failed' ? h('p', { class: 'muted', style: 'font-size:13px;margin:6px 0 0' }, 'Installing restarts AgentWarden for a few seconds. It only happens when no sandbox is running and no question is waiting for you.') : null,
+    canInstall && d.state !== 'failed' ? h('p', { class: 'muted', style: 'font-size:13px;margin:6px 0 0' }, 'Installing restarts AgentWarden for a few seconds. It only happens when nothing is going on: no sandbox or security test is running, no question is waiting for you, and the AI tools that AgentWarden guards have been quiet for a few minutes. This page stays signed in.') : null,
     works ? modeChoice(d) : null,
     refusedNote(d.refused),
   ];

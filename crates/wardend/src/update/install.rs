@@ -21,10 +21,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::manifest::{FileEntry, DAEMON_FILE};
+use super::manifest::{FileEntry, Version, DAEMON_FILE, PROGRAM_FILES};
 
-/// How long the new daemon gets to answer before the old version is put back.
-pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the new daemon gets to answer before the old version is put back. Generous,
+/// because a first start can be slow (antivirus looks at the new program, a long audit log
+/// is checked); a daemon that stops instead of starting is noticed much sooner.
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
 /// A new daemon that sees no helper watching it for this long confirms the update itself.
 pub const HELPER_GONE_AFTER: Duration = Duration::from_secs(15);
 pub const HELPER_ARG: &str = "--finish-update";
@@ -81,6 +83,32 @@ pub struct JournalFile {
     pub new: String,
 }
 
+/// A process of ours, named so that a later process that got the same id is not taken for it
+/// (Windows hands ids out again quickly).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: u32,
+    /// When it started, as Windows counts time. None: unknown, the id alone has to do.
+    #[serde(default)]
+    pub started: Option<u64>,
+}
+
+impl Proc {
+    pub fn me() -> Self {
+        let pid = std::process::id();
+        Self { pid, started: os::started(pid) }
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.wait_gone(0)
+    }
+
+    /// Waits up to `ms` for it to end. True: it is gone.
+    fn wait_gone(&self, ms: u32) -> bool {
+        os::wait_gone(self.pid, self.started, ms)
+    }
+}
+
 /// How to start the daemon again exactly as it was started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Restart {
@@ -89,7 +117,7 @@ pub struct Restart {
     pub data: PathBuf,
     pub port: u16,
     /// The daemon that must be gone before the next one is started.
-    pub pid: u32,
+    pub process: Proc,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,35 +129,44 @@ pub struct Journal {
     /// a restart still runs the old daemon, which undoes the rest.
     pub files: Vec<JournalFile>,
     pub daemon: Restart,
+    /// The helper that is finishing this switch, once one has started.
     #[serde(default)]
-    pub helper_pid: Option<u32>,
+    pub helper: Option<Proc>,
     /// Why the new version was taken out again.
     #[serde(default)]
     pub error: Option<String>,
 }
 
+/// The journal is a plain file that any program of this user could write. Its versions and
+/// file names end up in paths, so they must be exactly what a real journal holds: plain
+/// versions and AgentWarden's own program files. Then nothing in it points outside the
+/// install folder.
+fn fits(j: &Journal) -> bool {
+    let sum = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    Version::parse(&j.from).is_some()
+        && Version::parse(&j.to).is_some()
+        && j.files.iter().all(|f| PROGRAM_FILES.contains(&f.path.as_str()) && sum(&f.new) && f.old.as_deref().is_none_or(sum))
+}
+
 pub fn read_journal(l: &Layout) -> Option<Journal> {
     let text = fs::read_to_string(l.journal()).ok()?;
-    match serde_json::from_str(&text) {
+    let read = serde_json::from_str::<Journal>(&text).map_err(|e| e.to_string());
+    match read.and_then(|j| if fits(&j) { Ok(j) } else { Err("it names something other than versions and AgentWarden's program files".into()) }) {
         Ok(j) => Some(j),
         Err(e) => {
-            // Written atomically, so this should not happen. Keep it for a look, and carry on
-            // without it rather than refuse to start.
-            log(l, &format!("the update journal could not be read ({e}); set aside as journal.bad"));
+            // Keep it for a look, and carry on without it rather than refuse to start.
+            log(l, &format!("the update journal cannot be used ({e}); set aside as journal.bad"));
             let _ = fs::rename(l.journal(), l.dir().join("journal.bad"));
             None
         }
     }
 }
 
-pub fn write_journal(l: &Layout, j: &Journal) -> std::io::Result<()> {
+/// Replaces the journal in one step. The write is patient (see `write_atomic`): antivirus or
+/// the indexer may hold the old journal for a moment.
+pub fn write_journal(l: &Layout, j: &Journal) -> anyhow::Result<()> {
     fs::create_dir_all(l.dir())?;
-    let tmp = l.dir().join("journal.tmp");
-    let mut f = File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(j).unwrap_or_default().as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, l.journal())
+    crate::state::write_atomic(&l.journal(), &serde_json::to_vec_pretty(j)?)
 }
 
 pub fn remove_journal(l: &Layout) {
@@ -179,7 +216,7 @@ pub fn begin(l: &Layout, from: &str, to: &str, files: &[FileEntry], daemon: Rest
         list.push(JournalFile { path: f.path.clone(), old, new: f.sha256.clone() });
     }
     list.sort_by_key(|f| f.path == DAEMON_FILE);
-    let j = Journal { from: from.into(), to: to.into(), phase: Phase::Switching, files: list, daemon, helper_pid: None, error: None };
+    let j = Journal { from: from.into(), to: to.into(), phase: Phase::Switching, files: list, daemon, helper: None, error: None };
     write_journal(l, &j)?;
     Ok(j)
 }
@@ -225,6 +262,22 @@ fn remove_or_set_aside(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Runs one file's step, trying again for a moment when it fails: antivirus, a backup or the
+/// indexer may hold a program file for an instant, and that must not fail a whole update.
+/// Every step can be run again safely.
+fn patiently(step: impl Fn() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let mut tries = 0;
+    loop {
+        match step() {
+            Err(_) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Switches every file to the new version. Safe to run again after an interruption: files
 /// that are already new are skipped. Fails without changing a file whose new version is not
 /// in staging with the right checksum.
@@ -233,11 +286,14 @@ pub fn switch_forward(l: &Layout, j: &Journal, pause: Pause) -> anyhow::Result<(
     let previous = l.previous(&j.from);
     for (i, f) in j.files.iter().enumerate() {
         let installed = rel(&l.install, &f.path);
-        if !has_sum(&installed, &f.new) {
+        patiently(|| {
+            if has_sum(&installed, &f.new) {
+                return Ok(());
+            }
             let staged = rel(&staging, &f.path);
             anyhow::ensure!(has_sum(&staged, &f.new), "the downloaded copy of {} is missing or changed", f.path);
-            replace(&staged, &installed, &rel(&previous, &f.path)).map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", f.path))?;
-        }
+            replace(&staged, &installed, &rel(&previous, &f.path)).map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", f.path))
+        })?;
         pause(&format!("switch-{}", i + 1));
     }
     Ok(())
@@ -249,26 +305,29 @@ pub fn restore(l: &Layout, j: &Journal, pause: Pause) -> anyhow::Result<()> {
     let discarded = l.discarded().join(&j.to);
     for (i, f) in j.files.iter().rev().enumerate() {
         let installed = rel(&l.install, &f.path);
-        match &f.old {
-            Some(old) if has_sum(&installed, old) => {}
-            Some(old) => {
-                let kept = rel(&previous, &f.path);
-                anyhow::ensure!(has_sum(&kept, old), "the kept copy of {} is missing or changed", f.path);
-                replace(&kept, &installed, &rel(&discarded, &f.path)).map_err(|e| anyhow::anyhow!("cannot put back {}: {e}", f.path))?;
-            }
-            // The update added this file: take it out again.
-            None if installed.exists() => {
-                let aside = rel(&discarded, &f.path);
-                if let Some(dir) = aside.parent() {
-                    fs::create_dir_all(dir)?;
+        patiently(|| {
+            match &f.old {
+                Some(old) if has_sum(&installed, old) => {}
+                Some(old) => {
+                    let kept = rel(&previous, &f.path);
+                    anyhow::ensure!(has_sum(&kept, old), "the kept copy of {} is missing or changed", f.path);
+                    replace(&kept, &installed, &rel(&discarded, &f.path)).map_err(|e| anyhow::anyhow!("cannot put back {}: {e}", f.path))?;
                 }
-                if aside.exists() {
-                    remove_or_set_aside(&aside)?;
+                // The update added this file: take it out again.
+                None if installed.exists() => {
+                    let aside = rel(&discarded, &f.path);
+                    if let Some(dir) = aside.parent() {
+                        fs::create_dir_all(dir)?;
+                    }
+                    if aside.exists() {
+                        remove_or_set_aside(&aside)?;
+                    }
+                    fs::rename(&installed, &aside).map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", f.path))?;
                 }
-                fs::rename(&installed, &aside).map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", f.path))?;
+                None => {}
             }
-            None => {}
-        }
+            Ok(())
+        })?;
         pause(&format!("restore-{}", i + 1));
     }
     Ok(())
@@ -299,21 +358,42 @@ pub fn tidy(l: &Layout, keep_previous: Option<&str>) {
 
 #[cfg(windows)]
 mod os {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 
     pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
-    /// Waits up to `ms` for the process to end. True: it is gone (or never existed).
-    pub fn wait_gone(pid: u32, ms: u32) -> bool {
+    unsafe fn start_time(h: HANDLE) -> Option<u64> {
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        (GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    /// When the process with this id started. None: there is none (that this user may look at).
+    pub fn started(pid: u32) -> Option<u64> {
         unsafe {
-            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let t = start_time(h);
+            CloseHandle(h);
+            t
+        }
+    }
+
+    /// Waits up to `ms` for the process to end. True: it is gone. That includes: the id
+    /// now belongs to a process that started at another time, or to one this user cannot
+    /// open, which is then not one of ours (the daemon and the helper run as this user).
+    pub fn wait_gone(pid: u32, started: Option<u64>, ms: u32) -> bool {
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if h.is_null() {
                 return true;
             }
-            let gone = WaitForSingleObject(h, ms) != WAIT_TIMEOUT;
+            let gone = started.is_some_and(|s| start_time(h) != Some(s)) || WaitForSingleObject(h, ms) != WAIT_TIMEOUT;
             CloseHandle(h);
             gone
         }
@@ -322,13 +402,12 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    pub fn wait_gone(_pid: u32, _ms: u32) -> bool {
+    pub fn started(_pid: u32) -> Option<u64> {
+        None
+    }
+    pub fn wait_gone(_pid: u32, _started: Option<u64>, _ms: u32) -> bool {
         true
     }
-}
-
-pub fn process_alive(pid: u32) -> bool {
-    !os::wait_gone(pid, 0)
 }
 
 /// Starts a program of ours without a window, detached from this process.
@@ -417,36 +496,50 @@ fn wait_healthy(d: &Restart, want: &str, child: &mut Option<std::process::Child>
     }
 }
 
-/// `wardend --finish-update <install folder>`: the helper. Returns the exit code, or None
-/// when the command line is not the helper's.
-pub fn helper_main(args: &[String], pause: Pause) -> Option<i32> {
-    if args.first().map(String::as_str) != Some(HELPER_ARG) {
-        return None;
-    }
-    let l = Layout { install: PathBuf::from(args.get(1)?) };
-    let Some(mut j) = read_journal(&l) else {
-        log(&l, "helper: no update in progress");
-        return Some(1);
+/// Whether `exe` is a kept copy of an earlier version inside this install folder
+/// (`<install>\update\previous\<version>\wardend.exe`), which is where the daemon starts
+/// its helper from. The helper works on no other folder: otherwise the installed program
+/// could be pointed at any folder holding a made-up journal, to start whatever is called
+/// wardend.exe there.
+pub fn is_kept_copy(l: &Layout, exe: &Path) -> bool {
+    let kept_in = exe.parent().and_then(Path::parent).map(fs::canonicalize);
+    matches!((kept_in, fs::canonicalize(l.dir().join("previous"))), (Some(Ok(a)), Ok(b)) if a == b)
+}
+
+/// `wardend --finish-update <install folder>`: the helper. Returns its exit code.
+pub fn helper_main(l: &Layout, pause: Pause) -> i32 {
+    let Some(mut j) = read_journal(l) else {
+        log(l, "helper: no update in progress");
+        return 1;
     };
     let outcome = match j.phase {
-        Phase::Switched | Phase::Starting => start_new(&l, &mut j, pause),
-        Phase::RollingBack => roll_back(&l, &mut j, None, pause),
+        Phase::Switched | Phase::Starting => start_new(l, &mut j, pause),
+        Phase::RollingBack => roll_back(l, &mut j, None, pause),
         _ => Err(anyhow::anyhow!("nothing to do in phase {:?}", j.phase)),
     };
-    Some(match outcome {
+    match outcome {
         Ok(()) => 0,
         Err(e) => {
-            log(&l, &format!("helper: {e:#}"));
+            log(l, &format!("helper: {e:#}"));
             1
         }
-    })
+    }
+}
+
+/// The helper's notes in the journal. The old daemon is gone by now, so the helper goes on
+/// even when a note cannot be written: whoever reads the older note still does the right
+/// thing, and stopping here would leave no AgentWarden running at all.
+fn note(l: &Layout, j: &Journal) {
+    if let Err(e) = write_journal(l, j) {
+        log(l, &format!("helper: could not write the journal ({e:#}); going on"));
+    }
 }
 
 fn start_new(l: &Layout, j: &mut Journal, pause: Pause) -> anyhow::Result<()> {
     j.phase = Phase::Starting;
-    j.helper_pid = Some(std::process::id());
-    write_journal(l, j)?;
-    if !os::wait_gone(j.daemon.pid, 30_000) {
+    j.helper = Some(Proc::me());
+    note(l, j);
+    if !j.daemon.process.wait_gone(30_000) {
         return roll_back(l, j, Some("the running AgentWarden did not stop for the update".into()), pause);
     }
     pause("helper-start");
@@ -456,11 +549,12 @@ fn start_new(l: &Layout, j: &mut Journal, pause: Pause) -> anyhow::Result<()> {
     };
     log(l, &format!("helper: started version {}, waiting for it to answer", j.to));
     pause("helper-wait");
+    let started = Instant::now();
     match wait_healthy(&j.daemon, &j.to, &mut child) {
         Ok(()) => {
             j.phase = Phase::Done;
-            write_journal(l, j)?;
-            log(l, &format!("helper: version {} is running", j.to));
+            note(l, j);
+            log(l, &format!("helper: version {} is running (it answered after {} s)", j.to, started.elapsed().as_secs()));
             Ok(())
         }
         Err(why) => {
@@ -476,20 +570,28 @@ fn start_new(l: &Layout, j: &mut Journal, pause: Pause) -> anyhow::Result<()> {
 
 fn roll_back(l: &Layout, j: &mut Journal, why: Option<String>, pause: Pause) -> anyhow::Result<()> {
     j.phase = Phase::RollingBack;
-    j.helper_pid = Some(std::process::id());
+    j.helper = Some(Proc::me());
     if why.is_some() {
         j.error = why;
     }
-    write_journal(l, j)?;
+    note(l, j);
     log(l, &format!("helper: going back to version {} ({})", j.from, j.error.as_deref().unwrap_or("no reason given")));
-    os::wait_gone(j.daemon.pid, 30_000);
+    j.daemon.process.wait_gone(30_000);
     pause("restore-0");
-    restore(l, j, pause)?;
-    j.phase = Phase::RolledBack;
-    write_journal(l, j)?;
-    spawn_daemon(l, &j.daemon)?;
-    log(l, &format!("helper: version {} is back and was started", j.from));
-    Ok(())
+    let restored = restore(l, j, pause);
+    if restored.is_ok() {
+        j.phase = Phase::RolledBack;
+        note(l, j);
+    }
+    // The daemon is put back first. Once it is the old one again it is started even if
+    // another file is still stuck: it finishes going back (see `after_rollback`), and a
+    // running old version is better than no AgentWarden at all.
+    let old_daemon = j.files.iter().find(|f| f.path == DAEMON_FILE).and_then(|f| f.old.as_deref());
+    if old_daemon.is_some_and(|old| has_sum(&rel(&l.install, DAEMON_FILE), old)) {
+        spawn_daemon(l, &j.daemon)?;
+        log(l, &format!("helper: version {} was started{}", j.from, if restored.is_ok() { "; every file is back" } else { ", but not every file is back yet" }));
+    }
+    restored
 }
 
 #[cfg(test)]
@@ -531,7 +633,7 @@ mod tests {
             put(&l.staging("0.2.0"), f, &content);
             entries.push(FileEntry { path: f.into(), size: content.len() as u64, sha256: sum(content.as_bytes()) });
         }
-        let d = Restart { args: vec!["--port".into(), "1".into()], cwd: l.install.clone(), data: l.install.join("data"), port: 1, pid: 0 };
+        let d = Restart { args: vec!["--port".into(), "1".into()], cwd: l.install.clone(), data: l.install.join("data"), port: 1, process: Proc { pid: 0, started: None } };
         let j = begin(&l, "0.1.0", "0.2.0", &entries, d).unwrap();
         (l, j)
     }
@@ -733,12 +835,109 @@ mod tests {
     }
 
     #[test]
-    fn only_the_helper_command_line_is_the_helper() {
-        assert_eq!(helper_main(&[], &no_pause), None);
-        assert_eq!(helper_main(&["--data".into(), "x".into()], &no_pause), None);
-        let l = temp("helper");
-        // With no journal there is nothing to finish.
-        assert_eq!(helper_main(&[HELPER_ARG.into(), l.install.display().to_string()], &no_pause), Some(1));
+    fn the_helper_is_the_kept_copy_inside_the_folder_it_works_on() {
+        let (l, j) = prepared("kept");
+        switch_forward(&l, &j, &no_pause).unwrap();
+        assert!(is_kept_copy(&l, &l.previous("0.1.0").join("wardend.exe")));
+        // Not the installed program, not this test program, not a copy kept in another folder.
+        assert!(!is_kept_copy(&l, &l.install.join("wardend.exe")));
+        assert!(!is_kept_copy(&l, &std::env::current_exe().unwrap()));
+        let (other, j2) = prepared("kept-other");
+        switch_forward(&other, &j2, &no_pause).unwrap();
+        assert!(!is_kept_copy(&l, &other.previous("0.1.0").join("wardend.exe")));
         let _ = fs::remove_dir_all(&l.install);
+        let _ = fs::remove_dir_all(&other.install);
+
+        // With no journal there is nothing to finish.
+        let l = temp("helper");
+        assert_eq!(helper_main(&l, &no_pause), 1);
+        let _ = fs::remove_dir_all(&l.install);
+    }
+
+    #[test]
+    fn a_journal_that_points_outside_the_program_files_is_not_used() {
+        let (l, good) = prepared("journal-paths");
+        let planted = |change: &dyn Fn(&mut Journal)| {
+            let mut j = good.clone();
+            change(&mut j);
+            write_journal(&l, &j).unwrap();
+            let read = read_journal(&l);
+            // Set aside, so the next start does not trip over it again.
+            assert!(read.is_some() || !l.journal().exists());
+            read
+        };
+        assert!(planted(&|_| {}).is_some());
+        assert_eq!(planted(&|j| j.files[0].path = "../outside-the-folder.txt".into()), None);
+        assert_eq!(planted(&|j| j.files[0].path = r"C:\Windows\x.exe".into()), None);
+        assert_eq!(planted(&|j| j.files[0].path = "agent/other.mjs".into()), None);
+        assert_eq!(planted(&|j| j.from = r"..\..\x".into()), None);
+        assert_eq!(planted(&|j| j.to = "0.2.0/..".into()), None);
+        assert_eq!(planted(&|j| j.files[0].new = "../x".into()), None);
+        assert_eq!(planted(&|j| j.files[1].old = Some("x".into())), None);
+        let _ = fs::remove_dir_all(&l.install);
+    }
+
+    /// Antivirus, a backup or the indexer opens a file for a moment. Stands in for them:
+    /// holds `path` open in a way that lets nobody else read, replace or rename it.
+    #[cfg(windows)]
+    fn held_for_a_moment(path: &Path) -> std::thread::JoinHandle<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(f);
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_fails_neither_the_journal_nor_the_switch() {
+        let (l, mut j) = prepared("held");
+        let holder = held_for_a_moment(&l.journal());
+        j.phase = Phase::Switched;
+        write_journal(&l, &j).unwrap();
+        holder.join().unwrap();
+        assert_eq!(read_journal(&l).unwrap().phase, Phase::Switched);
+
+        let holder = held_for_a_moment(&l.staging("0.2.0").join("warden-guard.exe"));
+        switch_forward(&l, &j, &no_pause).unwrap();
+        holder.join().unwrap();
+        assert!(all_new(&l, &j));
+
+        let holder = held_for_a_moment(&l.previous("0.1.0").join("warden-guard.exe"));
+        restore(&l, &j, &no_pause).unwrap();
+        holder.join().unwrap();
+        assert_eq!(read(&l, "warden-guard.exe").unwrap(), "guard 1");
+        let _ = fs::remove_dir_all(&l.install);
+    }
+
+    /// The helper cannot put every file back (here: the kept copy of the hook program is
+    /// gone). The daemon is the old one again, so it must still be started. The stand-in
+    /// "wardend.exe" of these tests is a text file, so the start itself fails, and that
+    /// failure is the proof that the helper got as far as starting it.
+    #[test]
+    fn going_back_starts_the_old_daemon_even_if_another_file_is_stuck() {
+        let (l, mut j) = prepared("stuck");
+        switch_forward(&l, &j, &no_pause).unwrap();
+        fs::remove_file(l.previous("0.1.0").join("warden-guard.exe")).unwrap();
+        let e = roll_back(&l, &mut j, Some("it did not answer".into()), &no_pause).unwrap_err();
+        assert_eq!(read(&l, "wardend.exe").unwrap(), "daemon 1", "the daemon is put back first");
+        assert!(e.downcast_ref::<std::io::Error>().is_some(), "expected the failed start of the daemon, got: {e:#}");
+        // The journal still says that going back is not finished, for the daemon that starts next.
+        assert_eq!(read_journal(&l).unwrap().phase, Phase::RollingBack);
+        let _ = fs::remove_dir_all(&l.install);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_id_that_was_handed_out_again_is_not_the_old_process() {
+        let me = Proc::me();
+        assert!(me.started.is_some());
+        assert!(me.alive());
+        // Same id, started at another time: a different program that got the id later.
+        assert!(!Proc { pid: me.pid, started: Some(me.started.unwrap() - 1) }.alive());
+        // A journal from before the start time was written down: the id alone decides.
+        assert!(Proc { pid: me.pid, started: None }.alive());
+        assert!(!Proc { pid: 0, started: None }.alive());
     }
 }
