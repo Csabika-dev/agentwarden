@@ -869,6 +869,11 @@ pub fn session_hit(app: &AppRef, session_key: &str) -> Option<Hit> {
     shared(app)?.session(session_key).0
 }
 
+/// For Guard core: whether security memory runs in this daemon (else nothing is looked up).
+pub fn is_running(app: &AppRef) -> bool {
+    shared(app).is_some()
+}
+
 /// For Guard core: whether the look-up behind [`session_hit`] has finished for this
 /// session, so that "nothing remembered" can be told from "not known yet".
 pub fn session_checked(app: &AppRef, session_key: &str) -> bool {

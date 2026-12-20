@@ -153,6 +153,39 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
   can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+- **The other parts' opinions** (`crate::advise`). The first message of a
+  session tells every adviser (security memory, the supply chain check, what is
+  normal in the project, the network view, lockdown, the second opinion) before
+  anything of the session is recorded. Before each action they get the fixed
+  rules' assessment, with its findings also where the profile allows them; the
+  strictest answer wins, and it is never looser than the fixed rules. After an
+  action that really ran (not one that was asked about, refused or failed) they
+  are told what it did. A *yes* the person gives is remembered for that session
+  by each adviser's own key and passed back, so the same reason is not asked
+  again; a *block* is never quieted. Security memory's start look-up runs in the
+  background: an action that a tainted session would be asked about waits for
+  it once, at most half a second.
+- **One question per action**, with every reason on it: what an adviser blocks,
+  what the fixed rules found, a tainted session, what the advisers ask about,
+  and Guard core's own reasons. Three at most, then "and N more". When asking,
+  the second opinion (if it is on and there is time left before the tool's own
+  limit) can add a line or refuse; a refusal gives the model its fixed sentence.
+- **Lockdown** (the person's emergency stop) refuses everything but reading, also
+  during a pause and also when the daemon cannot be reached (the hook program
+  reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
+  person `FOR_USER`. Lockdown takes back the yeses of every session and answers
+  open questions *no*. A refusal by lockdown does not count against a tool's
+  trust score, nor as "blocked" in the incident report.
+- **A web search** is a web action (it sends the question to another computer),
+  not a search in files.
+- **Records** (`decided_by`): `rule`, `you` (the person, in AgentWarden or with a
+  `yes` in the tool, which carries `asked` = the question's record), `tool`
+  (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
+  `paused`, `off`. `guard.check` also carries `cwd`, `categories`, `tainted`,
+  `advice` (source and key of each adviser's opinion) and `lab` when true.
+  `guard.injection` carries `source` (`file`, `web` or the action kind), `path`
+  or `url`, `kinds` and `written_by_session`. `guard.trust` carries `reason`
+  (`memory` when only security memory's warning was cleared).
 
 API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
@@ -177,7 +210,13 @@ went ahead unchecked).
   put back; with the daemon stopped the hook does what "when off" says and the
   daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
   stand-in that stops answering) gets a refusal for the action it was asking
-  about; and it measures the hook program's own time.
+  about; and it measures the hook program's own time (200 calls). It then shows
+  the other parts through the real hook: security memory's warning about the
+  project, a private address, a question AgentWarden asks itself (in bypass
+  mode, answered on the dashboard) that is not asked again after a yes, a
+  project marked not trusted, trust and the incident report, lockdown (also with
+  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, and a
+  calm session at the end. `AW_E2E_PORT` picks another port than 7891.
 
 ## Honest limits
 
