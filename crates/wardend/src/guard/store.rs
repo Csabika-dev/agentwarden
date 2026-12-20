@@ -104,6 +104,9 @@ pub struct Session {
     /// The advisers heard of this session in this run of the daemon (`advise::session_started`).
     #[serde(skip)]
     pub started_here: bool,
+    /// A risky action already waited for security memory's start look-up (once per session).
+    #[serde(skip)]
+    pub memory_waited: bool,
     /// The person's yes to an adviser's question, by (source, key), for this session only.
     #[serde(skip)]
     pub yes: HashSet<(String, String)>,

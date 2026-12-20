@@ -35,6 +35,8 @@ const COPY_SECONDS: u64 = 120;
 const MAX_OUTPUT: usize = 2_000_000;
 /// Blocks made while the daemon was off that are recorded one by one; the rest are counted.
 const MAX_OFFLINE_SHOWN: u64 = 200;
+/// Steps of 10 ms a risky first action waits for security memory (see `wait_for_memory`).
+const MEMORY_WAITS: u32 = 50;
 /// Reasons a question lists before it says "and N more".
 const SHOWN_REASONS: usize = 3;
 
@@ -132,6 +134,28 @@ fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
             s.memory_note = h.plain;
         }
     });
+}
+
+/// Security memory looks up a session's project in the background as the session starts.
+/// An action that a tainted session would be asked about, in the first moments of the
+/// session, waits a little for that answer, so a project known to hold hidden instructions
+/// is not missed by being quick. Once per session, and never long.
+async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig) {
+    let waits = g.session(key, |s| !s.memory_seen && !s.tainted && !std::mem::replace(&mut s.memory_waited, true)).unwrap_or(false);
+    if !waits || !crate::memory::is_running(app) {
+        return;
+    }
+    let ctx = super::context(app, true, vec![]);
+    if core::assess(action, cfg, &ctx).rule <= core::assess(action, cfg, &core::Context { tainted: false, ..ctx }).rule {
+        return;
+    }
+    for _ in 0..MEMORY_WAITS {
+        if crate::memory::session_checked(app, key) || crate::memory::session_hit(app, key).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    taint_from_memory(app, g, key);
 }
 
 pub async fn handle(app: &AppRef, body: Value) -> Value {
@@ -434,8 +458,9 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let g = of(app);
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref());
-    let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
     let seen = on_disk(&action);
+    wait_for_memory(app, &g, &key, &seen, &cfg).await;
+    let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
     let (fixed, mine, why) = decide(app, &key, &seen, &cfg, tainted, made);
     let view = view_of(&g, &key);
     let quiet = |source: &str, k: &str| yes.contains(&(source.to_string(), k.to_string()));
