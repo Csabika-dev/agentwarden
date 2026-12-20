@@ -78,6 +78,9 @@ struct RunArgs {
     format: Format,
     /// The agent's command line, exactly as it was written after `--`.
     cmdline: String,
+    /// Linux and macOS: the agent's arguments as the shell split them (empty on Windows,
+    /// where a program gets one command line and splits it itself).
+    argv: Vec<String>,
 }
 
 /// Splits a Windows command line into (token, start, end) triples following the
@@ -139,9 +142,31 @@ fn parse_run(raw: &str) -> Result<RunArgs, String> {
     if rest.is_empty() {
         return Err("no command line after `--`".into());
     }
-    let mut a = RunArgs { gateway_pipe: String::new(), proxy_pipe: String::new(), stdin_file: None, format: Format::Plain, cmdline: rest };
-    let opts: Vec<&str> = toks[..sep].iter().skip(2).map(|t| t.0.as_str()).collect();
-    let mut it = opts.into_iter();
+    let opts: Vec<String> = toks[..sep].iter().skip(2).map(|t| t.0.clone()).collect();
+    run_options(&opts, rest, vec![])
+}
+
+/// Linux and macOS: the arguments come already split (by the shell that ran the command
+/// line), so they are taken as they are.
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_run_argv(args: &[String]) -> Result<RunArgs, String> {
+    let sep = args.iter().position(|a| a == "--").ok_or("missing `--` before the agent's command line")?;
+    let argv: Vec<String> = args[sep + 1..].to_vec();
+    if argv.is_empty() {
+        return Err("no command line after `--`".into());
+    }
+    let opts: Vec<String> = args.iter().take(sep).skip(2).cloned().collect();
+    run_options(&opts, argv.join(" "), argv)
+}
+
+/// A pipe (Windows) or Unix socket path (Linux) AgentWarden listens on.
+fn valid_endpoint(p: &str) -> bool {
+    p.len() <= 256 && (p.starts_with(r"\\.\pipe\") || (cfg!(unix) && p.starts_with('/') && p.len() < 108))
+}
+
+fn run_options(opts: &[String], cmdline: String, argv: Vec<String>) -> Result<RunArgs, String> {
+    let mut a = RunArgs { gateway_pipe: String::new(), proxy_pipe: String::new(), stdin_file: None, format: Format::Plain, cmdline, argv };
+    let mut it = opts.iter().map(String::as_str);
     while let Some(o) = it.next() {
         let mut val = || it.next().map(str::to_string).ok_or(format!("{o} needs a value"));
         match o {
@@ -166,8 +191,8 @@ fn parse_run(raw: &str) -> Result<RunArgs, String> {
         a.proxy_pipe = std::env::var("WARDEN_PROXY_PIPE").unwrap_or_default();
     }
     for (name, p) in [("--gateway-pipe", &a.gateway_pipe), ("--proxy-pipe", &a.proxy_pipe)] {
-        if !p.starts_with(r"\\.\pipe\") || p.len() > 256 {
-            return Err(format!("{name} must be a local named pipe (\\\\.\\pipe\\...)"));
+        if !valid_endpoint(p) {
+            return Err(format!("{name} must be a local named pipe (\\\\.\\pipe\\...){}", if cfg!(unix) { " or the path of AgentWarden's Unix socket" } else { "" }));
         }
     }
     Ok(a)
@@ -341,7 +366,11 @@ fn agent_command(cmdline: &str) -> Result<std::process::Command, String> {
 }
 
 fn run_main() -> ExitCode {
-    let a = match parse_run(&raw_command_line()) {
+    #[cfg(windows)]
+    let parsed = parse_run(&raw_command_line());
+    #[cfg(not(windows))]
+    let parsed = parse_run_argv(&std::env::args().collect::<Vec<_>>());
+    let a = match parsed {
         Ok(a) => a,
         Err(e) => {
             eprintln!("warden-bridge: {e}\n{USAGE}");
@@ -394,6 +423,25 @@ async fn run(a: RunArgs) -> ExitCode {
         // Node.js 24+ only honours HTTP(S)_PROXY for fetch() when asked to.
         .env("NODE_USE_ENV_PROXY", "1")
         .env("WARDEN_BRIDGE", "1");
+    supervise(cmd, &a).await
+}
+
+/// Linux and macOS: the sandbox's own init already passes 127.0.0.1:<proxy port> and
+/// :<gateway port> (HTTP_PROXY and ANTHROPIC_BASE_URL, set by AgentWarden) on to its
+/// sockets, so the bridge only starts the agent and makes its output readable.
+#[cfg(not(windows))]
+async fn run(a: RunArgs) -> ExitCode {
+    let Some(program) = a.argv.first() else {
+        note("cannot start the agent: empty command line");
+        return ExitCode::from(2);
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(&a.argv[1..]).env("NODE_USE_ENV_PROXY", "1").env("WARDEN_BRIDGE", "1");
+    supervise(cmd, &a).await
+}
+
+/// Starts the agent with the task on its stdin and waits for it.
+async fn supervise(mut cmd: std::process::Command, a: &RunArgs) -> ExitCode {
     match &a.stdin_file {
         Some(f) => match std::fs::File::open(f) {
             Ok(file) => {
@@ -453,11 +501,6 @@ async fn run(a: RunArgs) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-#[cfg(not(windows))]
-async fn run(_a: RunArgs) -> ExitCode {
-    note("warden-bridge run is only supported on Windows in this build");
-    ExitCode::from(1)
-}
 
 // ---------------------------------------------------------------- readable output
 
@@ -741,8 +784,23 @@ fn hook(event: &str, input: &[u8]) -> Option<Value> {
     }
 }
 
-/// One HTTP/1.1 POST over a named pipe (synchronous; the hook is a short-lived process).
+/// One HTTP/1.1 POST over a named pipe or, on Linux, AgentWarden's Unix socket
+/// (synchronous; the hook is a short-lived process).
 fn post_pipe(pipe: &str, path: &str, token: &str, body: &str, timeout: Duration) -> Result<(u16, Value), String> {
+    #[cfg(unix)]
+    if pipe.starts_with('/') {
+        let mut s = std::os::unix::net::UnixStream::connect(pipe).map_err(|e| format!("cannot open the AgentWarden socket: {e}"))?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: agentwarden\r\nx-api-key: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).map_err(|e| format!("cannot send to AgentWarden: {e}"))?;
+        let mut resp = Vec::new();
+        s.take(4 * 1024 * 1024).read_to_end(&mut resp).map_err(|e| if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut { "AgentWarden did not answer in time".to_string() } else { format!("cannot read AgentWarden's answer: {e}") })?;
+        return parse_http_response(&resp);
+    }
     if !pipe.starts_with(r"\\.\pipe\") {
         return Err("WARDEN_GATEWAY_PIPE is not set".into());
     }
