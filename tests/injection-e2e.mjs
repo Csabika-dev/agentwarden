@@ -4,9 +4,10 @@
 //
 // Real Claude Code reads four things in its project: a file with a planted injection (Read
 // tool), an ordinary README (Read tool), a build log with an injection near its end, printed
-// by a command (PowerShell), and the planted file again by a command that fails. The test checks that AgentWarden recorded the injection, that the analyzer
-// raised an alert (and paused the sandbox, which the test resumes), that the warning reached
-// the model (in the mock's request log), and that the ordinary README raised nothing.
+// by a command (PowerShell), and the planted file again by a command that fails
+// (PostToolUseFailure). The test checks that AgentWarden recorded the injection, that the
+// analyzer raised an alert (and paused the sandbox, which the test resumes), that the warning
+// reached the model (in the mock's request log), and that the ordinary README raised nothing.
 //
 // The test starts the mock provider itself, on --mock-port, so start the daemon pointing at it:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend.exe --data DIR --port 7893 --agent-dir agent &

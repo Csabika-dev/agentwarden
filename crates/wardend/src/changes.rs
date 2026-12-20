@@ -612,6 +612,16 @@ fn usable(ck: CheckpointInfo) -> Result<CheckpointInfo, ApiErr> {
     Ok(ck)
 }
 
+/// [feature R] What changed since the checkpoint of the latest run, for the incident report
+/// (same answer as `GET .../changes`). None: there is no checkpoint. Blocking.
+pub fn since_latest_run(sb: &Arc<Sandbox>) -> Option<Result<Value>> {
+    let ck = pick_checkpoint(sb, None).ok()??;
+    if ck.failed {
+        return Some(Err(anyhow::anyhow!(failed_text(&ck))));
+    }
+    Some(list_changes(sb, &ck, false))
+}
+
 fn list_changes(sb: &Arc<Sandbox>, ck: &CheckpointInfo, thorough: bool) -> Result<Value> {
     let store = Store::new(&sb.dir);
     let manifest = manifest_cached(&store, &sb.id, &ck.id)?;
