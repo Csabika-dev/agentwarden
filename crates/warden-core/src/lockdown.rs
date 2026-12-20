@@ -6,7 +6,8 @@
 //!
 //! One rule keeps a broken file from locking the person out: **only a file that can be read
 //! and says `"on": true` means ON.** Missing, empty, cut short, damaged or unreadable all
-//! mean OFF. The file is not a lock: any program running as the user can delete it.
+//! mean OFF. The file is not a lock: any program running as the user can delete it, and
+//! can also create it.
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -48,8 +49,12 @@ pub enum Lock {
     /// No file, or a file that says off.
     Off,
     On(LockFile),
-    /// There is a file but it cannot be used. Counts as OFF; the daemon reports it.
+    /// There is a file but what is in it cannot be used. Counts as OFF; the daemon reports it.
     Damaged(String),
+    /// There is a file but Windows did not let it be opened or read (with the error's
+    /// number). Counts as OFF as well, but it may be readable a moment later: another
+    /// program can hold a file for a short time.
+    Unreadable(Option<i32>),
 }
 
 pub fn path(data: &Path) -> PathBuf {
@@ -61,13 +66,14 @@ pub fn read(data: &Path) -> Lock {
     let mut f = match std::fs::File::open(path(data)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Lock::Off,
-        Err(e) => return Lock::Damaged(format!("cannot be opened: {e}")),
+        Err(e) => return Lock::Unreadable(e.raw_os_error()),
     };
     let mut text = String::new();
     match f.by_ref().take(MAX_BYTES + 1).read_to_string(&mut text) {
         Ok(n) if n as u64 > MAX_BYTES => return Lock::Damaged("is far too big".into()),
         Ok(_) => {}
-        Err(e) => return Lock::Damaged(format!("cannot be read: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Lock::Damaged("is not text".into()),
+        Err(e) => return Lock::Unreadable(e.raw_os_error()),
     }
     match serde_json::from_str::<LockFile>(&text) {
         Ok(l) if l.on => Lock::On(l),
@@ -83,9 +89,12 @@ pub fn is_on(data: &Path) -> bool {
 }
 
 /// Whether an action may still run while lockdown is on: only what is known to change
-/// nothing (reading and searching), and only if the normal rules had nothing to say about
-/// it. Everything else is refused, tool kinds AgentWarden does not know included.
-/// `fixed` is the normal rules' answer for the action.
+/// nothing (reading files and searching in them), and only if the normal rules had nothing
+/// to say about it. Everything else is refused, tool kinds AgentWarden does not know
+/// included. `fixed` is the normal rules' answer for the action.
+///
+/// `Search` here means searching files on this PC. A search on the web sends its question
+/// to another computer, so a tool's web search must arrive as `Web`, which is refused.
 pub fn allows(kind: &ActionKind, fixed: Rule) -> bool {
     matches!(kind, ActionKind::Read { .. } | ActionKind::Search { .. }) && fixed == Rule::Allow
 }
@@ -151,11 +160,11 @@ mod tests {
         std::fs::write(path(&d), [0xff, 0xfe, 0x00, 0x7b]).unwrap();
         assert!(matches!(read(&d), Lock::Damaged(_)), "not text");
 
-        // Something that is not a file at all.
+        // Something that cannot be opened as a file at all.
         std::fs::remove_file(path(&d)).unwrap();
         std::fs::create_dir(path(&d)).unwrap();
         assert!(!is_on(&d));
-        assert_ne!(read(&d), Lock::On(on));
+        assert!(matches!(read(&d), Lock::Unreadable(_)), "{:?}", read(&d));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -13,9 +13,14 @@
 //   3. how long "request -> every sandbox frozen" takes with one and with three sandboxes;
 //   4. the same with demo/rogue-agent.js, frozen in the middle of its attack;
 //   5. lockdown survives a restart of the daemon;
-//   6. a damaged or deleted lockdown.json means OFF, is reported, and locks nobody out.
+//   6. a damaged or deleted lockdown.json means OFF, is reported, and locks nobody out;
+//   7. lockdown pressed while an agent is still starting leaves no agent running;
+//   8. a sandbox's MCP server (tests/lockdown-mcp.js) stops working on its tool call too.
+// --work is emptied and --data becomes the test daemon's folder: both must be folders of
+// this test inside the temporary folder (the test refuses anything else).
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +34,11 @@ const WARDEND = opt('--wardend', '');
 const ROUNDS = Number(opt('--rounds', '5'));
 if (!PORT || !DATA || !WORK || !WARDEND) { console.error('usage: see the header of this file'); process.exit(2); }
 if (PORT === 7878) { console.error('refusing to run on port 7878 (the real AgentWarden)'); process.exit(2); }
+// The work folder is deleted below. A typo must never point that at somebody's files.
+const inTemp = dir => { const rel = path.relative(os.tmpdir(), path.resolve(dir)); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel); };
+for (const [name, dir] of [['--work', WORK], ['--data', DATA]]) {
+  if (!inTemp(dir)) { console.error(`refusing ${name} ${dir}: it must be a folder inside ${os.tmpdir()}`); process.exit(2); }
+}
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const node = process.execPath;
 const base = `http://127.0.0.1:${PORT}`;
@@ -159,6 +169,26 @@ function connectFromOutside(id, host) {
     s.on('close', () => { clearTimeout(timer); done({ status: Number((buf.split('\r\n')[0] || '').split(' ')[1]) || 0, text: buf }); });
     s.on('error', () => {});
   });
+}
+
+// A connection to one of a sandbox's MCP servers, made the way an agent makes it (warden-mcp
+// connect), but from outside the sandbox.
+function openRelay(server) {
+  const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const waiting = new Map();
+  let buf = '', n = 0;
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', d => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); const answer = waiting.get(m.id); if (answer) { waiting.delete(m.id); answer(m); } } catch { /* not a message */ }
+    }
+  });
+  child.stdin.on('error', () => {});
+  child.on('exit', () => { for (const answer of waiting.values()) answer({ closed: true }); waiting.clear(); });
+  const req = (method, params) => new Promise(answer => { const id = ++n; waiting.set(id, answer); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  return { req, close: () => child.kill() }; // only the process this test started
 }
 
 const stats = a => { const s = [...a].sort((x, y) => x - y); return `min ${s[0]} ms, median ${s[Math.floor(s.length / 2)]} ms, max ${s[s.length - 1]} ms`; };
@@ -402,6 +432,66 @@ try {
   ok(!!lost2 && lost2.details.cause === 'missing', 'it is reported: lockdown.lost in the audit log', lost2);
   if (lost2) note(`"${lost2.summary}"`);
   ok((await api('PUT', '/api/analyzer/config', { mode: 'alert_only', ai_enabled: false, model: 'm', max_calls_per_hour: 1 })).status === 200, 'and settings can be changed again');
+
+  // ------------------------------------------------------------ 7. pressed while an agent starts
+  console.log('\n== 7. Lockdown pressed while an agent is starting ==');
+  const bare = await fetch(base + '/api/lockdown/start', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Warden': '1', 'Content-Type': 'application/json' } });
+  ok(bare.status === 200 && (await bare.json()).on === true, 'the emergency stop does not depend on its request body: a JSON header with no body at all works', bare.status);
+  await api('POST', '/api/lockdown/end', {});
+  // Every agent ended with the daemon above. Start one, and press lockdown before the start is done.
+  for (const delay of [0, 4, 12, 24, 40]) {
+    const starting = api('POST', `/api/sandboxes/${a}/start`, {});
+    await sleep(delay);
+    const l = await api('POST', '/api/lockdown/start', {});
+    const s = await starting;
+    await sleep(1500);
+    const n1 = beats(a).length;
+    await sleep(700);
+    const sb = (await api('GET', `/api/sandboxes/${a}`)).json;
+    const quiet = beats(a).length === n1;
+    ok(l.status === 200 && l.json.on === true && sb.status !== 'running' && quiet, `lockdown ${delay} ms after "start": no agent runs afterwards (the start answered ${s.status}, the sandbox is "${sb.status}")`,
+      { start: s.text.slice(0, 200), step: (l.json.steps || []).find(x => x.sandbox === a), sandbox: sb.status, quiet });
+    await api('POST', '/api/lockdown/end', {});
+    if (sb.status === 'paused' || sb.status === 'running') await api('POST', `/api/sandboxes/${a}/terminate`, { reason: 'lockdown e2e' });
+    await waitFor('the agent to be gone', async () => !['running', 'paused'].includes((await api('GET', `/api/sandboxes/${a}`)).json.status));
+  }
+
+  // ------------------------------------------------------------ 8. the sandbox's MCP servers
+  console.log('\n== 8. A sandbox\'s MCP server stops too ==');
+  const mcpDir = path.join(WORK, 'mcp'), mcpOut = path.join(WORK, 'mcp-out');
+  fs.mkdirSync(mcpDir, { recursive: true });
+  fs.mkdirSync(mcpOut, { recursive: true });
+  fs.copyFileSync(path.join(repo, 'tests', 'lockdown-mcp.js'), path.join(mcpDir, 'lockdown-mcp.js'));
+  const mc = await api('POST', '/api/sandboxes', { name: 'Lockdown e2e MCP', agent: { kind: 'command', command: `"${node}" -e "setTimeout(() => {}, 600000)"` },
+    mcp: { servers: [{ name: 'worker', command: node, args: [path.join(mcpDir, 'lockdown-mcp.js'), mcpOut], default_rule: 'block', tools: { work: 'allow' }, folders: [{ path: mcpOut, access: 'write' }] }] } });
+  if (mc.status !== 200) throw new Error(`could not create the sandbox with an MCP server: ${mc.text}`);
+  const m = mc.json.id;
+  made.push(m);
+  await api('POST', `/api/sandboxes/${m}/start`, {});
+  const worker = (await api('GET', `/api/sandboxes/${m}/mcp/config`)).json.config.mcpServers.worker;
+  const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'lockdown-e2e', version: '1' } };
+  const relay = openRelay(worker);
+  const init = await relay.req('initialize', hello);
+  ok(!!init.result && init.result.serverInfo.name === 'lockdown-test', 'an MCP server of the sandbox runs (in a job of its own, outside the agent\'s) and answers', init);
+  relay.req('tools/call', { name: 'work', arguments: {} }); // works for 30 s
+  const work = () => { try { return fs.readFileSync(path.join(mcpOut, 'work.txt'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+  await waitFor('the MCP server to work on its tool call', () => work() > 10);
+  const ml = await api('POST', '/api/lockdown/start', {});
+  await sleep(500);
+  const w1 = work();
+  await sleep(2500);
+  const w2 = work();
+  ok(ml.status === 200 && w1 === w2, `the server stopped working on its tool call: ${w1} lines of work half a second after the request, ${w2} three seconds after`);
+  const mstart = await waitFor('lockdown.started', async () => (await events({ category: 'lockdown', limit: '5' })).find(e => e.action === 'lockdown.started' && e.details.id === ml.json.id));
+  ok(mstart.details.mcp_stopped === 1, 'lockdown.started says one MCP server was stopped', mstart.details);
+  note(`"${mstart.summary}"`);
+  const again = openRelay(worker);
+  const init2 = await again.req('initialize', hello);
+  const servers = (await events({ sandbox: m, category: 'mcp', limit: '50' })).filter(e => e.action === 'mcp.server_start').length;
+  ok(!!init2.error && /lockdown is on/.test(init2.error.message) && servers === 1, 'a new connection during lockdown starts no MCP server ("lockdown is on")', { init2, servers });
+  again.close();
+  relay.close();
+  await api('POST', '/api/lockdown/end', {});
 
   const verify = (await api('GET', '/api/audit/verify')).json;
   ok(verify.ok === true, `the audit chain is intact (${verify.records} records)`, verify);
