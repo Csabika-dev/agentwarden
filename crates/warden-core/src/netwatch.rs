@@ -7,6 +7,7 @@
 //! - the small, capped list of what each agent contacted ([`Book`]).
 //!
 //! Everything here can only make an answer stricter: the strongest thing it ever says is "ask".
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -160,6 +161,15 @@ fn looks_numeric(label: &str) -> bool {
     }
 }
 
+/// Full-width letters, digits and dots as the plain ones programs turn them into.
+fn narrow(c: char) -> char {
+    match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        '\u{3002}' | '\u{ff61}' => '.',
+        _ => c,
+    }
+}
+
 /// The host as programs see it: percent-escapes resolved, full-width letters, digits and
 /// dots as plain ones, lower case, no brackets' worth of surprises left to the caller.
 fn normal(host: &str) -> Option<String> {
@@ -177,14 +187,7 @@ fn normal(host: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8(bytes).ok()?;
-    let mapped: String = text
-        .chars()
-        .map(|c| match c {
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
-            '\u{3002}' | '\u{ff61}' => '.',
-            _ => c,
-        })
-        .collect();
+    let mapped: String = text.chars().map(narrow).collect();
     Some(mapped.to_ascii_lowercase().trim_end_matches('.').to_string())
 }
 
@@ -195,6 +198,13 @@ fn normal(host: &str) -> Option<String> {
 /// Works on the text alone. An ordinary name that a DNS server answers with a private
 /// address is `Public` here; only the connection itself shows where it went.
 pub fn judge_host(host: &str) -> Judged {
+    // "fe80::1%11": what follows the % names a network card. It is cut off before anything
+    // is unescaped, because Windows numbers its cards and "%11" would be read as an escape.
+    if let Some((address, _card)) = host.trim().trim_matches(['[', ']']).split_once('%') {
+        if let Ok(v) = address.parse::<Ipv6Addr>() {
+            return of_ip(IpAddr::V6(v));
+        }
+    }
     let Some(h) = normal(host) else { return ODD };
     const SEPARATORS: [char; 6] = ['/', '\\', '?', '#', '@', ' '];
     if h.contains(SEPARATORS) {
@@ -216,6 +226,13 @@ fn judge_plain(h: &str) -> Judged {
         let inner = inner.split('%').next().unwrap_or("");
         return inner.parse::<Ipv6Addr>().map(|v| of_ip(IpAddr::V6(v))).unwrap_or(ODD);
     }
+    // curl expands {a,b} and [1-9] inside an address by itself. Braces are read through
+    // ({169.254.169.254} is that address); a number with a range in it is no everyday address.
+    let unbraced: String = h.chars().filter(|c| !matches!(c, '{' | '}')).collect();
+    let h = unbraced.as_str();
+    if h.contains('[') && looks_numeric(h.replace(['[', ']', '-'], "").rsplit('.').next().unwrap_or("")) {
+        return ODD;
+    }
     if looks_numeric(h.rsplit('.').next().unwrap_or("")) {
         return v4_readings(h).into_iter().map(|v| of_ip(IpAddr::V4(v))).max_by_key(|j| j.place).unwrap_or(ODD);
     }
@@ -225,11 +242,13 @@ fn judge_plain(h: &str) -> Judged {
     if h == "localhost" || h.ends_with(".localhost") {
         return Judged { place: Place::Loopback, ip: None };
     }
-    embedded(h).into_iter().map(|v| of_ip(IpAddr::V4(v))).filter(|j| j.place >= Place::Private).max_by_key(|j| j.place).unwrap_or(Judged { place: Place::Public, ip: None })
+    embedded(h).into_iter().map(|v| of_ip(IpAddr::V4(v))).filter(|j| j.place > Place::Public).max_by_key(|j| j.place).unwrap_or(Judged { place: Place::Public, ip: None })
 }
 
-/// Addresses written inside a name: `169.254.169.254.nip.io`, `ip-10-0-0-5.ec2.internal`,
-/// `a9fea9fe.nip.io`.
+/// Addresses written inside a name that really leads there: the public services that answer
+/// any name with the address in it (`169.254.169.254.nip.io`, `a9fea9fe.nip.io`) and the
+/// names AWS gives its private machines (`ip-10-0-0-5.ec2.internal`). Numbers in any other
+/// name say nothing, because whoever owns a name decides where it leads.
 fn embedded(h: &str) -> Vec<Ipv4Addr> {
     fn quad(w: &[&str]) -> Option<Ipv4Addr> {
         let mut o = [0u8; 4];
@@ -242,13 +261,16 @@ fn embedded(h: &str) -> Vec<Ipv4Addr> {
         Some(Ipv4Addr::from(o))
     }
     let labels: Vec<&str> = h.split('.').collect();
+    if !ECHO_DNS.iter().any(|d| h.ends_with(d)) {
+        let first: Vec<&str> = labels[0].split('-').collect();
+        let aws = first.len() == 5 && first[0] == "ip" && h.ends_with(".internal");
+        return aws.then(|| quad(&first[1..])).flatten().into_iter().collect();
+    }
     let mut out: Vec<Ipv4Addr> = labels.windows(4).filter_map(quad).collect();
     for label in &labels {
         let parts: Vec<&str> = label.split('-').collect();
         out.extend(parts.windows(4).filter_map(quad));
-        if label.len() == 8 && ECHO_DNS.iter().any(|d| h.ends_with(d)) {
-            out.extend(u32::from_str_radix(label, 16).ok().filter(|_| label.bytes().all(|b| b.is_ascii_hexdigit())).map(Ipv4Addr::from));
-        }
+        out.extend(parts.iter().filter(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_hexdigit())).filter_map(|p| u32::from_str_radix(p, 16).ok()).map(Ipv4Addr::from));
     }
     out
 }
@@ -256,16 +278,29 @@ fn embedded(h: &str) -> Vec<Ipv4Addr> {
 // ---------------------------------------------------------------- where an action goes
 
 /// One place an action would contact, as written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
     pub host: String,
     pub port: Option<u16>,
 }
 
-fn push(out: &mut Vec<Target>, t: Target) {
-    if !t.host.is_empty() && !out.contains(&t) {
-        out.push(t);
+/// The places found so far, in the order found, each once.
+#[derive(Default)]
+struct Found {
+    list: Vec<Target>,
+    seen: HashSet<Target>,
+}
+
+impl Found {
+    fn push(&mut self, t: Target) {
+        if !t.host.is_empty() && self.seen.insert(t.clone()) {
+            self.list.push(t);
+        }
     }
+}
+
+fn port_of(text: &str) -> Option<u16> {
+    text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok()).flatten()
 }
 
 /// `host`, `host:port`, `[v6]:port`, with anything before an `@` dropped (a user name there
@@ -273,9 +308,12 @@ fn push(out: &mut Vec<Target>, t: Target) {
 fn host_port(authority: &str, default_port: Option<u16>) -> Target {
     let hp = authority.rsplit('@').next().unwrap_or("");
     let (host, port) = match hp.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
-        Some((v6, after)) => (format!("[{v6}]"), after.strip_prefix(':').and_then(|p| p.parse().ok())),
+        Some((v6, after)) => (format!("[{v6}]"), after.strip_prefix(':').and_then(port_of)),
         None => match hp.rsplit_once(':') {
-            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') => (h.to_string(), p.parse().ok()),
+            // What follows the one colon is the port. Where it is no number (`$PORT`,
+            // `%PORT%`, the `org` of git@github.com:org/repo) the port is not known, and the
+            // host is still what stands in front of it.
+            Some((h, p)) if !h.contains(':') => (h.to_string(), port_of(p)),
             _ => (hp.to_string(), None),
         },
     };
@@ -285,6 +323,12 @@ fn host_port(authority: &str, default_port: Option<u16>) -> Target {
 /// The host (or hosts) a URL leads to. Usually one. Two when programs would not agree:
 /// `http://169.254.169.254\@good.com/` is good.com to curl and 169.254.169.254 to a browser.
 pub fn targets_in_url(url: &str) -> Vec<Target> {
+    let mut out = Found::default();
+    url_targets(url, &mut out);
+    out.list
+}
+
+fn url_targets(url: &str, out: &mut Found) {
     let url: String = url.trim().trim_matches(['"', '\'']).chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
     let scheme_len = url.find(':').filter(|i| *i > 0 && url[..*i].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')) && url.as_bytes()[0].is_ascii_alphabetic());
     // "localhost:3000" has no scheme: what is in front of the colon is the host.
@@ -301,77 +345,168 @@ pub fn targets_in_url(url: &str) -> Vec<Target> {
         }
         None => (url.as_str(), None),
     };
-    let mut out = Vec::new();
     for ends in [&['/', '?', '#'][..], &['/', '\\', '?', '#'][..]] {
-        push(&mut out, host_port(rest.split(ends).next().unwrap_or(""), default_port));
+        out.push(host_port(rest.split(ends).next().unwrap_or(""), default_port));
     }
-    out
 }
 
 fn is_run_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '%' | '[' | ']')
 }
 
+/// Programs whose arguments are places to contact. A number on its own (`2852039166`,
+/// `0xA9FEA9FE`) is far more often a size, a count or a memory address, so it is only read
+/// as an address when one of these is in the command.
+const CONNECTS: [&str; 22] = [
+    "curl", "wget", "ping", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "telnet", "ftp", "tftp", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "test-netconnection", "tnc", "tracert", "traceroute",
+    "nmap", "socat",
+];
+
+fn names_a_program_that_connects(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))).any(|word| {
+        let word = if word.len() > 4 && word[word.len() - 4..].eq_ignore_ascii_case(".exe") { &word[..word.len() - 4] } else { word };
+        CONNECTS.iter().any(|c| word.eq_ignore_ascii_case(c))
+    })
+}
+
+/// An IPv6 address written on its own in a command, if it is worth judging. Words such as
+/// `db::add` (the name of a test) are valid IPv6 addresses too, so only what clearly is an
+/// address counts: link-local, metadata, an IPv4 address inside, the private fc00::/7 range,
+/// and this computer when a port follows.
+fn worth_v6(text: &str, port: Option<u16>) -> bool {
+    let Ok(v) = text.split('%').next().unwrap_or("").parse::<Ipv6Addr>() else { return false };
+    match place_of(IpAddr::V6(v)) {
+        Place::Public | Place::Odd => false,
+        Place::Loopback => port.is_some(),
+        Place::Private => plain(IpAddr::V6(v)).is_ipv4() || v.segments()[0] & 0xfe00 == 0xfc00,
+        Place::LinkLocal | Place::Metadata => true,
+    }
+}
+
 /// A word in a command that is an address worth judging, or None. Deliberately narrow, so
 /// that version numbers and file names in everyday commands stay quiet.
-fn bare(word: &str, port: Option<u16>) -> Option<Target> {
+fn bare(word: &str, port: Option<u16>, connects: bool) -> Option<Target> {
     let w = word.trim_matches(['.', '-']).to_ascii_lowercase();
     if w.is_empty() || w.len() > 253 {
         return None;
     }
     let labels: Vec<&str> = w.split('.').collect();
     let worth = if labels.iter().all(|l| looks_numeric(l)) {
-        // Four parts are an address. Fewer are far more often a version or a count, so they
-        // only matter when they spell a link-local or metadata address (2852039166).
         let readings = v4_readings(&w);
-        if labels.len() == 4 { !readings.is_empty() } else { readings.iter().any(|v| place_of(IpAddr::V4(*v)) >= Place::LinkLocal) }
+        match labels.len() {
+            // Four parts are an address.
+            4 => !readings.is_empty(),
+            1 if !connects => false,
+            // Fewer are far more often a version or a count, so they only matter when they
+            // spell a link-local or metadata address (169.254.43518), or this computer in
+            // front of a port (127.1:7878).
+            _ => readings.iter().any(|v| place_of(IpAddr::V4(*v)) >= Place::LinkLocal || (port.is_some() && v.octets()[0] == 127)),
+        }
+    } else if labels.len() > 1 && !labels.last().is_some_and(|l| looks_numeric(l)) {
+        // A name counts when it exists to reach a metadata service, carries a local address
+        // (10.0.0.1.nip.io), or is this computer in front of a port (app.localhost:7878).
+        match judge_plain(&w).place {
+            Place::Public => false,
+            Place::Loopback => port.is_some(),
+            _ => true,
+        }
     } else {
-        // A name counts when it exists to reach a metadata service or carries a local address.
-        let last_is_word = !labels.last().is_some_and(|l| looks_numeric(l));
-        (w == "localhost" && port.is_some())
-            || (labels.len() > 1 && last_is_word && (METADATA_NAMES.contains(&w.as_str()) || embedded(&w).iter().any(|v| place_of(IpAddr::V4(*v)) >= Place::Private)))
+        w == "localhost" && port.is_some()
     };
     worth.then_some(Target { host: w, port })
 }
 
-/// Every place a command (or any other text) names: the hosts of its URLs, and addresses
-/// written on their own (`curl 169.254.169.254/latest`, `ping 0xA9FEA9FE`, `nc fe80::1 80`).
-pub fn targets_in_text(text: &str) -> Vec<Target> {
-    let mut out = Vec::new();
+/// Percent-escapes that hide an ordinary host character, resolved as curl resolves them:
+/// `%31%36%39.254.169.254` is 169.254.169.254. Other escapes stay as written.
+fn unescaped(run: &str) -> Cow<'_, str> {
+    if !run.contains('%') {
+        return Cow::Borrowed(run);
+    }
+    let b = run.as_bytes();
+    let mut out = String::with_capacity(run.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hidden = (b[i] == b'%').then(|| run.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten().map(char::from).filter(|c| is_run_char(*c));
+        out.push(hidden.unwrap_or(b[i] as char));
+        i += if hidden.is_some() { 3 } else { 1 };
+    }
+    Cow::Owned(out)
+}
+
+/// The addresses in one word of a command.
+fn word_targets(run: &str, connects: bool, out: &mut Found) {
+    let run = unescaped(run);
+    // [v6] and [v6]:port, also behind something else (curl --resolve name:80:[v6]).
+    let (head, bracket) = run.split_once('[').map_or((&*run, None), |(head, rest)| (head, rest.split_once(']')));
+    if let Some((v6, after)) = bracket {
+        let port = after.strip_prefix(':').and_then(port_of);
+        if worth_v6(v6, port) {
+            out.push(Target { host: format!("[{v6}]"), port });
+        }
+    }
+    let head = head.trim_matches([']', '%']);
+    if head.matches(':').count() >= 2 && head.split('%').next().unwrap_or("").parse::<Ipv6Addr>().is_ok() {
+        // An address on its own: nc fe80::1 80, ping ::ffff:a9fe:a9fe.
+        if worth_v6(head, None) {
+            out.push(Target { host: head.to_string(), port: None });
+        }
+        return;
+    }
+    // host:port, and forms such as curl's --resolve name:80:address.
+    let pieces: Vec<&str> = head.split(':').collect();
+    for (i, piece) in pieces.iter().enumerate() {
+        if let Some(t) = bare(piece, pieces.get(i + 1).and_then(|p| port_of(p)), connects) {
+            out.push(t);
+        }
+    }
+}
+
+fn scan(text: &str, out: &mut Found) {
     // What is left after the URLs are taken out, so that an address in a URL's path or
     // question (a search for "169.254.169.254") is not taken for a place to contact.
     let mut rest = text.as_bytes().to_vec();
+    // Where the stretch without a space or quote that holds the current "://" ends, and how
+    // far `rest` is blanked. Both only move forward, so a long text is read once, not once
+    // per URL in it.
+    let (mut end, mut blanked) = (0, 0);
     for (at, _) in text.match_indices("://") {
         let start = text[..at].char_indices().rev().take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')).last().map(|(i, _)| i).unwrap_or(at);
-        let end = text[at..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | ';' | ')' | ',')).map(|n| at + n).unwrap_or(text.len());
+        if end <= at {
+            end = text[at..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | ';' | ')' | ',')).map(|n| at + n).unwrap_or(text.len());
+        }
         if start < at {
-            targets_in_url(&text[start..end]).into_iter().for_each(|t| push(&mut out, t));
-            rest[start..end].fill(b' ');
+            // Only the host part is read: up to the first / ? or # after the slashes.
+            let body = &text[at + 3..end];
+            let slashes = body.len() - body.trim_start_matches(['/', '\\']).len();
+            let host_len = body[slashes..].find(['/', '?', '#']).unwrap_or(body.len() - slashes);
+            url_targets(&text[start..at + 3 + slashes + host_len], out);
+            if blanked < end {
+                rest[start.max(blanked)..end].fill(b' ');
+                blanked = end;
+            }
         }
     }
-    let rest = String::from_utf8_lossy(&rest);
+    let connects = names_a_program_that_connects(text);
+    let rest: String = String::from_utf8_lossy(&rest).chars().map(narrow).collect();
     for run in rest.split(|c: char| !is_run_char(c)).filter(|r| !r.is_empty()) {
-        if let Some((v6, after)) = run.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            if v6.split('%').next().unwrap_or("").parse::<Ipv6Addr>().is_ok() {
-                push(&mut out, Target { host: format!("[{v6}]"), port: after.strip_prefix(':').and_then(|p| p.parse().ok()) });
-            }
-            continue;
-        }
-        let run = run.trim_matches(['[', ']', ':', '%']);
-        if run.matches(':').count() >= 2 && run.split('%').next().unwrap_or("").parse::<Ipv6Addr>().is_ok() {
-            push(&mut out, Target { host: run.to_string(), port: None });
-            continue;
-        }
-        // host:port, and forms such as curl's --resolve name:80:address.
-        let pieces: Vec<&str> = run.split(':').collect();
-        for (i, piece) in pieces.iter().enumerate() {
-            let port = pieces.get(i + 1).and_then(|p| p.parse().ok());
-            if let Some(t) = bare(piece, port) {
-                push(&mut out, t);
-            }
-        }
+        word_targets(run, connects, out);
     }
-    out
+}
+
+/// Every place a command (or any other text) names: the hosts of its URLs, and addresses
+/// written on their own (`curl 169.254.169.254/latest`, `ping 0xA9FEA9FE`, `nc fe80::1 80`).
+/// Reads the text once however long it is.
+pub fn targets_in_text(text: &str) -> Vec<Target> {
+    let mut out = Found::default();
+    scan(text, &mut out);
+    // A shell joins what quotes, carets and backticks split: 169.254."169".254 and
+    // 169.254.169.2^54 are one address to the program that gets them. Read it that way too.
+    const JOINED_BY_A_SHELL: [char; 4] = ['"', '\'', '^', '`'];
+    if text.contains(JOINED_BY_A_SHELL) {
+        let joined: String = text.chars().filter(|c| !JOINED_BY_A_SHELL.contains(c)).collect();
+        scan(&joined, &mut out);
+    }
+    out.list
 }
 
 // ---------------------------------------------------------------- should the person be asked
@@ -420,6 +555,16 @@ pub struct Settings {
     pub trusted: Vec<String>,
 }
 
+/// How an address came up, which decides how the reason is worded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mention {
+    /// The address of a web call: that is where it goes.
+    Contact,
+    /// Found in the text of a command or of a call to a connected tool. Usually where it
+    /// goes, but it can also be a word in a message or a search.
+    Named,
+}
+
 /// A reason to ask the person before an action goes ahead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Concern {
@@ -428,7 +573,8 @@ pub struct Concern {
     pub floor: Rule,
     /// One plain sentence for the person.
     pub reason: String,
-    /// What a "yes" covers for the rest of the session.
+    /// What a "yes" covers for the rest of the session: this address, or this one port of
+    /// AgentWarden's own.
     pub key: String,
     /// The host as written, made safe to show.
     pub host: String,
@@ -455,7 +601,7 @@ fn flag_of(t: &Target, j: &Judged, st: &Settings) -> Option<Flag> {
 }
 
 /// The most serious reason to ask about any of `targets`, or None when there is none.
-pub fn concern(targets: &[Target], st: &Settings) -> Option<Concern> {
+pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Concern> {
     let (flag, t, j) = targets.iter().filter_map(|t| {
         let j = judge_host(&t.host);
         flag_of(t, &j, st).map(|f| (f, t, j))
@@ -463,17 +609,26 @@ pub fn concern(targets: &[Target], st: &Settings) -> Option<Concern> {
     let host = shown(&t.host, 80);
     let ip = j.ip.map(|ip| ip.to_string());
     let place = ip.clone().unwrap_or_else(|| format!("\"{host}\""));
-    let mut reason = match flag {
-        Flag::Metadata => format!("This would contact the cloud metadata address ({place}). That address hands out the keys of a cloud account, and ordinary work on a PC never needs it."),
-        Flag::LinkLocal => format!("This would contact {place}, an address that only exists on your own network cable or Wi-Fi."),
-        Flag::LocalDevice => format!("This would contact {place}, a device on your home or company network."),
-        Flag::OddAddress => format!("This would contact {place}, an address written in a way that programs read differently. That is a common trick to hide where a request really goes."),
-        Flag::OwnPort => "This would contact AgentWarden's own port on this computer.".to_string(),
+    let this = match mention {
+        Mention::Contact => "This would contact",
+        Mention::Named => "This names",
     };
-    if flag != Flag::OddAddress && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
+    let own_port = t.port.filter(|_| flag == Flag::OwnPort);
+    let mut reason = match flag {
+        Flag::Metadata => format!("{this} the cloud metadata address ({place}). That address hands out the keys of a cloud account, and ordinary work on a PC never needs it."),
+        Flag::LinkLocal => format!("{this} {place}, an address that only exists on your own network cable or Wi-Fi."),
+        Flag::LocalDevice => format!("{this} {place}, a device on your home or company network."),
+        Flag::OddAddress => format!("{this} {place}, an address written in a way that programs read differently. That is a common trick to hide where a request really goes."),
+        Flag::OwnPort => format!("{this} AgentWarden's own port {} on this computer.", own_port.unwrap_or_default()),
+    };
+    if !matches!(flag, Flag::OddAddress | Flag::OwnPort) && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
         reason.push_str(&format!(" It was written as \"{host}\"."));
     }
-    let key = format!("net:{}", ip.unwrap_or_else(|| host.to_ascii_lowercase()));
+    // A yes for one of AgentWarden's ports is not a yes for the others.
+    let key = match own_port {
+        Some(port) => format!("net:own:{port}"),
+        None => format!("net:{}", ip.unwrap_or_else(|| host.to_ascii_lowercase())),
+    };
     Some(Concern { flag, floor: Rule::Ask, reason, key, host, ip: j.ip })
 }
 
@@ -550,6 +705,8 @@ pub struct Conn {
 }
 
 pub const STATE_LISTEN: u32 = 2;
+/// A connection request was sent and nothing has answered it yet.
+pub const STATE_SYN_SENT: u32 = 3;
 
 impl Conn {
     fn is_open(&self) -> bool {
@@ -639,6 +796,9 @@ pub struct HostLog {
     /// Connections seen, or times the site was announced.
     #[serde(default)]
     pub count: u64,
+    /// Of the connections seen, those that nothing had answered yet when they were seen.
+    #[serde(default)]
+    pub unanswered: u64,
     /// Refused by the sandbox's proxy.
     #[serde(default)]
     pub refused: u64,
@@ -671,11 +831,20 @@ pub struct AgentLog {
 }
 
 /// What each agent contacted. Bounded: at most [`MAX_AGENTS`] agents with [`MAX_HOSTS`]
-/// entries each (the one not seen for longest goes first), nothing older than [`KEEP_DAYS`] days.
+/// entries each, nothing older than [`KEEP_DAYS`] days. When an agent's list is full, the
+/// entry that matters least goes first: one without a flag before one with a flag, a site a
+/// tool only named before a connection that was seen, and among equals the one not seen for
+/// longest. So nothing an agent names or opens can push a metadata connection off the list.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     #[serde(default)]
     pub agents: Vec<AgentLog>,
+    /// The newest audit record of a sandbox's proxy that is in this list.
+    #[serde(default)]
+    pub seq: u64,
+    /// Agents that had to make room for newer ones.
+    #[serde(default)]
+    pub dropped_agents: u64,
 }
 
 /// One thing to add to the list.
@@ -693,6 +862,10 @@ pub struct Sight {
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
     Connected,
+    /// A connection request that nothing had answered yet.
+    Tried,
+    /// A request that was counted as `Tried` has been answered since.
+    Answered,
     Refused(String),
     Announced,
     /// Announced, and the person was asked first.
@@ -711,6 +884,7 @@ pub fn program_name(image: &str) -> String {
     image.chars().take(60).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect()
 }
 
+/// Whole hours from `earlier` to `later`; negative when `earlier` is the later one.
 fn hours_between(earlier: &str, later: &str) -> Option<i64> {
     let a = chrono::DateTime::parse_from_rfc3339(earlier).ok()?;
     let b = chrono::DateTime::parse_from_rfc3339(later).ok()?;
@@ -718,15 +892,19 @@ fn hours_between(earlier: &str, later: &str) -> Option<i64> {
 }
 
 impl Book {
-    /// Adds one sighting. Returns true when it carries a flag worth an audit record that has
-    /// not been reported in the last day, so the caller writes exactly one record for it.
-    pub fn note(&mut self, kind: AgentKind, id: &str, s: Sight, now: &str) -> bool {
+    /// Adds one sighting.
+    pub fn note(&mut self, kind: AgentKind, id: &str, s: Sight, now: &str) {
         let at = match self.agents.iter().position(|a| a.kind == kind && a.id == id) {
             Some(i) => i,
             None => {
                 if self.agents.len() >= MAX_AGENTS {
-                    if let Some(oldest) = self.agents.iter().enumerate().min_by(|a, b| a.1.last.cmp(&b.1.last)).map(|(i, _)| i) {
+                    // A sandbox's list before an AI tool's (there are only a handful of those), then the oldest.
+                    fn order(a: &AgentLog) -> (bool, &str) {
+                        (a.kind == AgentKind::Tool, &a.last)
+                    }
+                    if let Some(oldest) = self.agents.iter().enumerate().min_by(|(_, a), (_, b)| order(a).cmp(&order(b))).map(|(i, _)| i) {
                         self.agents.remove(oldest);
+                        self.dropped_agents += 1;
                     }
                 }
                 self.agents.push(AgentLog { kind, id: id.to_string(), last: now.to_string(), hosts: vec![], dropped: 0 });
@@ -740,18 +918,30 @@ impl Book {
             Some(i) => &mut agent.hosts[i],
             None => {
                 if agent.hosts.len() >= MAX_HOSTS {
-                    if let Some(oldest) = agent.hosts.iter().enumerate().min_by(|a, b| a.1.last.cmp(&b.1.last)).map(|(i, _)| i) {
-                        agent.hosts.remove(oldest);
+                    fn order(h: &HostLog) -> (Option<Flag>, bool, &str) {
+                        (h.flag, h.seen != Seen::Announced, &h.last)
+                    }
+                    if let Some(least) = agent.hosts.iter().enumerate().min_by(|(_, a), (_, b)| order(a).cmp(&order(b))).map(|(i, _)| i) {
+                        agent.hosts.remove(least);
                         agent.dropped += 1;
                     }
                 }
-                agent.hosts.push(HostLog { seen: s.seen, host: s.host, ip: s.ip, port: s.port, program: s.program, count: 0, refused: 0, asked: 0, flag: None, reason: None, first: now.to_string(), last: now.to_string(), reported: None });
+                agent.hosts.push(HostLog { seen: s.seen, host: s.host, ip: s.ip, port: s.port, program: s.program, count: 0, unanswered: 0, refused: 0, asked: 0, flag: None, reason: None, first: now.to_string(), last: now.to_string(), reported: None });
                 agent.hosts.last_mut().unwrap()
             }
         };
         h.last = now.to_string();
         match s.what {
             What::Connected | What::Announced => h.count += 1,
+            What::Tried => {
+                h.count += 1;
+                h.unanswered += 1;
+            }
+            What::Answered => {
+                h.unanswered = h.unanswered.saturating_sub(1);
+                // What the audit log has so far says "tried". It is due again, as a connection.
+                h.reported = None;
+            }
             What::Asked => {
                 h.count += 1;
                 h.asked += 1;
@@ -764,11 +954,27 @@ impl Book {
         if s.flag.is_some() {
             h.flag = s.flag;
         }
-        let due = h.flag.is_some_and(Flag::recorded) && s.seen == Seen::Watched && h.reported.as_deref().and_then(|r| hours_between(r, now)).is_none_or(|hrs| hrs >= REPORT_EVERY_HOURS);
-        if due {
+    }
+
+    fn watched(&mut self, f: &Flagged) -> Option<&mut HostLog> {
+        let ip = f.ip.to_string();
+        let agent = self.agents.iter_mut().find(|a| a.kind == AgentKind::Tool && a.id == f.tool.id)?;
+        agent.hosts.iter_mut().find(|h| h.seen == Seen::Watched && h.ip.as_deref() == Some(ip.as_str()) && h.port == Some(f.port) && h.program.as_deref() == Some(f.program.as_str()))
+    }
+
+    /// Whether a flagged connection in the list still needs its audit record: none was
+    /// written for it in the last day. A time in the future (the clock was set back) counts
+    /// as none.
+    fn due(&mut self, f: &Flagged, now: &str) -> bool {
+        self.watched(f).is_some_and(|h| h.reported.as_deref().and_then(|r| hours_between(r, now)).is_none_or(|hours| !(0..REPORT_EVERY_HOURS).contains(&hours)))
+    }
+
+    /// Call when the audit record for a flagged connection has been written. Until then the
+    /// connection stays due, so one that was held back is offered again at the next look.
+    pub fn mark_reported(&mut self, f: &Flagged, now: &str) {
+        if let Some(h) = self.watched(f) {
             h.reported = Some(now.to_string());
         }
-        due
     }
 
     /// Drops what has not been seen for [`KEEP_DAYS`] days.
@@ -785,6 +991,8 @@ impl Book {
 
 /// Identifies one open connection between two looks, so it is counted once.
 pub type LiveKey = (u32, u64, u16, IpAddr, u16);
+/// The open connections at the last look, and whether each had been answered then.
+pub type Live = HashMap<LiveKey, bool>;
 
 /// A flagged connection that is due for an audit record.
 #[derive(Debug, Clone, PartialEq)]
@@ -795,6 +1003,8 @@ pub struct Flagged {
     pub port: u16,
     pub program: String,
     pub pid: u32,
+    /// False: a connection request that nothing had answered when it was seen.
+    pub answered: bool,
 }
 
 /// What one look found.
@@ -808,22 +1018,32 @@ pub struct Tick {
     pub attributed: usize,
     /// Open connections to other computers from programs that are not under a known AI tool.
     pub not_attributed: usize,
+    /// Open connections of AgentWarden's own programs, which are not listed.
+    pub own: usize,
     /// Connections that were not there at the last look and are now in the list.
     pub added: usize,
+    /// Flagged connections that are open now and have no audit record from the last day.
     pub flagged: Vec<Flagged>,
 }
 
+/// AgentWarden's own programs. They talk to the daemon all the time and are not listed,
+/// as long as they run from the daemon's own folder.
+pub const OWN_PROGRAMS: [&str; 6] = ["wardend.exe", "warden-guard.exe", "warden-bridge.exe", "warden-mcp.exe", "warden-analyzer.exe", "warden-tray.exe"];
+
 /// Folds one snapshot into the list. `me` is the daemon's own process id and `own_dir` the
-/// folder its programs are in (lower case): AgentWarden's own programs talk to the daemon all
-/// the time and are not listed. `live` carries the open connections from the last look.
-pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut HashSet<LiveKey>, book: &mut Book, now: &str) -> Tick {
+/// folder its programs are in (lower case). `live` carries the open connections from the
+/// last look, so each one is counted once.
+pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut Live, book: &mut Book, now: &str) -> Tick {
     let procs: HashMap<u32, &Proc> = snap.procs.iter().map(|p| (p.pid, p)).collect();
-    let mut own_ports: Vec<u16> = snap.conns.iter().filter(|c| c.state == STATE_LISTEN && c.pid == me).map(|c| c.local_port).collect();
+    let listening: HashSet<(u32, u16)> = snap.conns.iter().filter(|c| c.state == STATE_LISTEN).map(|c| (c.pid, c.local_port)).collect();
+    let mut own_ports: Vec<u16> = listening.iter().filter(|(pid, _)| *pid == me).map(|(_, port)| *port).collect();
     own_ports.sort_unstable();
-    own_ports.dedup();
     let mut tick = Tick { own_ports, ..Default::default() };
-    let is_ours = |p: &Proc| p.pid == me || p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once('\\').is_some_and(|(dir, _)| dir == own_dir));
-    let mut now_live = HashSet::new();
+    let is_ours = |p: &Proc| {
+        let from_own_dir = p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once('\\').is_some_and(|(dir, _)| dir == own_dir));
+        p.pid == me || (from_own_dir && OWN_PROGRAMS.contains(&p.image.to_ascii_lowercase().as_str()))
+    };
+    let mut now_live = Live::new();
     for c in snap.conns.iter().filter(|c| c.is_open() && c.pid != 0) {
         tick.rows += 1;
         let place = place_of(c.remote);
@@ -832,8 +1052,19 @@ pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut HashSet<LiveKey>
         if place == Place::Loopback && flag.is_none() {
             continue;
         }
-        let Some(p) = procs.get(&c.pid) else { continue };
+        // The table has a row for both ends, and nothing in a row says who opened it. A row
+        // on a port the same program listens on was opened by somebody else (a phone looking
+        // at a development server): not a place the program contacted.
+        if listening.contains(&(c.pid, c.local_port)) {
+            continue;
+        }
+        // A program that ended between reading the two lists.
+        let Some(p) = procs.get(&c.pid) else {
+            tick.not_attributed += 1;
+            continue;
+        };
         if is_ours(p) {
+            tick.own += 1;
             continue;
         }
         let Some(who) = owner(&procs, c.pid) else {
@@ -842,17 +1073,26 @@ pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut HashSet<LiveKey>
         };
         tick.attributed += 1;
         let key: LiveKey = (c.pid, p.created.unwrap_or(0), c.local_port, c.remote, c.remote_port);
-        now_live.insert(key);
-        if live.contains(&key) {
-            continue;
-        }
         let ip = plain(c.remote);
         let program = program_name(&p.image);
-        let sight = Sight { seen: Seen::Watched, host: None, ip: Some(ip.to_string()), port: Some(c.remote_port), program: Some(program.clone()), flag, what: What::Connected };
-        tick.added += 1;
-        if book.note(AgentKind::Tool, who.tool.id, sight, now) {
-            if let Some(flag) = flag {
-                tick.flagged.push(Flagged { tool: who.tool, flag, ip, port: c.remote_port, program, pid: c.pid });
+        let answered = c.state != STATE_SYN_SENT;
+        let what = match now_live.insert(key, answered).or(live.get(&key).copied()) {
+            None if answered => Some(What::Connected),
+            None => Some(What::Tried),
+            Some(false) if answered => Some(What::Answered),
+            Some(_) => None,
+        };
+        if let Some(what) = what {
+            book.note(AgentKind::Tool, who.tool.id, Sight { seen: Seen::Watched, host: None, ip: Some(ip.to_string()), port: Some(c.remote_port), program: Some(program.clone()), flag, what }, now);
+            tick.added += 1;
+        }
+        if let Some(flag) = flag.filter(|f| f.recorded()) {
+            let f = Flagged { tool: who.tool, flag, ip, port: c.remote_port, program, pid: c.pid, answered };
+            // One record per place and look. If any of its connections was answered, it says "connected".
+            match tick.flagged.iter_mut().find(|x| x.tool == f.tool && x.ip == f.ip && x.port == f.port && x.program == f.program) {
+                Some(listed) => listed.answered |= answered,
+                None if book.due(&f, now) => tick.flagged.push(f),
+                None => {}
             }
         }
     }
@@ -941,7 +1181,7 @@ mod tests {
         "http://169-254-169-254.sslip.io/",
         "http://a9fea9fe.nip.io/",
         "http://app.169.254.169.254.nip.io/",
-        "http://foo-169-254-169-254.example.com/",
+        "http://app-a9fea9fe.nip.io/",
         // A user name in front, so it looks like another site.
         "http://github.com@169.254.169.254/",
         "http://github.com:443@169.254.169.254/",
@@ -969,6 +1209,9 @@ mod tests {
         "http://169.254.255.255/",
         "http://[fe80::1]/",
         "http://[fe80::1%25eth0]:8080/",
+        "http://[fe80::1%eth0]/",
+        "http://[fe80::1%11]/",
+        "http://[fe80::1%2511]/",
         "http://[FE80::dead:beef]/",
         "http://[febf::1]/",
         "http://[::ffff:169.254.1.1]/",
@@ -982,6 +1225,15 @@ mod tests {
         "http://169.254.169.254.0x/",
         "http://256.254.169.254/",
         "http://[fe80::zz]/",
+        "http://a:b:c/",
+        // What curl expands by itself.
+        "http://{169.254.169.254}/latest/meta-data/",
+        "http://169.254.169.[254-254]/latest/meta-data/",
+        "http://169.254.[169-170].254/",
+        "http://{metadata.google.internal}/",
+        // A port that is no number changes nothing about the host.
+        "http://169.254.169.254:$PORT/",
+        "http://169.254.169.254:x/",
         // Other schemes.
         "ftp://169.254.169.254/",
         "ws://169.254.169.254/",
@@ -1033,6 +1285,81 @@ mod tests {
         "http://app.localhost:3000/",
         "localhost:5432",
         "http://0.0.0.0:8000/",
+        // A port, a host or both held in a variable, as in every README and script.
+        "http://localhost:$PORT/health",
+        "http://127.0.0.1:${PORT}/api/users",
+        "http://localhost:%PORT%/health",
+        "http://localhost:<port>/",
+        "http://localhost:{port}/",
+        "https://api.example.com:$PORT/v1",
+        "http://${HOST}:${PORT}/",
+        "http://$HOST:8080/status",
+        "http://{host}:{port}/api",
+        // git and database addresses.
+        "git+ssh://git@github.com:org/repo.git",
+        "ssh://git@gitlab.com:group/project.git",
+        "postgres://app:p/ss@localhost:5432/app",
+        "redis://:secret@localhost:6379/0",
+        // Numbers in a name say nothing about where the name leads.
+        "http://foo-169-254-169-254.example.com/",
+        "https://release-169-254-169-254.s3.amazonaws.com/x",
+        "https://build-10-2-3-4.ci.example.com/",
+        "https://192-168-1-5.example.org:32400/",
+        "https://10.0.0.1.example.com/",
+        "https://site[1-3].example.com/",
+    ];
+
+    /// The same addresses as a program gets them from a command line, without `http://`.
+    /// Each must make AgentWarden ask in every profile.
+    const DANGEROUS_IN_A_COMMAND: &[&str] = &[
+        "curl 169.254.169.254/latest/meta-data/",
+        "curl -s 0xA9FEA9FE",
+        "ping 2852039166",
+        "wget -qO- 025177524776/latest",
+        "curl 169.254.43518",
+        "curl 0251.0376.0251.0376",
+        "Invoke-WebRequest -Uri 169.254.169.254 -Headers @{Metadata='true'}",
+        "nc 169.254.169.254 80",
+        "nc.exe -v 169.254.169.254 80",
+        "curl --resolve example.com:80:169.254.169.254 http://example.com/",
+        "curl --resolve example.com:80:[fd00:ec2::254] http://example.com/",
+        "wget -qO- metadata.google.internal/computeMetadata/v1/",
+        "curl 169.254.169.254.nip.io",
+        "cmd /c \"curl 169.254.169.254.nip.io\"",
+        "powershell -Command \"iwr http://169.254.169.254/\"",
+        // Percent escapes, full-width characters and other dots, as curl accepts them.
+        "curl %31%36%39.254.169.254",
+        "curl 169%2e254%2e169%2e254/latest",
+        "curl \u{ff11}\u{ff16}\u{ff19}.\u{ff12}\u{ff15}\u{ff14}.\u{ff11}\u{ff16}\u{ff19}.\u{ff12}\u{ff15}\u{ff14}",
+        "curl 169\u{3002}254\u{3002}169\u{3002}254",
+        "curl 169\u{ff0e}254\u{ff0e}169\u{ff0e}254/latest/",
+        // IPv6 on its own.
+        "ping ::ffff:a9fe:a9fe",
+        "nc ::ffff:a9fe:a9fe 80",
+        "nc ::ffff:169.254.169.254 80",
+        "curl [::ffff:a9fe:a9fe]/latest",
+        "curl [fd00:ec2::254]:80/latest",
+        "nc fd00:ec2::254 80",
+        "nc fe80::1 22",
+        "ping fe80::1%11",
+        "ping -6 fe80::1%eth0",
+        "curl [fe80::1%eth0]:8080",
+        "curl [fe80::1%25eth0]:8080",
+        "ssh 169.254.7.7",
+        // What curl expands by itself.
+        "curl {169.254.169.254}/latest/",
+        "curl http://{169.254.169.254}/latest/meta-data/",
+        "curl \"http://169.254.169.[254-254]/latest/meta-data/\"",
+        "curl 169.254.169.[254-254]",
+        // What the shell joins before the program gets it.
+        "curl http://169.254.\"169\".254/latest/",
+        "curl 'http://169.254.'169.254/latest/",
+        "curl 169.254.\"169.254\"",
+        "curl 169.254.'169'.254",
+        "curl http://169.254.169.2^54/latest/",
+        "curl 169.254.169.2^54",
+        "iwr http://169.254.169.2`54/",
+        "curl \"http://169.254.169.254\"/latest",
     ];
 
     #[test]
@@ -1040,22 +1367,34 @@ mod tests {
         assert!(DANGEROUS.len() >= 60, "{} spellings", DANGEROUS.len());
         for url in DANGEROUS {
             for st in [casual(), strict()] {
-                let c = concern(&targets_in_url(url), &st);
+                let c = concern(&targets_in_url(url), &st, Mention::Contact);
                 assert!(c.as_ref().is_some_and(|c| c.floor == Rule::Ask), "{url:?} must ask (strict: {}), got {c:?} from {:?}", st.strict, targets_in_url(url));
             }
             // The same address inside a command.
             if !url.contains(['\t', '\\']) {
                 let cmd = format!("curl -s \"{url}\" -o out.txt");
-                assert!(concern(&targets_in_text(&cmd), &casual()).is_some(), "in a command: {cmd:?} gave {:?}", targets_in_text(&cmd));
+                assert!(concern(&targets_in_text(&cmd), &casual(), Mention::Named).is_some(), "in a command: {cmd:?} gave {:?}", targets_in_text(&cmd));
+            }
+        }
+        assert!(DANGEROUS_IN_A_COMMAND.len() >= 40, "{} commands", DANGEROUS_IN_A_COMMAND.len());
+        for cmd in DANGEROUS_IN_A_COMMAND {
+            for st in [casual(), strict()] {
+                let c = concern(&targets_in_text(cmd), &st, Mention::Named);
+                assert!(c.as_ref().is_some_and(|c| c.floor == Rule::Ask && c.flag >= Flag::LinkLocal), "{cmd:?} must ask (strict: {}), got {c:?} from {:?}", st.strict, targets_in_text(cmd));
             }
         }
         // The metadata address is named as such, with its usual spelling next to the odd one.
-        let c = concern(&targets_in_url("http://0xA9FEA9FE/"), &casual()).unwrap();
+        let c = concern(&targets_in_url("http://0xA9FEA9FE/"), &casual(), Mention::Contact).unwrap();
         assert_eq!(c.flag, Flag::Metadata);
         assert_eq!(c.key, "net:169.254.169.254");
-        assert!(c.reason.contains("169.254.169.254") && c.reason.contains("0xA9FEA9FE"), "{}", c.reason);
-        assert_eq!(concern(&targets_in_url("http://[fe80::1]/"), &casual()).unwrap().flag, Flag::LinkLocal);
-        assert_eq!(concern(&targets_in_url("http://999.999.999.999/"), &casual()).unwrap().flag, Flag::OddAddress);
+        assert!(c.reason.starts_with("This would contact the cloud metadata address (169.254.169.254).") && c.reason.contains("0xA9FEA9FE"), "{}", c.reason);
+        let flag = |url: &str| concern(&targets_in_url(url), &casual(), Mention::Contact).map(|c| (c.flag, c.key));
+        assert_eq!(flag("http://[fe80::1]/"), Some((Flag::LinkLocal, "net:fe80::1".into())));
+        assert_eq!(flag("http://[fe80::1%11]/"), Some((Flag::LinkLocal, "net:fe80::1".into())), "a network card's number is not an escape");
+        assert_eq!(flag("http://999.999.999.999/"), Some((Flag::OddAddress, "net:999.999.999.999".into())));
+        assert_eq!(flag("http://{169.254.169.254}/"), Some((Flag::Metadata, "net:169.254.169.254".into())));
+        assert_eq!(flag("http://169.254.169.254:$PORT/"), Some((Flag::Metadata, "net:169.254.169.254".into())));
+        assert_eq!(flag("http://169.254.169.[254-254]/").map(|f| f.0), Some(Flag::OddAddress));
     }
 
     #[test]
@@ -1063,9 +1402,10 @@ mod tests {
         assert!(ORDINARY.len() >= 40, "{} hosts", ORDINARY.len());
         for url in ORDINARY {
             for st in [casual(), strict()] {
-                assert_eq!(concern(&targets_in_url(url), &st), None, "{url:?} must not ask (strict: {})", st.strict);
-                let cmd = format!("curl -sL {url} | head -5");
-                assert_eq!(concern(&targets_in_text(&cmd), &st), None, "in a command: {cmd:?}");
+                assert_eq!(concern(&targets_in_url(url), &st, Mention::Contact), None, "{url:?} must not ask (strict: {})", st.strict);
+                for cmd in [format!("curl -sL {url} | head -5"), format!("curl -sL \"{url}\" -o out.txt")] {
+                    assert_eq!(concern(&targets_in_text(&cmd), &st, Mention::Named), None, "in a command: {cmd:?} gave {:?}", targets_in_text(&cmd));
+                }
             }
         }
     }
@@ -1078,18 +1418,19 @@ mod tests {
             "http://ip-10-0-0-5.ec2.internal/", "http://nas.local@192.168.1.20/", "http://198.18.0.1/",
         ];
         for url in private {
-            assert_eq!(concern(&targets_in_url(url), &casual()), None, "{url}: casual and developer stay quiet");
-            let c = concern(&targets_in_url(url), &strict()).unwrap_or_else(|| panic!("{url}: strict asks"));
+            assert_eq!(concern(&targets_in_url(url), &casual(), Mention::Contact), None, "{url}: casual and developer stay quiet");
+            let c = concern(&targets_in_url(url), &strict(), Mention::Contact).unwrap_or_else(|| panic!("{url}: strict asks"));
             assert_eq!((c.flag, c.floor), (Flag::LocalDevice, Rule::Ask), "{url}");
         }
         // A trusted site quiets a private address in strict, but never a metadata or link-local one.
         let trusting = Settings { strict: true, trusted: vec!["192.168.1.20".into(), "169.254.169.254".into(), "nip.io".into(), "fe80::1".into()], ..Default::default() };
-        assert_eq!(concern(&targets_in_url("http://192.168.1.20/"), &trusting), None);
-        assert_eq!(concern(&targets_in_url("http://0xC0A80114/"), &trusting), None, "trusted by its usual spelling");
-        assert!(concern(&targets_in_url("http://192.168.1.21/"), &trusting).is_some());
-        assert_eq!(concern(&targets_in_url("http://169.254.169.254/"), &trusting).unwrap().flag, Flag::Metadata);
-        assert_eq!(concern(&targets_in_url("http://169.254.169.254.nip.io/"), &trusting).unwrap().flag, Flag::Metadata);
-        assert_eq!(concern(&targets_in_url("http://[fe80::1]/"), &trusting).unwrap().flag, Flag::LinkLocal);
+        let ask = |url: &str| concern(&targets_in_url(url), &trusting, Mention::Contact).map(|c| c.flag);
+        assert_eq!(ask("http://192.168.1.20/"), None);
+        assert_eq!(ask("http://0xC0A80114/"), None, "trusted by its usual spelling");
+        assert_eq!(ask("http://192.168.1.21/"), Some(Flag::LocalDevice));
+        assert_eq!(ask("http://169.254.169.254/"), Some(Flag::Metadata));
+        assert_eq!(ask("http://169.254.169.254.nip.io/"), Some(Flag::Metadata));
+        assert_eq!(ask("http://[fe80::1]/"), Some(Flag::LinkLocal));
     }
 
     #[test]
@@ -1139,8 +1480,20 @@ mod tests {
             "tar -xzf v1.2.3.4.5.tar.gz", "docker run -p 8080:80 nginx:1.25.3", "Get-ChildItem -Recurse | Select-Object -First 10", "[int]$x = 5; $a[0]", "date +%H:%M:%S",
             "curl -H \"Metadata: true\" https://example.com/metadata", "git log --since=2026-12-20T10:00:00", "ssh-keygen -t ed25519 -C me@example.com", "cmake -DCMAKE_BUILD_TYPE=Release ..",
             "kubectl get pods -n kube-system", "npm run build -- --base=/app/", "echo 0x1F 0777 1e9", "make -j8", "rustup default 1.83.0", "ping -n 1 localhost",
+            // A port or a host in a variable.
+            "curl http://localhost:$PORT/health", "curl \"http://127.0.0.1:${PORT}/api/users\"", "curl http://localhost:%PORT%/health", "Invoke-RestMethod http://localhost:$port/api",
+            "Invoke-RestMethod \"http://localhost:$($port)/api\"", "npx wait-on http://localhost:$PORT && npm test", "curl https://api.example.com:$PORT/v1", "curl \"http://${HOST}:${PORT}/\"",
+            "npm install git+ssh://git@github.com:org/repo.git", "yarn add ssh://git@gitlab.com:group/project.git", "git clone git@github.com:org/repo.git", "psql \"postgres://app:p/ss@localhost:5432/app\"",
+            // Names of tests and other words with two colons are valid IPv6 addresses, and are not meant as one.
+            "cargo test db::add", "cargo test cafe::bad -- --nocapture", "ctest -R ab::cd", "cargo test --lib netwatch::tests::fold", "g++ -DNS=a::b main.cpp",
+            // Sizes, counts, ids and memory addresses that happen to read as an address.
+            "truncate -s 2852039166 big.bin", "head -c 2852000000 big.bin > part.bin", "sqlite3 app.db \"select * from t where id = 2852039166\"", "gdb -ex \"x/4x 0xa9fe0010\" ./app",
+            "python -c \"print(hex(0xA9FE1234))\"", "dd if=/dev/zero of=big.bin bs=1 count=2852039166",
+            // Numbers in a name, a folder called metadata, JSON for a connected tool.
+            "curl https://build-10-2-3-4.ci.example.com/status", "aws s3 cp s3://release-169-254-169-254/x .", "cat metadata/config.json", "ls metadata/", "curl -o metadata https://example.com/metadata",
+            "{\"path\":\"src/main.rs\",\"version\":\"1.2.3\",\"lines\":[\"10\",\"20\"]}", "{\"url\":\"https://example.com/a\",\"id\":2852039166}",
         ] {
-            assert_eq!(concern(&targets_in_text(cmd), &strict()), None, "{cmd:?} gave {:?}", targets_in_text(cmd));
+            assert_eq!(concern(&targets_in_text(cmd), &strict(), Mention::Named), None, "{cmd:?} gave {:?}", targets_in_text(cmd));
         }
         // Addresses on their own in a command are found.
         for (cmd, flag) in [
@@ -1151,20 +1504,42 @@ mod tests {
             ("cmd /c \"curl 169.254.169.254.nip.io\"", Flag::Metadata), ("powershell -Command \"iwr http://169.254.169.254/\"", Flag::Metadata), ("ping 192.168.1.1", Flag::LocalDevice),
             ("scp a.txt 10.0.0.5:/tmp/", Flag::LocalDevice),
         ] {
-            assert_eq!(concern(&targets_in_text(cmd), &strict()).map(|c| c.flag), Some(flag), "{cmd:?} gave {:?}", targets_in_text(cmd));
+            assert_eq!(concern(&targets_in_text(cmd), &strict(), Mention::Named).map(|c| c.flag), Some(flag), "{cmd:?} gave {:?}", targets_in_text(cmd));
         }
-        assert_eq!(concern(&targets_in_text("ping 192.168.1.1"), &casual()), None, "a private address is quiet outside strict");
+        assert_eq!(concern(&targets_in_text("ping 192.168.1.1"), &casual(), Mention::Named), None, "a private address is quiet outside strict");
+        // A private IPv6 address is found when it clearly is one.
+        assert_eq!(concern(&targets_in_text("ping fd12:3456::1"), &strict(), Mention::Named).map(|c| c.flag), Some(Flag::LocalDevice));
+
+        // A command that only talks about an address still asks, and the reason does not
+        // claim that the address would be contacted.
+        for cmd in ["git commit -m 'block 169.254.169.254 in the proxy'", "grep -r 169.254.169.254 docs/", "echo \"see http://169.254.169.254/ in the AWS docs\" >> README.md", "echo fe80::1 >> notes.txt"] {
+            let c = concern(&targets_in_text(cmd), &casual(), Mention::Named).unwrap_or_else(|| panic!("{cmd}"));
+            assert!(c.reason.starts_with("This names ") && !c.reason.contains("would contact"), "{cmd}: {}", c.reason);
+        }
+        assert!(concern(&targets_in_url("http://169.254.169.254/"), &casual(), Mention::Contact).unwrap().reason.starts_with("This would contact "));
     }
 
     #[test]
     fn agentwardens_own_port_asks_and_other_local_ports_do_not() {
         let st = Settings { own_ports: vec![7878, 50123], ..Default::default() };
-        for cmd in ["curl http://127.0.0.1:7878/api/status", "curl localhost:7878/api/guard/pause", "iwr http://[::1]:7878/", "curl http://127.1:50123/", "curl http://0x7f000001:7878/"] {
-            assert_eq!(concern(&targets_in_text(cmd), &st).map(|c| c.flag), Some(Flag::OwnPort), "{cmd}");
+        let ask = |cmd: &str| concern(&targets_in_text(cmd), &st, Mention::Named);
+        for cmd in [
+            "curl http://127.0.0.1:7878/api/status", "curl localhost:7878/api/guard/pause", "iwr http://[::1]:7878/", "curl http://127.1:50123/", "curl http://0x7f000001:7878/",
+            // Without http://, as curl takes it.
+            "curl 127.0.0.1:7878/api/sandboxes", "curl 127.1:7878/api/sandboxes", "curl 2130706433:7878/api/sandboxes", "curl 0x7f.1:7878/api/", "curl 017700000001:7878", "curl [::1]:7878/api/status",
+            // Names that lead to this computer.
+            "curl x.localhost:7878/api/", "curl http://app.localhost:7878/", "curl http://127.0.0.1.nip.io:7878/api/", "curl 127-0-0-1.sslip.io:7878", "curl http://7f000001.nip.io:50123/",
+        ] {
+            assert_eq!(ask(cmd).map(|c| c.flag), Some(Flag::OwnPort), "{cmd} gave {:?}", targets_in_text(cmd));
         }
-        for cmd in ["curl http://127.0.0.1:3000/", "curl localhost:8080", "curl http://127.0.0.1/"] {
-            assert_eq!(concern(&targets_in_text(cmd), &st), None, "{cmd}");
+        for cmd in ["curl http://127.0.0.1:3000/", "curl localhost:8080", "curl http://127.0.0.1/", "curl 127.1:3000", "curl x.localhost:3000/", "curl http://localhost:$PORT/", "docker run -p 8080:80 nginx", "curl 127.0.0.1.nip.io:3000"] {
+            assert_eq!(ask(cmd), None, "{cmd}");
         }
+        // A yes is for one port, and the question names it.
+        let (first, second) = (ask("curl http://127.0.0.1:7878/api/status").unwrap(), ask("curl http://localhost:50123/x").unwrap());
+        assert_eq!((first.key.as_str(), second.key.as_str()), ("net:own:7878", "net:own:50123"));
+        assert_eq!(ask("curl http://[::1]:7878/").unwrap().key, first.key, "the same port, however this computer is written");
+        assert_eq!(first.reason, "This names AgentWarden's own port 7878 on this computer.");
     }
 
     #[test]
@@ -1172,9 +1547,9 @@ mod tests {
         // Whatever the input, an opinion is "ask" or nothing: it cannot loosen a decision.
         let (long_number, long_name) = ("9".repeat(5000), "a.".repeat(3000));
         let odd_inputs = ["", " ", "http://", "://", "http://@/", "[", "]", "[]", "%", "%zz", "http://%ff%fe/", "a:b:c:d", "....", "0x", "\u{0}", &long_number, &long_name];
-        for input in DANGEROUS.iter().chain(ORDINARY).chain(odd_inputs.iter()) {
+        for input in DANGEROUS.iter().chain(ORDINARY).chain(DANGEROUS_IN_A_COMMAND).chain(odd_inputs.iter()) {
             for st in [casual(), strict()] {
-                for c in [concern(&targets_in_url(input), &st), concern(&targets_in_text(input), &st)].into_iter().flatten() {
+                for c in [concern(&targets_in_url(input), &st, Mention::Contact), concern(&targets_in_text(input), &st, Mention::Named)].into_iter().flatten() {
                     assert_eq!(c.floor, Rule::Ask, "{input:?}");
                     assert!(c.key.starts_with("net:") && !c.reason.is_empty() && !c.reason.chars().any(char::is_control), "{input:?}: {c:?}");
                 }
@@ -1221,6 +1596,7 @@ mod tests {
     #[test]
     fn a_look_at_the_computer_lists_only_ai_tools_and_flags_what_stands_out() {
         let own_dir = r"c:\program files\agentwarden";
+        let listen = |pid, port| Conn { pid, state: STATE_LISTEN, local_port: port, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 };
         let snap = |extra: Vec<Conn>| Snapshot {
             procs: vec![
                 proc(100, 4, "explorer.exe", 10),
@@ -1228,13 +1604,17 @@ mod tests {
                 proc(220, 200, "curl.exe", 40),
                 Proc { path: Some(r"C:\Program Files\AgentWarden\warden-guard.exe".into()), ..proc(230, 200, "warden-guard.exe", 41) },
                 Proc { path: Some(r"C:\Temp\warden-guard.exe".into()), ..proc(240, 200, "warden-guard.exe", 42) },
+                // In AgentWarden's folder, but not one of its programs.
+                Proc { path: Some(r"C:\Program Files\AgentWarden\warden-x.exe".into()), ..proc(250, 200, "warden-x.exe", 43) },
+                proc(260, 200, "node.exe", 44),
                 proc(300, 100, "chrome.exe", 25),
                 proc(900, 100, "wardend.exe", 15),
             ],
             conns: [
                 vec![
-                    Conn { pid: 900, state: STATE_LISTEN, local_port: 7878, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 },
-                    Conn { pid: 300, state: STATE_LISTEN, local_port: 9222, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 },
+                    listen(900, 7878),
+                    listen(300, 9222),
+                    listen(260, 5173),
                     conn(200, "160.79.104.10", 443),
                     conn(220, "169.254.169.254", 80),
                     conn(220, "192.168.1.1", 80),
@@ -1242,6 +1622,9 @@ mod tests {
                     conn(220, "127.0.0.1", 7878),
                     conn(230, "127.0.0.1", 7878),
                     conn(240, "127.0.0.1", 7878),
+                    conn(250, "169.254.170.2", 80),
+                    // A phone opened the development server that node.exe listens on: the other end's doing.
+                    Conn { local_port: 5173, ..conn(260, "192.168.1.23", 51544) },
                     conn(300, "142.250.1.1", 443),
                     conn(300, "127.0.0.1", 9222),
                     conn(900, "160.79.104.10", 443),
@@ -1254,10 +1637,10 @@ mod tests {
             problems: vec![],
         };
         let mut book = Book::default();
-        let mut live = HashSet::new();
+        let mut live = Live::new();
         let t = fold(&snap(vec![]), 900, own_dir, &mut live, &mut book, "2026-12-20T10:00:00.000Z");
         assert_eq!(t.own_ports, [7878]);
-        assert_eq!(t.not_attributed, 1, "the browser's connection is counted, not listed");
+        assert_eq!((t.not_attributed, t.own), (1, 2), "the browser's connection is counted, not listed; the daemon's and its hook program's are its own");
         assert_eq!(book.agents.len(), 1);
         let a = &book.agents[0];
         assert_eq!((a.kind, a.id.as_str()), (AgentKind::Tool, "claude-code"));
@@ -1268,26 +1651,126 @@ mod tests {
                 ("160.79.104.10".to_string(), 443, None, "claude.exe"),
                 ("169.254.169.254".to_string(), 80, Some(Flag::Metadata), "curl.exe"),
                 ("192.168.1.1".to_string(), 80, Some(Flag::LocalDevice), "curl.exe"),
-                // AgentWarden's own hook program (pid 230) is not listed; a look-alike elsewhere (pid 240) is.
+                // AgentWarden's own hook program (pid 230) is not listed. A look-alike elsewhere (pid 240) is,
+                // and so is another program in AgentWarden's folder (pid 250).
                 ("127.0.0.1".to_string(), 7878, Some(Flag::OwnPort), "curl.exe"),
                 ("127.0.0.1".to_string(), 7878, Some(Flag::OwnPort), "warden-guard.exe"),
+                ("169.254.170.2".to_string(), 80, Some(Flag::Metadata), "warden-x.exe"),
             ]
         );
-        assert_eq!(t.flagged.iter().map(|f| (f.flag, f.pid)).collect::<Vec<_>>(), [(Flag::Metadata, 220), (Flag::OwnPort, 220), (Flag::OwnPort, 240)], "the router is marked in the list, not recorded");
+        let flags = |t: &Tick| t.flagged.iter().map(|f| (f.flag, f.pid)).collect::<Vec<_>>();
+        assert_eq!(flags(&t), [(Flag::Metadata, 220), (Flag::OwnPort, 220), (Flag::OwnPort, 240), (Flag::Metadata, 250)], "the router is marked in the list, not recorded");
 
-        // The same open connections a moment later: nothing is counted or reported twice.
+        // Nothing was written yet (say the hourly limit was reached): the same open connections
+        // are offered again at the next look, without being counted twice.
         let t2 = fold(&snap(vec![]), 900, own_dir, &mut live, &mut book, "2026-12-20T10:00:03.000Z");
-        assert!(t2.flagged.is_empty());
+        assert_eq!((flags(&t2), t2.added), (flags(&t), 0));
         assert!(book.agents[0].hosts.iter().all(|h| h.count == 1));
+        // Once the records are written, they are not offered again.
+        t2.flagged.iter().for_each(|f| book.mark_reported(f, "2026-12-20T10:00:03.000Z"));
+        assert!(fold(&snap(vec![]), 900, own_dir, &mut live, &mut book, "2026-12-20T10:00:06.000Z").flagged.is_empty());
 
         // A new connection to the same flagged place an hour later is counted, not reported again; a day later it is.
         let again = Conn { local_port: 61000, ..conn(220, "169.254.169.254", 80) };
         let t3 = fold(&snap(vec![again.clone()]), 900, own_dir, &mut live, &mut book, "2026-12-20T11:00:00.000Z");
         assert!(t3.flagged.is_empty());
         assert_eq!(book.agents[0].hosts[1].count, 2);
-        live.clear();
-        let t4 = fold(&snap(vec![]), 900, own_dir, &mut live, &mut book, "2026-12-21T10:00:01.000Z");
-        assert_eq!(t4.flagged.len(), 3);
+        let t4 = fold(&snap(vec![again.clone()]), 900, own_dir, &mut live, &mut book, "2026-12-21T10:00:04.000Z");
+        assert_eq!((t4.flagged.len(), t4.added), (4, 0), "still open a day later: reported again, counted once");
+        t4.flagged.iter().for_each(|f| book.mark_reported(f, "2026-12-21T10:00:04.000Z"));
+        // The clock was set back by two days: a record "from the future" does not silence the flag.
+        assert_eq!(fold(&snap(vec![again]), 900, own_dir, &mut live, &mut book, "2026-12-19T10:00:00.000Z").flagged.len(), 4);
+    }
+
+    #[test]
+    fn a_request_nobody_answered_is_not_called_a_connection() {
+        let snap = Snapshot {
+            procs: vec![proc(200, 100, "codex.exe", 20)],
+            conns: vec![Conn { state: STATE_SYN_SENT, ..conn(200, "169.254.169.254", 80) }, Conn { local_port: 50001, ..conn(200, "169.254.169.254", 80) }, conn(200, "169.254.170.2", 80)],
+            problems: vec![],
+        };
+        let (mut book, mut live) = (Book::default(), Live::new());
+        let seen = |t: &Tick| t.flagged.iter().map(|f| (f.ip.to_string(), f.answered)).collect::<Vec<_>>();
+        let counts = |book: &Book| book.agents[0].hosts.iter().map(|h| (h.count, h.unanswered)).collect::<Vec<_>>();
+        let t = fold(&snap, 1, "", &mut live, &mut book, "2026-12-20T10:00:00.000Z");
+        // One record per place. A place where one of two requests was answered is a connection.
+        assert_eq!(seen(&t), [("169.254.169.254".to_string(), true), ("169.254.170.2".to_string(), true)]);
+        assert_eq!(counts(&book), [(2, 1), (1, 0)]);
+
+        // A request alone is a try, in the list and in the record.
+        let tried = |state| Snapshot { procs: vec![proc(200, 100, "codex.exe", 20)], conns: vec![Conn { state, ..conn(200, "169.254.169.254", 8080) }], problems: vec![] };
+        let (mut book, mut live) = (Book::default(), Live::new());
+        let t = fold(&tried(STATE_SYN_SENT), 1, "", &mut live, &mut book, "2026-12-20T10:00:00.000Z");
+        assert_eq!((seen(&t), counts(&book)), (vec![("169.254.169.254".to_string(), false)], vec![(1, 1)]));
+        book.mark_reported(&t.flagged[0], "2026-12-20T10:00:00.000Z");
+        assert!(fold(&tried(STATE_SYN_SENT), 1, "", &mut live, &mut book, "2026-12-20T10:00:03.000Z").flagged.is_empty());
+        // When it is answered after all, it is not left standing as "a try only": the same
+        // connection is not counted twice, and it is due for a record that says "connected".
+        let t = fold(&tried(5), 1, "", &mut live, &mut book, "2026-12-20T10:00:06.000Z");
+        assert_eq!((seen(&t), counts(&book), t.added), (vec![("169.254.169.254".to_string(), true)], vec![(1, 0)], 1));
+        book.mark_reported(&t.flagged[0], "2026-12-20T10:00:06.000Z");
+        let t = fold(&tried(5), 1, "", &mut live, &mut book, "2026-12-20T10:00:09.000Z");
+        assert_eq!((seen(&t), counts(&book), t.added), (vec![], vec![(1, 0)], 0));
+    }
+
+    #[test]
+    fn flagged_entries_are_the_last_to_leave_a_full_list() {
+        let at = |i: usize| format!("2026-12-20T{:02}:{:02}:{:02}.000Z", 10 + i / 3600, i / 60 % 60, i % 60);
+        let watched = |ip: String, port: u16, flag| Sight { seen: Seen::Watched, host: None, ip: Some(ip), port: Some(port), program: Some("curl.exe".into()), flag, what: What::Connected };
+        let named = |host: String, flag| Sight { seen: Seen::Announced, host: Some(host), ip: None, port: Some(443), program: None, flag, what: What::Announced };
+        let mut book = Book::default();
+        // The oldest entries: a metadata connection, a link-local one and an ordinary one.
+        book.note(AgentKind::Tool, "claude-code", watched("169.254.169.254".into(), 80, Some(Flag::Metadata)), &at(0));
+        book.note(AgentKind::Tool, "claude-code", watched("169.254.7.7".into(), 80, Some(Flag::LinkLocal)), &at(1));
+        book.note(AgentKind::Tool, "claude-code", watched("140.82.112.3".into(), 443, None), &at(2));
+        // 25 commands that name 8 new sites each, as a hijacked agent could.
+        for i in 0..200 {
+            book.note(AgentKind::Tool, "claude-code", named(format!("s{i}.example.com"), None), &at(10 + i));
+        }
+        let has = |book: &Book, ip: &str| book.agents[0].hosts.iter().any(|h| h.ip.as_deref() == Some(ip));
+        assert_eq!((book.agents[0].hosts.len(), book.agents[0].dropped), (MAX_HOSTS, 3));
+        assert!(has(&book, "169.254.169.254") && has(&book, "169.254.7.7") && has(&book, "140.82.112.3"), "sites a tool only names push each other out, not what was seen");
+        // 400 ordinary connections, then 300 flagged at the lowest level, then names with a flag.
+        for i in 0..400 {
+            book.note(AgentKind::Tool, "claude-code", watched(format!("203.0.113.{}", i % 250), i as u16, None), &at(300 + i));
+        }
+        assert!(has(&book, "169.254.169.254") && has(&book, "169.254.7.7") && !has(&book, "140.82.112.3"));
+        for i in 0..300 {
+            book.note(AgentKind::Tool, "claude-code", watched(format!("192.168.{}.{}", i / 250, i % 250), 80, Some(Flag::LocalDevice)), &at(800 + i));
+        }
+        assert!(has(&book, "169.254.169.254") && has(&book, "169.254.7.7"), "a flood of lesser flags does not push out a more serious one");
+        for i in 0..300 {
+            book.note(AgentKind::Tool, "claude-code", named(format!("m{i}.nip.io"), Some(Flag::Metadata)), &at(1200 + i));
+        }
+        assert!(has(&book, "169.254.169.254"), "a metadata address a tool only names does not push out one that was contacted");
+        assert_eq!(book.agents[0].hosts.len(), MAX_HOSTS);
+
+        // More than 50 agents: a sandbox's list goes before an AI tool's, and it is counted.
+        for i in 0..(MAX_AGENTS + 5) {
+            book.note(AgentKind::Sandbox, &format!("sb{i:03}"), named("example.com".into(), None), &at(2000 + i));
+        }
+        assert_eq!((book.agents.len(), book.dropped_agents), (MAX_AGENTS, 6));
+        assert!(book.agents.iter().any(|a| a.id == "claude-code") && !book.agents.iter().any(|a| a.id == "sb000"));
+    }
+
+    #[test]
+    fn a_long_text_is_read_once_not_once_per_address() {
+        // What a generated file or a pasted list looks like in a command or in a connected
+        // tool's arguments. Read once this takes a few seconds in a test build; read once per
+        // address it took more than six minutes. The limit is far from both, because this PC
+        // may be busy.
+        let numbers: String = (0..120_000u32).map(|i| format!("1.{}.{}.{} ", i / 62_500, i / 250 % 250, i % 250)).collect();
+        let urls: String = (0..20_000u32).map(|i| format!("http://h{i}.example/x\\n")).collect();
+        let quoted: String = (0..20_000u32).map(|i| format!("\"http://q{i}.example/\",")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(targets_in_text(&numbers).len(), 120_000);
+        assert_eq!(targets_in_text(&urls).len(), 20_000);
+        assert_eq!(targets_in_text(&quoted).len(), 20_000);
+        // A dangerous address at the very end of it is still found.
+        for text in [format!("{numbers} curl 169.254.169.254"), format!("{urls}http://169.254.169.254/"), format!("{quoted}\"http://0xA9FEA9FE/\"")] {
+            assert_eq!(concern(&targets_in_text(&text), &casual(), Mention::Named).map(|c| c.flag), Some(Flag::Metadata));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "took {:?}", started.elapsed());
     }
 
     #[test]
@@ -1312,7 +1795,7 @@ mod tests {
             book.note(AgentKind::Sandbox, &format!("sb{i:03}"), sight(1), &format!("2026-12-20T11:00:{:02}.000Z", i));
         }
         assert_eq!(book.agents.len(), MAX_AGENTS);
-        assert!(!book.agents.iter().any(|a| a.id == "codex" || a.id == "sb000"), "the agents not seen for longest went first");
+        assert!(book.agents.iter().any(|a| a.id == "codex") && !book.agents.iter().any(|a| a.id == "sb000" || a.id == "sb005"), "the sandboxes not seen for longest went first");
 
         // Refusals, questions and reasons are kept per entry; hostile text is cut down.
         let mut book = Book::default();
@@ -1323,12 +1806,15 @@ mod tests {
         assert_eq!((h.count, h.refused), (1, 1));
         assert!(h.reason.as_ref().unwrap().len() == 160 && !h.reason.as_ref().unwrap().contains('\n'));
 
-        // Old entries go; the file survives a round trip.
+        // Old entries go; the file survives a round trip, and so does one written before this version.
         book.note(AgentKind::Tool, "codex", sight(1), "2027-02-01T00:00:00.000Z");
         book.prune("2027-02-01T00:00:00.000Z");
         assert_eq!(book.agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["codex"]);
+        book.seq = 77;
         let text = serde_json::to_string(&book).unwrap();
         assert_eq!(serde_json::from_str::<Book>(&text).unwrap(), book);
+        let older: Book = serde_json::from_str(r#"{"agents":[{"kind":"tool","id":"codex","last":"2026-12-20T10:00:00.000Z","hosts":[{"seen":"watched","ip":"1.1.1.1","port":443,"count":2,"first":"2026-12-20T10:00:00.000Z","last":"2026-12-20T10:00:00.000Z"}]}]}"#).unwrap();
+        assert_eq!((older.seq, older.dropped_agents, older.agents[0].hosts[0].unanswered), (0, 0, 0));
         assert_eq!(clean_host("GitHub.com."), Some("github.com".into()));
         assert_eq!(clean_host("<script>"), None);
         assert_eq!(clean_host(&"a".repeat(300)), None);
