@@ -22,9 +22,15 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
     imp::snapshot()
 }
 
-#[cfg(not(windows))]
+/// Linux: /proc/net/tcp and tcp6, with each socket's owner found through /proc/<pid>/fd.
+#[cfg(target_os = "linux")]
 pub fn snapshot() -> anyhow::Result<Snapshot> {
-    anyhow::bail!("watching connections is only built for Windows")
+    crate::linux::procfs::net_snapshot()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn snapshot() -> anyhow::Result<Snapshot> {
+    anyhow::bail!("watching connections is only built for Windows and Linux")
 }
 
 #[cfg(windows)]

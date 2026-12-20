@@ -3,8 +3,16 @@ name = "warden-platform"
 version.workspace = true
 edition.workspace = true
 
+# Linux: the sandbox's init process. The daemon starts it for every sandbox launch (it
+# must be a fresh, single-threaded process to create user namespaces). On other systems
+# it only says that it is not used there.
+[[bin]]
+name = "warden-sandbox-init"
+path = "src/bin/warden-sandbox-init.rs"
+
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 warden-core = { path = "../warden-core" }
 
@@ -18,3 +26,8 @@ features = [
   # Network view (netstat.rs): the TCP table with the owning process.
   "Win32_NetworkManagement_IpHelper",
 ]
+
+# Linux backend: raw system calls (namespaces, mounts, seccomp, Landlock, ptys). Same
+# version as the one already in Cargo.lock.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

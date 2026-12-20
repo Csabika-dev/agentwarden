@@ -2,6 +2,8 @@
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
 mod agents;
 mod api;
+#[cfg(not(windows))]
+mod autostart;
 mod approvals;
 mod asks;
 mod changes;
@@ -51,6 +53,36 @@ struct Args {
     open: bool,
 }
 
+/// `--install-autostart` (with the --data and --port given before it) and
+/// `--uninstall-autostart`: a systemd user service, or an XDG autostart entry.
+#[cfg(not(windows))]
+fn autostart_cli(arg: &str, a: &Args) -> i32 {
+    let run = || -> anyhow::Result<String> {
+        let t = autostart::Target::for_user()?;
+        if arg == "--uninstall-autostart" {
+            let removed = autostart::uninstall(&t, &autostart::real_systemctl)?;
+            return Ok(if removed.is_empty() { "AgentWarden was not set to start at login.".into() } else { format!("Removed: {}", removed.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")) });
+        }
+        std::fs::create_dir_all(&a.data)?;
+        let data = std::fs::canonicalize(&a.data)?;
+        let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
+        Ok(match autostart::install(&t, &l, &autostart::real_systemctl)? {
+            autostart::Installed::Systemd(p) => format!("AgentWarden starts at login as a systemd user service ({}). Start it now with: systemctl --user start {}", p.display(), autostart::UNIT),
+            autostart::Installed::Xdg(p) => format!("AgentWarden starts when your desktop session starts ({}).", p.display()),
+        })
+    };
+    match run() {
+        Ok(m) => {
+            println!("{m}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
+}
+
 fn parse_args() -> Args {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ".".into());
     let mut a = Args { data: PathBuf::from("warden-data"), port: 7878, agent_dir: PathBuf::from("agent"), analyzer: true, open: false };
@@ -62,8 +94,12 @@ fn parse_args() -> Args {
             "--agent-dir" => a.agent_dir = it.next().map(PathBuf::from).unwrap_or(a.agent_dir),
             "--no-analyzer" => a.analyzer = false,
             "--open" => a.open = true,
+            #[cfg(not(windows))]
+            "--install-autostart" | "--uninstall-autostart" => std::process::exit(autostart_cli(&arg, &a)),
             "-h" | "--help" => {
                 println!("wardend [--data DIR] [--port 7878] [--agent-dir DIR] [--no-analyzer] [--open]");
+                #[cfg(not(windows))]
+                println!("wardend [--data DIR] [--port 7878] --install-autostart | --uninstall-autostart   (start at login, this user only)");
                 std::process::exit(0);
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -117,8 +153,13 @@ async fn main() -> anyhow::Result<()> {
     let iso = warden_platform::native();
     let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), iso.os())?;
     audit.set_notifier(Arc::new(state::OsLogNotifier));
+    #[cfg(windows)]
     let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
         .or_else(|| Some(PathBuf::from(r"C:\Program Files\nodejs\node.exe")).filter(|p| p.exists()));
+    // The real file, not a version manager's link: the sandbox gets the folder it is in.
+    #[cfg(not(windows))]
+    let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|f| f.is_file()))
+        .and_then(|p| std::fs::canonicalize(p).ok());
     // Per-run API credentials (docs/API.md, "Authentication"). Written only after
     // the data-dir lock and the port are ours, and before the analyzer is spawned
     // so it finds its token; overwritten on every start.
@@ -192,6 +233,10 @@ async fn main() -> anyhow::Result<()> {
     if args.open {
         #[cfg(windows)]
         let _ = std::process::Command::new("cmd").args(["/c", "start", "", &dash]).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(&dash).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&dash).spawn();
     }
     let app2 = app.clone();
     axum::serve(listener, api::router(app.clone()))

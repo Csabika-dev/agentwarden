@@ -21,7 +21,8 @@ mod cursor;
 mod gemini;
 mod grok;
 mod hookfile;
-#[cfg(test)]
+// Starts the Windows shells each tool uses (PowerShell, cmd.exe).
+#[cfg(all(test, windows))]
 mod hooktest;
 mod jsonedit;
 mod payload;

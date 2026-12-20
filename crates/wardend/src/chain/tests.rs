@@ -1086,6 +1086,7 @@ fn folders_that_are_more_than_a_project() {
 /// A file an AI tool loads that could not be read is a finding, not a gap, and what it
 /// held is not taken for new once it can be read again.
 #[test]
+#[cfg(windows)] // locks the file with a Windows share mode
 fn a_known_file_that_cannot_be_read_is_reported() {
     use std::os::windows::fs::OpenOptionsExt;
     let tmp = Tmp::new("unread");
