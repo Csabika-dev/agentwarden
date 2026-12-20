@@ -121,7 +121,7 @@ function statusBox() {
 
 const view = {
   mount(el) {
-    el.append(AW.slotDiv('status'), AW.slotDiv('agents', { style: 'display:grid;gap:14px;margin:14px 0' }), limitsCard());
+    el.append(h('h1', { style: 'font-size:20px;margin-bottom:14px' }, 'Connections'), AW.slotDiv('status'), AW.slotDiv('agents', { style: 'display:grid;gap:14px;margin:14px 0' }), limitsCard());
   },
   update(el) {
     if (!data) { AW.slot(el, 'status', h('p', { class: 'muted' }, failed ? 'The list of connections could not be loaded.' : 'Loading connections…')); return; }
@@ -133,7 +133,7 @@ const view = {
       : h('div', { class: 'empty card' }, h('h3', {}, 'Nothing to show yet'), h('p', {}, 'Connections appear here once a sandboxed agent or one of your AI tools reaches out to the network.')));
   },
 };
-AW.registerPage(PAGE, 'Connections', view, { icon: 'globe' });
+AW.registerPage(PAGE, 'Connections', view, { icon: 'globe', order: 10 });
 
 AW.netwatch = {
   page: () => AW.goPage(PAGE),

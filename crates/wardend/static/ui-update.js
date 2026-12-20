@@ -122,7 +122,18 @@ function updateCard() {
         : h('p', { class: 'muted' }, 'Loading…'));
 }
 
-AW.update = { card: updateCard };
+// For the Protection page: the card only while there is something to decide or to know
+// (a new version, an update under way, one that failed, or a refusal in the last week). Null
+// otherwise: the service keeps a refusal until the next install, and Settings still shows it.
+const RECENT_MS = 7 * 24 * 3600 * 1000;
+function notice() {
+  load(false);
+  const d = st.data;
+  const refusedLately = d && d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
+  return d && (['available', 'downloading', 'ready', 'installing', 'failed'].includes(d.state) || refusedLately) ? updateCard() : null;
+}
+
+AW.update = { card: updateCard, notice };
 
 // Live events: follow an update as it happens instead of waiting for the next poll.
 AW.hooks.events.push(e => { if (e && e.category === 'update') load(true); });

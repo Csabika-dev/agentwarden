@@ -291,6 +291,18 @@ if ($Uninstall) {
     }
     Write-Marker 'removing'   # the AI tools are done: a later run may finish without AgentWarden
 
+    # Lockdown refuses removing a sandbox, so it is ended while AgentWarden still runs. The file
+    # is deleted again after the stop below, for an AgentWarden that does not answer.
+    $lockdownEnded = $false
+    if (Test-Running) {
+        $ld = Invoke-Api 'GET' '/api/lockdown' $null
+        if ($ld.ok -and $ld.body.on) {
+            $r = Invoke-Api 'POST' '/api/lockdown/end' @{ by = 'setup' }
+            if ($r.ok -and -not $r.body.on) { Say '  Lockdown was on; it is ended.'; $lockdownEnded = $true }
+            else { Warn "  Lockdown could not be ended: $($r.error)" }
+        }
+    }
+
     # 2. Optionally the data, starting with the sandboxes: their Windows sandbox identities and the
     #    folder permissions they were given are removed by AgentWarden itself.
     $deleteData = $RemoveData
@@ -311,6 +323,13 @@ if ($Uninstall) {
     # 3. Stop it and remove the program, the Start menu entry and "start with Windows".
     Step 'Stopping AgentWarden'
     Stop-AgentWarden
+    # The hook program obeys this file even without AgentWarden: a kept data folder must not hold it.
+    $lockFile = Join-Path $DataDir 'lockdown.json'
+    if (Test-Path -LiteralPath $lockFile) {
+        Remove-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $lockFile) { Warn "  Could not delete $lockFile. Delete it by hand: while it is there, protected AI tools that still run AgentWarden's check are refused." }
+        elseif (-not $lockdownEnded) { Say '  Lockdown was on; it is ended.' }
+    }
     Step 'Removing the program'
     Remove-RunValue
     Remove-Shortcuts

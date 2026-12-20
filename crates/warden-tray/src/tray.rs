@@ -34,6 +34,7 @@ enum Cmd {
     Pause(u32),
     Resume,
     StopSandboxes,
+    Lockdown(bool),
     Quit,
     /// Windows is signing out or shutting down: do not start the daemon again.
     Ending,
@@ -239,6 +240,13 @@ fn command(id: u16) {
                 ui.send(Cmd::StopSandboxes);
             }
         }
+        // No question before starting: it destroys nothing, and in an emergency a second is too long.
+        cmd::LOCKDOWN => ui.send(Cmd::Lockdown(true)),
+        cmd::END_LOCKDOWN => {
+            if confirm("End lockdown?\n\nWhat lockdown refuses is allowed again right away. Sandboxes stay paused: look at what each one did, then resume it in AgentWarden, or stop it.") {
+                ui.send(Cmd::Lockdown(false));
+            }
+        }
         cmd::STARTUP => {
             let on = !starts_with_windows();
             let value = on.then(|| ui.cfg.startup_command());
@@ -410,7 +418,15 @@ impl Worker {
             }
         }
         let conn = match self.api.get("/api/guard/state") {
-            Ok(s) => Conn::Up(Some(s)),
+            Ok(mut s) => {
+                // Lockdown has its own route; an older daemon without it leaves the state unknown.
+                if let (Some(st), Ok(l)) = (s.as_object_mut(), self.api.get("/api/lockdown")) {
+                    if let Some(on) = l["on"].as_bool() {
+                        st.insert("lockdown".into(), on.into());
+                    }
+                }
+                Conn::Up(Some(s))
+            }
             Err(Error::Http(..)) => Conn::Up(None),
             Err(Error::NotOurs) => Conn::Down(format!("off. Another program is using port {}, so AgentWarden cannot start.", self.cfg.port)),
             Err(Error::Down | Error::Broken(_)) => self.when_down(now),
@@ -504,6 +520,14 @@ impl Worker {
                 Err(e) => self.say("Protection is still paused", format!("{e}."), true),
             },
             Cmd::StopSandboxes => self.stop_sandboxes(),
+            Cmd::Lockdown(on) => {
+                let route = if on { "/api/lockdown/start" } else { "/api/lockdown/end" };
+                match self.api.post(route, &json!({ "by": "tray" })) {
+                    // The loop's next look, right after this, shows the new state.
+                    Ok(_) => log(&self.cfg.data, if on { "lockdown started" } else { "lockdown ended" }),
+                    Err(e) => self.say(if on { "Lockdown did not start" } else { "Lockdown is still on" }, format!("{e}."), true),
+                }
+            }
             Cmd::Ending => {
                 self.ending = true;
                 log(&self.cfg.data, "Windows is signing out or shutting down");
