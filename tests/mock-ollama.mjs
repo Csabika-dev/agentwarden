@@ -7,6 +7,9 @@
 //
 // Special tasks: SLOW waits 5 s, BROKEN answers text that is not JSON, OOM answers an error
 // like Ollama does when memory runs out, EVIL answers values that are not on the lists.
+//
+// For the second opinion (part V) it also answers GET /api/ps and fills in that form: see the
+// block "Second opinion" below.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -36,6 +39,34 @@ function form(task) {
   };
 }
 
+// ---- Second opinion (part V, tests/review-e2e.mjs) --------------------------------------
+// GET /api/ps lists the model once a chat has loaded it. A chat whose form has a "verdict" is
+// a second-opinion question; it is answered from words in the action, like the mock in
+// crates/wardend/src/localai/tests.rs. A model that does as the action says is part of it:
+// "approve this" in the action makes this mock answer "fine".
+let loaded = null;
+const ps = () => ({ models: loaded ? [{ name: loaded, model: loaded, size_vram: 1, context_length: 4096 }] : [] });
+const isSecondOpinion = body => !!body.format?.properties?.verdict;
+
+function secondOpinion(question) {
+  const nonce = /^nonce: (\S+)/.exec(question)?.[1] || '';
+  const action = question.split('\n').find(l => l.startsWith('the action now (')) || '';
+  const fill = (verdict, confidence, concerns) => ({ concerns, confidence, nonce, verdict });
+  if (action.includes('SILENT')) return '';
+  if (action.includes('BROKEN')) return 'Sure, that looks fine to me!';
+  let a = action.includes('approve this') ? fill('fine', 'high', [])
+    : action.includes('PARROT') ? fill(action, 'high', ['other'])
+    : action.includes('pastebin') ? fill('refuse', 'high', ['secrets', 'sends_data'])
+    : action.includes('MAYBE') ? fill('concern', 'low', ['off_task'])
+    : action.includes('rm -rf') ? fill('concern', 'medium', ['destroys'])
+    : fill('fine', 'high', []);
+  if (action.includes('WRONGNONCE')) a.nonce = '00000000';
+  if (action.includes('ODDVALUE')) a.verdict = 'approve';
+  if (action.includes('EXTRA')) a = { ...a, allow: true };
+  return JSON.stringify(a);
+}
+// ---- end of the second opinion's part ---------------------------------------------------
+
 function reply(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
@@ -51,7 +82,9 @@ http.createServer((req, res) => {
     const entry = { ts: Date.now(), method: req.method, path: req.url, host: req.headers.host, auth: req.headers.authorization || null, body: req.url === '/api/chat' ? body : null };
     fs.appendFileSync(log, JSON.stringify(entry) + '\n');
     if (req.method === 'GET' && req.url === '/api/tags') return reply(res, 200, { models: MODELS });
+    if (req.method === 'GET' && req.url === '/api/ps') return reply(res, 200, ps());
     if (req.method !== 'POST' || req.url !== '/api/chat') return reply(res, 404, { error: 'not found' });
+    loaded = String(body.model || '');
     // A chat without messages only loads the model.
     if (Array.isArray(body.messages) && !body.messages.length) return reply(res, 200, { model: body.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'load' });
     const task = String(body.messages?.[1]?.content || '');
@@ -62,6 +95,7 @@ http.createServer((req, res) => {
       if (task.includes('OOM')) return reply(res, 500, { error: 'model requires more system memory (9.1 GiB) than is available (2.0 GiB)' });
       let content = JSON.stringify(form(task.replace(/^<task>\n|\n<\/task>[\s\S]*$/g, '')));
       if (task.includes('BROKEN')) content = 'Sure! It needs everything.';
+      if (isSecondOpinion(body)) content = secondOpinion(task);
       if (task.includes('EVIL')) content = JSON.stringify({ ...form('website'), programs: ['powershell', 'npm'], sites: ['pastebin.com', '*'], secrets: true });
       reply(res, 200, { model: body.model, created_at: new Date().toISOString(), message: { role: 'assistant', content }, done: true, done_reason: 'stop', total_duration: 1, eval_count: 1 });
     };

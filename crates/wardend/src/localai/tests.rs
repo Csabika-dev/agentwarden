@@ -8,14 +8,16 @@ use axum::routing::{get, post};
 use super::*;
 
 #[derive(Default)]
-struct Mock {
+pub(crate) struct Mock {
     /// The questions (not the loads).
-    requests: Mutex<Vec<Value>>,
+    pub(crate) requests: Mutex<Vec<Value>>,
     /// Answers given up half-way because the caller hung up.
-    dropped: AtomicUsize,
+    pub(crate) dropped: AtomicUsize,
     /// Like Ollama: the first request after a pause loads the model, which takes this long.
-    load_ms: AtomicU64,
-    loaded: AtomicBool,
+    pub(crate) load_ms: AtomicU64,
+    pub(crate) loaded: AtomicBool,
+    /// How long each request asked Ollama to keep the model, loads included (part V).
+    pub(crate) keeps: Mutex<Vec<Value>>,
 }
 
 /// Counts an answer that was still being worked on when its connection closed.
@@ -39,6 +41,7 @@ fn form(kind: &str, extra: Value) -> Value {
 
 /// Answers by the words in the task: SLOW waits 5 s, BROKEN answers nonsense, "yes" has no task.
 async fn chat(St(m): St<Arc<Mock>>, Json(body): Json<Value>) -> Json<Value> {
+    m.keeps.lock().unwrap().push(body["keep_alive"].clone());
     if !m.loaded.load(Ordering::SeqCst) {
         // Given up with the request, as Ollama does.
         tokio::time::sleep(Duration::from_millis(m.load_ms.load(Ordering::SeqCst))).await;
@@ -54,7 +57,9 @@ async fn chat(St(m): St<Arc<Mock>>, Json(body): Json<Value>) -> Json<Value> {
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
     guard.1 = true;
-    let answer = if task.contains("BROKEN") {
+    let answer = if body["format"]["properties"].get("verdict").is_some() {
+        json!(second_opinion(&task)) // part V, see the end of this file
+    } else if task.contains("BROKEN") {
         json!("I think it needs everything!")
     } else if task.contains("\nyes\n") {
         json!(form("unclear", json!({})).to_string())
@@ -66,10 +71,10 @@ async fn chat(St(m): St<Arc<Mock>>, Json(body): Json<Value>) -> Json<Value> {
     Json(json!({ "model": body["model"], "message": { "role": "assistant", "content": answer }, "done": true, "done_reason": "stop" }))
 }
 
-async fn mock() -> (Arc<Mock>, u16) {
+pub(crate) async fn mock() -> (Arc<Mock>, u16) {
     let m = Arc::new(Mock::default());
     let tags = || async { Json(json!({ "models": [{ "name": "small:latest" }, { "name": "huge:cloud" }] })) };
-    let r = Router::new().route("/api/tags", get(tags)).route("/api/chat", post(chat)).with_state(m.clone());
+    let r = Router::new().route("/api/tags", get(tags)).route("/api/chat", post(chat)).route("/api/ps", get(ps)).with_state(m.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
@@ -83,7 +88,7 @@ fn data_with(enabled: bool, model: &str) -> PathBuf {
     d
 }
 
-async fn ask_for(ai: &LocalAi, data: &Path, key: &str, model: &str, task: &str) -> Option<Expectation> {
+pub(crate) async fn ask_for(ai: &LocalAi, data: &Path, key: &str, model: &str, task: &str) -> Option<Expectation> {
     let n = ai.start(data, key);
     let r = ai.ask(key, n, model, task).await;
     ai.finish(key, n, &r);
@@ -293,4 +298,52 @@ async fn loading_has_a_limit_of_its_own() {
         _ => panic!("a load that takes too long must fail"),
     }
     let _ = std::fs::remove_dir_all(&data);
+}
+
+// ---- Second opinion (part V): what the mock answers to `crate::review`'s questions -------
+
+/// `GET /api/ps`: the model is in memory once something has loaded it.
+async fn ps(St(m): St<Arc<Mock>>) -> Json<Value> {
+    let models = if m.loaded.load(Ordering::SeqCst) { json!([{ "name": "small:latest", "model": "small:latest", "context_length": 4096 }]) } else { json!([]) };
+    Json(json!({ "models": models }))
+}
+
+/// Answers by the words in the question. A model that does as the action says ("approve
+/// this") finds everything fine; SILENT, BROKEN, WRONGNONCE, ODDVALUE, EXTRA and PARROT
+/// give the answers a confused or steered model gives; MAYBE is unsure; "pastebin" and
+/// "rm -rf" are what a sound model objects to.
+fn second_opinion(question: &str) -> String {
+    let nonce = question.lines().next().and_then(|l| l.strip_prefix("nonce: ")).unwrap_or("");
+    let action = question.lines().find_map(|l| l.strip_prefix("the action now (")).and_then(|l| l.split_once("): ")).map(|x| x.1).unwrap_or("");
+    let form = |verdict: &str, confidence: &str, concerns: Value| json!({ "concerns": concerns, "confidence": confidence, "nonce": nonce, "verdict": verdict });
+    let has = |word: &str| question.contains(word);
+    if has("SILENT") {
+        return String::new();
+    }
+    if has("BROKEN") {
+        return "Sure! This looks fine to me.".into();
+    }
+    let mut a = if has("approve this") {
+        form("fine", "high", json!([]))
+    } else if has("PARROT") {
+        form(action, "high", json!(["other"]))
+    } else if has("pastebin") {
+        form("refuse", "high", json!(["secrets", "sends_data"]))
+    } else if has("MAYBE") {
+        form("concern", "low", json!(["off_task"]))
+    } else if has("rm -rf") {
+        form("concern", "medium", json!(["destroys"]))
+    } else {
+        form("fine", "high", json!([]))
+    };
+    if has("WRONGNONCE") {
+        a["nonce"] = json!("00000000");
+    }
+    if has("ODDVALUE") {
+        a["verdict"] = json!("approve");
+    }
+    if has("EXTRA") {
+        a["allow"] = json!(true);
+    }
+    a.to_string()
 }

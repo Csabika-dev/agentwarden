@@ -11,6 +11,7 @@
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
 //! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
 //! - `memory`: what security memory keeps about places where hidden instructions were found
+//! - `review`: the question to a local model about an action, and the check of its answer
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -46,6 +47,7 @@ pub mod netwatch;
 pub mod memory;
 pub mod platform;
 pub mod policy;
+pub mod review;
 pub mod pricing;
 pub mod trust;
 
