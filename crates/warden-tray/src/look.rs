@@ -68,7 +68,9 @@ pub fn view(conn: &Conn) -> View {
         Conn::Up(Some(s)) => {
             let lockdown = s["lockdown"].as_bool();
             if lockdown == Some(true) {
-                return View { look: Look::Lockdown, tip: tip("lockdown is on. New actions are refused until you end it."), up: true, paused: None, lockdown };
+                // Only what lockdown does in every version: whether Guard mode refuses too is
+                // for the dashboard to say, which knows if this daemon's Guard core does.
+                return View { look: Look::Lockdown, tip: tip("lockdown is on. Sandboxes are frozen and no agent can be started. End it from this menu."), up: true, paused: None, lockdown };
             }
             let look = match s["light"].as_str() {
                 Some("green") => Look::Green,
@@ -329,6 +331,7 @@ mod tests {
         let on = view(&Conn::Up(Some(s)));
         assert_eq!((on.look, on.lockdown), (Look::Lockdown, Some(true)));
         assert!(on.tip.contains("lockdown is on") && on.tip.encode_utf16().count() <= 127, "{}", on.tip);
+        assert!(!on.tip.contains("refused"), "the tray cannot tell whether Guard mode refuses during lockdown: {}", on.tip);
         let m = menu(&on, false);
         assert!(ids(&m).contains(&(cmd::END_LOCKDOWN, true)) && !ids(&m).iter().any(|(id, _)| *id == cmd::LOCKDOWN));
         assert!(m.iter().any(|e| matches!(e, Entry::Item { id: cmd::END_LOCKDOWN, label, .. } if label == "End lockdown")));
