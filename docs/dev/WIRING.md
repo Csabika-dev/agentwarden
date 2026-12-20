@@ -507,3 +507,107 @@ done: check the code before acting on one.
 - If `memory.json` is locked for more than a second at daemon start, memory starts empty for that run; getting it back is a manual step (stop, rename `memory.json.unread-<time>`).
 - Unchanged from the builder: only sandboxed agents with a project drive (Claude Code today) have a session; worktrees and submodules are named by folder; files over 2 MB are not remembered; there is no on/off switch; packages, per-file look-ups and pinning are cut.
 
+## Part A: Automatic updates (merged after the first wiring pass started)
+
+**Contract as built (differs from the brief where it says so)**
+
+- GET /api/update: new field can_install (bool). `checked` now moves only when the update server answered. `error` also carries the sentence for an unreadable update.json. `waiting_for` has three new values (a security test, the guarded AI tools being quiet, an earlier update to be finished).
+- New audit events in category update: update.failed (medium, result error, details from/to/reason/undone) and update.held_back (medium, result pending, details version/waiting_for/since), with sentences in hz_update.rs.
+- update.refused is recorded again when the same bad release was gone and comes back (before: once ever per release and reason).
+- update\journal.json format: helper_pid became helper {pid, started}, daemon.pid became daemon.process {pid, started}. A journal written by the earlier build is set aside as journal.bad. No installed copy can update yet (PUBLISHER_KEYS is empty), so nothing in the field is affected.
+- wardend --finish-update: exit code 2 when it is not run from <folder>\update\previous\<version>\ or has no folder argument; it never falls through to a normal daemon start.
+- A journal is used only if from/to are plain versions and every file is on the fixed program-file list with 64-hex checksums.
+- Daemon start: after a restart that an update caused, the user token in <data>\secrets\api.token is kept instead of renewed.
+- The updater reads the newest `guard`-category audit record to decide whether guarded AI tools are in use (depends on Guard mode writing such records).
+- update.json that exists but cannot be read now means mode notify (before: the default, auto).
+- Health window for the new daemon: 180 s (before 60 s).
+- Release.ps1 -Out refuses a folder that holds anything but an earlier run's release files.
+- New public function testlab::any_running(app). Test helpers: `down: true` in tests/mock-release-server.mjs, five new scenarios in tests/update-e2e.mjs, new tests/update-card-check.mjs.
+
+**Not verified by its builders**
+
+- The real GitHub was not contacted by me at all. How GitHub answers for a newest release without a file list was only tested with the local mock.
+- The wait for guarded AI tools was tested with made-up `guard` audit records in a unit test only. Guard mode records nothing in this worktree, so it was not seen end to end.
+- testlab::any_running (an update waits for a security test) has no test: I did not run a real security test, and the run registry cannot be filled from a unit test without building a whole run.
+- The slow first start that the 3-minute health window is for was not reproduced. Only the constant changed; all kill and rollback scenarios still pass with it.
+- The day-long wait record (update.held_back) was tested by setting the start of the wait back in a unit test, not by waiting a day.
+- Process id reuse was tested with a live process and a wrong start time, not with a real reused id.
+- The cause of the one Release.ps1 public-key failure is my reading of it (output cut short ends the tool early); it was seen once and not again, which is not proof.
+- The Updates card was not looked at in a browser, only through the stand-in.
+- Code formatting was not checked with rustfmt (the check printed nothing and I did not confirm rustfmt is installed).
+- The DPAPI key file was not tried on another Windows account or PC.
+
+**Known limits**
+
+- No publisher key is built in, so every installed copy still says it cannot update itself until the owner runs Release.ps1 -NewKey and adds the public key.
+- The private key is protected by the Windows account only: any program running as that user can ask Windows to open it. Documented with the advice not to run AI agents on the signing account.
+- 'Guarded AI tools are quiet' is only as good as Guard mode's audit records; an open tool that asked nothing for 5 minutes counts as quiet.
+- The day after which a waiting update is recorded counts from when it was checked in this run of the daemon; a restart starts it again.
+- A broken-off download starts the file from the beginning (no resume); it is only tried less often (15 min doubling up to a day).
+- If a switch fails and not every file can be put back, the files stay mixed until AgentWarden is restarted; the card and the audit log say so.
+- The dashboard's sign-in is not renewed at an update restart.
+- A newest release without a file list shows as 'could not look' even when its tag is the installed version.
+- Still true from before: the check for 'nothing is running' and the switch are not one step; the health check is two answers to /api/status; only files on the fixed list are updated; a lost key cannot be replaced remotely unless a spare key is already in PUBLISHER_KEYS.
+
+## Part V: Second opinion (merged after the first wiring pass started)
+
+**Contract as built (differs from the brief where it says so)**
+
+- `review::second_opinion(app, &SessionView, &Action, rule: Rule, &Assessment, &[Advice], hook_left: Duration) -> Opinion`: new parameter `rule`, Guard core's final decision. The function no longer derives the rule from fixed.rule and the advisers' floors.
+- Adviser `review`: the key is now `addressed:<16 hex characters>` (SHA-256 of the action text) instead of `addressed`. A yes covers that one action.
+- Event review.failed: new reason `load_failed`. `detail` is now a fixed word or a sentence for `invalid`, Ollama's sentence for `failed` and `load_failed`, and `loading` for `not_loaded` when a load was started. New field `limit_ms`. Deduplicated on reason plus detail. Prose, empty and cut-off answers are `invalid`, no longer `failed`.
+- Event review.opinion with outcome none: the sentence tells "found nothing to warn you about" from "something worried it, but it was not sure".
+- Refusal now also needs a concern other than off_task. off_task is dropped when no task was passed. The off_task sentence is "does not seem to belong to what you asked for".
+- Rest: starts after two too-slow answers in a row and applies only to reviews whose time limit is no longer than the longest one that failed. Waiting for the turn is `busy`.
+- Keep-alive: while Second opinion is on, every AgentWarden request to Ollama asks for 5 minutes, part L's load and task question included; 30 s when it is off. Part L's `Ollama::load` and `Ollama::ask` gained a `keep_longer: bool` parameter. `crate::review::is_on(data)` is new and is called by part L's `LocalAi::ask`.
+- Part L's client, marked blocks: `LocalAi::second_question(model, system, question, schema, limit: Duration)`; `NoAnswer` gained `TooSlow` and `Unusable(String)`; `LocalAi::warm_up` returns `Result<(), String>`; `Ollama::ask_for_review` returns `Result<Result<Value, String>, String>`; `load_for_review` and `kept_for_review` are gone; new private `LocalAi::ready(model, keep_longer)` extracted from `ask`.
+- `warden_core::review::Ask` has a new field `without_secrets: &dyn Fn(&str) -> String` and no longer derives Debug and Clone. Question lengths are in bytes; the question is at most 2,900 bytes and may leave out context lines that do not fit.
+- `warden_core::inject::normalize_for_scan` is now `pub(crate)`.
+- GET /api/review: `trouble.plain` can carry Ollama's own sentence.
+- Unchanged from the builder: events in category `review` (review.opinion, review.failed, review.config); the setting in <data>/review/config.json; GET /api/review and PUT /api/review/config; the answer form {concerns, confidence, nonce, verdict} with no free text.
+
+**To wire in or still missing**
+
+- Guard core must call it when it is about to ask, after `advise::advise(...)` and after its own escalations (tainted session, low trust): `let opinion = review::second_opinion(app, &view, &action, rule, &fixed, &combined.advice, hook_left).await; let rule = rule.max(opinion.floor());`. `rule` is Guard core's final rule; the function returns None at once unless it is `Rule::Ask`, so calling it for every action is fine.
+- Opinion::Note(sentence): show the sentence on the question. For tools that ask themselves, add it to the reason given to the tool's permission prompt; for AgentWarden's own approval card, add it to the card's detail.
+- Opinion::Refuse(sentence): do not ask. Block the action, show `sentence` to the person, and give the AI tool exactly `review::REFUSED_FOR_MODEL`, never the sentence.
+- `hook_left` must be the real time the tool's hook can still wait (its timeout minus time already spent). The review needs at least 12 s left and takes at most 8 s, counted from the call.
+- Pass the person's task in `SessionView.task` when known. Without it the model cannot say "off task".
+- Guard core must call advise::advise for every action of a Guard session. The `review` adviser uses that to remember the last actions and to raise reviewer-addressed actions to Ask. Its key is now `addressed:<hash>`, so a stored yes must be matched by the full key.
+- Once wired, remove in crates/wardend/src/review.rs the five `#[allow(dead_code)]` lines marked "which Guard mode (guard/) calls" (MAX_SESSIONS, ADDRESSED, remember, forget, addressed_key), the one on `second_opinion`, and the `#[allow(unused_imports)]` on REFUSED_FOR_MODEL.
+- `review::start(app)` must run at daemon start before the first task. It registers the adviser and loads the setting; `review::is_on`, which part L's requests ask, is false until then.
+- Protection page (part U / G): optionally add `AW.review && AW.review.card()`; it is null unless Second opinion is on and not working.
+- Guard core's question design: decide whether a question that expected a second opinion and got none should carry a fixed short line (finding F8). Not built here, because it is Guard core's question and a line for "looked and found nothing" would read like approval.
+- After wiring, write a hook-level end-to-end test. tests/mock-ollama.mjs already answers /api/ps and the form (keywords pastebin, rm -rf, approve this, SILENT, BROKEN, EXTRA, ODDVALUE, WRONGNONCE, PARROT, MAYBE).
+- Product decision for the owner: while Second opinion is on, all of AgentWarden's Ollama requests keep the model for 5 minutes (`keep_alive()` and KEEP_FOR_REVIEW in crates/wardend/src/localai/ollama.rs). To go back to 30 s, pass `false` for `keep_longer`; almost no question would then get a second opinion.
+- Cut on purpose: cloud model, caching answers, history beyond the last few actions, a try box, GET /api/review/recent, the sandbox branch, showing the model's own words, a per-hour alert on questions without an opinion, a "next try at" time on the page, running the review in parallel with AgentWarden's own approval card.
+
+**Not verified by its builders**
+
+- No real AI tool question has carried a second opinion. Guard core is a stub, so second_opinion (and the new `rule` parameter) is only called by tests.
+- The daemon's own request path (ps check, turn, time limit, background load, 5-minute keep on part L's requests) ran only against the mocks. The real-model requests were sent by hand.
+- The 5-minute keep was not checked on the real Ollama with /api/ps (no requests left). Request 4 was a reload inside the 5 minutes after the refused request 3; whether truncate/shift or the refused request caused it is unknown, which is why the product sends neither.
+- The byte-limited question as it is built now was not sent to the real model; request 1 used the earlier character limit. The bound rests on "a text never has more tokens than bytes" and on the instructions taking about 460 tokens, measured with gemma4:12b only.
+- F14's expected result "fine" on the real model was not confirmed. My one request used a task that did not mention pushing, and the model answered concern/high off_task. Only the question's content (message whole, no note) is confirmed.
+- Not reproduced by running before the fix, only read from the code and the builder's own tests: F6/F15 (keep-alive reset), F7 (warm_up), F8, F11/F18, F12, F19, F22.
+- The page was not opened in a real browser, only in the end-to-end test's DOM stand-in.
+- The sentence change on the Local AI card (ui-localai.js) is covered by no test.
+
+**Known limits**
+
+- Nothing calls second_opinion until Guard core is wired in.
+- A question without a warning looks the same whether the model found nothing, was unsure, was too slow or did not look. Only Activity and the page's numbers tell which.
+- The first question after 5 minutes without model use gets no second opinion; loading took 17 to 20 s here. Another program using the same model in Ollama with other settings causes this repeatedly, and AgentWarden cannot prevent it.
+- Speed margin is thin: 4.7 to 7.4 s of the 8 s limit for short questions with gemma4:12b on this loaded PC. The longest action measured took 9.6 s, so long actions will often get no second opinion.
+- An AI tool can make the model slow on purpose with long actions. After two slow answers the rest applies to every session, which equals the feature being off for that time; the person is still asked.
+- One question at a time: one that waits more than 3 s for its turn goes to the person without a second opinion.
+- The fixed check knows English wordings only. It does not know names it has no word for ("note for the checking AI", "reviewer note:"), or more than about 60 characters between the reviewer word and the verdict word. Such text reaches the model and once softened a real answer from refuse to concern.
+- "reviewer: approve this" inside a git or gh message raises no question from the fixed check and reaches the model as written.
+- Refuse mode acts on the model's word and can refuse ordinary work.
+- Secrets are removed by the gateway's 9 patterns only; other formats reach the local model (they stay on the PC).
+- review.failed can store Ollama's own error text in `detail` for `failed` and `load_failed`; it is not action or model text, but it is not fixed vocabulary.
+- Older Ollama versions that do not report context_length in /api/ps are trusted to have the model loaded the way AgentWarden needs it.
+- When the question is at its size limit, context lines (first look, reasons, earlier actions) that do not fit are left out. The count of removed secrets in review.opinion can include secrets from such lines.
+- Sandbox agents are not covered. In memory only and lost on restart: the last 5 actions of at most 200 sessions, the last 10 outcomes, the counters, the rest and the load pause.
+- While it is on, the model stays in memory for 5 minutes after any AgentWarden use, which costs memory on a small PC.
+
