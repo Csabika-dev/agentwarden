@@ -17,7 +17,7 @@ pub struct Human {
 }
 
 pub fn describe(e: &Event) -> Human {
-    use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup, hz_trust, hz_update, hz_anomaly, hz_chain, hz_health, hz_lockdown, hz_memory, hz_netwatch, hz_review, hz_vault};
+    use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup, hz_trust, hz_update, hz_anomaly, hz_chain, hz_health, hz_lockdown, hz_memory, hz_netwatch, hz_review, hz_vault, hz_decoy, hz_runlater, hz_publish, hz_auditcheck};
     let summary = hz_agents::sentence(e)
         .or_else(|| hz_mcp::sentence(e))
         .or_else(|| hz_changes::sentence(e))
@@ -36,6 +36,10 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_netwatch::sentence(e))
         .or_else(|| hz_review::sentence(e))
         .or_else(|| hz_vault::sentence(e))
+        .or_else(|| hz_decoy::sentence(e))
+        .or_else(|| hz_runlater::sentence(e))
+        .or_else(|| hz_publish::sentence(e))
+        .or_else(|| hz_auditcheck::sentence(e))
         .unwrap_or_else(|| sentence(e));
     let tone = hz_agents::tone(e)
         .or_else(|| hz_mcp::tone(e))
@@ -55,6 +59,10 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_netwatch::tone(e))
         .or_else(|| hz_review::tone(e))
         .or_else(|| hz_vault::tone(e))
+        .or_else(|| hz_decoy::tone(e))
+        .or_else(|| hz_runlater::tone(e))
+        .or_else(|| hz_publish::tone(e))
+        .or_else(|| hz_auditcheck::tone(e))
         .unwrap_or_else(|| tone(e));
     Human { summary, tone }
 }
