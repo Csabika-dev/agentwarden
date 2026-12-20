@@ -1,0 +1,52 @@
+// Runs the Updates card's own code (crates/wardend/static/ui-update.js) against a stand-in
+// for the dashboard, without a browser, and checks what the card shows for each answer of
+// GET /api/update: the badge, the buttons and the notes.
+//
+//   node tests/update-card-check.mjs [path to ui-update.js]
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+const src = fs.readFileSync(process.argv[2] || fileURLToPath(new URL('../crates/wardend/static/ui-update.js', import.meta.url)), 'utf8');
+const flat = x => (Array.isArray(x) ? x.flatMap(flat) : x == null || x === false ? [] : [x]);
+const h = (tag, attrs, ...kids) => ({ tag, attrs: attrs || {}, kids: flat(kids) });
+const text = n => (typeof n === 'string' ? n : n.kids.map(text).join(''));
+const all = (n, tag, out = []) => { if (typeof n !== 'string') { if (n.tag === tag) out.push(n); n.kids.forEach(k => all(k, tag, out)); } return out; };
+let answer;
+const AW = {
+  h, icon: () => null, card: (title, ic, x, body) => h('section', {}, title, body), slot() {}, slotDiv: () => h('div'),
+  fmtAgo: t => 'ago:' + t, fmtDateTime: t => t, api: async () => answer, act: async (w, fn) => fn(),
+  S: {}, hooks: { events: [] }, VIEWS: {}, updateMounted() {},
+};
+const ctx = { window: { AW }, setTimeout: fn => fn(), Date, console };
+vm.runInNewContext(src, ctx);
+let failed = 0;
+const check = (ok, what, got) => { console.log((ok ? 'ok   ' : 'FAIL ') + what + (ok ? '' : ' :: ' + JSON.stringify(got))); if (!ok) failed++; };
+async function card(d) {
+  answer = { mode: 'auto', current: '0.1.0', latest: null, checked: null, error: null, message: 'm', refused: null, can_install: false, test_source: false, ...d };
+  // A live "update" event makes the card load at once; then it is drawn from that answer.
+  AW.hooks.events[0]({ category: 'update' });
+  await new Promise(r => setImmediate(r));
+  const c = AW.update.card();
+  await new Promise(r => setImmediate(r));
+  return { buttons: all(c, 'button').map(text), badge: text(all(c, 'span').find(s => /badge/.test(s.attrs.class || '')) || ''), text: text(c) };
+}
+let c = await card({ state: 'up_to_date' });
+check(c.badge === 'Not checked yet' && /Not yet/.test(c.text), 'never looked: the badge does not say "Up to date"', c);
+c = await card({ state: 'up_to_date', checked: '2026-12-20T10:00:00Z' });
+check(c.badge === 'Up to date' && c.buttons.join() === 'Check now', 'looked: "Up to date", only "Check now"', c);
+c = await card({ state: 'failed', latest: '9.0.0', can_install: false, message: 'Run setup again.' });
+check(c.buttons.join() === 'Check now' && /Run setup again/.test(c.text), 'too old for the newest version: no "Try again"', c);
+c = await card({ state: 'failed', latest: '0.2.0', can_install: true });
+check(c.buttons.join() === 'Try again,Check now', 'a failed update that can be tried again: "Try again"', c);
+c = await card({ state: 'available', mode: 'notify', latest: '0.2.0', can_install: true });
+check(c.buttons.join() === 'Download and install,Check now' && /stays signed in/.test(c.text) && /security test/.test(c.text), 'available: "Download and install" and what it waits for', c);
+c = await card({ state: 'ready', latest: '0.2.0', can_install: true });
+check(c.buttons[0] === 'Install now', 'ready: "Install now"', c);
+c = await card({ state: 'available', latest: '0.2.0' }); // an older service without the field
+check(c.buttons.join() === 'Check now', 'no can_install in the answer: no install button', c);
+c = await card({ state: 'up_to_date', error: 'The update setting could not be read, so AgentWarden asks before it installs an update. Choose again below.', mode: 'notify', checked: 'x' });
+check(/could not be read/.test(c.text), 'an unreadable setting is said on the card', c);
+c = await card({ state: 'off', mode: 'off' });
+check(c.buttons.length === 0, 'off: no buttons', c);
+console.log(failed ? failed + ' failed' : 'all ok');
+process.exit(failed ? 1 : 0);
