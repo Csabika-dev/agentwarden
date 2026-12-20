@@ -1352,6 +1352,14 @@ pub fn is_lab(sandbox_id: &str) -> bool {
     registry().lock().unwrap().hidden.contains(sandbox_id)
 }
 
+/// [update] True from the moment a security test of one of `app`'s sandboxes is started
+/// until its report is saved. That is longer than its lab sandbox runs: an update must not
+/// restart the daemon in between.
+pub fn any_running(app: &AppRef) -> bool {
+    let tested: Vec<String> = registry().lock().unwrap().by_parent.keys().cloned().collect();
+    tested.iter().any(|id| app.sandbox(id).is_some())
+}
+
 #[cfg(test)]
 pub(crate) fn mark_lab_for_test(sandbox_id: &str) {
     registry().lock().unwrap().hidden.insert(sandbox_id.to_string());

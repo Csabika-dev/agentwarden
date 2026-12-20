@@ -93,6 +93,11 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // [update] `wardend --finish-update <folder>` is not the daemon: it is the short-lived
+    // helper that starts the new daemon after an update and goes back if it does not answer.
+    if let Some(code) = update::helper_main() {
+        std::process::exit(code);
+    }
     let args = parse_args();
     std::fs::create_dir_all(&args.data)?;
     let data = std::fs::canonicalize(&args.data)?;
@@ -117,7 +122,12 @@ async fn main() -> anyhow::Result<()> {
     // Per-run API credentials (docs/API.md, "Authentication"). Written only after
     // the data-dir lock and the port are ours, and before the analyzer is spawned
     // so it finds its token; overwritten on every start.
-    let tokens = state::ApiTokens::generate()?;
+    let mut tokens = state::ApiTokens::generate()?;
+    // [update] A restart that an update caused keeps the dashboard's sign-in, so that an
+    // open dashboard page goes on working. Every other start makes a new one.
+    if let Some(session) = update::session_to_keep(&data) {
+        tokens.user = session;
+    }
     tokens.write(&data)?;
     let app = Arc::new(state::App::new(data.clone(), tokens, audit, iso, agent_dir, node)?);
 
