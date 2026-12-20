@@ -108,7 +108,12 @@ async fn main() -> anyhow::Result<()> {
     // Per-run API credentials (docs/API.md, "Authentication"). Written only after
     // the data-dir lock and the port are ours, and before the analyzer is spawned
     // so it finds its token; overwritten on every start.
-    let tokens = state::ApiTokens::generate()?;
+    let mut tokens = state::ApiTokens::generate()?;
+    // [update] A restart that an update caused keeps the dashboard's sign-in, so that an
+    // open dashboard page goes on working. Every other start makes a new one.
+    if let Some(session) = update::session_to_keep(&data) {
+        tokens.user = session;
+    }
     tokens.write(&data)?;
     let app = Arc::new(state::App::new(data.clone(), tokens, audit, iso, agent_dir, node)?);
 

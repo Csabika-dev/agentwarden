@@ -11,9 +11,10 @@
 // <releases dir>\<name>\ holds the files of one release. Which release is "latest", and how
 // the server misbehaves, is set while it runs:
 //
-//   POST /_control  { latest: "<name>" | null, tag: "v1.2.3", faults: { ... } }
+//   POST /_control  { latest: "<name>" | null, tag: "v1.2.3", down: true, faults: { ... } }
 //   GET  /_control  the current settings
 //
+// down: answer every request with 503 (the server is there but does not work).
 // faults (all optional; file names are release file names):
 //   missing:   ["file", ...]            answer 404
 //   truncate:  { "file": bytes }        send only the first bytes, and say so in Content-Length
@@ -97,6 +98,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   fs.appendFileSync(logFile, JSON.stringify({ method: req.method, url: req.url, headers: req.headers }) + '\n');
+  if (settings.down) return send(res, 503, { 'content-type': 'text/plain' }, 'Service Unavailable');
   if (req.method !== 'GET' || !parts.every(p => SAFE.test(p))) return notFound(res);
   // /releases/latest/download/<file>
   if (parts.length === 4 && parts[0] === 'releases' && parts[1] === 'latest' && parts[2] === 'download') {

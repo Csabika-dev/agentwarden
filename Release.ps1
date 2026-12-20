@@ -9,7 +9,8 @@
 #   -KeyFile FILE    where the private key is (default: %LOCALAPPDATA%\AgentWarden-Publisher\publisher.key)
 #   -From DIR        use programs that are already built (a folder with wardend.exe, warden-*.exe and
 #                    warden-release.exe, such as <target>\release) instead of building
-#   -Out DIR         where the release files go (default: %TEMP%\agentwarden-release\<version>)
+#   -Out DIR         where the release files go (default: %TEMP%\agentwarden-release\<version>): a new or
+#                    empty folder, or one that holds only an earlier run's release files
 #   -MinVersion X    oldest installed version that may update to this release directly
 #
 # The private key never leaves the key file. It is stored outside this repository, encrypted
@@ -73,7 +74,14 @@ $tool = Join-Path $built 'warden-release.exe'
 if (-not $Out) { $Out = Join-Path $env:TEMP "agentwarden-release\$version" }
 $Out = [IO.Path]::GetFullPath($Out)
 if ($Out.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "The release folder must be outside the repository ($root)." }
-if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
+if (Test-Path $Out) {
+    # The folder is replaced only if it holds nothing but an earlier run's release files:
+    # anything else in it would be lost.
+    $ours = '^(wardend\.exe|warden-[a-z]+\.exe|agentwarden-manifest\.(json|sig)|agent\\(agent\.mjs|lab-probe\.js))$'
+    $other = Get-ChildItem $Out -Recurse -File -Force | Where-Object { $_.FullName.Substring($Out.TrimEnd('\').Length + 1) -notmatch $ours } | Select-Object -First 1
+    if ($other) { throw "The folder $Out already holds other files (for example $($other.Name)). Choose a new or empty folder for -Out." }
+    Remove-Item $Out -Recurse -Force
+}
 New-Item -ItemType Directory -Force (Join-Path $Out 'agent') | Out-Null
 
 # Laid out like an installed copy: the programs, and the two scripts of the built-in agent.
@@ -90,8 +98,9 @@ $signature = Join-Path $Out 'agentwarden-manifest.sig'
 Invoke-Tool $tool @('sign', '--key-file', $KeyFile, '--manifest', $manifest)
 
 # Check the result the way an installed copy does, against the files that will be uploaded.
-$publicKey = (& $tool public-key --key-file $KeyFile | Select-Object -First 1)
-if ($LASTEXITCODE -or -not $publicKey) { throw 'could not read the public key' }
+# (All of the output is read: cutting a program's output short can end it before it is done.)
+$publicKey = "$(& $tool public-key --key-file $KeyFile)".Trim()
+if ($LASTEXITCODE -or $publicKey -notmatch '^[0-9a-f]{64}$') { throw 'could not read the public key' }
 Invoke-Tool $tool @('verify', '--manifest', $manifest, '--signature', $signature, '--public-key', $publicKey, '--dir', $Out)
 
 # Only the files the signed list names are uploaded (a program the list does not know is never installed).

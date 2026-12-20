@@ -18,9 +18,9 @@
 // contain one, a copy of warden-bridge.exe stands in for it here: what is tested is that
 // the file at that path can be started at every moment while it is being replaced.
 //
-// Scenarios: source, refusals, update, rollback, release-tool (needs warden-release.exe in
-// <old dir>), and kill-<step> for every step at which a daemon or the update helper can be
-// stopped half-way.
+// Scenarios: source, refusals, honest, update, mode-change, hands-off, rollback,
+// stuck-rollback, helper-misuse, release-tool (needs warden-release.exe in <old dir>), and
+// kill-<step> for every step at which a daemon or the update helper can be stopped half-way.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -199,13 +199,20 @@ async function startDaemon(o = {}) {
   const env = { ...process.env, WARDEN_HOME: HOME, WARDEN_UPDATE_TEST_SOURCE: mockBase, WARDEN_UPDATE_TEST_KEY: o.key || PUBLIC_HEX };
   delete env.WARDEN_UPDATE_TEST_PAUSE;
   if (o.pause) env.WARDEN_UPDATE_TEST_PAUSE = o.pause;
-  fs.rmSync(tokenFile, { force: true });
   const out = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
   const child = spawn(o.exe || DAEMON_EXE, ['--data', DATA, '--port', String(PORT), ...(o.analyzer ? [] : ['--no-analyzer'])], { cwd: scratch, env, detached: true, windowsHide: true, stdio: ['ignore', out, out] });
   child.unref();
   fs.closeSync(out);
   if (o.wait !== false) await waitFor(version, 30000, 'the daemon answers');
   return child.pid;
+}
+// Stops the daemon the way a crash or a shutdown does, and waits until it is gone.
+async function stopDaemon() {
+  const pids = daemonPids();
+  for (const pid of pids) kill(pid);
+  await waitFor(() => pids.every(pid => !alive(pid)) && daemonPids().length === 0, 15000, 'the daemon is gone');
+  // The token file of a daemon that is gone answers nothing: wait for the next one's.
+  fs.rmSync(tokenFile, { force: true });
 }
 
 // A clean installed copy of the old version and an empty data folder.
@@ -368,10 +375,64 @@ scenarios.refusals = async () => {
   await stopAll();
 };
 
+// What the card says when it does not know, and what is recorded when a bad release comes back.
+scenarios.honest = async () => {
+  await fresh();
+  await mock({ down: true });
+  await startDaemon();
+  let r = await api('POST', '/api/update/check');
+  check(r.json.state === 'up_to_date' && r.json.checked === null && /does not know yet/.test(r.json.message) && /could not look for updates/.test(r.json.error || ''),
+    'the update server does not work: the card does not claim "up to date", and "last looked" stays empty', r.json);
+
+  // The newest release exists but has no file list: that is not "up to date" either.
+  await mock({ latest: makeRelease('good', newVer, NEW), faults: { missing: ['agentwarden-manifest.json'] } });
+  r = await api('POST', '/api/update/check');
+  check(/no signed file list/.test(r.json.error || '') && r.json.message !== 'AgentWarden is up to date.' && !r.json.refused, 'a newest release without a file list is reported, not taken for "up to date"', r.json);
+
+  // A bad release, then a good look, then the same bad release again: recorded twice.
+  const refusals = async () => (await events()).filter(e => e.action === 'update.refused').length;
+  await mock({ latest: makeRelease('stranger', newVer, NEW, { key: stranger.privateKey }) });
+  await api('POST', '/api/update/check');
+  const first = (await upd()).refused;
+  check(first && first.code === 'bad_signature' && await refusals() === 1, 'a release signed by somebody else is refused and recorded', first);
+  await api('POST', '/api/update/check');
+  check(await refusals() === 1, 'the same bad release at the next look is not recorded again');
+  await mock({ latest: makeRelease('same', oldVer, OLD) });
+  r = await api('POST', '/api/update/check');
+  check(r.json.state === 'up_to_date' && r.json.message === 'AgentWarden is up to date.' && r.json.checked, 'a good look in between: up to date', r.json);
+  await sleep(1100);
+  await mock({ latest: 'stranger' });
+  await api('POST', '/api/update/check');
+  const second = (await upd()).refused;
+  check(await refusals() === 2 && second && second.at !== first.at, 'the bad release comes back: recorded again, with the new time', second);
+
+  // A version this copy is too old for: no button that can only fail, also after a restart.
+  await mock({ latest: makeRelease('needs-newer', '9.0.0', NEW, { minVersion: '8.0.0' }) });
+  r = await api('POST', '/api/update/check');
+  check(r.json.state === 'failed' && r.json.can_install === false && /setup again/.test(r.json.message), 'too old for the newest version: the card says to run setup and offers no "Try again"', r.json);
+  await stopDaemon();
+  await mock({ down: true });
+  await startDaemon();
+  let u = await upd();
+  check(u.state === 'failed' && u.can_install === false && /setup again/.test(u.message), '  and it still says so after a restart', u);
+
+  // A newer version that is known is still shown after a restart, before the next look.
+  await mock({ latest: makeRelease('good', newVer, NEW) });
+  await api('PUT', '/api/update/config', { mode: 'notify' });
+  r = await api('POST', '/api/update/check');
+  check(r.json.state === 'available' && r.json.can_install === true, 'notify mode: a new version is available', r.json);
+  await stopDaemon();
+  await startDaemon();
+  u = await upd();
+  check(u.state === 'available' && u.latest === newVer && u.can_install === true && u.mode === 'notify', 'after a restart the card still shows the new version, not "up to date"', u);
+  await stopAll();
+};
+
 scenarios.update = async () => {
   await fresh();
   await mock({ latest: makeRelease('good', newVer, NEW) });
   const pid = await startDaemon({ analyzer: true });
+  const session = fs.readFileSync(tokenFile, 'utf8').trim();
 
   // "Tell me first": found, but nothing is downloaded until the click.
   let r = await api('PUT', '/api/update/config', { mode: 'notify' });
@@ -419,6 +480,8 @@ scenarios.update = async () => {
 
   await expectUpdated(/update helper/);
   check(!alive(pid), 'the old daemon is gone');
+  // An open dashboard page holds the sign-in of before the update: it must go on working.
+  check((await api('GET', '/api/update', null, session)).status === 200, 'the dashboard\'s sign-in from before the update still works after it');
   fs.writeFileSync(stopFile, '');
   await waitFor(() => fs.existsSync(probeOut), 30000, 'the prober finishes');
   const p = JSON.parse(fs.readFileSync(probeOut, 'utf8'));
@@ -437,6 +500,60 @@ scenarios.update = async () => {
   r = await api('POST', '/api/update/check');
   const u = await upd();
   check(u.refused && u.refused.code === 'older_version' && isInstalled(NEW), 'a correctly signed older version is refused: no downgrade', u);
+
+  // Every other restart makes a new sign-in, as before.
+  await stopDaemon();
+  await startDaemon();
+  check((await api('GET', '/api/update', null, session)).status === 401 && fs.readFileSync(tokenFile, 'utf8').trim() !== session, 'a restart that is not an update makes a new sign-in');
+  await stopAll();
+};
+
+// The user changes their mind while the download runs.
+scenarios['mode-change'] = async () => {
+  for (const mode of ['off', 'notify']) {
+    const { pid } = await pausedUpdate('downloaded-1', makeRelease('good', newVer, NEW));
+    const r = await api('PUT', '/api/update/config', { mode });
+    check(r.status === 200 && r.json.mode === mode, `during the download the user chooses "${mode}"`, r.json);
+    unpause('downloaded-1');
+    await waitFor(() => lastEvent('update.verified'), 90000, 'the download finishes');
+    await sleep(20000);
+    const u = await upd();
+    check(alive(pid) && (await version()) === oldVer && isInstalled(OLD) && !journal(), `  the update is not installed against that choice (mode ${mode})`, u);
+    check(u.mode === mode && u.state === (mode === 'off' ? 'off' : 'ready'), '  the card shows the choice', u);
+    if (mode === 'notify') {
+      check(/Install it when it suits you/.test(u.message), '  and waits for the click', u.message);
+      await api('POST', '/api/update/install');
+      await expectUpdated(/update helper/);
+    }
+    await stopAll();
+  }
+};
+
+// Nobody clicks anything: "off" means no request at all, "install by itself" means just that.
+scenarios['hands-off'] = async () => {
+  await fresh();
+  fs.writeFileSync(path.join(DATA, 'update.json'), JSON.stringify({ mode: 'off' }));
+  await mock({ latest: makeRelease('good', newVer, NEW) });
+  const before = mockRequests().length;
+  const pid = await startDaemon();
+  check((await upd()).state === 'off', 'updates are off');
+  check((await api('POST', '/api/update/check')).status === 409 && (await api('POST', '/api/update/install')).status === 409, '"Check now" and "Install" are refused while updates are off');
+  // The first look comes 20 to 120 seconds after start, and the background task wakes every 15 seconds.
+  await sleep(140000);
+  check(mockRequests().length === before && alive(pid) && isInstalled(OLD), 'off: no request to the release server in 140 s, nothing installed', mockRequests().length - before);
+
+  // A setting file that is damaged must not turn into "install by itself".
+  await stopDaemon();
+  fs.writeFileSync(path.join(DATA, 'update.json'), '{"mode":"of');
+  await startDaemon();
+  let u = await upd();
+  check(u.mode === 'notify' && /could not be read/.test(u.error || ''), 'a damaged update.json means "ask me first", and the card says so', u);
+
+  // Turned on: found, downloaded, verified and installed without a single click.
+  const r = await api('PUT', '/api/update/config', { mode: 'auto' });
+  check(r.status === 200 && r.json.mode === 'auto' && !/could not be read/.test(r.json.error || ''), 'the user chooses "install by itself"', r.json);
+  await expectUpdated(/update helper/);
+  check((await events()).some(e => e.action === 'update.checked' && e.details.result === 'available'), 'the look happened by itself');
   await stopAll();
 };
 
@@ -467,6 +584,72 @@ scenarios.rollback = async () => {
   await mock({ latest: makeRelease('good', newVer, NEW) });
   await api('POST', '/api/update/check');
   await expectUpdated(/update helper/);
+  await stopAll();
+};
+
+// Going back gets stuck on one file (its kept copy is gone). The old daemon must run anyway.
+scenarios['stuck-rollback'] = async () => {
+  const { pausedPid } = await pausedUpdate('restore-1', makeRelease('broken', '0.1.5', { ...NEW, 'wardend.exe': NEW['warden-mcp.exe'] }), 240000);
+  check(journal()?.phase === 'rolling_back' && installedSha('wardend.exe') === sha(OLD['wardend.exe']), 'the helper has put the old daemon back and is stopped before the other files');
+  const todo = Object.keys(OLD).filter(p => p !== 'wardend.exe' && installedSha(p) !== sha(OLD[p]));
+  const kept = path.join(UPD, 'previous', oldVer, ...todo[0].split('/'));
+  fs.rmSync(kept);
+  unpause('restore-1');
+  await waitFor(() => !alive(pausedPid), 30000, 'the helper ends');
+  const back = await waitFor(async () => (await version()) === oldVer, 30000, 'the old version answers although not every file could be put back');
+  check(!!back && daemonPids().length === 1, 'the helper started the old daemon anyway', running());
+  check(/not every file is back yet/.test(fs.readFileSync(path.join(UPD, 'update.log'), 'utf8')), '  and wrote to update.log that not every file is back');
+  // The old daemon finishes going back itself, and was started with the same test pause.
+  check(await paused('restore-1', 30000) === daemonPids()[0], 'the old daemon goes on putting files back');
+  unpause('restore-1');
+  const u = await waitFor(async () => { const x = await upd(); return x && x.state === 'failed' ? x : null; }, 30000, 'the card reports the failure');
+  check(u && /could not put every file back/.test(u.message) && journal()?.phase === 'rolling_back', 'the card says that not every file is back, and the journal is kept for the next start', u);
+
+  // The file is there again (here: restored by hand): the next start finishes going back.
+  fs.copyFileSync(OLD[todo[0]], kept);
+  await stopDaemon();
+  await startDaemon();
+  await expectRolledBack(/stopped right after starting|did not answer/);
+  await stopAll();
+};
+
+// The installed program must not be usable to start or overwrite things elsewhere.
+scenarios['helper-misuse'] = async () => {
+  await fresh();
+  const exe = path.join(INSTALL, 'wardend.exe');
+  const helper = folder => spawnSync(exe, ['--finish-update', folder], { windowsHide: true, stdio: 'ignore', timeout: 120000, env: { ...process.env, WARDEN_HOME: HOME } });
+  // Both the old and the new field names, so the journal reads the same for every version.
+  const planted = (folder, j) => {
+    fs.mkdirSync(path.join(folder, 'update'), { recursive: true });
+    const data = path.join(folder, 'data');
+    fs.writeFileSync(path.join(folder, 'update', 'journal.json'), JSON.stringify({ from: oldVer, to: newVer, files: [], helper_pid: null,
+      daemon: { args: ['--made-up'], cwd: folder, data, port: 9, pid: 0, process: { pid: 0 } }, ...j }));
+    return data;
+  };
+
+  // 1. A folder that is not this install, with a journal and something called wardend.exe.
+  const foreign = path.join(scratch, 'foreign');
+  fs.rmSync(foreign, { recursive: true, force: true });
+  fs.mkdirSync(foreign, { recursive: true });
+  fs.copyFileSync(OLD['warden-mcp.exe'], path.join(foreign, 'wardend.exe'));
+  const data = planted(foreign, { phase: 'switched' });
+  fs.mkdirSync(data, { recursive: true });
+  let r = helper(foreign);
+  // The helper opens <data>\wardend.log for the program it is about to start.
+  check(r.status !== 0 && !fs.existsSync(path.join(data, 'wardend.log')), 'the installed program does not start what a made-up journal in another folder names', { status: r.status, started: fs.existsSync(path.join(data, 'wardend.log')) });
+  check(JSON.parse(fs.readFileSync(path.join(foreign, 'update', 'journal.json'), 'utf8')).phase === 'switched' && fs.readdirSync(path.join(foreign, 'update')).length === 1, '  and leaves that folder alone', fs.readdirSync(path.join(foreign, 'update')));
+
+  // 2. A journal whose file list points outside the folder.
+  const trap = path.join(scratch, 'trap');
+  fs.rmSync(trap, { recursive: true, force: true });
+  const outside = path.join(scratch, 'outside-the-folder.txt');
+  fs.writeFileSync(outside, 'mine');
+  const evil = Buffer.from('replaced');
+  planted(trap, { phase: 'rolling_back', files: [{ path: '../outside-the-folder.txt', old: crypto.createHash('sha256').update(evil).digest('hex'), new: 'ab'.repeat(32) }] });
+  fs.mkdirSync(path.join(trap, 'update', 'previous'), { recursive: true });
+  fs.writeFileSync(path.join(trap, 'update', 'previous', 'outside-the-folder.txt'), evil);
+  r = helper(trap);
+  check(r.status !== 0 && fs.readFileSync(outside, 'utf8') === 'mine', 'a journal that points outside the program files is not followed', { status: r.status, content: fs.readFileSync(outside, 'utf8') });
   await stopAll();
 };
 
@@ -545,7 +728,7 @@ scenarios['kill-handover'] = async () => {
 
 scenarios['kill-helper-before-start'] = async () => {
   const { pid, pausedPid } = await pausedUpdate('helper-start', makeRelease('good', newVer, NEW));
-  check(pausedPid !== pid && !alive(pid) && journal()?.phase === 'starting' && journal()?.helper_pid === pausedPid, 'the old daemon is gone; the helper is stopped before it starts the new one');
+  check(pausedPid !== pid && !alive(pid) && journal()?.phase === 'starting' && journal()?.helper?.pid === pausedPid, 'the old daemon is gone; the helper is stopped before it starts the new one');
   kill(pausedPid);
   await waitFor(() => !alive(pausedPid), 10000, 'the helper is gone');
   check(daemonPids().length === 0, 'nothing is running');
@@ -638,6 +821,24 @@ scenarios['release-tool'] = async () => {
   await mock({ latest: 'tool' });
   await api('POST', '/api/update/check');
   await expectUpdated(/update helper/);
+  await stopAll();
+
+  // Release.ps1 never empties a folder that holds other things.
+  const script = path.join(REPO, 'Release.ps1');
+  const release = out => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-KeyFile', keyFile, '-From', oldDir, '-Out', out], { encoding: 'utf8', windowsHide: true });
+  const out = path.join(scratch, 'release-out');
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(path.join(out, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(out, 'notes.txt'), 'keep me');
+  fs.writeFileSync(path.join(out, 'sub', 'more.txt'), 'me too');
+  let ps = release(out);
+  check(ps.status !== 0 && fs.existsSync(path.join(out, 'notes.txt')) && fs.existsSync(path.join(out, 'sub', 'more.txt')) && !fs.existsSync(path.join(out, 'wardend.exe')),
+    'Release.ps1 -Out refuses a folder that holds other files, and leaves them alone', { status: ps.status, files: fs.readdirSync(out), err: (ps.stderr || '').slice(0, 300) });
+  fs.rmSync(out, { recursive: true, force: true });
+  ps = release(out);
+  check(ps.status === 0 && /Nothing was published/.test(ps.stdout) && fs.existsSync(path.join(out, 'agentwarden-manifest.sig')), 'into a new folder it writes the release', (ps.stderr || ps.stdout).slice(-300));
+  ps = release(out);
+  check(ps.status === 0 && fs.existsSync(path.join(out, 'agentwarden-manifest.sig')), 'and an earlier run\'s output is replaced', (ps.stderr || ps.stdout).slice(-300));
 };
 
 // ---------------------------------------------------------------------------- run

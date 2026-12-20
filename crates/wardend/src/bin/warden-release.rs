@@ -84,7 +84,10 @@ fn new_key(file: &Path) -> anyhow::Result<()> {
     }
     std::fs::write(file, blob?)?;
     println!("Private key saved (encrypted for this Windows account): {}", file.display());
-    println!("Keep a backup of that file somewhere safe. It only opens on this Windows account.");
+    println!("That file only opens on this Windows account, on this PC. A copy of it is no backup:");
+    println!("it stops opening when the account is reset or Windows is installed again.");
+    println!("As a backup, make a second key on another PC or account (the same command there) and");
+    println!("put its public key into PUBLISHER_KEYS as well. Then either key can sign a release.");
     println!();
     println!("Public key: {}", public_hex(&key));
     println!("Put it into PUBLISHER_KEYS in crates/wardend/src/update/mod.rs:");
