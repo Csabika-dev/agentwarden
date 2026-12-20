@@ -17,7 +17,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, answer, compact, folder, object, reason, refused, text};
+use super::payload::{action, answer, compact, file, folder, object, reason, refused, text};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -61,11 +61,10 @@ impl Tool for Antigravity {
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
         let off = settings(&self.hook_file(env)).is_some_and(|s| s[BLOCK].get("enabled") == Some(&Value::Bool(false)));
-        off.then(|| Problem {
-            what: "AgentWarden's block in Antigravity's hook settings is switched off (\"enabled\": false).".into(),
-            next_step: format!("Open {} and remove \"enabled\": false from the \"agentwarden\" block.", self.hook_file(env).display()),
-            broken: true,
-        })
+        off.then(|| Problem::broken(
+            "AgentWarden's block in Antigravity's hook settings is switched off (\"enabled\": false).",
+            format!("Open {} and remove \"enabled\": false from the \"agentwarden\" block.", self.hook_file(env).display()),
+        ))
         .into_iter()
         .collect()
     }
@@ -95,17 +94,28 @@ impl Tool for Antigravity {
 pub struct AntigravityDialect;
 
 fn kind(tool: &str, args: &Value) -> ActionKind {
-    let one = |key: &str| vec![text(args, &[key]).to_string()];
+    // write_to_file, replace_file_content, view_file and their argument names are not in
+    // the fact sheet: earlier versions of this agent used them. If such a call arrives it
+    // is checked as a file action instead of passing as "something else".
+    const FILE: [&str; 3] = ["Path", "TargetFile", "AbsolutePath"];
     match tool {
         "run_command" => ActionKind::Shell { command: text(args, &["CommandLine"]).into() },
-        "write_file" | "edit_file" => ActionKind::Write { paths: one("Path") },
-        "read_file" => ActionKind::Read { paths: one("Path") },
+        "write_file" | "edit_file" | "write_to_file" | "replace_file_content" => file(tool, args, &FILE, |paths| ActionKind::Write { paths }),
+        "read_file" | "view_file" => file(tool, args, &FILE, |paths| ActionKind::Read { paths }),
         "search_web" => ActionKind::Search { query: text(args, &["query"]).into() },
         // Not in the published list of tools; the argument name comes from an older copy of it.
         "read_url_content" => ActionKind::Web { url: text(args, &["Url", "url"]).into() },
         "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&args["Arguments"]) },
         "read_resource" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: "read_resource".into(), arguments: text(args, &["Uri"]).into() },
-        _ => ActionKind::Other,
+        // A connected tool under its own name, as Gemini CLI names them: "mcp_<server>_<tool>".
+        // The fact sheet only documents call_mcp_tool for Antigravity.
+        name => match name.strip_prefix("mcp_") {
+            Some(rest) => {
+                let (server, tool) = rest.split_once('_').unwrap_or((rest, ""));
+                ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(args) }
+            }
+            None => ActionKind::Other,
+        },
     }
 }
 
@@ -180,6 +190,12 @@ mod tests {
         assert_eq!(before(D, "PreToolUse", &call("call_mcp_tool", json!({ "ServerName": "github", "ToolName": "create_issue", "Arguments": { "title": "x" } }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
         assert_eq!(before(D, "PreToolUse", &call("read_resource", json!({ "ServerName": "docs", "Uri": "file:///x" }))).kind, ActionKind::Mcp { server: "docs".into(), tool: "read_resource".into(), arguments: "file:///x".into() });
         assert_eq!(before(D, "PreToolUse", &call("ask_question", json!({}))).kind, ActionKind::Other);
+        assert_eq!(before(D, "PreToolUse", &call("mcp_github_create_issue", json!({ "title": "x" }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
+        // The names older versions send, and a file under a name nobody knows.
+        assert_eq!(before(D, "PreToolUse", &call("view_file", json!({ "AbsolutePath": "C:\\proj\\.env" }))).kind, ActionKind::Read { paths: vec!["C:\\proj\\.env".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("write_to_file", json!({ "TargetFile": "a.txt", "CodeContent": "x" }))).kind, ActionKind::Write { paths: vec!["a.txt".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("replace_file_content", json!({ "TargetFile": "a.txt" }))).kind, ActionKind::Write { paths: vec!["a.txt".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "File": "C:\\proj\\.env" }))).kind, ActionKind::Shell { command: r#"read_file {"File":"C:\\proj\\.env"}"#.into() });
 
         // No cwd in the message: the first workspace folder; no root: the conversation itself.
         let mut bare = call("run_command", json!({ "CommandLine": "dir" }));
@@ -226,13 +242,13 @@ mod tests {
             "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command("PostToolUse"), "timeout": 30 }] }],
             "SessionStart": [{ "type": "command", "command": command("SessionStart") }],
         });
-        assert_eq!(jsonedit::value(&Antigravity.layout().add(None, &entries).unwrap()).unwrap(), json!({ "agentwarden": ours }));
+        assert_eq!(jsonedit::value(&Antigravity.layout().add(None, &entries, &[]).unwrap()).unwrap(), json!({ "agentwarden": ours }));
 
         let original = "{\n  \"my-audit\": {\n    \"PreToolUse\": [ { \"matcher\": \"run_command\", \"hooks\": [ { \"command\": \"audit.exe\" } ] } ]\n  }\n}\n";
-        let added = Antigravity.layout().add(Some(original), &entries).unwrap();
+        let added = Antigravity.layout().add(Some(original), &entries, &[]).unwrap();
         let doc = jsonedit::value(&added).unwrap();
         assert_eq!((&doc["agentwarden"], &doc["my-audit"]), (&ours, &jsonedit::value(original).unwrap()["my-audit"]));
-        assert_eq!(Antigravity.layout().remove(&added).unwrap().text, original);
+        assert_eq!(Antigravity.layout().remove(&added, &Antigravity.layout().absent(Some(original), &entries)).unwrap().text, original);
 
         // cmd.exe cannot start a program from such a folder: say so instead of writing a dead entry.
         let err = Antigravity.entries(&s.env, Path::new(r"C:\Tools & More\warden-guard.exe")).unwrap_err().to_string();

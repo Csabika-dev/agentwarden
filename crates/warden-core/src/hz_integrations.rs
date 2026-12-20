@@ -37,11 +37,24 @@ fn waiting(e: &Event) -> bool {
     ds(e, "status").as_deref() == Some("needs_attention")
 }
 
+/// The change stopped halfway: some files were written, then one could not be.
+fn failed(e: &Event) -> Option<String> {
+    ds(e, "failed").map(|why| clip(why.trim(), 300)).filter(|why| !why.is_empty())
+}
+
 pub fn sentence(e: &Event) -> Option<String> {
     if e.category != "integration" {
         return None;
     }
     let (who, tool) = (actor(e), tool(e));
+    if let Some(why) = failed(e) {
+        let what = match e.action.as_str() {
+            "integration.protected" => format!("{who} started to protect {tool}"),
+            "integration.removed" => format!("{who} started to remove AgentWarden's protection from {tool}"),
+            _ => return None,
+        };
+        return Some(format!("{what}, but only part of it was done: {why} The Protection page shows how things stand now."));
+    }
     match e.action.as_str() {
         "integration.protected" if waiting(e) => Some(format!("{who} set up protection for {tool}, but it does not work yet.{}", next_step(e))),
         "integration.protected" => {
@@ -74,7 +87,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
         return None;
     }
     match e.action.as_str() {
-        "integration.protected" if waiting(e) => Some("warning"),
+        "integration.protected" if waiting(e) || failed(e).is_some() => Some("warning"),
         "integration.protected" => Some("ok"),
         "integration.removed" | "integration.broken" => Some("warning"),
         _ => None,
@@ -114,6 +127,16 @@ mod tests {
         let h = describe(&e);
         assert_eq!(h.summary, "You set up protection for Codex, but it does not work yet. Open Codex, type /hooks and approve AgentWarden's hooks.");
         assert_eq!(h.tone, "warning");
+    }
+
+    #[test]
+    fn stopped_halfway() {
+        let e = ev("integration.protected", "user", json!({ "tool_id": "claude-code", "tool": "Claude Code", "files": ["x"], "skill": false, "level": "full", "status": "protected", "failed": "could not write C:\\Users\\me\\.claude\\skills\\agentwarden-safety\\SKILL.md: Access is denied." }));
+        let h = describe(&e);
+        assert_eq!(h.summary, "You started to protect Claude Code, but only part of it was done: could not write C:\\Users\\me\\.claude\\skills\\agentwarden-safety\\SKILL.md: Access is denied. The Protection page shows how things stand now.");
+        assert_eq!(h.tone, "warning");
+        let e = ev("integration.removed", "user", json!({ "tool": "Cursor", "files": ["x"], "failed": "could not remove SKILL.md." }));
+        assert_eq!(describe(&e).summary, "You started to remove AgentWarden's protection from Cursor, but only part of it was done: could not remove SKILL.md. The Protection page shows how things stand now.");
     }
 
     #[test]

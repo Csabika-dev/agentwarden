@@ -43,7 +43,12 @@
   function meaning(t) {
     if (t.status === 'not_installed') return 'AgentWarden did not find this tool on this PC.';
     if (t.status === 'not_supported') return 'AgentWarden cannot check what this tool does.';
-    if (t.status === 'needs_attention') return 'Protection is set up, but it is not working right now.';
+    if (t.status === 'needs_attention') {
+      // The service says what is in effect: a check that still runs keeps its level.
+      return t.level === 'full' || t.level === 'partial'
+        ? 'AgentWarden still checks this tool, but its settings are out of date.'
+        : 'Protection was set up, but it is not working right now.';
+    }
     if (t.status === 'protected') {
       return t.level === 'full'
         ? 'AgentWarden checks each step before it happens and looks at the result afterwards.'
@@ -74,7 +79,9 @@
     })();
     return state.loading;
   }
-  const canProtect = t => t.installed && (t.status === 'off' || t.status === 'needs_attention');
+  // A tool whose check went missing can look as if it was not installed (its settings
+  // file is gone); it can still be protected again.
+  const canProtect = t => (t.installed && t.status === 'off') || t.status === 'needs_attention';
   const hasHooks = t => t.status === 'protected' || t.status === 'needs_attention';
 
   // ------------------------------------------------------------ the section
@@ -101,7 +108,9 @@
         ? h('div', { class: 'callout bad', role: 'alert' }, h('p', {}, 'The list of AI tools could not be loaded. ', state.err), h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Try again'))
         : h('p', { class: 'muted' }, 'Looking for AI tools on this PC…')];
     }
-    const found = list.filter(t => t.installed), missing = list.filter(t => !t.installed);
+    // A tool whose check went missing gets its row even if it no longer looks installed.
+    const shown = t => t.installed || t.status === 'needs_attention';
+    const found = list.filter(shown), missing = list.filter(t => !shown(t));
     return [head,
       h('p', { class: 'muted', style: 'margin:0 0 4px;font-size:13.5px' },
         'AgentWarden can check what these tools do on your PC before it happens. Protecting a tool adds a few lines to that tool\'s own settings; you see every line first, and "Remove protection" takes exactly those lines out again.'),
@@ -228,7 +237,8 @@
           else for (const r of await api('POST', '/api/integrations/protect', { ids: ok.map(t => t.id), skill })) if (!r.ok) failed.push(`${(tools.find(t => t.id === r.id) || { name: r.id }).name}: ${r.error || 'not protected'}`);
         } catch (err) {
           busy = false; render();
-          toast('error', remove ? 'Couldn\'t remove the protection' : 'Couldn\'t protect ' + names, err.message, 'Nothing was half-written: a file is either changed completely or left as it was.');
+          load(true); // one of several files may have been written before the error
+          toast('error', remove ? 'Couldn\'t remove the protection' : 'Couldn\'t protect ' + names, err.message, 'Each file is either changed completely or left as it was. The list shows how things stand now.');
           return;
         }
         close(true);
