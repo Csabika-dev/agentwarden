@@ -22,7 +22,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, compact, object, paths, reason, refused, text};
+use super::payload::{action, all_text, answer, compact, file, object, paths, reason, refused, search, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -72,6 +72,8 @@ impl Tool for Cursor {
         &[
             "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
             "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
+            "If the check program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
+            "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
             "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
             "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",
             "A current Cursor version on Windows is reported to run a shell command although a check refused it.",
@@ -108,13 +110,15 @@ fn cwd(p: &Value) -> Option<PathBuf> {
 }
 
 fn kind(tool: &str, input: &Value) -> ActionKind {
-    let files = || paths(input, &["file_path", "path", "target_file"]);
+    const FILE: [&str; 3] = ["file_path", "path", "target_file"];
     match tool {
         "Shell" => ActionKind::Shell { command: text(input, &["command"]).into() },
         // Edits arrive as Write too, with the whole file as it will be.
-        "Write" => ActionKind::Write { paths: files() },
-        "Read" => ActionKind::Read { paths: files() },
-        "Delete" => ActionKind::Delete { paths: files() },
+        "Write" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
+        "Read" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
+        "Delete" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
+        // The fact sheet names the search tools but not their arguments.
+        "Grep" | "Glob" => search(input, &["path", "target_directory"]),
         "WebFetch" => ActionKind::Web { url: text(input, &["url"]).into() },
         "WebSearch" => ActionKind::Search { query: text(input, &["query", "search_term"]).into() },
         _ => ActionKind::Other,
@@ -230,6 +234,10 @@ mod tests {
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "WebFetch", json!({ "url": "https://example.com" }))).kind, ActionKind::Web { url: "https://example.com".into() });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "WebSearch", json!({ "search_term": "rust serde" }))).kind, ActionKind::Search { query: "rust serde".into() });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Task", json!({ "model": "m" }))).kind, ActionKind::Other);
+        // A search reads what it finds; a file under a name nobody knows is looked at as text.
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "C:\\Users\\u\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\u\\.ssh".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Read", json!({ "uri": "C:\\p\\.env" }))).kind, ActionKind::Shell { command: r#"Read {"uri":"C:\\p\\.env"}"#.into() });
 
         // A connected tool: nothing to check in preToolUse, checked once in beforeMCPExecution,
         // where the arguments arrive as JSON text and the server is named.
@@ -305,7 +313,7 @@ mod tests {
     #[test]
     fn writes_the_entries_into_the_persons_file() {
         let mut s = scratch("cursor-entries");
-        let doc = |env: &Env, program: &str, existing: Option<&str>| jsonedit::value(&Cursor.layout().add(existing, &Cursor.entries(env, Path::new(program)).unwrap()).unwrap()).unwrap();
+        let doc = |env: &Env, program: &str, existing: Option<&str>| jsonedit::value(&Cursor.layout().add(existing, &Cursor.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
         assert_eq!(
             doc(&s.env, r"C:\AgentWarden\warden-guard.exe", None),
             json!({ "version": 1, "hooks": {

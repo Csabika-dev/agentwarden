@@ -35,13 +35,19 @@ fn newest_in(dir: &Path, prefix: &str) -> Option<Version> {
     std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| parse_version(e.file_name().to_string_lossy().strip_prefix(prefix)?)).max()
 }
 
-/// The installed version, read from where Claude Code keeps its program files (nothing is
-/// started). Several copies can be installed; the oldest of them decides what is written.
-fn version(env: &Env) -> Option<Version> {
-    let native = newest_in(&env.home.join(".local").join("share").join("claude").join("versions"), "");
-    let npm = settings(&env.appdata.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("package.json")).and_then(|p| parse_version(p.get("version")?.as_str()?));
-    let vscode = newest_in(&env.home.join(".vscode").join("extensions"), "anthropic.claude-code-");
-    [native, npm, vscode].into_iter().flatten().min()
+/// The installed version and the folder it was found in, read from where Claude Code
+/// keeps its program files (nothing is started). Several copies can be installed; the
+/// oldest of them decides what is written.
+fn version(env: &Env) -> Option<(Version, PathBuf)> {
+    let native = env.home.join(".local").join("share").join("claude").join("versions");
+    let npm = env.appdata.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code");
+    let vscode = env.home.join(".vscode").join("extensions");
+    let copies = [
+        (newest_in(&native, ""), native),
+        (settings(&npm.join("package.json")).and_then(|p| parse_version(p.get("version")?.as_str()?)), npm),
+        (newest_in(&vscode, "anthropic.claude-code-"), vscode),
+    ];
+    copies.into_iter().filter_map(|(version, folder)| Some((version?, folder))).min()
 }
 
 fn shown(v: Version) -> String {
@@ -82,10 +88,17 @@ impl Tool for ClaudeCode {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let version = version(env);
-        if let Some(v) = version {
-            ensure!(v >= EXEC_FORM, "Claude Code {} is too old for AgentWarden's check. Update Claude Code (version 2.1.139 or newer), then click Protect again.", shown(v));
+        let oldest = version(env);
+        if let Some((v, folder)) = &oldest {
+            // Often a forgotten second copy, so the message says where it is.
+            ensure!(
+                *v >= EXEC_FORM,
+                "Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}. Update it, or remove it if you no longer use it, then click Protect again.",
+                shown(*v),
+                folder.display()
+            );
         }
+        let version = oldest.map(|(v, _)| v);
         // Claude Code goes on without the check when the check itself fails. Only the Strict
         // profile asks it to refuse instead: with that, a removed AgentWarden stops Claude Code.
         let block = env.strict && version.is_some_and(|v| v >= ON_FAILURE);
@@ -118,20 +131,19 @@ impl Tool for ClaudeCode {
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
         let off = settings(&self.hook_file(env)).is_some_and(|s| s.get("disableAllHooks") == Some(&Value::Bool(true)));
-        off.then(|| Problem {
-            what: "Claude Code's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.".into(),
-            next_step: format!("Open {} and remove the line \"disableAllHooks\": true, or set it to false.", self.hook_file(env).display()),
-            broken: true,
-        })
+        off.then(|| Problem::broken(
+            "Claude Code's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.",
+            format!("Open {} and remove the line \"disableAllHooks\": true, or set it to false.", self.hook_file(env).display()),
+        ))
         .into_iter()
         .collect()
     }
 
     fn notes(&self, env: &Env) -> Vec<String> {
-        match version(env) {
+        match version(env).map(|(v, _)| v) {
             Some(v) if v >= SKILL_COMMANDS => vec![format!("Claude Code {} was found.", shown(v))],
             Some(v) => vec![format!("Claude Code {} was found. Commands that a skill runs while it loads are checked from version 2.1.332 on.", shown(v))],
-            None => vec!["AgentWarden could not tell which version of Claude Code is installed, so commands that a skill runs while it loads are not checked.".into()],
+            None => vec!["AgentWarden could not tell which version of Claude Code is installed. The check needs version 2.1.139 or newer, and commands that a skill runs while it loads are not checked.".into()],
         }
     }
 
@@ -176,7 +188,7 @@ mod tests {
 
     fn written(s: &Scratch) -> Value {
         let entries = ClaudeCode.entries(&s.env, Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe")).unwrap();
-        jsonedit::value(&ClaudeCode.layout().add(None, &entries).unwrap()).unwrap()
+        jsonedit::value(&ClaudeCode.layout().add(None, &entries, &[]).unwrap()).unwrap()
     }
 
     #[test]
@@ -233,7 +245,8 @@ mod tests {
         std::fs::create_dir_all(&npm).unwrap();
         std::fs::write(npm.join("package.json"), r#"{ "name": "@anthropic-ai/claude-code", "version": "2.0.76" }"#).unwrap();
         let err = ClaudeCode.entries(&s.env, Path::new(r"C:\AW\warden-guard.exe")).unwrap_err().to_string();
-        assert!(err.contains("Claude Code 2.0.76 is too old"), "{err}");
+        // The message names the copy, which is not the one the person thinks of first.
+        assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(r"npm\node_modules\@anthropic-ai\claude-code") && err.contains("2.1.139"), "{err}");
     }
 
     #[test]

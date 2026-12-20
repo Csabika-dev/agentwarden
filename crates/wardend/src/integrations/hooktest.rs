@@ -48,7 +48,7 @@ const STANDIN_SAYS: &str = "{\"decision\":\"deny\",\"reason\":\"grüße — 日�
 const MESSAGE: &str = r#"{"tool_name":"Shell","tool_input":{"command":"echo grüße 日本"},"cwd":"C:\\proj"}"#;
 
 /// Folder names that break careless quoting.
-const FOLDERS: [&str; 10] = ["plain", "with space", "brackets [x] {y}", "round (x86)", "amp & co", "o'neil", "grüße ñ 日本", "semi;colon,eq=x", "dollar $HOME `tick` #x", "all [x] (y) & o'neil é"];
+const FOLDERS: [&str; 11] = ["plain", "with space", "brackets [x] {y}", "round (x86)", "amp & co", "o'neil", "grüße ñ 日本", "semi;colon,eq=x", "dollar $HOME `tick` #x", "all [x] (y) & o'neil é", "curly o\u{2019}neil \u{2018}x"];
 
 /// The stand-in, compiled once and kept beside the test program.
 fn standin() -> &'static Path {
@@ -91,7 +91,7 @@ fn programs(s: &Scratch) -> Vec<PathBuf> {
 /// AgentWarden's entries as the tool will find them in its file: (event, entry).
 fn written(tool: &dyn Tool, env: &Env, program: &Path) -> anyhow::Result<Vec<(String, Value)>> {
     let layout = tool.layout();
-    let doc = jsonedit::value(&layout.add(None, &tool.entries(env, program)?)?)?;
+    let doc = jsonedit::value(&layout.add(None, &tool.entries(env, program)?, &[])?)?;
     let mut out = vec![];
     for (event, items) in doc[layout.root].as_object().unwrap() {
         for item in items.as_array().unwrap() {
@@ -288,8 +288,10 @@ fn cursor_starts_the_program_inside_its_wrapper_and_the_message_is_still_read() 
             if event == "preToolUse" {
                 let read = cursor::CursorDialect.parse(&event, &payload::stdin_to_payload(&ran.stdin));
                 let Some(HookEvent::Before(action)) = read else { panic!("{what}: the message was not read") };
-                // Windows PowerShell 5.1 also garbles non-ASCII letters on the way; the rest is intact.
-                assert!(matches!(&action.kind, ActionKind::Shell { command } if command.starts_with("echo gr")), "{what}: {:?}", action.kind);
+                // Windows PowerShell 5.1 also garbles non-ASCII letters on the way; the rest is
+                // intact. Nothing in the command can change that, so the list of limits says it.
+                assert!(matches!(&action.kind, ActionKind::Shell { command } if command.starts_with("echo gr") && command != "echo grüße 日本"), "{what}: {:?}", action.kind);
+                assert!(cursor::Cursor.limits().iter().any(|l| l.contains("garbled")));
                 assert_eq!(action.cwd, Some(PathBuf::from("C:\\proj")), "{what}");
             }
         }
@@ -345,4 +347,23 @@ fn the_stand_in_reports_what_it_was_given() {
     let ran = run(&s, Command::new(standin()).args(["hook", "x", "y"]), &[0xEF, 0xBB, 0xBF, b'{', b'}'], 3);
     assert_eq!((ran.started, ran.args.as_str(), ran.stdin.as_slice(), ran.code, ran.stdout.as_str()), (true, "hook x y", &[0xEF, 0xBB, 0xBF, b'{', b'}'][..], Some(3), STANDIN_SAYS));
     assert_eq!(serde_json::from_str::<Value>(STANDIN_SAYS).unwrap(), json!({ "decision": "deny", "reason": "grüße — 日本" }));
+}
+
+/// What Cursor gets when the check program is gone: exit code 0 and no answer. Cursor's
+/// documentation says a permission hook that answers nothing on exit 0 counts as a
+/// refusal, so Cursor may stop at every step. A guard inside the command is not possible
+/// (Cursor allows one command only), so the person is told how to get out of it.
+#[test]
+fn cursor_gets_no_answer_when_the_check_program_is_gone() {
+    let s = scratch("hook-cursor-gone");
+    let message = s.dir.join("payload.json");
+    std::fs::write(&message, MESSAGE).unwrap();
+    for gone in [s.dir.join("plain").join(shell::PROGRAM), s.dir.join("not here").join(shell::PROGRAM)] {
+        let (_, entry) = before(&cursor::Cursor, &s.env, &gone);
+        let script = format!("$OutputEncoding = [System.Text.Encoding]::UTF8; Get-Content -LiteralPath '{}' -Raw | & {{ $input | {} }}", message.display(), text(&entry, "command"));
+        let ran = run(&s, &mut powershell(&["-NoProfile", "-NonInteractive"], &script), b"", 0);
+        assert_eq!((ran.started, ran.code, ran.stdout.as_str()), (false, Some(0), ""), "{}", gone.display());
+    }
+    let limit = cursor::Cursor.limits().iter().find(|l| l.contains("check program is missing")).expect("the limits say what happens then");
+    assert!(limit.contains("refuse every step") && limit.contains("Remove protection") && limit.contains("hooks.json"), "{limit}");
 }

@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, folder, object, paths, reason, refused, silent, text};
+use super::payload::{action, all_text, answer, clip, compact, file, folder, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -86,15 +86,13 @@ impl Tool for Grok {
 pub struct GrokDialect;
 
 fn kind(tool: &str, input: &Value) -> ActionKind {
-    let files = paths(input, &["target_file", "file_path", "path", "filePath"]);
-    // A file tool whose file AgentWarden cannot find: the command rules look at all of it.
-    let as_text = || ActionKind::Shell { command: format!("{tool} {}", compact(input)) };
+    const FILE: [&str; 4] = ["target_file", "file_path", "path", "filePath"];
     match tool {
         "run_terminal_command" | "run_terminal_cmd" => ActionKind::Shell { command: text(input, &["command"]).into() },
-        "read_file" if !files.is_empty() => ActionKind::Read { paths: files },
-        "search_replace" | "write" | "write_file" | "edit_file" | "create_file" if !files.is_empty() => ActionKind::Write { paths: files },
-        "delete_file" if !files.is_empty() => ActionKind::Delete { paths: files },
-        "read_file" | "search_replace" | "write" | "write_file" | "edit_file" | "create_file" | "delete_file" => as_text(),
+        "read_file" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
+        "search_replace" | "write" | "write_file" | "edit_file" | "create_file" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
+        "delete_file" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
+        "grep" | "list_dir" => search(input, &["path", "target_directory"]),
         "web_search" => ActionKind::Search { query: text(input, &["search_term", "query"]).into() },
         "web_fetch" | "fetch_url" => ActionKind::Web { url: text(input, &["url"]).into() },
         // Connected tools are named "<server>__<tool>".
@@ -185,7 +183,9 @@ mod tests {
         assert_eq!(before(D, "PreToolUse", &call("web_search", json!({ "search_term": "rust serde" }))).kind, ActionKind::Search { query: "rust serde".into() });
         assert_eq!(before(D, "PreToolUse", &call("github__create_issue", json!({ "title": "x" }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
         assert_eq!(before(D, "PreToolUse", &call("spawn_subagent", json!({ "task": "x" }))).kind, ActionKind::Other);
-        assert_eq!(before(D, "PreToolUse", &call("list_dir", json!({ "target_directory": "." }))).kind, ActionKind::Other);
+        // A search reads what it finds.
+        assert_eq!(before(D, "PreToolUse", &call("list_dir", json!({ "target_directory": "C:\\Users\\me\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
         // A file tool that names its file some other way: all of it goes to the command rules.
         assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "uri": "C:\\Users\\me\\.ssh\\id_rsa" }))).kind, ActionKind::Shell { command: r#"read_file {"uri":"C:\\Users\\me\\.ssh\\id_rsa"}"#.into() });
     }
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn writes_the_file_of_the_fact_sheet() {
         let mut s = scratch("grok-entries");
-        let doc = |env: &Env, program: &str| jsonedit::value(&Grok.layout().add(None, &Grok.entries(env, Path::new(program)).unwrap()).unwrap()).unwrap();
+        let doc = |env: &Env, program: &str| jsonedit::value(&Grok.layout().add(None, &Grok.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
         assert_eq!(
             doc(&s.env, r"C:\AgentWarden\warden-guard.exe"),
             json!({ "hooks": {

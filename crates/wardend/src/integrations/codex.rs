@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
-use super::jsonedit::J;
-use super::payload::{action, all_text, answer, compact, folder, object, patch_kind, reason, refused, silent, text};
-use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
+use super::jsonedit::{self, J};
+use super::payload::{action, all_text, answer, compact, file, folder, object, patch_kind, reason, refused, silent, text};
+use super::{lines, read, save_lines, settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
 pub struct Codex;
@@ -43,30 +43,101 @@ fn hooks_switched_off(config: &str) -> bool {
     false
 }
 
-/// Whether Codex's settings hold an approval for our "before" hook in `hooks_file`.
-/// Codex writes `[hooks.state.'<file>:pre_tool_use:<n>:<n>']` with a `trusted_hash` when the
-/// person approves; AgentWarden only reads it.
-fn approved(config: &str, hooks_file: &Path) -> bool {
-    let norm = |s: &str| s.replace("\\\\", "\\").replace('/', "\\").to_lowercase();
-    let file = norm(&hooks_file.to_string_lossy());
-    let (mut ours, mut hash, mut enabled) = (false, false, true);
+/// Paths and hook names as Codex may write them, made comparable.
+fn norm(text: &str) -> String {
+    text.replace("\\\\", "\\").replace('/', "\\").to_lowercase()
+}
+
+/// The approvals in Codex's settings: the name of each hook that has one and is not
+/// switched off, with the hash Codex stored for it. Codex writes
+/// `[hooks.state.'<name>']` with a `trusted_hash` when the person approves a hook;
+/// AgentWarden only reads it.
+fn approvals(config: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let (mut name, mut hash, mut enabled) = (None, String::new(), true);
     for line in config.lines().map(str::trim).chain(["["]) {
         if line.starts_with('[') {
-            if ours && hash && enabled {
-                return true;
+            if let Some(name) = name.take().filter(|_| enabled && !hash.is_empty()) {
+                out.push((name, std::mem::take(&mut hash)));
             }
-            let header = norm(line);
-            ours = header.starts_with("[hooks.state.") && header.contains(&file) && header.contains(":pre_tool_use:");
-            (hash, enabled) = (false, true);
+            name = norm(line).strip_prefix("[hooks.state.").map(|rest| rest.trim_end_matches(']').trim_matches(['\'', '"']).to_string());
+            (hash, enabled) = (String::new(), true);
         } else if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
-                "trusted_hash" => hash = value.trim().len() > 2,
+                "trusted_hash" => hash = value.trim().trim_matches(['\'', '"']).to_string(),
                 "enabled" => enabled = value.trim() != "false",
                 _ => {}
             }
         }
     }
-    false
+    out
+}
+
+/// The hash Codex holds for the hook with this name.
+fn hash_of<'a>(approvals: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    approvals.iter().find(|(n, _)| n.ends_with(name)).map(|(_, hash)| hash.as_str())
+}
+
+/// `PreToolUse` as Codex writes it in a hook's name: `pre_tool_use`.
+fn snake(event: &str) -> String {
+    let mut out = String::new();
+    for c in event.chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+impl Codex {
+    fn config(env: &Env) -> PathBuf {
+        env.home.join(".codex").join("config.toml")
+    }
+
+    /// AgentWarden's entries in a hook file's text: the name Codex gives each one
+    /// (`<file>:<event>:<position of its group>:<position in the group>`) and what the
+    /// entry says, which is what an approval is given for.
+    fn hooks(&self, env: &Env, text: Option<&str>) -> Vec<(String, String)> {
+        let Some(doc) = text.and_then(|t| jsonedit::value(t).ok()) else { return vec![] };
+        let file = norm(&self.hook_file(env).to_string_lossy());
+        let found = self.layout().found(&doc);
+        found
+            .iter()
+            .map(|o| {
+                let group = &doc["hooks"][&o.event][o.index];
+                (format!("{file}:{}:{}:{}", snake(&o.event), o.index, o.handler), json!([group["matcher"], group["hooks"][o.handler]]).to_string())
+            })
+            .collect()
+    }
+
+    /// What AgentWarden remembers about approvals that were already there when it changed
+    /// the hook file: hook name, hash, and the entry the approval was given for (empty:
+    /// not an entry of AgentWarden's). Codex does not say what a hash stands for, and
+    /// without this an approval for the old entry, or for a hook of the person's own that
+    /// had the same position, would pass for an approval of the new one.
+    fn seen_file(env: &Env) -> PathBuf {
+        env.data.join("integrations").join("codex-approvals.txt")
+    }
+
+    fn seen(env: &Env) -> Vec<(String, String, String)> {
+        let parts = |line: &String| {
+            let mut parts = line.splitn(3, '\t').map(String::from);
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        };
+        lines(&Self::seen_file(env)).iter().filter_map(parts).collect()
+    }
+
+    /// How many of AgentWarden's entries Codex holds an approval for as they are now, how
+    /// many it holds any approval for, and how many entries there are.
+    fn approved(&self, env: &Env) -> (usize, usize, usize) {
+        let given = approvals(&read(&Self::config(env)).ok().flatten().unwrap_or_default());
+        let seen = Self::seen(env);
+        let hooks = self.hooks(env, read(&self.hook_file(env)).ok().flatten().as_deref());
+        let hashes: Vec<(&str, &String, &String)> = hooks.iter().filter_map(|(name, entry)| Some((hash_of(&given, name)?, name, entry))).collect();
+        let current = hashes.iter().filter(|(hash, name, entry)| !seen.iter().any(|(n, h, e)| n == *name && h == hash && e != *entry)).count();
+        (current, hashes.len(), hooks.len())
+    }
 }
 
 impl Tool for Codex {
@@ -108,30 +179,52 @@ impl Tool for Codex {
     }
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
-        let config = std::fs::read_to_string(env.home.join(".codex").join("config.toml")).unwrap_or_default();
+        const APPROVE: &str = "Open Codex and type /hooks (in the desktop app: Settings, then Hooks), then approve the entries that start warden-guard.exe. AgentWarden cannot do this step for you.";
+        let config = Self::config(env);
         let mut out = vec![];
-        if hooks_switched_off(&config) {
-            out.push(Problem {
-                what: "Codex's settings switch hooks off (hooks = false under [features] in config.toml), so AgentWarden's check does not run.".into(),
-                next_step: format!("Open {} and remove the line hooks = false.", env.home.join(".codex").join("config.toml").display()),
-                broken: true,
-            });
+        if hooks_switched_off(&read(&config).ok().flatten().unwrap_or_default()) {
+            out.push(Problem::broken(
+                "Codex's settings switch hooks off (hooks = false under [features] in config.toml), so AgentWarden's check does not run.",
+                format!("Open {} and remove the line hooks = false.", config.display()),
+            ));
         }
-        if !approved(&config, &self.hook_file(env)) {
-            out.push(Problem {
-                what: "Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.".into(),
-                next_step: "Open Codex and type /hooks (in the desktop app: Settings, then Hooks), then approve the entries that start warden-guard.exe. AgentWarden cannot do this step for you.".into(),
-                broken: false,
-            });
+        match self.approved(env) {
+            (current, _, all) if current == all => {}
+            (_, 0, _) => out.push(Problem::waiting("Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.", APPROVE)),
+            (current, _, all) => out.push(Problem::waiting(
+                format!("Codex's approval covers {current} of the {all} entries of AgentWarden's check as they are now. Codex skips a new or changed hook until you approve it yourself."),
+                APPROVE,
+            )),
         }
         out
+    }
+
+    fn switches(&self, env: &Env) -> Vec<PathBuf> {
+        vec![Self::config(env)]
+    }
+
+    fn changing(&self, env: &Env, before: Option<&str>, after: Option<&str>) {
+        let given = approvals(&read(&Self::config(env)).ok().flatten().unwrap_or_default());
+        let mut seen = Self::seen(env);
+        seen.retain(|(name, hash, _)| hash_of(&given, name) == Some(hash));
+        // An approval that is there now was given for the entry that is there now, or,
+        // where there is none of ours, for something else that had this name.
+        let now = self.hooks(env, before).into_iter().chain(self.hooks(env, after).into_iter().map(|(name, _)| (name, String::new())));
+        for (name, entry) in now {
+            if let Some(hash) = hash_of(&given, &name).filter(|hash| !seen.iter().any(|(n, h, _)| *n == name && h == hash)) {
+                seen.push((name, hash.to_string(), entry));
+            }
+        }
+        let _ = save_lines(&Self::seen_file(env), &seen.iter().map(|(name, hash, entry)| format!("{name}\t{hash}\t{entry}")).collect::<Vec<_>>());
     }
 
     fn notes(&self, env: &Env) -> Vec<String> {
         let version = settings(&env.appdata.join("npm").join("node_modules").join("@openai").join("codex").join("package.json")).and_then(|p| Some(p.get("version")?.as_str()?.to_string()));
         let mut notes = vec!["Codex needs version 0.174.0 or newer for the check to work as described.".to_string()];
         notes.extend(version.map(|v| format!("Codex {v} was found.")));
-        notes.push("AgentWarden can see that Codex holds an approval for its check, but not whether it is for the current entries. After any change, approve again with /hooks.".into());
+        if matches!(self.approved(env), (current, _, all) if current == all && all > 0) {
+            notes.push("Codex holds an approval for each entry of AgentWarden's check. AgentWarden cannot read what exactly Codex approved: if Codex says a hook needs review, approve it with /hooks.".into());
+        }
         notes
     }
 
@@ -175,7 +268,7 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         // let the command rules look at it.
         "apply_patch" => patch_kind(&command()).unwrap_or_else(|| ActionKind::Shell { command: command() }),
         "Bash" | "shell" | "local_shell" | "exec_command" | "unified_exec" => ActionKind::Shell { command: command() },
-        "view_image" => ActionKind::Read { paths: vec![text(input, &["path"]).to_string()] },
+        "view_image" => file(tool, input, &["path"], |paths| ActionKind::Read { paths }),
         _ => ActionKind::Other,
     }
 }
@@ -255,6 +348,8 @@ mod tests {
         assert_eq!(before(D, "PreToolUse", &common(json!({ "tool_name": "Bash", "tool_input": { "command": "cat .env" } }))).kind, ActionKind::Shell { command: "cat .env".into() });
         assert_eq!(before(D, "PreToolUse", &common(json!({ "tool_name": "view_image", "tool_input": { "path": "C:\\work\\a.png" } }))).kind, ActionKind::Read { paths: vec!["C:\\work\\a.png".into()] });
 
+        assert_eq!(before(D, "PreToolUse", &common(json!({ "tool_name": "view_image", "tool_input": { "file": "C:\\work\\a.png" } }))).kind, ActionKind::Shell { command: r#"view_image {"file":"C:\\work\\a.png"}"#.into() });
+
         // MCP.
         let mcp = common(json!({ "tool_name": "mcp__filesystem__read_file", "tool_input": { "path": "C:\\work\\a.txt" } }));
         assert_eq!(before(D, "PreToolUse", &mcp).kind, ActionKind::Mcp { server: "filesystem".into(), tool: "read_file".into(), arguments: r#"{"path":"C:\\work\\a.txt"}"#.into() });
@@ -305,7 +400,7 @@ mod tests {
     #[test]
     fn writes_the_entries_of_the_fact_sheet() {
         let mut s = scratch("codex-entries");
-        let doc = |env: &Env, program: &str| jsonedit::value(&Codex.layout().add(None, &Codex.entries(env, Path::new(program)).unwrap()).unwrap()).unwrap();
+        let doc = |env: &Env, program: &str| jsonedit::value(&Codex.layout().add(None, &Codex.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
         assert_eq!(
             doc(&s.env, r"C:\AgentWarden\warden-guard.exe"),
             json!({ "hooks": {
@@ -325,30 +420,45 @@ mod tests {
         assert!(strict.as_object().unwrap().keys().all(|k| k == "hooks" || k == "description"));
     }
 
+    /// Codex's settings with an approval for each of the given hooks.
+    fn approving(names: &[(String, &str)]) -> String {
+        names.iter().map(|(name, hash)| format!("[hooks.state.'{name}']\ntrusted_hash = \"{hash}\"\n\n")).collect()
+    }
+
     #[test]
     fn sees_the_approval_and_the_off_switch_without_writing_either() {
         let s = scratch("codex-trust");
-        std::fs::create_dir_all(s.env.home.join(".codex")).unwrap();
-        let config = s.env.home.join(".codex").join("config.toml");
-        let pending = |env: &Env| Codex.problems(env).iter().map(|p| (p.what.contains("not approved"), p.broken)).collect::<Vec<_>>();
-        assert_eq!(pending(&s.env), [(true, false)], "no config yet: not approved");
-
         let file = Codex.hook_file(&s.env);
-        let key = format!("{}:pre_tool_use:0:0", file.display());
-        std::fs::write(&config, format!("model = \"gpt\"\n\n[hooks.state.'{key}']\ntrusted_hash = \"sha256:abc\"\n\n[features]\nweb = true\n")).unwrap();
-        assert!(Codex.problems(&s.env).is_empty());
-        // Approved, then switched off by the person in Codex.
-        std::fs::write(&config, format!("[hooks.state.'{key}']\ntrusted_hash = \"sha256:abc\"\nenabled = false\n")).unwrap();
-        assert_eq!(pending(&s.env), [(true, false)]);
-        // An approval for another file or another event does not count.
-        std::fs::write(&config, format!("[hooks.state.'C:\\other\\hooks.json:pre_tool_use:0:0']\ntrusted_hash = \"x1\"\n[hooks.state.'{}:post_tool_use:0:0']\ntrusted_hash = \"x2\"\n", file.display())).unwrap();
-        assert_eq!(pending(&s.env), [(true, false)]);
-        // Written with doubled backslashes and another drive-letter case, as TOML allows.
-        let doubled = key.replace('\\', "\\\\").to_uppercase().replace(":PRE_TOOL_USE:", ":pre_tool_use:");
-        std::fs::write(&config, format!("[hooks.state.\"{doubled}\"]\ntrusted_hash = \"sha256:abc\"\n")).unwrap();
-        assert!(Codex.problems(&s.env).is_empty());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let program = s.program();
+        std::fs::write(&file, Codex.layout().add(None, &Codex.entries(&s.env, &program).unwrap(), &[]).unwrap()).unwrap();
+        let config = s.env.home.join(".codex").join("config.toml");
+        let pending = |env: &Env| Codex.problems(env).iter().map(|p| (p.what.contains("not approved"), p.what.contains("covers"), p.broken)).collect::<Vec<_>>();
+        assert_eq!(pending(&s.env), [(true, false, false)], "no config yet: not approved");
 
-        std::fs::write(&config, format!("[features]\nhooks = false # off\n\n[hooks.state.'{key}']\ntrusted_hash = \"sha256:abc\"\n")).unwrap();
+        let name = |event: &str| format!("{}:{event}:0:0", file.display());
+        let all: Vec<(String, &str)> = ["session_start", "pre_tool_use", "post_tool_use", "user_prompt_submit"].iter().map(|e| (name(e), "sha256:abc")).collect();
+        std::fs::write(&config, format!("model = \"gpt\"\n\n{}[features]\nweb = true\n", approving(&all))).unwrap();
+        assert!(Codex.problems(&s.env).is_empty());
+        assert!(Codex.notes(&s.env).iter().any(|n| n.contains("holds an approval")));
+        // One entry approved is not the check approved: the others are skipped by Codex.
+        std::fs::write(&config, approving(&all[1..2])).unwrap();
+        assert_eq!(pending(&s.env), [(false, true, false)]);
+        assert!(Codex.problems(&s.env)[0].what.contains("1 of the 4"));
+        assert!(!Codex.notes(&s.env).iter().any(|n| n.contains("holds an approval")));
+        // Approved, then switched off by the person in Codex.
+        std::fs::write(&config, approving(&all).replace("\"sha256:abc\"\n", "\"sha256:abc\"\nenabled = false\n")).unwrap();
+        assert_eq!(pending(&s.env), [(true, false, false)]);
+        // An approval for another file or another position does not count.
+        let others: Vec<(String, &str)> = all.iter().map(|(n, h)| (n.replace(".codex", ".other"), *h)).chain(all.iter().map(|(n, h)| (n.replace(":0:0", ":1:0"), *h))).collect();
+        std::fs::write(&config, approving(&others)).unwrap();
+        assert_eq!(pending(&s.env), [(true, false, false)]);
+        // Written with doubled backslashes and another drive-letter case, as TOML allows.
+        let doubled = approving(&all).replace('\'', "\"").replace('\\', "\\\\").replace(&s.env.home.display().to_string().replace('\\', "\\\\"), &s.env.home.display().to_string().replace('\\', "\\\\").to_uppercase());
+        std::fs::write(&config, &doubled).unwrap();
+        assert!(Codex.problems(&s.env).is_empty(), "{doubled}");
+
+        std::fs::write(&config, format!("[features]\nhooks = false # off\n\n{}", approving(&all))).unwrap();
         let problems = Codex.problems(&s.env);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].broken && problems[0].what.contains("hooks = false"));
@@ -357,4 +467,52 @@ mod tests {
         // AgentWarden only read the file.
         assert!(std::fs::read_to_string(&config).unwrap().starts_with("[features]\nhooks = false # off"));
     }
+
+    #[test]
+    fn an_approval_for_something_else_is_not_an_approval_of_the_check() {
+        let s = scratch("codex-stale");
+        let file = Codex.hook_file(&s.env);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let config = s.env.home.join(".codex").join("config.toml");
+        let program = s.program();
+        let name = |event: &str, index: usize| format!("{}:{event}:{index}:0", file.display());
+        let events = ["session_start", "pre_tool_use", "post_tool_use", "user_prompt_submit"];
+        let write = |env: &Env, before: Option<&str>| {
+            let after = Codex.layout().add(before, &Codex.entries(env, &program).unwrap(), &[]).unwrap();
+            Codex.changing(env, before, Some(&after));
+            std::fs::write(&file, &after).unwrap();
+            after
+        };
+
+        // The person's own hook, approved, has the name AgentWarden's would get in an empty file.
+        let own = "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      { \"matcher\": \"Bash\", \"hooks\": [{ \"type\": \"command\", \"command\": \"lint.exe\" }] }\n    ]\n  }\n}\n";
+        std::fs::write(&file, own).unwrap();
+        std::fs::write(&config, approving(&[(name("pre_tool_use", 0), "own")])).unwrap();
+        let first = write(&s.env, Some(own));
+        assert!(Codex.problems(&s.env)[0].what.contains("not approved"), "the person's hook is approved, AgentWarden's is not");
+
+        // The person approves all four as they are now.
+        let ours: Vec<(String, &str)> = events.iter().map(|e| (name(e, usize::from(*e == "pre_tool_use")), "h1")).collect();
+        std::fs::write(&config, approving(&ours)).unwrap();
+        assert!(Codex.problems(&s.env).is_empty());
+
+        // The Strict profile changes the "before" entry. Codex still holds the old hash
+        // for it and skips the changed hook until it is approved again.
+        let strict = Env { strict: true, ..s.env.clone() };
+        let second = write(&strict, Some(&first));
+        assert_ne!(first, second);
+        let problems = Codex.problems(&strict);
+        assert!(problems.len() == 1 && problems[0].what.contains("3 of the 4") && !problems[0].broken, "{:?}", problems.iter().map(|p| &p.what).collect::<Vec<_>>());
+        // Writing the same again changes nothing about that.
+        write(&strict, Some(&second));
+        assert_eq!(Codex.problems(&strict).len(), 1);
+        // Approved again: Codex stores a new hash.
+        std::fs::write(&config, approving(&ours).replacen("h1", "h0", 1).replacen("h1", "h2", 1)).unwrap();
+        assert!(Codex.problems(&strict).is_empty());
+
+        // AgentWarden never wrote Codex's settings.
+        assert!(!std::fs::read_to_string(&config).unwrap().contains("warden"));
+        assert_eq!(snake("UserPromptSubmit"), "user_prompt_submit");
+    }
+
 }

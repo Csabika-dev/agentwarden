@@ -17,16 +17,35 @@ pub fn plain(path: &Path) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '\\' | '/' | ':' | '.' | '_' | '-'))
 }
 
-/// PowerShell text in single quotes. PowerShell also reads the curly quotes as quotes.
+/// PowerShell also reads the curly quotes as quotes.
+fn is_ps_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}')
+}
+
+/// PowerShell text in single quotes: a quote inside is written twice.
 fn ps_quote(path: &Path) -> String {
     let mut out = String::from("'");
     for c in path.to_string_lossy().chars() {
         out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+        if is_ps_quote(c) {
             out.push(c);
         }
     }
     out + "'"
+}
+
+/// The reverse of [`ps_quote`].
+fn ps_unquote(quoted: &str) -> String {
+    let inner = quoted.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(quoted);
+    let mut out = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if is_ps_quote(c) && chars.peek() == Some(&c) {
+            chars.next();
+        }
+    }
+    out
 }
 
 /// For PowerShell: `& 'C:\…\warden-guard.exe' hook <id> <event>`.
@@ -57,12 +76,13 @@ pub fn is_ours(command: &str, id: &str) -> bool {
     command.to_ascii_lowercase().contains("warden-guard") && command.contains(&format!(" hook {id} "))
 }
 
-/// The program a command line of ours starts.
+/// The program a command line of ours starts. Only that: whether the rest of the line is
+/// still as AgentWarden wrote it is for the caller to compare.
 pub fn program_of(command: &str, id: &str) -> Option<PathBuf> {
     let head = command[..command.rfind(&format!(" hook {id} "))?].trim();
     let head = head.strip_prefix('&').unwrap_or(head).trim();
     let path = match head.chars().next()? {
-        '\'' => head.trim_matches('\'').replace("''", "'"),
+        '\'' => ps_unquote(head),
         '"' => head.trim_matches('"').to_string(),
         _ => head.to_string(),
     };
@@ -89,6 +109,8 @@ mod tests {
     fn builds_and_reads_back_every_form() {
         let simple = Path::new(r"C:\AgentWarden\warden-guard.exe");
         let odd = Path::new(r"C:\Users\Jo O'Neil (x) & co\Åpp\warden-guard.exe");
+        // What Windows writes for a name typed with a "smart" apostrophe.
+        let curly = Path::new("C:\\Users\\Jo O\u{2019}Neil\\it\u{2018}s\\warden-guard.exe");
         assert_eq!(bare_or_powershell(simple, "codex", "PreToolUse"), r"C:\AgentWarden\warden-guard.exe hook codex PreToolUse");
         assert_eq!(bare_or_powershell(odd, "codex", "PreToolUse"), r"& 'C:\Users\Jo O''Neil (x) & co\Åpp\warden-guard.exe' hook codex PreToolUse");
         assert_eq!(powershell(simple, "gemini", "BeforeTool"), r"& 'C:\AgentWarden\warden-guard.exe' hook gemini BeforeTool");
@@ -97,7 +119,8 @@ mod tests {
         assert!(cmd(Path::new(r"C:\Program Files (x86)\AW\warden-guard.exe"), "antigravity", "PreToolUse").is_err());
         assert!(cmd(Path::new(r"C:\Jo O'Neil [1]\Åpp\warden-guard.exe"), "antigravity", "PreToolUse").is_ok());
 
-        for (program, id) in [(simple, "codex"), (odd, "codex"), (odd, "copilot")] {
+        assert_eq!(powershell(curly, "codex", "E"), "& 'C:\\Users\\Jo O\u{2019}\u{2019}Neil\\it\u{2018}\u{2018}s\\warden-guard.exe' hook codex E");
+        for (program, id) in [(simple, "codex"), (odd, "codex"), (odd, "copilot"), (curly, "codex")] {
             for command in [bare_or_powershell(program, id, "E"), powershell(program, id, "E"), format!("{}; exit $LASTEXITCODE", powershell(program, id, "E"))] {
                 assert!(is_ours(&command, id), "{command}");
                 assert!(!is_ours(&command, "grok"), "{command}");

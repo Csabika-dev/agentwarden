@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
-use super::payload::{action, answer, arguments, compact, folder, object, patch_kind, paths, reason, refused, text, ONE_ADDRESS, UNREADABLE};
+use super::payload::{action, answer, arguments, compact, file, folder, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -69,21 +69,23 @@ impl Tool for Copilot {
         let mut out = vec![];
         let vscode = env.appdata.join("Code").join("User").join("settings.json");
         if settings(&vscode).is_some_and(|s| s.get("chat.useHooks") == Some(&Value::Bool(false))) {
-            out.push(Problem {
-                what: "VS Code's settings switch hooks off (\"chat.useHooks\": false), so Copilot in VS Code is not checked. Copilot in the terminal still is.".into(),
-                next_step: "In VS Code, open Settings, search for chat.useHooks and switch it on.".into(),
-                broken: true,
-            });
+            out.push(Problem::broken(
+                "VS Code's settings switch hooks off (\"chat.useHooks\": false), so Copilot in VS Code is not checked. Copilot in the terminal still is.",
+                "In VS Code, open Settings, search for chat.useHooks and switch it on.",
+            ));
         }
         let own = env.home.join(".copilot").join("settings.json");
         if settings(&own).is_some_and(|s| s.get("disableAllHooks") == Some(&Value::Bool(true))) {
-            out.push(Problem {
-                what: "Copilot's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.".into(),
-                next_step: format!("Open {} and remove the line \"disableAllHooks\": true.", own.display()),
-                broken: true,
-            });
+            out.push(Problem::broken(
+                "Copilot's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.",
+                format!("Open {} and remove the line \"disableAllHooks\": true.", own.display()),
+            ));
         }
         out
+    }
+
+    fn switches(&self, env: &Env) -> Vec<PathBuf> {
+        vec![env.appdata.join("Code").join("User").join("settings.json"), env.home.join(".copilot").join("settings.json")]
     }
 
     fn limits(&self) -> &'static [&'static str] {
@@ -143,22 +145,29 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
         let body = args.as_str().unwrap_or_else(|| text(&args, keys));
         patch_kind(body).ok_or(UNREADABLE)
     };
+    // Tools that type into a terminal. Their fields are not documented, so when there is
+    // no "command" the rules look at everything they were given.
+    let typed = |keys: &[&str]| ActionKind::Shell { command: Some(text(&args, keys)).filter(|s| !s.is_empty()).map_or_else(|| compact(&args), String::from) };
     match (harness, tool) {
         (Harness::Shared, "powershell" | "bash") => Ok(ActionKind::Shell { command: args.as_str().map(String::from).map_or_else(|| one(&["command"]), Ok)? }),
         (Harness::Shared, "create" | "edit") => Ok(ActionKind::Write { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "view") => Ok(ActionKind::Read { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "web_fetch") => Ok(ActionKind::Web { url: one(&["url"])? }),
+        (Harness::Shared, "grep" | "rg" | "glob") => Ok(search(&args, &["path"])),
+        // Sends input to a shell that is already running.
+        (Harness::Shared, "write_powershell") => Ok(typed(&["input", "command"])),
+        (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(&args, &["server"]).into(), tool: tool.into(), arguments: compact(&args) }),
         (_, "apply_patch") => patch(&["input", "patch"]),
         // The harness names a connected tool "<server>-<tool>"; its own tools have no dash.
+        // (run_program is one of its own: every tool call the program makes comes here again.)
         (Harness::Shared, name) => Ok(match name.split_once('-') {
             Some((server, tool)) => ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(&args) },
             None => ActionKind::Other,
         }),
 
         (Harness::Local, "run_in_terminal") => Ok(ActionKind::Shell { command: one(&["command"])? }),
-        // These also run commands; their fields are not documented, so the rules look at
-        // everything they were given.
-        (Harness::Local, "send_to_terminal" | "create_and_run_task" | "run_task") => Ok(ActionKind::Shell { command: Some(text(&args, &["command"])).filter(|s| !s.is_empty()).map_or_else(|| compact(&args), String::from) }),
+        (Harness::Local, "send_to_terminal" | "create_and_run_task" | "run_task") => Ok(typed(&["command"])),
+        (Harness::Local, "edit_notebook_file") => Ok(file(tool, &args, &["filePath"], |paths| ActionKind::Write { paths })),
         (Harness::Local, "create_file" | "replace_string_in_file" | "insert_edit_into_file") => Ok(ActionKind::Write { paths: vec![one(&["filePath"])?] }),
         (Harness::Local, "multi_replace_string_in_file") => {
             let files: Vec<String> = args["replacements"].as_array().into_iter().flatten().flat_map(|r| paths(r, &["filePath"])).collect();
@@ -300,6 +309,16 @@ mod tests {
         // MCP: "<server>-<tool>". The harness's own tools are nothing to check.
         assert_eq!(before(D, PRE, &shared("github-create_issue", json!({ "title": "x" }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
         assert_eq!(before(D, PRE, &shared("report_intent", json!({ "intent": "x" }))).kind, ActionKind::Other);
+
+        // Searches read what they find; text sent to a running shell is a command.
+        let ssh = "C:\\Users\\me\\.ssh";
+        for tool in ["grep", "rg", "glob"] {
+            assert_eq!(before(D, PRE, &shared(tool, json!({ "pattern": ".", "path": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] }, "{tool}");
+        }
+        assert_eq!(before(D, PRE, &shared("rg", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "sessionId": "1", "input": "del /s *" }))).kind, ActionKind::Shell { command: "del /s *".into() });
+        assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "keys": "del /s *" }))).kind, ActionKind::Shell { command: r#"{"keys":"del /s *"}"#.into() });
+        assert_eq!(before(D, PRE, &shared("read_resource", json!({ "server": "docs", "uri": "docs://x" }))).kind, ActionKind::Mcp { server: "docs".into(), tool: "read_resource".into(), arguments: r#"{"server":"docs","uri":"docs://x"}"#.into() });
     }
 
     #[test]
@@ -322,6 +341,7 @@ mod tests {
         // Tools that run commands with fields nobody documented: the rules see all of it.
         assert_eq!(before(D, PRE, &local("send_to_terminal", json!({ "text": "del /s *" }))).kind, ActionKind::Shell { command: r#"{"text":"del /s *"}"#.into() });
         assert_eq!(before(D, PRE, &local("run_task", json!({ "command": "npm run x" }))).kind, ActionKind::Shell { command: "npm run x".into() });
+        assert_eq!(before(D, PRE, &local("edit_notebook_file", json!({ "filePath": "a.ipynb", "newCode": "x" }))).kind, ActionKind::Write { paths: vec!["a.ipynb".into()] });
         assert_eq!(before(D, PRE, &local("manage_todo_list", json!({}))).kind, ActionKind::Other);
     }
 
@@ -395,7 +415,7 @@ mod tests {
     fn writes_the_file_of_the_fact_sheet() {
         let mut s = scratch("copilot-entries");
         let program = Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe");
-        let text = Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap()).unwrap();
+        let text = Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap(), &[]).unwrap();
         assert!(!text.starts_with('\u{feff}') && text.is_ascii(), "UTF-8 without a byte order mark");
         let line = |event: &str, tail: &str| format!(r"& 'C:\Program Files\AgentWarden\warden-guard.exe' hook copilot {event}; {tail}exit $LASTEXITCODE");
         assert_eq!(
@@ -408,7 +428,7 @@ mod tests {
         );
         // Strict: a check program that cannot be started refuses the action.
         s.env.strict = true;
-        let strict = jsonedit::value(&Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap()).unwrap()).unwrap();
+        let strict = jsonedit::value(&Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap(), &[]).unwrap()).unwrap();
         assert_eq!(strict["hooks"]["preToolUse"][0]["powershell"], line("preToolUse", "if ($null -eq $LASTEXITCODE) { exit 2 }; "));
     }
 
