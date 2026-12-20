@@ -431,7 +431,7 @@ impl Worker {
     fn when_down(&mut self, now: Instant) -> Conn {
         if self.daemon.running() {
             return match self.started_at {
-                Some(t) if now.duration_since(t) > Duration::from_secs(60) => Conn::Down("running, but it does not answer. Restart your PC if this stays.".into()),
+                Some(t) if now.duration_since(t) > Duration::from_secs(60) => Conn::Down("running, but it does not answer. Quit AgentWarden and start it again.".into()),
                 _ => Conn::Starting,
             };
         }

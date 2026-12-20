@@ -115,8 +115,10 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
 1. Uses `bin\` next to the script, or builds into a staging folder with `AgentWarden.ps1 -BuildOnly -Bin`.
    It needs `wardend.exe`, `warden-analyzer.exe`, `warden-tray.exe` and, in the source code, every helper in
    `crates\wardend\src\bin`.
-2. Writes `install.json` first. It marks the folder as AgentWarden's: Setup refuses to install into, or later
-   delete, a folder that already has other files and no `install.json`.
+2. Writes `install.json` first (to a new file that is then swapped in, so it is never half-written). It marks
+   the folder as AgentWarden's: Setup refuses to install into, or later delete, a folder that already has
+   other files and no `install.json` with `"product": "AgentWarden"` (another program's `install.json` does
+   not count).
 3. Copies everything into `<install>\.new` (the programs, `agent\`, `skills\` if present, Setup itself).
 4. Stops the running version (`warden-tray --quit`, then any of the installation's own programs that are
    still running, by their path and process id). `warden-guard.exe` is left alone, because it runs for a moment
@@ -127,6 +129,8 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
 
 If setup is interrupted, running it again completes it: the staging folder is made again and the swap is
 repeated. If it fails or is stopped with Ctrl+C after the old version was stopped, it starts AgentWarden again.
+If anything unexpected goes wrong, Setup says what and, when started with `-Pause` (`Setup.cmd`, the Start
+menu entry), waits for Enter, so the window does not close before the message can be read.
 
 **Uninstall**:
 
@@ -137,9 +141,11 @@ repeated. If it fails or is stopped with Ctrl+C after the old version was stoppe
    anything**, names the tools and the reasons, explains that those tools would otherwise try to run a
    program that no longer exists before each action, and lists the settings files. `-Force` removes AgentWarden
    anyway and tells you to remove the `warden-guard` entries from those files by hand.
+   When this step is done, `install.json` says so (`"state": "removing"`).
 4. With `-RemoveData`: removes the sandboxes through AgentWarden.
 5. Stops AgentWarden, removes "start with Windows", the Start menu entries and the program folder
-   (`install.json` last, so an interrupted uninstall can be run again), and the data folder if you chose to.
+   (`install.json` last), and the data folder if you chose to. If the uninstall is interrupted after step 3,
+   running it again finishes it even though the programs it needs to check the AI tools may already be gone.
 
 ## Tests
 

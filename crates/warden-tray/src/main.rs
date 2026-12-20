@@ -74,7 +74,7 @@ impl Config {
             match a.as_str() {
                 "--data" => {
                     c.data = PathBuf::from(value("--data")?);
-                    c.explicit.extend(["--data".into(), format!("\"{}\"", c.data.display())]);
+                    c.explicit.extend(["--data".into(), quoted(&c.data)]);
                 }
                 "--port" => {
                     c.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?;
@@ -82,7 +82,7 @@ impl Config {
                 }
                 "--agent-dir" => {
                     let a = PathBuf::from(value("--agent-dir")?);
-                    c.explicit.extend(["--agent-dir".into(), format!("\"{}\"", a.display())]);
+                    c.explicit.extend(["--agent-dir".into(), quoted(&a)]);
                     c.agent_dir = Some(a);
                 }
                 "--run-key" => c.run_key = value("--run-key")?,
@@ -104,6 +104,14 @@ impl Config {
         }
         s
     }
+}
+
+/// A path as one argument on a Windows command line. Backslashes right before the closing
+/// quote are doubled: `"D:\AW\"` would otherwise be read as `D:\AW"` and the rest of the line.
+fn quoted(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    let trailing = s.len() - s.trim_end_matches('\\').len();
+    format!("\"{s}{}\"", "\\".repeat(trailing))
 }
 
 /// Names the single-instance lock and window after the data folder, so a test tray with its
@@ -161,6 +169,8 @@ mod tests {
         let c = Config::from_args(exe.clone(), Some(j), &args(&["--port", "7899", "--data", r"E:\x y", "--quiet", "--background"])).unwrap();
         assert_eq!((c.port, c.quiet, c.background), (7899, true, true));
         assert_eq!(c.startup_command(), format!("\"{}\" --background --port 7899 --data \"E:\\x y\"", exe.display()));
+        let c = Config::from_args(exe.clone(), None, &args(&["--data", r"D:\AW\", "--agent-dir", r"C:\"])).unwrap();
+        assert!(c.startup_command().ends_with(r#" --data "D:\AW\\" --agent-dir "C:\\""#), "{}", c.startup_command());
         assert!(Config::from_args(exe.clone(), None, &args(&["--port"])).is_err());
         assert!(Config::from_args(exe, None, &args(&["--bogus"])).is_err());
     }

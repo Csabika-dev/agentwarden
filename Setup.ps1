@@ -54,23 +54,32 @@ function Exit-Setup([int]$code) {
     if ($Pause) { [void](Read-Host 'Press Enter to close') }
     exit $code
 }
+# Any other error: say so and keep the window open (-Pause) instead of closing it at once.
+trap { Fail "Setup stopped because of an error: $($_.Exception.Message)"; Exit-Setup 1 }
 
 # ---- places
 
 $here = $PSScriptRoot
 $localApp = [Environment]::GetFolderPath('LocalApplicationData')
+
+# install.json marks a folder as AgentWarden's. Another program's install.json does not count:
+# setup never writes into, or deletes, a folder that is not AgentWarden's.
+function Read-Marker([string]$file) {
+    if (-not (Test-Path -LiteralPath $file)) { return $null }
+    try { $m = [IO.File]::ReadAllText($file) | ConvertFrom-Json } catch { return $null }
+    if ($m -and ($m.PSObject.Properties.Name -contains 'product') -and $m.product -eq 'AgentWarden') { return $m }
+    return $null
+}
+
 # Run from the installed copy (the Start menu's "Uninstall"): that copy is the installation.
 if (-not $InstallDir) {
-    $InstallDir = if (Test-Path -LiteralPath (Join-Path $here 'install.json')) { $here } else { Join-Path $localApp 'Programs\AgentWarden' }
+    $InstallDir = if (Read-Marker (Join-Path $here 'install.json')) { $here } else { Join-Path $localApp 'Programs\AgentWarden' }
 }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $marker = Join-Path $InstallDir 'install.json'
 
 # The places of an existing installation win over the defaults (not over what is given here).
-$old = $null
-if (Test-Path -LiteralPath $marker) {
-    try { $old = [IO.File]::ReadAllText($marker) | ConvertFrom-Json } catch { $old = $null }
-}
+$old = Read-Marker $marker
 function Pick([string]$given, [string]$name, [string]$default) {
     if ($given) { return $given }
     if ($old -and ($old.PSObject.Properties.Name -contains $name) -and $old.$name) { return [string]$old.$name }
@@ -80,6 +89,7 @@ $DataDir = [IO.Path]::GetFullPath((Pick $DataDir 'data' (Join-Path $localApp 'Ag
 $StartMenuDir = Pick $StartMenuDir 'start_menu' (Join-Path ([Environment]::GetFolderPath('Programs')) 'AgentWarden')
 $RunKey = Pick $RunKey 'run_key' 'Software\Microsoft\Windows\CurrentVersion\Run'
 if (-not $Port -and $old -and ($old.PSObject.Properties.Name -contains 'port')) { $Port = [int]$old.port }
+$version = Pick '' 'version' 'unknown'
 
 $tray = Join-Path $InstallDir 'warden-tray.exe'
 
@@ -191,7 +201,10 @@ function Copy-Folder([string]$from, [string]$to) {
 
 function Write-Marker([string]$state) {
     $m = [ordered]@{ product = 'AgentWarden'; state = $state; version = $version; data = $DataDir; port = $Port; start_menu = $StartMenuDir; run_key = $RunKey; installed = (Get-Date).ToString('o') }
-    [IO.File]::WriteAllText($marker, ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+    # A new file first, then swapped in: an interruption never leaves a half-written marker.
+    $tmp = "$marker.tmp"
+    [IO.File]::WriteAllText($tmp, ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $marker) { [IO.File]::Replace($tmp, $marker, [NullString]::Value) } else { [IO.File]::Move($tmp, $marker) }
 }
 
 function Remove-Shortcuts {
@@ -213,8 +226,8 @@ function Remove-RunValue {
 
 if ($Uninstall) {
     Say 'Removing AgentWarden'
-    if (-not (Test-Path -LiteralPath $marker)) {
-        Fail "AgentWarden is not installed in $InstallDir (install.json is missing), so nothing was removed."
+    if (-not $old) {
+        Fail "AgentWarden is not installed in $InstallDir (it has no AgentWarden install.json), so nothing was removed."
         Exit-Setup 1
     }
     Set-Location -LiteralPath $env:TEMP   # not inside the folder that is about to be deleted
@@ -223,11 +236,16 @@ if ($Uninstall) {
     Step 'Taking AgentWarden out of your AI tools'
     $problems = @()
     $files = @()
-    if (-not (Test-Running)) {
-        if (Test-Path -LiteralPath $tray) { Start-Tray -Background }
-        if (-not (Wait-Running 90)) { $problems += 'AgentWarden could not be started to check your AI tools.' }
+    $running = Test-Running
+    if (-not $running -and (Test-Path -LiteralPath $tray)) {
+        Start-Tray -Background
+        $running = Wait-Running 90
     }
-    if (-not $problems) {
+    if (-not $running) {
+        # An uninstall that was interrupted after this step may have removed the programs already.
+        if ((Pick '' 'state' '') -eq 'removing') { Say '  Already done by the uninstall that was interrupted.' }
+        else { $problems += 'AgentWarden could not be started to check your AI tools.' }
+    } else {
         $list = Invoke-Api 'GET' '/api/integrations' $null
         if (-not $list.ok -and $list.status -ne 404) { $problems += "The list of AI tools could not be read: $($list.error)." }
         $tools = @(if ($list.ok) { $list.body })
@@ -271,6 +289,7 @@ if ($Uninstall) {
         Warn 'or they will try to run a program that no longer exists.'
         if ($fileList) { Warn 'The settings files are:'; foreach ($f in $fileList) { Warn "  $f" } }
     }
+    Write-Marker 'removing'   # the AI tools are done: a later run may finish without AgentWarden
 
     # 2. Optionally the data, starting with the sandboxes: their Windows sandbox identities and the
     #    folder permissions they were given are removed by AgentWarden itself.
@@ -329,7 +348,7 @@ if ($here -eq $InstallDir) {
 if ($old -and ($old.PSObject.Properties.Name -contains 'state') -and $old.state -eq 'installing') { Say '(The last setup did not finish; it is completed now.)' }
 
 # The install folder must be AgentWarden's own: never write into (or later delete) another folder.
-if ((Test-Path -LiteralPath $InstallDir) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
+if ((Test-Path -LiteralPath $InstallDir) -and -not $old -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
     Fail "$InstallDir already exists and was not made by AgentWarden's setup. Choose another folder with -InstallDir."
     Exit-Setup 1
 }
