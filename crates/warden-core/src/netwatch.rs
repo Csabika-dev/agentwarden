@@ -671,7 +671,9 @@ pub const TOOLS: &[Tool] = &[
 
 pub fn tool_by_image(image: &str) -> Option<&'static Tool> {
     let image = image.to_ascii_lowercase();
-    TOOLS.iter().find(|t| t.images.contains(&image.as_str()))
+    // Linux and macOS programs have no extension: "claude" is claude.exe's counterpart.
+    let windows_name = if image.contains('.') { None } else { Some(format!("{image}.exe")) };
+    TOOLS.iter().find(|t| t.images.contains(&image.as_str()) || windows_name.as_deref().is_some_and(|w| t.images.contains(&w)))
 }
 
 pub fn tool_by_id(id: &str) -> Option<&'static Tool> {
@@ -1818,5 +1820,17 @@ mod tests {
         assert_eq!(clean_host("GitHub.com."), Some("github.com".into()));
         assert_eq!(clean_host("<script>"), None);
         assert_eq!(clean_host(&"a".repeat(300)), None);
+    }
+}
+
+#[cfg(test)]
+mod unix_names {
+    #[test]
+    fn programs_without_an_extension_are_the_same_tools() {
+        assert_eq!(super::tool_by_image("claude").map(|t| t.id), Some("claude-code"));
+        assert_eq!(super::tool_by_image("cursor-agent").map(|t| t.id), Some("cursor"));
+        assert_eq!(super::tool_by_image("CODEX.EXE").map(|t| t.id), Some("codex"));
+        assert!(super::tool_by_image("claude.sh").is_none());
+        assert!(super::tool_by_image("node").is_none());
     }
 }

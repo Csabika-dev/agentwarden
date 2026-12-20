@@ -1,5 +1,6 @@
 //! Per-sandbox listeners: proxy and gateway on an ACL'd named pipe (the
-//! AppContainer's only way out) plus loopback TCP ports (usable by third-party
+//! AppContainer's only way out; on Linux a Unix socket the sandbox's init forwards
+//! its loopback ports to) plus loopback TCP ports (usable by third-party
 //! agents once the sandbox has a loopback exemption). A loopback exemption
 //! opens every 127.0.0.1 port, so the TCP proxy requires the sandbox's own
 //! credential (Proxy-Authorization) and the gateway its own gateway token.
@@ -51,6 +52,11 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         tasks.push(pipe_loop(app.clone(), sb.clone(), sb.proxy_pipe(), sec.clone(), true)?);
         tasks.push(pipe_loop(app.clone(), sb.clone(), sb.gateway_pipe(), sec, false)?);
     }
+    #[cfg(target_os = "linux")]
+    {
+        tasks.push(unix_loop(app.clone(), sb.clone(), sb.proxy_pipe(), true)?);
+        tasks.push(unix_loop(app.clone(), sb.clone(), sb.gateway_pipe(), false)?);
+    }
     sb.tasks.lock().unwrap().extend(tasks);
     Ok(())
 }
@@ -63,6 +69,44 @@ where
         let svc = service_fn(move |req| crate::gateway::handle(app.clone(), sb.clone(), req));
         let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(s), svc).await;
     });
+}
+
+/// Linux: the counterpart of the named pipes. The sandbox has a network namespace of its
+/// own; its init passes connections to 127.0.0.1:<proxy port> and :<gateway port> on to
+/// these sockets, which sit in a folder only this user can open (0700) and are shown
+/// read-only inside the sandbox. Unlike a pipe with an AppContainer ACL, any program of this
+/// user could connect too, so the proxy socket asks for the sandbox's own credential just
+/// like the TCP port (HTTP_PROXY carries it) and the gateway checks its token as always.
+#[cfg(target_os = "linux")]
+fn unix_loop(app: AppRef, sb: Arc<Sandbox>, path: String, is_proxy: bool) -> Result<tokio::task::JoinHandle<()>> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::PathBuf::from(path);
+    let dir = path.parent().ok_or_else(|| anyhow::anyhow!("bad socket path"))?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    if std::fs::symlink_metadata(&path).is_ok() {
+        std::fs::remove_file(&path)?; // a socket left behind by an earlier run
+    }
+    let l = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let shown = path.display().to_string();
+    Ok(tokio::spawn(async move {
+        loop {
+            match l.accept().await {
+                Ok((conn, _)) => {
+                    if is_proxy {
+                        tokio::spawn(crate::proxy::handle(app.clone(), sb.clone(), conn, "unix", true));
+                    } else {
+                        serve_gateway(app.clone(), sb.clone(), conn);
+                    }
+                }
+                Err(e) => {
+                    app.record(Draft::new("sandbox", "monitor.error", "daemon").sandbox(&sb.id).result("error").severity(Severity::High).details(json!({ "socket": shown, "error": e.to_string() })));
+                    break;
+                }
+            }
+        }
+    }))
 }
 
 #[cfg(windows)]
