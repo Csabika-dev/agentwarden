@@ -305,6 +305,12 @@ impl Guard {
         self.cfg.read().unwrap().clone()
     }
 
+    /// The settings file could not be used when it was loaded, and none was saved since:
+    /// the settings in use are the standard ones, not the person's.
+    pub fn settings_unusable(&self) -> bool {
+        self.problems.lock().unwrap().contains(&"settings") || self.found.lock().unwrap().iter().any(|(k, _)| *k == "settings")
+    }
+
     /// Checks and saves new settings. Answers the names of what changed.
     pub fn set_config(&self, app: &AppRef, new: GuardConfig) -> Result<Vec<String>, String> {
         let new = core::validate(new)?;
