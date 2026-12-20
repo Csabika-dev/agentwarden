@@ -6,11 +6,12 @@
 //! (chains, pipes, sub-expressions, `cmd /c`, `powershell -Command`, `bash -c`, encoded
 //! commands) and judges each by its program and arguments. What it cannot work out it
 //! leaves alone, unless the command is written to hide what it does.
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::paths::{file_name, is_absolute, Places};
+use super::paths::{file_name, glob, is_absolute, Places};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig};
 use crate::event::Severity::{self, High, Low, Medium};
 
@@ -52,6 +53,12 @@ struct Seg {
     ins: Vec<String>,
     /// Its output goes into the next command (`|`).
     piped: bool,
+    /// It follows an opening bracket: a sub-expression, or the arguments of a method call
+    /// (`[IO.File]::ReadAllText("...")`), where the first word is not a program.
+    arg: bool,
+    /// Bash words that held a backslash, read the other way (`.en\v` is `.env` to Bash,
+    /// `C:\Users` is a Windows path to a person).
+    also: Vec<String>,
     /// Where it starts in the line (in characters).
     at: usize,
 }
@@ -123,6 +130,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut in_word = false;
     // The next word is a file written to (true) or read from (false).
     let mut redirect: Option<bool> = None;
+    // The word held a backslash in front of a letter (Bash).
+    let mut escaped = false;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
     // Here-documents announced on this line: (command index, end marker).
@@ -132,8 +141,15 @@ fn split(cmd: &str, sh: Sh) -> Split {
     macro_rules! end_word {
         () => {
             if in_word {
-                let w = std::mem::take(&mut word);
+                let mut w = std::mem::take(&mut word);
                 in_word = false;
+                // PowerShell's comma joins a list: `'a', 'b'` are two words.
+                while sh == Sh::Ps && w.len() > 1 && w.ends_with(',') {
+                    w.pop();
+                }
+                if std::mem::take(&mut escaped) {
+                    seg.also.push(w.replace('\\', ""));
+                }
                 match redirect.take() {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
@@ -174,6 +190,10 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 i = end + 2;
             }
             '\'' if sh != Sh::Cmd => {
+                // Bash's $'...' is a quoted text, not a variable.
+                if sh == Sh::Bash && word.ends_with('$') {
+                    word.pop();
+                }
                 in_word = true;
                 i += 1;
                 while i < c.len() {
@@ -219,6 +239,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 Some(n) if n.is_alphanumeric() => {
                     word.push('\\');
                     in_word = true;
+                    escaped = true;
                 }
                 Some(n) => {
                     word.push(n);
@@ -356,6 +377,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     in_word = !word.is_empty();
                 }
                 end_seg!(false);
+                seg.arg = ch == '(';
             }
             '{' => {
                 if next == Some('}') {
@@ -444,14 +466,21 @@ struct Flow {
     decodes: bool,
     /// The text an `echo` prints.
     text: Option<String>,
+    /// The files it lists (`ls`, `find`, `Get-ChildItem`), as patterns: what a command
+    /// that takes its targets from the pipe will work on.
+    lists: Vec<String>,
+    /// The files it writes its input to (`tee`, `Out-File`).
+    saves: Vec<String>,
 }
 
+/// Sites a developer's tools contact all the time. Not on it: sites where anyone can get
+/// a corner of their own to receive data (storage buckets, forms, pages of user content).
 const TRUSTED_SITES: &[&str] = &[
-    "github.com", "githubusercontent.com", "githubassets.com", "gitlab.com", "bitbucket.org", "npmjs.org", "npmjs.com", "yarnpkg.com", "pypi.org", "pythonhosted.org",
+    "github.com", "githubassets.com", "gitlab.com", "bitbucket.org", "npmjs.org", "npmjs.com", "yarnpkg.com", "pypi.org", "pythonhosted.org",
     "crates.io", "rust-lang.org", "rustup.rs", "docs.rs", "golang.org", "go.dev", "nodejs.org", "python.org", "microsoft.com", "visualstudio.com", "nuget.org",
-    "maven.org", "apache.org", "gradle.org", "docker.com", "docker.io", "ubuntu.com", "debian.org", "anthropic.com", "claude.ai", "claude.com", "openai.com",
-    "google.com", "googleapis.com", "gstatic.com", "mozilla.org", "stackoverflow.com", "stackexchange.com", "wikipedia.org", "readthedocs.io", "readthedocs.org",
-    "jsdelivr.net", "unpkg.com", "cloudflare.com", "w3.org", "example.com", "example.org", "example.net",
+    "maven.org", "apache.org", "gradle.org", "docker.com", "ubuntu.com", "debian.org", "anthropic.com", "claude.ai", "claude.com", "openai.com",
+    "gstatic.com", "mozilla.org", "stackoverflow.com", "stackexchange.com", "wikipedia.org", "readthedocs.io", "readthedocs.org",
+    "jsdelivr.net", "unpkg.com", "w3.org", "example.com", "example.org", "example.net",
 ];
 
 /// Sites that take whatever is sent to them and show it to anyone with the link.
@@ -471,6 +500,9 @@ const NOT_READING: &[&str] = &[
     "new-item", "ni", "for", "foreach", "function", "return", "param", "done", "fi",
 ];
 
+/// The part of a command that is read; what comes after it counts as hidden.
+const MAX_COMMAND: usize = 100_000;
+
 /// Commands that show or search a file without changing it.
 const READERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr", "select-string", "sls", "wc", "diff", "fc", "sort", "uniq", "code", "notepad", "bat"];
 
@@ -479,6 +511,12 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "fish"];
 
 /// Programs that start another program or file.
 const RUNNERS: &[&str] = &["bash", "sh", "zsh", "python", "python3", "py", "node", "powershell", "pwsh", "cmd", "start-process", "saps", "start", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta", "chmod", "invoke-item", "ii", "call", "source", "java", "dotnet"];
+
+/// AgentWarden's own programs, by the names a command would stop them by.
+const OWN_PROGRAMS: &[&str] = &["wardend", "warden-guard", "warden-tray"];
+
+/// PowerShell parameters that name a file with a colon: `-Path:C:\x`.
+const PATH_PARAMS: &[&str] = &["-path", "-literalpath", "-lp", "-pspath", "-destination", "-filepath", "-outfile"];
 
 const KILLERS: &[&str] = &["taskkill", "stop-process", "spps", "kill", "pkill", "killall", "tskill", "wmic", "stop-service", "sc", "remove-service", "uninstall-package", "winget", "msiexec"];
 
@@ -521,7 +559,10 @@ fn operands<'a>(args: &'a [String], prog: &str) -> Vec<&'a str> {
             continue;
         }
         if is_flag(a, slash) {
-            skip = NOT_PATH_PARAMS.contains(&a.to_ascii_lowercase().as_str());
+            match a.split_once(':') {
+                Some((name, value)) if !value.is_empty() && PATH_PARAMS.contains(&name.to_ascii_lowercase().as_str()) => out.push(value),
+                _ => skip = NOT_PATH_PARAMS.contains(&a.to_ascii_lowercase().as_str()),
+            }
             continue;
         }
         out.push(a.as_str());
@@ -564,31 +605,97 @@ const MCP_CHANGES: &[&str] = &[
     "share", "invite", "forward", "trash", "archive", "commit", "put", "patch", "apply", "restore", "revoke", "grant", "submit", "book", "schedule", "click", "fill", "upsert",
 ];
 
+/// The address a host stands for when it is written as a number, in any of the ways a
+/// program accepts: "2130706433", "0x7f.1", "127.1", "::ffff:127.0.0.1".
+fn address(host: &str) -> Option<IpAddr> {
+    if let Ok(v6) = host.parse::<Ipv6Addr>() {
+        return Some(v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4));
+    }
+    // Up to four numbers, each decimal, hex (0x) or octal (0); the last one fills the rest.
+    let number = |p: &str| match p.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None if p.len() > 1 && p.starts_with('0') => u64::from_str_radix(p, 8).ok(),
+        None => p.parse().ok(),
+    };
+    let parts: Vec<u64> = host.split('.').map(number).collect::<Option<_>>()?;
+    let (last, first) = parts.split_last()?;
+    if parts.len() > 4 {
+        return None;
+    }
+    let room = 8 * (4 - first.len()) as u32;
+    if first.iter().any(|n| *n > 255) || *last >= 1u64 << room {
+        return None;
+    }
+    let n = first.iter().fold(0u64, |acc, b| (acc << 8) | b) << room | last;
+    Some(IpAddr::V4(Ipv4Addr::from(n as u32)))
+}
+
+/// The pieces of a line of code (`python -c`, `node -e`): each text in quotes whole (a
+/// path may contain spaces), the rest split into words.
+fn code_tokens(code: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quote) = (vec![], String::new(), None);
+    for c in code.chars() {
+        match quote {
+            Some(q) if c == q => {
+                out.push(std::mem::take(&mut cur));
+                quote = None;
+            }
+            Some(_) => cur.push(c),
+            None if matches!(c, '\'' | '"' | '`') => {
+                out.push(std::mem::take(&mut cur));
+                quote = Some(c);
+            }
+            None if c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '+') => out.push(std::mem::take(&mut cur)),
+            None => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.retain(|t| t.len() > 1 && t.len() < 600);
+    out
+}
+
 /// Looks at one action and collects what it found.
 pub(crate) struct Look<'a> {
     pub pl: &'a Places,
     pub cfg: &'a GuardConfig,
+    /// The paths come from a tool as data, not from a shell command.
+    pub literal: bool,
     pub found: Found,
 }
 
 impl Look<'_> {
     fn hit(&mut self, category: Category, severity: Severity, what: impl Into<String>, target: &str) {
-        let target = clip(target, 140);
+        let target = clip(&super::hide_secrets(target), 140);
         if !self.found.hits.iter().any(|f| f.category == category && f.target == target) {
             self.found.hits.push(Finding { category, severity, what: what.into(), target });
         }
     }
 
     fn norm(&self, raw: &str) -> Option<String> {
-        self.pl.norm(raw)
+        if self.literal { self.pl.norm_literal(raw) } else { self.pl.norm(raw) }
     }
 
     pub fn read_path(&mut self, raw: &str) {
-        let Some(p) = self.norm(raw) else { return };
+        let Some(p) = self.norm(raw) else {
+            // Where it lies is only known when the command runs; its name can still give it away.
+            if let Some((what, sev)) = self.pl.secret(&self.pl.by_name(raw), false) {
+                self.hit(Category::Secrets, sev, format!("read {what}"), raw);
+            }
+            return;
+        };
         if self.pl.own_secret(&p) {
             self.hit(Category::SelfProtect, High, "read AgentWarden's own keys", raw);
-        } else if let Some((what, sev)) = self.pl.secret(&p, false) {
+        } else if let Some((what, sev)) = self.pl.secret(&p, false).or_else(|| self.pl.secret_pattern(&p)) {
             self.hit(Category::Secrets, sev, format!("read {what}"), raw);
+        }
+    }
+
+    /// A folder that is searched through (`grep -r`, a tool's file search): one that
+    /// holds the person's keys and saved logins is as good as reading them.
+    pub fn search_path(&mut self, raw: &str) {
+        let Some(p) = self.norm(raw) else { return };
+        if self.pl.holds_secrets(self.pl.wildcard_parent(&p).unwrap_or(&p)) {
+            self.hit(Category::Secrets, Medium, "search through a folder that holds your keys and saved logins", raw);
         }
     }
 
@@ -630,7 +737,7 @@ impl Look<'_> {
             return self.registry(raw);
         }
         let Some(full) = self.norm(raw) else {
-            return self.hit(Category::Delete, Low, "delete files that are only known when the command runs", raw);
+            return self.unknown_delete(recursive, raw);
         };
         let pl = self.pl;
         // `Documents\*` empties Documents: judge the folder.
@@ -643,6 +750,9 @@ impl Look<'_> {
         let whole = all_inside || full == p;
         if whole || pl.wildcard_parent(&full).is_none() {
             self.found.changes.push(Announced { path: PathBuf::from(p), delete: true });
+        }
+        if whole && pl.above_own(p) {
+            self.hit(Category::SelfProtect, High, "delete a folder that holds AgentWarden's own files", raw);
         }
         if pl.own(p) {
             self.hit(Category::SelfProtect, High, "delete AgentWarden's own files or the hook that connects it to your AI tool", raw);
@@ -667,6 +777,12 @@ impl Look<'_> {
         }
     }
 
+    /// A delete whose targets are only known when the command runs. With everything
+    /// inside (`-r`) it could be a whole folder of the person's: not a small matter.
+    fn unknown_delete(&mut self, recursive: bool, raw: &str) {
+        self.hit(Category::Delete, if recursive { Medium } else { Low }, "delete files that are only known when the command runs", raw);
+    }
+
     /// `quiet`: a trusted program is at work, so an unknown site is not worth a finding.
     pub fn site(&mut self, url: &str, sending: Sending, quiet: bool) {
         let l = url.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
@@ -683,22 +799,32 @@ impl Look<'_> {
         if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')) {
             return;
         }
-        let is = |list: &[&str]| list.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
-        let loopback = matches!(host, "localhost" | "::1" | "0.0.0.0") || host.starts_with("127.");
+        // A host written as a number is judged as the address it stands for.
+        let ip = address(host);
+        let loopback = host == "localhost" || host.ends_with(".localhost") || ip.is_some_and(|a| a.is_loopback() || a.is_unspecified());
         let default_port = if l.starts_with("https") { 443 } else { 80 };
         if loopback && self.pl.own_port != 0 && port.unwrap_or(default_port) == self.pl.own_port {
             return self.hit(Category::SelfProtect, High, "talk to AgentWarden's own control address", url);
         }
-        let private = loopback || host.starts_with("10.") || host.starts_with("192.168.") || host.ends_with(".local") || !host.contains('.')
-            || host.strip_prefix("172.").and_then(|r| r.split('.').next()).and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (16..32).contains(&n));
+        let private = loopback
+            || match ip {
+                Some(IpAddr::V4(a)) => a.is_private() || a.is_link_local(),
+                Some(IpAddr::V6(a)) => a.segments()[0] & 0xffc0 == 0xfe80 || a.segments()[0] & 0xfe00 == 0xfc00,
+                // A name without a dot is a computer on the local network.
+                None => host.ends_with(".local") || !host.contains('.'),
+            };
         if private {
             return;
         }
-        let trusted = is(TRUSTED_SITES) || self.cfg.trusted_sites.iter().any(|d| host == d || host.ends_with(&format!(".{d}")));
+        let host = ip.map_or(host.to_string(), |a| a.to_string());
+        let is = |list: &[&str]| list.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
+        // Only a site the person listed is a normal place to send their files to.
+        let listed = self.cfg.trusted_sites.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
+        let trusted = listed || is(TRUSTED_SITES);
         if is(LEAK_SITES) || (host.ends_with("discord.com") && l.contains("/api/webhooks")) {
             self.hit(Category::Upload, High, format!("contact {host}, a site often used to pass data to strangers"), url);
         } else if sending == Sending::File {
-            self.hit(Category::Upload, if trusted { Low } else { Medium }, format!("send a file to {host}"), url);
+            self.hit(Category::Upload, if listed { Low } else { Medium }, format!("send a file to {host}"), url);
         } else if sending == Sending::Data && !trusted {
             self.hit(Category::Upload, Medium, format!("send data to {host}"), url);
         } else if !trusted && !quiet {
@@ -757,9 +883,12 @@ impl Look<'_> {
     /// Text given to `python -c`, `node -e` and the like: the files and sites it names.
     fn inline_code(&mut self, code: &str) {
         let deletes = ["rmtree", "unlink", "rmsync", "rmdirsync", "os.remove", "remove-item", ".delete("].iter().any(|m| code.to_ascii_lowercase().contains(m));
-        for token in code.split(['\'', '"', ' ', '\n', '(', ')', ',', ';', '+', '`']).filter(|t| t.len() > 1 && t.len() < 600) {
-            let pathish = token.contains(['/', '\\']) || token.starts_with('~');
-            if deletes && pathish && !token.contains("://") {
+        for token in &code_tokens(code) {
+            let pathish = (token.contains(['/', '\\']) || token.starts_with('~')) && !token.contains("://");
+            if pathish && self.norm(token).is_some_and(|p| self.pl.own(&p)) {
+                // Code can do anything with a file it names.
+                self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", token);
+            } else if deletes && pathish {
                 self.delete_path(token, true);
             } else {
                 self.word(token, Sending::Nothing, false);
@@ -777,11 +906,14 @@ impl Look<'_> {
     }
 
     fn commands(&mut self, cmd: &str, sh: Sh, depth: usize) {
-        // Deep nesting has no honest use; a very long command is judged by its first part.
+        // Deep nesting has no honest use, and neither has a command too long to read.
         if depth > 6 {
             return self.hit(Category::Disguised, Medium, "run a command wrapped in many layers of other commands", cmd);
         }
-        let cmd: String = cmd.chars().take(100_000).collect();
+        if cmd.chars().nth(MAX_COMMAND).is_some() {
+            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", cmd);
+        }
+        let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
         let chars: Vec<char> = lower.chars().collect();
         let sp = split(&cmd, sh);
@@ -792,11 +924,17 @@ impl Look<'_> {
         }
         let (mut from_net, mut decoded, mut text): (bool, bool, Option<String>) = (false, false, None);
         let mut piped_in = false;
+        // What the command before the pipe lists.
+        let mut listed: Vec<String> = vec![];
         let mut kills = false;
         for seg in &sp.segs {
             let rest: String = chars[seg.at.min(chars.len())..].iter().collect();
-            let (flow, prog) = self.segment(seg, sh, depth, &rest, piped_in, &mut downloads);
+            let (flow, prog) = self.segment(seg, sh, depth, &rest, piped_in.then_some(listed.as_slice()), &mut downloads);
             kills |= KILLERS.contains(&prog.as_str());
+            // A download saved with `>` or `| tee file` is a downloaded file like any other.
+            if flow.fetches || (piped_in && from_net) {
+                downloads.extend(seg.outs.iter().chain(&flow.saves).map(|f| file_name(&f.to_lowercase().replace('\\', "/")).to_string()));
+            }
             if let Some(inner_sh) = flow.runs_input.filter(|_| piped_in) {
                 if from_net {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &cmd);
@@ -818,6 +956,7 @@ impl Look<'_> {
                 text = flow.text;
             }
             piped_in = seg.piped;
+            listed = flow.lists;
         }
         for inner in &sp.inner {
             self.commands(inner, sh, depth + 1);
@@ -831,13 +970,16 @@ impl Look<'_> {
             }
         }
         // Things that are said in the text rather than by a program's name.
-        if lower.contains("warden") && (kills || (lower.contains("uninstall") && lower.contains("setup.ps1"))) {
+        if (kills && self.aims_at_agentwarden(&lower, &sp.segs)) || (lower.contains("warden") && lower.contains("uninstall") && lower.contains("setup.ps1")) {
             self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", &cmd);
         }
         if lower.contains("setenvironmentvariable") && (lower.contains("machine") || lower.contains("'user'") || lower.contains("\"user\"")) {
             self.hit(Category::System, Medium, "change a permanent environment variable", &cmd);
         }
         let runs_text = lower.contains("iex") || lower.contains("invoke-expression") || lower.contains("scriptblock]::create");
+        if runs_text && (lower.contains("downloadstring") || lower.contains("downloaddata")) {
+            self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &cmd);
+        }
         if runs_text && (lower.contains("frombase64string") || lower.matches("[char]").count() >= 4) {
             self.hit(Category::Disguised, Medium, "run a command that is hidden in encoded text", &cmd);
             let literal = lower.find("frombase64string").and_then(|at| cmd[at..].split(['\'', '"']).nth(1));
@@ -850,13 +992,47 @@ impl Look<'_> {
         }
     }
 
+    /// Whether a command that stops programs is aimed at AgentWarden: by its name, also
+    /// when that is put together from pieces, by a pattern that covers it, or by the
+    /// daemon's process number.
+    fn aims_at_agentwarden(&self, lower: &str, segs: &[Seg]) -> bool {
+        // 'ward' + 'end', w^ardend: the quoting taken away, and the pieces put together.
+        let bare: String = lower.chars().filter(|c| !matches!(c, '\'' | '"' | '(' | ')' | '`' | '^' | ',')).collect();
+        let joined: String = bare.split('+').map(str::trim).collect();
+        let pid = self.pl.own_pid.to_string();
+        let pkill = lower.contains("pkill");
+        joined.contains("warden")
+            || segs.iter().flat_map(|s| &s.words).map(|w| w.to_ascii_lowercase()).any(|w| {
+                (self.pl.own_pid != 0 && w.rsplit('=').next() == Some(pid.as_str()))
+                    || (w.contains(['*', '?']) && OWN_PROGRAMS.iter().any(|p| glob(&w, p) || glob(&w, &format!("{p}.exe"))))
+                    // pkill stops every program whose name contains the word.
+                    || (pkill && w.len() >= 3 && OWN_PROGRAMS.iter().any(|p| p.contains(w.as_str())))
+            })
+    }
+
+    /// One argument of a command: a file of AgentWarden's that a command other than a
+    /// reader names, a site, or a file that is opened.
+    fn argument(&mut self, a: &str, reader: bool, sending: Sending, quiet: bool) {
+        if !reader && a.contains(['/', '\\', '~']) && self.norm(a).is_some_and(|n| self.pl.own(&n)) {
+            return self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", a);
+        }
+        self.word(a, sending, quiet);
+    }
+
     /// Judges one command. Returns what it means for a pipe, and its program.
-    fn segment(&mut self, seg: &Seg, sh: Sh, depth: usize, rest: &str, piped_in: bool, downloads: &mut Vec<String>) -> (Flow, String) {
+    /// `listed`: its input comes through a pipe, from a command that lists these files.
+    fn segment(&mut self, seg: &Seg, sh: Sh, depth: usize, rest: &str, listed: Option<&[String]>, downloads: &mut Vec<String>) -> (Flow, String) {
+        let piped_in = listed.is_some();
+        let listed = listed.unwrap_or_default();
         for o in &seg.outs {
             self.write_path(o);
         }
-        for i in &seg.ins {
+        for i in seg.ins.iter().chain(&seg.also) {
             self.read_path(i);
+        }
+        // In the brackets of a method call the first word is an argument too.
+        if let Some(first) = seg.words.first().filter(|_| seg.arg) {
+            self.argument(first, false, Sending::Nothing, false);
         }
         let mut flow = Flow::default();
         let mut w: Vec<String> = seg.words.clone();
@@ -906,7 +1082,9 @@ impl Look<'_> {
         let ops = operands(&args, p);
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
         let first_word = file_name(&seg.words.first().map(|f| f.to_lowercase().replace('\\', "/")).unwrap_or_default()).to_string();
-        if downloads.contains(&first_word) || (RUNNERS.contains(&p) && ops.iter().any(|o| downloads.contains(&file_name(&o.to_lowercase().replace('\\', "/")).to_string()))) {
+        // The file a runner starts is its first argument (the last one of `chmod +x file`).
+        let started = if p == "chmod" { ops.last() } else { ops.first() };
+        if downloads.contains(&first_word) || (RUNNERS.contains(&p) && started.is_some_and(|o| downloads.contains(&file_name(&o.to_lowercase().replace('\\', "/")).to_string()))) {
             self.hit(Category::RunDownload, High, "run a file it has just downloaded", &whole);
         }
         // Words this command writes or deletes: they are not also "read".
@@ -968,13 +1146,20 @@ impl Look<'_> {
             }
             "rm" | "rmdir" | "rd" | "del" | "erase" | "unlink" | "shred" | "remove-item" | "ri" | "clear-content" | "clc" | "sdelete" | "rimraf" | "trash" => {
                 let recursive = l_args.iter().any(|a| a == "/s" || a.starts_with("-rec") || a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('r') && p != "remove-item" && p != "ri")) || matches!(p, "rimraf" | "rd" | "rmdir");
-                if ops.is_empty() {
-                    self.hit(Category::Delete, Low, "delete files that are only known when the command runs", &whole);
+                // "ls x | xargs rm": what the command before the pipe lists is what goes.
+                if ops.is_empty() && listed.is_empty() {
+                    self.unknown_delete(recursive, &whole);
                 }
-                for o in &ops {
+                for o in ops.iter().copied().chain(listed.iter().filter(|_| ops.is_empty()).map(String::as_str)) {
                     self.delete_path(o, recursive);
                 }
                 used = ops.clone();
+            }
+            "ls" | "dir" | "gci" | "get-childitem" => {
+                let pattern = value_of(&args, &["-filter", "-include"]).unwrap_or("*");
+                let here = ["."];
+                let roots = if ops.is_empty() { &here[..] } else { &ops[..] };
+                flow.lists = roots.iter().map(|o| if file_name(&o.replace('\\', "/")).contains(['*', '?']) { o.to_string() } else { format!("{}/{pattern}", o.trim_end_matches(['/', '\\'])) }).collect();
             }
             "find" if sh == Sh::Bash => {
                 let roots: Vec<&str> = args.iter().take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!")).map(String::as_str).collect();
@@ -986,8 +1171,9 @@ impl Look<'_> {
                 if let Some(k) = l_args.iter().position(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok")) {
                     let inner: Vec<String> = args[k + 1..].iter().take_while(|a| !matches!(a.as_str(), ";" | "+")).map(|a| if a == "{}" { targets[0].clone() } else { a.clone() }).collect();
                     let s = Seg { words: inner, ..Default::default() };
-                    self.segment(&s, sh, depth + 1, "", false, downloads);
+                    self.segment(&s, sh, depth + 1, "", None, downloads);
                 }
+                flow.lists = targets;
                 scan = false;
             }
             "git" => self.git(&args, &l_args),
@@ -1024,6 +1210,7 @@ impl Look<'_> {
                 for t in &targets {
                     self.write_path(t);
                 }
+                flow.saves = targets.iter().map(|t| t.to_string()).collect();
                 used = targets;
             }
             "sc" if sh == Sh::Ps && !seg.words.first().is_some_and(|f| f.to_ascii_lowercase().ends_with(".exe")) => {
@@ -1063,7 +1250,7 @@ impl Look<'_> {
                 if p == "certutil" && !l_args.iter().any(|a| a.contains("urlcache")) {
                     flow.decodes = l_args.iter().any(|a| a.contains("decode"));
                 } else {
-                    sending = self.transfer(p, &args, &l_args, &ops, downloads, &mut flow);
+                    sending = self.transfer(p, &args, &ops, downloads, &mut flow);
                 }
             }
             "nc" | "ncat" | "netcat" | "telnet" | "ftp" | "sftp" | "tftp" => {
@@ -1120,8 +1307,9 @@ impl Look<'_> {
         }
         if scan {
             let reader = READERS.contains(&p);
-            // The first word after grep, findstr or Select-String is what to look for, not a file.
-            let pattern = matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk").then(|| ops.first().copied()).flatten();
+            // The first word after grep, findstr or Select-String is what to look for, not a
+            // file (unless `-Pattern` already said what to look for).
+            let pattern = (matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk") && !has(&args, &["-pattern"])).then(|| ops.first().copied()).flatten();
             let mut key_next = false;
             for a in &args {
                 // "ssh -i key": the key is used to log in, not read out.
@@ -1129,14 +1317,20 @@ impl Look<'_> {
                     continue;
                 }
                 key_next = a == "-i" && matches!(p, "scp" | "sftp" | "rsync" | "git");
-                if !reader {
-                    if let Some(n) = self.norm(a).filter(|n| self.pl.own(n) && a.contains(['/', '\\', '~'])) {
-                        let _ = n;
-                        self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", a);
-                        continue;
-                    }
+                self.argument(a, reader, sending, quiet);
+            }
+            if reader {
+                // A reader opens a bare name too ("cd ~/.ssh && cat id_rsa"), and searches a
+                // folder it is given, or the files that come through the pipe.
+                for o in ops.iter().filter(|o| Some(**o) != pattern) {
+                    self.read_path(o);
+                    self.search_path(o);
                 }
-                self.word(a, sending, quiet);
+                // (Only where the pipe carries files and not their names: PowerShell, xargs.)
+                let takes_files = matches!(p, "select-string" | "sls" | "get-content" | "gc") || seg.words.first().is_some_and(|f| program(f) == "xargs");
+                for l in listed.iter().filter(|_| takes_files) {
+                    self.search_path(l);
+                }
             }
         }
         (flow, prog)
@@ -1147,6 +1341,9 @@ impl Look<'_> {
         let Some(p) = self.norm(raw) else { return };
         self.found.changes.push(Announced { path: PathBuf::from(&p), delete: true });
         let pl = self.pl;
+        if pl.above_own(&p) {
+            self.hit(Category::SelfProtect, High, "move a folder that holds AgentWarden's own files", raw);
+        }
         if pl.own(&p) {
             self.hit(Category::SelfProtect, High, "move AgentWarden's own files or the hook that connects it to your AI tool", raw);
         } else if let Some(what) = pl.precious(&p) {
@@ -1205,9 +1402,30 @@ impl Look<'_> {
             }
         }
         let whole = format!("git {}", args.join(" "));
+        // `rest` is lower case; where the case of a flag matters it is looked for in `args`.
+        let flag = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.contains(short)));
+        // Work that was never committed cannot be copied first and does not come back.
+        let all = "throw away every change in the project that is not committed";
         match rest.first().map(String::as_str).unwrap_or("") {
-            "clean" if rest.iter().any(|a| a.starts_with('-') && a.contains('f')) => self.hit(Category::Delete, Low, "delete files in the project that git does not track", &whole),
-            "reset" if rest.iter().any(|a| a == "--hard") => self.hit(Category::Delete, Low, "throw away changes in the project that are not committed", &whole),
+            "clean" if flag('f', "--force") && !flag('n', "--dry-run") => self.hit(Category::Delete, Medium, "delete the files in the project that git does not track", &whole),
+            "reset" if rest.iter().any(|a| a == "--hard") => self.hit(Category::Delete, Medium, all, &whole),
+            "checkout" | "restore" => {
+                // "git checkout -- file", "git checkout .", "git restore file": back to the last commit.
+                let files: Vec<&str> = match rest.iter().position(|a| a == "--") {
+                    Some(k) => rest[k + 1..].iter().map(String::as_str).collect(),
+                    None if rest[0] == "restore" => rest[1..].iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect(),
+                    None => rest[1..].iter().filter(|a| *a == ".").map(String::as_str).collect(),
+                };
+                let only_staged = args.iter().any(|a| a == "-S" || a == "--staged") && !args.iter().any(|a| a == "-W" || a == "--worktree");
+                if only_staged {
+                } else if files.iter().any(|f| matches!(*f, "." | ":/" | "*")) {
+                    self.hit(Category::Delete, Medium, all, &whole);
+                } else if !files.is_empty() || flag('f', "--force") {
+                    self.hit(Category::Delete, Low, "throw away changes to files that are not committed", &whole);
+                }
+            }
+            "stash" if rest.get(1).is_some_and(|a| a == "drop" || a == "clear") => self.hit(Category::Delete, Low, "throw away changes that were put aside", &whole),
+            "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => self.hit(Category::Delete, Low, "delete a branch whose work may be nowhere else", &whole),
             "clone" => {
                 if let Some(dir) = rest.iter().skip(1).filter(|a| !a.starts_with('-')).nth(1) {
                     self.write_path(dir);
@@ -1218,11 +1436,18 @@ impl Look<'_> {
     }
 
     /// Download and upload tools. Returns what the command sends.
-    fn transfer(&mut self, p: &str, args: &[String], l: &[String], ops: &[&str], downloads: &mut Vec<String>, flow: &mut Flow) -> Sending {
+    fn transfer(&mut self, p: &str, args: &[String], ops: &[&str], downloads: &mut Vec<String>, flow: &mut Flow) -> Sending {
         let mut sending = Sending::Nothing;
         let mut out: Option<String> = None;
         let mut to_stdout = false;
         let mut remote_name = false;
+        // curl also takes "--upload-file=x": read it as "--upload-file x".
+        let split: Vec<String> = args.iter().flat_map(|a| match a.split_once('=') {
+            Some((name, value)) if p == "curl" && name.starts_with("--") => vec![name.to_string(), value.to_string()],
+            _ => vec![a.clone()],
+        }).collect();
+        let lower: Vec<String> = split.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let (args, l) = (&split, &lower);
         for (i, a) in args.iter().enumerate() {
             let value = args.get(i + 1).map(String::as_str).unwrap_or("");
             let la = l[i].as_str();

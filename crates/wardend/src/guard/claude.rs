@@ -54,7 +54,14 @@ fn action(payload: &Value) -> Action {
     let path = |keys: &[&str]| keys.iter().map(|k| text(&input, k)).find(|p| !p.is_empty()).into_iter().collect::<Vec<_>>();
     let kind = match tool.as_str() {
         "Bash" | "PowerShell" | "Monitor" => ActionKind::Shell { command: text(&input, "command") },
-        "Read" | "NotebookRead" | "Grep" => ActionKind::Read { paths: path(&["file_path", "notebook_path", "path"]) },
+        "Read" | "NotebookRead" => ActionKind::Read { paths: path(&["file_path", "notebook_path"]) },
+        // A search reads every file under a folder (the session's own when none is given)
+        // that a pattern names.
+        "Grep" => {
+            let root = path(&["path"]).pop().unwrap_or_else(|| ".".into());
+            let glob = text(&input, "glob");
+            ActionKind::Read { paths: vec![if glob.is_empty() { root } else { format!("{}/{glob}", root.trim_end_matches(['/', '\\'])) }] }
+        }
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => ActionKind::Write { paths: path(&["file_path", "notebook_path"]) },
         "WebFetch" => ActionKind::Web { url: text(&input, "url") },
         "WebSearch" => ActionKind::Search { query: text(&input, "query") },
@@ -159,7 +166,8 @@ mod tests {
         assert_eq!(before("Bash", json!({ "command": "npm test" })).kind, ActionKind::Shell { command: "npm test".into() });
         assert_eq!(before("Read", json!({ "file_path": "C:\\proj\\a.txt", "limit": 5 })).kind, ActionKind::Read { paths: vec!["C:\\proj\\a.txt".into()] });
         assert_eq!(before("Grep", json!({ "pattern": "x", "path": "C:\\Users\\me\\.ssh" })).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
-        assert_eq!(before("Grep", json!({ "pattern": "x" })).kind, ActionKind::Read { paths: vec![] });
+        assert_eq!(before("Grep", json!({ "pattern": "x" })).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before("Grep", json!({ "pattern": "x", "path": "C:\\Users\\me\\", "glob": ".env*" })).kind, ActionKind::Read { paths: vec!["C:\\Users\\me/.env*".into()] });
         for t in ["Write", "Edit", "MultiEdit"] {
             assert_eq!(before(t, json!({ "file_path": "C:\\proj\\a.txt", "content": "x" })).kind, ActionKind::Write { paths: vec!["C:\\proj\\a.txt".into()] });
         }

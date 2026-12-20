@@ -22,9 +22,10 @@ all your rights, and asks AgentWarden because its settings tell it to. See
   running a program, unknown websites, changes outside the project, disguised
   commands (encoded or hidden), actions of connected tools, actions that do not
   fit the task (with the optional local AI), and attempts on AgentWarden itself.
-- **Protects itself.** Stopping AgentWarden, changing its files or its hook in a
-  tool's settings, or calling its dashboard is always blocked, in every profile
-  and also while Guard mode is paused.
+- **Protects itself.** An action that stops AgentWarden, changes its files or
+  its hook in a tool's settings, or calls its dashboard is blocked in every
+  profile, also while Guard mode is paused, whenever the check recognises it
+  (see "Honest limits").
 - **Keeps a copy of a file before a tool changes or deletes it**, so you can put
   it back, and undo that again.
 - **Looks for hidden instructions** (prompt injection) in what the tool reads:
@@ -33,7 +34,9 @@ all your rights, and asks AgentWarden because its settings tell it to. See
   then on asks you before that session uploads or deletes data, reads secrets,
   changes the system, runs a download or opens unknown sites. You can clear this
   for a session once you have looked.
-- **Records everything** in the audit log, in plain sentences.
+- **Records everything** in the audit log, in plain sentences. Passwords and
+  keys that stand in a command or in your request are replaced by `[hidden]`
+  before anything is recorded or shown.
 
 ## How to use it
 
@@ -66,11 +69,16 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    changed again after the tool's change is left alone unless you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose "block risky actions" instead (see limits).
+   The same choice applies when AgentWarden runs but does not answer a tool
+   within five seconds. When it is back, it tells you how many actions went
+   ahead unchecked.
 
 The light: **red** when something was blocked or hidden instructions were found
 in the last 15 minutes and you have not looked yet; **yellow** when a question
-waits for you, Guard mode is paused, or a protected tool needs attention;
-**green** otherwise.
+waits for you, when actions went unchecked, when something keeps Guard mode
+from working as you set it (your settings could not be read, the hook program
+could not be set up), when Guard mode is paused, or when a protected tool needs
+attention; **green** otherwise.
 
 ## How it works
 
@@ -92,9 +100,14 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   `bash -c`, sub-expressions, here-documents), follows `cd`, and judges each
   command by its program and arguments. The strictest finding decides. Each
   finding has a kind and a size (small, clear, dangerous); a profile says from
-  which size a kind asks or blocks. A table test holds 145 everyday commands that
-  must stay quiet in *casual* and *developer* and 152 risky ones that must be
-  noticed, across Bash, PowerShell and cmd.
+  which size a kind asks or blocks. Table tests (`guard/tests.rs`) hold the
+  everyday commands that must stay quiet in *casual* and *developer*, the risky
+  ones that must be noticed, and the ways around the check that were found and
+  closed, across Bash, PowerShell and cmd.
+- **Files a tool names itself** (Read, Edit, Write, a search) are resolved on
+  disk before they are judged: a link, a junction or a short name (`SSH~1`) that
+  leads to your keys or to AgentWarden's files is judged as that file. A search
+  is judged by the folder it looks through and the file pattern it is given.
 - **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
   async runtime or HTTP library. It reads the tool's message (up to 16 MB),
   reads its token from `<data>\secrets\guard.token`, posts to the daemon and
@@ -102,7 +115,11 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   itself, which the daemon writes at every start (data folder, port, process
   id, AgentWarden's own files). Whatever goes wrong, it prints nothing and
   exits with 0, which every tool reads as "no opinion", so a problem in
-  AgentWarden never makes the AI tool unusable. It is a console program on
+  AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
+  was asking you about an action, or still copying the files it changes, and the
+  answer never came back; nobody said yes to that action. Every action that
+  goes ahead without an answer leaves a line in `guard\offline.jsonl`, which the
+  daemon takes in and reports (`guard.missed`). It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows.
 - **Allow means "no opinion"**: AgentWarden never tells a tool to skip its own
@@ -119,11 +136,20 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **Storage** under the data folder: `guard.json` (settings),
   `guard\state.json` (pause, today's counters), `guard\sessions\<key>\`
   (`session.json`, and `backup\<n>.bin` for the file copies). 200 sessions and
-  200 actions per session are kept.
+  200 actions per session are kept. A copy is on record before the tool goes
+  on; counters are saved within two seconds. Settings that cannot be read are
+  kept as `guard.json.bad`, the standard settings apply, and the light says so.
 - **Copies**: one per file and session, taken before the first change. Never
-  copied: links, files that count as secrets, files over 20 MB, anything beyond
-  500 MB per session; build output and package folders are skipped. Copies are
-  kept for the 20 newest sessions.
+  copied: links, files that count as secrets (also behind a link), files over
+  20 MB, anything beyond 500 MB per session, and folders *inside the project*
+  that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
+  like). Of a deleted folder the first 300 files are copied, the nearest first;
+  if there are more, the folder itself is on the list as "not fully copied".
+  Copies are kept for the 20 newest sessions that have any; when older ones are
+  removed, the audit log says so.
+- **A pause** ends by the clock and by the time the PC has been running,
+  whichever comes first, so a wrong clock cannot stretch it. A saved pause that
+  cannot be right is dropped at the next start.
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
   can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
@@ -133,7 +159,9 @@ API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
-`guard.config`, `guard.backup`, `guard.restore`, `guard.trust`.
+`guard.config` (also for a problem with the settings or the hook program),
+`guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
+went ahead unchecked).
 
 ## Testing
 
@@ -146,8 +174,10 @@ API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
   harmless command passes silently; reading a planted SSH key is refused and the
   model is told why; a planted injection is recorded, the model is warned in its
   next request and the session then asks about an upload; an edit is copied and
-  put back; with the daemon stopped the hook does what "when off" says; and it
-  measures the hook program's own time.
+  put back; with the daemon stopped the hook does what "when off" says and the
+  daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
+  stand-in that stops answering) gets a refusal for the action it was asking
+  about; and it measures the hook program's own time.
 
 ## Honest limits
 
@@ -159,12 +189,35 @@ API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
 - **Commands are read, not run.** The check understands common command forms. A
   command built at run time (from a variable, a file, another program's output)
   can do something the check did not see. Where it can tell that something is
-  hidden (encoded commands, piped downloads) it says so; a script file is judged
-  by its name, not its content.
+  hidden (encoded commands, piped downloads, a command too long to read to the
+  end) it says so; a script file is judged by its name, not its content.
+- **A command is text.** In a command, a path is compared as it is written.
+  A link, a junction or a short name (`SSH~1`) inside a command is not resolved,
+  and a variable the check does not know hides where a path leads (a recursive
+  delete of such a path asks from *developer* on; *casual* allows it). Files a
+  tool names through its own file tools are resolved. The same goes for
+  self-protection: stopping AgentWarden by its name, by a pattern that covers
+  the name, or by its process number is recognised; a name or number worked out
+  while the command runs is not.
+- **Searches.** Searching your home folder, or a folder that holds one of your
+  protected paths, asks. A search inside the project is allowed and can show a
+  `.env` or key file that lies in the project.
+- **Uploads.** Sending a file asks unless the site is on *your* list of trusted
+  sites. Text sent in a request to a well-known developer site (GitHub, npm,
+  PyPI and the like) is not asked about, so data can leave that way.
+- **Work that was never committed** cannot be copied first. `git reset --hard`,
+  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
+  *casual* allows them, as it allows deletes inside the project.
 - **What "when off: block risky" covers.** While the daemon is not running, the
   hook program can only refuse in Claude Code's format. Other tools are allowed
   then, whatever the setting. Nothing is copied or scanned while it is off; what
-  was blocked is recorded when the daemon starts again.
+  was blocked is recorded when the daemon starts again (the first 200 one by
+  one, the rest as a number), together with how many actions went unchecked.
+  If the settings file cannot be read while the daemon is off, the hook
+  program allows.
+- **A busy PC.** If AgentWarden does not answer a tool within five seconds, the
+  action is treated as if AgentWarden were not running. It is counted and shown,
+  but it was not checked.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts
@@ -172,7 +225,17 @@ API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
 - **Copies** cover what an action announces: the file of an edit, the targets of
   `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
   script or a build is copied only if the command names it. At most 300 files of
-  a deleted folder are copied.
+  a deleted folder are copied. Copies are short-lived (the 20 newest sessions
+  with copies, 200 sessions in all): many short or scripted sessions push out
+  older ones. There is no check for free disk space; a copy that fails is
+  listed as "no copy". Copying waits for at most two minutes (files that a
+  cloud folder has to download first can take longer); after that Claude Code
+  is told no, and other tools get a refusal by exit code. Copies are a
+  convenience, not a backup: keep using git, File History or your cloud folder.
+- **What is hidden in the records** is found by patterns (common key shapes,
+  `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
+  in web addresses). A secret in an unusual form stays as typed in the audit
+  log and the session file on this PC.
 - **The project folder** is the folder the tool reports for each action. If a
   tool changes into a sub-folder, files above it count as "outside the project".
 - **Hidden instructions** are found by patterns. New wordings can slip through,

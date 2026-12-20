@@ -90,12 +90,15 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
 }
 
 /// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
+/// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
     let mut own = vec![data.to_path_buf()];
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         own.push(dir);
     }
     own.extend(crate::integrations::managed_paths());
+    let real: Vec<PathBuf> = own.iter().map(|p| backup::real_path(p)).filter(|p| !own.contains(p)).collect();
+    own.extend(real);
     own
 }
 
@@ -106,7 +109,7 @@ fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context 
     let home = tests::home_of(&app.data).unwrap_or_else(home);
     #[cfg(not(test))]
     let home = home();
-    Context { home, own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), tainted, session_files }
+    Context { home: backup::real_path(&home), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files }
 }
 
 /// Called once when the daemon starts: remembers the port, writes the hook program's
@@ -115,16 +118,21 @@ fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context 
 pub fn start(app: &AppRef, port: u16) {
     PORT.store(port, Ordering::Relaxed);
     store::set_started(&app.data);
+    let g = store::of(app);
+    // Without that file no tool's hook finds this daemon: nothing would be checked while
+    // everything looked fine. So it is recorded and shown on the light.
     if let Err(e) = hook_program() {
         eprintln!("Guard mode: the hook program is not ready: {e:#}");
+        g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) }));
     }
-    let g = store::of(app);
     hook::take_in_offline_log(app);
     let app = app.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             g.tick(&app);
+            // What a hook did without an answer (the daemon was busy) is taken in soon.
+            hook::take_in_offline_log(&app);
         }
     });
 }

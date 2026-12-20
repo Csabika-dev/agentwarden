@@ -30,6 +30,8 @@ const QUICK: Duration = Duration::from_secs(2);
 const COPY_SECONDS: u64 = 120;
 /// Text of a tool's output that is scanned (the scanner has its own, smaller limit).
 const MAX_OUTPUT: usize = 2_000_000;
+/// Blocks made while the daemon was off that are recorded one by one; the rest are counted.
+const MAX_OFFLINE_SHOWN: u64 = 200;
 
 /// A question put to the person in AgentWarden, waiting for its hook to come back.
 pub struct Hold {
@@ -97,7 +99,7 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         }
         HookEvent::Prompt { session, cwd, text } => {
             let key = g.touch(app, &tool, &session, cwd.as_deref());
-            g.session(&key, |s| s.task = clip(&text, 500));
+            g.session(&key, |s| s.task = clip(&core::hide_secrets(&text), 500));
             // The local AI (if it is on) works out what this task normally needs.
             crate::localai::expect_in_background(app, &key, &text);
             answer(d.reply(&event, &payload, &Outcome::default()))
@@ -131,6 +133,29 @@ fn fits(exp: &Expectation, action: &Action, findings: &[Finding]) -> bool {
             || (matches!(f.category, Category::UnknownSite | Category::Upload) && exp.sites.iter().any(|s| !s.is_empty() && f.target.to_lowercase().contains(&s.to_lowercase())))
             || (f.category == Category::Install && exp.programs.iter().any(|p| p.eq_ignore_ascii_case(&program)))
     })
+}
+
+/// The same action with its files named as they are on disk: links and the short names
+/// Windows keeps (`SSH~1`) resolved, so another name for a protected file is still that
+/// file. A shell command is text and stays as it is.
+fn on_disk(action: &Action) -> Action {
+    let real = |paths: &[String]| -> Vec<String> {
+        paths.iter().map(|p| {
+            let path = match &action.cwd {
+                Some(cwd) if !p.starts_with('~') => cwd.join(p),
+                _ => std::path::PathBuf::from(p),
+            };
+            if path.is_absolute() { super::backup::real_path(&path).to_string_lossy().into_owned() } else { p.clone() }
+        })
+        .collect()
+    };
+    let kind = match &action.kind {
+        ActionKind::Read { paths } => ActionKind::Read { paths: real(paths) },
+        ActionKind::Write { paths } => ActionKind::Write { paths: real(paths) },
+        ActionKind::Delete { paths } => ActionKind::Delete { paths: real(paths) },
+        _ => return action.clone(),
+    };
+    Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
 }
 
 /// The settings' answer, made stricter (never looser) by a tainted session, the local AI's
@@ -231,7 +256,7 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let cfg = g.config();
     let key = g.touch(app, &action.app, &action.session, action.cwd.as_deref());
     let (tainted, made) = g.session(&key, |s| (s.tainted, s.created())).unwrap_or_default();
-    let (a, why) = decide(app, &key, &action, &cfg, tainted, made);
+    let (a, why) = decide(app, &key, &on_disk(&action), &cfg, tainted, made);
     let self_protect = a.findings.iter().any(|f| f.category == Category::SelfProtect);
     let plan = match a.rule {
         Rule::Allow => Plan::Allow("rules"),
@@ -419,21 +444,46 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
     answer(d.reply(event, payload, &outcome))
 }
 
-/// What the hook program blocked while the daemon was not running (`when_off`:
-/// "block_risky"), kept in `<data>/guard/offline.jsonl`. Recorded now, then removed.
+/// What the hook program did while it had no answer from the daemon, kept in
+/// `<data>/guard/offline.jsonl`: what it blocked (`when_off`: "block_risky"), and a line
+/// for each action that went ahead unchecked. Recorded now, then removed.
 /// Any program of the user can write that file, so it is only ever shown, shortened.
 pub fn take_in_offline_log(app: &AppRef) {
-    let path = app.data.join("guard").join("offline.jsonl");
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let _ = std::fs::remove_file(&path);
-    for line in text.lines().take(200) {
+    let dir = app.data.join("guard");
+    // Taken away first and read then, so a line the hook program adds meanwhile is kept.
+    let taken = dir.join("offline.taken.jsonl");
+    let _ = std::fs::rename(dir.join("offline.jsonl"), &taken);
+    let Ok(text) = std::fs::read_to_string(&taken) else { return };
+    let _ = std::fs::remove_file(&taken);
+    let g = of(app);
+    let (mut blocked, mut off, mut no_answer) = (0u64, 0u64, 0u64);
+    for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let field = |k: &str, n: usize| clip(v.get(k).and_then(Value::as_str).unwrap_or_default(), n);
         let Some(tool) = name(&v, "tool_id", 40) else { continue };
-        app.record(Draft::new("guard", "guard.check", "daemon").resource(field("target", 300)).result("blocked").severity(Severity::Medium).details(json!({
-            "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": "off",
-            "findings": [{ "what": field("what", 200), "target": field("finding_target", 200) }], "at": field("ts", 40),
-        })));
+        match v.get("unchecked").and_then(Value::as_str) {
+            Some("no_answer") => no_answer += 1,
+            Some(_) => off += 1,
+            None => {
+                blocked += 1;
+                if blocked > MAX_OFFLINE_SHOWN {
+                    continue;
+                }
+                let ev = app.record(Draft::new("guard", "guard.check", "daemon").resource(field("target", 300)).result("blocked").severity(Severity::Medium).details(json!({
+                    "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": "off",
+                    "findings": [{ "what": field("what", 200), "target": field("finding_target", 200) }], "at": field("ts", 40),
+                })));
+                // It counts, and turns the light red, like a block made while running.
+                g.note(&ev, "", &[Counted::Blocked]);
+            }
+        }
+    }
+    let more_blocked = blocked.saturating_sub(MAX_OFFLINE_SHOWN);
+    if off + no_answer + more_blocked > 0 {
+        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "more_blocked": more_blocked })));
+    }
+    if off + no_answer > 0 {
+        g.warn("missed");
     }
 }
 
