@@ -250,6 +250,10 @@ fn read_mode(data: &Path) -> (Mode, bool) {
 
 /// Why an update has to wait, as the end of "Waiting for …". None: nothing is going on.
 fn busy_reason(app: &AppRef) -> Option<&'static str> {
+    // [lockdown] The person stopped everything on purpose: nothing restarts by itself.
+    if crate::lockdown::is_on(app) {
+        return Some("lockdown to be ended");
+    }
     // A security test is under way from its first step to its report, not only while its
     // lab sandbox runs.
     if crate::testlab::any_running(app) {
@@ -1300,6 +1304,15 @@ mod tests {
         assert_eq!([minutes(1), minutes(2), minutes(3), minutes(4)], [15, 30, 60, 120]);
         assert_eq!(minutes(8), 24 * 60);
         assert_eq!(download_again_after(u32::MAX), CHECK_EVERY, "never rarer than the daily look");
+    }
+
+    #[tokio::test]
+    async fn an_update_waits_for_lockdown_to_end() {
+        let a = crate::approvals::testutil::app("update-lockdown");
+        crate::lockdown::begin(&a, "user");
+        assert_eq!(busy_reason(&a), Some("lockdown to be ended"));
+        crate::lockdown::end(&a, "user");
+        assert_ne!(busy_reason(&a), Some("lockdown to be ended"));
     }
 
     #[tokio::test]
