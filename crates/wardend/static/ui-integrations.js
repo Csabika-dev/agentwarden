@@ -92,7 +92,7 @@
     for (const el of sections) {
       if (!el.isConnected && el._shown) { sections.delete(el); continue; }
       el._shown = el.isConnected;
-      el.replaceChildren(...body());
+      AW.patch(el, body()); // keeps the focus and an open "Details and limits" in place
     }
   }
 
@@ -127,6 +127,7 @@
       h('div', { class: 'awi-head' },
         h('strong', {}, t.name),
         h('span', { class: 'badge ' + cls }, icon(ic), word),
+        hasHooks(t) && AW.trust ? AW.trust.badge('tool', t.id) : null,
         t.skill ? h('span', { class: 'badge', title: 'Advice for the AI on working safely. It is not a check.' }, icon('file'), 'Safety skill installed') : null,
         h('span', { class: 'spacer' }),
         canProtect(t) ? h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => changeDialog([t], false) }, icon('shield'), t.status === 'off' ? 'Protect' : 'Protect again') : null,
@@ -286,12 +287,12 @@
   function section() {
     const el = h('section', { class: 'card', 'aria-label': 'AI tools on this PC' });
     sections.add(el);
-    el.replaceChildren(...body());
+    AW.patch(el, body());
     load(false);
     return el;
   }
 
-  AW.integrations = { section, refresh: () => load(true), list: () => state.list };
+  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list };
 
   // Until the Protection page exists, the section gets a page of its own so it can be reached.
   setTimeout(() => {

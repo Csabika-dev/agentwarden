@@ -67,7 +67,8 @@ async function load() {
   const changed = raw !== S.raw || !S.loaded;
   S.raw = raw; S.loaded = true;
   // Never re-render in the same task as the request that asked for the data.
-  if (changed) setTimeout(() => { AW.renderChrome(); AW.updateMounted(); }, 0);
+  // The AI tools section draws itself (with a badge per tool), so it is told too.
+  if (changed) setTimeout(() => { AW.renderChrome(); AW.updateMounted(); if (AW.integrations && AW.integrations.repaint) AW.integrations.repaint(); }, 0);
 }
 setInterval(load, 15000);
 load();
@@ -96,7 +97,7 @@ function badge(kind, id) {
   if (!t) return null;
   const [word, ic, cls] = level(t);
   return h('span', { class: `badge tr-badge ${cls}`, title: `Trust: ${scoreText(t)} (${word.toLowerCase()}). ${t.summary || ''}` },
-    icon(ic), t.score == null ? null : String(t.score), word);
+    icon(ic), t.score == null ? word : `${t.score} ${word}`);
 }
 
 function reasonLines(reasons, withRecords) {
@@ -191,7 +192,7 @@ AW.hooks.overviewCards.push(sb => trustCard('sandbox', sb.id));
 AW.registerPage('trust', 'Trust scores', {
   mount(el) {
     el.append(
-      h('div', { class: 'toolbar' }, h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Trust scores'),
+      h('div', { class: 'toolbar' }, h('div', { class: 'stack', style: 'gap:2px' }, h('h1', { style: 'font-size:20px' }, 'Trust scores'),
         h('span', { class: 'muted', style: 'font-size:13px' }, 'How each AI tool, session, sandbox and MCP server has behaved so far, from 0 to 100. AgentWarden works the scores out by itself; nobody sets them by hand.'))),
       h('div', { class: 'callout', style: 'margin-bottom:14px' }, EFFECT),
       AW.slotDiv('trust-list'));
@@ -200,6 +201,7 @@ AW.registerPage('trust', 'Trust scores', {
   update(el) { AW.slot(el, 'trust-list', list()); },
 }, {
   icon: 'shield',
+  order: 30,
   badge() {
     const n = S.list.filter(t => t.level === 'risky').length;
     return n ? h('span', { class: 'badge tr-badge tr-risky', title: `${n} with a risky trust score` }, icon('alert'), String(n)) : null;

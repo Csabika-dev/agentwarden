@@ -154,7 +154,7 @@ function card() {
 // The sidebar has a word for it only when the person turned it on and it cannot work.
 const badge = () => notWorking() ? h('span', { class: 'badge st-partial', style: 'margin-left:auto' }, 'Not working') : null;
 
-AW.registerPage(PAGE, 'Second opinion', page, { icon: 'eye', badge });
+AW.registerPage(PAGE, 'Second opinion', page, { icon: 'eye', badge, order: 50 });
 AW.review = { card };
 load();
 })();

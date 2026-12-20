@@ -73,7 +73,7 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 
 .sidebar { border-right: 1px solid var(--border); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
 .sidebar-head { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 10px; }
-.sidebar-head .label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; }
+.sidebar-head .label, .sidebar-foot .label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; }
 .sb-list { list-style: none; margin: 0; padding: 4px 8px; overflow-y: auto; flex: 1; }
 .sb-item { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 4px 10px; align-items: center; text-align: left; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius); background: none; cursor: pointer; margin-bottom: 2px; }
 .sb-item:hover { background: var(--hover); }
@@ -83,6 +83,7 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 .sb-item .sub { grid-column: 2 / -1; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-empty { padding: 16px 12px; color: var(--faint); font-size: 13px; }
 .sidebar-foot { border-top: 1px solid var(--border); padding: 8px; }
+.sidebar-foot .label { padding: 4px 4px 6px; }
 .nav-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
 .nav-btn:hover, .nav-btn[aria-current="true"] { background: var(--hover); color: var(--text); }
 
@@ -325,10 +326,21 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   #app { grid-template-columns: 1fr; grid-template-rows: 56px auto auto; height: auto; min-height: 100vh; }
   main, .main-scroll { overflow: visible; }
   .term { height: 60vh; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 34vh; }
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+  .sb-list { flex: none; max-height: 30vh; }
+  #navMain, #navViews { display: flex; flex-wrap: wrap; gap: 2px 4px; }
+  #navMain .nav-btn, #navViews .nav-btn { width: auto; }
   .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .sbn { display: none; }
   .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
   .cap-row { grid-template-columns: 1fr; }
+}
+/* A phone: the brand and the stop button need the whole first line, the status pills go below them. */
+@media (max-width: 480px) {
+  #app { grid-template-rows: auto auto auto; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .brand { margin-right: auto; }
+  .pills { order: 3; flex: 1 1 100%; }
+  .btn-stop { padding: 0 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
@@ -341,13 +353,14 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
     <div class="pills" id="pills" aria-label="System status"></div>
     <button type="button" class="btn-stop" id="stopAll"></button>
   </header>
-  <aside class="sidebar" aria-label="Sandboxes">
+  <aside class="sidebar" aria-label="Pages and sandboxes">
     <div class="sidebar-head">
+      <div id="navMain"></div>
       <div class="label" id="sbLabel">Sandboxes</div>
       <button type="button" class="btn btn-primary btn-lg" id="newSb"></button>
     </div>
     <ul class="sb-list" id="sbList" aria-labelledby="sbLabel"></ul>
-    <div class="sidebar-foot"><div id="navViews"></div><button type="button" class="nav-btn" id="navSystem"></button></div>
+    <div class="sidebar-foot"><div class="label" id="navMoreLabel" hidden>In detail</div><div id="navViews" role="group" aria-labelledby="navMoreLabel"></div><button type="button" class="nav-btn" id="navSystem"></button></div>
   </aside>
   <main>
     <div id="offline"></div>
@@ -1198,8 +1211,14 @@ const renderSidebar = gated(() => {
   });
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet. Create one to run an AI agent safely.' : 'Loading sandboxes…'));
   $('#navSystem').setAttribute('aria-current', S.view === 'system' ? 'true' : 'false');
-  patch($('#navViews'), PAGES.map(p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
-    'aria-current': S.view === p.id ? 'true' : 'false', onclick: () => goPage(p.id) }, icon(p.icon), p.label, p.badge ? p.badge() : null)));
+  // "Is everything fine?" first, above the sandboxes; the pages that look closer at one thing below them.
+  const navBtn = p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
+    'aria-current': S.view === p.id ? 'true' : 'false', onclick: () => goPage(p.id) }, icon(p.icon), p.label, p.badge ? p.badge() : null);
+  const sorted = PAGES.slice().sort((a, b) => a.order - b.order);
+  patch($('#navMain'), sorted.filter(p => p.main).map(navBtn));
+  const more = sorted.filter(p => !p.main);
+  $('#navMoreLabel').hidden = !more.length;
+  patch($('#navViews'), more.map(navBtn));
 });
 function agentLabel(sb) {
   const a = sb.agent || {};
@@ -1209,7 +1228,8 @@ function agentLabel(sb) {
 }
 function renderApprovals() {
   const box = $('#approvals');
-  const ids = S.approvals.map(a => a.id).join('|');
+  // With the names: a question can arrive before the list of sandboxes knows its sandbox.
+  const ids = S.approvals.map(a => a.id + '/' + sbName(a.sandbox_id)).join('|');
   if (box.dataset.ids !== ids) {
     box.dataset.ids = ids;
     // Patched in place by approval id, so a new request never replaces the buttons of another one.
@@ -2520,9 +2540,11 @@ const AW = window.AW = {
     events: [],             // (event) => void, called for every live event
     ready: [],              // [feature U] () => void, called once when the list of sandboxes is first known
   },
-  // Adds a page of its own to the sidebar. view: {mount(el), update(el)}; opts.icon, opts.badge() => element | null.
+  // Adds a page of its own to the sidebar. view: {mount(el), update(el)}; opts.icon, opts.badge() => element | null,
+  // opts.main: above the sandboxes (the front door), opts.order: place among the others (lower first).
   registerPage(id, label, view, opts) {
-    if (!PAGES.some(p => p.id === id)) PAGES.push({ id, label, icon: (opts && opts.icon) || 'shield', badge: opts && opts.badge });
+    const o = opts || {};
+    if (!PAGES.some(p => p.id === id)) PAGES.push({ id, label, icon: o.icon || 'shield', badge: o.badge, main: !!o.main, order: Number.isFinite(o.order) ? o.order : 100 });
     VIEWS[id] = view;
     renderChrome();
   },

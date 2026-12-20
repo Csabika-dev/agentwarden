@@ -122,7 +122,15 @@ function updateCard() {
         : h('p', { class: 'muted' }, 'Loading…'));
 }
 
-AW.update = { card: updateCard };
+// For the Protection page: the card only while there is something to decide or to know
+// (a new version, an update under way, one that failed or was refused). Null otherwise.
+function notice() {
+  load(false);
+  const d = st.data;
+  return d && (['available', 'downloading', 'ready', 'installing', 'failed'].includes(d.state) || d.refused) ? updateCard() : null;
+}
+
+AW.update = { card: updateCard, notice };
 
 // Live events: follow an update as it happens instead of waiting for the next poll.
 AW.hooks.events.push(e => { if (e && e.category === 'update') load(true); });

@@ -204,9 +204,9 @@
   }
 
   AW.registerPage('memory', 'Memory', {
-    mount(el) { el.append(h('div', { class: 'stack' }, slotDiv('mem-head'), slotDiv('mem-list', { class: 'stack' }))); load(true); },
+    mount(el) { el.append(h('div', { class: 'stack' }, h('h1', { style: 'font-size:20px' }, 'Memory'), slotDiv('mem-head'), slotDiv('mem-list', { class: 'stack' }))); load(true); },
     update(el) { load(false); slot(el, 'mem-head', head()); slot(el, 'mem-list', entries()); },
-  }, { icon: 'clock' });
+  }, { icon: 'clock', order: 40 });
 
   // A new finding, a false alarm or an import shows up at once on the open page.
   AW.hooks.events.push(ev => { if (ev && ev.category === 'memory') load(true); });

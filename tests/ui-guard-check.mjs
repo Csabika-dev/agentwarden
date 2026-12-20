@@ -120,7 +120,7 @@ await open('fine', { query: '&sandboxes=1', hash: '#protection' });
 check(await js('AW.S.view') === 'protection' && await js('location.hash') === '', 'the link …#protection opens the Protection page');
 await open('fine');
 check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
-check((await js('document.querySelector("#navViews").innerText')).includes('Protection'), 'Protection is in the sidebar');
+check((await js('document.querySelector("#navMain").innerText')).includes('Protection') && !(await js('document.querySelector("#navViews").innerText')).includes('Protection'), 'Protection is in the sidebar, above the sandboxes');
 
 // --- the parts of other engineers, as stand-ins ---------------------------------------------
 await open('blocked', { query: '&parts=1' });
@@ -288,7 +288,8 @@ check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.trusted_si
 
 // A list that cannot be loaded says so instead of disappearing.
 await open('errors');
-check((await text()).includes('Your AI tools could not be loaded'), 'an error loading the AI tools is shown');
+// The text belongs to the AI tools part (ui-integrations.js), or to the page's own stand-in without it.
+check(/AI tools could not be loaded/.test(await text()), 'an error loading the AI tools is shown');
 
 // A pause of one tool says which tool.
 await open('fine');

@@ -1,6 +1,6 @@
 // AgentWarden dashboard: emergency lockdown (event week). Extends the dashboard only through window.AW.
 //
-// window.AW.lockdown = { control(), banner() } for the Protection page:
+// window.AW.lockdown = { control(), banner(), on() } for the Protection page:
 //   control()  the switch: "Lockdown" while it is off, what was stopped and "End lockdown" while
 //              it is on, and "Resume them" for the sandboxes a lockdown left paused. Always an element.
 //   banner()   the notice (lockdown is on, it was lost at the last start, or its file could not be
@@ -8,6 +8,7 @@
 //              in the dashboard is refused while lockdown is on. So banner() returns the notice only
 //              where that was not possible, and null otherwise: placing it is always safe and never
 //              shows it twice.
+//   on()       true or false from the last state loaded, null before the first one.
 // Both are built from the last state this script loaded; it reloads the state every few seconds
 // and on every lockdown event, and then asks the mounted page to update.
 // Every element is built with AW.h (no innerHTML).
@@ -144,7 +145,7 @@ function control() {
   if (!st) return h('div', { class: 'muted' }, 'Loading the lockdown switch…');
   if (st.on) {
     return h('div', { class: 'callout bad' },
-      h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Lockdown is on'),
+      h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'While lockdown is on'),
         h('button', { type: 'button', class: 'btn', onclick: end }, icon('unlock'), 'End lockdown')),
       stepList(),
       h('div', {}, 'Nothing new can be started, resumed or changed until you end lockdown. You can still look at everything, stop a sandbox, and remove protection from a tool.'),
@@ -173,7 +174,7 @@ function mountBanner() {
   patch(slot, notice());
 }
 
-AW.lockdown = { control, banner: () => (AW.$('#lockdownBanner') ? null : notice()) };
+AW.lockdown = { control, banner: () => (AW.$('#lockdownBanner') ? null : notice()), on: () => (st ? !!st.on : null) };
 AW.hooks.events.push(e => { if (e && e.category === 'lockdown') load(); });
 load();
 setInterval(load, 4000);
