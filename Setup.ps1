@@ -335,6 +335,16 @@ if ((Test-Path -LiteralPath $InstallDir) -and -not (Test-Path -LiteralPath $mark
 }
 [void][IO.Directory]::CreateDirectory($InstallDir)
 
+# Port: keep the one of an earlier installation (the AI tools' hooks use it), else 7878 or the next free one.
+if (-not $Port) {
+    $Port = 7878
+    while (-not (Test-PortFree $Port) -and $Port -lt 7900) { $Port++ }
+    if ($Port -ne 7878) { Say "Port 7878 is used by another program; AgentWarden uses port $Port." }
+}
+# Written first: it marks the folder as AgentWarden's, also when this run is interrupted.
+$version = 'unknown'
+Write-Marker 'installing'
+
 $stage = Join-Path $InstallDir '.new'
 $trash = Join-Path $InstallDir '.old'
 foreach ($d in $stage, $trash) { if (-not (Remove-Folder $d)) { Warn "Could not clean up $d; it is retried next time." } }
@@ -359,13 +369,6 @@ if ($Rebuild -or $missing) {
 # Version from the program itself (its file version).
 $version = (Get-Item -LiteralPath (Join-Path $bin 'warden-tray.exe')).VersionInfo.ProductVersion
 if (-not $version) { $version = 'unknown' }
-
-# Port: keep the one of an earlier installation (the AI tools' hooks use it), else 7878 or the next free one.
-if (-not $Port) {
-    $Port = 7878
-    while (-not (Test-PortFree $Port) -and $Port -lt 7900) { $Port++ }
-    if ($Port -ne 7878) { Say "Port 7878 is used by another program; AgentWarden uses port $Port." }
-}
 
 Write-Marker 'installing'
 
