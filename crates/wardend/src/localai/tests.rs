@@ -1,5 +1,5 @@
 //! Tests against a small mock of Ollama's API on a free local port.
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::extract::State as St;
@@ -9,9 +9,13 @@ use super::*;
 
 #[derive(Default)]
 struct Mock {
+    /// The questions (not the loads).
     requests: Mutex<Vec<Value>>,
     /// Answers given up half-way because the caller hung up.
     dropped: AtomicUsize,
+    /// Like Ollama: the first request after a pause loads the model, which takes this long.
+    load_ms: AtomicU64,
+    loaded: AtomicBool,
 }
 
 /// Counts an answer that was still being worked on when its connection closed.
@@ -35,6 +39,14 @@ fn form(kind: &str, extra: Value) -> Value {
 
 /// Answers by the words in the task: SLOW waits 5 s, BROKEN answers nonsense, "yes" has no task.
 async fn chat(St(m): St<Arc<Mock>>, Json(body): Json<Value>) -> Json<Value> {
+    if !m.loaded.load(Ordering::SeqCst) {
+        // Given up with the request, as Ollama does.
+        tokio::time::sleep(Duration::from_millis(m.load_ms.load(Ordering::SeqCst))).await;
+        m.loaded.store(true, Ordering::SeqCst);
+    }
+    if body["messages"].as_array().is_some_and(|x| x.is_empty()) {
+        return Json(json!({ "model": body["model"], "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "load" }));
+    }
     m.requests.lock().unwrap().push(body.clone());
     let task = body["messages"][1]["content"].as_str().unwrap_or("").to_string();
     let mut guard = Unfinished(&m, false);
@@ -73,7 +85,7 @@ fn data_with(enabled: bool, model: &str) -> PathBuf {
 
 async fn ask_for(ai: &LocalAi, data: &Path, key: &str, model: &str, task: &str) -> Option<Expectation> {
     let n = ai.start(data, key);
-    let r = ai.ask(n, model, task).await;
+    let r = ai.ask(key, n, model, task).await;
     ai.finish(key, n, &r);
     ai.expectation(key)
 }
@@ -106,26 +118,24 @@ async fn a_task_gets_a_checked_expectation() {
 }
 
 #[tokio::test]
-async fn the_newest_task_wins() {
+async fn the_newest_task_of_a_session_wins() {
     let (m, port) = mock().await;
     let ai = Arc::new(LocalAi::new(Ollama::at_port(port)));
     let data = data_with(true, "small:latest");
     let first = ai.start(&data, "a");
     let slow = {
         let ai = ai.clone();
-        tokio::spawn(async move { ai.ask(first, "small:latest", "SLOW website").await.err().map(|f| matches!(f, Failure::Replaced)) })
+        tokio::spawn(async move { ai.ask("a", first, "small:latest", "SLOW website").await.err().map(|f| matches!(f, Failure::Replaced)) })
     };
     while m.requests.lock().unwrap().is_empty() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(ai.busy());
     let started = Instant::now();
-    let e = ask_for(&ai, &data, "b", "small:latest", "Make a website").await;
-    assert!(e.is_some());
+    let e = ask_for(&ai, &data, "a", "small:latest", "now deploy it").await;
+    assert!(e.unwrap().summary.starts_with("Publishing"), "the newer task did not count");
     assert!(started.elapsed() < Duration::from_secs(3), "the newer task did not wait for the old one");
     assert_eq!(slow.await.unwrap(), Some(true));
-    // the old session gets no expectation for a task nobody looked at
-    assert_eq!(ai.expectation("a"), None);
     // and Ollama was told to stop: the connection was closed before its answer
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(m.dropped.load(Ordering::SeqCst), 1);
@@ -143,11 +153,15 @@ async fn problems_are_reported_in_plain_words() {
         Err(Failure::Failed(e)) => e,
         _ => panic!("expected a failure"),
     };
-    assert!(error(ai.ask(ai.next_number(), "small:latest", "SLOW").await).contains("took longer than"));
-    assert!(error(ai.ask(ai.next_number(), "small:latest", "BROKEN").await).contains("could not be understood"));
+    async fn preview(ai: &LocalAi, model: &str, task: &str) -> Result<Option<Plan>, Failure> {
+        let n = ai.start(Path::new("unused"), "");
+        ai.ask("", n, model, task).await
+    }
+    assert!(error(preview(&ai, "small:latest", "SLOW").await).contains("took longer than"));
+    assert!(error(preview(&ai, "small:latest", "BROKEN").await).contains("could not be understood"));
     // models on other servers and models that are gone are never asked
-    assert!(error(ai.ask(ai.next_number(), "huge:cloud", "site").await).contains("no longer has the model"));
-    assert!(error(ai.ask(ai.next_number(), "other:7b", "site").await).contains("no longer has the model"));
+    assert!(error(preview(&ai, "huge:cloud", "site").await).contains("no longer has the model"));
+    assert!(error(preview(&ai, "other:7b", "site").await).contains("no longer has the model"));
     // a failed task leaves the session without an expectation
     assert_eq!(ask_for(&ai, &data, "s", "small:latest", "BROKEN").await, None);
     assert!(ai.shared.lock().unwrap().last_error.is_some());
@@ -155,7 +169,7 @@ async fn problems_are_reported_in_plain_words() {
     // nothing listens on this port
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let off = LocalAi::new(Ollama::at_port(closed));
-    assert_eq!(error(off.ask(off.next_number(), "small:latest", "site").await), "Ollama is not running on this PC.");
+    assert_eq!(error(preview(&off, "small:latest", "site").await), "Ollama is not running on this PC.");
     let _ = std::fs::remove_dir_all(&data);
 }
 
@@ -220,4 +234,63 @@ async fn guard_mode_calls() {
     }
     assert!(expectation("k3").is_some());
     let _ = std::fs::remove_dir_all(&app.data);
+}
+
+/// Two AI tool windows, or an agent that starts another AI tool: a task of one session must not
+/// cost another session its expectation. It waits its turn instead.
+#[tokio::test]
+async fn other_sessions_wait_their_turn() {
+    let (m, port) = mock().await;
+    let ai = Arc::new(LocalAi::new(Ollama::at_port(port)));
+    let data = data_with(true, "small:latest");
+    let first = {
+        let (ai, data) = (ai.clone(), data.clone());
+        tokio::spawn(async move { ask_for(&ai, &data, "a", "small:latest", "SLOW website").await })
+    };
+    while m.requests.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let second = ask_for(&ai, &data, "b", "small:latest", "now deploy it").await;
+    assert!(first.await.unwrap().is_some(), "the first session lost its expectation");
+    assert!(second.unwrap().summary.starts_with("Publishing"));
+    assert_eq!(m.dropped.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The session forgotten first is the one unused the longest, not the one started first.
+#[tokio::test]
+async fn sessions_in_use_are_remembered() {
+    let (_m, port) = mock().await;
+    let ai = LocalAi::new(Ollama::at_port(port));
+    let data = data_with(true, "small:latest");
+    assert!(ask_for(&ai, &data, "long", "small:latest", "Make a website").await.is_some());
+    for i in 0..MAX_SESSIONS - 1 {
+        ai.start(&data, &format!("s{i}"));
+    }
+    assert!(ask_for(&ai, &data, "long", "small:latest", "now deploy it").await.is_some());
+    ai.start(&data, "one more");
+    assert!(ai.expectation("long").is_some(), "the session in use was forgotten");
+    assert_eq!(ai.shared.lock().unwrap().sessions.len(), MAX_SESSIONS);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Loading a model can take longer than answering, more so while the PC is busy. A load that
+/// is given up is given up in Ollama too, so a shared limit would never let a slow PC load it.
+#[tokio::test]
+async fn loading_has_a_limit_of_its_own() {
+    let (m, port) = mock().await;
+    m.load_ms.store(600, Ordering::SeqCst);
+    let mut ai = LocalAi::new(Ollama::at_port(port));
+    ai.limit = Duration::from_millis(300);
+    let data = data_with(true, "small:latest");
+    assert!(ask_for(&ai, &data, "s", "small:latest", "Make a website").await.is_some());
+
+    m.loaded.store(false, Ordering::SeqCst);
+    ai.load_limit = Duration::from_millis(300);
+    let n = ai.start(&data, "s");
+    match ai.ask("s", n, "small:latest", "Make a website").await {
+        Err(Failure::Failed(e)) => assert!(e.contains("to load the model"), "{e}"),
+        _ => panic!("a load that takes too long must fail"),
+    }
+    let _ = std::fs::remove_dir_all(&data);
 }

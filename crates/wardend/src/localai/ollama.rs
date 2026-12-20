@@ -56,6 +56,12 @@ impl Ollama {
         Ok(sort_models(&list))
     }
 
+    /// Loads `model` if it is not loaded yet (a chat without messages), with the same settings
+    /// as the questions, so that a question does not load it again.
+    pub async fn load(&self, model: &str) -> Result<(), String> {
+        read_json(self.http.post(format!("{}/api/chat", self.base)).json(&load_body(model))).await.map(drop)
+    }
+
     /// Asks `model` one question and returns its answer, which has the shape of `schema` if the
     /// model behaves: the caller still has to check every value.
     pub async fn ask(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, String> {
@@ -63,6 +69,14 @@ impl Ollama {
         let answer = read_json(self.http.post(format!("{}/api/chat", self.base)).json(&body)).await?;
         parse_answer(&answer)
     }
+}
+
+fn options() -> Value {
+    json!({ "temperature": 0, "num_ctx": CONTEXT_TOKENS, "num_predict": ANSWER_TOKENS })
+}
+
+fn load_body(model: &str) -> Value {
+    json!({ "model": model, "messages": [], "keep_alive": KEEP_ALIVE, "options": options() })
 }
 
 fn request_body(model: &str, system: &str, question: &str, schema: &Value) -> Value {
@@ -73,7 +87,7 @@ fn request_body(model: &str, system: &str, question: &str, schema: &Value) -> Va
         "stream": false,
         "think": false,
         "keep_alive": KEEP_ALIVE,
-        "options": { "temperature": 0, "num_ctx": CONTEXT_TOKENS, "num_predict": ANSWER_TOKENS }
+        "options": options()
     })
 }
 
@@ -159,6 +173,13 @@ mod tests {
         assert_eq!(m.local, ["gemma4:12b", "llama3.2:latest"]);
         assert_eq!(m.online, ["big:latest", "gpt-oss:120b-cloud", "qwen3-coder:cloud"]);
         assert_eq!(sort_models(&json!({})), Models::default());
+    }
+
+    #[test]
+    fn loading_uses_the_settings_of_the_questions() {
+        let (load, ask) = (load_body("m"), request_body("m", "s", "q", &json!({})));
+        assert_eq!(load["messages"], json!([]));
+        assert_eq!((&load["options"], &load["keep_alive"]), (&ask["options"], &ask["keep_alive"]));
     }
 
     #[test]

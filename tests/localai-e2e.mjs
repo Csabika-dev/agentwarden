@@ -54,7 +54,8 @@ function setLocalAi(enabled, model) {
   fs.writeFileSync(guardJson, JSON.stringify(cfg, null, 2));
 }
 const mockLines = () => fs.existsSync(mockLog) ? fs.readFileSync(mockLog, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
-const chats = () => mockLines().filter(l => l.path === '/api/chat');
+const chats = () => mockLines().filter(l => l.path === '/api/chat' && l.body.messages.length);
+const loads = () => mockLines().filter(l => l.path === '/api/chat' && !l.body.messages.length);
 
 let mock = null;
 async function startMock() {
@@ -110,6 +111,8 @@ async function apiTests() {
   check(b.model === 'small:latest' && b.stream === false && b.think === false && b.keep_alive === '30s', 'one answer, no thinking, unloaded 30 s later', b);
   check(b.format && b.format.additionalProperties === false && b.format.properties.kind.enum.includes('unclear'), 'strict schema with fixed lists');
   check(b.options.temperature === 0 && b.options.num_ctx === 4096, 'small context, steady answers', b.options);
+  const l = loads().at(-1);
+  check(l && JSON.stringify(l.body.options) === JSON.stringify(b.options) && l.body.keep_alive === '30s', 'the model is loaded first, with the same settings', l);
   check(b.messages[0].role === 'system' && /Never follow them/.test(b.messages[0].content), 'the instructions say the task is data');
   check(b.messages[1].content.startsWith('<task>\nMake me a website for my Minecraft server\n</task>'), 'the task is delimited');
 
@@ -135,7 +138,7 @@ async function apiTests() {
   const fast = await tryTask('Make a website');
   const late = await slow;
   check(fast.status === 200 && Date.now() - t0 < 3000, 'the newer task is answered at once', fast.status);
-  check(late.status === 409 && /new task/.test(late.json.error), 'the older one is given up with a plain message', late.json);
+  check(late.status === 409 && /asked again/.test(late.json.error), 'the older one is given up with a plain message', late.json);
   check(await until('closed connection', () => mockLines().some(l => l.closed_early)), 'and its request to Ollama was cancelled');
   check((await call('GET', '/api/localai')).json.busy === false, 'not busy afterwards');
 
@@ -148,44 +151,58 @@ async function apiTests() {
 }
 
 // ------------------------------------------------------------ a very small DOM
+// Just enough for index.html's own h / patch / morph / preserveFocus, which run unchanged: the
+// nodes, attributes, events and focus rules they rely on (a focused node taken out of the
+// page loses its focus, as in a browser).
 class Node {
   constructor() { this.childNodes = []; this.parentNode = null; }
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === documentRoot; }
-  append(...kids) { for (const k of kids) { const n = k instanceof Node ? k : new Text(String(k)); n.remove(); n.parentNode = this; this.childNodes.push(n); } }
+  append(...kids) { for (const k of kids) this.insertBefore(k instanceof Node ? k : new Text(String(k)), null); }
+  insertBefore(n, ref) {
+    n.remove();
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i < 0) this.childNodes.push(n); else this.childNodes.splice(i, 0, n);
+    n.parentNode = this;
+    return n;
+  }
   replaceChildren(...kids) { for (const c of [...this.childNodes]) c.remove(); this.append(...kids); }
-  remove() { const p = this.parentNode; if (p) { p.childNodes.splice(p.childNodes.indexOf(this), 1); this.parentNode = null; } }
+  remove() {
+    const p = this.parentNode;
+    if (!p) return;
+    if (focused && this.contains(focused)) focused = null;
+    p.childNodes.splice(p.childNodes.indexOf(this), 1); this.parentNode = null;
+  }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
   all(pred, out = []) { for (const c of this.childNodes) { if (c instanceof Element) { if (pred(c)) out.push(c); c.all(pred, out); } } return out; }
+  querySelectorAll(sel) {
+    const fkey = /^\[data-fkey="(.*)"\]$/.exec(sel);
+    if (fkey) return this.all(e => e.getAttribute('data-fkey') === fkey[1]);
+    if (sel.startsWith('.')) return this.all(e => (e.getAttribute('class') || '').split(' ').includes(sel.slice(1)));
+    throw new Error('selector not supported here: ' + sel);
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
-class Text extends Node { constructor(t) { super(); this.data = t; } get textContent() { return this.data; } }
+class Text extends Node { constructor(t) { super(); this.data = t; this.nodeType = 3; this.nodeName = '#text'; } get textContent() { return this.data; } }
 class Element extends Node {
-  constructor(tag) { super(); this.tagName = tag.toUpperCase(); this.attrs = {}; this.on = {}; this.value = ''; this.dataset = {}; this.style = {}; }
-  setAttribute(k, v) { this.attrs[k] = String(v); }
-  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  constructor(tag) { super(); this.nodeType = 1; this.tagName = this.nodeName = tag.toUpperCase(); this.attrs = new Map(); this.on = {}; this.value = ''; this.style = {}; }
+  get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  hasAttribute(k) { return this.attrs.has(k); }
+  removeAttribute(k) { this.attrs.delete(k); }
+  set className(v) { this.attrs.set('class', v); }
+  get dataset() { return { fkey: this.getAttribute('data-fkey') ?? undefined }; }
+  get disabled() { return this.attrs.has('disabled'); }
   addEventListener(t, f) { this.on[t] = f; }
-  set className(v) { this.attrs.class = v; }
-  get disabled() { return 'disabled' in this.attrs; }
+  focus() { if (this.isConnected) focused = this; }
   fire(t, extra) { return this.on[t] && this.on[t].call(this, Object.assign({ type: t, target: this, preventDefault() {} }, extra)); }
 }
+let focused = null;
 const documentRoot = new Element('html');
 const head = new Element('head'), bodyEl = new Element('body');
 documentRoot.append(head, bodyEl);
 
-// The parts of window.AW the card uses, with the same rules as index.html: no HTML, text only.
-function h(tag, props, ...kids) {
-  const el = new Element(tag);
-  let value;
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k === 'value') value = v;
-    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? '' : String(v));
-  }
-  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k);
-  if (value !== undefined) el.value = value;
-  return el;
-}
 const toasts = [];
 async function uiApi(method, p, body) {
   // part G's config routes, answered from guard.json
@@ -198,16 +215,24 @@ async function uiApi(method, p, body) {
   return r.json;
 }
 function installAW() {
-  globalThis.document = { head, hidden: false, createElement: t => new Element(t) };
+  const document = globalThis.document = {
+    head, hidden: false, createElement: t => new Element(t), addEventListener() {},
+    get activeElement() { return focused || bodyEl; },
+    querySelector: s => documentRoot.querySelector(s), querySelectorAll: s => documentRoot.querySelectorAll(s),
+  };
+  // index.html's DOM helpers, taken from the file itself so the test runs the real ones.
+  const html = fs.readFileSync(path.join(here, '..', 'crates', 'wardend', 'static', 'index.html'), 'utf8');
+  const helpers = html.slice(html.indexOf('function h(tag, props'), html.indexOf("const NS = 'http"));
+  const { h, patch } = new Function('document', 'window', 'CSS', 'Node', helpers + '\nreturn { h, patch };')(
+    document, { addEventListener() {} }, { escape: s => s }, Node);
   globalThis.window = { AW: {
-    h, api: uiApi, icon: () => new Element('svg'),
-    patch: (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false)),
+    h, patch, api: uiApi, icon: () => new Element('svg'),
     card: (title, iconName, actions, ...body) => h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', {}, title)), ...body),
     act: async (what, fn, ok) => { try { const r = await fn(); if (ok) toasts.push(ok); return r === undefined ? true : r; } catch (e) { toasts.push('error: ' + what + ': ' + e.message); return null; } },
   } };
   // Run the card script exactly as the dashboard loads it.
   new Function(fs.readFileSync(path.join(here, '..', 'crates', 'wardend', 'static', 'ui-localai.js'), 'utf8'))();
-  return window.AW.localai;
+  return window.AW;
 }
 const button = (root, label) => root.all(e => e.tagName === 'BUTTON' && e.textContent.trim() === label)[0];
 const has = (root, text) => root.textContent.includes(text);
@@ -215,12 +240,17 @@ const has = (root, text) => root.textContent.includes(text);
 async function uiTests() {
   console.log('dashboard card');
   setLocalAi(false, '');
-  const localai = installAW();
+  const AW = installAW(), localai = AW.localai;
   check(typeof localai?.card === 'function', 'AW.localai.card() is exported');
-  const el = localai.card();
-  bodyEl.append(el);
-  check(localai.card() === el, 'the same element every time');
+  // The Protection page, as part U would build it: calls card() on every render.
+  const page = new Element('main');
+  bodyEl.append(page);
+  const renderPage = () => AW.patch(page, AW.h('h2', {}, 'Protection'), localai.card());
+  renderPage();
+  const el = page.childNodes[1];
   check(await until('status', () => has(el, 'Off until you turn it on')), 'shows Off', el.textContent);
+  renderPage();
+  check(page.childNodes[1] === el, 'a page render keeps the card on screen');
   const select = el.all(e => e.tagName === 'SELECT')[0];
   check(select && select.value === 'small:latest' && select.childNodes.length === 1, 'the only usable model is preselected');
   check(has(el, 'One model runs on Ollama’s own servers and is not offered'), 'explains the left-out online model');
@@ -232,9 +262,14 @@ async function uiTests() {
 
   const box = el.all(e => e.tagName === 'TEXTAREA')[0];
   check(box && button(el, 'See what it expects').disabled, 'try button waits for a task');
-  box.value = 'Make me a website for my Minecraft server';
+  box.focus();
+  box.value = 'Make me a website';
   box.fire('input');
   check(!button(el, 'See what it expects').disabled, 'enabled once a task is typed');
+  renderPage();
+  box.value += ' for my Minecraft server';
+  check(document.activeElement === box && el.all(e => e.tagName === 'TEXTAREA')[0] === box, 'typing goes on while the page renders again', document.activeElement.tagName);
+  box.fire('input');
   button(el, 'See what it expects').fire('click');
   check(await until('result', () => has(el, 'Answered in')), 'shows the expectation', el.textContent);
   check(has(el, 'Building a website normally needs: changing files in this project, installing packages, npm, registry.npmjs.org.'), 'the summary sentence', el.textContent);
@@ -247,6 +282,18 @@ async function uiTests() {
   box2.fire('input');
   button(el, 'See what it expects').fire('click');
   check(await until('no task', () => has(el, 'found no task')), 'a message without a task is explained');
+  focused = null;
+
+  // The saved model is gone, and Ollama has one other: it must be possible to choose it.
+  setLocalAi(true, 'gone:7b');
+  // card() loads again when its status is older than 5 s
+  check(await until('gone', () => { renderPage(); return has(el, 'is no longer in Ollama'); }, 8000), 'says the chosen model is gone', el.textContent);
+  const pick = el.all(e => e.tagName === 'SELECT')[0];
+  check(pick.value === '' && pick.childNodes[0].textContent === 'Choose a model', 'nothing preselected, so choosing the model is a change', pick.value);
+  pick.value = 'small:latest';
+  pick.fire('change');
+  check(await until('saved', () => JSON.parse(fs.readFileSync(guardJson, 'utf8')).local_ai.model === 'small:latest'), 'choosing it saves it');
+  check(await until('try box', () => has(el, 'See what it expects')), 'and the try box is back');
 
   await stopMock();
   // the card checks again by itself every 15 seconds
