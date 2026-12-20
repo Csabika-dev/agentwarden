@@ -13,6 +13,8 @@ mod mcp;
 mod sbcall;
 mod setup;
 mod testlab;
+mod trust;
+mod update;
 mod detect;
 mod gateway;
 mod proxy;
@@ -109,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
     app.record(Draft::new("control", "daemon.start", "daemon").severity(if check.ok { Severity::Info } else { Severity::Critical })
         .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": check.ok, "audit_records": check.records, "audit_problem": check.reason, "data_dir": data })));
     sandbox::load_all(&app);
+    update::start(&app);
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
 
     // Loopback-exemption cache: checked on a blocking thread every 30 s, never

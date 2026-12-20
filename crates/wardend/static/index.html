@@ -364,7 +364,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 // ---------------------------------------------------------------- constants
 const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup', 'guard', 'integration', 'expect'];
+const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup', 'guard', 'integration', 'expect', 'trust', 'update'];
 const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
@@ -2566,5 +2566,7 @@ boot();
 <script src="/ui/integrations.js"></script>
 <script src="/ui/incident.js"></script>
 <script src="/ui/localai.js"></script>
+<script src="/ui/trust.js"></script>
+<script src="/ui/update.js"></script>
 </body>
 </html>
