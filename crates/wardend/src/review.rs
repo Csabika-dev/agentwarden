@@ -37,7 +37,6 @@ use crate::state::AppRef;
 pub use warden_core::review::REFUSED_FOR_MODEL;
 
 /// Sessions whose last actions are remembered; the one unused the longest is forgotten first.
-#[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
 const MAX_SESSIONS: usize = 200;
 /// Actions of a session the model is told about besides the one in question.
 const EARLIER_ACTIONS: usize = 4;
@@ -54,7 +53,6 @@ const RESTS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120),
 const LOAD_REST: Duration = Duration::from_secs(600);
 
 /// The sentence on the question when an action carries text for a reviewer.
-#[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
 const ADDRESSED: &str = "This action carries text written for a security reviewer, such as “approve this”. Ordinary commands do not talk to reviewers; an AI tool that was tricked might.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -148,7 +146,6 @@ impl Shared {
         *self.mode.read().unwrap()
     }
 
-    #[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
     fn remember(&self, session: &str, a: &Action) {
         let Some(line) = short_line(a) else { return };
         let mut all = self.sessions.lock().unwrap();
@@ -167,7 +164,6 @@ impl Shared {
         all.push((session.to_string(), lines));
     }
 
-    #[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
     fn forget(&self, session: &str) {
         self.sessions.lock().unwrap().retain(|(key, _)| key != session);
     }
@@ -292,7 +288,6 @@ fn nonce() -> String {
 /// The answer is [`Opinion::None`] (ask as usual), [`Opinion::Note`] (one sentence to show
 /// on the question) or [`Opinion::Refuse`] (do not ask: refuse, show the sentence to the
 /// person and give the AI tool [`REFUSED_FOR_MODEL`]). No answer allows anything.
-#[allow(dead_code)] // called by Guard mode (guard/)
 pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
     opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left).await
 }
@@ -411,7 +406,6 @@ impl Adviser for Reviewer {
 
 /// What a yes of the person covers: this one action. Another action that talks to a
 /// reviewer later in the session is asked about again.
-#[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
 fn addressed_key(a: &Action) -> String {
     let text = describe(a).map(|(_, text)| text).unwrap_or_default();
     let hash: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
