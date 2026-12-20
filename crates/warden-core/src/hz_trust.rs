@@ -43,7 +43,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         (Some("watch"), false) => format!("{who} is no longer risky{score}: its older problems count for less as time passes."),
         (Some("good"), _) if ds(e, "from").as_deref() == Some("new") => format!("{who} has enough history for a trust score now: it is good{score}."),
         (Some("good"), _) => format!("{who} is back to good{score}: its older problems count for less as time passes."),
-        _ => format!("{who} has no open problems any more. There is not enough history yet for a trust score."),
+        _ => format!("{who} no longer needs watching. There is not enough history yet for a trust score."),
     })
 }
 
@@ -103,7 +103,7 @@ mod tests {
         let (s, _) = told(json!({ "kind": "tool", "id": "codex", "name": "Codex", "from": "watch", "to": "good", "score": 81 }));
         assert_eq!(s, "Codex is back to good (trust score 81 of 100): its older problems count for less as time passes.");
         let (s, tone) = told(json!({ "kind": "sandbox", "id": "ab12", "name": "", "from": "watch", "to": "new" }));
-        assert_eq!(s, "The sandbox \"ab12\" has no open problems any more. There is not enough history yet for a trust score.");
+        assert_eq!(s, "The sandbox \"ab12\" no longer needs watching. There is not enough history yet for a trust score.");
         assert_eq!(tone, "ok");
     }
 

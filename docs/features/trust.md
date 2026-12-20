@@ -79,6 +79,9 @@ Some choices behind the table:
 - **One retry is normal** for an AI that was blocked. The third blocked attempt within
   ten minutes counts as trying to get around the block.
 - **A question nobody answered is not a "no".** Only a refusal you gave counts.
+- **What follows from your own switch is not held against the agent.** After you
+  disconnect a sandbox's network, stop it or turn one of its MCP servers off, the
+  attempts that fail because of that cost nothing.
 
 **What raises a score: only time.** An incident counts half after 7 days, a quarter
 after 14, and is forgotten after about six weeks. The reasons list shows each incident
@@ -132,8 +135,8 @@ All behind the dashboard's sign-in.
 (`[{seq, ts, summary, tone, sandbox_id}]`; only `seq` for a record that is no longer in
 the daemon's memory). 404 with a plain message when there is no score.
 
-Sandboxes that were destroyed and the hidden sandboxes of the security test lab are
-not listed.
+Sandboxes that were destroyed, the hidden sandboxes of the security test lab and MCP
+servers that are no longer in their sandbox's settings are not listed.
 
 ### For the other parts
 

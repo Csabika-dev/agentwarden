@@ -116,14 +116,17 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Sandboxes that are gone and the test lab's own sandboxes have no score to show.
+/// Sandboxes that are gone, the test lab's own sandboxes and MCP servers that are no
+/// longer in their sandbox's settings have no score to show.
 fn shown(app: &AppRef, s: &Subject) -> bool {
-    let sandbox = match s.kind.as_str() {
-        "sandbox" => s.id.as_str(),
-        "mcp" => s.id.split('.').next().unwrap_or(""),
+    let (sandbox, server) = match s.kind.as_str() {
+        "sandbox" => (s.id.as_str(), None),
+        "mcp" => s.id.split_once('.').map(|(sb, server)| (sb, Some(server))).unwrap_or(("", None)),
         _ => return true,
     };
-    app.sandbox(sandbox).is_some() && !crate::testlab::is_lab(sandbox)
+    let Some(sb) = app.sandbox(sandbox).filter(|_| !crate::testlab::is_lab(sandbox)) else { return false };
+    let listed = |server: &str| sb.meta.read().unwrap().ext.mcp.servers.iter().any(|m| m.name == server);
+    server.is_none_or(listed)
 }
 
 /// Works out the level of the given subjects (None: all of them) and records
@@ -429,8 +432,12 @@ mod tests {
     fn destroyed_and_test_lab_sandboxes_have_no_score_to_show() {
         let app = testutil::app("trust-hidden");
         let scores = RwLock::new(Scores::default());
-        testutil::sandbox(&app, "tsb3", Default::default());
-        testutil::sandbox(&app, "tsblab3", Default::default());
+        let with_server = |id: &str| {
+            let sb = testutil::sandbox(&app, id, Default::default());
+            sb.meta.write().unwrap().ext.mcp = serde_json::from_value(json!({ "servers": [{ "name": "files" }] })).unwrap();
+        };
+        with_server("tsb3");
+        with_server("tsblab3");
         crate::testlab::mark_lab_for_test("tsblab3");
         for sb in ["tsb3", "tsblab3", "tsbgone3"] {
             record(&app, "alert", "alert.raised", Some(sb), "ok", Severity::Critical, "analyzer", json!({ "rule": "ransomware_like" }));
@@ -443,6 +450,11 @@ mod tests {
         assert_eq!((&listed[0]["name"], &listed[0]["sandbox"], &listed[0]["sandbox_name"]), (&json!("files"), &json!("tsb3"), &json!("tsb3")));
         assert!(changes(&app).iter().all(|e| e.details["id"].as_str().unwrap().starts_with("tsb3")), "nothing is recorded about the hidden ones");
         assert!(one_json(&app, &scores, &Subject::new("sandbox", "tsblab3")).is_none());
+        // A server name that is not in the sandbox's settings gets no entry either.
+        record(&app, "mcp", "mcp.call", Some("tsb3"), "ok", Severity::Info, "mcp-guard", json!({ "server": "made-up" }));
+        feed(&app, &scores);
+        assert!(one_json(&app, &scores, &Subject::new("mcp", "tsb3.made-up")).is_none());
+        assert_eq!(list_json(&app, &scores).len(), 2);
         assert!(one_json(&app, &scores, &Subject::new("mcp", "tsbgone3.files")).is_none());
     }
 }
