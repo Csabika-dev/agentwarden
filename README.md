@@ -8,8 +8,10 @@ controlled chokepoints, records everything in a tamper-evident audit log, and ha
 security analyst watch the activity and explain (and stop) suspicious behaviour.
 
 > Status: **MVP, Windows-first.** Windows 10/11 (incl. Home) is implemented and tested end to end.
-> Linux and macOS backends are planned behind the same interfaces; this build reports them as
-> unsupported rather than pretending.
+> **Linux** has a namespace sandbox built in this build (no root needed; see
+> [docs/features/linux.md](docs/features/linux.md)). It compiles and its logic is tested on every
+> system, but its end-to-end test runs only on the CI's Ubuntu machine: it is proven once CI has
+> run there. **macOS** is not implemented and reports itself as unsupported rather than pretending.
 
 ## Quick start (Windows)
 
@@ -120,8 +122,8 @@ Crates:
 | Crate | Role |
 |---|---|
 | `warden-core` | Event schema, hash-chained audit log, policy model, pricing, the `Isolator` trait every OS implements |
-| `warden-platform` | OS backends. `windows.rs`: AppContainer, ACL grants, Job Object, process monitor, pipe security, Event Log |
-| `warden-secrets` | DPAPI-encrypted API key storage |
+| `warden-platform` | OS backends. `windows.rs`: AppContainer, ACL grants, Job Object, process monitor, pipe security, Event Log. `linux/`: namespaces, mount tree, Landlock, seccomp, cgroup v2, pty, journald; `warden-sandbox-init` is each Linux sandbox's PID 1 |
+| `warden-secrets` | API key storage: DPAPI-encrypted on Windows, a 0600 file (not encrypted) on Linux and macOS |
 | `wardend` | Daemon: REST + SSE API, dashboard, sandbox lifecycle, proxy, gateway, approvals, fs monitor |
 | `warden-analyzer` | Independent security analyst: deterministic rules + Claude analysis with plain-language explanations |
 | `agent/` | Reference agent (Node, official Anthropic SDK) that talks only through the sandbox pipes; `lab-probe.js` for the test lab |
@@ -134,23 +136,33 @@ API contract: [docs/API.md](docs/API.md).
 
 Shown live in the dashboard (`/api/status`).
 
-| Capability | Windows | Linux | macOS |
+Linux column: built in this build, **proven on CI only once CI runs** (`.github/workflows/ci.yml`,
+Ubuntu 24.04, end-to-end test `crates/warden-platform/tests/linux_sandbox.rs`). Each row is also probed on the
+machine itself and reported in the dashboard with the reason and the fix when it cannot work there.
+
+| Capability | Windows | Linux (built; proven on CI only once CI runs) | macOS |
 |---|---|---|---|
-| Process isolation | **Working** (AppContainer + Job Object) | Planned (namespaces + cgroups / Podman) | Planned (Virtualization.framework) |
-| Filesystem permissions | **Working** (ACL grants) | Planned (bind mounts / Landlock) | Planned |
-| File change monitoring | **Working** | Planned (fanotify / eBPF) | Planned (Endpoint Security) |
-| File *read* monitoring | Not yet (needs ETW/minifilter, admin) | Planned (eBPF) | Planned (ES) |
-| Process start/exit + command lines | **Working** (no admin) | Planned (audit / eBPF) | Planned (ES) |
-| Terminal output capture | **Working** | Planned | Planned |
-| Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Planned (netns + nftables) | Planned (Network Extension) |
-| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Planned | Planned |
-| HTTPS inspection | Metadata only (host, port, bytes, timing); no TLS interception by design | | |
+| Process isolation | **Working** (AppContainer + Job Object) | Built: user, mount, PID, network, IPC, UTS namespaces; agent as your uid with no capabilities, no_new_privs, seccomp. No root. Ubuntu 23.10+ needs a one-time fix for its AppArmor rule on user namespaces (shown with the exact command); until then agents are not started | Unsupported |
+| Filesystem permissions | **Working** (ACL grants) | Built: private read-only mount tree with only system folders and your grants (read-only or read/write), private /tmp; plus Landlock on kernel 5.19+. New or widened grants apply at the next start; revoke unmounts at once | Unsupported |
+| CPU / memory / process limits, pause, kill | **Working** (Job Object) | Built: cgroup v2 in a transient systemd user scope (freeze, kill, memory.max, cpu.max, pids.max at 16 tasks per process). Without a systemd user manager: degraded (signals, no limits), reported as such | Unsupported |
+| File change monitoring | **Working** | Built (inotify) | Unsupported |
+| File *read* monitoring | Not yet (needs ETW/minifilter, admin) | Not in this build (needs fanotify with root) | Unsupported |
+| Process start/exit + command lines | **Working** (no admin) | Built, partial: cgroup.procs and /proc polled every 100 ms (very short processes can be missed; exit codes for the main program only) | Unsupported |
+| Terminal output capture | **Working** | Built (pty) | Unsupported |
+| Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Built: empty network namespace; the only way out is AgentWarden's proxy and gateway over Unix sockets | Unsupported |
+| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Built, no admin: the sandbox's init passes 127.0.0.1:<proxy port> on to the proxy socket | Unsupported |
+| HTTPS inspection | Metadata only (host, port, bytes, timing); no TLS interception by design | Same | |
 | AI API gateway, cost tracking, redaction | **Working** (Anthropic Messages API) | Works (portable) | Works (portable) |
 | Hash-chained audit log, search, export, plain-language report | **Working** | Works (portable) | Works (portable) |
-| OS log integration | **Working** (Windows Event Log, high/critical) | Planned (journald) | Planned (Unified Logging) |
+| OS log integration | **Working** (Windows Event Log, high/critical) | Built (systemd journal, native protocol: `journalctl -t agentwarden`) | Not in this build |
+| API key storage | **Working** (DPAPI, encrypted) | Partial: file readable only by you (0600), **not encrypted** | Same as Linux |
+| Network view (connections per program) | **Working** | Built (/proc/net/tcp, tcp6) | Not in this build |
+| Start at login | Setup.ps1 | Built: `wardend --install-autostart` (systemd user service, or XDG autostart) | Not in this build |
+| MCP servers in their own sandbox | **Working** | Not in this build: refused with a plain message | Not in this build |
+| Tray icon | **Working** | Not in this build (the dashboard runs in any browser) | Not in this build |
 | Independent AI analyst | **Working** rule engine; AI path needs an API key | Works (portable) | Works (portable) |
-| Screen snapshots, clipboard monitoring | Not in this build | | |
-| Hyper-V / Windows Sandbox VM tier | Not in this build (unavailable on Home) | | |
+| Screen snapshots, clipboard monitoring | Not in this build | Unsupported (sandboxes have no display) | |
+| Hyper-V / Windows Sandbox VM tier | Not in this build (unavailable on Home) | No VM tier | |
 
 ## Testing
 
