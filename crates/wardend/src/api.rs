@@ -888,7 +888,8 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/sandboxes/abc/terminate", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::NOT_FOUND);
         assert!(analyzer_may(&Method::GET, "/api/anything"));
         for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/sandboxes/a/pause/x"),
-            (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts")] {
+            (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
+            (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
 
