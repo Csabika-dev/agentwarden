@@ -908,6 +908,8 @@ mod tests {
         for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/lockdown/start"), (Method::POST, "/api/sandboxes/a/pause/x"),
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts")] {
+            (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
+            (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
 
