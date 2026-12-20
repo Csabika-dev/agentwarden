@@ -57,15 +57,16 @@ impl Ollama {
     }
 
     /// Loads `model` if it is not loaded yet (a chat without messages), with the same settings
-    /// as the questions, so that a question does not load it again.
-    pub async fn load(&self, model: &str) -> Result<(), String> {
-        read_json(self.http.post(format!("{}/api/chat", self.base)).json(&load_body(model))).await.map(drop)
+    /// as the questions, so that a question does not load it again. `keep_longer`: see
+    /// `keep_alive` (part V).
+    pub async fn load(&self, model: &str, keep_longer: bool) -> Result<(), String> {
+        read_json(self.http.post(format!("{}/api/chat", self.base)).json(&load_body(model, keep_longer))).await.map(drop)
     }
 
     /// Asks `model` one question and returns its answer, which has the shape of `schema` if the
     /// model behaves: the caller still has to check every value.
-    pub async fn ask(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, String> {
-        let body = request_body(model, system, question, schema);
+    pub async fn ask(&self, model: &str, system: &str, question: &str, schema: &Value, keep_longer: bool) -> Result<Value, String> {
+        let body = request_body(model, system, question, schema, keep_longer);
         let answer = read_json(self.http.post(format!("{}/api/chat", self.base)).json(&body)).await?;
         parse_answer(&answer)
     }
@@ -75,18 +76,18 @@ fn options() -> Value {
     json!({ "temperature": 0, "num_ctx": CONTEXT_TOKENS, "num_predict": ANSWER_TOKENS })
 }
 
-fn load_body(model: &str) -> Value {
-    json!({ "model": model, "messages": [], "keep_alive": KEEP_ALIVE, "options": options() })
+fn load_body(model: &str, keep_longer: bool) -> Value {
+    json!({ "model": model, "messages": [], "keep_alive": keep_alive(keep_longer), "options": options() })
 }
 
-fn request_body(model: &str, system: &str, question: &str, schema: &Value) -> Value {
+fn request_body(model: &str, system: &str, question: &str, schema: &Value, keep_longer: bool) -> Value {
     json!({
         "model": model,
         "messages": [{ "role": "system", "content": system }, { "role": "user", "content": question }],
         "format": schema,
         "stream": false,
         "think": false,
-        "keep_alive": KEEP_ALIVE,
+        "keep_alive": keep_alive(keep_longer),
         "options": options()
     })
 }
@@ -156,10 +157,17 @@ async fn read_json(req: reqwest::RequestBuilder) -> Result<Value, String> {
 // ---- Second opinion (part V, `crate::review`) -------------------------------------------
 
 /// Loading the model takes longer than an AI tool's hook can wait, and one question to the
-/// person is often followed by the next within minutes. So after a second opinion the model
-/// stays in memory this long instead of `KEEP_ALIVE`. Only while the person has Second
-/// opinion turned on; the page where they turn it on says so.
+/// person is often followed by the next within minutes. So while the person has Second
+/// opinion turned on, the model stays in memory this long instead of `KEEP_ALIVE`; the page
+/// where they turn it on says so.
 const KEEP_FOR_REVIEW: &str = "5m";
+
+/// How long Ollama keeps the model after a request. Ollama goes by the last request, so
+/// while Second opinion is on every request asks for the longer time (`keep_longer`), the
+/// local AI's own included: one with the short time would unload the model early.
+fn keep_alive(keep_longer: bool) -> &'static str {
+    if keep_longer { KEEP_FOR_REVIEW } else { KEEP_ALIVE }
+}
 
 impl Ollama {
     /// Whether `model` is in memory right now with the settings of the questions, so that a
@@ -169,23 +177,13 @@ impl Ollama {
         Ok(is_loaded(&list, model))
     }
 
-    /// `load`, keeping the model for the next second opinion.
-    pub async fn load_for_review(&self, model: &str) -> Result<(), String> {
-        let body = kept_for_review(load_body(model));
-        read_json(self.http.post(format!("{}/api/chat", self.base)).json(&body)).await.map(drop)
-    }
-
-    /// `ask`, keeping the model for the next second opinion.
-    pub async fn ask_for_review(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, String> {
-        let body = kept_for_review(request_body(model, system, question, schema));
+    /// `ask` for a second opinion, which tells two failures apart. The outer error: Ollama
+    /// did not answer. The inner one: it did, with nothing that can be used.
+    pub async fn ask_for_review(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Result<Value, String>, String> {
+        let body = request_body(model, system, question, schema, true);
         let answer = read_json(self.http.post(format!("{}/api/chat", self.base)).json(&body)).await?;
-        parse_answer(&answer)
+        Ok(parse_answer(&answer))
     }
-}
-
-fn kept_for_review(mut body: Value) -> Value {
-    body["keep_alive"] = json!(KEEP_FOR_REVIEW);
-    body
 }
 
 fn is_loaded(list: &Value, model: &str) -> bool {
@@ -223,7 +221,7 @@ mod tests {
 
     #[test]
     fn loading_uses_the_settings_of_the_questions() {
-        let (load, ask) = (load_body("m"), request_body("m", "s", "q", &json!({})));
+        let (load, ask) = (load_body("m", false), request_body("m", "s", "q", &json!({}), false));
         assert_eq!(load["messages"], json!([]));
         assert_eq!((&load["options"], &load["keep_alive"]), (&ask["options"], &ask["keep_alive"]));
     }
@@ -261,12 +259,14 @@ mod tests {
     }
 
     #[test]
-    fn a_second_opinion_keeps_the_model_longer_and_changes_nothing_else() {
-        let ask = request_body("gemma4:12b", "s", "q", &json!({ "type": "object" }));
-        let kept = kept_for_review(ask.clone());
+    fn keeping_the_model_longer_changes_nothing_else() {
+        let schema = json!({ "type": "object" });
+        let (ask, kept) = (request_body("gemma4:12b", "s", "q", &schema, false), request_body("gemma4:12b", "s", "q", &schema, true));
         assert_eq!((&ask["keep_alive"], &kept["keep_alive"]), (&json!("30s"), &json!("5m")));
         // The same settings, or Ollama would load the model again for the other kind of question.
         assert_eq!((&kept["options"], &kept["messages"], &kept["format"], &kept["think"]), (&ask["options"], &ask["messages"], &ask["format"], &ask["think"]));
-        assert_eq!(kept_for_review(load_body("gemma4:12b"))["options"], ask["options"]);
+        let (load, kept) = (load_body("gemma4:12b", false), load_body("gemma4:12b", true));
+        assert_eq!((&load["keep_alive"], &kept["keep_alive"], &kept["options"]), (&json!("30s"), &json!("5m"), &ask["options"]));
     }
+
 }

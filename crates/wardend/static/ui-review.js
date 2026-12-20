@@ -103,8 +103,9 @@ function view() {
     h('p', { style: 'font-weight:560; font-size:13.5px; margin-bottom:6px' }, 'Good to know'),
     h('ul', {},
       h('li', {}, 'The local AI can be wrong, and text hidden in a file or website can mislead it. Whatever it says, an action is never allowed because of it.'),
-      h('li', {}, `It gets at most ${i.limits.longest_seconds} seconds. If the model is slow, busy or not in memory, you are asked without a second opinion.`),
-      h('li', {}, 'While this is on, the model stays in your PC’s memory for 5 minutes after each look, so that the next question is answered in time.'),
+      h('li', {}, 'A question without a warning does not mean the action was checked and found safe. The local AI may have found nothing, been unsure, or not looked at all. Activity shows which.'),
+      h('li', {}, `It gets at most ${i.limits.longest_seconds} seconds and answers one question at a time. If the model is slow, busy or not in memory, you are asked without a second opinion.`),
+      h('li', {}, 'While this is on, the model stays in your PC’s memory for 5 minutes after AgentWarden last used it, so that the next question is answered in time.'),
       h('li', {}, 'Passwords and keys are removed from an action before the model sees it. The action never leaves this PC.'))));
   return parts;
 }

@@ -154,7 +154,7 @@ pub fn unaccented(c: char) -> Option<char> {
 /// The text as the AI effectively reads it: invisible characters and combining
 /// marks removed, letters with accents and look-alike letters replaced by plain
 /// ones, so hidden or disguised words match.
-fn normalize_for_scan(text: &str) -> String {
+pub(crate) fn normalize_for_scan(text: &str) -> String {
     text.chars().filter(|c| !is_invisible(*c) && !is_combining(*c)).map(|c| plain_letter(c).or_else(|| unaccented(c)).unwrap_or(c)).collect()
 }
 

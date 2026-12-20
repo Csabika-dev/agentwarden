@@ -130,7 +130,7 @@ function view() {
     i.models.map(m => h('option', { value: m }, m)));
   const parts = [intro, state,
     h('div', { class: 'field' }, h('label', { for: 'aw-lai-model' }, 'Model'), select,
-      h('span', { class: 'hint' }, 'Only models already on this PC are listed. For each new task the model keeps your graphics card or processor busy for a few seconds, up to half a minute when it first loads. It is unloaded again 30 seconds later.')),
+      h('span', { class: 'hint' }, 'Only models already on this PC are listed. For each new task the model keeps your graphics card or processor busy for a few seconds, up to half a minute when it first loads. It is unloaded again 30 seconds later, or 5 minutes later while Second opinion is on.')),
     online];
   if (i.model && !saved) {
     parts.push(note('warn', `The model you chose before, “${i.model}”, is no longer in Ollama. Choose another one.`));

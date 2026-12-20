@@ -148,16 +148,11 @@ impl LocalAi {
         // The time limits start with the turn: waiting for another session is not Ollama being slow.
         let work = async {
             let _turn = self.turn.lock().await;
-            // Checked every time: the list may have changed since the user chose the model.
-            let models = self.ollama.models().await?;
-            if !models.local.iter().any(|m| m == model) {
-                return Err(format!("Ollama no longer has the model “{model}” on this PC. Choose another one."));
-            }
-            let too_slow = format!("Ollama took longer than {} seconds to load the model. A smaller model loads faster.", self.load_limit.as_secs());
-            within(self.load_limit, self.ollama.load(model), too_slow).await?;
+            let keep_longer = self.second_opinion_is_on();
+            self.ready(model, keep_longer).await?;
             let q = Question::new(&redacted(task));
             let too_slow = format!("The model took longer than {} seconds to answer.", self.limit.as_secs());
-            let answer = within(self.limit, self.ollama.ask(model, &q.system, &q.text, &q.schema), too_slow).await?;
+            let answer = within(self.limit, self.ollama.ask(model, &q.system, &q.text, &q.schema, keep_longer), too_slow).await?;
             q.check(&answer)
         };
         tokio::select! {
@@ -165,6 +160,18 @@ impl LocalAi {
             _ = bell.wait_for(|_| self.replaced(session_key, number)) => Err(Failure::Replaced),
             r = work => r.map_err(Failure::Failed),
         }
+    }
+
+    /// Makes sure Ollama still has the model and loads it if it is not in memory. For the
+    /// one whose turn it is.
+    async fn ready(&self, model: &str, keep_longer: bool) -> Result<(), String> {
+        // Checked every time: the list may have changed since the user chose the model.
+        let models = self.ollama.models().await?;
+        if !models.local.iter().any(|m| m == model) {
+            return Err(format!("Ollama no longer has the model “{model}” on this PC. Choose another one."));
+        }
+        let too_slow = format!("Ollama took longer than {} seconds to load the model. A smaller model loads faster.", self.load_limit.as_secs());
+        within(self.load_limit, self.ollama.load(model, keep_longer), too_slow).await
     }
 
     /// Stores the answer for a session; returns the session's expectation if it changed.
@@ -326,8 +333,8 @@ async fn try_task(State(app): State<AppRef>, Extension(c): Extension<Caller>, Js
 // ---- Second opinion (part V, `crate::review`) -------------------------------------------
 // A second kind of question through the same client and the same turn: "is this action,
 // which the person is about to be asked about, harmful or out of place?". It belongs to no
-// session and replaces nothing. The caller sets the time limit by dropping the future, which
-// closes the connection and so tells Ollama to stop.
+// session and replaces nothing. When its time is up the request is dropped, which closes
+// the connection and so tells Ollama to stop.
 
 /// Longest wait for a turn: enough for another session's answer from a loaded model to
 /// finish, not long enough to hold up the question to the person.
@@ -337,8 +344,13 @@ const TURN_WAIT: Duration = Duration::from_secs(3);
 pub(crate) enum NoAnswer {
     /// The model is not in memory, and loading it takes far longer than a hook can wait.
     NotLoaded,
-    /// Another question is with Ollama.
+    /// Another question is with Ollama: the local AI answers one at a time.
     Busy,
+    /// The model had the whole time and did not answer within it.
+    TooSlow,
+    /// The model answered with nothing that can be used; why, in a plain sentence.
+    Unusable(String),
+    /// Ollama could not be asked; why, in a plain sentence.
     Failed(String),
 }
 
@@ -348,27 +360,48 @@ pub(crate) fn shared() -> &'static LocalAi {
 }
 
 impl LocalAi {
-    pub(crate) async fn second_question(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, NoAnswer> {
+    /// While the person has Second opinion turned on, the local AI's own requests keep the
+    /// model in memory longer too (see `ollama::keep_alive`).
+    fn second_opinion_is_on(&self) -> bool {
+        let data = self.shared.lock().unwrap().data.clone();
+        data.is_some_and(|data| crate::review::is_on(&data))
+    }
+
+    /// Asks one second-opinion question, with `limit` for all of it: the look whether the
+    /// model is in memory, the wait for a turn and the answer.
+    pub(crate) async fn second_question(&self, model: &str, system: &str, question: &str, schema: &Value, limit: Duration) -> Result<Value, NoAnswer> {
+        let end = tokio::time::Instant::now() + limit;
         // Asked first, and without a turn: while another session's task loads the model, the
         // answer is "not loaded" at once instead of a wait that ends the same way.
-        if !self.ollama.loaded(model).await.map_err(NoAnswer::Failed)? {
+        let loaded = tokio::time::timeout_at(end, self.ollama.loaded(model)).await.unwrap_or_else(|_| Err("Ollama did not answer.".into()));
+        if !loaded.map_err(NoAnswer::Failed)? {
             return Err(NoAnswer::NotLoaded);
         }
-        let _turn = tokio::time::timeout(TURN_WAIT, self.turn.lock()).await.map_err(|_| NoAnswer::Busy)?;
-        self.ollama.ask_for_review(model, system, question, schema).await.map_err(NoAnswer::Failed)
+        let (_turn, waited) = match self.turn.try_lock() {
+            Ok(turn) => (turn, false),
+            Err(_) => (tokio::time::timeout_at(end.min(tokio::time::Instant::now() + TURN_WAIT), self.turn.lock()).await.map_err(|_| NoAnswer::Busy)?, true),
+        };
+        match tokio::time::timeout_at(end, self.ollama.ask_for_review(model, system, question, schema)).await {
+            Ok(answer) => answer.map_err(NoAnswer::Failed)?.map_err(NoAnswer::Unusable),
+            // After a wait for the turn the model had only part of the time, which says
+            // nothing about how fast it is.
+            Err(_) => Err(if waited { NoAnswer::Busy } else { NoAnswer::TooSlow }),
+        }
     }
 
     /// Loads the model, so that the next second-opinion question finds it in memory. Only
-    /// one of these runs at a time, and it takes its turn like every question.
-    pub(crate) async fn warm_up(&self, model: &str) {
+    /// one of these runs at a time (a call during another returns at once), and it takes
+    /// its turn like every question.
+    pub(crate) async fn warm_up(&self, model: &str) -> Result<(), String> {
         if self.warming.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
-        let _turn = self.turn.lock().await;
-        if self.ollama.models().await.is_ok_and(|m| m.local.iter().any(|x| x == model)) {
-            let _ = tokio::time::timeout(self.load_limit, self.ollama.load_for_review(model)).await;
-        }
+        let loaded = {
+            let _turn = self.turn.lock().await;
+            self.ready(model, true).await
+        };
         self.warming.store(false, std::sync::atomic::Ordering::SeqCst);
+        loaded
     }
 
     #[cfg(test)]

@@ -16,6 +16,8 @@ pub(crate) struct Mock {
     /// Like Ollama: the first request after a pause loads the model, which takes this long.
     pub(crate) load_ms: AtomicU64,
     pub(crate) loaded: AtomicBool,
+    /// How long each request asked Ollama to keep the model, loads included (part V).
+    pub(crate) keeps: Mutex<Vec<Value>>,
 }
 
 /// Counts an answer that was still being worked on when its connection closed.
@@ -39,6 +41,7 @@ fn form(kind: &str, extra: Value) -> Value {
 
 /// Answers by the words in the task: SLOW waits 5 s, BROKEN answers nonsense, "yes" has no task.
 async fn chat(St(m): St<Arc<Mock>>, Json(body): Json<Value>) -> Json<Value> {
+    m.keeps.lock().unwrap().push(body["keep_alive"].clone());
     if !m.loaded.load(Ordering::SeqCst) {
         // Given up with the request, as Ollama does.
         tokio::time::sleep(Duration::from_millis(m.load_ms.load(Ordering::SeqCst))).await;
@@ -85,7 +88,7 @@ fn data_with(enabled: bool, model: &str) -> PathBuf {
     d
 }
 
-async fn ask_for(ai: &LocalAi, data: &Path, key: &str, model: &str, task: &str) -> Option<Expectation> {
+pub(crate) async fn ask_for(ai: &LocalAi, data: &Path, key: &str, model: &str, task: &str) -> Option<Expectation> {
     let n = ai.start(data, key);
     let r = ai.ask(key, n, model, task).await;
     ai.finish(key, n, &r);

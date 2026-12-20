@@ -78,7 +78,7 @@ First `POST /api/chat` with no messages, which only loads the model if it is not
 - `stream: false` and `think: false`;
 - `format`: a strict JSON schema (`additionalProperties: false`, every field required);
 - `options: {temperature: 0, num_ctx: 4096, num_predict: 400}`;
-- `keep_alive: "30s"`.
+- `keep_alive: "30s"`, or `"5m"` while the person has [Second opinion](second-opinion.md) turned on (Ollama goes by the last request, so a shorter time here would undo the longer one there).
 
 The task is untrusted. Pasted text in it may contain orders for the model, and the model can be wrong. So:
 
