@@ -14,8 +14,9 @@
 //      gets a one-word text answer.
 // Streaming (SSE) and non-streaming replies, POST /v1/messages/count_tokens and GET /v1/models
 // are supported. Every request is appended to --log as one JSON line (method, path, query,
-// anthropic-beta, model, stream, tool names, whether a tool result was present) so a test can
-// check what really reached the "provider".
+// anthropic-beta, model, stream, tool names, whether a tool result was present, and `blocks`:
+// the conversation's content blocks in order, each marked when its text holds an AgentWarden
+// notice) so a test can check what really reached the "provider".
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -58,6 +59,24 @@ function toolResults(body) {
       const t = typeof c.content === 'string' ? c.content
         : Array.isArray(c.content) ? c.content.map(x => (x && x.type === 'text' ? x.text : '')).join('') : '';
       out[i] = { text: t, isError: !!c.is_error };
+    }
+  }
+  return out;
+}
+
+const NOTICE = 'AgentWarden security notice';
+/** The conversation's content blocks in order: role, type, tool_use_id, and whether it carries a notice. */
+function blocksOf(body) {
+  const out = [];
+  for (const m of body.messages || []) {
+    const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : (m.content || []);
+    for (const c of content) {
+      if (!c) continue;
+      const text = c.type === 'text' ? c.text : c.type === 'tool_result' ? (typeof c.content === 'string' ? c.content : (c.content || []).map(x => (x && x.text) || '').join('')) : '';
+      const b = { role: m.role, type: c.type };
+      if (c.tool_use_id || c.id) b.id = c.tool_use_id || c.id;
+      if (String(text || '').includes(NOTICE)) { b.notice = true; b.text = String(text).slice(0, 600); }
+      out.push(b);
     }
   }
   return out;
@@ -146,7 +165,7 @@ const server = http.createServer((req, res) => {
       tools: (body.tools || []).map(t => t && (t.name || t.type)), tool_types: (body.tools || []).map(t => t && t.type).filter(Boolean),
       has_tool_result: toolResults(body).length > 0, max_tokens: body.max_tokens ?? null,
       thinking: body.thinking ?? null, output_config: body.output_config ?? null,
-      top_keys: Object.keys(body),
+      top_keys: Object.keys(body), blocks: blocksOf(body),
     };
     if (req.method === 'POST' && url.pathname === '/v1/messages/count_tokens') {
       log({ ...entry, reply: 'count_tokens' });
