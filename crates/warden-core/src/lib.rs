@@ -10,6 +10,7 @@
 //! - `lockdown`: the emergency stop's file and what may still run while it is on
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
 //! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
+//! - `memory`: what security memory keeps about places where hidden instructions were found
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -42,6 +43,7 @@ pub mod hz_auditcheck;
 pub mod inject;
 pub mod lockdown;
 pub mod netwatch;
+pub mod memory;
 pub mod platform;
 pub mod policy;
 pub mod pricing;
