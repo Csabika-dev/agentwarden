@@ -700,6 +700,13 @@ mod tests {
 
     #[test]
     fn the_probe_names_a_reason_or_works() {
+        // Unit tests run from target/<profile>/deps; the helper is built one folder up.
+        let built = std::env::current_exe().unwrap().parent().and_then(|d| d.parent()).map(|d| d.join("warden-sandbox-init"));
+        if let Some(h) = built.filter(|h| h.is_file()) {
+            std::env::set_var("WARDEN_SANDBOX_INIT_EXE", h);
+        } else if std::env::var_os("AGENTWARDEN_CI_REQUIRE_SANDBOX").is_some() {
+            panic!("the sandbox helper was not built next to the tests");
+        }
         let p = Probe::run(true);
         // On CI the namespaces must work (the workflow switches the AppArmor restriction off).
         if std::env::var_os("AGENTWARDEN_CI_REQUIRE_SANDBOX").is_some() {
