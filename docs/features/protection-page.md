@@ -1,0 +1,134 @@
+# Protection page
+
+The page a person sees first: is AgentWarden watching my AI tools, does anything need me,
+and what did the tools do. It belongs to Guard mode (see `docs/dev/EVENT-BRIEF.md`).
+
+## What it does
+
+From top to bottom:
+
+- **The light.** One picture and one sentence: *Protection is on* (green shield), *Something is
+  waiting for you* (yellow triangle), *Something needs a look* (red square with a cross),
+  *Protection is paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed).
+  Each state has its own shape and words, so it does not depend on colour. Below it: what was
+  checked, asked and blocked today, and the latest event with a link to its session.
+  Buttons: *Answer the question* (moves the focus to the waiting question in the bar at the
+  top), *Mark as seen* (red light), *Pause* and *Turn protection back on*.
+- **Needs your decision.** Sessions that read something with hidden instructions for the AI
+  ("See what it read", "It is harmless"), and AI tools whose protection stopped working.
+  Questions that wait for an answer stay in the approval bar above every page, so they are
+  answered in one place.
+- **Your AI tools.** Drawn by the integrations part (`AW.integrations.section()`). Until that part
+  is there, a plain read-only list of the tools and their status.
+- **Recent sessions.** The last five (all on request): tool, project, the task, when, what was
+  blocked, warnings, questions. Buttons: *Undo changes (n)*, *Open the report* (when there was a
+  block or a warning and the incident part is there), *Show details*.
+- **How careful should AgentWarden be?** Three cards from the service's profiles (with "My own
+  rules" as a fourth when there are some). Choosing a card saves it. *Adjust the rules* opens a
+  form: Allow / Ask me / Block for each kind of action (turning AgentWarden off is always
+  blocked), trusted websites, extra files to protect, trusted programs, looking for hidden
+  instructions, backups before changes, and what happens when AgentWarden is not running.
+  Changing a rule says that saving switches to your own rules.
+- **Local AI** (`AW.localai.card()`), when that part is there.
+- **What this can and cannot do.** Guard mode is not a wall; for work you do not trust, use a
+  sandbox (button).
+
+A session opens in place of the overview (*Back to Protection* returns, with the focus where it
+was):
+
+- the session: tool, folder, what was asked, what the local AI expected, times, counts;
+- **Files it changed**, grouped per file, the most recent first, the first 50 (all on request).
+  Each file: *Remove* (created), *Put back* (changed), *Bring back* (deleted), or why it cannot
+  be undone. A file changed several times lists its changes, each with its own Put back. *Undo
+  everything* says what it will do before it does it. Files the service skipped are listed with
+  the reason, and *Undo these too* sends `force: true` after a second question;
+- **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
+  (the last 200 actions).
+
+The pause dialog offers 15 minutes, 1 hour or 8 hours, shows the end time of each, and (with
+more than one protected tool) which tool. The confirm button says the end time.
+
+## How to use it
+
+Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
+on the newest sandbox, and *Protection* is in the sidebar above *Settings*. A link that ends in
+`#protection` (for example `/auth?t=<token>#protection` from the tray or setup) always opens it;
+the browser keeps the `#protection` through the sign-in redirect.
+
+The sidebar entry shows a word next to the name when the light is not green: *Look*, *Waiting*
+or *Paused*.
+
+## How it works
+
+`crates/wardend/static/ui-guard.js`, through `window.AW` only:
+
+- `AW.registerPage('protection', 'Protection', view, { badge })`.
+- Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
+  sidebar word), and every 60 s if the service has no such route. Sessions are fetched again
+  only when the state changed, or on a `guard` / `integration` / `approval` event (at most every
+  2 s). It stops after a 401, like the rest of the dashboard.
+- Routes used: everything under `/api/guard/...` and `GET /api/integrations` from the event brief.
+  A route that answers 404 hides its part of the page; other errors are shown in place with the
+  service's message, and the last good data stays.
+- Settings are saved as "read the stored config, change my fields, PUT it", so settings changed
+  elsewhere (the local AI model) are kept.
+- The *Adjust the rules* form is built once per stored version and never rebuilt while it has
+  unsaved changes, so polling cannot touch what someone is typing.
+- `AW.hooks.approvalKinds.guard` draws a question from a protected tool: "Claude Code in webshop
+  wants to …" (from `tool_name`, else the session). The full command is shown.
+- `AW.guard.openSession(key)` lets other parts (incident report, notifications) open a session.
+- Everything from the service is shown as text. Characters that reverse text direction are
+  replaced by `�`, so `evil‮gpj.exe` cannot pass as `evilexe.jpg`.
+
+Two small edits to `index.html`, marked `[feature U]`: a hook `AW.hooks.ready` (runs once when
+the sandbox list is first known, so the start page can be chosen without a flash of another
+page), and the toast after "Always allow" on a guard question no longer says "for this sandbox".
+
+### What other parts need to know
+
+- `AW.integrations.section()` and `AW.localai.card()` are called on every update of the page,
+  like the Overview cards: return a new element drawn from your own state, or always the same
+  element (it is then left alone). An element whose inputs hold state of their own is replaced
+  on the next update unless it is focused.
+- A guard question in `/api/approvals` should have `kind: "guard"`, and `tool_name` and
+  `session` (the session key) if possible. Without `kind: "guard"` the general card shows the
+  session key where a sandbox name would be.
+- `restored` of a change is read as true or false; the answer of `restore` may give
+  `restored` as a number or as a list.
+
+## Testing
+
+```
+node tests/ui-mock.mjs 7895
+node tests/ui-guard-check.mjs --port 7895 --out %TEMP%\aw-ui-check
+```
+
+`tests/ui-mock.mjs` serves the real `index.html` and `ui-*.js` and answers the brief's routes in
+these states: `first` (nothing protected), `fine`, `decision` (a waiting question), `blocked`,
+`injection` (also a tool that needs attention), `paused`, `many` (10 sessions, 154 changes, 200
+actions), `long` (very long names, paths and commands, a file name with a reversing character),
+`errors` (every route answers 500) and `bare` (no Guard mode routes at all). `&parts=1` adds
+stand-ins for the integrations, local AI and incident parts; `&sandboxes=1` adds a sandbox. It is
+test data and is never used by the product.
+
+`tests/ui-guard-check.mjs` drives headless Microsoft Edge (no window): every state at 1280, 900
+and 390 pixels in light and dark (checks the headline, no script errors, nothing wider than the
+screen, and saves a screenshot), the start page rules, the stand-ins, pause / resume / seen /
+trust, undo of one file, skipped files and *Undo these too*, undo everything, profiles and own
+rules, and keyboard only (reach and answer the question, open and close the pause dialog with
+Escape, open a session and go back, choose a profile with the arrow keys). With
+`--token <api token>` it opens the real service instead and checks the page there.
+
+## Limits
+
+- Built against the contract and a mock: the real Guard mode API was not written yet. Field
+  names follow the event brief; anything the brief leaves open (`decided_by` values, the shape of
+  `restored`) is read carefully but may need a small change once the real API exists.
+- Against the real service of this branch only the first state can be seen: its
+  `/api/guard/state` is a stub and the other routes are missing, so the page shows *Nothing is
+  protected yet* and hides the rest.
+- The file list shows what the AI tool announced. A program it started can change other files
+  without AgentWarden knowing; the page says so.
+- Grouping changes per file uses the path without regard to case (Windows). Undo of a file goes
+  back to before the first change of the session; earlier versions are under "Show its changes".
+- Times are shown in the browser's local time and language format.
