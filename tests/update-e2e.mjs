@@ -18,8 +18,9 @@
 // contain one, a copy of warden-bridge.exe stands in for it here: what is tested is that
 // the file at that path can be started at every moment while it is being replaced.
 //
-// Scenarios: source, refusals, update, rollback, and kill-<step> for every step at which a
-// daemon or the update helper can be stopped half-way.
+// Scenarios: source, refusals, update, rollback, release-tool (needs warden-release.exe in
+// <old dir>), and kill-<step> for every step at which a daemon or the update helper can be
+// stopped half-way.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -40,11 +41,13 @@ if (process.argv[2] === '--probe') {
   process.exit(0);
 }
 
-const [oldDir, oldVer, newDir, newVer, scratch, portArg, onlyArg] = process.argv.slice(2);
-if (!oldDir || !oldVer || !newDir || !newVer || !scratch) {
+const [oldDirArg, oldVer, newDirArg, newVer, scratchArg, portArg, onlyArg] = process.argv.slice(2);
+if (!oldDirArg || !oldVer || !newDirArg || !newVer || !scratchArg) {
   console.error('usage: node tests/update-e2e.mjs <old dir> <old version> <new dir> <new version> <scratch dir> [port] [scenario,...]');
   process.exit(2);
 }
+// Windows form (backslashes): running programs are recognised by this path.
+const [oldDir, newDir, scratch] = [oldDirArg, newDirArg, scratchArg].map(p => path.resolve(p));
 const PORT = Number(portArg || 7898);
 const only = onlyArg ? onlyArg.split(',') : null;
 const REPO = path.resolve(import.meta.dirname, '..');
@@ -193,7 +196,7 @@ const journal = () => { try { return JSON.parse(fs.readFileSync(path.join(UPD, '
 
 // Starts the daemon of the installed copy (or o.exe) the way a launcher would: hidden, detached.
 async function startDaemon(o = {}) {
-  const env = { ...process.env, WARDEN_HOME: HOME, WARDEN_UPDATE_TEST_SOURCE: mockBase, WARDEN_UPDATE_TEST_KEY: PUBLIC_HEX };
+  const env = { ...process.env, WARDEN_HOME: HOME, WARDEN_UPDATE_TEST_SOURCE: mockBase, WARDEN_UPDATE_TEST_KEY: o.key || PUBLIC_HEX };
   delete env.WARDEN_UPDATE_TEST_PAUSE;
   if (o.pause) env.WARDEN_UPDATE_TEST_PAUSE = o.pause;
   fs.rmSync(tokenFile, { force: true });
@@ -300,8 +303,8 @@ scenarios.refusals = async () => {
   const cases = [
     ['unsigned', 'unsigned', /not signed/, { latest: makeRelease('unsigned', newVer, NEW, { sign: false }) }],
     ['signed by somebody else', 'bad_signature', /not signed by AgentWarden's publisher/, { latest: makeRelease('stranger', newVer, NEW, { key: stranger.privateKey }) }],
-    ['manifest changed after signing', 'bad_signature', /publisher/, { latest: makeRelease('edited', newVer, NEW, { afterSign: b => Buffer.from(b.toString().replace('"min_version": "0.0.0"', '"min_version": "0.0.1"')) }) }],
     ['truncated file', 'size_mismatch', /smaller/, { latest: makeRelease('good', newVer, NEW), faults: { truncate: { 'warden-mcp.exe': 4096 } } }],
+    ['manifest changed after signing', 'bad_signature', /publisher/, { latest: makeRelease('edited', newVer, NEW, { afterSign: b => Buffer.from(b.toString().replace('"min_version": "0.0.0"', '"min_version": "0.0.1"')) }) }],
     ['oversized file', 'size_mismatch', /larger/, { latest: 'good', faults: { pad: { 'warden-mcp.exe': 100000 } } }],
     ['changed file of the right size', 'hash_mismatch', /not the file the publisher signed/, { latest: 'good', faults: { flip: { 'warden-bridge.exe': 5000 } } }],
     ['oversized file sent without a length', 'size_mismatch', /larger/, { latest: 'good', faults: { pad_chunked: { 'warden-mcp.exe': 100000 } } }],
@@ -591,6 +594,45 @@ scenarios['kill-rollback-start'] = async () => {
   await startDaemon({ wait: false });
   await expectRolledBack(/reports version|not 0\.1\.7/);
   await stopAll();
+};
+
+// A release made the way Release.ps1 makes it: the list written and signed by warden-release,
+// with a publisher key that exists only in the scratch folder.
+scenarios['release-tool'] = async () => {
+  const tool = path.join(oldDir, 'warden-release.exe');
+  if (!fs.existsSync(tool)) return console.log('  skipped: no warden-release.exe in ' + oldDir);
+  const run = (...args) => execFileSync(tool, args, { encoding: 'utf8', windowsHide: true });
+  const keyFile = path.join(scratch, 'publisher', 'publisher.key');
+  fs.rmSync(path.dirname(keyFile), { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+  const made = run('new-key', '--key-file', keyFile);
+  const publicKey = run('public-key', '--key-file', keyFile).trim();
+  check(/^[0-9a-f]{64}$/.test(publicKey) && made.includes(publicKey), 'warden-release made a key pair and printed the public key');
+  check(fs.statSync(keyFile).size > 64, 'the key file is a protected blob, not a bare 32-byte key', fs.statSync(keyFile).size);
+
+  const dir = path.join(RELEASES, 'tool');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(dir, 'agent'), { recursive: true });
+  for (const [p, src] of Object.entries(NEW)) fs.copyFileSync(src, path.join(dir, ...p.split('/')));
+  run('manifest', '--dir', dir, '--version', newVer);
+  run('sign', '--key-file', keyFile, '--manifest', path.join(dir, 'agentwarden-manifest.json'));
+  const ok = run('verify', '--manifest', path.join(dir, 'agentwarden-manifest.json'), '--signature', path.join(dir, 'agentwarden-manifest.sig'), '--public-key', publicKey, '--dir', dir);
+  check(/^OK: version/.test(ok), 'warden-release verifies its own release', ok.trim());
+  // A release's files are uploaded side by side, without folders.
+  for (const f of ['agent.mjs', 'lab-probe.js']) fs.renameSync(path.join(dir, 'agent', f), path.join(dir, f));
+
+  await fresh();
+  await startDaemon();
+  await mock({ latest: 'tool' });
+  await api('POST', '/api/update/check');
+  await waitFor(async () => (await upd()).refused?.code === 'bad_signature', 60000, 'a copy that does not know this publisher key refuses the release');
+  check(await version() === oldVer && isInstalled(OLD), 'nothing was installed');
+
+  await fresh();
+  await startDaemon({ key: publicKey });
+  await mock({ latest: 'tool' });
+  await api('POST', '/api/update/check');
+  await expectUpdated(/update helper/);
 };
 
 // ---------------------------------------------------------------------------- run
