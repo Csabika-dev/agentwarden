@@ -18,3 +18,7 @@ features = [
   # Network view (netstat.rs): the TCP table with the owning process.
   "Win32_NetworkManagement_IpHelper",
 ]
+
+# macOS backend (src/macos): libproc, sysctl, kqueue, openpty, syslog. Already in Cargo.lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
