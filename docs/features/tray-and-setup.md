@@ -1,0 +1,174 @@
+# Tray icon and one-click setup
+
+## What it does
+
+**Setup** installs AgentWarden for your Windows user with one double-click, without administrator rights.
+It copies AgentWarden to `%LOCALAPPDATA%\Programs\AgentWarden`, adds it to the Start menu, starts it, and
+opens AgentWarden in your browser so you can choose which AI tools to protect. Running Setup again updates or
+repairs it. **Uninstall** takes AgentWarden out of every AI tool first, then removes the program.
+
+The **tray icon** sits next to the clock and shows how protection is doing:
+
+| Icon | Means |
+|---|---|
+| green shield with a tick | Protection is on and nothing needs you. |
+| yellow triangle with "!" | Something needs your attention: a question is waiting, protection is paused, or a protected tool needs a look. |
+| red octagon with a cross | Something was blocked, or hidden instructions were found, in the last 15 minutes and you have not looked yet. |
+| grey circle with a power sign | AgentWarden is off, starting or stopping. |
+
+Each state has its own shape and mark, not only its own colour. Point at the icon to see the reason in one
+sentence, for example "AgentWarden: Claude Code is protected."
+
+Click the icon to open AgentWarden. Right-click it for the menu:
+
+- **Open AgentWarden** (or **Start AgentWarden** when it is off)
+- **Pause protection for 15 minutes** / **for 1 hour**. Pausing always ends by itself.
+- **Turn protection back on (paused until 14:30)**
+- **Stop all sandboxes**: asks first, then stops every running or paused sandbox. Their files and the log are kept.
+- **Start with Windows**: off until you turn it on.
+- **Quit AgentWarden**: asks first. AgentWarden stops, so it no longer checks your AI tools until you start it again.
+
+The tray shows a **Windows notification** when something is blocked, when hidden instructions are found in
+what an AI tool read, or when a question waits for your answer. You get at most one every 30 seconds: what
+happens in between is grouped into the next one ("2 actions were blocked, 1 question is waiting for your
+answer"). Click the notification to open AgentWarden. Windows holds notifications back during focus
+sessions, presentations and full-screen games.
+
+The tray also keeps AgentWarden running: it starts it, and starts it again if it stops by itself.
+
+## How to use it
+
+**Install**: double-click `Setup.cmd` in the AgentWarden folder. If the folder is the source code and the
+programs are not built yet, Setup builds them first (this needs Rust and MinGW-w64, as in the README; the
+first build takes a few minutes). A downloaded release with a `bin\` folder installs in seconds.
+
+**Remove**: Start menu > AgentWarden > **Uninstall AgentWarden**. It asks whether to delete AgentWarden's
+data too (activity log, sandboxes, backups of changed files). Answer `yes` to delete it, or press Enter to
+keep it.
+
+From a terminal:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Setup.ps1                 # install, update or repair
+powershell -ExecutionPolicy Bypass -File .\Setup.ps1 -Uninstall      # remove, keep the data
+powershell -ExecutionPolicy Bypass -File .\Setup.ps1 -Uninstall -RemoveData
+```
+
+| Option | What it does |
+|---|---|
+| `-Uninstall` | Remove AgentWarden. |
+| `-RemoveData` | With `-Uninstall`: also delete the data folder. The sandboxes are removed through AgentWarden first, so their Windows sandbox identities and folder permissions go too. |
+| `-Force` | With `-Uninstall`: remove AgentWarden even if an AI tool could not be cleaned up (see below). |
+| `-Rebuild` | Build the programs again from the source code. |
+| `-NoBrowser` | Do not open AgentWarden at the end. |
+| `-Pause` | Wait for Enter before closing (`Setup.cmd` and the Start menu entry use it). |
+| `-Quiet` | For tests: the tray shows no notifications, message boxes or browser windows. |
+| `-InstallDir`, `-DataDir`, `-StartMenuDir`, `-RunKey`, `-Port` | Where it writes. The defaults are the real places: `%LOCALAPPDATA%\Programs\AgentWarden`, `%LOCALAPPDATA%\AgentWarden`, the Start menu's `AgentWarden` folder, `Software\Microsoft\Windows\CurrentVersion\Run` under `HKEY_CURRENT_USER`, and port 7878 (or the next free one, if another program uses 7878). An update keeps the places of the installation. |
+
+The tray program can also be run by hand:
+
+```
+warden-tray [--data DIR] [--port N] [--agent-dir DIR] [--run-key KEY] [--background] [--quiet] [--quit]
+```
+
+Its settings come from `install.json` next to it (written by Setup), then from the arguments.
+`--background` does not open AgentWarden (used at Windows start). `--quit` asks the running tray for that
+data folder to quit and waits until it has (Setup uses it). `--quiet` is for tests: what would have been
+shown is written to `tray.log` in the data folder instead.
+
+## How it works
+
+The code is in `crates/warden-tray` (`src/tray.rs` the running tray, `src/look.rs` icon states, menu and
+notifications, `src/icon.rs` the icon drawing, `src/daemon.rs` starting and stopping wardend, `src/api.rs`
+the API client, `src/win.rs` the Win32 calls) and in `Setup.ps1` / `Setup.cmd`.
+
+**The tray** is a Windows program without a console. Its hidden window owns the icon; a second thread talks
+to AgentWarden every 3 seconds (every second while it starts), so a slow answer never freezes the menu.
+It reads `GET /api/guard/state` and calls `POST /api/guard/pause` (`{minutes: 15|60}`),
+`POST /api/guard/resume`, `GET /api/sandboxes` and `POST /api/sandboxes/{id}/terminate`, with the token
+from `<data>\secrets\api.token` (read again on every call, because it changes at every start). It needs no
+async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopback socket.
+
+- **One instance per data folder**: a named lock and window class are derived from the data folder. Starting
+  it a second time asks the first one to open AgentWarden.
+- **Starting the daemon**: when nothing answers, the tray starts `wardend.exe` from its own folder without a
+  window, with its output in `<data>\wardend.log` (the previous run's in `wardend.previous.log`). It writes
+  `<data>\wardend.run.json` (pid and port, the same format as `AgentWarden.ps1`), so a tray that starts again
+  finds the daemon it started before. It does not start a daemon when another one already holds the data
+  folder, or when another program uses the port; the tooltip says so.
+- **Restarting**: if the daemon stops by itself, the tray starts it again after 2, 10 and 30 seconds. After
+  the third restart within 10 minutes it gives up, says so in a notification, and waits for **Start
+  AgentWarden**. The reason is written to `<data>\tray.log`.
+- **Stopping**: Quit sends Ctrl+C to the daemon's (hidden) console, so it records that it stopped and closes
+  its audit log properly, and ends it after 8 seconds if it is still there (open dashboard pages can keep it
+  waiting). A daemon the tray did not start (for example one started with `AgentWarden.ps1`) keeps running.
+  When Windows signs out, the tray does not start the daemon again.
+- **Icons** are drawn in code at the small-icon size of the screen; the same drawing gives `warden-tray.exe`
+  its icon and the name "AgentWarden" (through `windres` at build time). The hidden window's title mirrors
+  the icon and tooltip ("AgentWarden (Green): ..."), so tests can read the state back.
+- **Start with Windows** writes the value `AgentWarden` = `"<folder>\warden-tray.exe" --background` under
+  `HKEY_CURRENT_USER\<run key>`. It is off until you turn it on.
+- **Next to no CPU**: one small request every 3 seconds; no other timers or animation.
+
+**Setup** (Windows PowerShell 5.1; paths with spaces, brackets and non-ASCII letters work):
+
+1. Uses `bin\` next to the script, or builds into a staging folder with `AgentWarden.ps1 -BuildOnly -Bin`.
+   It needs `wardend.exe`, `warden-analyzer.exe`, `warden-tray.exe` and, in the source code, every helper in
+   `crates\wardend\src\bin`.
+2. Writes `install.json` first. It marks the folder as AgentWarden's: Setup refuses to install into, or later
+   delete, a folder that already has other files and no `install.json`.
+3. Copies everything into `<install>\.new` (the programs, `agent\`, `skills\` if present, Setup itself).
+4. Stops the running version (`warden-tray --quit`, then any of the installation's own programs that are
+   still running, by their path and process id). `warden-guard.exe` is left alone, because it runs for a moment
+   inside an AI tool.
+5. Swaps the files in with `ReplaceFile`, which keeps every file in place at every moment (so an AI tool that
+   runs `warden-guard.exe` just then never finds it missing) and works on a running program.
+6. Adds the Start menu entries and starts the tray, which opens AgentWarden.
+
+If setup is interrupted, running it again completes it: the staging folder is made again and the swap is
+repeated. If it fails or is stopped with Ctrl+C after the old version was stopped, it starts AgentWarden again.
+
+**Uninstall**:
+
+1. Makes sure AgentWarden runs (starts the tray if needed).
+2. For each AI tool from `GET /api/integrations` whose status is `protected` or `needs_attention`, or that has
+   the skill, calls `POST /api/integrations/{id}/unprotect` with `{skill: true}`, then reads the list again.
+3. If any tool could not be cleaned up, or AgentWarden could not be reached, it **stops without removing
+   anything**, names the tools and the reasons, explains that those tools would otherwise try to run a
+   program that no longer exists before each action, and lists the settings files. `-Force` removes AgentWarden
+   anyway and tells you to remove the `warden-guard` entries from those files by hand.
+4. With `-RemoveData`: removes the sandboxes through AgentWarden.
+5. Stops AgentWarden, removes "start with Windows", the Start menu entries and the program folder
+   (`install.json` last, so an interrupted uninstall can be run again), and the data folder if you chose to.
+
+## Tests
+
+`cargo test -p warden-tray`: icon shapes differ without colour, tooltip and menu for every state, paused end
+time, notification texts and grouping (one per 30 s; counter resets are not news), restart limits, the API
+client against a local test server (token, `X-Warden`, errors), settings from `install.json` and arguments,
+the run-file adoption check, and the "start with Windows" value written to and deleted from a test key under
+`HKEY_CURRENT_USER\Software\AgentWardenTest`.
+
+End to end (run by hand during development, with temporary folders, `WARDEN_HOME` set to a temporary
+folder, port 7896 and `--quiet`): the tray against a real wardend (start, icon present, hidden window, stop all
+sandboxes with a real sandbox, start with Windows in the test key, second start, daemon killed and restarted,
+quit with a clean daemon stop); the tray against a stand-in guard API (red, yellow, green, grouped
+notifications, pause and resume calls); Setup install, update while running with `warden-guard.exe` in use,
+interrupted setup run again, a foreign folder refused, uninstall refused when a tool cannot be cleaned up, and
+uninstall with and without data.
+
+## Limits (honest)
+
+- Guard mode itself (the light, pause, notifications about blocks) comes from the guard part. Against a
+  daemon without it, the tray shows "running, but this version cannot show the protection status" (yellow) and
+  says that pausing is not possible.
+- Notifications use the tray icon's notification balloon (shown by Windows 10 and 11 as a notification). They
+  were not shown during tests; only their text was checked (`--quiet`). Their look is up to Windows.
+- If you stop the daemon some other way (Task Manager, `AgentWarden.ps1 -Stop`), the tray counts that as a
+  crash and starts it again. Use **Quit AgentWarden** to stop it.
+- "Start with Windows" shows as off if the value points somewhere else. If you switch AgentWarden off in
+  Task Manager's startup list, Windows keeps the value but does not run it; the menu still shows it as on.
+- Setup does not add AgentWarden to Windows' "Installed apps" list; remove it from the Start menu entry.
+- Uninstall cannot clean up AI tools while AgentWarden cannot run (for example when its program is damaged).
+  It then refuses, and `-Force` leaves the cleanup of those tools' settings to you.
+- The tray opens the dashboard's start page; the page that shows first is up to the dashboard.
