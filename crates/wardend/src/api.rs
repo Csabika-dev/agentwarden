@@ -171,6 +171,11 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
         if cred == Cred::Analyzer && !analyzer_may(req.method(), req.uri().path()) {
             return ApiErr(StatusCode::FORBIDDEN, "the security analyst cannot change this".into()).into_response();
         }
+        // [lockdown] While the emergency stop is on, the person can look at everything but
+        // change only what makes things safer. The hook program and the analyst keep working.
+        if cred == Cred::User && crate::lockdown::refuses(&app, req.method(), req.uri().path()) {
+            return ApiErr(StatusCode::LOCKED, crate::lockdown::LOCKED.into()).into_response();
+        }
         let actor = actor_for(cred, h);
         req.extensions_mut().insert(Caller { cred, actor });
     }
@@ -887,7 +892,12 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/sandboxes/abc/pause", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::NOT_FOUND);
         assert_eq!(send(&r, "POST", "/api/sandboxes/abc/terminate", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::NOT_FOUND);
         assert!(analyzer_may(&Method::GET, "/api/anything"));
-        for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/sandboxes/a/pause/x"),
+        // [lockdown] the switch belongs to the signed-in person: the analyst's and the hook program's tokens can neither start nor end it.
+        for tok in [&analyzer, &guard] {
+            assert_eq!(send(&r, "POST", "/api/lockdown/start", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+            assert_eq!(send(&r, "POST", "/api/lockdown/end", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+        }
+        for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/lockdown/start"), (Method::POST, "/api/sandboxes/a/pause/x"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }

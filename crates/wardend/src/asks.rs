@@ -68,6 +68,10 @@ fn store() -> &'static Mutex<HashMap<String, Pending>> {
 /// its agent is not running, it was revoked (its network is cut off), or its AI access is
 /// turned off. None if it may.
 pub fn closed_reason(app: &AppRef, sandbox_id: &str) -> Option<&'static str> {
+    // [lockdown] nobody is asked, and no answer counts, while the emergency stop is on
+    if crate::lockdown::is_on(app) {
+        return Some("lockdown is on");
+    }
     let Some(sb) = app.sandbox(sandbox_id) else { return Some("the sandbox no longer exists") };
     if !matches!(sb.status().as_str(), "running" | "paused") {
         return Some("the sandbox is not running");
