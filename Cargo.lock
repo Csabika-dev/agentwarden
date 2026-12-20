@@ -1665,6 +1665,7 @@ name = "warden-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "serde_json",
  "warden-core",
  "windows-sys 0.59.0",
