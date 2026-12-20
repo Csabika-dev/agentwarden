@@ -155,7 +155,8 @@ pub struct Entry {
     /// entry lives, also after a different finding brought the entry back.
     #[serde(default)]
     pub dismissed: Vec<String>,
-    /// The first sessions that found something here (see [`SESSIONS_BEFORE_ASK`]).
+    /// The first sessions that found something here, as fingerprints of their ids (see
+    /// [`SESSIONS_BEFORE_ASK`]).
     #[serde(default)]
     pub sessions: Vec<String>,
     /// Sessions that started with questions because of this entry.
@@ -341,7 +342,8 @@ impl Store {
         }
         let stamp = ts(now);
         let ends = ts(now + Duration::days(LIFETIME_DAYS));
-        let session: Vec<String> = Some(f.session).filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).into_iter().collect();
+        // The id is another part's text and is only compared here: a short fingerprint is kept.
+        let session = (!f.session.is_empty()).then(|| sha256_hex(f.session.as_bytes())[..16].to_string());
         let Some(i) = self.pos(f.kind, &f.key) else {
             if !self.room_today(f.kind, now) {
                 return (Recorded::DayFull, None);
@@ -356,7 +358,7 @@ impl Store {
             self.entries.push(Entry {
                 id: id.clone(), kind: f.kind, key: f.key, state: State::Flagged, origin: Origin::Local, warn_only: false, reopened: false,
                 first_seen: stamp.clone(), last_seen: stamp, expires: ends, count: 1, cleared: 0, fps: vec![ev.fp.clone()], evidence: vec![ev],
-                dismissed: vec![], sessions: session, tainted: 0, paths: f.path.into_iter().collect(), name: f.name, imported: None,
+                dismissed: vec![], sessions: session.into_iter().collect(), tainted: 0, paths: f.path.into_iter().collect(), name: f.name, imported: None,
             });
             return (Recorded::New, Some(id));
         };
@@ -367,10 +369,8 @@ impl Store {
         }
         e.count = e.count.saturating_add(1);
         e.last_seen = stamp.clone();
-        for s in session {
-            if !e.sessions.contains(&s) && e.sessions.len() < SESSIONS_BEFORE_ASK {
-                e.sessions.push(s);
-            }
+        if let Some(s) = session.filter(|s| !e.sessions.contains(s) && e.sessions.len() < SESSIONS_BEFORE_ASK) {
+            e.sessions.push(s);
         }
         if let Some(p) = &f.path {
             if !e.paths.contains(p) {
@@ -1232,15 +1232,15 @@ mod tests {
         assert_eq!(s.record(t0, site("docs.example.org", "s1", &["override"])).0, Recorded::Same);
         assert_eq!(s.record(t0, site("docs.example.org", "s1", &["exfil_url", "override"])).0, Recorded::More);
         assert_eq!(effect(&s), Some(Effect::Warn));
-        // A session without a proper id never counts.
-        for odd in ["", "<b>", "a b"] {
-            s.record(t0, site("docs.example.org", odd, &["override"]));
-        }
+        // A finding that names no session never counts.
+        s.record(t0, site("docs.example.org", "", &["override"]));
         assert_eq!(effect(&s), Some(Effect::Warn));
-        // A second session finds the same thing there: from now on opening it asks.
-        assert_eq!(s.record(t0, site("docs.example.org", "s2", &["override"])).0, Recorded::Same);
+        // A second session finds the same thing there: from now on opening it asks. Whatever
+        // its id looks like, only a fingerprint of it is kept.
+        assert_eq!(s.record(t0, site("docs.example.org", "guard:<b>2 x", &["override"])).0, Recorded::Same);
         assert_eq!(effect(&s), Some(Effect::Ask));
-        assert_eq!(s.entries[0].sessions, ["s1", "s2"]);
+        let kept = &s.entries[0].sessions;
+        assert!(kept.len() == 2 && kept[0] != kept[1] && kept.iter().all(|k| k.len() == 16 && k.bytes().all(|b| b.is_ascii_hexdigit())), "{kept:?}");
     }
 
     #[test]
