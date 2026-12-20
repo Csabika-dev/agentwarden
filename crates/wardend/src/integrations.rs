@@ -14,6 +14,11 @@ pub fn managed_paths() -> Vec<PathBuf> {
     vec![]
 }
 
+/// The hook dialect of a tool other than Claude Code.
+pub fn dialect(_id: &str) -> Option<&'static dyn crate::guard::Dialect> {
+    None
+}
+
 /// Every known tool with its protection status.
 pub fn list(_app: &AppRef) -> Vec<Value> {
     vec![]
