@@ -19,6 +19,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -39,8 +40,11 @@ mod tests;
 pub struct Caps {
     /// Files read.
     pub files: usize,
-    /// Size of one file; a bigger one is not read at all.
+    /// Size of one file; a bigger one is not read at all, and that is reported.
     pub file_bytes: u64,
+    /// The same for a tool's settings file. `.claude.json` holds everything Claude Code
+    /// remembers and grows far past the other limit, and its servers must still be seen.
+    pub settings_bytes: u64,
     /// Bytes read in total.
     pub total_bytes: u64,
     /// Files and folders looked at while searching.
@@ -51,14 +55,17 @@ pub struct Caps {
     /// A settings file that does not parse is read once more after this wait: the tool may
     /// have been in the middle of saving it. At most three files per check get that wait.
     pub settle: Duration,
+    /// The dashboard's full check, as opposed to the quick look when an AI tool starts.
+    pub thorough: bool,
 }
 
 /// "Check my AI tools" in the dashboard.
-pub const ON_DEMAND: Caps = Caps { files: 400, file_bytes: 256 * 1024, total_bytes: 16 << 20, entries: 20_000, depth: 4, time: Duration::from_secs(10), settle: Duration::from_millis(700) };
+pub const ON_DEMAND: Caps =
+    Caps { files: 400, file_bytes: 256 * 1024, settings_bytes: 4 << 20, total_bytes: 16 << 20, entries: 20_000, depth: 4, time: Duration::from_secs(10), settle: Duration::from_millis(700), thorough: true };
 /// When an AI tool starts working in a project: smaller, because it runs unasked.
-pub const AT_SESSION_START: Caps = Caps { files: 200, file_bytes: 256 * 1024, total_bytes: 8 << 20, entries: 5_000, depth: 2, time: Duration::from_secs(3), settle: Duration::ZERO };
+pub const AT_SESSION_START: Caps =
+    Caps { files: 200, file_bytes: 256 * 1024, settings_bytes: 4 << 20, total_bytes: 8 << 20, entries: 5_000, depth: 2, time: Duration::from_secs(3), settle: Duration::ZERO, thorough: false };
 
-const SCRIPT_BYTES: u64 = 64 * 1024;
 const MAX_FINDINGS: usize = 500;
 const MAX_PROJECTS: usize = 50;
 const MAX_IGNORES: usize = 500;
@@ -67,6 +74,7 @@ const MAX_BASELINE: usize = 5000;
 const MAX_REPORTED: usize = 2000;
 const MAX_EVENTS_PER_CHECK: usize = 20;
 const MAX_SKILLS: usize = 100;
+const MAX_SKILL_FILES: usize = 200;
 const MAX_HOOK_SCRIPTS: usize = 20;
 const MAX_CACHE: usize = 5000;
 const MAX_SESSIONS: usize = 500;
@@ -86,6 +94,8 @@ use DirKind::{Hooks, Rules, Skills};
 
 const JSON: FileKind = FileKind::Json;
 const TOML: FileKind = FileKind::Toml;
+/// Antigravity's hook files: free names at the top instead of a "hooks" key.
+const HOOKS: FileKind = FileKind::Hooks;
 /// Text the AI reads as instructions.
 const TEXT: FileKind = FileKind::Instructions;
 
@@ -100,6 +110,7 @@ const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".codex/AGENTS.md", TEXT, "codex"),
     (".codex/AGENTS.override.md", TEXT, "codex"),
     (".copilot/mcp-config.json", JSON, "copilot"),
+    (".copilot/settings.json", JSON, "copilot"),
     (".copilot/copilot-instructions.md", TEXT, "copilot"),
     (".cursor/mcp.json", JSON, "cursor"),
     (".cursor/hooks.json", JSON, "cursor"),
@@ -108,8 +119,10 @@ const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".gemini/settings.json", JSON, "gemini"),
     (".gemini/GEMINI.md", TEXT, "gemini"),
     (".gemini/AGENTS.md", TEXT, "antigravity"),
+    (".gemini/config/AGENTS.md", TEXT, "antigravity"),
+    (".gemini/config/GEMINI.md", TEXT, "antigravity"),
     (".gemini/config/mcp_config.json", JSON, "antigravity"),
-    (".gemini/config/hooks.json", JSON, "antigravity"),
+    (".gemini/config/hooks.json", HOOKS, "antigravity"),
 ];
 const USER_DIRS: &[(&str, DirKind, &str)] = &[
     (".claude/skills", Skills, "claude-code"),
@@ -146,8 +159,11 @@ const PROJECT_FILES: &[(&str, FileKind, &str)] = &[
     (".cursor/hooks.json", JSON, "cursor"),
     (".cursorrules", TEXT, "cursor"),
     (".github/copilot/settings.json", JSON, "copilot"),
+    (".github/copilot/settings.local.json", JSON, "copilot"),
     (".github/copilot-instructions.md", TEXT, "copilot"),
+    (".github/mcp.json", JSON, "copilot"),
     (".copilot/mcp-config.json", JSON, "copilot"),
+    (".agents/hooks.json", HOOKS, "antigravity"),
     (".gemini/settings.json", JSON, "gemini"),
     (".codex/config.toml", TOML, "codex"),
     (".codex/hooks.json", JSON, "codex"),
@@ -216,7 +232,11 @@ pub struct Finding {
     pub tool: String,
     pub kind: ItemKind,
     pub item: String,
+    /// The file's path for showing: characters that cannot be seen are written out.
     pub file: String,
+    /// The path as it is on disk, when showing it changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw_file: Option<String>,
     pub plain: String,
     /// Text from the file. Kept here and shown as text; never put into the audit log.
     pub excerpt: Option<String>,
@@ -225,6 +245,21 @@ pub struct Finding {
     /// For a "changed" finding: the remembered entry (key, fingerprint) that the person's "I made this change" updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accept: Option<(String, String)>,
+}
+
+/// A path for showing and for the audit log: a name made to look like another one with
+/// characters that cannot be seen is written out.
+fn shown(path: &Path) -> String {
+    rules::visible_text(&path.display().to_string())
+}
+
+impl Finding {
+    /// A finding about the file or folder at `path`. Who it belongs to is filled in by the caller.
+    fn about(path: &Path, rule: &str, severity: Level, kind: ItemKind, item: &str, plain: String) -> Finding {
+        let (raw, file) = (path.display().to_string(), shown(path));
+        let raw_file = (raw != file).then_some(raw);
+        Finding { id: String::new(), rule: rule.to_string(), severity, scope: Scope::User, project: None, tool: String::new(), kind, item: item.to_string(), file, raw_file, plain, excerpt: None, change: None, accept: None }
+    }
 }
 
 /// The result of checking the person's own settings or one project.
@@ -243,6 +278,12 @@ pub struct ScopeResult {
     pub not_checked: Vec<String>,
     /// Why the check ended before it was through, if it did.
     pub stopped: Option<String>,
+    /// Whether this check could say what is new or changed since the last one.
+    #[serde(default)]
+    pub changes_checked: bool,
+    /// The dashboard's full check; false for the quick look when an AI tool started.
+    #[serde(default)]
+    pub thorough: bool,
     pub files: usize,
     /// Files whose content was the same as last time, so the earlier reading was used.
     pub reused: usize,
@@ -301,6 +342,12 @@ struct Chain {
     cache: Mutex<HashMap<(String, String), (String, FileScan)>>,
     /// Checks that are running, by scope key ("demand" for the dashboard's button).
     busy: Mutex<HashSet<String>>,
+    /// One check at a time: two at once would each compare with a memory the other is changing.
+    turn: Mutex<()>,
+    /// Why the last write to `<data>\chain\` failed, and whether the audit log has it yet.
+    save_error: Mutex<Option<(String, bool)>>,
+    /// Files of this part that were damaged at start and begun again, until they are next written.
+    lost: Mutex<Vec<&'static str>>,
 }
 
 static STATES: Mutex<Vec<(PathBuf, Arc<Chain>)>> = Mutex::new(Vec::new());
@@ -316,14 +363,28 @@ fn chain(app: &AppRef) -> Arc<Chain> {
         return c.clone();
     }
     let dir = app.data.join("chain");
+    let mut lost = vec![];
+    // `follow::load` moves a damaged file aside and starts again: there before, gone after.
+    fn load<T: DeserializeOwned + Default>(app: &AppRef, dir: &Path, name: &'static str, lost: &mut Vec<&'static str>) -> T {
+        let path = dir.join(name);
+        let was_there = path.is_file();
+        let value = crate::follow::load(app, &path);
+        if was_there && !path.is_file() {
+            lost.push(name);
+        }
+        value
+    }
     let c = Arc::new(Chain {
-        results: Mutex::new(crate::follow::load(app, &dir.join("last_scan.json"))),
-        baseline: Mutex::new(crate::follow::load(app, &dir.join("baseline.json"))),
-        ignores: Mutex::new(crate::follow::load(app, &dir.join("ignores.json"))),
-        untrusted: RwLock::new(crate::follow::load(app, &dir.join("projects.json"))),
+        results: Mutex::new(load(app, &dir, "last_scan.json", &mut lost)),
+        baseline: Mutex::new(load(app, &dir, "baseline.json", &mut lost)),
+        ignores: Mutex::new(load(app, &dir, "ignores.json", &mut lost)),
+        untrusted: RwLock::new(load(app, &dir, "projects.json", &mut lost)),
         sessions: RwLock::default(),
         cache: Mutex::default(),
         busy: Mutex::default(),
+        turn: Mutex::default(),
+        save_error: Mutex::default(),
+        lost: Mutex::new(lost),
         dir,
     });
     states.push((app.data.clone(), c.clone()));
@@ -331,10 +392,34 @@ fn chain(app: &AppRef) -> Arc<Chain> {
 }
 
 impl Chain {
-    fn save<T: Serialize>(&self, name: &str, value: &T) {
-        if let Err(e) = crate::follow::save(&self.dir.join(name), value) {
-            eprintln!("chain: cannot save {name}: {e:#}");
+    /// Writes one of this part's files. A failure is kept, so the page can say that what
+    /// was learned and decided will be gone after a restart; the next good write clears it.
+    fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+        let done = crate::follow::save(&self.dir.join(name), value).map_err(|e| format!("{e:#}"));
+        let mut kept = self.save_error.lock().unwrap();
+        match &done {
+            Ok(()) => {
+                *kept = None;
+                self.lost.lock().unwrap().retain(|n| *n != name);
+            }
+            Err(e) if kept.is_none() => *kept = Some((e.clone(), false)),
+            Err(_) => {}
         }
+        done
+    }
+
+    /// Puts a failed write into the audit log, once each time writing stops working.
+    fn tell_save_error(&self, app: &AppRef) {
+        let mut kept = self.save_error.lock().unwrap();
+        if let Some((why, told)) = kept.as_mut().filter(|(_, told)| !*told) {
+            *told = true;
+            app.record(Draft::new("chain", "chain.save_failed", "chain-scan").resource(shown(&self.dir)).severity(Severity::Medium).details(json!({ "error": rules::clean(why, 200) })));
+        }
+    }
+
+    /// One check and its report at a time.
+    fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -430,7 +515,7 @@ impl Reader {
     }
 
     fn skip(&mut self, path: &Path, why: &str) {
-        let line = format!("{}: {why}", path.display());
+        let line = format!("{}: {why}", shown(path));
         if self.not_checked.len() < 200 && !self.not_checked.contains(&line) {
             self.not_checked.push(line);
         }
@@ -456,48 +541,74 @@ impl Reader {
         l
     }
 
-    /// The entry called `name` directly in `dir`, if it is a plain file or folder there.
-    fn entry(&mut self, dir: &Path, name: &str) -> Option<(PathBuf, bool)> {
-        let found = self.list(dir).into_iter().find(|(p, _)| name_of(p).eq_ignore_ascii_case(name));
-        // The name exists but is not listed: a link, a junction or a cloud placeholder.
-        if found.is_none() && !self.no_more_folders && std::fs::symlink_metadata(dir.join(name)).is_ok() {
-            self.skip(&dir.join(name), "a link or a file that is not on this disk, so it was not followed");
+    /// Waits a moment before a second look at a file, for the few files per check that get one.
+    fn wait(&mut self) -> bool {
+        if self.caps.settle.is_zero() || self.second_looks == 0 {
+            return false;
         }
-        found
+        self.second_looks -= 1;
+        std::thread::sleep(self.caps.settle);
+        true
     }
 
-    /// Follows `rel` ("a/b/c") below `root` one name at a time.
-    fn find(&mut self, root: &Path, rel: &str) -> Option<(PathBuf, bool)> {
-        let mut at = (root.to_path_buf(), true);
-        for part in rel.split('/') {
-            if !at.1 {
-                return None;
-            }
-            at = self.entry(&at.0, part)?;
-        }
-        Some(at)
-    }
-
-    fn read(&mut self, path: &Path, max: u64) -> Option<Vec<u8>> {
+    /// The file's bytes. `Err(Some(why))` when this one file could not be read;
+    /// `Err(None)` when the check has reached a limit and reads nothing more.
+    fn read(&mut self, path: &Path, max: u64) -> Result<Vec<u8>, Option<String>> {
         if !self.in_time() {
-            return None;
+            return Err(None);
         }
         if self.files >= self.caps.files {
             self.stop(format!("The check stopped after reading {} files: there are more here than it reads. What it found until then is shown.", self.caps.files), true, true);
-            return None;
+            return Err(None);
         }
-        let Some(bytes) = fsafe::read_file(path, max) else {
-            let big = std::fs::symlink_metadata(path).map(|m| m.len() > max).unwrap_or(false);
-            self.skip(path, if big { "too big, so it was not read" } else { "could not be read (a link, a cloud file, or in use)" });
-            return None;
-        };
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.len() > max) {
+            let limit = if max >= 1 << 20 { format!("{} MB", max >> 20) } else { format!("{} KB", max >> 10) };
+            return Err(Some(format!("it is bigger than AgentWarden reads ({limit})")));
+        }
+        let mut bytes = fsafe::read_file(path, max);
+        // Another program may have had it open just then.
+        if bytes.is_none() && self.wait() {
+            bytes = fsafe::read_file(path, max);
+        }
+        let Some(bytes) = bytes else { return Err(Some("it is a link to another place, is not kept on this disk, or another program had it locked".into())) };
         self.files += 1;
         self.bytes += bytes.len() as u64;
         if self.bytes > self.caps.total_bytes {
             self.stop(format!("The check stopped after reading {} MB: there is more here than it reads. What it found until then is shown.", self.caps.total_bytes >> 20), true, true);
         }
-        Some(bytes)
+        Ok(bytes)
     }
+}
+
+/// What is at a place whose name is known.
+enum Look {
+    File(PathBuf),
+    Folder(PathBuf),
+    /// A link or junction (the path is the link itself): reported, never followed.
+    Link(PathBuf),
+    Nothing,
+}
+
+/// Follows `rel` ("a/b/c") below `root` one name at a time. Each name is asked for
+/// itself, so however much else is in a folder cannot hide a file whose name is known.
+fn look(root: &Path, rel: &str) -> Look {
+    let mut at = root.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        // Says what the name itself is; a link is not followed to answer.
+        let Ok(meta) = std::fs::symlink_metadata(&at) else { return Look::Nothing };
+        if meta.file_type().is_symlink() {
+            return Look::Link(at);
+        }
+        if parts.peek().is_none() {
+            return if meta.is_dir() { Look::Folder(at) } else { Look::File(at) };
+        }
+        if !meta.is_dir() {
+            break;
+        }
+    }
+    Look::Nothing
 }
 
 struct Candidate {
@@ -521,12 +632,12 @@ struct Skill {
 
 /// A server, hook or skill that is there now, to compare with what was there before.
 struct Seen {
-    /// "scope|file|kind|name": what it is remembered under.
-    key: String,
+    /// The file it is in (for a skill: its folder), as a path below the scope's folder.
+    rel: String,
     kind: ItemKind,
     name: String,
     fingerprint: String,
-    file: String,
+    path: PathBuf,
     tool: &'static str,
 }
 
@@ -534,6 +645,8 @@ struct Seen {
 struct Found {
     files: Vec<Candidate>,
     skills: Vec<Skill>,
+    /// Known names that are links: not followed, and reported as not checked.
+    links: Vec<Candidate>,
 }
 
 fn ext_of(name: &str) -> String {
@@ -548,18 +661,30 @@ fn walk(r: &mut Reader, dir: &Path, rel: &str, depth: usize, each: &mut dyn FnMu
             each(path, rel);
         } else if depth > 1 {
             walk(r, &path, &rel, depth - 1, each);
+        } else {
+            r.skip(&path, "more folders down than the check goes, so nothing in it was read");
         }
     }
 }
 
 fn gather(r: &mut Reader, root: &Path, files: &[(&str, FileKind, &'static str)], dirs: &[(&str, DirKind, &'static str)], out: &mut Found) {
     for &(rel, kind, tool) in files {
-        if let Some((path, false)) = r.find(root, rel) {
-            out.files.push(Candidate { path, rel: rel.to_string(), kind, tool, skill: None });
+        let c = |path| Candidate { path, rel: rel.to_string(), kind, tool, skill: None };
+        match look(root, rel) {
+            Look::File(path) => out.files.push(c(path)),
+            Look::Link(path) => out.links.push(c(path)),
+            _ => {}
         }
     }
     for &(rel, kind, tool) in dirs {
-        let Some((dir, true)) = r.find(root, rel) else { continue };
+        let dir = match look(root, rel) {
+            Look::Folder(dir) => dir,
+            Look::Link(path) => {
+                out.links.push(Candidate { path, rel: rel.to_string(), kind: TEXT, tool, skill: None });
+                continue;
+            }
+            _ => continue,
+        };
         match kind {
             Skills => {
                 for (folder, _) in r.list(&dir).into_iter().filter(|(_, is_dir)| *is_dir).take(MAX_SKILLS) {
@@ -593,6 +718,16 @@ fn gather(r: &mut Reader, root: &Path, files: &[(&str, FileKind, &'static str)],
 
 /// `CLAUDE.md`, `AGENTS.md` and the like in the project folder and the folders below it.
 fn rules_below(r: &mut Reader, root: &Path, out: &mut Found) {
+    // The project folder's own rules files are asked for by name: neither a crowd of
+    // other files nor a link in their place keeps them out of the result.
+    for (name, tool) in RULES_NAMES {
+        let c = |path| Candidate { path, rel: name.to_string(), kind: TEXT, tool, skill: None };
+        match look(root, name) {
+            Look::File(path) => out.files.push(c(path)),
+            Look::Link(path) => out.links.push(c(path)),
+            _ => {}
+        }
+    }
     // Level by level, so that when a limit is reached it is the folders furthest down that are left out.
     let mut todo = VecDeque::from([(root.to_path_buf(), String::new(), 0)]);
     let mut too_deep = false;
@@ -601,7 +736,7 @@ fn rules_below(r: &mut Reader, root: &Path, out: &mut Found) {
             let name = name_of(&path);
             let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if !is_dir {
-                if let Some(&(_, tool)) = RULES_NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                if let Some(&(_, tool)) = RULES_NAMES.iter().find(|(n, _)| depth > 0 && n.eq_ignore_ascii_case(&name)) {
                     out.files.push(Candidate { path, rel, kind: TEXT, tool, skill: None });
                 }
             } else if name.starts_with('.') || SKIP_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
@@ -616,6 +751,20 @@ fn rules_below(r: &mut Reader, root: &Path, out: &mut Found) {
     if too_deep {
         r.not_checked.push(format!("Folders more than {} levels below the project folder were not searched for rules files.", r.caps.depth));
     }
+}
+
+/// The files of a skill that are new or have other content than `before` remembers
+/// (both as lines of "name=hash"). Empty when that cannot be told.
+fn changed_files(before: &str, now: &str) -> Vec<String> {
+    let old: HashMap<&str, &str> = before.lines().filter_map(|l| l.rsplit_once('=')).collect();
+    now.lines().filter_map(|l| l.rsplit_once('=')).filter(|(name, hash)| !old.is_empty() && old.get(name) != Some(hash)).map(|(name, _)| name.to_string()).collect()
+}
+
+/// A few names for a sentence, cleaned, with the rest counted.
+fn listed(names: &[String]) -> String {
+    let first: Vec<String> = names.iter().take(4).map(|n| rules::clean(n, 80)).collect();
+    let more = names.len() - first.len();
+    format!("{}{}", first.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -664,16 +813,16 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 None => r.not_checked.push("Your home folder is on a network drive or behind a link, so your own AI tool settings were not checked.".into()),
             }
             for &(roaming, rel, tool) in APPDATA_FILES {
-                let base = plain(if roaming { &h.appdata } else { &h.local });
-                if let Some((path, false)) = base.and_then(|b| r.find(&b, rel)) {
-                    found.files.push(Candidate { path, rel: format!("appdata/{rel}"), kind: JSON, tool, skill: None });
+                let Some(base) = plain(if roaming { &h.appdata } else { &h.local }) else { continue };
+                let c = |path| Candidate { path, rel: format!("appdata/{rel}"), kind: JSON, tool, skill: None };
+                match look(&base, rel) {
+                    Look::File(path) => found.files.push(c(path)),
+                    Look::Link(path) => found.links.push(c(path)),
+                    _ => {}
                 }
             }
         }
-        Where::Project(p) => {
-            gather(&mut r, p, PROJECT_FILES, PROJECT_DIRS, &mut found);
-            rules_below(&mut r, p, &mut found);
-        }
+        Where::Project(p) => gather(&mut r, p, PROJECT_FILES, PROJECT_DIRS, &mut found),
     }
 
     let own_hook = crate::guard::hook_program().ok().and_then(|p| p.to_str().map(str::to_string));
@@ -686,10 +835,27 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
     let mut unreadable = false;
     let mut reused = 0;
 
+    // `evidence` is what a finding hangs on: when it changes, the finding is a new one,
+    // and an earlier "ignore" no longer covers it.
+    let finding = |c: &Candidate, rule: &str, level: Level, kind: ItemKind, item: &str, plain: String, evidence: &[&str]| {
+        let id: Vec<&str> = [rule, key.as_str(), c.rel.as_str(), kind_word(kind), item].into_iter().chain(evidence.iter().copied()).collect();
+        Finding { id: rules::fingerprint(&id)[..16].to_string(), scope, project: project.clone(), tool: c.tool.to_string(), ..Finding::about(&c.path, rule, level, kind, item, plain) }
+    };
     let mut read_one = |r: &mut Reader, c: &Candidate, skills: &[Skill], findings: &mut Vec<Finding>, scripts: &mut Vec<(String, &'static str)>| {
-        let max = if c.kind == FileKind::Script { SCRIPT_BYTES.min(r.caps.file_bytes) } else { r.caps.file_bytes };
-        let Some(mut bytes) = r.read(&c.path, max) else { return };
         let name = rules::safe_name(if c.kind == FileKind::Script { c.rel.rsplit('/').next().unwrap_or(&c.rel) } else { &c.rel });
+        let settings = c.kind != TEXT && c.kind != FileKind::Script;
+        let max = if settings { r.caps.settings_bytes } else { r.caps.file_bytes };
+        let mut bytes = match r.read(&c.path, max) {
+            Ok(bytes) => bytes,
+            Err(None) => return,
+            Err(Some(why)) => {
+                // A known file that stays unread is said, not passed over: the risky part
+                // could be in it. What it holds is out of sight, not gone.
+                unreadable = true;
+                findings.push(finding(c, rules::COULD_NOT_READ, Level::Medium, ItemKind::Settings, &name, format!("This file was not checked: {why}."), &[why.as_str()]));
+                return;
+            }
+        };
         let mut digest = hash(&bytes);
         let cache_key = (key.clone(), c.rel.clone());
         let cached = chain.cache.lock().unwrap().get(&cache_key).filter(|(h, _)| *h == digest).map(|(_, s)| s.clone());
@@ -700,9 +866,8 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
             }
             None => {
                 let mut scan = rules::scan_file(c.kind, scope, &name, &String::from_utf8_lossy(&bytes), own_hook.as_deref());
-                if scan.unreadable && !r.caps.settle.is_zero() && r.second_looks > 0 {
-                    r.second_looks -= 1;
-                    std::thread::sleep(r.caps.settle);
+                // The tool may have been in the middle of saving it.
+                if scan.unreadable && r.wait() {
                     if let Some(again) = fsafe::read_file(&c.path, max) {
                         bytes = again;
                         digest = hash(&bytes);
@@ -718,27 +883,11 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 scan
             }
         };
-        checked.push(c.path.display().to_string());
-        hashes.insert(c.rel.clone(), digest);
-        let file = c.path.display().to_string();
-        let finding = |rule: &str, level: Level, kind: ItemKind, item: &str, plain: String, excerpt: Option<String>, evidence: &str| Finding {
-            id: rules::fingerprint(&[rule, &key, &c.rel, kind_word(kind), item, evidence])[..16].to_string(),
-            rule: rule.to_string(),
-            severity: level,
-            scope,
-            project: project.clone(),
-            tool: c.tool.to_string(),
-            kind,
-            item: item.to_string(),
-            file: file.clone(),
-            plain,
-            excerpt: excerpt.map(redacted),
-            change: None,
-            accept: None,
-        };
+        checked.push(shown(&c.path));
+        hashes.insert(c.rel.clone(), digest.clone());
         if scan.unreadable {
             unreadable = true;
-            findings.push(finding(rules::COULD_NOT_READ, Level::Info, ItemKind::Settings, &name, "This file is not written the way the tool expects, so AgentWarden could not read it and nothing in it was checked.".into(), None, ""));
+            findings.push(finding(c, rules::COULD_NOT_READ, Level::Info, ItemKind::Settings, &name, "This file is not written the way the tool expects, so AgentWarden could not read it and nothing in it was checked.".into(), &[]));
         }
         for h in &scan.hits {
             // A finding inside a skill folder belongs to the skill.
@@ -746,91 +895,112 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 Some(i) => (ItemKind::Skill, skills[i].name.as_str()),
                 None => (h.kind, h.item.as_str()),
             };
-            findings.push(finding(h.rule, h.level, kind, item, h.plain.clone(), h.excerpt.clone(), &h.evidence));
+            // What an "ignore" is tied to besides the risky part itself: the whole file for
+            // a script or a rules file (any new line could be the next risky one), else
+            // the server or hook the finding is about.
+            let version = if settings { scan.items.iter().find(|i| i.kind == h.kind && i.name == h.item).map(|i| i.fingerprint.as_str()).unwrap_or("") } else { digest.as_str() };
+            findings.push(Finding { excerpt: h.excerpt.clone().map(redacted), ..finding(c, h.rule, h.level, kind, item, h.plain.clone(), &[h.evidence.as_str(), version]) });
         }
         for i in &scan.items {
-            items.push(Seen { key: format!("{key}|{}|{}|{}", c.rel, kind_word(i.kind), i.name), kind: i.kind, name: i.name.clone(), fingerprint: i.fingerprint.clone(), file: file.clone(), tool: c.tool });
+            items.push(Seen { rel: c.rel.clone(), kind: i.kind, name: i.name.clone(), fingerprint: i.fingerprint.clone(), path: c.path.clone(), tool: c.tool });
         }
         scripts.extend(scan.scripts.iter().map(|s| (s.clone(), c.tool)));
     };
+    // First what is compared with the last check: settings, hook files and skills.
     for c in &found.files {
         read_one(&mut r, c, &found.skills, &mut findings, &mut scripts);
     }
-    // Scripts in the project that its hooks run: what they do is what the hook does.
+    let changes_checked = r.stopped.is_none();
     if let Some(root) = &root {
+        // Then the rules files in the project's folders. A big project ends the check
+        // here, and everything above has been read by then.
+        let mut below = Found::default();
+        rules_below(&mut r, root, &mut below);
+        for c in &below.files {
+            read_one(&mut r, c, &found.skills, &mut findings, &mut vec![]);
+        }
+        // Last the scripts in the project that its hooks run: what they do is what the hook does.
         scripts.sort();
         scripts.dedup_by(|a, b| a.0 == b.0);
-        for (rel, tool) in scripts.clone().into_iter().take(MAX_HOOK_SCRIPTS) {
-            if found.files.iter().any(|c| c.rel == rel) {
+        for (rel, tool) in scripts.into_iter().take(MAX_HOOK_SCRIPTS) {
+            if found.files.iter().chain(&below.files).any(|c| c.rel == rel) {
                 continue;
             }
-            if let Some((path, false)) = r.find(root, &rel) {
-                let c = Candidate { path, rel, kind: FileKind::Script, tool, skill: None };
-                read_one(&mut r, &c, &found.skills, &mut findings, &mut vec![]);
+            let c = |path| Candidate { path, rel: rel.clone(), kind: FileKind::Script, tool, skill: None };
+            match look(root, &rel) {
+                Look::File(path) => read_one(&mut r, &c(path), &found.skills, &mut findings, &mut vec![]),
+                Look::Link(path) => below.links.push(c(path)),
+                _ => {}
             }
         }
+        found.links.append(&mut below.links);
+    }
+    let mut links = HashSet::new();
+    for c in found.links.iter().filter(|c| links.insert(c.path.clone())) {
+        unreadable = true;
+        let what = "This file or folder was not checked: it is a link to another place, and AgentWarden does not follow links.";
+        findings.push(finding(c, rules::COULD_NOT_READ, Level::Medium, ItemKind::Settings, &rules::safe_name(&name_of(&c.path)), what.into(), &["link"]));
     }
     for s in &found.skills {
-        // Every file's name, and the content of those that were read: a script that appears
-        // in a skill changes the skill.
-        let mut parts: Vec<String> = s.names.iter().map(|n| format!("{n}={}", hashes.get(n).map(String::as_str).unwrap_or("-"))).collect();
+        // Every file's name, and the content of those that were read: a script that
+        // appears in a skill changes the skill. Kept by file, to say later which one changed.
+        let mut parts: Vec<String> = s.names.iter().take(MAX_SKILL_FILES).map(|n| format!("{}={}", n[s.rel.len()..].trim_start_matches('/'), hashes.get(n).map(|h| &h[..12]).unwrap_or("-"))).collect();
         parts.sort();
-        let fingerprint = rules::fingerprint(&parts.iter().map(String::as_str).collect::<Vec<_>>());
-        items.push(Seen { key: format!("{key}|{}|skill|{}", s.rel, s.name), kind: ItemKind::Skill, name: s.name.clone(), fingerprint, file: s.dir.display().to_string(), tool: s.tool });
+        items.push(Seen { rel: s.rel.clone(), kind: ItemKind::Skill, name: s.name.clone(), fingerprint: parts.join("\n"), path: s.dir.clone(), tool: s.tool });
     }
 
-    // What is new or different since the person last looked. Not after a check that stopped
-    // early: what it did not get to would look like a change.
-    if r.stopped.is_none() {
+    // What is new or different since the person last looked. Only when everything that
+    // is compared was read: what a check did not get to would look like a change.
+    if changes_checked {
         let mut base = chain.baseline.lock().unwrap();
         let known = base.scopes.contains_key(&key);
+        let mut now = HashSet::new();
         for i in &items {
-            let change = match base.items.get(&i.key) {
+            let item_key = format!("{key}|{}|{}|{}", i.rel, kind_word(i.kind), i.name);
+            now.insert(item_key.clone());
+            let (change, files) = match base.items.get(&item_key) {
                 Some(seen) if *seen == i.fingerprint => continue,
-                Some(_) => "changed",
-                None => "new",
+                Some(seen) if i.kind == ItemKind::Skill => ("changed", changed_files(seen, &i.fingerprint)),
+                Some(_) => ("changed", vec![]),
+                None => ("new", vec![]),
             };
             if !known {
                 // The first look at this scope is the starting point, not news.
                 if base.items.len() < MAX_BASELINE {
-                    base.items.insert(i.key.clone(), i.fingerprint.clone());
+                    base.items.insert(item_key, i.fingerprint.clone());
                 }
                 continue;
             }
             let name = &i.name;
             let what = match (i.kind, change) {
                 (ItemKind::McpServer, "new") => format!("The \"{name}\" server is new since the last check."),
-                (ItemKind::McpServer, _) => format!("The \"{name}\" server is not what it was at the last check: its command, address or settings names changed."),
+                (ItemKind::McpServer, _) => format!("The \"{name}\" server is not what it was at the last check: its command, address, working folder or settings changed."),
                 (ItemKind::Skill, "new") => format!("The skill \"{name}\" is new since the last check."),
-                (ItemKind::Skill, _) => format!("The skill \"{name}\" has new or changed files since the last check."),
+                (ItemKind::Skill, _) if files.is_empty() => format!("The skill \"{name}\" is not what it was at the last check: files were added, changed or taken away."),
+                (ItemKind::Skill, _) => format!("The skill \"{name}\" has new or changed files since the last check: {}.", listed(&files)),
                 (_, "new") => format!("A hook ({name}) is new since the last check."),
                 _ => format!("A hook ({name}) runs a different command than at the last check."),
             };
+            // For a skill the finding points at a file that changed, so that is the text the person is shown.
+            let path = files.first().map(|f| i.path.join(f.replace('/', "\\"))).unwrap_or_else(|| i.path.clone());
             findings.push(Finding {
-                id: rules::fingerprint(&[rules::CHANGED, &i.key, &i.fingerprint])[..16].to_string(),
-                rule: rules::CHANGED.to_string(),
-                severity: Level::Medium,
+                id: rules::fingerprint(&[rules::CHANGED, &item_key, &i.fingerprint])[..16].to_string(),
                 scope,
                 project: project.clone(),
                 tool: i.tool.to_string(),
-                kind: i.kind,
-                item: i.name.clone(),
-                file: i.file.clone(),
-                plain: what,
-                excerpt: None,
                 change: Some(change.to_string()),
-                accept: Some((i.key.clone(), i.fingerprint.clone())),
+                accept: Some((item_key, i.fingerprint.clone())),
+                ..Finding::about(&path, rules::CHANGED, Level::Medium, i.kind, name, what)
             });
         }
         if !unreadable {
             // What is gone is forgotten, so it counts as new if it comes back. Not while a
-            // settings file cannot be read: its servers and hooks are only out of sight.
-            let now: HashSet<&String> = items.iter().map(|i| &i.key).collect();
+            // file could not be read: its servers and hooks are only out of sight.
             let prefix = format!("{key}|");
             base.items.retain(|k, _| !k.starts_with(&prefix) || now.contains(k));
         }
         base.scopes.entry(key.clone()).or_insert_with(warden_core::now_rfc3339);
-        chain.save("baseline.json", &*base);
+        let _ = chain.save("baseline.json", &*base);
     }
 
     // A finding in something that is itself new or changed says so.
@@ -844,6 +1014,9 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
     let more_findings = findings.len().saturating_sub(MAX_FINDINGS);
     findings.truncate(MAX_FINDINGS);
     checked.sort();
+    if !changes_checked {
+        r.not_checked.insert(0, "Because the check stopped that early, it could not tell what is new or changed since the last check.".into());
+    }
     if let Some(why) = &r.stopped {
         r.not_checked.insert(0, why.clone());
     }
@@ -858,6 +1031,8 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
         checked_files: checked,
         not_checked: r.not_checked,
         stopped: r.stopped,
+        changes_checked,
+        thorough: caps.thorough,
         files: r.files,
         reused,
         items: items.len(),
@@ -877,7 +1052,7 @@ fn report(app: &AppRef, chain: &Chain, result: ScopeResult, trigger: &'static st
         let over = base.reported.len().saturating_sub(MAX_REPORTED);
         base.reported.drain(..over);
         if !fresh.is_empty() {
-            chain.save("baseline.json", &*base);
+            let _ = chain.save("baseline.json", &*base);
         }
         fresh
     };
@@ -894,7 +1069,7 @@ fn report(app: &AppRef, chain: &Chain, result: ScopeResult, trigger: &'static st
         let what = if result.scope == Scope::User { "your own AI tool settings".to_string() } else { result.root.clone() };
         app.record(Draft::new("chain", "chain.scan", "chain-scan").resource(what).details(json!({
             "scope": result.scope, "files": result.files, "items": result.items, "high": count(Level::High), "medium": count(Level::Medium), "ms": result.ms,
-            "stopped": result.stopped.is_some(), "trigger": trigger,
+            "stopped": result.stopped.is_some(), "changes_checked": result.changes_checked, "trigger": trigger,
         })));
     }
     let mut all = chain.results.lock().unwrap();
@@ -910,26 +1085,102 @@ fn report(app: &AppRef, chain: &Chain, result: ScopeResult, trigger: &'static st
             }
         }
     }
-    chain.save("last_scan.json", &*all);
+    let _ = chain.save("last_scan.json", &*all);
+    drop(all);
+    chain.tell_save_error(app);
 }
 
-/// A folder the person or a tool named, as a project that may be checked.
-fn project_folder(app: &AppRef, path: &str) -> Result<PathBuf, String> {
-    let folder = fsafe::plain_dir(path.trim()).ok_or("This folder cannot be checked. It must be a folder on this PC's own disk, written with its full path, and not a network path or a link to another place.")?;
+/// A folder a person or a tool named, if it may be looked at: on this PC's own disk, not
+/// reached through a link, and with a name that hides nothing.
+fn named_folder(path: &str, verb: &str) -> Result<PathBuf, String> {
+    let path = path.trim();
+    if path.chars().any(|c| c.is_control() || warden_core::inject::is_invisible(c)) {
+        return Err(format!("This folder cannot be {verb}: its name has characters that cannot be seen, so it could be taken for another folder."));
+    }
+    fsafe::plain_dir(path).ok_or_else(|| format!("This folder cannot be {verb}. It must be a folder on this PC's own disk, written with its full path, and not a network path or a link to another place."))
+}
+
+/// A folder without a `.git` of its own that has two or more folders with one directly
+/// in it: a place where projects are kept, not a project.
+fn holds_projects(folder: &Path) -> bool {
+    let has_git = |dir: &Path| std::fs::symlink_metadata(dir.join(".git")).is_ok();
+    !has_git(folder) && fsafe::children(folder, 300).iter().filter(|(p, is_dir)| *is_dir && has_git(p)).nth(1).is_some()
+}
+
+/// Why `folder` (from [`named_folder`]) is more than one project, if it is.
+fn not_a_project(app: &AppRef, folder: &Path, known: &[String]) -> Option<String> {
     let home = plain(&homes(app).home).map(|h| canon(&h)).unwrap_or_default();
-    match too_broad(&canon(&folder), &home, &canon(&app.data), &[]) {
+    too_broad(&canon(folder), &home, &canon(&app.data), known).or_else(|| holds_projects(folder).then(|| "That folder holds several projects (folders with a .git folder of their own). Choose the one you mean.".to_string()))
+}
+
+/// True when nothing is at `path` any more. Asked from the drive downwards and never
+/// past a link, so a folder that became a link to another place is left alone.
+fn gone(path: &str) -> bool {
+    let Some(local) = fsafe::local_path(path) else { return false };
+    let on_the_way: Vec<&Path> = local.ancestors().collect();
+    for a in on_the_way.into_iter().rev() {
+        match std::fs::symlink_metadata(a) {
+            Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+            Ok(m) if m.file_type().is_symlink() => return false,
+            Ok(_) => {}
+        }
+    }
+    false
+}
+
+/// Takes the stored result of a project whose folder is gone off the list.
+fn forget(chain: &Chain, root: &str) {
+    let mut all = chain.results.lock().unwrap();
+    let before = all.projects.len();
+    all.projects.retain(|p| !p.root.eq_ignore_ascii_case(root));
+    if all.projects.len() != before {
+        let _ = chain.save("last_scan.json", &*all);
+    }
+}
+
+/// A folder the person named, as a project that may be checked.
+fn project_folder(app: &AppRef, path: &str) -> Result<PathBuf, String> {
+    let folder = match named_folder(path, "checked") {
+        Ok(folder) => folder,
+        Err(_) if gone(path.trim()) => {
+            forget(&chain(app), path.trim());
+            return Err("This folder is no longer there, so it was taken off the list.".into());
+        }
+        Err(why) => return Err(why),
+    };
+    match not_a_project(app, &folder, &[]) {
         Some(why) => Err(format!("{why} Your own AI tool settings are checked by \"Check my AI tools\".")),
         None => Ok(folder),
     }
+}
+
+/// Where a folder that is reached through links really is: each link on the way is
+/// replaced by the place it names, read from the link itself. Nothing behind a link is
+/// opened, and a link that leads off this PC's own disks ends it.
+fn resolved(folder: &str) -> Option<String> {
+    let mut path = fsafe::local_path(folder)?;
+    for _ in 0..8 {
+        let on_the_way: Vec<&Path> = path.ancestors().collect();
+        let Some(link) = on_the_way.into_iter().rev().find(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink())) else {
+            return plain(&path).map(|p| canon(&p));
+        };
+        let target = std::fs::read_link(link).ok()?;
+        let target = target.to_str()?.trim_start_matches(r"\\?\").trim_start_matches(r"\??\").to_string();
+        let rest = path.strip_prefix(link).ok()?.to_path_buf();
+        path = fsafe::local_path(&target)?.join(rest);
+    }
+    None
 }
 
 /// A Guard session started in `folder`: remember where it works (for the "not trusted"
 /// rule) and look at the project's AI files. Blocking; call it off the hook's path.
 fn on_session_start(app: &AppRef, session: &str, folder: &Path) {
     let chain = chain(app);
-    // Refused before anything in it is opened: a network path, a link, a folder that is gone.
-    let Some(folder) = plain(folder) else { return };
-    let key = canon(&folder);
+    let Some(text) = folder.to_str() else { return };
+    let folder = named_folder(text, "checked").ok();
+    // Where the session really works, also when it got there through a link: the
+    // "not trusted" mark is kept under the folder's true path.
+    let Some(key) = folder.as_deref().map(canon).or_else(|| resolved(text)) else { return };
     {
         let mut sessions = chain.sessions.write().unwrap();
         if sessions.len() >= MAX_SESSIONS {
@@ -938,12 +1189,17 @@ fn on_session_start(app: &AppRef, session: &str, folder: &Path) {
         }
         sessions.insert(session.to_string(), key.clone());
     }
-    let home = plain(&homes(app).home).map(|h| canon(&h)).unwrap_or_default();
-    if too_broad(&key, &home, &canon(&app.data), &[]).is_some() {
+    // Looked at only as a plain folder: nothing behind a network path or a link is opened.
+    let Some(folder) = folder else { return };
+    if not_a_project(app, &folder, &[]).is_some() {
         return;
     }
     let Some(_busy) = Busy::start(&chain, &key) else { return };
-    let result = check(&chain, &Where::Project(folder), AT_SESSION_START);
+    let _turn = chain.turn();
+    // The quick look must not put less in the place of the person's own, fuller check.
+    let thorough = chain.results.lock().unwrap().projects.iter().any(|p| p.key == key && p.thorough);
+    let caps = if thorough { Caps { settle: Duration::ZERO, ..ON_DEMAND } } else { AT_SESSION_START };
+    let result = check(&chain, &Where::Project(folder), caps);
     report(app, &chain, result, "session");
 }
 
@@ -1016,6 +1272,12 @@ fn bad(msg: impl Into<String>) -> ChainErr {
 
 type R<T> = Result<T, ChainErr>;
 
+/// The person's decision could not be written to AgentWarden's folder.
+fn not_saved(app: &AppRef, chain: &Chain, error: String) -> ChainErr {
+    chain.tell_save_error(app);
+    ChainErr(StatusCode::INTERNAL_SERVER_ERROR, format!("AgentWarden could not save this in its own folder ({}). It holds for now, but will be forgotten when AgentWarden restarts.", rules::clean(&error, 160)))
+}
+
 /// Starting a check, ignoring a finding and marking a project are the person's own
 /// decisions. (The middleware already keeps the analyst's and the hook's tokens out.)
 fn user_only(c: &Caller) -> R<()> {
@@ -1035,11 +1297,17 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     let person = c.cred == Cred::User;
     let ignores = chain.ignores.lock().unwrap().clone();
     let untrusted = chain.untrusted.read().unwrap().clone();
+    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name).to_string()).collect();
+    if let Some((why, _)) = &*chain.save_error.lock().unwrap() {
+        problems.push(format!("AgentWarden cannot write to its own folder ({}), so what it finds and what you decide here will be forgotten when it restarts. The reason: {}", shown(&chain.dir), rules::clean(why, 160)));
+    }
     let all = chain.results.lock().unwrap();
     let scopes: Vec<&ScopeResult> = all.user.iter().chain(all.projects.iter()).collect();
-    let findings: Vec<Value> = scopes
-        .iter()
-        .flat_map(|r| &r.findings)
+    // The serious ones first, whichever project they are in.
+    let mut by_level: Vec<&Finding> = scopes.iter().flat_map(|r| &r.findings).collect();
+    by_level.sort_by(|a, b| b.severity.cmp(&a.severity));
+    let findings: Vec<Value> = by_level
+        .into_iter()
         .map(|f| {
             let (why, todo) = rules::advice(&f.rule);
             let ignored = ignores.iter().find(|i| i.id == f.id).map(|i| json!({ "reason": i.reason, "ts": i.ts }));
@@ -1057,15 +1325,16 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
         .map(|p| {
             let count = |level: Level| p.findings.iter().filter(|f| f.severity == level && !ignores.iter().any(|i| i.id == f.id)).count();
             json!({ "path": p.root, "name": p.name, "state": if untrusted.iter().any(|m| m.key == p.key) { "untrusted" } else { "checked" },
-                "last_scan": p.scanned_at, "high": count(Level::High), "medium": count(Level::Medium), "stopped": p.stopped })
+                "last_scan": p.scanned_at, "high": count(Level::High), "medium": count(Level::Medium), "stopped": p.stopped, "thorough": p.thorough })
         })
         .collect();
     // A project can be marked without ever having been checked.
     for m in untrusted.iter().filter(|m| !all.projects.iter().any(|p| p.key == m.key)) {
-        projects.push(json!({ "path": m.path, "name": name_of(Path::new(&m.path)), "state": "untrusted", "last_scan": null, "high": 0, "medium": 0, "stopped": null }));
+        projects.push(json!({ "path": m.path, "name": name_of(Path::new(&m.path)), "state": "untrusted", "last_scan": null, "high": 0, "medium": 0, "stopped": null, "thorough": false }));
     }
     Json(json!({
         "scanning": !chain.busy.lock().unwrap().is_empty(),
+        "problems": problems,
         "last_scan": scopes.iter().map(|r| r.scanned_at.as_str()).max(),
         "summary": {
             "files": scopes.iter().map(|r| r.files).sum::<usize>(), "items": scopes.iter().map(|r| r.items).sum::<usize>(),
@@ -1079,10 +1348,20 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
         "projects": projects,
         "scopes": scopes.iter().map(|r| json!({
             "scope": r.scope, "root": r.root, "name": r.name, "scanned_at": r.scanned_at, "files": r.files, "reused": r.reused, "items": r.items,
-            "ms": r.ms, "stopped": r.stopped, "checked_files": r.checked_files, "not_checked": r.not_checked,
+            "ms": r.ms, "stopped": r.stopped, "changes_checked": r.changes_checked, "thorough": r.thorough, "checked_files": r.checked_files, "not_checked": r.not_checked,
         })).collect::<Vec<_>>(),
-        "caps": { "files": ON_DEMAND.files, "file_kb": ON_DEMAND.file_bytes / 1024, "total_mb": ON_DEMAND.total_bytes >> 20, "entries": ON_DEMAND.entries, "depth": ON_DEMAND.depth, "seconds": ON_DEMAND.time.as_secs() },
+        "caps": { "files": ON_DEMAND.files, "file_kb": ON_DEMAND.file_bytes / 1024, "settings_mb": ON_DEMAND.settings_bytes >> 20, "total_mb": ON_DEMAND.total_bytes >> 20, "entries": ON_DEMAND.entries, "depth": ON_DEMAND.depth, "seconds": ON_DEMAND.time.as_secs() },
     }))
+}
+
+/// What to tell the person when one of this part's files was damaged and begun again.
+fn lost_words(name: &str) -> &'static str {
+    match name {
+        "projects.json" => "The list of projects you marked as not trusted was damaged and has been started again. Mark those projects again.",
+        "ignores.json" => "The list of findings you chose to ignore was damaged and has been started again, so those findings show again.",
+        "baseline.json" => "What AgentWarden remembered from earlier checks was damaged and has been started again, so the next check cannot tell what is new or changed.",
+        _ => "The results of the last check were damaged. Check again to see the present state.",
+    }
 }
 
 #[derive(Deserialize)]
@@ -1111,10 +1390,13 @@ async fn post_scan(State(app): State<AppRef>, Extension(c): Extension<Caller>, b
             Some(f) => vec![Where::Project(f)],
             None => {
                 let known: Vec<String> = chain.results.lock().unwrap().projects.iter().map(|p| p.root.clone()).collect();
+                // A project whose folder was deleted leaves the list with its findings.
+                known.iter().filter(|p| gone(p)).for_each(|p| forget(&chain, p));
                 std::iter::once(Where::User(homes(&app))).chain(known.iter().filter_map(|p| fsafe::plain_dir(p)).map(Where::Project)).collect()
             }
         };
         for place in &places {
+            let _turn = chain.turn();
             let result = check(&chain, place, ON_DEMAND);
             report(&app, &chain, result, "demand");
         }
@@ -1145,17 +1427,19 @@ async fn post_ignore(State(app): State<AppRef>, Extension(c): Extension<Caller>,
     let f = found.ok_or_else(|| ChainErr(StatusCode::NOT_FOUND, "That finding is no longer in the list. Check again to see the present state.".into()))?;
     let ts = warden_core::now_rfc3339();
     if let Some((key, fp)) = &f.accept {
-        {
+        let saved = {
             let mut base = chain.baseline.lock().unwrap();
             base.items.insert(key.clone(), fp.clone());
-            chain.save("baseline.json", &*base);
-        }
+            chain.save("baseline.json", &*base)
+        };
         let mut all = chain.results.lock().unwrap();
         let Results { user, projects } = &mut *all;
         for r in user.iter_mut().chain(projects.iter_mut()) {
             r.findings.retain(|x| x.id != f.id);
         }
-        chain.save("last_scan.json", &*all);
+        let saved = saved.and(chain.save("last_scan.json", &*all));
+        drop(all);
+        saved.map_err(|e| not_saved(&app, &chain, e))?;
     } else {
         let mut ignores = chain.ignores.lock().unwrap();
         ignores.retain(|i| i.id != f.id);
@@ -1163,7 +1447,9 @@ async fn post_ignore(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         // The oldest answer goes first; its finding then shows again.
         let over = ignores.len().saturating_sub(MAX_IGNORES);
         ignores.drain(..over);
-        chain.save("ignores.json", &*ignores);
+        let saved = chain.save("ignores.json", &*ignores);
+        drop(ignores);
+        saved.map_err(|e| not_saved(&app, &chain, e))?;
     }
     // The reason is the person's own note and stays in AgentWarden's file, not in the log.
     app.record(Draft::new("chain", "chain.ignored", "user").resource(f.file.clone()).details(json!({ "id": f.id, "rule": f.rule, "kind": kind_word(f.kind), "item": f.item, "by": c.actor })));
@@ -1173,12 +1459,13 @@ async fn post_ignore(State(app): State<AppRef>, Extension(c): Extension<Caller>,
 async fn delete_ignore(State(app): State<AppRef>, Extension(c): Extension<Caller>, UrlPath(id): UrlPath<String>) -> R<Json<Value>> {
     user_only(&c)?;
     let chain = chain(&app);
-    let mut ignores = chain.ignores.lock().unwrap();
-    let before = ignores.len();
-    ignores.retain(|i| i.id != id);
-    if ignores.len() != before {
-        chain.save("ignores.json", &*ignores);
-    }
+    let saved = {
+        let mut ignores = chain.ignores.lock().unwrap();
+        let before = ignores.len();
+        ignores.retain(|i| i.id != id);
+        if ignores.len() != before { chain.save("ignores.json", &*ignores) } else { Ok(()) }
+    };
+    saved.map_err(|e| not_saved(&app, &chain, e))?;
     Ok(Json(json!({ "ignored": null })))
 }
 
@@ -1198,13 +1485,11 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         "untrusted" => {
             let (app2, chain2, path) = (app.clone(), chain.clone(), b.path.clone());
             blocking(move || -> Result<(String, String), String> {
-                let folder = fsafe::plain_dir(path.trim()).ok_or("This folder cannot be marked. It must be a folder on this PC's own disk, written with its full path, and not a network path or a link to another place.")?;
-                let key = canon(&folder);
-                let home = plain(&homes(&app2).home).map(|h| canon(&h)).unwrap_or_default();
+                let folder = named_folder(&path, "marked")?;
                 let known: Vec<String> = chain2.results.lock().unwrap().projects.iter().map(|p| p.key.clone()).collect();
-                match too_broad(&key, &home, &canon(&app2.data), &known) {
+                match not_a_project(&app2, &folder, &known) {
                     Some(why) => Err(format!("{why} Marking it would make AgentWarden ask about work in every project inside it.")),
-                    None => Ok((folder.display().to_string(), key)),
+                    None => Ok((folder.display().to_string(), canon(&folder))),
                 }
             })
             .await?
@@ -1217,7 +1502,7 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
             let path = b.path.clone();
             let real = blocking(move || fsafe::plain_dir(path.trim()).map(|f| canon(&f))).await?;
             let known = chain.untrusted.read().unwrap().iter().find(|m| m.path.to_lowercase() == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
-            (b.path.trim().to_string(), known.unwrap_or(written))
+            (shown(Path::new(b.path.trim())), known.unwrap_or(written))
         }
         _ => return Err(bad("state must be \"untrusted\" or \"trusted\"")),
     };
@@ -1235,12 +1520,17 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
     let ev = app.record(
         Draft::new("chain", "chain.project", "user").resource(path.clone()).severity(if marked { Severity::Medium } else { Severity::Info }).details(json!({ "state": state, "by": c.actor })),
     );
-    let mut untrusted = chain.untrusted.write().unwrap();
-    untrusted.retain(|m| m.key != key);
-    if marked {
-        untrusted.push(Marked { path: path.clone(), key, ts: ev.ts.clone(), seq: ev.seq });
-    }
-    chain.save("projects.json", &*untrusted);
+    // The list is also read each time an AI tool asks to do something, so it is not held
+    // while the file is written.
+    let list = {
+        let mut untrusted = chain.untrusted.write().unwrap();
+        untrusted.retain(|m| m.key != key);
+        if marked {
+            untrusted.push(Marked { path: path.clone(), key, ts: ev.ts.clone(), seq: ev.seq });
+        }
+        untrusted.clone()
+    };
+    chain.save("projects.json", &list).map_err(|e| not_saved(&app, &chain, e))?;
     Ok(Json(json!({ "path": path, "state": state })))
 }
 
@@ -1252,10 +1542,9 @@ async fn get_file(State(app): State<AppRef>, Extension(c): Extension<Caller>, Ur
     let chain = chain(&app);
     let file = {
         let all = chain.results.lock().unwrap();
-        all.user.iter().chain(all.projects.iter()).flat_map(|r| &r.findings).find(|f| f.id == id).map(|f| f.file.clone())
+        all.user.iter().chain(all.projects.iter()).flat_map(|r| &r.findings).find(|f| f.id == id).map(|f| (f.raw_file.clone().unwrap_or_else(|| f.file.clone()), f.file.clone()))
     };
-    let file = file.ok_or_else(|| ChainErr(StatusCode::NOT_FOUND, "That finding is no longer in the list.".into()))?;
-    let shown = file.clone();
+    let (file, name) = file.ok_or_else(|| ChainErr(StatusCode::NOT_FOUND, "That finding is no longer in the list.".into()))?;
     let text = blocking(move || {
         let path = PathBuf::from(&file);
         // Checked again now: a folder on the way may have become a link since the check.
@@ -1264,12 +1553,12 @@ async fn get_file(State(app): State<AppRef>, Extension(c): Extension<Caller>, Ur
             Some(skill) => skill.join("SKILL.md"),
             None => plain(path.parent()?)?.join(path.file_name()?),
         };
-        fsafe::read_file(&target, ON_DEMAND.file_bytes).map(|b| (target.display().to_string(), rules::visible_text(&String::from_utf8_lossy(&b))))
+        fsafe::read_file(&target, ON_DEMAND.settings_bytes).map(|b| (shown(&target), rules::visible_text(&String::from_utf8_lossy(&b))))
     })
     .await?;
     match text {
         Some((path, text)) => Ok(Json(json!({ "path": path, "text": redacted(text) }))),
-        None => Err(ChainErr(StatusCode::NOT_FOUND, format!("{shown} cannot be shown: it is gone, too big, or no longer a plain file on this disk."))),
+        None => Err(ChainErr(StatusCode::NOT_FOUND, format!("{name} cannot be shown: it is gone, too big, or no longer a plain file on this disk."))),
     }
 }
 
