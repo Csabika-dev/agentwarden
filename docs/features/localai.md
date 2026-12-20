@@ -33,8 +33,9 @@ it should be building a website. Guard mode can then mark the action as *not exp
    how long the answer took. This is only a preview: it changes nothing and is not recorded.
 5. **Turn off** stops it at once, also for sessions that are already running.
 
-If Ollama is not running, the card says so and offers **Check again**. While the local AI is on, the card
-also checks again by itself every 15 seconds.
+If Ollama is not running, the card says so and offers **Check again**. While the card is on screen it also
+checks again by itself every 15 seconds. If the model you chose is no longer in Ollama, the card says so and
+lets you choose another one.
 
 ## How it works
 
@@ -65,11 +66,14 @@ missing or cannot be read means "off".
 - While a new task of the session is being looked at, `expectation` returns `None`. It also returns `None`
   when that task could not be looked at, rather than an answer for an older task. A message without a task
   in it ("yes, go on") keeps what the session expected before.
-- At most 200 sessions are remembered; the oldest is forgotten first. Nothing is kept across a restart.
+- At most 200 sessions are remembered; the one unused the longest is forgotten first. Nothing is kept across a
+  restart.
 
 ### The question to the model
 
-One `POST /api/chat` to `http://127.0.0.1:11434`:
+First `POST /api/chat` with no messages, which only loads the model if it is not loaded yet, with the same
+`options` and `keep_alive` as the question (otherwise the question would load it again). Then one
+`POST /api/chat` to `http://127.0.0.1:11434` with the question:
 
 - `stream: false` and `think: false`;
 - `format`: a strict JSON schema (`additionalProperties: false`, every field required);
@@ -97,9 +101,16 @@ The task is untrusted. Pasted text in it may contain orders for the model, and t
 
 ### One question at a time
 
-The newest task wins. When a new task comes in while the model is still answering an older one, that older
-request is given up and its connection closed, which tells Ollama to stop. A question that takes longer than
-30 seconds, loading the model included, is given up too. Before each question AgentWarden checks
+Ollama gets one question at a time. Within a session the newest task wins: when the person gives a new task
+while the model is still answering the older one, that older request is given up and its connection closed,
+which tells Ollama to stop. Tasks of other sessions (a second AI tool window, or an AI tool that an agent
+started) do not replace it; they wait their turn. So no session loses its expectation because of another one,
+and at most one question per session waits. A new "Try it" replaces only an older "Try it".
+
+Two time limits start when a question gets its turn: **2 minutes to load the model** and **30 seconds to
+answer**. Loading is mostly reading the disk and can be slow while the PC is busy. A load that is given up
+also stops in Ollama, so with one shared 30-second limit a slower PC would start the same load again for every
+task and never finish it. That happened on this PC (see "Measured"). Before each question AgentWarden checks
 `GET /api/tags` again: a model that is gone, or that runs on another server, is never asked.
 
 The client uses no proxy and follows no redirects. An answer marked as coming from another server
@@ -112,14 +123,15 @@ The client uses no proxy and follows no redirects. An answer marked as coming fr
   problem (for example "Ollama is not running on this PC.") is recorded once, not for every task while it
   lasts.
 
-A replaced task records nothing, and neither does "Try it".
+A replaced task records nothing, and neither does "Try it". A failed "Try it" does set `last_error`, so a
+background failure with the same message right after it is not recorded again.
 
 ### API (behind the dashboard sign-in)
 
 | Route | Answer |
 |---|---|
 | `GET /api/localai` | `{enabled, model, running, models: [name], online_models: [name], busy, last_error}`. `running`: Ollama answered. `models`: the models that can be chosen. `online_models` (an extra field): the models left out because they run on Ollama's servers. `last_error`: the last problem, cleared by the next success; null while the local AI is off. |
-| `POST /api/localai/try` | `{task}` → `{expectation, ms}`. `expectation` is null when the text has no task in it. Dashboard token only (403 for the analyzer). 400: empty, or longer than 8,000 characters. 409: off or no model chosen, or a newer task came in. 503: `{error}` in plain words (Ollama not running, model gone, too slow, answer not usable, Ollama's own error message). |
+| `POST /api/localai/try` | `{task}` → `{expectation, ms}`. `expectation` is null when the text has no task in it. Dashboard token only (403 for the analyzer). 400: empty, or longer than 8,000 characters. 409: off or no model chosen, or a newer "Try it" came in. 503: `{error}` in plain words (Ollama not running, model gone, too slow, answer not usable, Ollama's own error message). |
 
 ## Measured
 
@@ -145,19 +157,37 @@ The answers were sensible:
 The older of two tasks sent together was given up after 0.5 s and its connection closed; the newer one was
 answered. After a request with `keep_alive: 0`, `GET /api/ps` showed no model loaded.
 
+A second check on December 20, with other builds running on the PC (4 more requests):
+
+- With the old shared 30-second limit, the first task with the model not loaded was given up after 30 s.
+  Ollama had not finished loading, and `GET /api/ps` showed that the given-up load had stopped too. With
+  the separate load step the same task was answered in 33.5 s. `/api/ps` then showed `context_length: 4096`,
+  so the load used the question's settings.
+- A German task, "Räum meinen Downloads-Ordner auf und lösche alte Installationsdateien …" (tidy up the
+  downloads folder and delete old installers), gave: tidying up files; changing files in this project and in
+  other folders, deleting files. That is sensible.
+- The longest task AgentWarden sends (2,000 + 800 characters, here in Chinese) used 2,227 prompt tokens, so it
+  fits the 4,096-token context with room for the answer. With the model loaded and the PC busy it took
+  18.8 s. The model then also said "changes in connected services", which is more than the task needs.
+
 ## Tests
 
-- `cargo test -p wardend localai`: 15 tests. Some run against a small mock of Ollama inside the test: the
-  request shape; checking answers, including manipulated ones; adding up later tasks; "yes"; turning off at
-  once; the newest task winning (the old connection is closed); the time limit; plain errors; events
-  recorded once. `cargo test -p warden-core hz_localai`: the event sentences.
+- `cargo test -p wardend localai`: 19 tests. Some run against a small mock of Ollama inside the test, which,
+  like Ollama, is slow on the first request while it loads the model: the request shape; checking answers,
+  including manipulated ones; adding up later tasks; "yes"; turning off at once; the newest task of a session
+  winning (the old connection is closed); other sessions waiting their turn instead; the session in use being
+  remembered; the separate load limit; plain errors; events recorded once.
+  `cargo test -p warden-core hz_localai`: the event sentences.
 - `tests/mock-ollama.mjs`: a mock of `/api/tags` and `/api/chat` that answers by keywords. **Test only:**
   the daemon talks to it only when started with the environment variable `WARDEN_TEST_OLLAMA_PORT=<port>`.
   The address is still `127.0.0.1`; only the port changes.
-- `tests/localai-e2e.mjs <data> <daemon port> <mock port>`: 63 checks against a running daemon. It covers the
-  API, refusals, the request Ollama receives, a pasted key being removed, the newest task winning, and Ollama
+- `tests/localai-e2e.mjs <data> <daemon port> <mock port>`: 69 checks against a running daemon. It covers the
+  API, refusals, the requests Ollama receives, a pasted key being removed, the newest task winning, and Ollama
   stopping and starting again. It also runs the card in a very small stand-in for the browser, with GET/PUT
-  `/api/guard/config` answered from `guard.json` (part G's contract).
+  `/api/guard/config` answered from `guard.json` (part G's contract). The stand-in runs `index.html`'s own
+  `h` and `patch` (read from the file) with the browser's focus rule, and renders a page around the card
+  the way the Protection page would. That covers typing on while the page renders again, and choosing a model
+  when the saved one is gone.
 
 ## Limits (honest)
 
@@ -166,11 +196,14 @@ answered. After a request with `keep_alive: 0`, `GET /api/ps` showed no model lo
   makes those steps normal. The model can also simply be wrong, in both directions.
 - **It only works once part G calls it.** Until Guard mode passes prompts to `expect_in_background` and uses
   `expectation`, the local AI changes nothing in practice, and only "Try it" shows anything.
-- **Slow first answer.** Loading a 12-billion-parameter model took about 20 s here. On a slower disk or a PC
-  without a suitable graphics card it can take longer than the 30-second limit. Then that task gets no
-  expectation (an `expect.failed` event says so), and Guard mode works as usual. A smaller model loads faster.
-  With `keep_alive` at 30 s, a session's tasks a few minutes apart usually load the model each time: a short
-  burst of disk and graphics card work.
+- **Slow first answer.** Loading a 12-billion-parameter model took 20 to 33 s here. During that time, and
+  while the model answers, the session has no expectation, so the AI tool's first steps are checked as usual
+  without it. A load longer than 2 minutes, or an answer longer than 30 s, is given up: that task gets no
+  expectation (an `expect.failed` event says so). A smaller model loads faster. With `keep_alive` at 30 s, a
+  session's tasks a few minutes apart usually load the model each time: a burst of disk and graphics card
+  work.
+- **Sessions wait for each other.** With several AI tool sessions at once, a task waits until the tasks of
+  other sessions in front of it are answered, so its expectation comes later.
 - **It shares Ollama with your other programs.** If you use the same model in another app, AgentWarden's
   30-second `keep_alive` and its 4,096-token context can make Ollama unload the model or load it again for
   that app.
@@ -180,5 +213,6 @@ answered. After a request with `keep_alive: 0`, `GET /api/ps` showed no model lo
 - **Many tasks in one long session add up**, so after a while most of the categories it can call normal may
   be normal for that session.
 - **English instructions.** The model is instructed in English. No task in another language was tested.
-- **The card has not been seen in a real browser yet.** It was tested in a small DOM stand-in, not in Edge or
-  Chrome, and the Protection page (part U) that shows it is built in parallel.
+- **The card has not been seen in a real browser yet.** It was tested in a small DOM stand-in that runs
+  `index.html`'s own `h` and `patch`, not in Edge or Chrome, so how it looks is untested. The Protection page
+  (part U) that shows it is built in parallel.

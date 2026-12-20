@@ -5,8 +5,9 @@
 // task normally needs. The setting itself is `local_ai` in Guard mode's config
 // (GET / PUT /api/guard/config); the status and the preview come from /api/localai.
 //
-// The card is one element that keeps its own state, so the page may call card() on every
-// render. Everything from the server is inserted as text with AW.h(...), never as HTML.
+// The state lives here, not in the element: card() builds a fresh card with a fixed key, so the
+// page may call it on every render and AW.patch keeps the one on screen (and the focus in it).
+// Everything from the server is inserted as text with AW.h(...), never as HTML.
 (() => {
 'use strict';
 const AW = window.AW;
@@ -48,7 +49,7 @@ const st = {
   result: null,      // {expectation, ms, model}
   tryError: null,
 };
-let el = null, body = null;
+let timer = null;
 
 async function load() {
   st.loading = true;
@@ -121,9 +122,10 @@ function view() {
   }
 
   const saved = i.models.includes(i.model) ? i.model : '';
-  const chosen = st.picked || saved || (i.models.length === 1 ? i.models[0] : '');
+  // When the saved model is gone, nothing is preselected: choosing the shown one would change nothing.
+  const chosen = st.picked || saved || (!i.model && i.models.length === 1 ? i.models[0] : '');
   const select = h('select', { id: 'aw-lai-model', class: 'input', 'data-fkey': 'aw-lai-model', disabled: st.saving, value: chosen,
-    onchange: ev => { if (i.enabled) save(true, ev.target.value); else { st.picked = ev.target.value; render(); } } },
+    onchange: ev => { const m = ev.target.value; if (!m) return; if (i.enabled) save(true, m); else { st.picked = m; render(); } } },
     chosen ? null : h('option', { value: '' }, 'Choose a model'),
     i.models.map(m => h('option', { value: m }, m)));
   const parts = [intro, state,
@@ -180,19 +182,15 @@ function resultView(r) {
 }
 
 function render() {
-  if (body) patch(body, view());
+  for (const b of document.querySelectorAll('.aw-lai')) patch(b, view());
 }
 
-// The card for the Protection page. Safe to call on every render: it returns the same element.
+// The card for the Protection page. Safe to call on every render.
 function card() {
-  if (!el) {
-    body = h('div', { class: 'aw-lai' });
-    el = AW.card('Local AI (optional)', 'cpu', null, body);
-    el._key = 'aw-localai-card';
-    setInterval(() => { if (el.isConnected && !document.hidden && !st.trying && !st.saving) load(); }, 15000);
-  }
+  if (!timer) timer = setInterval(() => { if (document.querySelector('.aw-lai') && !document.hidden && !st.trying && !st.saving) load(); }, 15000);
   if (!st.loading && Date.now() - st.loadedAt > 5000) load();
-  render();
+  const el = AW.card('Local AI (optional)', 'cpu', null, h('div', { class: 'aw-lai' }, view()));
+  el._key = 'aw-localai-card';
   return el;
 }
 

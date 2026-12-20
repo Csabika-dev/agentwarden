@@ -4,8 +4,9 @@
 //!
 //! Off by default; the user turns it on and picks one of the models they already have
 //! (`local_ai` in `<data>/guard.json`). AgentWarden never downloads a model and never starts,
-//! stops or configures Ollama. One question at a time: a newer task replaces one still being
-//! answered, and an answer that takes longer than 30 seconds is given up.
+//! stops or configures Ollama. One question at a time: a newer task of a session replaces its
+//! older one still being answered, tasks of other sessions wait their turn, and an answer that
+//! takes longer than 30 seconds is given up.
 mod ollama;
 mod plan;
 
@@ -29,9 +30,14 @@ use crate::state::AppRef;
 use ollama::Ollama;
 use plan::{Plan, Question};
 
-/// Longest wait for one answer, loading the model included.
+/// Longest wait for one answer.
 const TIME_LIMIT: Duration = Duration::from_secs(30);
-/// Sessions remembered; the oldest is forgotten first.
+/// Longest wait for Ollama to load the model. Loading is mostly reading the disk and can take
+/// much longer than answering while the PC is busy. A load that is given up stops in Ollama
+/// too, so with one shared limit a slower PC would start the same load again for every task
+/// and never finish it.
+const LOAD_LIMIT: Duration = Duration::from_secs(120);
+/// Sessions remembered; the one unused the longest is forgotten first.
 const MAX_SESSIONS: usize = 200;
 /// Longest task the "Try it" box accepts (Guard mode shortens longer prompts itself).
 const MAX_TRY_CHARS: usize = 8000;
@@ -57,29 +63,35 @@ struct Session {
 struct Shared {
     /// Data folder, to read the settings from.
     data: Option<PathBuf>,
+    /// The one unused the longest comes first.
     sessions: Vec<Session>,
     last_error: Option<String>,
+    /// Questions asked so far; each question's number.
+    count: u64,
+    /// Number of the newest preview ("Try it" on the dashboard).
+    preview: u64,
 }
 
 pub struct LocalAi {
     ollama: Ollama,
     limit: Duration,
-    /// Number of the newest question. A question still running stops when it changes.
-    newest: watch::Sender<u64>,
+    load_limit: Duration,
+    /// Rings when a question is asked, so that an older one for the same session can stop.
+    bell: watch::Sender<u64>,
     /// Held while a question is with Ollama.
     turn: tokio::sync::Mutex<()>,
     shared: Mutex<Shared>,
 }
 
 enum Failure {
-    /// A newer task came in.
+    /// A newer task of the same session came in.
     Replaced,
     Failed(String),
 }
 
 impl LocalAi {
     fn new(ollama: Ollama) -> Self {
-        Self { ollama, limit: TIME_LIMIT, newest: watch::Sender::new(0), turn: tokio::sync::Mutex::new(()), shared: Mutex::default() }
+        Self { ollama, limit: TIME_LIMIT, load_limit: LOAD_LIMIT, bell: watch::Sender::new(0), turn: tokio::sync::Mutex::new(()), shared: Mutex::default() }
     }
 
     fn global() -> &'static LocalAi {
@@ -91,14 +103,47 @@ impl LocalAi {
         self.turn.try_lock().is_err()
     }
 
-    fn next_number(&self) -> u64 {
-        self.newest.send_modify(|n| *n += 1);
-        *self.newest.borrow()
+    /// Numbers a new question for a session (`""`: a preview). An older question for the same
+    /// session is given up; questions of other sessions are not touched.
+    fn start(&self, data: &Path, session_key: &str) -> u64 {
+        let number = {
+            let mut s = self.shared.lock().unwrap();
+            s.count += 1;
+            let number = s.count;
+            s.data = Some(data.to_path_buf());
+            if session_key.is_empty() {
+                s.preview = number;
+            } else {
+                let mut session = match s.sessions.iter().position(|x| x.key == session_key) {
+                    Some(i) => s.sessions.remove(i),
+                    None => Session { key: session_key.into(), ..Default::default() },
+                };
+                if s.sessions.len() >= MAX_SESSIONS {
+                    s.sessions.remove(0);
+                }
+                session.current = false;
+                session.asked = number;
+                s.sessions.push(session);
+            }
+            number
+        };
+        // Only after the change above, so a question that wakes up sees it.
+        self.bell.send_replace(number);
+        number
     }
 
-    /// Asks the model about one task, unless a newer question arrives first.
-    async fn ask(&self, number: u64, model: &str, task: &str) -> Result<Option<Plan>, Failure> {
-        let mut newest = self.newest.subscribe();
+    fn replaced(&self, session_key: &str, number: u64) -> bool {
+        let s = self.shared.lock().unwrap();
+        if session_key.is_empty() {
+            return s.preview != number;
+        }
+        s.sessions.iter().find(|x| x.key == session_key).is_none_or(|x| x.asked != number)
+    }
+
+    /// Asks the model about one task, unless a newer task of the same session arrives first.
+    async fn ask(&self, session_key: &str, number: u64, model: &str, task: &str) -> Result<Option<Plan>, Failure> {
+        let mut bell = self.bell.subscribe();
+        // The time limits start with the turn: waiting for another session is not Ollama being slow.
         let work = async {
             let _turn = self.turn.lock().await;
             // Checked every time: the list may have changed since the user chose the model.
@@ -106,37 +151,18 @@ impl LocalAi {
             if !models.local.iter().any(|m| m == model) {
                 return Err(format!("Ollama no longer has the model “{model}” on this PC. Choose another one."));
             }
+            let too_slow = format!("Ollama took longer than {} seconds to load the model. A smaller model loads faster.", self.load_limit.as_secs());
+            within(self.load_limit, self.ollama.load(model), too_slow).await?;
             let q = Question::new(&redacted(task));
-            let answer = self.ollama.ask(model, &q.system, &q.text, &q.schema).await?;
+            let too_slow = format!("The model took longer than {} seconds to answer.", self.limit.as_secs());
+            let answer = within(self.limit, self.ollama.ask(model, &q.system, &q.text, &q.schema), too_slow).await?;
             q.check(&answer)
         };
         tokio::select! {
             biased;
-            _ = newest.wait_for(|n| *n != number) => Err(Failure::Replaced),
-            r = tokio::time::timeout(self.limit, work) => match r {
-                Ok(r) => r.map_err(Failure::Failed),
-                Err(_) => Err(Failure::Failed(format!("The model took longer than {} seconds to answer.", self.limit.as_secs()))),
-            },
+            _ = bell.wait_for(|_| self.replaced(session_key, number)) => Err(Failure::Replaced),
+            r = work => r.map_err(Failure::Failed),
         }
-    }
-
-    fn start(&self, data: &Path, session_key: &str) -> u64 {
-        let number = self.next_number();
-        let mut s = self.shared.lock().unwrap();
-        s.data = Some(data.to_path_buf());
-        let i = match s.sessions.iter().position(|x| x.key == session_key) {
-            Some(i) => i,
-            None => {
-                if s.sessions.len() >= MAX_SESSIONS {
-                    s.sessions.remove(0);
-                }
-                s.sessions.push(Session { key: session_key.into(), ..Default::default() });
-                s.sessions.len() - 1
-            }
-        };
-        s.sessions[i].current = false;
-        s.sessions[i].asked = number;
-        number
     }
 
     /// Stores the answer for a session; returns the session's expectation if it changed.
@@ -164,14 +190,18 @@ impl LocalAi {
     }
 
     fn expectation(&self, session_key: &str) -> Option<Expectation> {
-        let s = self.shared.lock().unwrap();
-        let session = s.sessions.iter().find(|x| x.key == session_key && x.current)?;
+        let (data, plan) = {
+            let s = self.shared.lock().unwrap();
+            let session = s.sessions.iter().find(|x| x.key == session_key && x.current)?;
+            (s.data.clone()?, session.plan.clone()?)
+        };
         // Turning the local AI off takes effect at once, also for sessions already running.
-        if !config(s.data.as_deref()?).enabled {
-            return None;
-        }
-        session.plan.as_ref().map(Plan::expectation)
+        config(&data).enabled.then(|| plan.expectation())
     }
+}
+
+async fn within<T>(limit: Duration, work: impl std::future::Future<Output = Result<T, String>>, too_slow: String) -> Result<T, String> {
+    tokio::time::timeout(limit, work).await.unwrap_or(Err(too_slow))
 }
 
 /// Secrets pasted into a prompt are not passed on, not even to a program on this PC.
@@ -204,7 +234,7 @@ pub fn expect_in_background(app: &AppRef, session_key: &str, task: &str) {
 async fn answer(app: AppRef, number: u64, key: String, model: String, task: String) {
     let ai = LocalAi::global();
     let started = Instant::now();
-    let result = ai.ask(number, &model, &task).await;
+    let result = ai.ask(&key, number, &model, &task).await;
     let had_error = ai.shared.lock().unwrap().last_error.clone();
     let changed = ai.finish(&key, number, &result);
     let base = json!({ "session": key, "model": model, "ms": started.elapsed().as_millis() as u64 });
@@ -280,13 +310,13 @@ async fn try_task(State(app): State<AppRef>, Extension(c): Extension<Caller>, Js
     }
     let ai = LocalAi::global();
     let started = Instant::now();
-    let number = ai.next_number();
-    let result = ai.ask(number, &cfg.model, task).await;
+    let number = ai.start(&app.data, "");
+    let result = ai.ask("", number, &cfg.model, task).await;
     ai.finish("", number, &result);
     let ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(plan) => Ok(Json(json!({ "expectation": plan.map(|p| p.expectation()), "ms": ms }))),
-        Err(Failure::Replaced) => Err(refuse(StatusCode::CONFLICT, "Your AI tool gave a new task at the same moment, and that comes first. Try again in a few seconds.")),
+        Err(Failure::Replaced) => Err(refuse(StatusCode::CONFLICT, "You asked again before the answer came, so only the newer question is answered.")),
         Err(Failure::Failed(e)) => Err(refuse(StatusCode::SERVICE_UNAVAILABLE, &e)),
     }
 }

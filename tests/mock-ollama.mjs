@@ -52,6 +52,8 @@ http.createServer((req, res) => {
     fs.appendFileSync(log, JSON.stringify(entry) + '\n');
     if (req.method === 'GET' && req.url === '/api/tags') return reply(res, 200, { models: MODELS });
     if (req.method !== 'POST' || req.url !== '/api/chat') return reply(res, 404, { error: 'not found' });
+    // A chat without messages only loads the model.
+    if (Array.isArray(body.messages) && !body.messages.length) return reply(res, 200, { model: body.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'load' });
     const task = String(body.messages?.[1]?.content || '');
     let finished = false;
     res.on('close', () => { if (!finished) fs.appendFileSync(log, JSON.stringify({ ts: Date.now(), closed_early: true, task: task.slice(0, 80) }) + '\n'); });
