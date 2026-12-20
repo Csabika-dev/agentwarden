@@ -304,7 +304,10 @@ What an ordinary user **cannot** see, and so this page cannot show:
 
 - Guard core asks the adviser through `crate::advise` before each action. It is registered in
   `netwatch::start` under the name `netwatch`; its keys are `net:<address>` and, for
-  AgentWarden's own ports, `net:own:<port>`. A tool's web search arrives as a web action whose
+  AgentWarden's own ports, `net:own:<port>`. An action that names several flagged addresses
+  gets one key naming all of them, most serious first, joined with `+` (`net:a+net:b`), and
+  its question says how many other addresses it names: a yes to it is not a yes to another
+  action that names only one of them. A tool's web search arrives as a web action whose
   "address" is the question; words without a dot or colon, or with spaces, are not taken for
   a computer to contact.
 - The list is also saved when AgentWarden stops cleanly (Ctrl+C), not only every few minutes.

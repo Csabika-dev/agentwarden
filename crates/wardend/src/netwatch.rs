@@ -351,6 +351,17 @@ impl Watch {
 
     /// Before an action of a tool outside the sandbox: remembers the sites it names and says
     /// whether the person should be asked first. Memory only.
+    /// [`Self::before`] with Guard core's settings as they are now: a profile the person just
+    /// chose applies to the next action, not only after the next look.
+    fn before_now(&self, app: &AppRef, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
+        if let Ok((strict, trusted)) = guard_settings(app) {
+            let mut g = self.inner.lock().unwrap();
+            g.settings.strict = strict;
+            g.settings.trusted = trusted;
+        }
+        self.before(tool, targets, mention)
+    }
+
     fn before(&self, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
         let now = warden_core::now_rfc3339();
         let tool = tool_id(tool);
@@ -462,7 +473,7 @@ impl Adviser for NetAdviser {
         "netwatch"
     }
 
-    fn advise(&self, _app: &AppRef, s: &SessionView, a: &Action, _fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, _fixed: &Assessment) -> Option<Advice> {
         // A sandbox has no way out but the proxy, which refuses these addresses itself.
         if s.origin != Origin::Guard {
             return None;
@@ -479,7 +490,7 @@ impl Adviser for NetAdviser {
         if targets.is_empty() {
             return None;
         }
-        let c = self.0.before(&s.tool_id, &targets, mention)?;
+        let c = self.0.before_now(app, &s.tool_id, &targets, mention)?;
         Some(Advice { source: "netwatch", floor: c.floor, reason: c.reason, key: c.key, evidence_seq: vec![] })
     }
 }
@@ -644,6 +655,11 @@ mod tests {
         set(r#"{"profile":"developer"}"#);
         watch.look(&app);
         assert_eq!(before(&router), None, "developer: quiet again");
+        // A profile just chosen applies to the next action, without waiting for a look.
+        set(r#"{"profile":"strict"}"#);
+        assert!(watch.before_now(&app, "claude-code", &router, Mention::Contact).is_some(), "strict at once");
+        set(r#"{"profile":"developer"}"#);
+        assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact), None);
 
         // Settings Guard core could not use are said, and the defaults apply until they are saved.
         let damaged = crate::api::test_app_for("netwatch-damaged");

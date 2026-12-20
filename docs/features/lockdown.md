@@ -82,8 +82,11 @@ While lockdown is on:
   recognise is refused. The tool's model is told: lockdown is on, do not try another way, stop
   and tell the person. (`crate::advise` adviser "lockdown", floor Block.) This holds during a
   Guard mode pause too, and when the daemon cannot be reached: the hook program then reads the
-  lockdown file itself. The yeses a person gave in Guard sessions are taken back, and open Guard
-  questions are answered "no". A refusal by lockdown does not lower the tool's trust score and
+  lockdown file itself. The yeses a person gave in Guard sessions are taken back, open Guard
+  questions are answered "no", and a Guard mode pause ends (`guard.resumed` with `by:
+  "lockdown"`); ending lockdown does not start it again. An action whose files were still being
+  copied when lockdown started is refused too. What the fixed rules block anyway is recorded as
+  their block (`decided_by: "rule"`), so it still counts against the tool. A refusal by lockdown does not lower the tool's trust score and
   is not listed as "blocked" in the incident report (the summary says how many were refused).
 - **Every decision a sandbox asks for is "no"**: the agent's own tool calls (its hook) and the
   calls of its MCP tools, also in a sandbox that a security test started.
