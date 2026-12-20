@@ -31,3 +31,7 @@ features = [
 # version as the one already in Cargo.lock.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+# macOS backend (src/macos): libproc, sysctl, kqueue, openpty, syslog. Already in Cargo.lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

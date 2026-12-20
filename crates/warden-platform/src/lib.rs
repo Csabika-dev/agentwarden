@@ -1,11 +1,14 @@
 //! OS backends behind the `warden_core::platform::Isolator` trait.
 //! Windows: AppContainer + Job Object. Linux: user, mount, PID, network, IPC and UTS
 //! namespaces, a private mount tree (+ Landlock), seccomp and cgroup v2 (see `linux`).
-//! macOS: not implemented in this build; it reports itself as unsupported instead of
-//! faking it.
+//! macOS: a generated Seatbelt profile + a process group per sandbox (see `macos`).
 use std::sync::Arc;
 use warden_core::platform::Isolator;
 
+// The macOS module's pure parts (profile text, LaunchAgent file, lsof parsing) also
+// build in test builds elsewhere, so their tests run on every OS.
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 pub mod netstat;
 #[cfg(windows)]
 pub mod windows;
@@ -29,17 +32,19 @@ pub fn native() -> Arc<dyn Isolator> {
     }
     #[cfg(target_os = "macos")]
     {
-        Arc::new(warden_core::platform::UnsupportedIsolator("macos"))
+        Arc::new(macos::MacIsolator::new())
     }
 }
 
 /// Mirror important events to the OS log: the Windows Event Log, the systemd journal on
-/// Linux (no-op elsewhere for now).
+/// Linux, Unified Logging on macOS (no-op elsewhere).
 pub fn os_log(severity: warden_core::event::Severity, message: &str) {
     #[cfg(windows)]
     windows::event_log(severity, message);
     #[cfg(target_os = "linux")]
     linux::journald::log(severity, message);
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    macos::os_log(severity, message);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = (severity, message);
 }
