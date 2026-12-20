@@ -168,10 +168,39 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
         if (cred == Cred::Guard) != (req.uri().path() == "/guard/hook") {
             return ApiErr(StatusCode::FORBIDDEN, "this token cannot be used here".into()).into_response();
         }
+        if cred == Cred::Analyzer && !analyzer_may(req.method(), req.uri().path()) {
+            return ApiErr(StatusCode::FORBIDDEN, "the security analyst cannot change this".into()).into_response();
+        }
         let actor = actor_for(cred, h);
         req.extensions_mut().insert(Caller { cred, actor });
     }
     next.run(req).await
+}
+
+/// What the security analyst's token may do. The analyst reads hostile event text and can
+/// pass it to a model, so it gets exactly what its job needs: read everything, raise alerts,
+/// report its health, and pause or stop one sandbox. No settings, no approvals, nothing else.
+fn analyzer_may(method: &Method, path: &str) -> bool {
+    if method == Method::GET || method == Method::HEAD {
+        return true;
+    }
+    if method != Method::POST {
+        return false;
+    }
+    matches!(path, "/api/alerts" | "/api/analyzer/heartbeat")
+        || path.strip_prefix("/api/sandboxes/").and_then(|rest| rest.split_once('/')).is_some_and(|(id, verb)| valid_sandbox_id(id) && matches!(verb, "pause" | "terminate"))
+}
+
+/// A daemon state in its own temporary folder, for tests anywhere in the crate.
+#[cfg(test)]
+pub fn test_app_for(tag: &str) -> AppRef {
+    let dir = std::env::temp_dir().join(format!("wardend-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let iso: Arc<dyn warden_core::platform::Isolator> = Arc::new(warden_core::platform::UnsupportedIsolator("test"));
+    let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
+    let tokens = crate::state::ApiTokens { user: "1".repeat(64), analyzer: "2".repeat(64), guard: "9".repeat(64) };
+    Arc::new(crate::state::App::new(dir.clone(), tokens, audit, iso, dir.clone(), None).unwrap())
 }
 
 pub fn router(app: AppRef) -> Router {
@@ -215,6 +244,14 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::localai::routes())
         .merge(crate::trust::routes())
         .merge(crate::update::routes())
+        .merge(crate::follow::routes())
+        .merge(crate::lockdown::routes())
+        .merge(crate::anomaly::routes())
+        .merge(crate::review::routes())
+        .merge(crate::vault::routes())
+        .merge(crate::netwatch::routes())
+        .merge(crate::chain::routes())
+        .merge(crate::memory::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -571,6 +608,14 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "localai.js" => include_str!("../static/ui-localai.js"),
         "trust.js" => include_str!("../static/ui-trust.js"),
         "update.js" => include_str!("../static/ui-update.js"),
+        "lockdown.js" => include_str!("../static/ui-lockdown.js"),
+        "anomaly.js" => include_str!("../static/ui-anomaly.js"),
+        "review.js" => include_str!("../static/ui-review.js"),
+        "vault.js" => include_str!("../static/ui-vault.js"),
+        "netwatch.js" => include_str!("../static/ui-netwatch.js"),
+        "chain.js" => include_str!("../static/ui-chain.js"),
+        "memory.js" => include_str!("../static/ui-memory.js"),
+        "attacklab.js" => include_str!("../static/ui-attacklab.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
@@ -832,6 +877,20 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], alert).await.0, StatusCode::OK);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("cookie", &cookie), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::OK);
+
+        // The analyst's token reads everything but changes only what its job needs.
+        assert_eq!(send(&r, "PUT", "/api/analyzer/config", &[("authorization", &analyzer), ("x-warden", "1")], cfg).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/approvals/x", &[("authorization", &analyzer), ("x-warden", "1")], r#"{"allow":true}"#).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/settings/api-key", &[("authorization", &analyzer), ("x-warden", "1")], r#"{"key":"x"}"#).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "DELETE", "/api/sandboxes/abc", &[("authorization", &analyzer), ("x-warden", "1")], "").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/sandboxes/abc/resume", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/sandboxes/abc/pause", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&r, "POST", "/api/sandboxes/abc/terminate", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::NOT_FOUND);
+        assert!(analyzer_may(&Method::GET, "/api/anything"));
+        for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/sandboxes/a/pause/x"),
+            (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts")] {
+            assert!(!analyzer_may(&m, p), "{m} {p}");
+        }
 
         // Dashboard bootstrap: / needs the cookie, /auth sets it.
         assert_eq!(send(&r, "GET", "/", &[], "").await.0, StatusCode::UNAUTHORIZED);

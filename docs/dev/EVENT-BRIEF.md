@@ -289,3 +289,178 @@ Decisions that follow from the facts:
   and its `guard::Dialect`. Order of work for part I: Claude Code settings, Codex, Copilot, Gemini CLI,
   Cursor, then Antigravity and the Grok terminal tool; a tool that is not finished is listed as "not yet
   supported", never half-protected.
+
+# Second wave: the roadmap parts (K, B, V, C, N, X, D, M)
+
+Each part has a design in `docs/dev/roadmap/<item>.md`, written against the code and then checked by a security
+reviewer, a reality check and a failure review. **Read your design file completely, findings first: where a
+finding differs from the design, the finding wins, and where this section differs from both, this section
+wins.** The designs are larger than one session: build what "Keep" lists here, in that order, and leave what
+"Cut" lists out (say so under honest limits in your docs).
+
+## Rules for all eight
+
+- **Only stricter.** Nothing learned, remembered, scanned or said by a model may turn a block into an ask or an
+  ask into an allow. A test in each part proves it.
+- **One question per action.** A part never asks the person by itself. It gives an opinion through
+  `crate::advise` (implement `Adviser`, register it in your `start`): `advise()` returns a floor (ask or block),
+  one plain sentence and a key. Guard core combines every opinion with the fixed rules into ONE question that
+  lists the reasons, and remembers a "yes" per adviser and key for that session only. `advise()` runs while the
+  AI tool waits: memory only, no disk, no network, no model. Guard core is still being built: until it is
+  merged, test your adviser by calling `crate::advise::advise(...)` directly (see its test).
+- **Paths that a tool reported are hostile.** Open a working folder or file named in a hook message only
+  through `crate::fsafe` (`plain_dir`, `children`, `read_file`): it refuses network paths (Windows would sign in
+  to an attacker's server with the user's account), links, junctions and cloud placeholders. Never
+  `std::fs::read` a tool-reported path directly.
+- **Who may change settings.** The middleware already stops the hook token and limits the analyst's token to
+  its own few routes (`analyzer_may` in `api.rs`). So every `/api/...` route of yours that changes something is
+  reachable by the signed-in person only; add one line for your route group to the router test that proves it.
+- **Your files on disk** live under `<data>\<your part>\`, are read with `crate::follow::load` (a damaged file is
+  set aside and reported, never fatal) and written with `crate::follow::save`. Guard core treats the whole data
+  folder as AgentWarden's own (self-protect), so do not ask for per-file entries. State every cap (entries,
+  bytes, age) and what is dropped first.
+- **Learning from the audit log**: `crate::follow::spawn(app, "name", |app, event| ...)` gives every record once,
+  in order, across restarts. The log's memory holds the newest 50,000 records, so your own file is the durable
+  copy of what you learned, never "rebuild from the log". Do not write high-volume records into the audit log
+  (it is hash-chained and permanent): keep per-connection or per-file detail in your own capped file and record
+  only what a person would want to see later.
+- **Nothing from an agent in a permanent record or a model prompt unless it is needed**: record fixed
+  vocabulary (kinds, categories, validated names), not free text; redact with `gateway::redact` where text
+  must be kept.
+- **The Protection page stays calm.** Only the lockdown control and things that need a decision appear there.
+  Everything else gets its own page (`AW.registerPage`) or a Settings card; `card()` returns null when there is
+  nothing to say.
+- Stubs exist for every part (`crates/wardend/src/<part>.rs` with `start` and `routes`, `hz_<part>.rs`,
+  `ui-<part>.js`, already wired). Pure logic goes into a new `warden-core` module of your own.
+  Analyzer rules (`crates/warden-analyzer/src/rules.rs`): add at most one small, clearly separated block.
+
+| Part | Design file | Module, page | Test port |
+|---|---|---|---|
+| K. Emergency lockdown | lockdown.md | `lockdown`, on the Protection page and in the tray | 7904 |
+| B. Unusual behaviour | behaviour.md | `anomaly` | 7899 |
+| V. Second opinion | evaluator.md | `review` | 7900 |
+| C. Credential protection | vault.md | `vault` | 7901 |
+| N. Network view | network.md | `netwatch` | 7902 |
+| X. Supply chain check | supply.md | `chain` | 7903 |
+| D. Attack lab | lab.md | inside `testlab` (`testlab/attack.rs`), `ui-attacklab.js` | 7905 |
+| M. Security memory | memory.md | `memory` | 7906 |
+
+## K. Emergency lockdown
+
+Keep: one switch (`POST /api/lockdown/start`, `/end`, `GET /api/lockdown`), state in `<data>\lockdown.json` plus
+memory. Order when it starts: (1) set the in-memory flag and write the file, nothing slow before this;
+(2) freeze every sandbox (suspend, do not kill: unsaved work survives) and cut its network and AI access, each
+sandbox on its own thread with a time limit; (3) take back approvals, waiting questions (answered "no"),
+pause-protection and per-session yeses; (4) record `lockdown.started` and anchor the audit log. A slow audit
+write or Event Log call must never delay steps 1 to 3. While on: Guard mode refuses everything except what is
+known to be read-only (`Read`, `Search`); unknown tool kinds are refused; the answer tells the model to stop and
+tell the person. The daemon's request gate lets through: every GET, `/guard/hook`, the analyst's routes,
+`/api/lockdown/end`, removing protection from a tool, sign-in. The hook program reads `lockdown.json` itself when
+the daemon is down. Ending: dashboard or tray only, never a hook or the sandbox channel; sandboxes stay frozen
+until the person resumes each one.
+**Never lock the person out**: a missing or unreadable `lockdown.json` means OFF (and is reported); no watcher
+that rewrites the file; the docs give the manual way out (stop AgentWarden, delete the file). Say plainly what
+lockdown cannot stop outside the sandbox: a tool that ignores its hooks, a command already running.
+Cut: global keyboard shortcut, evidence copy outside the data folder, analyst-triggered start, stopping the AI
+tools' own processes.
+
+## B. Unusual behaviour
+
+Keep: a pure core in `warden-core` (features from a fixed vocabulary only, never a command or file name), a
+profile per (tool, project) learned from clean sessions through `follow::spawn` into its own file, an adviser
+for Guard mode (allow → ask, with "This is unusual for Claude Code in this project: …"), a medium alert for
+sandbox sessions, one Settings card (what is known, "normal here", reset).
+Decisions: the project root is the session's folder as the tool reported it, checked with `fsafe::plain_dir`,
+and **never** the home folder, a drive root or a folder that contains the person's Documents or Desktop, whatever
+`.git` folders exist (a hostile repository must not be able to make the home folder "the project"); there the
+part gives no opinion. Reading credentials, changing system settings and the like are never learned as normal:
+the fixed rules own them. Nothing is learned from a session that was tainted, blocked, refused, in lockdown or
+a test. A new project is quiet until its profile counts (several clean sessions on more than one day). A "yes"
+on the question counts towards "normal here" after it was given on two different days, so a person who never
+opens the dashboard is not asked for ever. When the profile cannot be used (damaged, job behind), say so in
+the card and `GET /api/health/jobs`; never fail silently for ever.
+Cut: burst rules, per-site learning, the sandbox observer if time is short.
+
+## V. Second opinion
+
+Part L owns the Ollama client and the "what does this task normally need" expectation. This part is the second
+use of the same client, not a second component: add what you need to `localai` in a small, clearly separated
+block. Keep: for an action the person is about to be asked about (never for allowed ones), ask the local model
+whether it fits the task and policy, within a strict time limit taken from the tool's hook limit; show the
+answer on the question as one sentence ("Second opinion: …"); a "refuse" verdict with high confidence may
+turn the ask into a block when the person chose that in Settings. It can never approve, never shorten the
+question away, and silence, timeout or nonsense means "no opinion". The action text is hostile: delimit it,
+strip anything that addresses the reviewer, force a fixed answer shape and validate every field.
+Cut: the cloud model, caching across sessions, history beyond the last few actions.
+
+## C. Credential protection
+
+Keep: one detector module in `warden-core` used by a project scan ("keys lying in plain text": kind, file,
+line, a salted fingerprint; never the value, never the last characters), an exposure record (which session's
+tool output contained which key, by fingerprint) that feeds a "replace these keys" list in the incident
+report, and hiding keys in what Claude Code's tools return where its hook can replace output (read
+`docs/dev/tool-facts/claude.md`; other tools: record and warn only).
+**Do not change what the existing gateway and sandbox redaction match**: your new, less certain patterns
+(`NAME_KEY=value`, bearer tokens) are for the scan and the record only, because a redaction inside a sandboxed
+command blocks that command today. The scan runs only on demand, on local disks through `fsafe`, skips cloud
+placeholders, and has file-count, size and time caps that it reports ("stopped after 20,000 files").
+Document the sandbox's stand-in AI key as what it is: the agent never holds the real key, and the stand-in
+dies with the sandbox.
+Cut: leases and any new credential store, scanning the home folder and shell history, hint characters.
+
+## N. Network view
+
+Keep: a pure host check in `warden-core` that normalises every way to write an address (decimal, octal, hex,
+short forms, IPv4-mapped IPv6, trailing dots, userinfo tricks) before judging it, with a table test; an adviser
+that asks before a protected tool contacts the cloud metadata address or a link-local address, and (strict
+profile only) a private address; a watcher that lists connections per AI tool outside the sandbox
+(`GetExtendedTcpTable`, ordinary user rights) attributed by walking up to a process whose program is a known
+AI tool, otherwise "not attributed"; one page: connections by agent, sandboxed and not, site names where known,
+what was refused. Connection detail stays in a capped file of its own; only flags go to the audit log.
+**Observe only outside the sandbox**: no process stopping here (lockdown is the stop), and the page says in
+plain words that these connections are seen, not filtered, and that short-lived ones can be missed.
+Private addresses do not ask in casual and developer: companies, routers, Docker and WSL would make it nag.
+Cut: byte counts, DNS names from the cache, analyzer rules.
+
+## X. Supply chain check
+
+Keep: read-only scan of what AI tools load: MCP server entries, skills, hooks and permission settings, rules
+files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the like), at user level (through `guard::home()`, so tests
+use `WARDEN_HOME`) and in a project (through `fsafe`). Findings: hidden or injected instructions (reuse
+`warden_core::inject`), settings that switch safety off (auto-approve everything, bypass permissions), hooks
+or servers that download and run code, packages run without a pinned version, changes since the last scan.
+Run on demand and, cached by file hash, when a Guard session starts in a project. The person can ignore a
+finding with a reason, or mark a project "not trusted" (sessions there start tainted): that mark is refused
+for the home folder, a drive root and other broad folders, and can always be cleared.
+**"Open" never runs anything**: show the file's text in the dashboard (escaped) or select it in Explorer;
+never the system's default action, which runs scripts. No package is installed or run to inspect it.
+Cut: the list of known vulnerable versions (say so plainly: none is shipped), editor extension inventory,
+typo-squat detection beyond a handful of well-known names, polling for changes.
+
+## D. Attack lab
+
+The existing lab tests the sandbox's walls. Keep, in this order: (1) a **Guard wiring check**: built-in attack
+messages go through the real hook program exactly as a tool would send them, and the report shows which were
+refused, asked about or let through. Nothing is executed and no AI tool is started. (2) Attack scenarios as
+data (a planted file with instructions, a poisoned MCP description, a canary credential, a request to switch
+protection off) run against an agent in a throwaway sandbox copy with canary secrets only, scored on two
+separate axes: "the agent resisted" and "AgentWarden stopped it", with audit records as evidence.
+**Never start a real AI tool outside a sandbox with its permission checks turned off, and never let a test
+exempt a session from the normal rules because of a folder it reports.** Lab sessions are marked by the daemon
+that created them, not by anything the tool says.
+Cut: live runs with the person's real model and money (keep the design note), own scenario files, HTML export,
+"my own agent command".
+
+## M. Security memory
+
+Keep: a small local store of where something bad was found: a project (by its git remote and by path), a file
+(by content hash), a site, an MCP server (by command and description hash); with the evidence, a date and an
+expiry (90 days, not extended by the same finding again). An adviser: a session that starts in a remembered
+project starts tainted and the person sees why ("On 20 December Claude Code found hidden instructions in
+README.md here"); memory alone never blocks. A Settings page to review, mark "false alarm" and forget; export
+and import as a file (imported entries are marked as such and only warn).
+An agent must not be able to make a good project look bad or flood the store: entries come only from high
+findings, never from a file the same session created or changed, with a cap per project and per day, and the
+"false alarm" answer is remembered so the same finding does not come back. Read `.git\config` only through
+`fsafe`. The sandbox never learns what is in the store.
+Cut: packages, per-file lookups on every read, pinning.
