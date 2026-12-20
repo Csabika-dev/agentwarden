@@ -41,7 +41,8 @@ fn flood_alerts() -> &'static Mutex<HashMap<String, Instant>> {
 /// True while the sandbox may use the network at all (source of truth is the
 /// stored policy, not the watch value, which can be stale).
 pub fn sandbox_live(sb: &Sandbox) -> bool {
-    sb.meta.read().unwrap().network.connected && sb.status() != "destroyed"
+    // [lockdown] the emergency stop cuts every sandbox off without changing its settings
+    sb.meta.read().unwrap().network.connected && sb.status() != "destroyed" && !crate::lockdown::holds(sb)
 }
 
 /// Resolves when the sandbox loses network access. Subscribe BEFORE calling
@@ -175,6 +176,8 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
             let (ok, reason) = match end {
                 End::Decided(v) => (v, "denied by user"),
                 End::Timeout => (false, "no answer within 120 s; denied by default"),
+                // [lockdown] say what really cut it off
+                End::Disconnected if sb.as_deref().is_some_and(crate::lockdown::holds) => (false, "lockdown is on; request denied"),
                 End::Disconnected => (false, "sandbox network was disconnected; request denied"),
                 End::Cancelled => (false, "approval was cancelled"),
             };

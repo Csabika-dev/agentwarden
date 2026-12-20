@@ -262,6 +262,10 @@ fn refuse_links(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<()> 
 }
 
 pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()> {
+    // [lockdown] also for callers that do not come through the API's gate
+    if crate::lockdown::is_on(app) {
+        bail!("Lockdown is on: no agent can be started until you end it");
+    }
     if sb.running_agent().map(|a| a.alive()).unwrap_or(false) {
         bail!("the agent is already running");
     }
@@ -427,6 +431,10 @@ pub fn resume(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     if sb.status() != "paused" {
         // Idempotent: nothing to resume. (Do not undo a pause held by a running restore.)
         return Ok(());
+    }
+    // [lockdown] frozen stays frozen until the emergency stop has been ended
+    if crate::lockdown::is_on(app) {
+        bail!("Lockdown is on: end it first, then resume this agent");
     }
     a.resume()?;
     sb.set_status("running");

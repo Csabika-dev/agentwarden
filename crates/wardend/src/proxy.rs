@@ -510,6 +510,13 @@ where
         }
     };
 
+    // [lockdown] the emergency stop: refused before any lookup, question or connection
+    if crate::lockdown::holds(sb) {
+        blocked("lockdown is on: network access is cut for every sandbox", None, Severity::Low);
+        respond(client, 403, "Forbidden", "Blocked by AgentWarden: lockdown is on\n").await;
+        return None;
+    }
+
     // --- policy decision
     let mut policy = sb.meta.read().unwrap().network.clone();
     let mut decision = policy.decide(&t.host);
