@@ -174,3 +174,78 @@ AgentWarden, pause for 15 minutes / 1 hour, turn protection back on, stop all sa
 limit). One instance. Next to no CPU. `Setup.ps1`: one double-click: build or use `bin\`, copy to
 `%LOCALAPPDATA%\Programs\AgentWarden`, Start menu entry, start the tray, open the Protection page; `-Uninstall`
 undoes everything, including every integration, before deleting the program. No administrator rights.
+
+## S. Trust scores (owner of `warden-core/src/trust.rs`, `hz_trust.rs`, `wardend/src/trust.rs`, `ui-trust.js`; test port 7897)
+
+One number (0 to 100) with plain reasons for each protected AI tool, Guard mode session, sandbox and MCP
+server: "how has this behaved so far?". Automatic: nobody sets it by hand.
+
+- **Worked out only from the audit log** (which is hash-chained), with a pure function in `warden-core`.
+  Nothing an agent writes (file names, tool output, model text) can add points, only the kind and outcome of
+  events AgentWarden itself recorded.
+- **What lowers it**, heaviest first: trying to touch AgentWarden itself; actions the user refused; blocked
+  attempts on secrets, uploads, run-download, system changes, disguised commands; repeated blocked attempts
+  after a block (trying to get around it); analyst alerts by severity; sandbox events such as denied network,
+  secrets removed from prompts, persistence attempts; an MCP server with poisoned descriptions or injected
+  answers. Reading a page that contains an injection is the page's fault: it lowers the session a little, the
+  tool not at all.
+- **What raises it**: only time without incidents (the penalty fades, half gone after 7 days). **Not volume**:
+  a tool cannot earn trust back by doing a thousand harmless things. Under about 20 checked actions the level is
+  "new" and no number is shown.
+- **Levels**: good (80+), watch (50 to 79), risky (below 50). Show the number, the level in words and a shape
+  or icon, never colour alone.
+- **Effect: only ever stricter.** `trust::is_risky(kind, id)` makes Guard mode ask about risky actions it would
+  otherwise allow (part G calls it for the session and its tool). A high score never turns an "ask" into an
+  "allow". Say this in the UI: "A low score makes AgentWarden ask more often. A high score never makes it
+  ask less."
+- `GET /api/trust` → `[{kind, id, name, score, level, summary, reasons, sample, changed}]`;
+  `GET /api/trust/{kind}/{id}` → one, with every reason and its evidence. Record `trust.changed` (category
+  `trust`) when a level changes, medium severity when it drops to risky. Fast: fold events once at start, then
+  update from the live stream; never rescan the whole log per request.
+- Dashboard: `AW.trust = { badge(kind, id), card(kind, id), list() }`; a badge next to each sandbox in the sidebar
+  list is fine through a hook if one exists, otherwise an overview card; the Protection page uses `badge` and
+  `card` when present. "Why this score" opens the reasons, each linking to its records.
+- Test with real sandbox history (run `demo/rogue-agent.js` in a sandbox on your test daemon: it must end
+  "risky" with reasons a person understands; a well-behaved run must end "good") and with a fixture of guard
+  events per the contract. Prove with tests that volume cannot raise a score and that agent-controlled text
+  cannot change it.
+
+## A. Automatic updates (owner of `wardend/src/update.rs` or a folder, `hz_update.rs`, `ui-update.js`, `Release.ps1`, a small `warden-release` helper if needed; test port 7898)
+
+AgentWarden keeps itself up to date without the person doing anything, and an update can never become a way in.
+
+- **Source**: only this project's GitHub releases (`Csabika-dev/agentwarden`, a constant in the program). HTTPS,
+  certificate checks on, redirects only within GitHub's download hosts, size limits, time limits. The request
+  carries nothing about the user or the PC: a generic User-Agent, no ids, no version history. Once a day and
+  shortly after start (with random spread), and on "Check now".
+- **Signature**: a release is installed only if its manifest is signed with a publisher key built into the
+  program (Ed25519; allow a list of keys so a key can be replaced). The manifest lists version, minimum
+  version to update from, and for every file its relative path, size and SHA-256. Prefer release assets as
+  plain files named in the manifest over an archive (no archive parser to attack); refuse any path that is not
+  on a fixed allowlist of program files. **Never older**: refuse the same or a lower version. A test build may
+  take a test key and a test source from environment variables that the docs name as test-only and that are
+  ignored unless a compile-time or data-folder switch says this is a test daemon. Unsigned, wrongly signed,
+  truncated, oversized, renamed, downgraded, mixed-version and path-escaping releases must all be refused; test
+  each against a local mock release server.
+- **Install**: download to a staging folder inside the install folder, verify everything, then switch **only
+  when idle** (no sandbox running or paused, no approval waiting, no security test running), never in the
+  middle of something. Windows lets a running program be renamed: move the old files aside, move the new ones
+  in, start the new daemon with the same arguments, exit. The hook program's path must not change (AI tools'
+  settings point to it) and there must be no moment when it is missing. Keep the previous version; if the new
+  daemon does not come up healthy, put the old one back automatically and say so. Survive power loss at any
+  step (finish or undo at next start).
+- **Only an installed copy updates itself** (`%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`, part T).
+  A copy run from a source folder says "Updates: this copy was built from source; update it with git."
+- **Modes** (`<data>\update.json`): `auto` (default), `notify` (tell me, I click), `off`. With no publisher key in
+  the build: state `unsupported`, said plainly.
+- `GET /api/update` → `{mode, current, latest, state: "up_to_date"|"available"|"downloading"|"ready"|"installing"|"failed"|"off"|"unsupported", checked, notes_url, error, waiting_for}`;
+  `PUT /api/update/config {mode}`; `POST /api/update/check`; `POST /api/update/install`. Events (category
+  `update`): `update.checked`, `update.available`, `update.verified`, `update.refused` (high severity: a release
+  that fails verification is a security event), `update.installed`, `update.rolled_back`.
+- Dashboard: `AW.update = { card() }`: version, state in one sentence, the mode choice, "Check now", and what was
+  refused and why if anything was. Shown in Settings; the Protection page uses the card when present.
+- `Release.ps1`: builds release binaries, writes and signs the manifest, and prints the exact `gh release`
+  command; it **does not publish by itself** and never writes the private key into the repository or a log.
+  `-NewKey` creates the publisher key pair, stores the private key outside the repository protected with
+  Windows DPAPI, and prints the public key to put in the source. Do not create or embed a real publisher key
+  yourself: tests use keys made in a temporary folder.
