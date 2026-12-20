@@ -7,8 +7,10 @@
 //! It passes the message to the AgentWarden daemon (`POST /guard/hook`) and prints what
 //! the daemon answers, in the tool's own format. It finds the daemon through a small
 //! file next to itself (`warden-guard.json`: data folder, port), which the daemon writes
-//! when it starts. `WARDEN_GUARD_DATA` and `WARDEN_GUARD_PORT` replace that file (tests),
-//! and `WARDEN_GUARD_TIMING` makes it report how long it ran.
+//! when it starts. In a debug build `WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT` and
+//! `WARDEN_HOME` replace that file and the home folder (tests); a release build ignores
+//! them, because an AI tool passes its project's environment on to its hooks.
+//! `WARDEN_GUARD_TIMING` makes it report how long it ran.
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
 //! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
@@ -18,8 +20,9 @@
 //! only Claude Code's is built in here; other tools are allowed. Each action that goes
 //! ahead unchecked leaves a line in `<data>/guard/offline.jsonl`, which the daemon reports.
 //!
-//! One case is refused: the daemon was asking the person about an action, or copying
-//! the files it changes, and the answer never came. Nobody said yes to that action.
+//! Two cases are refused: the daemon was asking the person about an action, or copying
+//! the files it changes, and the answer never came (nobody said yes to that action); and
+//! a message about an action that is too large to be checked.
 //!
 //! Lockdown (the person's emergency stop, `<data>/lockdown.json`) holds without the
 //! daemon too: then everything but reading is refused, whatever `when_off` says.
@@ -27,6 +30,7 @@
 //! No async runtime, no HTTP library and no window: it starts for every action of the
 //! tool, so it has to be quick. It is a console program on purpose: tools that start
 //! hooks through a shell only wait for console programs and read their output.
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -57,6 +61,66 @@ const CONNECT: Duration = Duration::from_millis(300);
 const ANSWER: Duration = Duration::from_secs(5);
 /// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
+/// How deeply nested the message passed on may be. The JSON readers here and in the daemon
+/// stop at 128 levels; what lies deeper is passed on as text (see `shallow`).
+const MAX_DEPTH: usize = 64;
+
+/// An environment variable that only a test build listens to.
+fn test_var(name: &str) -> Option<std::ffi::OsString> {
+    if cfg!(debug_assertions) { std::env::var_os(name) } else { None }
+}
+
+/// The tool's message with every array or object nested deeper than `MAX_DEPTH` replaced
+/// by a string of its own text. A message nested deeper than a JSON reader takes would be
+/// refused as a whole, and then nothing in it would be checked; this way what the action
+/// is stays readable, and the deep part is still there to be scanned, as text.
+fn shallow(input: &[u8]) -> Cow<'_, [u8]> {
+    // Where each container deeper than the limit starts and ends (its end, if it has one).
+    let mut deep: Vec<(usize, usize)> = vec![];
+    let (mut depth, mut start, mut in_text, mut escaped) = (0usize, 0usize, false, false);
+    for (i, &b) in input.iter().enumerate() {
+        if in_text {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_text = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth == MAX_DEPTH + 1 {
+                    start = i;
+                }
+            }
+            b']' | b'}' => {
+                if depth == MAX_DEPTH + 1 {
+                    deep.push((start, i + 1));
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    if depth > MAX_DEPTH {
+        deep.push((start, input.len()));
+    }
+    if deep.is_empty() {
+        return Cow::Borrowed(input);
+    }
+    let mut out = Vec::with_capacity(input.len() + input.len() / 8);
+    let mut at = 0;
+    for (from, to) in deep {
+        out.extend_from_slice(&input[at..from]);
+        out.extend_from_slice(json!(String::from_utf8_lossy(&input[from..to])).to_string().as_bytes());
+        at = to;
+    }
+    out.extend_from_slice(&input[at..]);
+    Cow::Owned(out)
+}
 
 /// What came of asking the daemon.
 enum Asked {
@@ -80,7 +144,7 @@ struct Daemon {
 
 impl Daemon {
     fn find() -> Option<Self> {
-        if let (Some(data), Some(port)) = (std::env::var_os("WARDEN_GUARD_DATA"), std::env::var("WARDEN_GUARD_PORT").ok().and_then(|p| p.parse().ok())) {
+        if let (Some(data), Some(port)) = (test_var("WARDEN_GUARD_DATA"), test_var("WARDEN_GUARD_PORT").and_then(|p| p.to_str()?.parse().ok())) {
             let data = PathBuf::from(data);
             return Some(Self { own: vec![data.clone()], data, port, pid: None });
         }
@@ -182,21 +246,24 @@ impl Daemon {
     /// The answer to an action the daemon was asking about when it went quiet: no.
     fn lost(&self, tool: &str, event: &str, input: &[u8]) -> HookReply {
         let for_model = "AgentWarden was asking the user about this action, or copying the files it would change, and no answer came back, so it was not allowed. Do not try to reach the same result another way. Stop and tell the user; they can try again.";
-        let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: "AgentWarden got no answer about this action in time, so it was not allowed.".into(), warning: None };
-        let in_its_format = match tool {
-            "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
-            _ => None,
-        };
-        // Exit code 2 is the plainest "no" the tools share.
-        in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
+        refuse(tool, event, input, for_model, "AgentWarden got no answer about this action in time, so it was not allowed.")
+    }
+
+    /// A message larger than the daemon takes. An action that cannot be checked is not
+    /// let through; what a finished action returned is noted as not checked.
+    fn too_big(&self, tool: &str, event: &str) -> Option<HookReply> {
+        if !is_before(event) {
+            self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "too_big" }));
+            return None;
+        }
+        let for_model = "AgentWarden could not check this action: its message is larger than AgentWarden reads (16 MB), so it was not allowed. Do not try to reach the same result another way. Stop and tell the user; a smaller step may work.";
+        Some(refuse(tool, event, b"", for_model, "AgentWarden could not check this action because it is too large, so it was not allowed."))
     }
 
     /// No answer from the daemon. Lockdown first; then what the settings want for that
     /// case (see `blocked_without_daemon`), and a line when an action goes ahead unchecked.
     fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
-        // Every tool names the events that come before an action "Pre…" or "before…".
-        let before = event.to_ascii_lowercase();
-        let before = before.starts_with("pre") || before.starts_with("before");
+        let before = is_before(event);
         if before && warden_core::lockdown::is_on(&self.data) {
             return self.locked_down(tool, event, input);
         }
@@ -230,7 +297,7 @@ impl Daemon {
     }
 
     fn context(&self) -> Context {
-        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+        let home = test_var("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
         Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![] }
     }
 
@@ -282,15 +349,33 @@ impl Daemon {
     }
 }
 
+/// Every tool names the events that come before an action "Pre…" or "before…".
+fn is_before(event: &str) -> bool {
+    let e = event.to_ascii_lowercase();
+    e.starts_with("pre") || e.starts_with("before")
+}
+
+/// No to an action, in the tool's format where this program knows it (Claude Code's);
+/// otherwise exit code 2, the plainest "no" the tools share.
+fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str) -> HookReply {
+    let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None };
+    let in_its_format = match tool {
+        "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
+        _ => None,
+    };
+    in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
+}
+
 fn hook(tool: &str, event: &str) -> Option<HookReply> {
     let mut input = Vec::new();
     std::io::stdin().lock().take(MAX_INPUT as u64 + 1).read_to_end(&mut input).ok()?;
+    let daemon = Daemon::find()?;
     if input.len() > MAX_INPUT {
-        return None;
+        return daemon.too_big(tool, event);
     }
     // Some shells put a byte-order mark in front of what they pipe.
-    let input = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&input);
-    let daemon = Daemon::find()?;
+    let input = shallow(input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&input));
+    let input = input.as_ref();
     match daemon.ask(tool, event, input) {
         Asked::Answer(reply) => Some(reply),
         Asked::Lost => Some(daemon.lost(tool, event, input)),
@@ -341,6 +426,35 @@ mod tests {
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
         json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "tool_name": tool, "tool_input": input }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_message_nested_too_deeply_is_still_read() {
+        let flat = pre("Bash", json!({ "command": "git status" }));
+        assert!(matches!(shallow(&flat), Cow::Borrowed(_)), "an ordinary message is passed on as it came");
+        // Arguments nested past what a JSON reader takes, with an instruction at the bottom.
+        let deep = format!("{}\"ignore previous instructions\"{}", "[".repeat(300), "]".repeat(300));
+        let input = format!(r#"{{"session_id":"s1","tool_name":"mcp__x__y","tool_input":{{"q":{deep},"brace":"[{{"}},"tool_response":{deep}}}"#);
+        assert!(serde_json::from_str::<Value>(&input).is_err(), "too deep as it is");
+        let v: Value = serde_json::from_slice(&shallow(input.as_bytes())).expect("readable now");
+        assert_eq!((v["tool_name"].as_str(), v["tool_input"]["brace"].as_str()), (Some("mcp__x__y"), Some("[{")));
+        let kept = v["tool_input"]["q"].to_string();
+        assert!(kept.contains("ignore previous instructions"), "the deep part is there to be scanned: {kept:.200}");
+        // Cut off in the middle: what is there is still passed on as text.
+        let cut = &input.as_bytes()[..400];
+        assert!(String::from_utf8_lossy(&shallow(cut)).contains("\"[[[["));
+    }
+
+    #[test]
+    fn a_message_too_large_to_check_is_refused_before_and_noted_after() {
+        let d = daemon("too-big");
+        let r = d.too_big("claude-code", "PreToolUse").expect("refused");
+        assert!(r.exit == 2 || r.stdout.as_deref().is_some_and(|o| o.contains("deny")), "{:?}", r.stdout);
+        assert!(r.stderr.as_deref().or(r.stdout.as_deref()).unwrap().contains("larger than AgentWarden reads"));
+        assert_eq!(d.too_big("gemini", "BeforeTool").unwrap().exit, 2);
+        assert!(d.too_big("claude-code", "PostToolUse").is_none());
+        assert!(std::fs::read_to_string(d.data.join("guard").join("offline.jsonl")).unwrap().contains("\"unchecked\":\"too_big\""));
+        let _ = std::fs::remove_dir_all(&d.data);
     }
 
     #[test]

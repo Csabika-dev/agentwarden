@@ -101,9 +101,10 @@ pub struct Session {
     /// Files it changed, with the copies taken first (see `backup`).
     pub files: Vec<FileRec>,
     pub next_n: u32,
-    /// The advisers heard of this session in this run of the daemon (`advise::session_started`).
+    /// Set once the advisers heard of this session in this run of the daemon
+    /// (`advise::session_started`); every call of the session waits for that.
     #[serde(skip)]
-    pub started_here: bool,
+    pub told: Arc<tokio::sync::OnceCell<()>>,
     /// A risky action already waited for security memory's start look-up (once per session).
     #[serde(skip)]
     pub memory_waited: bool,
@@ -177,6 +178,8 @@ pub struct Guard {
     problems: Mutex<Vec<&'static str>>,
     /// What went wrong while loading, to be recorded once a daemon uses this.
     found: Mutex<Vec<(&'static str, Value)>>,
+    /// The parts whose failure on the hook's path was recorded in this run.
+    failed: Mutex<Vec<&'static str>>,
     /// Questions put to the person in AgentWarden whose hook is still waiting (see `hook`).
     pub holds: Mutex<HashMap<String, super::hook::Hold>>,
 }
@@ -219,6 +222,7 @@ fn problem_text(kind: &str) -> &'static str {
         "settings" => "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
         "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
+        "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
         _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools, so they are not listed.",
     }
 }
@@ -294,7 +298,7 @@ impl Guard {
         }
         Self {
             data: data.to_path_buf(), cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), holds: Mutex::default(),
+            saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -367,10 +371,11 @@ impl Guard {
     // ---- the light ----
 
     /// The person has looked: what happened so far no longer keeps the light red or
-    /// yellow. (A hook program that is not set up stays a problem until it is.)
+    /// yellow. (A hook program that is not set up, or checking that failed, stays a
+    /// problem until a restart mends it.)
     pub fn seen(&self, app: &AppRef) {
         self.saved.lock().unwrap().seen_seq = app.audit.head().0;
-        self.problems.lock().unwrap().retain(|k| *k == "hook_file");
+        self.problems.lock().unwrap().retain(|k| matches!(*k, "hook_file" | "failed"));
         self.save_state();
     }
 
@@ -379,6 +384,19 @@ impl Guard {
         details["problem"] = json!(kind);
         app.record(Draft::new("guard", "guard.config", "daemon").result("error").severity(Severity::Medium).details(details));
         self.warn(kind);
+    }
+
+    /// A part failed on the hook's path (see `guard::failed`): recorded once per part.
+    pub fn failed(&self, app: &AppRef, part: &'static str) {
+        {
+            let mut f = self.failed.lock().unwrap();
+            if f.contains(&part) {
+                return;
+            }
+            f.push(part);
+        }
+        eprintln!("Guard mode: {part} failed while checking an action");
+        self.problem(app, "failed", json!({ "part": part }));
     }
 
     /// Puts a problem on the light (see `problem_text`).
@@ -477,29 +495,33 @@ impl Guard {
 
     // ---- sessions ----
 
-    /// Finds the session of a tool's own session id, or opens one. Answers its key, and
-    /// whether this is the first the advisers hear of it in this run (a new session, one
-    /// that ended and goes on again, or one from before a restart): the caller tells them,
-    /// and records the start.
-    pub fn touch(&self, app: &AppRef, tool: &str, id: &str, cwd: Option<&Path>) -> (String, bool) {
+    /// Finds the session of a tool's own session id, or opens one. Answers its key. A
+    /// session the advisers have not heard of in this run (a new one, one that ended and
+    /// goes on again, or one from before a restart) has an empty `told`: the caller tells
+    /// them, and records the start.
+    pub fn touch(&self, app: &AppRef, tool: &str, id: &str, cwd: Option<&Path>) -> String {
         let id = clip(id, 200);
         let now = warden_core::now_rfc3339();
-        let (key, first, forgotten) = {
+        let (key, forgotten) = {
             let mut ss = self.sessions.lock().unwrap();
             if let Some(key) = ss.index.get(&(tool.to_string(), id.clone())).cloned() {
                 let s = ss.all.get_mut(&key).expect("indexed sessions exist");
-                let first = !s.started_here || s.ended;
-                s.started_here = true;
+                if s.ended {
+                    // Going on after it ended (days later, perhaps): the yes answers were for then.
+                    s.told = Arc::default();
+                    s.yes.clear();
+                    s.waiting.clear();
+                }
                 s.last_seen = now;
                 s.ended = false;
                 if s.cwd.is_none() {
                     s.cwd = cwd.map(Path::to_path_buf);
                 }
                 ss.dirty.insert(key.clone());
-                (key, first, vec![])
+                (key, vec![])
             } else {
                 let key = warden_core::short_id();
-                let s = Session { key: key.clone(), tool: tool.to_string(), id: id.clone(), cwd: cwd.map(Path::to_path_buf), started: now.clone(), last_seen: now, next_n: 1, started_here: true, ..Default::default() };
+                let s = Session { key: key.clone(), tool: tool.to_string(), id: id.clone(), cwd: cwd.map(Path::to_path_buf), started: now.clone(), last_seen: now, next_n: 1, ..Default::default() };
                 ss.index.insert((tool.to_string(), id), key.clone());
                 ss.all.insert(key.clone(), s);
                 ss.dirty.insert(key.clone());
@@ -515,7 +537,7 @@ impl Guard {
                     }
                     ss.dirty.remove(&k);
                 }
-                (key, true, forgotten)
+                (key, forgotten)
             }
         };
         for (k, copies) in forgotten {
@@ -524,19 +546,24 @@ impl Guard {
                 super::backup::record_removed(app, &k, copies);
             }
         }
-        (key, first)
+        key
     }
 
     /// Records that a session started (or goes on again after it ended).
     pub fn record_start(&self, app: &AppRef, key: &str) {
         let Some((tool, cwd)) = self.session(key, |s| (s.tool.clone(), s.cwd.clone())) else { return };
         let project = cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": tool, "cwd": cwd, "project": project, "state": "started" })));
+        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": tool, "tool_name": core::tool_name(&tool), "cwd": cwd, "project": project, "state": "started" })));
     }
 
-    /// Lockdown started: every yes the person gave is taken back, and the questions the
-    /// tools are waiting on are answered no.
+    /// Lockdown started: a pause ends, every yes the person gave is taken back, and the
+    /// questions the tools are waiting on are answered no. Ending lockdown later brings
+    /// none of them back.
     pub fn take_back_yeses(&self, app: &AppRef, why: &str) {
+        if self.saved.lock().unwrap().pause.take().is_some() {
+            self.save_state();
+            app.record(Draft::new("guard", "guard.resumed", "daemon").details(json!({ "by": "lockdown" })));
+        }
         let keys: Vec<String> = {
             let mut ss = self.sessions.lock().unwrap();
             ss.all.values_mut().for_each(|s| {

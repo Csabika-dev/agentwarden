@@ -600,12 +600,32 @@ fn flag_of(t: &Target, j: &Judged, st: &Settings) -> Option<Flag> {
     }
 }
 
-/// The most serious reason to ask about any of `targets`, or None when there is none.
+/// The yes key of one flagged address: a yes for one of AgentWarden's ports is not a yes
+/// for the others.
+fn key_of(flag: Flag, t: &Target, j: &Judged) -> String {
+    match t.port.filter(|_| flag == Flag::OwnPort) {
+        Some(port) => format!("net:own:{port}"),
+        None => format!("net:{}", j.ip.map(|ip| ip.to_string()).unwrap_or_else(|| t.host.to_ascii_lowercase())),
+    }
+}
+
+/// The most serious reason to ask about any of `targets`, or None when there is none. Its
+/// key names every flagged address, the most serious first, so a yes covers exactly those:
+/// a later command that adds another one asks again.
 pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Concern> {
-    let (flag, t, j) = targets.iter().filter_map(|t| {
+    let mut flagged: Vec<(Flag, &Target, Judged)> = targets.iter().filter_map(|t| {
         let j = judge_host(&t.host);
         flag_of(t, &j, st).map(|f| (f, t, j))
-    }).max_by_key(|(f, _, _)| *f)?;
+    }).collect();
+    flagged.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut keys: Vec<String> = vec![];
+    for (f, t, j) in &flagged {
+        let k = key_of(*f, t, j);
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    let (flag, t, j) = flagged.into_iter().next()?;
     let host = shown(&t.host, 80);
     let ip = j.ip.map(|ip| ip.to_string());
     let place = ip.clone().unwrap_or_else(|| format!("\"{host}\""));
@@ -624,12 +644,12 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
     if !matches!(flag, Flag::OddAddress | Flag::OwnPort) && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
         reason.push_str(&format!(" It was written as \"{host}\"."));
     }
-    // A yes for one of AgentWarden's ports is not a yes for the others.
-    let key = match own_port {
-        Some(port) => format!("net:own:{port}"),
-        None => format!("net:{}", ip.unwrap_or_else(|| host.to_ascii_lowercase())),
-    };
-    Some(Concern { flag, floor: Rule::Ask, reason, key, host, ip: j.ip })
+    match keys.len() {
+        1 => {}
+        2 => reason.push_str(" It also names another address that AgentWarden asks about."),
+        n => reason.push_str(&format!(" It also names {} other addresses that AgentWarden asks about.", n - 1)),
+    }
+    Some(Concern { flag, floor: Rule::Ask, reason, key: keys.join("+"), host, ip: j.ip })
 }
 
 /// Why an open connection to `remote` stands out, if it does. Loopback only counts when it
@@ -1517,6 +1537,18 @@ mod tests {
             assert!(c.reason.starts_with("This names ") && !c.reason.contains("would contact"), "{cmd}: {}", c.reason);
         }
         assert!(concern(&targets_in_url("http://169.254.169.254/"), &casual(), Mention::Contact).unwrap().reason.starts_with("This would contact "));
+    }
+
+    #[test]
+    fn a_question_covers_every_address_it_names() {
+        let st = Settings { own_ports: vec![7878], strict: true, ..Default::default() };
+        let one = concern(&targets_in_text("curl http://169.254.169.254/x"), &st, Mention::Named).unwrap();
+        assert_eq!(one.key, "net:169.254.169.254");
+        // A yes to the metadata address is not a yes to the others named with it.
+        let c = concern(&targets_in_text("curl http://169.254.169.254/x; curl http://192.168.1.1/admin; curl http://0x7f.1:7878/"), &st, Mention::Named).unwrap();
+        assert_eq!(c.flag, Flag::Metadata);
+        assert!(c.key.starts_with("net:169.254.169.254+") && c.key.contains("+net:192.168.1.1") && c.key.contains("net:own:7878"), "{}", c.key);
+        assert!(c.reason.ends_with("It also names 3 other addresses that AgentWarden asks about.") || c.reason.ends_with("It also names 2 other addresses that AgentWarden asks about."), "{}", c.reason);
     }
 
     #[test]

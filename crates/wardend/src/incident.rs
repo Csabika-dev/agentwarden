@@ -740,7 +740,8 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     let mut summary = vec![];
     let span = if from.is_empty() { String::new() } else if matches!(subject.status.as_str(), "running") { format!(" since {}", when(&from)) } else { format!(" on {} for {}", when(&from), duration(&from, &to)) };
     if guard {
-        let checked = evs.iter().filter(|e| e.action == "guard.check").count();
+        // The yes to a question the tool asked is the same action again ("asked" names it).
+        let checked = evs.iter().filter(|e| e.action == "guard.check" && !e.details.get("asked").is_some_and(Value::is_u64)).count();
         summary.push(format!("{} worked{}{}. It told AgentWarden about {} before doing them.", subject.agent, if subject.project.is_empty() { String::new() } else { format!(" in {}", subject.project) }, span, plural(checked, "action", "actions")));
         // Each question once: asked in the tool ("tool", its yes comes later with "asked") or
         // by AgentWarden ("you", "no_answer"). Older records say "user".
