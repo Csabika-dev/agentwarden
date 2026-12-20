@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer"]
+members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer", "crates/warden-tray"]
 
 [workspace.package]
 version = "0.1.0"

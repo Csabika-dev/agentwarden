@@ -6,13 +6,14 @@
 #   -Data DIR     data folder (default: warden-data next to this script)
 #   -NoBrowser    do not open the dashboard
 #   -PassThru     return the daemon's process object (used by Demo.ps1)
-param([int]$Port = 7878, [switch]$Rebuild, [switch]$BuildOnly, [switch]$Stop, [string]$Data, [switch]$NoBrowser, [switch]$PassThru)
+#   -Bin DIR      where the built programs go (default: bin next to this script; Setup.ps1 uses its own)
+param([int]$Port = 7878, [switch]$Rebuild, [switch]$BuildOnly, [switch]$Stop, [string]$Data, [switch]$NoBrowser, [switch]$PassThru, [string]$Bin)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$bin = Join-Path $root 'bin'
+$bin = if ($Bin) { $Bin } else { Join-Path $root 'bin' }
 $daemon = Join-Path $bin 'wardend.exe'
 
-if (-not $Stop -and ($Rebuild -or -not (Test-Path $daemon))) {
+if (-not $Stop -and ($Rebuild -or -not (Test-Path -LiteralPath $daemon))) {
     $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
     if (-not (Test-Path $cargo)) { throw 'Rust is not installed. Install it with: winget install Rustlang.Rustup' }
     $mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
@@ -21,16 +22,17 @@ if (-not $Stop -and ($Rebuild -or -not (Test-Path $daemon))) {
     $env:Path = "$(Split-Path $cargo);$mingw;$env:Path"
     # A short target path avoids the GNU tools' long-path limits.
     $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'agentwarden-target'
-    Push-Location $root
-    try { & $cargo build --release -p wardend -p warden-analyzer; if ($LASTEXITCODE) { throw 'build failed' } } finally { Pop-Location }
-    New-Item -ItemType Directory -Force $bin | Out-Null
-    # wardend, the analyzer, and helper programs that run inside sandboxes (warden-bridge, warden-mcp, ...).
-    Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'release') -Filter '*.exe' | Where-Object { $_.Name -eq 'wardend.exe' -or $_.Name -like 'warden-*.exe' } | Copy-Item -Destination $bin -Force
+    Push-Location -LiteralPath $root
+    try { & $cargo build --release -p wardend -p warden-analyzer -p warden-tray; if ($LASTEXITCODE) { throw 'build failed' } } finally { Pop-Location }
+    [void][IO.Directory]::CreateDirectory($bin)
+    # wardend, the analyzer, the tray, and helper programs that run inside sandboxes (warden-bridge, warden-mcp, ...).
+    Get-ChildItem -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release') -Filter '*.exe' | Where-Object { $_.Name -eq 'wardend.exe' -or $_.Name -like 'warden-*.exe' } |
+        ForEach-Object { [IO.File]::Copy($_.FullName, (Join-Path $bin $_.Name), $true) }
 }
 
 $agentDir = Join-Path $root 'agent'
-if (-not $Stop -and -not (Test-Path (Join-Path $agentDir 'node_modules'))) {
-    if (Get-Command npm -ErrorAction SilentlyContinue) { Push-Location $agentDir; npm install --no-fund --no-audit; Pop-Location }
+if (-not $Stop -and -not (Test-Path -LiteralPath (Join-Path $agentDir 'node_modules'))) {
+    if (Get-Command npm -ErrorAction SilentlyContinue) { Push-Location -LiteralPath $agentDir; npm install --no-fund --no-audit; Pop-Location }
     else { Write-Warning 'Node.js not found: the built-in reference agent needs it (winget install OpenJS.NodeJS.LTS).' }
 }
 
