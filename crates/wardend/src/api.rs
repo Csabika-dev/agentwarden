@@ -708,7 +708,7 @@ async fn set_key(State(app): State<AppRef>, Json(k): Json<KeyReq>) -> R<Json<Val
         return Err(ApiErr(StatusCode::BAD_REQUEST, "that doesn't look like an API key; paste the full key starting with sk-ant-".into()));
     }
     warden_secrets::store_api_key(&app.data, &k)?;
-    app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": true, "protection": "DPAPI (current Windows user)" })));
+    app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": true, "protection": warden_secrets::protection() })));
     Ok(Json(json!({ "ok": true })))
 }
 
