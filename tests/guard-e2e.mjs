@@ -332,6 +332,7 @@ async function reports() {
   check(one && one.trust && one.trust.score === t?.json?.score, 'and the session shows it', one && one.trust);
   const rep = s ? await api('GET', `/api/incident/guard/${s.key}`) : null;
   check(rep && rep.status === 200 && JSON.stringify(rep.json).includes('SSH'), 'the incident report covers the session and its block', rep && rep.text.slice(0, 300));
+  check(rep && rep.text.includes('Claude Code') && !rep.text.includes('claude-code worked'), 'and names the tool as a person knows it', rep && rep.text.slice(0, 300));
 }
 
 async function lockdown() {
@@ -347,8 +348,11 @@ async function lockdown() {
   const s = await sessionFor(prompt);
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key);
   check(ev.length === 2 && ev[0].details.decided_by === 'lockdown' && ev[0].result === 'blocked' && ev[1].details.rule === 'allow', 'recorded as refused by lockdown, and the read as allowed', ev.map(e => e.details));
-  const t = s ? (await api('GET', `/api/trust/session/${s.key}`)).json : null;
-  check(!t || t.score === undefined || t.score >= 100 || !(t.causes || []).length, "lockdown's refusal is not held against the tool", t);
+  // A session this short has no score yet ("new"), but its reasons are listed all the same.
+  const t = s ? await api('GET', `/api/trust/session/${s.key}`) : null;
+  check(t && (t.status === 404 || (Array.isArray(t.json.reasons) && t.json.reasons.length === 0)), "lockdown's refusal is not held against the session", t && t.json);
+  const tool = (await api('GET', '/api/trust/tool/claude-code')).json;
+  check(tool && Array.isArray(tool.reasons) && !tool.reasons.some(r => (r.evidence_seq || []).some(n => ev[0] && n === ev[0].seq)), 'nor against the tool', tool && tool.reasons);
   const rep = s ? (await api('GET', `/api/incident/guard/${s.key}`)).json : null;
   check(rep && !JSON.stringify(rep.blocked || []).includes('echo locked-out'), 'and the incident report does not list it as blocked', rep && rep.blocked);
 
@@ -617,6 +621,17 @@ async function timing() {
   console.log(`       seen from outside: ${median(whole).toFixed(1)} ms per call (median), where starting the same program to do nothing takes ${median(start).toFixed(1)} ms on this PC right now`);
   check(median(own) - median(daemonOnly) < 50, 'the hook program itself takes less than 50 ms per call, besides the daemon', median(own) - median(daemonOnly));
   check(median(whole) - median(start) < 50, 'and less than 50 ms more than starting a program at all', median(whole) - median(start));
+  // An action with a finding the profile allows goes the whole way: the local AI's
+  // expectation, trust, every adviser and the record of what it found.
+  const found = JSON.stringify({ session_id: 'timing', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm install -g left-pad' }, tool_use_id: 'toolu_f' });
+  const ownFound = [];
+  for (let i = 0; i < N; i++) {
+    const r = spawnSync(GUARD, ['hook', 'claude-code', 'PreToolUse'], { input: found, encoding: 'utf8', env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_TIMING: '1' }, windowsHide: true });
+    const m = /warden-guard: ([\d.]+) ms/.exec(r.stderr || '');
+    ownFound.push(m ? Number(m[1]) : NaN);
+  }
+  console.log(`       an action with an allowed finding: ${median(ownFound).toFixed(1)} ms per call (median; 95th percentile ${p95(ownFound).toFixed(1)} ms)`);
+  check(ownFound.every(Number.isFinite) && median(ownFound) - median(daemonOnly) < 50, 'that too stays well under 50 ms besides the daemon', median(ownFound));
   await stopDaemon();
   const offOwn = [], offWhole = [];
   for (let i = 0; i < 20; i++) { offWhole.push(run(false).ms); offOwn.push(run(true).own); }

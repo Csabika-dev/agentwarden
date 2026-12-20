@@ -134,6 +134,8 @@ sandbox's records, and an alert about a falling score would lower the score agai
 - **While the scores are not known**, right after a start or when the audit log cannot
   be read, the two routes answer 503 with a plain sentence instead of an empty list, and
   `is_risky` answers yes for everything: not knowing may only make Guard mode ask more.
+  Guard mode's question then says that the scores are not known yet
+  (`crate::trust::scores_known`), not that the tool caused problems.
   If reading fails, the daemon writes the cause to its console and tries again every
   10 seconds.
 - **A wrong PC clock.** Time in the scores never runs backwards. If the PC's clock is set
