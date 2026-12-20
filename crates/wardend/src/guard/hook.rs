@@ -3,8 +3,9 @@
 //! The answer is what the hook program prints: `{stdout, stderr, exit}`. Where the tool
 //! cannot put a question to the person itself, Guard mode asks in AgentWarden; the hook
 //! then gets `{"hold": {"id", "seconds"}}` and posts `{"hold": id}` to wait for the
-//! answer. That keeps the ordinary call short (a hook program that hears nothing within
-//! a few seconds stops waiting), and a question whose hook went away is withdrawn.
+//! answer. The same happens when copying files first takes more than a moment. That
+//! keeps the ordinary call short (a hook program that hears nothing within a few seconds
+//! stops waiting), and a question whose hook went away is withdrawn.
 //!
 //! Everything in the payload is untrusted: it is only read, shortened before it is
 //! stored or shown, and never decides more than "ask" or "block".
@@ -22,6 +23,11 @@ use crate::state::AppRef;
 
 /// How long a hook program has to come back for the answer to a question.
 const CLAIM_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// How long the hook's first call waits for files to be copied before it is told to
+/// come back (the hook program gives up on a call after 5 seconds).
+const QUICK: Duration = Duration::from_secs(2);
+/// How long a hook may then wait for the copies.
+const COPY_SECONDS: u64 = 120;
 /// Text of a tool's output that is scanned (the scanner has its own, smaller limit).
 const MAX_OUTPUT: usize = 2_000_000;
 
@@ -208,16 +214,16 @@ fn blocked(a: &Assessment, by: &str) -> Outcome {
     }
 }
 
-async fn copies(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) {
-    if !cfg.backups || !matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. }) {
-        return;
-    }
-    let (app, g, key, action, cfg) = (app.clone(), g.clone(), key.to_string(), action.clone(), cfg.clone());
-    let _ = tokio::task::spawn_blocking(move || {
-        let ctx = super::context(&app, false, vec![]);
-        super::backup::before_change(&app, &g, &key, &action, &cfg, &ctx);
-    })
-    .await;
+/// What to do about an action, once the rules have spoken.
+#[derive(Clone, Copy, PartialEq)]
+enum Plan {
+    /// Let it go on (the tool's own questions still apply). With who decided.
+    Allow(&'static str),
+    Block(&'static str),
+    /// The tool puts the question to the person itself.
+    AskInTool,
+    /// AgentWarden asks, for at most this many seconds.
+    AskHere(u64),
 }
 
 async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: Value, action: Action) -> Value {
@@ -226,88 +232,35 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let key = g.touch(app, &action.app, &action.session, action.cwd.as_deref());
     let (tainted, made) = g.session(&key, |s| (s.tainted, s.created())).unwrap_or_default();
     let (a, why) = decide(app, &key, &action, &cfg, tainted, made);
-    let self_protect = a.findings.first().is_some_and(|f| f.category == Category::SelfProtect);
-    let paused = !self_protect && a.rule != Rule::Allow && g.paused(app, Some(&action.app)).is_some();
-    match a.rule {
-        Rule::Allow => {
-            copies(app, &g, &key, &action, &cfg).await;
-            record_check(app, &g, &key, &action, &a, Rule::Allow, "rules", why);
-            answer(d.reply(&event, &payload, &Outcome::default()))
-        }
+    let self_protect = a.findings.iter().any(|f| f.category == Category::SelfProtect);
+    let plan = match a.rule {
+        Rule::Allow => Plan::Allow("rules"),
+        Rule::Block if self_protect => Plan::Block("self_protect"),
         // A pause stops nothing but attempts on AgentWarden itself; everything is still recorded.
-        _ if paused => {
-            copies(app, &g, &key, &action, &cfg).await;
-            record_check(app, &g, &key, &action, &a, Rule::Allow, "paused", why);
-            answer(d.reply(&event, &payload, &Outcome::default()))
-        }
-        Rule::Block => {
-            let by = if self_protect { "self_protect" } else { "rules" };
-            record_check(app, &g, &key, &action, &a, Rule::Block, by, why);
-            answer(d.reply(&event, &payload, &blocked(&a, by)))
-        }
-        Rule::Ask if d.asks_natively(&event, &payload) => {
-            // The tool asks the person itself. If they say yes the action runs at once, so
-            // the copies are taken now.
-            copies(app, &g, &key, &action, &cfg).await;
-            record_check(app, &g, &key, &action, &a, Rule::Ask, "tool", why);
-            let mut reason = format!("AgentWarden: this would {}.", what_and_where(&a));
-            if why.tainted {
-                reason.push_str(" This session read text with hidden instructions earlier, so AgentWarden asks about more.");
-            } else if why.unexpected {
-                reason.push_str(" That does not fit what this session was asked to do.");
-            }
-            let for_model = format!("AgentWarden asked the user first: this would {}.", what_and_where(&a));
-            answer(d.reply(&event, &payload, &Outcome { rule: Rule::Ask, for_model, for_user: reason, warning: None }))
-        }
-        Rule::Ask => hold(app, g, d, event, payload, action, a, why, key, cfg),
+        _ if g.paused(app, Some(&action.app)).is_some() => Plan::Allow("paused"),
+        Rule::Block => Plan::Block("rules"),
+        Rule::Ask if d.asks_natively(&event, &payload) => Plan::AskInTool,
+        Rule::Ask => Plan::AskHere(d.ask_seconds().clamp(10, 600)),
+    };
+    let copies = cfg.backups && !matches!(plan, Plan::Block(_)) && matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. });
+    let work = finish(app.clone(), g.clone(), d, event, payload, action, a, why, key, cfg, plan, copies);
+    if !copies && !matches!(plan, Plan::AskHere(_)) {
+        return work.await;
     }
-}
-
-/// Asks the person in AgentWarden, in the background, and tells the hook to come back.
-#[allow(clippy::too_many_arguments)]
-fn hold(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action, a: Assessment, why: Stricter, key: String, cfg: GuardConfig) -> Value {
-    let id = format!("{}{}", warden_core::short_id(), warden_core::short_id());
-    let seconds = d.ask_seconds().clamp(10, 600);
-    let (tx, rx) = oneshot::channel();
-    let (app2, g2) = (app.clone(), g.clone());
+    // Copying files or asking the person can take long. The hook gets a quick answer
+    // either way: the result, or "come back for it".
+    let (tx, mut rx) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let (app, g) = (app2, g2);
-        let target = core::target_of(&action);
-        let first = a.findings.first();
-        let mut detail = format!("{}: {target}", match action.kind {
-            ActionKind::Shell { .. } => "Command",
-            ActionKind::Web { .. } => "Web page",
-            ActionKind::Mcp { .. } => "Connected tool",
-            _ => "File",
-        });
-        if why.tainted {
-            detail.push_str("\nThis session read text with hidden instructions earlier, so AgentWarden asks about more.");
-        }
-        if why.unexpected {
-            detail.push_str("\nThis does not fit what the session was asked to do.");
-        }
-        let ans = crate::asks::ask(&app, crate::asks::AskSpec {
-            sandbox_id: format!("guard:{key}"),
-            kind: "guard".into(),
-            title: first.map(|f| clip(&f.what, 200)).unwrap_or_else(|| "do something risky".into()),
-            detail,
-            kind_label: format!("{}, Guard mode", core::tool_name(&action.app)),
-            can_remember: false,
-            timeout: Duration::from_secs(seconds),
-            resource: target,
-        })
-        .await;
-        let reply = if ans.allow {
-            copies(&app, &g, &key, &action, &cfg).await;
-            record_check(&app, &g, &key, &action, &a, Rule::Allow, "you", why);
-            d.reply(&event, &payload, &Outcome::default())
-        } else {
-            let by = if ans.by_user { "you" } else { "no_answer" };
-            record_check(&app, &g, &key, &action, &a, Rule::Block, by, why);
-            d.reply(&event, &payload, &blocked(&a, by))
-        };
-        let _ = tx.send(answer(reply));
+        let _ = tx.send(work.await);
     });
+    let (patience, seconds) = match plan {
+        Plan::AskHere(seconds) => (Duration::ZERO, seconds),
+        _ => (QUICK, COPY_SECONDS),
+    };
+    if let Ok(done) = tokio::time::timeout(patience, &mut rx).await {
+        return done.unwrap_or_else(|_| nothing());
+    }
+    let id = format!("{}{}", warden_core::short_id(), warden_core::short_id());
     g.holds.lock().unwrap().insert(id.clone(), Hold { answer: rx, task });
     // A hook that never comes back (it was stopped) must not leave a question on screen.
     let id2 = id.clone();
@@ -318,6 +271,76 @@ fn hold(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: 
         }
     });
     json!({ "hold": { "id": id, "seconds": seconds } })
+}
+
+/// Carries out the plan: copies, the question, the record, and the answer in the tool's format.
+#[allow(clippy::too_many_arguments)]
+async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action, a: Assessment, why: Stricter, key: String, cfg: GuardConfig, plan: Plan, copies: bool) -> Value {
+    let copy_first = || async {
+        if copies {
+            let (app, g, key, action, cfg) = (app.clone(), g.clone(), key.clone(), action.clone(), cfg.clone());
+            let _ = tokio::task::spawn_blocking(move || super::backup::before_change(&app, &g, &key, &action, &cfg, &super::context(&app, false, vec![]))).await;
+        }
+    };
+    let outcome = match plan {
+        Plan::Allow(by) => {
+            copy_first().await;
+            record_check(&app, &g, &key, &action, &a, Rule::Allow, by, why);
+            Outcome::default()
+        }
+        Plan::Block(by) => {
+            record_check(&app, &g, &key, &action, &a, Rule::Block, by, why);
+            blocked(&a, by)
+        }
+        Plan::AskInTool => {
+            // If the person says yes the action runs at once, so the copies are taken now.
+            copy_first().await;
+            record_check(&app, &g, &key, &action, &a, Rule::Ask, "tool", why);
+            let mut reason = format!("AgentWarden: this would {}.", what_and_where(&a));
+            if why.tainted {
+                reason.push_str(" This session read text with hidden instructions earlier, so AgentWarden asks about more.");
+            } else if why.unexpected {
+                reason.push_str(" That does not fit what this session was asked to do.");
+            }
+            Outcome { rule: Rule::Ask, for_model: format!("AgentWarden asked the user first: this would {}.", what_and_where(&a)), for_user: reason, warning: None }
+        }
+        Plan::AskHere(seconds) => {
+            let target = core::target_of(&action);
+            let mut detail = format!("{}: {target}", match action.kind {
+                ActionKind::Shell { .. } => "Command",
+                ActionKind::Web { .. } => "Web page",
+                ActionKind::Mcp { .. } => "Connected tool",
+                _ => "File",
+            });
+            if why.tainted {
+                detail.push_str("\nThis session read text with hidden instructions earlier, so AgentWarden asks about more.");
+            }
+            if why.unexpected {
+                detail.push_str("\nThis does not fit what the session was asked to do.");
+            }
+            let ans = crate::asks::ask(&app, crate::asks::AskSpec {
+                sandbox_id: format!("guard:{key}"),
+                kind: "guard".into(),
+                title: a.findings.first().map(|f| clip(&f.what, 200)).unwrap_or_else(|| "do something risky".into()),
+                detail,
+                kind_label: format!("{}, Guard mode", core::tool_name(&action.app)),
+                can_remember: false,
+                timeout: Duration::from_secs(seconds),
+                resource: target,
+            })
+            .await;
+            if ans.allow {
+                copy_first().await;
+                record_check(&app, &g, &key, &action, &a, Rule::Allow, "you", why);
+                Outcome::default()
+            } else {
+                let by = if ans.by_user { "you" } else { "no_answer" };
+                record_check(&app, &g, &key, &action, &a, Rule::Block, by, why);
+                blocked(&a, by)
+            }
+        }
+    };
+    answer(d.reply(&event, &payload, &outcome))
 }
 
 /// The hook came back for the answer to its question.

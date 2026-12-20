@@ -1303,7 +1303,8 @@ impl Look<'_> {
         let (level, what) = match (p, s.as_str()) {
             ("npm" | "pnpm" | "yarn" | "bun", "install" | "i" | "add" | "ci" | "update" | "up" | "upgrade") | ("yarn", "global") => if global { (Some(Medium), big) } else { (Some(Low), small) },
             ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") | ("npx" | "bunx" | "pnpx" | "uvx", _) => (Some(Low), "download a package and run it"),
-            ("npm" | "pnpm" | "yarn" | "bun" | "cargo", "publish") => {
+            // A dry run only shows what would be published.
+            ("npm" | "pnpm" | "yarn" | "bun" | "cargo", "publish") if !has(l, &["--dry-run"]) => {
                 self.hit(Category::Upload, Medium, "publish this project to an online registry", whole);
                 (None, "")
             }
