@@ -8,8 +8,11 @@ controlled chokepoints, records everything in a tamper-evident audit log, and ha
 security analyst watch the activity and explain (and stop) suspicious behaviour.
 
 > Status: **MVP, Windows-first.** Windows 10/11 (incl. Home) is implemented and tested end to end.
-> Linux and macOS backends are planned behind the same interfaces; this build reports them as
-> unsupported rather than pretending.
+> macOS has a sandbox backend (Seatbelt + process group, see [docs/features/macos.md](docs/features/macos.md)):
+> **built, proven on CI only once CI runs** (no Mac was available while it was built). The daemon's
+> other Windows-only parts still need porting before AgentWarden runs on a Mac. Linux is planned
+> behind the same interfaces; this build reports what it cannot do as unsupported rather than
+> pretending.
 
 ## Quick start (Windows)
 
@@ -120,8 +123,8 @@ Crates:
 | Crate | Role |
 |---|---|
 | `warden-core` | Event schema, hash-chained audit log, policy model, pricing, the `Isolator` trait every OS implements |
-| `warden-platform` | OS backends. `windows.rs`: AppContainer, ACL grants, Job Object, process monitor, pipe security, Event Log |
-| `warden-secrets` | DPAPI-encrypted API key storage |
+| `warden-platform` | OS backends. `windows.rs`: AppContainer, ACL grants, Job Object, process monitor, pipe security, Event Log. `macos/`: Seatbelt profile, process group control, process monitor, pty capture, limits, Unified Logging, connections view, LaunchAgent file |
+| `warden-secrets` | API key storage: DPAPI on Windows, the login Keychain on macOS |
 | `wardend` | Daemon: REST + SSE API, dashboard, sandbox lifecycle, proxy, gateway, approvals, fs monitor |
 | `warden-analyzer` | Independent security analyst: deterministic rules + Claude analysis with plain-language explanations |
 | `agent/` | Reference agent (Node, official Anthropic SDK) that talks only through the sandbox pipes; `lab-probe.js` for the test lab |
@@ -132,22 +135,23 @@ API contract: [docs/API.md](docs/API.md).
 
 ## Capability matrix (honest)
 
-Shown live in the dashboard (`/api/status`).
+Shown live in the dashboard (`/api/status`). macOS column: *built, proven on CI only once CI runs* (the
+code compiles for macOS and has macOS-only end-to-end tests; it has not run on a Mac yet).
 
 | Capability | Windows | Linux | macOS |
 |---|---|---|---|
-| Process isolation | **Working** (AppContainer + Job Object) | Planned (namespaces + cgroups / Podman) | Planned (Virtualization.framework) |
-| Filesystem permissions | **Working** (ACL grants) | Planned (bind mounts / Landlock) | Planned |
-| File change monitoring | **Working** | Planned (fanotify / eBPF) | Planned (Endpoint Security) |
-| File *read* monitoring | Not yet (needs ETW/minifilter, admin) | Planned (eBPF) | Planned (ES) |
-| Process start/exit + command lines | **Working** (no admin) | Planned (audit / eBPF) | Planned (ES) |
-| Terminal output capture | **Working** | Planned | Planned |
-| Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Planned (netns + nftables) | Planned (Network Extension) |
-| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Planned | Planned |
+| Process isolation | **Working** (AppContainer + Job Object) | Planned (namespaces + cgroups / Podman) | Built (Seatbelt profile per sandbox, deny by default, + own process group); runs as your user |
+| Filesystem permissions | **Working** (ACL grants) | Planned (bind mounts / Landlock) | Built (read / read-write rules in the profile; changes apply from the next start) |
+| File change monitoring | **Working** | Planned (fanotify / eBPF) | Built (FSEvents, through the daemon's file watcher) |
+| File *read* monitoring | Not yet (needs ETW/minifilter, admin) | Planned (eBPF) | Not available (needs Endpoint Security: Apple entitlement + admin) |
+| Process start/exit + command lines | **Working** (no admin) | Planned (audit / eBPF) | Built, partial (kqueue + 100 ms scan; very short processes can be missed) |
+| Terminal output capture | **Working** | Planned | Built (pty) |
+| Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Planned (netns + nftables) | Built (Seatbelt denies all network except the sandbox's own Unix sockets) |
+| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Planned | Built, no admin (exactly its own two ports on 127.0.0.1) |
 | HTTPS inspection | Metadata only (host, port, bytes, timing); no TLS interception by design | | |
 | AI API gateway, cost tracking, redaction | **Working** (Anthropic Messages API) | Works (portable) | Works (portable) |
 | Hash-chained audit log, search, export, plain-language report | **Working** | Works (portable) | Works (portable) |
-| OS log integration | **Working** (Windows Event Log, high/critical) | Planned (journald) | Planned (Unified Logging) |
+| OS log integration | **Working** (Windows Event Log, high/critical) | Planned (journald) | Built (Unified Logging via syslog) |
 | Independent AI analyst | **Working** rule engine; AI path needs an API key | Works (portable) | Works (portable) |
 | Screen snapshots, clipboard monitoring | Not in this build | | |
 | Hyper-V / Windows Sandbox VM tier | Not in this build (unavailable on Home) | | |
