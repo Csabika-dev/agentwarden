@@ -130,14 +130,18 @@ const key = async (k, mods = 0) => {
 };
 await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
 
+// The emulated width. With mobile emulation the page's own width grows to fit what is too wide,
+// so overflow is measured against this, never against innerWidth.
+let screenWidth = 1280;
 async function view(width, dark) {
+  screenWidth = width;
   await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
 }
 async function shot(name) {
   if (!SHOTS) return;
   const hgt = await js('Math.max(900, document.querySelector("#scroll").scrollHeight + 56 + (document.querySelector("#approvals").offsetHeight || 0) + (document.querySelector("#lockdownBanner") || {}).offsetHeight || 0, document.documentElement.scrollHeight)');
-  const w = await js('innerWidth');
+  const w = screenWidth;
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: Math.min(hgt, 8000), deviceScaleFactor: 1, mobile: w < 600 });
   await sleep(200);
   const r = await send('Page.captureScreenshot', { format: 'png' });
@@ -155,6 +159,8 @@ const PAGES = {
   review: { open: 'page-review', has: ['Second opinion'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
+// The other parts' cards say nothing while everything is fine.
+const QUIET = ['Connections that stand out', 'your AI tools load', 'Security memory', 'questions get none right now', 'An update was refused'];
 async function goTo(page) {
   const p = PAGES[page];
   await js(`(() => { const b = document.querySelector('[data-fkey="${p.open}"]') || document.getElementById('${p.open}'); if (b) b.click(); return !!b; })()`);
@@ -163,11 +169,23 @@ async function goTo(page) {
   await sleep(1200); // the parts load their data when the page is shown
 }
 
+// A fresh start of the dashboard, so every part loads what the routes say now.
+async function reload() {
+  await view(1280, false);
+  await send('Page.navigate', { url: `${BASE}/` });
+  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to load again');
+}
+// The other parts' pieces on the page, found by their own marks (texts can be shared).
+const sessionBadges = () => js('document.querySelectorAll("[data-slot=gd-sessions] li .tr-badge").length');
+// (Badges are drawn in capitals, which innerText repeats, so this one is found by its text.)
+const notTrusted = () => js('[...document.querySelectorAll("[data-slot=gd-sessions] li .badge")].filter(b => b.textContent === "Not trusted").length');
+
 // Wider than the screen: the page itself, or an element that sticks out (tables and code
 // boxes scroll inside themselves and are allowed to).
-const OVERFLOW = `(() => {
-  if (document.documentElement.scrollWidth > innerWidth) return 'the page is ' + (document.documentElement.scrollWidth - innerWidth) + ' px too wide';
-  const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > innerWidth + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
+const OVERFLOW = w => `(() => {
+  const W = ${w};
+  if (document.documentElement.scrollWidth > W) return 'the page is ' + (document.documentElement.scrollWidth - W) + ' px too wide';
+  const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
 // Tab from the page heading until the focus is inside the page; the element (or the box its
@@ -195,8 +213,16 @@ async function look(state, page, { want = [], not = [] } = {}) {
       check(PAGES[page].has.some(x => t.includes(x)), `${tag}: the page is there`);
       for (const w of want) check(t.includes(w), `${tag}: shows "${w}"`);
       for (const n of not) check(!t.includes(n), `${tag}: does not say "${n}"`);
-      const o = await js(OVERFLOW);
+      const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
+      if (width === 390) {
+        // A 390 px browser window that shows a scroll bar leaves 375 px for the page.
+        await view(375, false);
+        await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+        const o375 = await js(OVERFLOW(375));
+        check(!o375, `${tag}: nothing wider than 375 px either ${o375}`);
+        await view(390, false);
+      }
       await js('document.querySelector("#content").setAttribute("tabindex", "-1"), document.querySelector("#content").focus()');
       let f = 'focus did not reach the page';
       for (let i = 0; i < 6 && f === 'focus did not reach the page'; i++) { await key('Tab'); f = await js(FOCUS); }
@@ -221,6 +247,8 @@ try {
   // ------------------------------------------------------------ 1. nothing protected yet
   console.log('\n== 1. first start: nothing protected ==');
   await look('first', 'protection', { want: ['Nothing is protected yet', 'AI tools on this PC', 'Claude Code'], not: ['Protection is on', 'Recent sessions'] });
+  check(await js('(() => { const made = AW.integrations.section; let n = 0; AW.integrations.section = () => (n++, made()); AW.updateMounted(); AW.updateMounted(); AW.integrations.section = made; return n === 0 && !!document.querySelector("[data-slot=gd-tools] > section"); })()'),
+    'the AI tools section is asked for once per visit and keeps itself up to date');
   for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
 
   // ------------------------------------------------------------ 2. protected, everything fine
@@ -231,7 +259,10 @@ try {
   await toolDoes('calm', 'Bash', { command: 'git status' });
   await toolDoes('calm', 'Edit', { file_path: path.join(project, 'hello.txt'), old_string: 'Hello', new_string: 'Hi' }, () => fs.writeFileSync(path.join(project, 'hello.txt'), 'Hi from the AI tool.\n'));
   await api('POST', '/api/guard/seen', {});
-  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (1)', 'Lockdown: stop everything'], not: ['Nothing is protected yet', 'Needs your decision', 'Connections that stand out', 'Lockdown is on'] });
+  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (1)', 'Lockdown: stop everything'],
+    not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
+  check(await sessionBadges() > 0, 'fine: the session shows its trust badge');
+  check(await notTrusted() === 0, 'fine: no project is marked as not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Recent sessions") && t.indexOf("Protection is on") < t.indexOf("AI tools on this PC"); })()'), 'fine: the light first, then the tools, then the rest');
   check(!(await text()).includes('Updates'), 'fine: the Updates card stays in Settings while there is nothing to decide');
 
@@ -259,9 +290,21 @@ try {
     await api('POST', `/api/sandboxes/${sandbox}/start`, {});
     for (let i = 0; i < 200; i++) { if (((await api('GET', '/api/approvals')).json || []).some(a => a.sandbox_id === sandbox)) break; await sleep(300); }
   }
+  // Something for the other parts' cards: hidden orders in a file Claude Code loads, the
+  // project marked as not trusted, and Second opinion turned on while the local AI is off.
+  fs.writeFileSync(path.join(project, 'CLAUDE.md'), INJECTION);
+  check((await api('POST', '/api/chain/scan', { project })).status === 200, 'the supply chain check starts on the project');
+  for (let i = 0; i < 100 && (await api('GET', '/api/chain')).json?.scanning; i++) await sleep(200);
+  const mark = await api('PUT', '/api/chain/projects', { path: project, state: 'untrusted' });
+  check(mark.status === 200, `the project is marked as not trusted (${mark.status} ${mark.text.slice(0, 120)})`);
+  check((await api('PUT', '/api/review/config', { mode: 'advise' })).status === 200, 'Second opinion is turned on');
   const asks = (await api('GET', '/api/approvals')).json || [];
   check(asks.length > 0, `questions are waiting (${asks.map(a => a.kind || 'network').join(', ')})`);
-  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'Open the report', 'Answer'], not: ['Protection is on'] });
+  await reload();
+  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'Open the report', 'Answer',
+    'your AI tools load', 'Second opinion is on, but questions get none right now'], not: ['Protection is on'] });
+  check(await sessionBadges() > 0, 'trouble: the sessions show their trust badges');
+  check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Needs your decision") && t.indexOf("Needs your decision") < t.indexOf("Recent sessions"); })()'), 'trouble: the tools, then what needs a decision, then the sessions');
   await view(1280, false);
   await goTo('protection');
@@ -280,6 +323,7 @@ try {
   await js('[...document.querySelectorAll("#content button")].find(b => b.textContent.startsWith("See what it read")).click()');
   await until('document.querySelector("#content").innerText.includes("What it did")', 'the session view');
   check((await text()).includes('Back to Protection'), 'a session opens in place of the overview');
+  check((await text()).includes('Trust score'), 'the session view shows its trust score');
   await shot('trouble-session-1280-light');
   for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
 
@@ -287,9 +331,17 @@ try {
   console.log('\n== 4. lockdown ==');
   const ls = await api('POST', '/api/lockdown/start', { by: 'dashboard' });
   check(ls.status === 200 && ls.json && ls.json.on, 'lockdown starts through its route');
+  // What the page says about the AI tools must be what the hook answers.
+  const during = JSON.stringify(await hook('claude-code', 'PreToolUse', msg('calm', 'Bash', { command: 'echo x > y.txt' })));
+  const refuses = during.includes('AgentWarden lockdown is on');
+  console.log(`  a command during lockdown: ${refuses ? 'refused' : 'NOT refused'} (${during.slice(0, 160)})`);
+  const claim = 'are refused when the tool asks', disclaim = 'does not stop your protected AI tools';
   await sleep(4500); // ui-lockdown.js looks every 4 seconds
-  await look('lockdown', 'protection', { want: ['Lockdown is on', 'End lockdown'], not: ['Protection is on', 'Lockdown: stop everything', 'Mark as seen'] });
+  await look('lockdown', 'protection', { want: ['Lockdown is on', 'End lockdown', 'stay paused after lockdown ends', refuses ? claim : disclaim],
+    not: ['Protection is on', 'Lockdown: stop everything', 'Mark as seen', 'It is harmless', refuses ? disclaim : claim] });
   check(await js('document.querySelector("[data-slot=gd-light]").innerText.includes("Lockdown is on")'), 'lockdown: the light itself says lockdown');
+  const banner = await js('(document.querySelector("#lockdownBanner") || {}).innerText || ""');
+  check(banner.includes(refuses ? claim : disclaim) && !banner.includes(refuses ? disclaim : claim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
   const le = await api('POST', '/api/lockdown/end', { by: 'dashboard' });
   check(le.status === 200 && le.json && !le.json.on, 'lockdown ends through its route');
   await sleep(4500);

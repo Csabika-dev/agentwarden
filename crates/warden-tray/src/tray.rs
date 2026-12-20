@@ -243,7 +243,7 @@ fn command(id: u16) {
         // No question before starting: it destroys nothing, and in an emergency a second is too long.
         cmd::LOCKDOWN => ui.send(Cmd::Lockdown(true)),
         cmd::END_LOCKDOWN => {
-            if confirm("End lockdown?\n\nProtected AI tools may run commands and change files again right away. Sandboxes stay paused: look at what each one did, then resume it in AgentWarden, or stop it.") {
+            if confirm("End lockdown?\n\nWhat lockdown refuses is allowed again right away. Sandboxes stay paused: look at what each one did, then resume it in AgentWarden, or stop it.") {
                 ui.send(Cmd::Lockdown(false));
             }
         }

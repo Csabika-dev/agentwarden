@@ -14,7 +14,7 @@ The **tray icon** sits next to the clock and shows how protection is doing:
 | green shield with a tick | Protection is on and nothing needs you. |
 | yellow triangle with "!" | Something needs your attention: a question is waiting, protection is paused, or a protected tool needs a look. |
 | red octagon with a cross | Something was blocked, or hidden instructions were found, in the last 15 minutes and you have not looked yet. |
-| dark red padlock with a keyhole | Lockdown is on: new actions are refused until you end it. |
+| dark red padlock with a keyhole | Lockdown is on: sandboxes are frozen and no agent can be started. The tooltip says only this, because the tray cannot tell whether this daemon's Guard mode also refuses; the dashboard says that. |
 | grey circle with a power sign | AgentWarden is off, starting or stopping. |
 
 Each state has its own shape and mark, not only its own colour. Point at the icon to see the reason in one
@@ -28,7 +28,8 @@ Click the icon to open AgentWarden. Right-click it for the menu:
 - **Stop all sandboxes**: asks first, then stops every running or paused sandbox. Their files and the log are kept.
 - **Lockdown: stop everything** while lockdown is off, **End lockdown** while it is on (neither while
   AgentWarden is off or too old to say). Starting does not ask, like the dashboard: it destroys
-  nothing, and in an emergency a second is too long. Ending asks first. Pausing is not offered
+  nothing, and in an emergency a second is too long. Ending asks first ("What lockdown refuses is
+  allowed again right away. Sandboxes stay paused"). Pausing is not offered
   during lockdown, because AgentWarden refuses it then.
 - **Start with Windows**: off until you turn it on.
 - **Quit AgentWarden**: asks first. AgentWarden stops, so it no longer checks your AI tools until you start it again.
@@ -148,9 +149,10 @@ menu entry), waits for Enter, so the window does not close before the message ca
    program that no longer exists before each action, and lists the settings files. `-Force` removes AgentWarden
    anyway and tells you to remove the `warden-guard` entries from those files by hand.
    When this step is done, `install.json` says so (`"state": "removing"`).
-4. With `-RemoveData`: removes the sandboxes through AgentWarden.
-5. Stops AgentWarden and deletes `<data>\lockdown.json` when the data is kept (the hook program
-   would otherwise still obey a lockdown that nothing can end), then removes "start with Windows",
+4. Ends a lockdown through AgentWarden (`POST /api/lockdown/end`), because lockdown refuses removing
+   a sandbox. With `-RemoveData`: removes the sandboxes through AgentWarden.
+5. Stops AgentWarden and deletes `<data>\lockdown.json` if it is still there (an AgentWarden that did
+   not answer; the hook program would otherwise still obey a lockdown that nothing can end), then removes "start with Windows",
    the Start menu entries and the program folder
    (`install.json` last), and the data folder if you chose to. If the uninstall is interrupted after step 3,
    running it again finishes it even though the programs it needs to check the AI tools may already be gone.

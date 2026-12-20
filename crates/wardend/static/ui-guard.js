@@ -177,14 +177,19 @@ function timeLeft(ts) {
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
+// A Guard core that refuses during lockdown says so in its state; an older one does not.
+const guardRefuses = () => !!G.state.data && typeof G.state.data.lockdown === 'boolean';
 
 /** The big light: which one, its picture (not only a colour), a headline and one sentence. */
 function light() {
   const d = G.state.data;
   if (S.online === false) return { tone: 'off', icon: 'power', title: 'AgentWarden is not running', text: 'This page cannot see your AI tools until the AgentWarden service is back.' };
-  if (lockedDown()) return { tone: 'red', icon: 'lock', title: 'Lockdown is on', text: protectedIds().length
-    ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. Sandboxes stay frozen until you end lockdown.'
-    : 'Sandboxes are frozen and no agent can be started until you end lockdown.' };
+  if (lockedDown()) {
+    const tools = !protectedIds().length ? ''
+      : guardRefuses() ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. '
+        : 'This version of AgentWarden does not stop your protected AI tools during lockdown: close them yourself if they must stop. ';
+    return { tone: 'red', icon: 'lock', title: 'Lockdown is on', text: `${tools}Sandboxes are frozen and no agent can be started. They stay paused after lockdown ends, until you resume each one.` };
+  }
   if (G.state.missing) return { tone: 'off', icon: 'power', title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
     ? { tone: 'off', icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
@@ -261,6 +266,8 @@ function goTo(root) {
 // ------------------------------------------------------------------ overview: light, decisions
 function lightCard() {
   const l = light(), d = G.state.data || {}, t = d.today || {};
+  // During lockdown the light shows lockdown, not what "Mark as seen" would clear, and pausing
+  // or resuming is refused.
   const ready = !!G.state.data && S.online !== false && !G.state.missing && !lockedDown();
   const on = ready && protectedIds().length > 0;
   const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: 'btn ' + cls, 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
@@ -295,7 +302,7 @@ function decisions() {
       h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
     h('div', { class: 'gd-actions' },
       h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
+      lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
   for (const t of G.tools.data || []) {
     if (t.status !== 'needs_attention') continue;
     items.push(h('li', { key: 'tool-' + t.id },
@@ -561,7 +568,7 @@ function sessionHead(o) {
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
     s.tainted ? h('div', { class: 'callout warn' }, h('strong', {}, 'It may have read hidden instructions. '), 'Look for the warning under “What it did”. Until you clear it, AgentWarden asks before every risky action in this session.',
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
+      lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
     s.tool ? card('Session', 'clock', reportButton({ key: o.key }, 'gd-o-report'),
       h('dl', { class: 'kv', style: 'margin:0' },
         dt('AI tool', toolName(s.tool, s.tool_name)),
