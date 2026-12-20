@@ -151,7 +151,8 @@ the lockdown gone, until the next lockdown starts. `file_left` is true while the
 ended lockdown could not be deleted.
 
 For the tray menu: show "Lockdown: stop everything" when `on` is false and "End lockdown" when it
-is true; send `{"by":"tray"}`.
+is true; send `{"by":"tray"}`. The tray does this, and shows a padlock icon while lockdown is on.
+`Setup.ps1 -Uninstall` deletes `lockdown.json` from a data folder it keeps.
 
 For the hook program: `warden_core::lockdown::is_on(data_folder)` says whether lockdown is on from
 the file alone, and `warden_core::lockdown::allows(&kind, fixed_rule)` says whether an action may

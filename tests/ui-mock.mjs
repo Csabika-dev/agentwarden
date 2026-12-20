@@ -7,6 +7,7 @@
 // Switch the state while it runs: GET /mock/use?s=<scenario>  (see SCENARIOS below).
 // Add &parts=1 to also serve small stand-ins for AW.integrations, AW.localai and AW.incident,
 // and &sandboxes=1 to have one sandbox (the dashboard then starts on it, not on Protection).
+// &update=<days> answers GET /api/update with "up to date" and a release refused that many days ago.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -162,7 +163,7 @@ function scenario(name) {
   return { st, cfg, tools, sessions, approvals, broken, missing };
 }
 
-let current = 'fine', M = scenario(current), parts = false, sandboxes = false;
+let current = 'fine', M = scenario(current), parts = false, sandboxes = false, refusedDaysAgo = null;
 const pick = process.argv[3]; if (pick) { current = pick; M = scenario(pick); }
 
 const SANDBOX = { id: 'sb1', name: 'Research agent', status: 'stopped', created: ago(600), agent: { kind: 'reference' }, usage: { cost_usd: 0.12 }, stats: {}, limits: {}, network: { connected: true, mode: 'ask', allow: [], block: [] }, gateway: { enabled: true } };
@@ -229,7 +230,8 @@ http.createServer((req, res) => {
     if (p === '/mock/use') {
       current = u.searchParams.get('s') || current; M = scenario(current);
       parts = u.searchParams.get('parts') === '1'; sandboxes = u.searchParams.get('sandboxes') === '1';
-      return json(res, 200, { scenario: current, parts, sandboxes });
+      refusedDaysAgo = u.searchParams.has('update') ? Number(u.searchParams.get('update')) : null;
+      return json(res, 200, { scenario: current, parts, sandboxes, update: refusedDaysAgo });
     }
     if (p === '/' || p === '/auth') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -249,6 +251,10 @@ http.createServer((req, res) => {
     if (p.startsWith('/api/approvals/')) { M.approvals = M.approvals.filter(a => a.id !== p.split('/').pop()); M.st.pending = 0; if (M.st.light === 'yellow' && !M.st.paused) { M.st.light = 'green'; M.st.light_reason = 'Nothing needs your attention.'; } return json(res, 200, { ok: true }); }
     if (p === '/api/alerts' || p === '/api/events') return json(res, 200, []);
     if (p === '/api/audit/verify') return json(res, 200, { ok: true, records: 1234 });
+    if (p === '/api/update' && refusedDaysAgo !== null) {
+      return json(res, 200, { mode: 'auto', current: '0.1.0', latest: '0.1.0', state: 'up_to_date', checked: ago(30), notes_url: null, error: null, waiting_for: null, can_install: false, test_source: false,
+        message: 'AgentWarden is up to date.', refused: { version: '0.2.0', code: 'signature', reason: 'its signature is not from AgentWarden\'s publisher', at: ago(refusedDaysAgo * 1440) } });
+    }
     if (p === '/api/integrations') {
       if (M.missing) return json(res, 404, { error: 'not found' });
       if (M.broken.has('integrations')) return json(res, 500, { error: 'could not read the settings of Claude Code' });

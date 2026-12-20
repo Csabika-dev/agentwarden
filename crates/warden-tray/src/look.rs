@@ -25,6 +25,8 @@ pub struct View {
     pub up: bool,
     /// Protection is paused; the local time it ends, if known ("14:30").
     pub paused: Option<String>,
+    /// Lockdown is on or off; None while it is not known (an older daemon, or not running).
+    pub lockdown: Option<bool>,
 }
 
 /// Text from the daemon on one line, without control characters, at most `max` UTF-16 units.
@@ -59,11 +61,17 @@ fn local_time(rfc3339: &str) -> Option<String> {
 pub fn view(conn: &Conn) -> View {
     let tip = |s: &str| clean(&format!("AgentWarden: {s}"), 127);
     match conn {
-        Conn::Starting => View { look: Look::Off, tip: tip("starting…"), up: false, paused: None },
-        Conn::Stopping => View { look: Look::Off, tip: tip("stopping…"), up: false, paused: None },
-        Conn::Down(why) => View { look: Look::Off, tip: tip(why), up: false, paused: None },
-        Conn::Up(None) => View { look: Look::Yellow, tip: tip("running, but this version cannot show the protection status."), up: true, paused: None },
+        Conn::Starting => View { look: Look::Off, tip: tip("starting…"), up: false, paused: None, lockdown: None },
+        Conn::Stopping => View { look: Look::Off, tip: tip("stopping…"), up: false, paused: None, lockdown: None },
+        Conn::Down(why) => View { look: Look::Off, tip: tip(why), up: false, paused: None, lockdown: None },
+        Conn::Up(None) => View { look: Look::Yellow, tip: tip("running, but this version cannot show the protection status."), up: true, paused: None, lockdown: None },
         Conn::Up(Some(s)) => {
+            let lockdown = s["lockdown"].as_bool();
+            if lockdown == Some(true) {
+                // Only what lockdown does in every version: whether Guard mode refuses too is
+                // for the dashboard to say, which knows if this daemon's Guard core does.
+                return View { look: Look::Lockdown, tip: tip("lockdown is on. Sandboxes are frozen and no agent can be started. End it from this menu."), up: true, paused: None, lockdown };
+            }
             let look = match s["light"].as_str() {
                 Some("green") => Look::Green,
                 Some("red") => Look::Red,
@@ -75,7 +83,7 @@ pub fn view(conn: &Conn) -> View {
                 _ => "something needs your attention.",
             });
             let paused = s["paused"].is_object().then(|| s["paused"]["until"].as_str().and_then(local_time).unwrap_or_default());
-            View { look, tip: tip(reason), up: true, paused }
+            View { look, tip: tip(reason), up: true, paused, lockdown }
         }
     }
 }
@@ -90,6 +98,8 @@ pub mod cmd {
     pub const STOP_SANDBOXES: u16 = 6;
     pub const STARTUP: u16 = 7;
     pub const QUIT: u16 = 8;
+    pub const LOCKDOWN: u16 = 9;
+    pub const END_LOCKDOWN: u16 = 10;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,18 +121,28 @@ pub fn menu(v: &View, starts_with_windows: bool) -> Vec<Entry> {
         Some(t) if !t.is_empty() => format!("Turn protection back on (paused until {t})"),
         _ => "Turn protection back on".into(),
     };
-    vec![
+    // During lockdown AgentWarden refuses pausing and resuming; ending lockdown comes first.
+    let can_pause = v.up && v.lockdown != Some(true);
+    let mut entries = vec![
         first,
         Entry::Separator,
-        item(cmd::PAUSE_15, "Pause protection for 15 minutes", v.up && v.paused.is_none()),
-        item(cmd::PAUSE_60, "Pause protection for 1 hour", v.up && v.paused.is_none()),
-        item(cmd::RESUME, &resume, v.up && v.paused.is_some()),
+        item(cmd::PAUSE_15, "Pause protection for 15 minutes", can_pause && v.paused.is_none()),
+        item(cmd::PAUSE_60, "Pause protection for 1 hour", can_pause && v.paused.is_none()),
+        item(cmd::RESUME, &resume, can_pause && v.paused.is_some()),
         Entry::Separator,
         item(cmd::STOP_SANDBOXES, "Stop all sandboxes", v.up),
+    ];
+    match v.lockdown {
+        Some(false) if v.up => entries.push(item(cmd::LOCKDOWN, "Lockdown: stop everything", true)),
+        Some(true) if v.up => entries.push(item(cmd::END_LOCKDOWN, "End lockdown", true)),
+        _ => {}
+    }
+    entries.extend([
         Entry::Separator,
         Entry::Item { id: cmd::STARTUP, label: "Start with Windows".into(), enabled: true, checked: starts_with_windows, default: false },
         item(cmd::QUIT, "Quit AgentWarden", true),
-    ]
+    ]);
+    entries
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -249,7 +269,7 @@ mod tests {
     #[test]
     fn icon_and_tooltip_follow_the_light() {
         let v = view(&Conn::Up(Some(state("green", 0, 0, 0, Value::Null))));
-        assert_eq!((v.look, v.tip.as_str(), v.up, v.paused.clone()), (Look::Green, "AgentWarden: Claude Code is protected.", true, None));
+        assert_eq!((v.look, v.tip.as_str(), v.up, v.paused.clone(), v.lockdown), (Look::Green, "AgentWarden: Claude Code is protected.", true, None, None));
         assert_eq!(view(&Conn::Up(Some(state("red", 1, 0, 0, Value::Null)))).look, Look::Red);
         assert_eq!(view(&Conn::Up(Some(state("yellow", 0, 0, 1, Value::Null)))).look, Look::Yellow);
         assert_eq!(view(&Conn::Up(Some(json!({ "light": "purple" })))).look, Look::Yellow, "an unknown light is not shown as green");
@@ -292,6 +312,35 @@ mod tests {
         let down = menu(&view(&Conn::Down("off".into())), false);
         assert!(matches!(&down[0], Entry::Item { id: cmd::START, default: true, .. }));
         assert!(down.iter().all(|e| match e { Entry::Item { id, enabled, .. } => *enabled == matches!(*id, cmd::START | cmd::STARTUP | cmd::QUIT), _ => true }));
+    }
+
+    #[test]
+    fn lockdown_has_its_own_icon_and_menu_entry() {
+        let ids = |m: &[Entry]| m.iter().filter_map(|e| match e { Entry::Item { id, enabled, .. } => Some((*id, *enabled)), _ => None }).collect::<Vec<_>>();
+        let mut s = state("green", 0, 0, 0, Value::Null);
+        s["lockdown"] = json!(false);
+        let off = view(&Conn::Up(Some(s.clone())));
+        assert_eq!((off.look, off.lockdown), (Look::Green, Some(false)));
+        let m = menu(&off, false);
+        assert!(ids(&m).contains(&(cmd::LOCKDOWN, true)) && !ids(&m).iter().any(|(id, _)| *id == cmd::END_LOCKDOWN));
+        assert!(m.iter().any(|e| matches!(e, Entry::Item { id: cmd::LOCKDOWN, label, .. } if label == "Lockdown: stop everything")));
+
+        // Lockdown wins over every other light, a red one too, and pausing is not offered.
+        s["lockdown"] = json!(true);
+        s["light"] = json!("red");
+        let on = view(&Conn::Up(Some(s)));
+        assert_eq!((on.look, on.lockdown), (Look::Lockdown, Some(true)));
+        assert!(on.tip.contains("lockdown is on") && on.tip.encode_utf16().count() <= 127, "{}", on.tip);
+        assert!(!on.tip.contains("refused"), "the tray cannot tell whether Guard mode refuses during lockdown: {}", on.tip);
+        let m = menu(&on, false);
+        assert!(ids(&m).contains(&(cmd::END_LOCKDOWN, true)) && !ids(&m).iter().any(|(id, _)| *id == cmd::LOCKDOWN));
+        assert!(m.iter().any(|e| matches!(e, Entry::Item { id: cmd::END_LOCKDOWN, label, .. } if label == "End lockdown")));
+        assert!(ids(&m).iter().filter(|(id, _)| matches!(*id, cmd::PAUSE_15 | cmd::PAUSE_60 | cmd::RESUME)).all(|(_, enabled)| !enabled));
+
+        // Not known (an older daemon, or AgentWarden is off): neither entry.
+        for v in [view(&Conn::Up(Some(state("green", 0, 0, 0, Value::Null)))), view(&Conn::Down("off".into()))] {
+            assert!(!ids(&menu(&v, false)).iter().any(|(id, _)| matches!(*id, cmd::LOCKDOWN | cmd::END_LOCKDOWN)));
+        }
     }
 
     #[test]

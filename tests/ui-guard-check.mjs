@@ -120,7 +120,7 @@ await open('fine', { query: '&sandboxes=1', hash: '#protection' });
 check(await js('AW.S.view') === 'protection' && await js('location.hash') === '', 'the link …#protection opens the Protection page');
 await open('fine');
 check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
-check((await js('document.querySelector("#navViews").innerText')).includes('Protection'), 'Protection is in the sidebar');
+check((await js('document.querySelector("#navMain").innerText')).includes('Protection') && !(await js('document.querySelector("#navViews").innerText')).includes('Protection'), 'Protection is in the sidebar, above the sandboxes');
 
 // --- the parts of other engineers, as stand-ins ---------------------------------------------
 await open('blocked', { query: '&parts=1' });
@@ -234,7 +234,7 @@ check(!(await js('document.querySelector("#dlg").open')) && (await focused()).st
 check(await tabTo('Show details'), 'keyboard: a session can be opened');
 await key('Enter');
 await until('document.activeElement && document.activeElement.id === "gd-h"', 'the focus on the session heading');
-await shot('keyboard-session-1280-dark');
+await shot('keyboard-session-1280-light');
 await key('Tab', 8); // Shift+Tab: the back button is just before the heading
 check((await focused()).startsWith('Back to Protection'), 'keyboard: the back button is right before the heading');
 await key('Enter');
@@ -288,12 +288,23 @@ check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.trusted_si
 
 // A list that cannot be loaded says so instead of disappearing.
 await open('errors');
-check((await text()).includes('Your AI tools could not be loaded'), 'an error loading the AI tools is shown');
+// The text belongs to the AI tools part (ui-integrations.js), or to the page's own stand-in without it.
+check(/AI tools could not be loaded/.test(await text()), 'an error loading the AI tools is shown');
 
 // A pause of one tool says which tool.
 await open('fine');
 await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15, tool: 'claude-code' }) });
 await until('document.querySelector("#content").innerText.includes("Protection for Claude Code is paused until")', 'the headline to name the paused tool', 8000);
+
+// A refused update is news on Protection for a week; after that it is only in Settings.
+await open('fine', { query: '&update=1' });
+await until('document.querySelector("#content").innerText.includes("An update was refused")', 'a refusal of yesterday on Protection', 8000);
+await open('fine', { query: '&update=30' });
+await js('document.querySelector("#navSystem").click()');
+await until('document.querySelector("#content").innerText.includes("An update was refused")', 'the old refusal in Settings', 8000);
+await js('document.querySelector("[data-fkey=page-protection]").click()');
+await until('document.querySelector("#content").innerText.includes("Protection is on")', 'Protection with an old refusal');
+check(!(await text()).includes('An update was refused'), 'a refusal of a month ago is not on Protection');
 
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');

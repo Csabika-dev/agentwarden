@@ -90,7 +90,7 @@ pub fn taskbar_created_msg() -> u32 {
 }
 
 /// One HICON per look, at the size of small icons on this screen.
-pub struct Icons([HICON; 4]);
+pub struct Icons([HICON; 5]);
 
 // Icon handles are plain values that any thread may use.
 unsafe impl Send for Icons {}
@@ -99,7 +99,7 @@ unsafe impl Sync for Icons {}
 impl Icons {
     pub fn new() -> Self {
         let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.clamp(16, 64) as u32;
-        Icons([Look::Green, Look::Yellow, Look::Red, Look::Off].map(|l| make_icon(l, size)))
+        Icons([Look::Green, Look::Yellow, Look::Red, Look::Lockdown, Look::Off].map(|l| make_icon(l, size)))
     }
 
     pub fn get(&self, look: Look) -> HICON {
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn icons_can_be_made() {
         let icons = Icons::new();
-        for l in [Look::Green, Look::Yellow, Look::Red, Look::Off] {
+        for l in [Look::Green, Look::Yellow, Look::Red, Look::Lockdown, Look::Off] {
             assert!(!icons.get(l).is_null(), "{l:?}");
         }
     }

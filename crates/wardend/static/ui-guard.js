@@ -174,12 +174,22 @@ function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
 }
+// From the lockdown part's last look (GET /api/lockdown); null while it is not known.
+const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
+// A Guard core that refuses during lockdown says so in its state; an older one does not.
+const guardRefuses = () => !!G.state.data && typeof G.state.data.lockdown === 'boolean';
 
 /** The big light: which one, its picture (not only a colour), a headline and one sentence. */
 function light() {
   const d = G.state.data;
   if (S.online === false) return { tone: 'off', icon: 'power', title: 'AgentWarden is not running', text: 'This page cannot see your AI tools until the AgentWarden service is back.' };
+  if (lockedDown()) {
+    const tools = !protectedIds().length ? ''
+      : guardRefuses() ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. '
+        : 'This version of AgentWarden does not stop your protected AI tools during lockdown: close them yourself if they must stop. ';
+    return { tone: 'red', icon: 'lock', title: 'Lockdown is on', text: `${tools}Sandboxes are frozen and no agent can be started. They stay paused after lockdown ends, until you resume each one.` };
+  }
   if (G.state.missing) return { tone: 'off', icon: 'power', title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
     ? { tone: 'off', icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
@@ -256,7 +266,9 @@ function goTo(root) {
 // ------------------------------------------------------------------ overview: light, decisions
 function lightCard() {
   const l = light(), d = G.state.data || {}, t = d.today || {};
-  const ready = !!G.state.data && S.online !== false && !G.state.missing;
+  // During lockdown the light shows lockdown, not what "Mark as seen" would clear, and pausing
+  // or resuming is refused.
+  const ready = !!G.state.data && S.online !== false && !G.state.missing && !lockedDown();
   const on = ready && protectedIds().length > 0;
   const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: 'btn ' + cls, 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
   const asked = S.approvals.length;
@@ -290,7 +302,7 @@ function decisions() {
       h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
     h('div', { class: 'gd-actions' },
       h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
+      lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
   for (const t of G.tools.data || []) {
     if (t.status !== 'needs_attention') continue;
     items.push(h('li', { key: 'tool-' + t.id },
@@ -312,13 +324,39 @@ function fillFrom(el, name, draw) {
   slot(el, name, node || null);
 }
 const STATUS = { protected: 'Protected', off: 'Not protected', needs_attention: 'Needs attention', not_installed: 'Not installed', not_supported: 'Not supported' };
+let toolsEl = null; // the integrations part's section: asked for once per mount, it repaints itself
 function toolsSection() {
-  if (AW.integrations && AW.integrations.section) return AW.integrations.section();
+  if (AW.integrations && AW.integrations.section) return toolsEl || (toolsEl = AW.integrations.section());
   const list = G.tools.data || [];
   if (!list.length) return G.tools.error ? card('Your AI tools', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
   return card('Your AI tools', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
     h('span', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
+}
+
+/** Cards of other parts that only appear when there is something to look at or decide. */
+const NOTICES = [
+  ['chain', () => AW.chain && AW.chain.card()],
+  ['netwatch', () => AW.netwatch && AW.netwatch.card()],
+  ['memory', () => AW.memory && AW.memory.card()],
+  ['review', () => AW.review && AW.review.card()],
+  ['update', () => AW.update && AW.update.notice && AW.update.notice()],
+];
+function notices() {
+  return NOTICES.map(([name, draw]) => {
+    let node = null;
+    try { node = draw() || null; } catch (err) { console.error(err); }
+    if (node) node._key = node._key || 'gd-n-' + name;
+    return node;
+  });
+}
+/** The emergency switch: right below the light while lockdown is on, near the end otherwise. */
+function lockdownControl(on) {
+  if (!AW.lockdown || lockedDown() !== on) return null;
+  let node = null;
+  try { node = AW.lockdown.control(); } catch (err) { console.error(err); }
+  if (!node) return null;
+  return on ? node : card('In an emergency', 'lock', null, node);
 }
 
 // ------------------------------------------------------------------ overview: sessions
@@ -343,14 +381,15 @@ function sessionsCard() {
   if (!p.data) return card('Recent sessions', 'clock', null, p.error
     ? h('div', { class: 'callout bad' }, `The sessions could not be loaded: ${p.error}`)
     : h('p', { class: 'muted' }, 'Loading…'));
+  if (!p.data.length && !protectedIds().length) return null; // the light already says what to do
   const list = G.allSessions ? p.data : p.data.slice(0, SESSIONS_SHOWN);
   return card('Recent sessions', 'clock', null,
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
     list.length ? h('ul', { class: 'gd-list' }, list.map(s => h('li', { key: 's-' + s.key },
       h('div', {},
-        h('div', { class: 'gd-name' }, sessionName(s)),
+        h('div', { class: 'gd-name' }, sessionName(s), AW.chain && s.cwd ? [' ', AW.chain.badge(s.cwd)] : null),
         s.task ? h('div', { class: 'gd-sub gd-task' }, `“${short(s.task, 300)}”`) : null,
-        h('div', { class: 'gd-meta' }, h('span', { title: fmtDateTime(s.last_seen) }, isLive(s) ? 'Active now' : fmtAgo(s.last_seen)), counts(s))),
+        h('div', { class: 'gd-meta' }, h('span', { title: fmtDateTime(s.last_seen) }, isLive(s) ? 'Active now' : fmtAgo(s.last_seen)), counts(s), AW.trust ? AW.trust.badge('session', s.key) : null)),
       h('div', { class: 'gd-actions' },
         Number(s.changes) ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-su-' + s.key, onclick: () => openSession(s.key, 'files') }, icon('restore'), `Undo changes (${s.changes})`) : null,
         Number(s.blocked) || Number(s.injections) ? reportButton(s, 'gd-sr-' + s.key) : null,
@@ -529,7 +568,7 @@ function sessionHead(o) {
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
     s.tainted ? h('div', { class: 'callout warn' }, h('strong', {}, 'It may have read hidden instructions. '), 'Look for the warning under “What it did”. Until you clear it, AgentWarden asks before every risky action in this session.',
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
+      lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
     s.tool ? card('Session', 'clock', reportButton({ key: o.key }, 'gd-o-report'),
       h('dl', { class: 'kv', style: 'margin:0' },
         dt('AI tool', toolName(s.tool, s.tool_name)),
@@ -539,6 +578,7 @@ function sessionHead(o) {
         dt('Started', fmtDateTime(s.started)),
         dt('Last activity', isLive(s) ? 'Active now' : fmtAgo(s.last_seen)),
         dt('In short', h('span', { class: 'gd-meta', style: 'margin:0' }, counts(s))))) : null,
+    s.tool && AW.trust ? AW.trust.card('session', o.key) : null,
   ];
 }
 
@@ -665,14 +705,15 @@ const view = {
         slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-files'), slotDiv('gd-o-actions')));
       return;
     }
+    toolsEl = null;
     el.append(h('div', { class: 'gd' },
       h('h1', { id: 'gd-h', tabindex: '-1' }, 'Protection'),
-      slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-tools'), slotDiv('gd-sessions'),
+      slotDiv('gd-light'), slotDiv('gd-lock-on'), slotDiv('gd-tools'), slotDiv('gd-todo'), slotDiv('gd-more', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-sessions'),
       h('section', { class: 'card', 'data-rules': '' },
         h('div', { class: 'card-head' }, h('h3', {}, icon('policy'), 'How careful should AgentWarden be?')),
         slotDiv('gd-profiles'),
         h('details', { class: 'adv', style: 'margin-top:12px' }, h('summary', {}, icon('chevron'), 'Adjust the rules'), h('div', { class: 'adv-body', 'data-adjust': '' }))),
-      slotDiv('gd-localai'), slotDiv('gd-note')));
+      slotDiv('gd-localai'), slotDiv('gd-lock-off'), slotDiv('gd-note')));
     loadAll().then(schedule);
   },
   update(el) {
@@ -686,8 +727,10 @@ const view = {
       return;
     }
     slot(el, 'gd-light', lightCard());
-    slot(el, 'gd-todo', decisions());
+    slot(el, 'gd-lock-on', lockdownControl(true));
     fillFrom(el, 'gd-tools', toolsSection);
+    slot(el, 'gd-todo', decisions());
+    slot(el, 'gd-more', notices());
     slot(el, 'gd-sessions', sessionsCard());
     const rules = el.querySelector('[data-rules]');
     rules.hidden = G.config.missing;
@@ -695,6 +738,7 @@ const view = {
     slot(el, 'gd-profiles', profileCards());
     drawAdjust(el.querySelector('[data-adjust]'));
     fillFrom(el, 'gd-localai', () => AW.localai && AW.localai.card ? AW.localai.card() : null);
+    slot(el, 'gd-lock-off', lockdownControl(false));
     slot(el, 'gd-note', honestNote());
   },
 };
@@ -709,8 +753,10 @@ function badge() {
 
 // Questions from a protected AI tool: there is no sandbox, so name the tool.
 AW.hooks.approvalKinds.guard = (a, decide) => {
-  const s = (G.sessions.data || []).find(x => x.key === (a.session || a.sandbox_id));
-  const who = short(a.tool_name || (s && s.tool_name), 60) || 'An AI tool';
+  // The daemon names the session as sandbox_id "guard:<key>" and the tool in kind_label ("Codex, Guard mode").
+  const key = a.session || String(a.sandbox_id || '').replace(/^guard:/, '');
+  const s = (G.sessions.data || []).find(x => x.key === key);
+  const who = short(a.tool_name || (s && s.tool_name) || String(a.kind_label || '').replace(/, Guard mode$/, ''), 60) || 'An AI tool';
   const btn = (key, cls, label, allow, remember, ic) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${a.id}`, onclick: () => decide(a, allow, remember) }, ic ? icon(ic) : null, label);
   return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
     icon('approval'),
@@ -725,9 +771,9 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null));
 };
 
-AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge });
+AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge, main: true });
 // The sidebar button always leads to the overview, also from a session.
-$('#navViews').addEventListener('click', ev => { if (ev.target.closest(`[data-fkey="page-${PAGE}"]`)) G.open = null; }, true);
+$('#navMain').addEventListener('click', ev => { if (ev.target.closest(`[data-fkey="page-${PAGE}"]`)) G.open = null; }, true);
 
 // Start here when there are no sandboxes, or when the link asks for it (…/auth?t=…#protection).
 // Never when the user already went somewhere else.
