@@ -106,6 +106,13 @@ pub fn sentence(e: &Event) -> Option<String> {
                 format!("Claude Code's attempt to {did} failed.{shown}{size}")
             }
         }
+        "tool.injection" => {
+            let (tool, target) = tool_and_target(e);
+            format!(
+                "Warning: Claude Code's request to {} returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.",
+                doing(&tool, &target)
+            )
+        }
         "tool.session" => "Claude Code started. AgentWarden checks every tool it uses (commands, file changes, web) before it runs.".into(),
         "tool.policy" => "You changed which tools Claude Code may use in this sandbox without asking.".into(),
         "tool.rule_added" => {
@@ -146,6 +153,8 @@ pub fn tone(e: &Event) -> Option<&'static str> {
         "tool.result" if e.result == "ok" => "info",
         "tool.result" => "warning",
         "tool.settings_ignored" | "tool.setup_warning" => "warning",
+        "tool.injection" if e.severity >= crate::event::Severity::High => "danger",
+        "tool.injection" => "warning",
         _ => "info",
     })
 }
@@ -204,6 +213,20 @@ mod tests {
         assert!(h.summary.starts_with("While Claude Code runs, the project folder C:\\Users\\me\\site also appears as drive Z:"), "{}", h.summary);
         assert!(!h.summary.contains("no extra access"), "{}", h.summary);
         assert_eq!(h.tone, "info");
+    }
+
+    #[test]
+    fn injection_warnings() {
+        let mut e = ev("tool", "tool.injection", "ok", "hook", json!({"tool": "Read", "target": "C:\\p\\README.md", "kinds": ["hidden_comment"]}));
+        e.severity = Severity::High;
+        let h = describe(&e);
+        assert_eq!(h.summary, "Warning: Claude Code's request to read the file C:\\p\\README.md returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.");
+        assert_eq!(h.tone, "danger");
+        e.severity = Severity::Medium;
+        e.details = json!({"tool": "WebFetch", "target": "https://example.com/page"});
+        let h = describe(&e);
+        assert!(h.summary.contains("fetch the web page https://example.com/page returned text"), "{}", h.summary);
+        assert_eq!(h.tone, "warning");
     }
 
     #[test]
