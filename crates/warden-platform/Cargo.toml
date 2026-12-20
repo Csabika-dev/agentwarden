@@ -15,4 +15,6 @@ features = [
   "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Pipes",
   "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_ProcessStatus", "Win32_System_EventLog", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+  # Network view (netstat.rs): the TCP table with the owning process.
+  "Win32_NetworkManagement_IpHelper",
 ]
