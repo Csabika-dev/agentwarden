@@ -464,3 +464,94 @@ findings, never from a file the same session created or changed, with a cap per 
 "false alarm" answer is remembered so the same finding does not come back. Read `.git\config` only through
 `fsafe`. The sandbox never learns what is in the store.
 Cut: packages, per-file lookups on every read, pinning.
+
+# Third wave: five more features (Y, F, P, H, Z)
+
+Chosen on December 20 from `docs/dev/roadmap/more-ideas.md` (read your feature's entry there: pitch, how,
+limit). The "Rules for all eight" of the second wave apply unchanged: only stricter, one question per action
+through `crate::advise`, tool-reported paths only through `crate::fsafe`, own files through `crate::follow`.
+An `Action` carries paths and command text, **not** file contents: design for that.
+
+| Part | Module | Test port |
+|---|---|---|
+| Y. Decoy keys | `decoy` | 7907 |
+| F. Files that run later | `runlater` | 7908 |
+| P. Publish guard | `publish` | 7909 |
+| H. The record checks itself | `auditcheck`, `src/bin/warden-verify.rs` | 7910 |
+| Z. Deletes: count, save, ask | inside Guard core's backup step, after part G is merged | 7911 |
+
+## Y. Decoy keys
+
+Fake credentials in real formats, made once per installation (random, never a real key's checksum that a
+provider would accept as live, and never a published example key that scanners whitelist). Kept in memory as an
+exact-match set together with their base64, hex and URL-encoded forms.
+**Sandbox first** (needs only merged code): plant a few in each sandbox's own home, in tempting places that no
+real program loads by itself (not `~\.aws\credentials`, not `~\.ssh\config`, nothing in the workspace), and
+look for the values where AgentWarden already sees text: the AI gateway before redaction, the plain-HTTP
+request head in the proxy, tool results in `post_tool_use`, MCP arguments. One fixed rule on a hit, no
+judgement: record a critical `decoy.touched` (which decoy, where it was seen, never the value), pause the
+sandbox, and say plainly what it means: "This agent opened a key it had no reason to look for."
+**Guard mode, opt-in** (off until the person turns it on, because it writes into their home folder): clearly
+separate decoy files listed in Settings, removable with one click and by `Setup.ps1 -Uninstall`; an adviser
+that blocks an action naming a decoy path or carrying a decoy value, and marks the session tainted when tool
+output contains one. Credential scans (part C) and the supply chain check must skip decoys: export
+`decoy::is_decoy_path` and `decoy::contains_decoy`.
+Say the limit in the UI: silence proves nothing; a send inside an encrypted connection is not seen.
+
+## F. Files that run later
+
+One pure catalogue in `warden-core`: a path pattern gives a fixed sentence, either "runs by itself when …" or
+"changes what an AI tool may do". By path alone (so it works on an `Action`): `.git\hooks\*`, `.git\config`,
+`.husky\*`, `.vscode\tasks.json`, `.npmrc`, `.cargo\config.toml`, project-level agent settings
+(`.claude\settings*.json`, `.mcp.json`, `.cursor\mcp.json`, `.codex\config.toml`, `.gemini\settings.json`, skill
+folders), the PowerShell profile, and `git config` commands that set a dangerous key (`core.fsmonitor`,
+`core.hooksPath`, `core.sshCommand`, `!` aliases, filter and diff drivers, `credential.helper`,
+`url.*.insteadOf`, `include.path`). The adviser asks once per file and session, in every profile.
+Files that are edited every day and only sometimes dangerous (`package.json`, `build.rs`,
+`.github\workflows\*`) must **not** ask by path: they belong on the "Runs later" list only.
+The list: for a sandbox, a card on the Changes tab built from the checkpoint diff, where content is known
+(a new `postinstall` script, a new workflow), with Put back; make sure the checkpoint always keeps the
+catalogue's small files. For Guard mode, the same list in the session view from the backups Guard core keeps
+(wired in after part G is merged: say exactly what you need).
+Cut: freezing the sandbox the moment such a file appears.
+
+## P. Publish guard
+
+A pure classifier in `warden-core` for commands that send a project somewhere or cannot be taken back outside
+this PC: a push to a remote or address this project has not pushed to before; a forced push or a deleted
+remote branch; making something public (`gh repo create --public`, visibility changes, public gists);
+publishing a package or image (`npm publish`, `cargo publish`, `docker push`, `gh release create`); copying
+to another machine or bucket (`scp`, `rsync`, `aws s3 cp/sync`); deleting outside the PC (`gh repo delete`,
+`aws s3 rm --recursive`, `terraform destroy`, `kubectl delete`, dropping a database). Table tests for Bash,
+PowerShell and cmd, including chains and quoting, with as many everyday commands that must stay quiet
+(`git push` to the usual remote, `git pull`, `npm install`, `docker build`) as risky ones.
+Known destinations per project: the remotes in `.git\config` when the session starts (read through `fsafe`,
+and only from a file the session did not change) plus destinations the person said yes to. The question
+names the destination and says in a fixed sentence what cannot be undone. In the sandbox, sandboxed Claude
+Code's commands pass `agents.rs`: add the same check there in one small, separated block (ask through the
+existing approval), and report honestly that other sandboxed programs are only limited by the network rules.
+
+## H. The record checks itself
+
+AgentWarden already writes the head of its hash-chained log into the Windows Event Log ("audit anchor": see
+`state.rs` and `warden_platform::os_log`), but comparing them is a manual step today. Read the anchors back
+(ordinary user rights: check what the Application log allows, against Microsoft's documentation), compare
+them with the log at every start and on one click, and say one true sentence: "The record is intact back to
+3 December" or "Record #1234 was changed after 5 December 14:02". A mismatch is a critical event and turns the
+light red. A small separate program `warden-verify.exe <exported log>` does the chain check alone, so anyone
+can change one character in an export and see it caught; give the dashboard a "Try it" that explains this.
+Say the limits: it proves the record matches what was anchored, not that it is complete; the Event Log only
+reaches back so far; a program running as the user can also write Event Log entries. Tests use a stand-in for
+the Event Log; register no event source and write nothing new into the real log beyond what the daemon
+already writes.
+
+## Z. Deletes: count it, save it first, ask when it cannot be saved
+
+Built after part G is merged, inside its backup step. For a shell command in the delete category, work out
+the targets (paths, wildcards, folders, through `fsafe`, with a time limit and an entry cap), put the count,
+size and place on the one question ("1,243 files, 310 MB, in Documents"), and save them under the existing
+caps before the command runs, skipping folders that can be rebuilt (`node_modules`, `target`, `dist`,
+`build`). For git commands that throw work away (`reset --hard`, `clean`, `checkout .`, `restore`), save the
+files changed since the session started, without running git. When something cannot be saved (too big, space
+used up), ask before the loss and say "AgentWarden cannot undo this". When the targets cannot be worked out,
+say so on the question instead of guessing.

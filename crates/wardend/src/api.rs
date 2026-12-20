@@ -252,6 +252,10 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::netwatch::routes())
         .merge(crate::chain::routes())
         .merge(crate::memory::routes())
+        .merge(crate::decoy::routes())
+        .merge(crate::runlater::routes())
+        .merge(crate::publish::routes())
+        .merge(crate::auditcheck::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -616,6 +620,10 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "chain.js" => include_str!("../static/ui-chain.js"),
         "memory.js" => include_str!("../static/ui-memory.js"),
         "attacklab.js" => include_str!("../static/ui-attacklab.js"),
+        "decoy.js" => include_str!("../static/ui-decoy.js"),
+        "runlater.js" => include_str!("../static/ui-runlater.js"),
+        "publish.js" => include_str!("../static/ui-publish.js"),
+        "auditcheck.js" => include_str!("../static/ui-auditcheck.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()

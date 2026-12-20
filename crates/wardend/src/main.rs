@@ -25,6 +25,10 @@ mod vault;
 mod netwatch;
 mod chain;
 mod memory;
+mod decoy;
+mod runlater;
+mod publish;
+mod auditcheck;
 mod detect;
 mod gateway;
 mod proxy;
@@ -129,6 +133,10 @@ async fn main() -> anyhow::Result<()> {
     netwatch::start(&app);
     chain::start(&app);
     memory::start(&app);
+    decoy::start(&app);
+    runlater::start(&app);
+    publish::start(&app);
+    auditcheck::start(&app);
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
 
     // Loopback-exemption cache: checked on a blocking thread every 30 s, never
