@@ -5,9 +5,11 @@
 //! - `platform`: the traits each OS backend implements (isolation + monitoring)
 //! - `pricing`: model price table for the AI API gateway
 //! - `inject`: the prompt-injection scanner
+//! - `chain`: the supply chain check's rules for the files AI tools load
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
 //! - `humanize`: plain-language sentences for audit events
 pub mod audit;
+pub mod chain;
 pub mod event;
 pub mod guard;
 pub mod humanize;
