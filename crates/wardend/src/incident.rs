@@ -345,6 +345,11 @@ fn blocked(e: &Event) -> bool {
     matches!(e.result.as_str(), "blocked" | "denied")
 }
 
+/// Refused because the person turned on lockdown: their own switch, nothing the tool did.
+fn your_stop(e: &Event) -> bool {
+    e.action == "guard.check" && s(&e.details, "decided_by") == "lockdown"
+}
+
 fn sev_word(s: Severity) -> &'static str {
     match s {
         Severity::Critical => "critical",
@@ -405,7 +410,7 @@ fn importance(e: &Event) -> Option<u8> {
     if a == "api.redaction" {
         return Some(7);
     }
-    if blocked(e) && a != "approval.decided" {
+    if blocked(e) && !your_stop(e) && a != "approval.decided" {
         return Some(6);
     }
     if e.severity >= Severity::Medium && !a.starts_with("file.") && a != "approval.requested" {
@@ -584,7 +589,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
 
     // --- blocked
     let mut blocked_list = Grouped::default();
-    for e in evs.iter().filter(|e| blocked(e) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
+    for e in evs.iter().filter(|e| blocked(e) && !your_stop(e) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
         blocked_list.push(item(e, describe(e).summary));
     }
     // A program that Windows refused access is a block too.
@@ -737,8 +742,11 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     if guard {
         let checked = evs.iter().filter(|e| e.action == "guard.check").count();
         summary.push(format!("{} worked{}{}. It told AgentWarden about {} before doing them.", subject.agent, if subject.project.is_empty() { String::new() } else { format!(" in {}", subject.project) }, span, plural(checked, "action", "actions")));
-        let asked = evs.iter().filter(|e| e.action == "guard.check" && s(&e.details, "decided_by") == "user").count();
-        let b = evs.iter().filter(|e| e.action == "guard.check" && blocked(e)).count();
+        // Each question once: asked in the tool ("tool", its yes comes later with "asked") or
+        // by AgentWarden ("you", "no_answer"). Older records say "user".
+        let asked = evs.iter().filter(|e| e.action == "guard.check" && matches!(s(&e.details, "decided_by").as_str(), "you" | "user" | "no_answer" | "tool") && !e.details.get("asked").is_some_and(Value::is_u64)).count();
+        let b = evs.iter().filter(|e| e.action == "guard.check" && blocked(e) && !your_stop(e)).count();
+        let stopped = evs.iter().filter(|e| your_stop(e)).count();
         summary.push(format!(
             "{} {} blocked and {} needed your answer. {}",
             plural(b, "action", "actions"), if b == 1 { "was" } else { "were" }, asked,
@@ -748,6 +756,9 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
                 n => format!("Text with hidden instructions for the AI was found {n} times in what it read."),
             }
         ));
+        if stopped > 0 {
+            summary.push(format!("While lockdown was on, AgentWarden refused {} of it.", plural(stopped, "action", "actions")));
+        }
         summary.push(format!("AgentWarden knows only what {} reported; what a program did after it started is not known.", subject.agent));
     } else {
         summary.push(format!("{} ran in the sandbox \"{}\"{}.", subject.agent, subject.name, span));

@@ -93,7 +93,7 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         "search_replace" | "write" | "write_file" | "edit_file" | "create_file" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
         "delete_file" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
         "grep" | "list_dir" => search(input, &["path", "target_directory"]),
-        "web_search" => ActionKind::Search { query: text(input, &["search_term", "query"]).into() },
+        "web_search" => ActionKind::Web { url: text(input, &["search_term", "query"]).into() },
         "web_fetch" | "fetch_url" => ActionKind::Web { url: text(input, &["url"]).into() },
         // Connected tools are named "<server>__<tool>".
         name => match name.split_once("__") {
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(before(D, "PreToolUse", &call("search_replace", json!({ "file_path": "src\\a.rs", "old_string": "a", "new_string": "b" }))).kind, ActionKind::Write { paths: vec!["src\\a.rs".into()] });
         assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "target_file": "C:\\Users\\me\\.ssh\\id_rsa" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh\\id_rsa".into()] });
         assert_eq!(before(D, "PreToolUse", &call("delete_file", json!({ "target_file": "old.rs" }))).kind, ActionKind::Delete { paths: vec!["old.rs".into()] });
-        assert_eq!(before(D, "PreToolUse", &call("web_search", json!({ "search_term": "rust serde" }))).kind, ActionKind::Search { query: "rust serde".into() });
+        assert_eq!(before(D, "PreToolUse", &call("web_search", json!({ "search_term": "rust serde" }))).kind, ActionKind::Web { url: "rust serde".into() });
         assert_eq!(before(D, "PreToolUse", &call("github__create_issue", json!({ "title": "x" }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
         assert_eq!(before(D, "PreToolUse", &call("spawn_subagent", json!({ "task": "x" }))).kind, ActionKind::Other);
         // A search reads what it finds.

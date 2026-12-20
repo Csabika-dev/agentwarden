@@ -86,13 +86,46 @@ pub struct Session {
     pub asked: u64,
     pub blocked: u64,
     pub injections: u64,
-    /// It read something that looked like a prompt injection (until the person clears it).
+    /// It read something that looked like a prompt injection, or started in a project where
+    /// one was found before (until the person clears it).
     pub tainted: bool,
+    /// What tainted it: "injection" (something it read), "memory" (where it works).
+    pub tainted_by: Vec<String>,
+    /// Security memory's warning about its project was taken in (it taints only once).
+    pub memory_seen: bool,
+    /// What security memory said about the project, when that tainted the session.
+    pub memory_note: String,
+    /// The session's folder, checked with `fsafe::plain_dir`: what the advisers call its project.
+    pub project: Option<PathBuf>,
     pub actions: VecDeque<Value>,
     /// Files it changed, with the copies taken first (see `backup`).
     pub files: Vec<FileRec>,
     pub next_n: u32,
+    /// The advisers heard of this session in this run of the daemon (`advise::session_started`).
+    #[serde(skip)]
+    pub started_here: bool,
+    /// The person's yes to an adviser's question, by (source, key), for this session only.
+    #[serde(skip)]
+    pub yes: HashSet<(String, String)>,
+    /// Questions Claude Code put to the person for AgentWarden, waiting for their answer.
+    #[serde(skip)]
+    pub waiting: VecDeque<Waiting>,
 }
+
+/// A question the tool asked the person itself. The action's "after" message is the yes.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    /// The tool's id for the call, or what the action was.
+    pub call: String,
+    /// The audit record of the question, and its details.
+    pub seq: u64,
+    pub details: Value,
+    /// The advisers' (source, key) on the question.
+    pub advice: Vec<(String, String)>,
+}
+
+/// Questions kept per session while the tool waits for the person.
+pub const MAX_WAITING: usize = 64;
 
 impl Session {
     /// Files the session created itself: deleting them again is not worth a question.
@@ -105,9 +138,19 @@ impl Session {
         json!({
             "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
             "started": self.started, "last_seen": self.last_seen, "checked": self.checked, "asked": self.asked, "blocked": self.blocked,
-            "injections": self.injections, "tainted": self.tainted, "changes": super::backup::count(self),
+            "injections": self.injections, "tainted": self.tainted, "tainted_by": self.tainted_by, "changes": super::backup::count(self),
         })
     }
+}
+
+/// What the other parts know about a session: whether security memory remembers its
+/// project (`checked` false: not looked up yet), its trust score, and what the local AI
+/// expects its task to need.
+fn known_about(app: &AppRef, v: &mut Value) {
+    let key = v["key"].as_str().unwrap_or_default().to_string();
+    v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": crate::memory::session_hit(app, &key) });
+    v["trust"] = json!(crate::trust::brief(app, "session", &key));
+    v["expected"] = json!(crate::localai::expectation(&key));
 }
 
 #[derive(Default)]
@@ -396,7 +439,10 @@ impl Guard {
         };
         let s = self.saved.lock().unwrap().clone();
         let fresh = |ts: &str| parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES));
-        let (light, reason) = if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
+        let lockdown = crate::lockdown::is_on(app);
+        let (light, reason) = if lockdown {
+            ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
+        } else if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
             ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
         } else if pending > 0 {
             ("yellow", "An AI tool is waiting for your answer.".to_string())
@@ -416,32 +462,37 @@ impl Guard {
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
             "light": light, "light_reason": reason, "paused": paused, "profile": self.config().profile, "protected": protected,
-            "pending": pending, "today": today, "last": s.last,
+            "pending": pending, "today": today, "last": s.last, "lockdown": lockdown,
         })
     }
 
     // ---- sessions ----
 
-    /// Finds the session of a tool's own session id, or opens one. Answers its key.
-    pub fn touch(&self, app: &AppRef, tool: &str, id: &str, cwd: Option<&Path>) -> String {
+    /// Finds the session of a tool's own session id, or opens one. Answers its key, and
+    /// whether this is the first the advisers hear of it in this run (a new session, one
+    /// that ended and goes on again, or one from before a restart): the caller tells them,
+    /// and records the start.
+    pub fn touch(&self, app: &AppRef, tool: &str, id: &str, cwd: Option<&Path>) -> (String, bool) {
         let id = clip(id, 200);
         let now = warden_core::now_rfc3339();
-        let (key, opened, forgotten) = {
+        let (key, first, forgotten) = {
             let mut ss = self.sessions.lock().unwrap();
             if let Some(key) = ss.index.get(&(tool.to_string(), id.clone())).cloned() {
                 let s = ss.all.get_mut(&key).expect("indexed sessions exist");
+                let first = !s.started_here || s.ended;
+                s.started_here = true;
                 s.last_seen = now;
                 s.ended = false;
                 if s.cwd.is_none() {
                     s.cwd = cwd.map(Path::to_path_buf);
                 }
                 ss.dirty.insert(key.clone());
-                (key, None, vec![])
+                (key, first, vec![])
             } else {
                 let key = warden_core::short_id();
-                let s = Session { key: key.clone(), tool: tool.to_string(), id: id.clone(), cwd: cwd.map(Path::to_path_buf), started: now.clone(), last_seen: now, next_n: 1, ..Default::default() };
+                let s = Session { key: key.clone(), tool: tool.to_string(), id: id.clone(), cwd: cwd.map(Path::to_path_buf), started: now.clone(), last_seen: now, next_n: 1, started_here: true, ..Default::default() };
                 ss.index.insert((tool.to_string(), id), key.clone());
-                ss.all.insert(key.clone(), s.clone());
+                ss.all.insert(key.clone(), s);
                 ss.dirty.insert(key.clone());
                 // Forget the oldest sessions beyond the limit.
                 let mut by_age: Vec<(String, String)> = ss.all.values().map(|s| (s.last_seen.clone(), s.key.clone())).collect();
@@ -455,7 +506,7 @@ impl Guard {
                     }
                     ss.dirty.remove(&k);
                 }
-                (key, Some(s), forgotten)
+                (key, true, forgotten)
             }
         };
         for (k, copies) in forgotten {
@@ -464,11 +515,30 @@ impl Guard {
                 super::backup::record_removed(app, &k, copies);
             }
         }
-        if let Some(s) = opened {
-            let v = s.summary();
-            app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": tool, "cwd": v["cwd"], "project": v["project"], "state": "started" })));
+        (key, first)
+    }
+
+    /// Records that a session started (or goes on again after it ended).
+    pub fn record_start(&self, app: &AppRef, key: &str) {
+        let Some((tool, cwd)) = self.session(key, |s| (s.tool.clone(), s.cwd.clone())) else { return };
+        let project = cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": tool, "cwd": cwd, "project": project, "state": "started" })));
+    }
+
+    /// Lockdown started: every yes the person gave is taken back, and the questions the
+    /// tools are waiting on are answered no.
+    pub fn take_back_yeses(&self, app: &AppRef, why: &str) {
+        let keys: Vec<String> = {
+            let mut ss = self.sessions.lock().unwrap();
+            ss.all.values_mut().for_each(|s| {
+                s.yes.clear();
+                s.waiting.clear();
+            });
+            ss.all.keys().cloned().collect()
+        };
+        for key in keys {
+            crate::asks::cancel_for(app, &format!("guard:{key}"), why);
         }
-        key
     }
 
     /// Reads or changes one session. None if there is no such session.
@@ -485,20 +555,27 @@ impl Guard {
     }
 
     /// `GET /api/guard/sessions`: newest first.
-    pub fn sessions_json(&self) -> Vec<Value> {
-        let ss = self.sessions.lock().unwrap();
-        let mut v: Vec<&Session> = ss.all.values().collect();
-        v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
-        v.into_iter().map(Session::summary).collect()
+    pub fn sessions_json(&self, app: &AppRef) -> Vec<Value> {
+        let mut list: Vec<Value> = {
+            let ss = self.sessions.lock().unwrap();
+            let mut v: Vec<&Session> = ss.all.values().collect();
+            v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+            v.into_iter().map(Session::summary).collect()
+        };
+        list.iter_mut().for_each(|v| known_about(app, v));
+        list
     }
 
     /// `GET /api/guard/sessions/{key}`.
-    pub fn session_json(&self, key: &str) -> Option<Value> {
-        let ss = self.sessions.lock().unwrap();
-        let s = ss.all.get(key)?;
-        let mut v = s.summary();
-        v["actions"] = json!(s.actions);
-        v["expected"] = json!(crate::localai::expectation(key));
+    pub fn session_json(&self, app: &AppRef, key: &str) -> Option<Value> {
+        let mut v = {
+            let ss = self.sessions.lock().unwrap();
+            let s = ss.all.get(key)?;
+            let mut v = s.summary();
+            v["actions"] = json!(s.actions);
+            v
+        };
+        known_about(app, &mut v);
         Some(v)
     }
 

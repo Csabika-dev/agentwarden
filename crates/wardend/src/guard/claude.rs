@@ -64,7 +64,8 @@ fn action(payload: &Value) -> Action {
         }
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => ActionKind::Write { paths: path(&["file_path", "notebook_path"]) },
         "WebFetch" => ActionKind::Web { url: text(&input, "url") },
-        "WebSearch" => ActionKind::Search { query: text(&input, "query") },
+        // A web search sends its question to another computer: it is not a search in local files.
+        "WebSearch" => ActionKind::Web { url: text(&input, "query") },
         "ReadMcpResourceTool" => ActionKind::Mcp { server: text(&input, "server"), tool: "read resource".into(), arguments: input.to_string() },
         t if t.starts_with("mcp__") => {
             // mcp__<server>__<tool>; the server's name is also given on its own.
@@ -173,7 +174,7 @@ mod tests {
         }
         assert_eq!(before("NotebookEdit", json!({ "notebook_path": "C:\\proj\\n.ipynb" })).kind, ActionKind::Write { paths: vec!["C:\\proj\\n.ipynb".into()] });
         assert_eq!(before("WebFetch", json!({ "url": "https://example.com/a", "prompt": "p" })).kind, ActionKind::Web { url: "https://example.com/a".into() });
-        assert_eq!(before("WebSearch", json!({ "query": "rust" })).kind, ActionKind::Search { query: "rust".into() });
+        assert_eq!(before("WebSearch", json!({ "query": "rust" })).kind, ActionKind::Web { url: "rust".into() });
         for t in ["Agent", "TodoWrite", "Glob", "Skill", "SomethingNew"] {
             assert_eq!(before(t, json!({ "prompt": "x" })).kind, ActionKind::Other, "{t}");
         }

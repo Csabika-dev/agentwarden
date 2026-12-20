@@ -85,24 +85,31 @@ async fn seen(State(app): State<AppRef>) -> Json<Value> {
 async fn sessions(State(app): State<AppRef>) -> Json<Value> {
     let g = of(&app);
     // Counting a session's changes looks at its files.
-    Json(json!(tokio::task::spawn_blocking(move || g.sessions_json()).await.unwrap_or_default()))
+    Json(json!(tokio::task::spawn_blocking(move || g.sessions_json(&app)).await.unwrap_or_default()))
 }
 
 async fn session(State(app): State<AppRef>, Path(key): Path<String>) -> R {
     let g = of(&app);
-    let found = if valid_key(&key) { tokio::task::spawn_blocking(move || g.session_json(&key)).await.ok().flatten() } else { None };
+    let found = if valid_key(&key) { tokio::task::spawn_blocking(move || g.session_json(&app, &key)).await.ok().flatten() } else { None };
     found.map(Json).ok_or_else(no_session)
 }
 
 /// The person looked at what the session read and says it may go on as before.
 async fn trust(State(app): State<AppRef>, Path(key): Path<String>) -> R {
     let g = of(&app);
-    let Some((was, tool)) = g.session(&key, |s| (std::mem::take(&mut s.tainted), s.tool.clone())).filter(|_| valid_key(&key)) else { return Err(no_session()) };
+    let Some((was, by, tool)) = g.session(&key, |s| {
+        s.memory_note.clear();
+        (std::mem::take(&mut s.tainted), std::mem::take(&mut s.tainted_by), s.tool.clone())
+    })
+    .filter(|_| valid_key(&key)) else { return Err(no_session()) };
     if was {
-        app.record(Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": tool })));
+        // Security memory counts this as a check of its own warning only when that was
+        // the one the person looked at; something the session read is another matter.
+        let reason = if by.iter().all(|b| b == "memory") && !by.is_empty() { "memory" } else { "injection" };
+        app.record(Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": tool, "reason": reason })));
         g.flush();
     }
-    g.session_json(&key).map(Json).ok_or_else(no_session)
+    g.session_json(&app, &key).map(Json).ok_or_else(no_session)
 }
 
 async fn changes(State(app): State<AppRef>, Path(key): Path<String>) -> R {

@@ -102,7 +102,7 @@ fn kind(tool: &str, args: &Value) -> ActionKind {
         "run_command" => ActionKind::Shell { command: text(args, &["CommandLine"]).into() },
         "write_file" | "edit_file" | "write_to_file" | "replace_file_content" => file(tool, args, &FILE, |paths| ActionKind::Write { paths }),
         "read_file" | "view_file" => file(tool, args, &FILE, |paths| ActionKind::Read { paths }),
-        "search_web" => ActionKind::Search { query: text(args, &["query"]).into() },
+        "search_web" => ActionKind::Web { url: text(args, &["query"]).into() },
         // Not in the published list of tools; the argument name comes from an older copy of it.
         "read_url_content" => ActionKind::Web { url: text(args, &["Url", "url"]).into() },
         "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&args["Arguments"]) },
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(before(D, "PreToolUse", &call("write_file", json!({ "Path": "C:\\proj\\a.txt", "Content": "x", "Overwrite": true }))).kind, ActionKind::Write { paths: vec!["C:\\proj\\a.txt".into()] });
         assert_eq!(before(D, "PreToolUse", &call("edit_file", json!({ "Path": "a.txt", "Target": "a", "Replacement": "b" }))).kind, ActionKind::Write { paths: vec!["a.txt".into()] });
         assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "Path": "C:\\Users\\me\\.ssh\\id_rsa", "StartLine": 1 }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh\\id_rsa".into()] });
-        assert_eq!(before(D, "PreToolUse", &call("search_web", json!({ "query": "rust serde", "domain": "docs.rs" }))).kind, ActionKind::Search { query: "rust serde".into() });
+        assert_eq!(before(D, "PreToolUse", &call("search_web", json!({ "query": "rust serde", "domain": "docs.rs" }))).kind, ActionKind::Web { url: "rust serde".into() });
         assert_eq!(before(D, "PreToolUse", &call("read_url_content", json!({ "Url": "https://example.com" }))).kind, ActionKind::Web { url: "https://example.com".into() });
         assert_eq!(before(D, "PreToolUse", &call("call_mcp_tool", json!({ "ServerName": "github", "ToolName": "create_issue", "Arguments": { "title": "x" } }))).kind, ActionKind::Mcp { server: "github".into(), tool: "create_issue".into(), arguments: r#"{"title":"x"}"#.into() });
         assert_eq!(before(D, "PreToolUse", &call("read_resource", json!({ "ServerName": "docs", "Uri": "file:///x" }))).kind, ActionKind::Mcp { server: "docs".into(), tool: "read_resource".into(), arguments: "file:///x".into() });
