@@ -36,6 +36,9 @@ struct Member {
     /// The wait status, when known (from kqueue for the first process, or the zombie).
     status: Option<i32>,
     exec_pending: bool,
+    /// The first process while it is still `sandbox-exec` (before it runs the agent's
+    /// command): reported once it has become the command.
+    deferred: bool,
 }
 
 #[derive(Default)]
@@ -218,6 +221,11 @@ impl MacAgent {
             }
             self.watch(b.pid);
             let image = sys::path(b.pid);
+            if b.pid == self.pid && image.as_deref() == Some(super::SANDBOX_EXEC) {
+                reg.total += 1;
+                reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: true });
+                continue;
+            }
             let argv = sys::argv(b.pid);
             let mut cmdline = argv.as_ref().map(|a| join_args(a));
             if let Some(c) = cmdline.as_mut() {
@@ -243,7 +251,7 @@ impl MacAgent {
             }
             out.push(d);
             reg.total += 1;
-            reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false });
+            reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: false });
         }
         // Known members: new state, execs, resource use.
         let mut execs = vec![];
@@ -254,15 +262,24 @@ impl MacAgent {
             if let Some(u) = sys::usage(*pid) {
                 m.usage = u;
             }
-            if m.exec_pending {
+            if m.deferred {
+                let image = sys::path(*pid);
+                if image.is_some() && image.as_deref() != Some(super::SANDBOX_EXEC) {
+                    m.deferred = false;
+                    m.exec_pending = false;
+                    let cmdline = sys::argv(*pid).map(|a| join_args(&a));
+                    m.image = image.clone();
+                    execs.push((*pid, m.bsd.ppid, image, cmdline, false));
+                }
+            } else if m.exec_pending {
                 m.exec_pending = false;
                 let image = sys::path(*pid);
                 let cmdline = sys::argv(*pid).map(|a| join_args(&a));
                 m.image = image.clone().or(m.image.take());
-                execs.push((*pid, m.bsd.ppid, image, cmdline));
+                execs.push((*pid, m.bsd.ppid, image, cmdline, true));
             }
         }
-        for (pid, ppid, image, mut cmdline) in execs {
+        for (pid, ppid, image, mut cmdline, exec) in execs {
             if let Some(c) = cmdline.as_mut() {
                 if truncate_utf8(c, 32_000) {
                     c.push_str(" …[truncated]");
@@ -275,7 +292,7 @@ impl MacAgent {
                     .resource(image.clone().unwrap_or_default())
                     .process(ProcInfo { pid, ppid: Some(ppid), image, cmdline })
                     .permission(PERMISSION)
-                    .details(json!({ "name": name, "observed": "full", "exec": true, "found_by": "known" })),
+                    .details(json!({ "name": name, "observed": "full", "exec": exec, "found_by": if exec { "known" } else { "launch" }, "left_group": false })),
             );
         }
         let mem: u64 = reg.members.values().map(|m| m.usage.footprint).sum();
@@ -454,7 +471,7 @@ fn zombie_xstatus(pid: u32) -> Option<i32> {
 /// The monitor thread: waits for kqueue process events (or 100 ms) and scans.
 pub(super) fn monitor(agent: Weak<MacAgent>, kq: Arc<OwnedFd>) {
     let mut evs: Vec<libc::kevent> = (0..64).map(|_| libc::kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() }).collect();
-    let mut last = Instant::now() - SCAN_EVERY;
+    let mut last = Instant::now().checked_sub(SCAN_EVERY).unwrap_or_else(Instant::now);
     loop {
         let wait = SCAN_EVERY.saturating_sub(last.elapsed());
         let ts = libc::timespec { tv_sec: 0, tv_nsec: wait.as_nanos() as libc::c_long };
