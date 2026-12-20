@@ -47,6 +47,10 @@ const ENV_TEST_KEY: &str = "WARDEN_UPDATE_TEST_KEY";
 const ENV_TEST_PAUSE: &str = "WARDEN_UPDATE_TEST_PAUSE";
 
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// When the update server could not be reached: sooner than tomorrow, but not at once.
+const CHECK_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
+/// After a download that broke off, how long until the next try (unless the user asks).
+const DOWNLOAD_AGAIN_AFTER: Duration = Duration::from_secs(15 * 60);
 /// How often the background task looks whether something is due or the PC became idle.
 const TICK: Duration = Duration::from_secs(15);
 
@@ -128,6 +132,8 @@ struct Inner {
     /// The user asked for the install (notify mode, or trying a failed version again).
     requested: bool,
     next_check: Instant,
+    /// Not before this moment does a broken-off download start again by itself.
+    next_download: Instant,
 }
 
 /// Why this copy does not update itself.
@@ -246,7 +252,7 @@ impl Updater {
             keys,
             source,
             test,
-            inner: Mutex::new(Inner { mode: cfg.mode, step, saved, error: None, release: None, requested: false, next_check: Instant::now() + spread(20, 120) }),
+            inner: Mutex::new(Inner { mode: cfg.mode, step, saved, error: None, release: None, requested: false, next_check: Instant::now() + spread(20, 120), next_download: Instant::now() }),
             work: tokio::sync::Mutex::new(()),
         }
     }
@@ -327,7 +333,7 @@ impl Updater {
         let checked = |result: &str, latest: Option<Version>, error: Option<&str>| {
             let mut i = self.inner.lock().unwrap();
             i.saved.checked = Some(now());
-            i.next_check = Instant::now() + CHECK_EVERY + spread(0, 3600);
+            i.next_check = Instant::now() + if error.is_some() { CHECK_AGAIN_AFTER + spread(0, 600) } else { CHECK_EVERY + spread(0, 3600) };
             i.error = error.map(|e| format!("AgentWarden could not look for updates: {e}. It tries again later."));
             self.save(&i);
             drop(i);
@@ -430,12 +436,13 @@ impl Updater {
     }
 
     /// Downloads and verifies what is available, and installs what is ready, as far as the
-    /// mode allows and only when nothing is running.
-    async fn advance(&self, app: &AppRef) {
+    /// mode allows and only when nothing is running. `asked`: the user just clicked, so a
+    /// download that broke off a moment ago is tried again now.
+    async fn advance(&self, app: &AppRef, asked: bool) {
         let Ok(_working) = self.work.try_lock() else { return };
         let (step, release) = {
             let i = self.inner.lock().unwrap();
-            if !Self::wanted(&i) {
+            if !Self::wanted(&i) || (i.step == Step::Available && !asked && Instant::now() < i.next_download) {
                 return;
             }
             (i.step, i.release.clone())
@@ -473,6 +480,7 @@ impl Updater {
                     Err(Problem::Network(e)) => {
                         let mut i = self.inner.lock().unwrap();
                         i.step = Step::Available;
+                        i.next_download = Instant::now() + DOWNLOAD_AGAIN_AFTER;
                         i.error = Some(format!("The download of version {version} was interrupted: {e}. AgentWarden tries again later."));
                         return false;
                     }
@@ -544,20 +552,30 @@ impl Updater {
 
     /// The update is complete: the new version is running.
     fn installed(&self, app: &AppRef, j: &Journal, confirmed_by: &str) {
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.step = Step::UpToDate;
+            i.saved.skip = None;
+            i.saved.failure = None;
+            i.saved.refused = None;
+            self.save(&i);
+        }
+        // The journal goes last: if this is cut off, the next start does it again.
         app.record(Draft::new("update", "update.installed", "daemon").details(json!({ "from": j.from, "to": j.to, "confirmed_by": confirmed_by })));
         install::remove_journal(&self.layout);
         install::tidy(&self.layout, Some(&j.from));
-        let mut i = self.inner.lock().unwrap();
-        i.step = Step::UpToDate;
-        i.saved.skip = None;
-        i.saved.failure = None;
-        i.saved.refused = None;
-        self.save(&i);
     }
 
     /// The new version did not start and the old files are back.
     fn rolled_back(&self, app: &AppRef, j: &Journal) {
         let reason = j.error.clone().unwrap_or_else(|| "it did not start properly".into());
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.step = Step::Failed;
+            i.saved.skip = Some(j.to.clone());
+            i.saved.failure = Some(format!("Version {} did not start properly ({reason}), so AgentWarden went back to version {}. It will not install that version again by itself.", j.to, j.from));
+            self.save(&i);
+        }
         app.record(
             Draft::new("update", "update.rolled_back", "daemon")
                 .result("error")
@@ -566,11 +584,6 @@ impl Updater {
         );
         install::remove_journal(&self.layout);
         install::tidy(&self.layout, None);
-        let mut i = self.inner.lock().unwrap();
-        i.step = Step::Failed;
-        i.saved.skip = Some(j.to.clone());
-        i.saved.failure = Some(format!("Version {} did not start properly ({reason}), so AgentWarden went back to version {}. It will not install that version again by itself.", j.to, j.from));
-        self.save(&i);
     }
 
     /// At start: finishes or undoes a switch that was interrupted (power cut, crash, kill).
@@ -708,7 +721,7 @@ impl Updater {
             if due {
                 self.check(&app).await;
             }
-            self.advance(&app).await;
+            self.advance(&app, false).await;
         }
     }
 }
@@ -806,7 +819,7 @@ async fn post_check(State(app): State<AppRef>, Extension(c): Extension<Caller>) 
     u.check(&app).await;
     // Downloading can take a while: the answer does not wait for it.
     let (u2, app2) = (u.clone(), app.clone());
-    tokio::spawn(async move { u2.advance(&app2).await });
+    tokio::spawn(async move { u2.advance(&app2, true).await });
     Ok(Json(u.status(&app)))
 }
 
@@ -833,7 +846,7 @@ async fn post_install(State(app): State<AppRef>, Extension(c): Extension<Caller>
     tokio::spawn(async move {
         // The install ends this process: let the answer to this request leave first.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        u2.advance(&app2).await
+        u2.advance(&app2, true).await
     });
     Ok(Json(u.status(&app)))
 }
