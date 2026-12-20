@@ -32,6 +32,9 @@ const RETRY_WINDOW_MS: i64 = 10 * 60 * 1000;
 /// An incident that has faded below this share is forgotten (about six weeks).
 const FORGOTTEN: f64 = 0.02;
 const MAX_EVIDENCE: usize = 5;
+/// How the network checkpoint's reason starts when the person had cut the sandbox's
+/// network (`policy::NetworkPolicy::decide` and the proxy; a test keeps the two in step).
+const NETWORK_CUT: &str = "sandbox networking";
 /// Guard mode sessions kept; the ones that have been quiet the longest go first.
 const MAX_SESSIONS: usize = 500;
 
@@ -346,6 +349,8 @@ fn sandbox_cause(e: &Event) -> Option<Cause> {
         },
         // Only a "no" the person gave counts, not a question nobody answered in time.
         "approval.decided" if e.source == "user" && e.result == "denied" && e.details.get("requested_allow") != Some(&Value::Bool(true)) => Cause::Refused,
+        // The person cut the network: what a program then keeps trying is not held against it.
+        "network.blocked" if e.details.get("reason").and_then(Value::as_str).is_some_and(|r| r.starts_with(NETWORK_CUT)) => return None,
         "network.blocked" if high => Cause::RiskyAddress,
         "network.blocked" => Cause::NetworkDenied,
         "api.redaction" => Cause::SecretsInPrompt,
@@ -355,7 +360,12 @@ fn sandbox_cause(e: &Event) -> Option<Cause> {
             Some("hidden_text") => Cause::Disguised,
             _ => return None, // "user" is counted once, through approval.decided
         },
-        "mcp.call" if refused_or_blocked(e) => Cause::McpBlocked,
+        "mcp.call" if refused_or_blocked(e) => match e.details.get("by").and_then(Value::as_str) {
+            Some("tool_rule" | "server_default" | "not_configured" | "invalid") => Cause::McpBlocked,
+            // "user" is counted once, through approval.decided. A stopped sandbox, a server
+            // you turned off or a question nobody answered is not the agent's doing.
+            _ => return None,
+        },
         "tool.injection" | "mcp.injection" => Cause::ReadInjection,
         _ => return None,
     })
@@ -769,6 +779,34 @@ mod tests {
         assert_eq!(all.keys().map(|s| s.kind.as_str()).collect::<Vec<_>>(), vec!["sandbox"]);
     }
 
+    #[test]
+    fn what_follows_from_the_persons_own_switch_is_not_held_against_the_agent() {
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        // The person disconnected the network or stopped the sandbox; the program keeps trying.
+        let disconnected = crate::policy::NetworkPolicy { connected: false, ..Default::default() };
+        let cut = match disconnected.decide("example.org") {
+            crate::policy::Decision::Deny(reason) => reason,
+            other => panic!("a disconnected sandbox must be refused: {other:?}"),
+        };
+        assert!(cut.starts_with(NETWORK_CUT), "the checkpoint's wording changed: {cut}");
+        for _ in 0..10 {
+            l.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({ "reason": cut }));
+            l.push("network", "network.blocked", Some("sb1"), "blocked", Severity::High, "proxy", json!({ "reason": "sandbox networking was disconnected before the connection opened" }));
+            for by in ["sandbox_closed", "disabled", "no_answer", "user"] {
+                l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
+            }
+        }
+        let t = l.trust("sandbox", "sb1");
+        assert_eq!((t.score, t.level.as_str(), t.reasons.len()), (Some(100), "good", 0));
+        // A tool the rules do not allow is the agent's own doing, and so is asking again and again.
+        for by in ["tool_rule", "server_default", "not_configured"] {
+            l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
+        }
+        let t = l.trust("sandbox", "sb1");
+        assert_eq!(t.reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-22, 1), (-14, 3)]);
+    }
+
     /// The moment `back` records before the end of the log.
     fn before_now(l: &Log, back: i64) -> i64 {
         l.now - back * MINUTE
@@ -860,7 +898,7 @@ mod tests {
         let sb = l.trust("sandbox", "sb1");
         assert_eq!((sb.score, sb.level.as_str()), (Some(92), "good"));
         // A blocked call is the caller's doing, not the server's.
-        l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "notes", "tool": "delete" }));
+        l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "notes", "tool": "delete", "by": "tool_rule" }));
         assert_eq!(l.trust("mcp", "sb1.notes").score, Some(100));
         assert_eq!(l.trust("sandbox", "sb1").score, Some(86));
     }
