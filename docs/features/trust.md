@@ -192,7 +192,8 @@ servers that are no longer in their sandbox's settings are not listed.
   `details.session` and `details.tool_id`; `guard.check` with `result` `blocked` (a rule
   stopped it, `details.findings[].category` says what) or `denied`. A `denied` check
   counts as your "no" only when `details.decided_by` is `user` or `you`; any other value
-  (nobody answered in time) costs nothing. `guard.injection`; `guard.session`. Every
+  (nobody answered in time) costs nothing. A check with `decided_by: "lockdown"` costs
+  nothing either: lockdown is the person's own switch. `guard.injection`; `guard.session`. Every
   `guard.check` counts as one checked action. A guard record that names no session is
   not scored.
 - The analyst rules whose alerts take no points are a fixed list in

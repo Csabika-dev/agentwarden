@@ -24,6 +24,7 @@ installs or starts a package to look inside, and never contacts the internet.
 | Package without a fixed version | A server started through `npx`, `uvx`, `pipx run`, `pnpm dlx` and so on without an exact version: whatever is published next runs next time. For hooks only when the launcher fetches without asking. | Worth a look |
 | Look-alike package name | The package name is one typing mistake away from one of ten well-known MCP packages. | Worth a look |
 | Unusual web address | A bare number address, a link shortener, a paste site, a tunnel service, or plain `http` for a server's own address. The same for a hook that sends each step to a web address instead of running a command. | Worth a look |
+| (not reported) | AgentWarden's own hook in your user settings, exactly as AgentWarden writes it for each tool (also Copilot's PowerShell form with `; exit $LASTEXITCODE`). A copy with anything more in it is reported like any other hook. | |
 | New or changed since the last check | A server, hook or skill that was not there, or is different, compared with the last check. For a server that covers its command, arguments, address, working folder and the values of its environment variables. For a skill the finding names the files that changed. | Worth a look |
 | Not checked | A file an AI tool loads that AgentWarden could not check: bigger than the limit, locked by another program, or a link to another place (worth a look); or not written the way its format asks (note). The page never calls a PC clean while such a file is there. | Worth a look / note |
 
