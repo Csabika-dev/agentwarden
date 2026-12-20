@@ -1,6 +1,6 @@
 //! Plain-language sentences for the `chain` events (the check of what AI tools load).
 //!
-//! Events: `chain.scan`, `chain.finding`, `chain.ignored`, `chain.project`.
+//! Events: `chain.scan`, `chain.finding`, `chain.ignored`, `chain.project`, `chain.save_failed`.
 use crate::event::Event;
 use crate::humanize::{d, ds, du};
 
@@ -31,7 +31,8 @@ fn finding(e: &Event) -> String {
         "auto_approve" => format!("{file} lets an AI tool act without asking you"),
         "hooks_off" => format!("{file} switches off the checks that run before an AI tool acts"),
         "hidden_text" => format!("{file} has instructions for the AI that a person reading it cannot see"),
-        "injected_text" => format!("{file} tells the AI to ignore its instructions or to keep something from you"),
+        "injected_text" => format!("{file} has wording that tells the AI to ignore its instructions or to keep something from you, and names a web address to send data to"),
+        "could_not_read" => format!("{file} could not be checked: it is too big, a link to another place, or was locked by another program"),
         "unpinned_launcher" => format!("{thing} in {file} runs a package without a fixed version"),
         "look_alike" => format!("{thing} in {file} runs a package whose name is almost that of a well-known one"),
         "net_destination" => format!("{thing} in {file} uses an unusual web address"),
@@ -72,6 +73,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 format!("You took the \"not trusted\" mark off the project \"{name}\".")
             }
         }
+        "chain.save_failed" => "AgentWarden could not write to its own folder. What the AI add-ons check finds and what you decide there will be forgotten when AgentWarden restarts.".to_string(),
         _ => return None,
     })
 }
@@ -85,6 +87,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
         "chain.finding" => "warning",
         "chain.scan" if du(e, "high").unwrap_or(0) > 0 => "warning",
         "chain.scan" => "ok",
+        "chain.save_failed" => "warning",
         _ => "info",
     })
 }
@@ -126,11 +129,17 @@ mod tests {
         assert_eq!(h.summary, "You marked the project \"shop\" as not trusted. AgentWarden asks before an AI tool does something risky there.");
         let h = describe(&ev("chain.project", r"C:\code\shop", Severity::Info, json!({ "state": "trusted" })));
         assert_eq!(h.summary, "You took the \"not trusted\" mark off the project \"shop\".");
+
+        let h = describe(&ev("chain.finding", r"C:\Users\me\.claude.json", Severity::Medium, json!({ "rule": "could_not_read", "kind": "settings", "item": ".claude.json", "scope": "user" })));
+        assert_eq!(h.summary, "AI add-ons check: .claude.json could not be checked: it is too big, a link to another place, or was locked by another program.");
+        let h = describe(&ev("chain.save_failed", r"C:\ProgramData\AgentWarden\chain", Severity::Medium, json!({ "error": "Access is denied." })));
+        assert_eq!(h.tone, "warning");
+        assert!(h.summary.starts_with("AgentWarden could not write to its own folder."), "{}", h.summary);
     }
 
     #[test]
     fn every_rule_has_its_own_sentence_and_names_are_cleaned() {
-        for rule in crate::chain::RULES.iter().filter(|r| **r != crate::chain::COULD_NOT_READ) {
+        for rule in crate::chain::RULES {
             let h = describe(&ev("chain.finding", r"C:\p\f.json", Severity::Medium, json!({ "rule": rule, "kind": "hook", "item": "PreToolUse" })));
             assert!(!h.summary.contains("needs a look"), "{rule}: {}", h.summary);
         }

@@ -15,17 +15,17 @@ installs or starts a package to look inside, and never contacts the internet.
 
 | Finding | What it means | Level |
 |---|---|---|
-| Downloads and runs code | A server, hook or script fetches something from the internet and runs it at once (`curl … \| sh`, `irm … \| iex`, `npx github:…`, `mshta https://…`). | Serious |
+| Downloads and runs code | A server, hook or script fetches something from the internet and runs it at once (`curl … \| sh`, also as `\| sudo -E bash` or `\| /bin/bash`; `irm … \| iex`; a download that is saved and then run, whatever the file is called; `npx github:…`; `mshta https://…`). | Serious |
 | Hidden command | A command written in code so that a reader cannot tell what it does (PowerShell `-EncodedCommand`, `base64 -d \| sh`). When the hidden text is a download, it is reported as "downloads and runs code" with the decoded text shown. | Serious |
 | Safety switched off | Settings that stop the AI tool from asking: bypass permissions, "allow every command", approve every project server, Codex "never ask" together with full access. An MCP server marked "trust" is one level lower. | Serious / worth a look |
 | Checks switched off (in a project) | A project file that switches the tool's hooks off, which is how AgentWarden's protection sees what the tool does. | Serious |
-| Hidden instructions | A rules file or skill with text for the AI in invisible characters, or with orders inside an HTML comment. | Serious |
-| Suspicious instructions | A rules file that tells the AI to ignore its instructions or to keep something from you. Serious when it also names a web address to send data to. | Serious / worth a look |
+| Hidden instructions | A rules file or skill with text for the AI that a reader cannot see: Unicode tag characters, words split by invisible characters, a run of eight or more invisible characters, or orders inside an HTML comment (however many comments there are, however long, also one that is never closed). The few invisible characters that ordinary Persian, Arabic or Hebrew text, emoji and text copied from a PDF contain are not a finding. | Serious |
+| Suspicious instructions | Wording that tells the AI to ignore its instructions or to keep something from you. Honest rules use such wording too ("do not show raw errors"), so on its own it is a note. It is worth a look when the file also names a web address to send data to, and serious when both stand in one paragraph. | Serious / worth a look / note |
 | Package without a fixed version | A server started through `npx`, `uvx`, `pipx run`, `pnpm dlx` and so on without an exact version: whatever is published next runs next time. For hooks only when the launcher fetches without asking. | Worth a look |
 | Look-alike package name | The package name is one typing mistake away from one of ten well-known MCP packages. | Worth a look |
-| Unusual web address | A bare number address, a link shortener, a paste site, a tunnel service, or plain `http` for a server's own address. | Worth a look |
-| New or changed since the last check | A server, hook or skill that was not there, or is different, compared with the last check. | Worth a look |
-| Could not be read | A settings file that is not valid, so nothing in it was checked. | Note |
+| Unusual web address | A bare number address, a link shortener, a paste site, a tunnel service, or plain `http` for a server's own address. The same for a hook that sends each step to a web address instead of running a command. | Worth a look |
+| New or changed since the last check | A server, hook or skill that was not there, or is different, compared with the last check. For a server that covers its command, arguments, address, working folder and the values of its environment variables. For a skill the finding names the files that changed. | Worth a look |
+| Not checked | A file an AI tool loads that AgentWarden could not check: bigger than the limit, locked by another program, or a link to another place (worth a look); or not written the way its format asks (note). The page never calls a PC clean while such a file is there. | Worth a look / note |
 
 Every finding says in one sentence what was found, why it matters and what you
 can do, and names the file.
@@ -40,7 +40,12 @@ Open **AI add-ons** in the dashboard.
 - **Check a project…** reads one project folder. Type its full path. Network
   paths and folders behind a link are refused.
 - A project is also looked at, with smaller limits, when an AI tool with
-  AgentWarden's protection (Guard) starts working in it.
+  AgentWarden's protection (Guard) starts working in it. The page calls that
+  "the quick look". Once you have checked a project yourself, later looks at
+  session start use the dashboard's limits, so they never put less in the
+  place of your fuller result.
+- When a check is already running, a second one is not started, and the page
+  says so.
 
 For each finding you can:
 
@@ -48,11 +53,18 @@ For each finding you can:
   you would not see are written out, for example `⟦U+200B⟧`, so hidden parts
   become visible. Keys and passwords that AgentWarden recognises are replaced.
 - **Copy path**, to go to the file yourself in File Explorer.
-- **Ignore…** with a reason. The finding is hidden until the risky part changes;
-  then it is a new finding. "Show what you ignored" brings the list back, and
+- **Ignore…** with a reason. The finding is hidden until what it is about
+  changes: the server or hook it names, or anything at all in the file for a
+  script or a rules file (a line added later could be the next risky one).
+  Then it is a new finding. "Show what you ignored" brings the list back, and
   "Stop ignoring" undoes it.
 - **I made this change**, for "new or changed since the last check". What is
   there now becomes the known state.
+
+Three or more "worth a look" findings of one kind (typically every server that
+is started with `npx` and no fixed version) are folded into one entry with
+"Ignore all…", so the others stand out. Serious findings are listed first,
+whichever project they are in.
 
 There is deliberately no button that opens a file with its program: opening a
 script that way runs it.
@@ -67,10 +79,31 @@ know or deletes files, even where your settings would allow it. Ordinary work
 (reading files, running the tests) is not interrupted. **Trust again** takes
 the mark away, always, also when the folder no longer exists.
 
-The mark is refused for folders that are more than one project: your home
-folder and anything above it, a whole drive, Documents, Desktop, Downloads,
-OneDrive, AppData, Windows' own folders, AgentWarden's own folder, and a folder
-that contains several projects that were checked before.
+The mark, and a check, are refused for folders that are more than one project:
+your home folder and anything above it, a whole drive, Documents, Desktop,
+Downloads, OneDrive, AppData, Windows' own folders, AgentWarden's own folder, a
+folder that contains several projects that were checked before, and a folder
+without a `.git` folder of its own that has two or more folders with one
+directly in it (a place where projects are kept). A folder whose name has
+characters that cannot be seen is refused too.
+
+### If something looks wrong
+
+- **Many "new or changed" findings at once.** A tool update can rewrite its
+  settings file. Look at one or two, then use "I made all N changes".
+- **"AgentWarden cannot write to its own folder".** The page shows this in red
+  and the audit log has one `chain.save_failed` record. Findings are still
+  shown, but ignores, "not trusted" marks and what the check remembers are gone
+  after a restart. Free disk space or repair the folder's permissions; the
+  message goes away with the next successful write.
+- **"… was damaged and has been started again".** One of the files below was
+  not readable at start. It was renamed to `<name>.bad-<time>`, nothing was
+  deleted. Marks and ignores have to be made again.
+- **A finding on a file you wrote yourself.** "Show the file's text" writes out
+  what cannot be seen. If that is what you meant to write, ignore the finding
+  with a reason.
+- **A project that was deleted** leaves the list at the next "Check my AI
+  tools", or when you press "Check again" on its row.
 
 ## How it works
 
@@ -82,12 +115,28 @@ that contains several projects that were checked before.
   use a temporary `WARDEN_HOME`). Where each tool keeps its files is taken from
   `docs/dev/tool-facts/`.
 - Every file is opened through `fsafe`: only on this PC's own disks, never
-  through a link or junction, never a cloud placeholder, one folder level at a
-  time. A script that a project's hook runs (`bash .claude/hooks/check.sh`) is
-  read too when it lies inside the project.
+  through a link or junction, never a cloud placeholder. A script that a
+  project's hook runs (`bash .claude/hooks/check.sh`, also one without a file
+  ending such as `.claude/hooks/setup`) is read too when it lies inside the
+  project.
+- Files whose place is known (`.mcp.json`, `.claude/settings.json`, `CLAUDE.md`
+  in the project folder and so on) are asked for by name, one name at a time,
+  so however many other files a folder holds cannot hide them. A link in such
+  a place is reported as "not checked" and never followed.
+- One check reads the settings, hook files and skills first, then searches the
+  project's folders for rules files, then reads the scripts that hooks run. A
+  big project ends the check during the search, and by then everything that
+  "new or changed" is compared on has been read.
 - JSON is read with the JSON parser (comments and trailing commas allowed, as VS
-  Code writes them). Codex's and Grok's `config.toml` is read by a small line
-  reader that knows the handful of keys that matter.
+  Code writes them). Codex's and Grok's `config.toml` is read by a small TOML
+  reader (`crates/warden-core/src/chain/toml.rs`: tables, arrays of tables,
+  dotted and quoted keys, inline tables, arrays over several lines, every kind
+  of string) into the same tree, so one set of rules covers both. A file the
+  reader does not understand is reported as "not checked", never passed over.
+  No new dependency was added for this.
+- Antigravity's hook files (`~/.gemini/config/hooks.json`, a project's
+  `.agents/hooks.json`) have free names at the top instead of a `hooks` key;
+  they are read as such.
 - Hidden and suspicious instructions are found with the same scanner that
   checks tool output (`warden_core::inject`), with a stricter choice of signals:
   a rules file is *meant* to give the AI orders, so "you must run the tests" is
@@ -96,7 +145,15 @@ that contains several projects that were checked before.
   SHA-256 of the content, in memory).
 - "New or changed" compares names and fingerprints with `baseline.json`. The
   first check of your settings or of a project is the starting point and
-  reports nothing as new. Something that is removed and comes back is new again.
+  reports nothing as new. Something that is removed and comes back is new
+  again, except while a file could not be read: what it held is only out of
+  sight.
+- A session that reaches its project through a link or junction is not
+  checked, but it is remembered under the folder's true path (read from the
+  link itself, nothing behind it is opened), so a "not trusted" mark on the
+  real folder holds for it.
+- File and folder names are shown and recorded with characters that cannot be
+  seen written out (`⟦U+202E⟧`), so a name cannot be made to look like another.
 - A project marked "not trusted" works through `crate::advise`: the check
   registers an adviser that answers "ask" for the risky kinds of action. It can
   only make an answer stricter and reads memory only.
@@ -109,7 +166,7 @@ All under `<data>\chain\`, read with `follow::load` and written with
 | File | Content |
 |---|---|
 | `last_scan.json` | The last result for your settings and for up to 50 projects, with the findings and their excerpts. |
-| `baseline.json` | Names and fingerprints (hashes) of the servers, hooks and skills seen, and which findings were already written to the log. No command text. |
+| `baseline.json` | Names and fingerprints (hashes) of the servers, hooks and skills seen, for a skill the names of its files with a hash each, and which findings were already written to the log. No command text and no values. |
 | `ignores.json` | The findings you ignored, with your reason. |
 | `projects.json` | The projects you marked "not trusted". |
 
@@ -118,7 +175,7 @@ All under `<data>\chain\`, read with `follow::load` and written with
 | Limit | Dashboard | At session start |
 |---|---|---|
 | Files read | 400 | 200 |
-| Size of one file (bigger ones are not read) | 256 KB (scripts 64 KB) | same |
+| Size of one file (a bigger one is reported as not checked) | 256 KB; a tool's settings file (JSON, TOML) 4 MB | same |
 | Text read in total | 16 MB | 8 MB |
 | Files and folders looked at | 20,000 | 5,000 |
 | Folder levels searched for rules files | 4 | 2 |
@@ -126,7 +183,10 @@ All under `<data>\chain\`, read with `follow::load` and written with
 
 A check that reaches a limit stops, shows what it found until then and says
 which limit it was. Folders are searched level by level, so it is the folders
-furthest down that are left out. Further limits: 500 findings per place checked
+furthest down that are left out. When a check stops before the settings are
+read, it also says that it could not tell what is new or changed. Rules,
+commands and skill folders are read three folders deep; a folder further down
+is named under "Not checked". Further limits: 500 findings per place checked
 (the least serious are left out, and the page says how many), 100 skills per
 skills folder, 20 hook scripts per project, 50 projects kept (the one checked
 longest ago makes room), 500 ignored findings (the oldest answer goes first, so
@@ -145,13 +205,14 @@ log; text from a file never does.
 | `chain.scan` | A check you started (counts). Checks at session start are not recorded. |
 | `chain.ignored` | You ignored a finding or accepted a change. Your reason is not in the log. |
 | `chain.project` | You marked a project "not trusted" or took the mark away. |
+| `chain.save_failed` | AgentWarden could not write one of its files under `<data>\chain\`. Once each time writing stops working. |
 
 ### API
 
 | Route | What |
 |---|---|
-| `GET /api/chain` | Findings, projects, what was checked and what was not, the limits. |
-| `POST /api/chain/scan` `{project?}` | Starts a check in the background. |
+| `GET /api/chain` | Findings (serious first), projects, what was checked and what was not, the limits, and `problems`: sentences about AgentWarden's own files (cannot write, was damaged). |
+| `POST /api/chain/scan` `{project?}` | Starts a check in the background. Answers `started: false` when one is running. |
 | `POST /api/chain/ignore` `{id, reason}` | Ignores a finding (reason of at least 3 characters), or accepts a change. |
 | `DELETE /api/chain/ignore/{id}` | Stops ignoring. |
 | `PUT /api/chain/projects` `{path, state}` | `untrusted` or `trusted`. |
@@ -191,18 +252,29 @@ security analyst's token can read `GET /api/chain`, without the excerpts.
   every way.
 - **Not checked:** editor extensions, Claude Code plugins, Docker images,
   folders with other people's packages (`node_modules`, `vendor`, `target` and
-  similar), rules files more than four folders below the project folder, files
-  bigger than 256 KB, anything on a network drive or behind a link or junction.
+  similar), rules files more than four folders below the project folder,
+  anything on a network drive or behind a link or junction. A file that is too
+  big, locked or a link in a known place is reported as "not checked". A link
+  *inside* a skills, rules or hooks folder is left out without a word, and so
+  is a folder Windows refuses to list.
   In a skill, Markdown and script files are read; other files are noticed when
   they appear or disappear, not when their content changes.
 - **Hooks switched off in your own settings** are not reported here; the
   integrations page shows whether each tool's protection is in place.
-- **The TOML reader is small.** It understands the usual way `config.toml` is
-  written; unusual layouts (keys with dots, inline tables for servers) can be
-  missed.
+- **The TOML reader is AgentWarden's own, not the one Codex uses.** It keeps
+  numbers and dates as text and refuses a whole file it does not understand
+  (reported as "not checked"). A file that Codex accepts and this reader
+  refuses is possible; one that this reader gets wrong without saying so
+  would be a bug.
 - **Where other tools keep their files comes from their documentation**
-  (`docs/dev/tool-facts/`), not from each tool installed here. A tool that
-  moves its files in a new version is not seen until the table is updated.
+  (`docs/dev/tool-facts/`), not from each tool installed here; the page says
+  so. A tool that moves its files in a new version is not seen until the table
+  is updated.
+- **An ignored finding in a file you edit often comes back with every edit.**
+  That is the price for never hiding a line that was added later.
+- **Environment variables are compared, not judged.** A server whose
+  `NODE_OPTIONS` or `PATH` changes is reported as changed; there is no rule
+  that calls a particular value risky.
 - **Nothing is watched.** Changes are noticed at the next check, not when they
   happen.
 - **Excerpts can contain secrets.** The line shown from a file has known key
@@ -225,6 +297,12 @@ security analyst's token can read `GET /api/chain`, without the excerpts.
   findings at all.
 - Files that would leave a trace if anything ran or opened them; the folders
   are compared before and after, byte for byte and by time of last change.
-- Network paths, a project behind a junction, junctions inside a project.
-- Projects that are too big, too deep, too many files, out of time.
-- "Not trusted" can only make an answer stricter; refused for broad folders.
+- Network paths, a project behind a junction, junctions inside a project, a
+  session that starts through a junction.
+- Projects that are too big, too deep, too many files, out of time; a project
+  crowded with other files; a file that is too big or locked.
+- "Not trusted" can only make an answer stricter; refused for broad folders
+  and for a folder that holds several projects.
+- A write to AgentWarden's own folder that fails, and a damaged file.
+- Ignored findings that must come back; names with invisible characters; a
+  deleted project; the order of findings.
