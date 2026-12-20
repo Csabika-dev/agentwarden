@@ -4,15 +4,22 @@
 //! - `policy`: filesystem / network / gateway policy model and decisions
 //! - `platform`: the traits each OS backend implements (isolation + monitoring)
 //! - `pricing`: model price table for the AI API gateway
+//! - `inject`: the prompt-injection scanner
+//! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
 //! - `humanize`: plain-language sentences for audit events
 pub mod audit;
 pub mod event;
+pub mod guard;
 pub mod humanize;
 pub mod hz_agents;
 pub mod hz_changes;
+pub mod hz_guard;
+pub mod hz_integrations;
+pub mod hz_localai;
 pub mod hz_lab;
 pub mod hz_mcp;
 pub mod hz_setup;
+pub mod inject;
 pub mod platform;
 pub mod policy;
 pub mod pricing;

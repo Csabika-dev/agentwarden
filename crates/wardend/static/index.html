@@ -347,7 +347,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
       <button type="button" class="btn btn-primary btn-lg" id="newSb"></button>
     </div>
     <ul class="sb-list" id="sbList" aria-labelledby="sbLabel"></ul>
-    <div class="sidebar-foot"><button type="button" class="nav-btn" id="navSystem"></button></div>
+    <div class="sidebar-foot"><div id="navViews"></div><button type="button" class="nav-btn" id="navSystem"></button></div>
   </aside>
   <main>
     <div id="offline"></div>
@@ -364,7 +364,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 // ---------------------------------------------------------------- constants
 const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup'];
+const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup', 'guard', 'integration', 'expect'];
 const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
@@ -1196,6 +1196,8 @@ const renderSidebar = gated(() => {
   });
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet. Create one to run an AI agent safely.' : 'Loading sandboxes…'));
   $('#navSystem').setAttribute('aria-current', S.view === 'system' ? 'true' : 'false');
+  patch($('#navViews'), PAGES.map(p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
+    'aria-current': S.view === p.id ? 'true' : 'false', onclick: () => goPage(p.id) }, icon(p.icon), p.label, p.badge ? p.badge() : null)));
 });
 function agentLabel(sb) {
   const a = sb.agent || {};
@@ -1346,10 +1348,11 @@ function markAlertsSeen() {
 // ---------------------------------------------------------------- tab mounting
 function remount() {
   const el = $('#content');
-  const key = S.view === 'system' ? 'system' : S.tab + ':' + (S.selectedId || '');
-  mounted.key = key; mounted.tab = S.view === 'system' ? 'system' : S.tab; mounted.el = el;
+  const page = S.view !== 'sandbox';
+  const key = page ? S.view : S.tab + ':' + (S.selectedId || '');
+  mounted.key = key; mounted.tab = page ? S.view : S.tab; mounted.el = el;
   el.replaceChildren();
-  el.setAttribute('role', S.view === 'system' ? 'region' : 'tabpanel');
+  el.setAttribute('role', page ? 'region' : 'tabpanel');
   if (S.view === 'sandbox') el.setAttribute('aria-labelledby', 'tab-' + S.tab); else el.removeAttribute('aria-labelledby');
   const view = VIEWS[mounted.tab];
   view.mount(el, selected());
@@ -1376,6 +1379,9 @@ function card(title, iconName, actions, ...body) {
 function slotDiv(name, extra) { return h('div', Object.assign({ 'data-slot': name }, extra || {})); }
 
 const VIEWS = {};
+// Pages of their own in the sidebar (not a tab of a sandbox), added with AW.registerPage.
+const PAGES = [];
+function goPage(id) { S.view = id; renderChrome(); remount(); }
 
 // ---- Overview
 VIEWS.overview = {
@@ -2511,6 +2517,13 @@ const AW = window.AW = {
     approvalKinds: {},      // kind => (approval, decide) => element, custom approval card
     events: [],             // (event) => void, called for every live event
   },
+  // Adds a page of its own to the sidebar. view: {mount(el), update(el)}; opts.icon, opts.badge() => element | null.
+  registerPage(id, label, view, opts) {
+    if (!PAGES.some(p => p.id === id)) PAGES.push({ id, label, icon: (opts && opts.icon) || 'shield', badge: opts && opts.badge });
+    VIEWS[id] = view;
+    renderChrome();
+  },
+  goPage,
   // Adds a sandbox tab. opts.after: id of the tab to insert after.
   registerTab(id, label, view, opts) {
     if (!TABS.some(t => t[0] === id)) {
@@ -2549,5 +2562,9 @@ boot();
 <script src="/ui/changes.js"></script>
 <script src="/ui/testlab.js"></script>
 <script src="/ui/setup.js"></script>
+<script src="/ui/guard.js"></script>
+<script src="/ui/integrations.js"></script>
+<script src="/ui/incident.js"></script>
+<script src="/ui/localai.js"></script>
 </body>
 </html>

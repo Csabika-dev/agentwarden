@@ -48,6 +48,8 @@ fn find(app: &AppRef, id: &str) -> R<Arc<Sandbox>> {
 pub enum Cred {
     User,
     Analyzer,
+    /// The hook program: may only post to /guard/hook.
+    Guard,
 }
 
 /// Inserted into every authenticated /api request by `guard`.
@@ -101,7 +103,7 @@ fn has_session_cookie(h: &HeaderMap, user_token: &str) -> bool {
 }
 
 /// Cookie `warden_session=<api token>` or `Authorization: Bearer <api|analyzer token>`.
-fn credential(h: &HeaderMap, user_token: &str, analyzer_token: &str) -> Option<Cred> {
+fn credential(h: &HeaderMap, user_token: &str, analyzer_token: &str, guard_token: &str) -> Option<Cred> {
     if let Some(auth) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
         if let Some((scheme, tok)) = auth.trim().split_once(' ') {
             if scheme.eq_ignore_ascii_case("bearer") {
@@ -111,6 +113,9 @@ fn credential(h: &HeaderMap, user_token: &str, analyzer_token: &str) -> Option<C
                 }
                 if ct_eq(tok, user_token.as_bytes()) {
                     return Some(Cred::User);
+                }
+                if ct_eq(tok, guard_token.as_bytes()) {
+                    return Some(Cred::Guard);
                 }
             }
         }
@@ -155,9 +160,14 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
                 return ApiErr(StatusCode::FORBIDDEN, "cross-site request refused".into()).into_response();
             }
         }
-        let Some(cred) = credential(h, &app.tokens.user, &app.tokens.analyzer) else {
+        let Some(cred) = credential(h, &app.tokens.user, &app.tokens.analyzer, &app.tokens.guard) else {
             return ApiErr(StatusCode::UNAUTHORIZED, "missing or invalid AgentWarden API token: open the dashboard from the link wardend prints at startup".into()).into_response();
         };
+        // The hook program's token opens its one endpoint and nothing else, and that endpoint
+        // takes no other token.
+        if (cred == Cred::Guard) != (req.uri().path() == "/guard/hook") {
+            return ApiErr(StatusCode::FORBIDDEN, "this token cannot be used here".into()).into_response();
+        }
         let actor = actor_for(cred, h);
         req.extensions_mut().insert(Caller { cred, actor });
     }
@@ -199,6 +209,10 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::changes::routes())
         .merge(crate::testlab::routes())
         .merge(crate::setup::routes())
+        .merge(crate::guard::routes())
+        .merge(crate::integrations::routes())
+        .merge(crate::incident::routes())
+        .merge(crate::localai::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -549,6 +563,10 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "changes.js" => include_str!("../static/ui-changes.js"),
         "testlab.js" => include_str!("../static/ui-testlab.js"),
         "setup.js" => include_str!("../static/ui-setup.js"),
+        "guard.js" => include_str!("../static/ui-guard.js"),
+        "integrations.js" => include_str!("../static/ui-integrations.js"),
+        "incident.js" => include_str!("../static/ui-incident.js"),
+        "localai.js" => include_str!("../static/ui-localai.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
@@ -675,6 +693,7 @@ mod tests {
 
     const U: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const A: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const G: &str = "9999999999999999999999999999999999999999999999999999999999999999";
 
     #[test]
     fn host_must_match_exactly() {
@@ -720,15 +739,15 @@ mod tests {
 
     #[test]
     fn credentials_and_actor() {
-        assert_eq!(credential(&hdrs(&[]), U, A), None);
-        assert_eq!(credential(&hdrs(&[("authorization", &format!("Bearer {U}"))]), U, A), Some(Cred::User));
-        assert_eq!(credential(&hdrs(&[("authorization", &format!("bearer {A}"))]), U, A), Some(Cred::Analyzer));
-        assert_eq!(credential(&hdrs(&[("authorization", "Bearer nope")]), U, A), None);
+        assert_eq!(credential(&hdrs(&[]), U, A, G), None);
+        assert_eq!(credential(&hdrs(&[("authorization", &format!("Bearer {U}"))]), U, A, G), Some(Cred::User));
+        assert_eq!(credential(&hdrs(&[("authorization", &format!("bearer {A}"))]), U, A, G), Some(Cred::Analyzer));
+        assert_eq!(credential(&hdrs(&[("authorization", "Bearer nope")]), U, A, G), None);
         // The analyzer token is a bearer credential only, never a cookie.
-        assert_eq!(credential(&hdrs(&[("cookie", &format!("warden_session={A}"))]), U, A), None);
-        assert_eq!(credential(&hdrs(&[("cookie", &format!("other=1; warden_session={U}; x=y"))]), U, A), Some(Cred::User));
+        assert_eq!(credential(&hdrs(&[("cookie", &format!("warden_session={A}"))]), U, A, G), None);
+        assert_eq!(credential(&hdrs(&[("cookie", &format!("other=1; warden_session={U}; x=y"))]), U, A, G), Some(Cred::User));
         // A stale cookie from another localhost app with the same name does not hide ours.
-        assert_eq!(credential(&hdrs(&[("cookie", "warden_session=old"), ("cookie", &format!("warden_session={U}"))]), U, A), Some(Cred::User));
+        assert_eq!(credential(&hdrs(&[("cookie", "warden_session=old"), ("cookie", &format!("warden_session={U}"))]), U, A, G), Some(Cred::User));
         let claim = hdrs(&[("x-warden-actor", "analyzer")]);
         assert_eq!(actor_for(Cred::Analyzer, &claim), "analyzer");
         assert_eq!(actor_for(Cred::User, &claim), "user");
@@ -748,7 +767,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let iso: Arc<dyn warden_core::platform::Isolator> = Arc::new(warden_core::platform::UnsupportedIsolator("test"));
         let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
-        let tokens = ApiTokens { user: U.into(), analyzer: A.into() };
+        let tokens = ApiTokens { user: U.into(), analyzer: A.into(), guard: G.into() };
         Arc::new(App::new(dir.clone(), tokens, audit, iso, dir.clone(), None).unwrap())
     }
 
@@ -780,6 +799,15 @@ mod tests {
         assert_eq!(send(&r, "GET", "/api/status", &[("cookie", &cookie)], "").await.0, StatusCode::OK);
         assert_eq!(send(&r, "GET", "/api/status", &[("authorization", &user)], "").await.0, StatusCode::OK);
         assert_eq!(send(&r, "GET", "/api/status", &[("authorization", &analyzer)], "").await.0, StatusCode::OK);
+
+        // The hook program's token posts to /guard/hook and nothing else, GETs and approvals included;
+        // /guard/hook takes no other token (a web page with the user's cookie cannot call it).
+        let guard = format!("Bearer {G}");
+        assert_eq!(send(&r, "POST", "/guard/hook", &[("authorization", &guard), ("x-warden", "1")], "{}").await.0, StatusCode::OK);
+        assert_eq!(send(&r, "POST", "/guard/hook", &[("cookie", &cookie), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/guard/hook", &[("x-warden", "1")], "{}").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&r, "GET", "/api/status", &[("authorization", &guard)], "").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/approvals/x", &[("authorization", &guard), ("x-warden", "1")], r#"{"allow":true}"#).await.0, StatusCode::FORBIDDEN);
 
         // DNS-rebinding guard and fetch-metadata guard.
         let rb = Request::builder().uri("/api/status").header("host", "127.0.0.1.attacker.com:7878").header("cookie", &cookie);

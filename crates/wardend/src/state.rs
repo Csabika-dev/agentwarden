@@ -176,6 +176,8 @@ pub struct ApiTokens {
     pub user: String,
     /// Analyzer token: the only credential under which `X-Warden-Actor: analyzer` is honoured.
     pub analyzer: String,
+    /// Token of the hook program (`warden-guard`): accepted only by `POST /guard/hook`.
+    pub guard: String,
 }
 
 fn random_hex32() -> anyhow::Result<String> {
@@ -186,7 +188,7 @@ fn random_hex32() -> anyhow::Result<String> {
 
 impl ApiTokens {
     pub fn generate() -> anyhow::Result<Self> {
-        Ok(Self { user: random_hex32()?, analyzer: random_hex32()? })
+        Ok(Self { user: random_hex32()?, analyzer: random_hex32()?, guard: random_hex32()? })
     }
 
     pub fn api_path(data: &Path) -> PathBuf {
@@ -197,12 +199,17 @@ impl ApiTokens {
         data.join("secrets").join("analyzer.token")
     }
 
-    /// Writes (overwrites) both token files. Each file is replaced atomically, so
+    pub fn guard_path(data: &Path) -> PathBuf {
+        data.join("secrets").join("guard.token")
+    }
+
+    /// Writes (overwrites) the token files. Each file is replaced atomically, so
     /// a client polling for it never reads an empty or partial token.
     pub fn write(&self, data: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(data.join("secrets"))?;
         write_atomic(&Self::api_path(data), self.user.as_bytes())?;
         write_atomic(&Self::analyzer_path(data), self.analyzer.as_bytes())?;
+        write_atomic(&Self::guard_path(data), self.guard.as_bytes())?;
         Ok(())
     }
 }
@@ -210,7 +217,7 @@ impl ApiTokens {
 /// Writes `bytes` to a temporary file next to `path`, then renames it over
 /// `path`. The rename is retried briefly: on Windows it fails while another
 /// process has the old file open without delete sharing (e.g. a script reading it).
-fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     {

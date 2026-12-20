@@ -1,0 +1,4 @@
+// AgentWarden dashboard: localai (event week). Extends the dashboard only through window.AW.
+(() => {
+'use strict';
+})();

@@ -17,18 +17,24 @@ pub struct Human {
 }
 
 pub fn describe(e: &Event) -> Human {
-    use crate::{hz_agents, hz_changes, hz_lab, hz_mcp, hz_setup};
+    use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup};
     let summary = hz_agents::sentence(e)
         .or_else(|| hz_mcp::sentence(e))
         .or_else(|| hz_changes::sentence(e))
         .or_else(|| hz_lab::sentence(e))
         .or_else(|| hz_setup::sentence(e))
+        .or_else(|| hz_guard::sentence(e))
+        .or_else(|| hz_integrations::sentence(e))
+        .or_else(|| hz_localai::sentence(e))
         .unwrap_or_else(|| sentence(e));
     let tone = hz_agents::tone(e)
         .or_else(|| hz_mcp::tone(e))
         .or_else(|| hz_changes::tone(e))
         .or_else(|| hz_lab::tone(e))
         .or_else(|| hz_setup::tone(e))
+        .or_else(|| hz_guard::tone(e))
+        .or_else(|| hz_integrations::tone(e))
+        .or_else(|| hz_localai::tone(e))
         .unwrap_or_else(|| tone(e));
     Human { summary, tone }
 }
