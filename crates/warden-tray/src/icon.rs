@@ -1,6 +1,7 @@
 //! The tray icons, drawn in code. Each state has its own shape and mark, so it can be told
 //! apart without seeing colour: a green shield with a tick, a yellow triangle with "!", a red
-//! octagon with a cross, and a grey circle with a power sign when AgentWarden is off.
+//! octagon with a cross, a dark red padlock with a keyhole during lockdown, and a grey circle
+//! with a power sign when AgentWarden is off.
 //! `build.rs` uses the same drawing for the program's own icon.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8,6 +9,7 @@ pub enum Look {
     Green,
     Yellow,
     Red,
+    Lockdown,
     Off,
 }
 
@@ -54,6 +56,16 @@ fn in_body(look: Look, p: P) -> Option<f32> {
         Look::Green => in_polygon(&SHIELD, p),
         Look::Yellow => in_polygon(&TRIANGLE, p),
         Look::Red => in_polygon(&octagon(), p),
+        Look::Lockdown => {
+            // A padlock: a body, and a shackle (half a ring) above it.
+            let body = (p.0 > 0.12 && p.0 < 0.88 && p.1 > 0.44 && p.1 < 0.97).then(|| (p.0 - 0.12).min(0.88 - p.0).min(p.1 - 0.44).min(0.97 - p.1));
+            let ring = 0.085 - (dist(p, (0.5, 0.40)) - 0.25).abs();
+            let shackle = (p.1 < 0.46 && ring >= 0.0).then_some(ring);
+            match (body, shackle) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }
+        }
         Look::Off => {
             let r = 0.47 - dist(p, (0.5, 0.5));
             (r >= 0.0).then_some(r)
@@ -67,6 +79,7 @@ fn in_mark(look: Look, p: P) -> bool {
         Look::Green => seg_dist(p, (0.29, 0.50), (0.45, 0.66)) < w || seg_dist(p, (0.45, 0.66), (0.73, 0.35)) < w,
         Look::Yellow => seg_dist(p, (0.5, 0.36), (0.5, 0.62)) < w || dist(p, (0.5, 0.78)) < 0.075,
         Look::Red => seg_dist(p, (0.33, 0.33), (0.67, 0.67)) < w || seg_dist(p, (0.67, 0.33), (0.33, 0.67)) < w,
+        Look::Lockdown => dist(p, (0.5, 0.63)) < 0.105 || seg_dist(p, (0.5, 0.65), (0.5, 0.85)) < w,
         Look::Off => {
             let c = (0.5, 0.54);
             let ring = (dist(p, c) - 0.22).abs() < w * 0.85;
@@ -83,6 +96,7 @@ fn colours(look: Look) -> ([f32; 3], [f32; 3]) {
         Look::Green => ([30.0, 142.0, 62.0], white),
         Look::Yellow => ([249.0, 171.0, 0.0], [32.0, 32.0, 32.0]), // dark mark: white on yellow is hard to read
         Look::Red => ([217.0, 48.0, 37.0], white),
+        Look::Lockdown => ([165.0, 29.0, 29.0], white),
         Look::Off => ([110.0, 116.0, 122.0], white),
     }
 }
@@ -124,7 +138,7 @@ pub fn draw(look: Look, size: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Look; 4] = [Look::Green, Look::Yellow, Look::Red, Look::Off];
+    const ALL: [Look; 5] = [Look::Green, Look::Yellow, Look::Red, Look::Lockdown, Look::Off];
 
     /// What the icon looks like without colour: each pixel is clear, dark or light.
     fn grey(look: Look, size: u32) -> Vec<u8> {

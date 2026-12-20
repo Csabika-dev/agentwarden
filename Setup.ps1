@@ -311,6 +311,13 @@ if ($Uninstall) {
     # 3. Stop it and remove the program, the Start menu entry and "start with Windows".
     Step 'Stopping AgentWarden'
     Stop-AgentWarden
+    # The hook program obeys this file even without AgentWarden: a kept data folder must not hold it.
+    $lockFile = Join-Path $DataDir 'lockdown.json'
+    if (Test-Path -LiteralPath $lockFile) {
+        Remove-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $lockFile) { Warn "  Could not delete $lockFile. Delete it by hand: while it is there, protected AI tools that still run AgentWarden's check are refused." }
+        else { Say '  Lockdown was on; it is ended.' }
+    }
     Step 'Removing the program'
     Remove-RunValue
     Remove-Shortcuts

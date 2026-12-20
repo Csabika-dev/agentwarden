@@ -14,6 +14,7 @@ The **tray icon** sits next to the clock and shows how protection is doing:
 | green shield with a tick | Protection is on and nothing needs you. |
 | yellow triangle with "!" | Something needs your attention: a question is waiting, protection is paused, or a protected tool needs a look. |
 | red octagon with a cross | Something was blocked, or hidden instructions were found, in the last 15 minutes and you have not looked yet. |
+| dark red padlock with a keyhole | Lockdown is on: new actions are refused until you end it. |
 | grey circle with a power sign | AgentWarden is off, starting or stopping. |
 
 Each state has its own shape and mark, not only its own colour. Point at the icon to see the reason in one
@@ -25,6 +26,10 @@ Click the icon to open AgentWarden. Right-click it for the menu:
 - **Pause protection for 15 minutes** / **for 1 hour**. Pausing always ends by itself.
 - **Turn protection back on (paused until 14:30)**
 - **Stop all sandboxes**: asks first, then stops every running or paused sandbox. Their files and the log are kept.
+- **Lockdown: stop everything** while lockdown is off, **End lockdown** while it is on (neither while
+  AgentWarden is off or too old to say). Starting does not ask, like the dashboard: it destroys
+  nothing, and in an emergency a second is too long. Ending asks first. Pausing is not offered
+  during lockdown, because AgentWarden refuses it then.
 - **Start with Windows**: off until you turn it on.
 - **Quit AgentWarden**: asks first. AgentWarden stops, so it no longer checks your AI tools until you start it again.
 
@@ -85,7 +90,8 @@ the API client, `src/win.rs` the Win32 calls) and in `Setup.ps1` / `Setup.cmd`.
 **The tray** is a Windows program without a console. Its hidden window owns the icon; a second thread talks
 to AgentWarden every 3 seconds (every second while it starts), so a slow answer never freezes the menu.
 It reads `GET /api/guard/state` and calls `POST /api/guard/pause` (`{minutes: 15|60}`),
-`POST /api/guard/resume`, `GET /api/sandboxes` and `POST /api/sandboxes/{id}/terminate`, with the token
+`POST /api/guard/resume`, `GET /api/sandboxes`, `POST /api/sandboxes/{id}/terminate`, `GET /api/lockdown`
+(on every look) and `POST /api/lockdown/start` / `end` with `{"by":"tray"}`, with the token
 from `<data>\secrets\api.token` (read again on every call, because it changes at every start). It needs no
 async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopback socket.
 
@@ -143,13 +149,16 @@ menu entry), waits for Enter, so the window does not close before the message ca
    anyway and tells you to remove the `warden-guard` entries from those files by hand.
    When this step is done, `install.json` says so (`"state": "removing"`).
 4. With `-RemoveData`: removes the sandboxes through AgentWarden.
-5. Stops AgentWarden, removes "start with Windows", the Start menu entries and the program folder
+5. Stops AgentWarden and deletes `<data>\lockdown.json` when the data is kept (the hook program
+   would otherwise still obey a lockdown that nothing can end), then removes "start with Windows",
+   the Start menu entries and the program folder
    (`install.json` last), and the data folder if you chose to. If the uninstall is interrupted after step 3,
    running it again finishes it even though the programs it needs to check the AI tools may already be gone.
 
 ## Tests
 
-`cargo test -p warden-tray`: icon shapes differ without colour, tooltip and menu for every state, paused end
+`cargo test -p warden-tray`: icon shapes differ without colour, tooltip and menu for every state (lockdown
+on, off and not known included), paused end
 time, notification texts and grouping (one per 30 s; counter resets are not news), restart limits, the API
 client against a local test server (token, `X-Warden`, errors), settings from `install.json` and arguments,
 the run-file adoption check, and the "start with Windows" value written to and deleted from a test key under

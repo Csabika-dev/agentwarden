@@ -244,7 +244,7 @@
 
   const view = {
     mount(el) {
-      el.append(h('div', { class: 'stack' }, slotDiv('head'), slotDiv('findings'), slotDiv('projects'), slotDiv('checked')));
+      el.append(h('div', { class: 'stack' }, h('h1', { style: 'font-size:20px' }, 'AI add-ons'), slotDiv('head'), slotDiv('findings'), slotDiv('projects'), slotDiv('checked')));
       load(true);
     },
     update(el) {
@@ -258,6 +258,7 @@
 
   AW.registerPage('chain', 'AI add-ons', view, {
     icon: 'search',
+    order: 20,
     badge: () => { const n = open('high').length; return n ? h('span', { class: 'count hot' }, String(n)) : null; },
   });
 
