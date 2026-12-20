@@ -126,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": check.ok, "audit_records": check.records, "audit_problem": check.reason, "data_dir": data })));
     sandbox::load_all(&app);
     update::start(&app);
+    guard::start(&app, args.port); // [Guard mode] the hook program's small file, saved sessions, the pause
     lockdown::start(&app);
     anomaly::start(&app);
     review::start(&app);
