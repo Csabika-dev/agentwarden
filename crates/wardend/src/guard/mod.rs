@@ -41,13 +41,11 @@ pub fn home() -> PathBuf {
 }
 
 /// `%APPDATA%` of [`home`].
-#[allow(dead_code)] // for `integrations`
 pub fn appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Roaming") } else { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming")) }
 }
 
 /// `%LOCALAPPDATA%` of [`home`].
-#[allow(dead_code)] // for `integrations`
 pub fn local_appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Local") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local")) }
 }
