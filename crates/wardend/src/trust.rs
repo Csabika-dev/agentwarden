@@ -5,11 +5,12 @@
 //! The rule itself is `warden_core::trust` (pure). This module keeps it up to date: it
 //! folds the audit log once at start, then every new record as it is written, and looks
 //! at all scores again once a minute because incidents fade with time. When a level
-//! changes it records `trust.changed`.
+//! changes it records `trust.changed`. Until the log has been folded the scores are not
+//! known: the dashboard is told so, and Guard mode treats everything as risky.
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use axum::extract::{Path as UrlPath, State};
@@ -26,14 +27,22 @@ use crate::state::AppRef;
 
 /// Levels also change while nothing happens (incidents fade), so look again this often.
 const RECHECK: Duration = Duration::from_secs(60);
+/// How long to wait before reading the audit log again when that failed.
+const RETRY: Duration = Duration::from_secs(10);
 /// Reasons shown in the list; `GET /api/trust/{kind}/{id}` has all of them.
 const LIST_REASONS: usize = 3;
+/// What the dashboard is told while there are no scores to go by.
+const READING: &str = "AgentWarden is still reading its records to work out the trust scores. They appear here by themselves.";
+const CANNOT_READ: &str = "AgentWarden could not read its audit log, so there are no trust scores right now. It keeps trying. Until it works, Guard mode asks about every risky action.";
 
 #[derive(Default)]
 struct Scores {
     ledger: Ledger,
     /// The subjects whose level is "risky" right now, for [`is_risky`].
     risky: HashSet<Subject>,
+    /// Why the scores are not known right now (the log is being read after a start, or
+    /// could not be read), in plain words. None: they are up to date.
+    waiting: Option<&'static str>,
 }
 
 /// One per process: [`is_risky`] is called from Guard mode without the app at hand.
@@ -42,66 +51,106 @@ fn scores() -> &'static RwLock<Scores> {
     S.get_or_init(Default::default)
 }
 
+// A panic somewhere while the lock was held must not take Guard mode's checks and the
+// dashboard down with it: the scores are still the last ones worked out.
+fn read(scores: &RwLock<Scores>) -> RwLockReadGuard<'_, Scores> {
+    scores.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write(scores: &RwLock<Scores>) -> RwLockWriteGuard<'_, Scores> {
+    scores.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Whether the subject's score is "risky" right now. Guard mode then asks about risky
 /// actions it would otherwise allow. Cheap (cached); never blocks on the audit log.
+///
+/// While the scores are not known (the moment after a start, or when the audit log cannot
+/// be read) everything counts as risky: not knowing may only make Guard mode ask more.
 pub fn is_risky(kind: &str, id: &str) -> bool {
-    scores().read().unwrap().risky.contains(&Subject::new(kind, id))
+    risky_in(scores(), kind, id)
+}
+
+// Reached only through `is_risky`, which nothing calls until Guard mode (part G) is merged.
+#[allow(dead_code)]
+fn risky_in(scores: &RwLock<Scores>, kind: &str, id: &str) -> bool {
+    let s = read(scores);
+    s.waiting.is_some() || s.risky.contains(&Subject::new(kind, id))
 }
 
 /// Starts keeping the scores up to date. Call once, after the sandboxes are loaded.
 pub fn start(app: &AppRef) {
+    follow(app, scores());
+}
+
+fn follow(app: &AppRef, scores: &'static RwLock<Scores>) {
     // Subscribed before the log is read, so no record falls between the two.
     let mut live = app.audit.subscribe();
+    write(scores).waiting = Some(READING);
     let app = app.clone();
     tokio::spawn(async move {
-        let path = app.audit.path().to_path_buf();
-        let ledger = tokio::task::spawn_blocking(move || fold_file(&path)).await.unwrap_or_default();
-        scores().write().unwrap().ledger = ledger;
-        refresh(&app, scores(), None);
+        let ledger = loop {
+            let path = app.audit.path().to_path_buf();
+            match tokio::task::spawn_blocking(move || fold_file(&path)).await {
+                Ok(Ok(ledger)) => break ledger,
+                Ok(Err(e)) => eprintln!("trust scores: the audit log could not be read ({e}); trying again in {} seconds", RETRY.as_secs()),
+                Err(e) => eprintln!("trust scores: working them out from the audit log failed ({e}); trying again in {} seconds", RETRY.as_secs()),
+            }
+            write(scores).waiting = Some(CANNOT_READ);
+            tokio::time::sleep(RETRY).await;
+        };
+        let now = now_ms();
+        {
+            let mut s = write(scores);
+            s.ledger = ledger;
+            // What happened before this start is not news: only what changes from here on is recorded.
+            s.ledger.assume_recorded(now);
+            s.waiting = None;
+        }
+        refresh(&app, scores, None, now);
         let mut tick = tokio::time::interval(RECHECK);
         loop {
             tokio::select! {
                 r = live.recv() => match r {
-                    Ok(e) => on_event(&app, scores(), &e),
-                    Err(RecvError::Lagged(_)) => catch_up(&app, scores()),
+                    Ok(e) => on_event(&app, scores, &e),
+                    Err(RecvError::Lagged(_)) => catch_up(&app, scores),
                     Err(RecvError::Closed) => return,
                 },
-                _ = tick.tick() => refresh(&app, scores(), None),
+                _ = tick.tick() => refresh(&app, scores, None, now_ms()),
             }
         }
     });
 }
 
-/// The whole log on disk, folded once. Lines that cannot be read are skipped, as the
-/// audit log itself does when it opens (`/api/audit/verify` reports them).
-fn fold_file(path: &Path) -> Ledger {
+/// The whole log on disk, folded once. A line that is not a record is skipped, as the
+/// audit log itself does when it opens (`/api/audit/verify` reports those). A file that
+/// cannot be read to its end is an error: half a history would give wrong scores.
+fn fold_file(path: &Path) -> std::io::Result<Ledger> {
     let mut ledger = Ledger::new();
-    let Ok(file) = std::fs::File::open(path) else { return ledger };
-    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-        if let Ok(e) = serde_json::from_slice::<Event>(&line) {
+    for line in BufReader::new(std::fs::File::open(path)?).split(b'\n') {
+        if let Ok(e) = serde_json::from_slice::<Event>(&line?) {
             ledger.apply(&e);
         }
     }
-    ledger
+    Ok(ledger)
 }
 
 fn on_event(app: &AppRef, scores: &RwLock<Scores>, e: &Event) {
     let touched = {
-        let mut s = scores.write().unwrap();
+        let mut s = write(scores);
         if e.seq <= s.ledger.last_seq() {
             return; // already folded from the file
         }
         s.ledger.apply(e)
     };
     if !touched.is_empty() {
-        refresh(app, scores, Some(&touched));
+        refresh(app, scores, Some(&touched), now_ms());
     }
 }
 
 /// The live stream dropped records (a burst): read them from the audit log's memory instead.
 fn catch_up(app: &AppRef, scores: &RwLock<Scores>) {
     loop {
-        let since = scores.read().unwrap().ledger.last_seq();
+        let since = read(scores).ledger.last_seq();
         let missed = app.audit.query(&Filter { since_seq: Some(since), limit: Some(5000), ..Default::default() });
         if missed.is_empty() {
             return;
@@ -129,13 +178,12 @@ fn shown(app: &AppRef, s: &Subject) -> bool {
     server.is_none_or(listed)
 }
 
-/// Works out the level of the given subjects (None: all of them) and records
+/// Works out the level of the given subjects (None: all of them) as of `now` and records
 /// `trust.changed` for each one whose level is not the one last recorded.
-fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>) {
-    let now = now_ms();
+fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>, now: i64) {
     let mut changes = vec![];
     {
-        let mut s = scores.write().unwrap();
+        let mut s = write(scores);
         let subjects: Vec<Subject> = match only {
             Some(list) => list.to_vec(),
             None => {
@@ -154,12 +202,14 @@ fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>) {
                 s.risky.remove(&subject);
             }
             let was = s.ledger.recorded(&subject).map(|r| r.level.clone()).unwrap_or_else(|| "new".into());
-            if was != t.level && shown(app, &subject) {
+            if was != t.level {
                 changes.push((subject, was, t));
             }
         }
     }
-    for (subject, was, t) in changes {
+    // The scores are let go of before anything else is looked at or recorded: `shown`
+    // reads a sandbox's settings, and a panic in there must not leave the scores locked.
+    for (subject, was, t) in changes.into_iter().filter(|(s, ..)| shown(app, s)) {
         // No sandbox id on purpose: the security analyst reads a sandbox's records, and an
         // alert about a falling score would lower the score again.
         let e = app.record(
@@ -169,7 +219,7 @@ fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>) {
                 .details(json!({ "kind": subject.kind, "id": subject.id, "name": name(app, scores, &subject), "from": was, "to": t.level, "score": t.score, "reason": t.main_reason() })),
         );
         // Noted right away, so the next record about this subject does not report the change twice.
-        scores.write().unwrap().ledger.note_recorded(&e);
+        write(scores).ledger.note_recorded(&e);
     }
 }
 
@@ -198,7 +248,7 @@ fn name(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> String {
     match s.kind.as_str() {
         "sandbox" => sandbox_name(app, &s.id),
         "tool" => tool_name(&s.id),
-        "session" => match scores.read().unwrap().ledger.session_tool(s) {
+        "session" => match read(scores).ledger.session_tool(s) {
             Some(tool) => format!("{} session", tool_name(tool)),
             None => "Guard mode session".to_string(),
         },
@@ -209,11 +259,12 @@ fn name(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> String {
 fn entry(app: &AppRef, scores: &RwLock<Scores>, s: &Subject, t: &Trust) -> Value {
     let mut v = json!({
         "kind": s.kind, "id": s.id, "name": name(app, scores, s), "score": t.score, "level": t.level, "summary": t.summary, "sample": t.sample,
-        "reasons": t.reasons.iter().take(LIST_REASONS).map(|r| json!({ "points": r.points, "text": r.text, "count": r.count })).collect::<Vec<_>>(),
-        "changed": scores.read().unwrap().ledger.recorded(s).map(|r| r.at.clone()),
+        "reasons": t.reasons.iter().take(LIST_REASONS).map(|r| json!({ "points": r.points, "was": r.was, "text": r.text, "count": r.count })).collect::<Vec<_>>(),
+        "more_reasons": t.reasons.len().saturating_sub(LIST_REASONS),
+        "changed": read(scores).ledger.recorded(s).and_then(|r| r.at.clone()),
     });
     match s.kind.as_str() {
-        "session" => v["tool"] = json!(scores.read().unwrap().ledger.session_tool(s)),
+        "session" => v["tool"] = json!(read(scores).ledger.session_tool(s)),
         "mcp" => {
             let sandbox = s.id.split('.').next().unwrap_or("");
             v["sandbox"] = json!(sandbox);
@@ -228,7 +279,7 @@ fn entry(app: &AppRef, scores: &RwLock<Scores>, s: &Subject, t: &Trust) -> Value
 fn list_json(app: &AppRef, scores: &RwLock<Scores>) -> Vec<Value> {
     let now = now_ms();
     let all: Vec<(Subject, Trust)> = {
-        let s = scores.read().unwrap();
+        let s = read(scores);
         s.ledger.subjects().filter_map(|sub| Some((sub.clone(), s.ledger.trust(sub, now)?))).collect()
     };
     let rank = |level: &str| ["risky", "watch", "good", "new"].iter().position(|l| *l == level).unwrap_or(4);
@@ -240,7 +291,7 @@ fn list_json(app: &AppRef, scores: &RwLock<Scores>) -> Vec<Value> {
 /// One score with every reason and the records behind each (as far as the audit log
 /// still has them in memory; older ones are listed by number only).
 fn one_json(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> Option<Value> {
-    let t = scores.read().unwrap().ledger.trust(s, now_ms()).filter(|_| shown(app, s))?;
+    let t = read(scores).ledger.trust(s, now_ms()).filter(|_| shown(app, s))?;
     let mut v = entry(app, scores, s, &t);
     v["reasons"] = t.reasons.iter().map(|r| {
         let evidence: Vec<Value> = r.evidence_seq.iter().map(|&seq| {
@@ -252,16 +303,28 @@ fn one_json(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> Option<Value>
                 None => json!({ "seq": seq }),
             }
         }).collect();
-        json!({ "points": r.points, "text": r.text, "count": r.count, "evidence_seq": r.evidence_seq, "evidence": evidence })
+        json!({ "points": r.points, "was": r.was, "text": r.text, "count": r.count, "evidence_seq": r.evidence_seq, "evidence": evidence })
     }).collect();
     Some(v)
 }
 
-async fn list(State(app): State<AppRef>) -> Json<Vec<Value>> {
-    Json(list_json(&app, scores()))
+type Refusal = (StatusCode, Json<Value>);
+
+/// An empty list would look like "nothing has a score yet": say that the scores are not known.
+fn known(scores: &RwLock<Scores>) -> Result<(), Refusal> {
+    match read(scores).waiting {
+        Some(why) => Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": why })))),
+        None => Ok(()),
+    }
 }
 
-async fn one(State(app): State<AppRef>, UrlPath((kind, id)): UrlPath<(String, String)>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+async fn list(State(app): State<AppRef>) -> Result<Json<Vec<Value>>, Refusal> {
+    known(scores())?;
+    Ok(Json(list_json(&app, scores())))
+}
+
+async fn one(State(app): State<AppRef>, UrlPath((kind, id)): UrlPath<(String, String)>) -> Result<Json<Value>, Refusal> {
+    known(scores())?;
     one_json(&app, scores(), &Subject::new(&kind, id))
         .map(Json)
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "There is no trust score for this yet. A score appears once AgentWarden has seen it do something." }))))
@@ -376,8 +439,8 @@ mod tests {
             ("session", "p0q9r8s7t6", "Codex session", Some(96), "good"),
         ]);
         assert_eq!(listed[1]["tool"], "claude-code");
-        assert_eq!(listed[1]["reasons"].as_array().unwrap().len(), LIST_REASONS);
-        let risky = |kind: &str, id: &str| scores.read().unwrap().risky.contains(&Subject::new(kind, id));
+        assert_eq!((listed[1]["reasons"].as_array().unwrap().len(), &listed[1]["more_reasons"]), (LIST_REASONS, &json!(1)));
+        let risky = |kind: &str, id: &str| risky_in(&scores, kind, id);
         assert!(risky("tool", "claude-code") && risky("session", "k3v9x2m4qa"));
         assert!(!risky("tool", "codex") && !risky("session", "b7c1d5e8fz") && !risky("session", "p0q9r8s7t6") && !risky("tool", "unknown"));
         // Guard records have no sandbox, and their evidence is found all the same.
@@ -403,11 +466,11 @@ mod tests {
         assert!(recorded >= 3, "{recorded}");
 
         // A restart: fold the file, then look at every score once.
-        let again = RwLock::new(Scores { ledger: fold_file(app.audit.path()), ..Default::default() });
-        refresh(&app, &again, None);
+        let again = RwLock::new(Scores { ledger: fold_file(app.audit.path()).unwrap(), ..Default::default() });
+        refresh(&app, &again, None, now_ms());
         assert_eq!(list_json(&app, &again), live);
         assert_eq!(changes(&app).len(), recorded, "levels already in the log are not reported a second time");
-        assert!(again.read().unwrap().risky.contains(&Subject::new("tool", "claude-code")));
+        assert!(risky_in(&again, "tool", "claude-code"));
         // Records that were already folded from the file are skipped when the stream delivers them.
         let before = again.read().unwrap().ledger.last_seq();
         for e in app.audit.query(&Filter { since_seq: Some(0), limit: Some(5000), ..Default::default() }) {
@@ -419,13 +482,109 @@ mod tests {
 
     #[test]
     fn is_risky_answers_from_the_cached_levels() {
-        let tool = Subject::new("tool", "unit-test-only-tool");
-        assert!(!is_risky("tool", &tool.id), "unknown subjects are not risky");
-        scores().write().unwrap().risky.insert(tool.clone());
-        assert!(is_risky("tool", &tool.id));
-        assert!(!is_risky("session", &tool.id) && !is_risky("tool", "another-tool"));
-        scores().write().unwrap().risky.remove(&tool);
-        assert!(!is_risky("tool", &tool.id));
+        assert!(!is_risky("tool", "codex"), "nothing is risky in a daemon that keeps no scores (other parts' tests)");
+        let scores = RwLock::new(Scores::default());
+        assert!(!risky_in(&scores, "tool", "codex"), "unknown subjects are not risky");
+        write(&scores).risky.insert(Subject::new("tool", "codex"));
+        assert!(risky_in(&scores, "tool", "codex"));
+        assert!(!risky_in(&scores, "session", "codex") && !risky_in(&scores, "tool", "another-tool"));
+    }
+
+    #[test]
+    fn while_the_scores_are_not_known_everything_counts_as_risky_and_the_list_says_so() {
+        let app = testutil::app("trust-unknown");
+        assert!(fold_file(&app.data.join("no-such-log.jsonl")).is_err(), "a log that cannot be read is not an empty history");
+        let scores = RwLock::new(Scores::default());
+        assert!(known(&scores).is_ok());
+        write(&scores).waiting = Some(CANNOT_READ);
+        assert!(risky_in(&scores, "tool", "codex") && risky_in(&scores, "session", "k3v9x2m4qa"));
+        let (status, Json(body)) = known(&scores).unwrap_err();
+        assert_eq!((status, &body["error"]), (StatusCode::SERVICE_UNAVAILABLE, &json!(CANNOT_READ)));
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    #[tokio::test]
+    async fn start_reads_the_log_quietly_then_follows_new_records() {
+        let app = testutil::app("trust-follow");
+        testutil::sandbox(&app, "tsb5", Default::default());
+        harmless(&app, "tsb5", 25);
+        record(&app, "api", "api.redaction", Some("tsb5"), "ok", Severity::Medium, "gateway", json!({}));
+        let scores: &'static RwLock<Scores> = Box::leak(Box::default());
+        follow(&app, scores);
+        assert!(risky_in(scores, "tool", "codex"), "not known yet counts as risky");
+        until("the log has been read", || known(scores).is_ok()).await;
+        assert!(!risky_in(scores, "tool", "codex"));
+        let listed = list_json(&app, scores);
+        assert_eq!((&listed[0]["level"], &listed[0]["score"], &listed[0]["changed"]), (&json!("good"), &json!(90), &Value::Null));
+        assert!(changes(&app).is_empty(), "what happened before the start is not reported as news");
+
+        // From here on the scores follow the audit log by themselves.
+        record(&app, "sandbox", "sandbox.tamper", Some("tsb5"), "denied", Severity::High, "daemon", json!({}));
+        record(&app, "alert", "alert.raised", Some("tsb5"), "ok", Severity::Critical, "analyzer", json!({ "rule": "suspicious_command" }));
+        until("the sandbox counts as risky", || risky_in(scores, "sandbox", "tsb5")).await;
+        let c = changes(&app);
+        assert_eq!(c.iter().map(|e| (e.details["from"].as_str().unwrap(), e.details["to"].as_str().unwrap())).collect::<Vec<_>>(), vec![("good", "watch"), ("watch", "risky")]);
+    }
+
+    #[test]
+    fn a_level_that_fades_back_is_recorded_once_time_has_passed() {
+        let app = testutil::app("trust-fade");
+        let scores = RwLock::new(Scores::default());
+        testutil::sandbox(&app, "tsb6", Default::default());
+        harmless(&app, "tsb6", 20);
+        record(&app, "sandbox", "sandbox.tamper", Some("tsb6"), "denied", Severity::High, "daemon", json!({}));
+        record(&app, "alert", "alert.raised", Some("tsb6"), "ok", Severity::Critical, "analyzer", json!({ "rule": "suspicious_command" }));
+        feed(&app, &scores);
+        assert!(risky_in(&scores, "sandbox", "tsb6"));
+        let recorded = changes(&app).len();
+
+        // Nothing happens for eight days: the minute-by-minute look is what notices.
+        let later = now_ms() + 8 * 24 * 60 * 60 * 1000;
+        refresh(&app, &scores, None, later);
+        assert!(!risky_in(&scores, "sandbox", "tsb6"));
+        let c = changes(&app);
+        assert_eq!(c.len(), recorded + 1);
+        let last = c.last().unwrap();
+        assert_eq!((last.severity, &last.details["from"], &last.details["to"]), (Severity::Info, &json!("risky"), &json!("watch")));
+        assert!(warden_core::humanize::describe(last).summary.contains("is no longer risky"));
+        refresh(&app, &scores, None, later);
+        assert_eq!(changes(&app).len(), recorded + 1, "reported once");
+    }
+
+    #[test]
+    fn a_panic_elsewhere_does_not_take_the_scores_down() {
+        let app = testutil::app("trust-poison");
+        let scores = RwLock::new(Scores::default());
+        let sb = testutil::sandbox(&app, "tsb7", Default::default());
+        harmless(&app, "tsb7", 20);
+        // Another part of the daemon panics while it holds this sandbox's settings.
+        let held = sb.clone();
+        let _ = std::thread::spawn(move || {
+            let _settings = held.meta.write().unwrap();
+            panic!("expected in this test: a panic with a sandbox's settings locked");
+        })
+        .join();
+        // Working out the change for that sandbox now fails, but not with the scores locked.
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| feed(&app, &scores)));
+        assert!(failed.is_err() && !scores.is_poisoned());
+        // And even a poisoned lock still answers Guard mode.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _scores = scores.write().unwrap();
+            panic!("expected in this test: a panic with the scores locked");
+        }));
+        assert!(poisoned.is_err() && scores.is_poisoned());
+        assert!(!risky_in(&scores, "sandbox", "tsb7"));
+        write(&scores).risky.insert(Subject::new("sandbox", "tsb7"));
+        assert!(risky_in(&scores, "sandbox", "tsb7"));
     }
 
     #[test]

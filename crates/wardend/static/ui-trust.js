@@ -43,8 +43,10 @@ const level = t => LEVELS[t && t.level] || LEVELS.new;
 const key = (kind, id) => kind + ':' + id;
 
 // ------------------------------------------------------------------ data
-const S = { byKey: new Map(), list: [], loaded: false, error: null, loading: false, raw: '' };
+// waiting: the daemon said it is still working the scores out (503); error then holds its sentence.
+const S = { byKey: new Map(), list: [], loaded: false, error: null, waiting: false, loading: false, raw: '' };
 
+let retry = null; // one at a time: the regular look every 15 seconds must not start another
 async function load() {
   if (S.loading || AW.S.unauth || AW.S.online === false || document.hidden) return;
   S.loading = true;
@@ -53,11 +55,13 @@ async function load() {
     const list = await api('GET', '/api/trust');
     S.list = Array.isArray(list) ? list : [];
     S.byKey = new Map(S.list.map(t => [key(t.kind, t.id), t]));
-    S.error = null;
+    S.error = null; S.waiting = false;
     raw = JSON.stringify(S.list);
   } catch (err) {
     S.error = err.message || String(err);
+    S.waiting = err.status === 503;
     raw = 'error:' + S.error;
+    if (S.waiting && !retry) retry = setTimeout(() => { retry = null; load(); }, 2000);
   }
   S.loading = false;
   const changed = raw !== S.raw || !S.loaded;
@@ -79,8 +83,11 @@ function mark(t) {
   const [word, ic, cls] = level(t);
   return h('span', { class: 'tr-mark ' + cls }, icon(ic), word);
 }
-function points(n) { return (n > 0 ? '+' : n < 0 ? '\u2212' : '') + Math.abs(Number(n) || 0); }
+function points(n) { return '\u2212' + Math.abs(Number(n) || 0); }
 function times(n) { return n > 1 ? ` \u00b7 ${n} times` : ''; }
+// A reason costs less as time passes: say what it cost at first.
+function faded(r) { return r.was < r.points ? h('span', { class: 'faint' }, ` \u00b7 was ${points(r.was)}, counts for less as time passes`) : null; }
+function problem(what) { return S.waiting ? S.error : `Couldn\u2019t load ${what}: ${S.error}`; }
 function scoreText(t) { return t.score == null ? 'no score yet' : `${t.score} of 100`; }
 
 /** Small mark for lists: the level's icon, the number and the level in words. Null if unknown. */
@@ -94,8 +101,8 @@ function badge(kind, id) {
 
 function reasonLines(reasons, withRecords) {
   return h('ul', { class: 'tr-reasons' }, reasons.map(r => h('li', {},
-    h('span', { class: 'tr-pts ' + (r.points > 0 ? 'tr-good' : '') }, points(r.points)),
-    h('span', {}, String(r.text || ''), times(r.count)),
+    h('span', { class: 'tr-pts' }, points(r.points)),
+    h('span', {}, String(r.text || ''), times(r.count), faded(r)),
     withRecords && Array.isArray(r.evidence) && r.evidence.length ? h('details', {},
       h('summary', {}, r.evidence.length === 1 ? 'Show the record' : `Show the ${r.evidence.length} newest records`),
       h('ul', { class: 'tr-records' }, r.evidence.map(ev => h('li', {},
@@ -120,7 +127,7 @@ function why(kind, id) {
         h('div', { class: 'tr-head' }, h('span', { class: 'tr-num' }, t.score == null ? '\u2014' : String(t.score), t.score == null ? null : h('small', {}, ' of 100')), mark(t), h('span', { class: 'muted' }, String(t.name || ''))),
         h('p', {}, String(t.summary || '')),
         reasons.length
-          ? h('div', {}, h('p', { class: 'muted', style: 'font-size:13px' }, 'Every score starts at 100. Each line below took points off, or gave some back.'), reasonLines(reasons, true))
+          ? h('div', {}, h('p', { class: 'muted', style: 'font-size:13px' }, 'Every score starts at 100. Each line below takes points off, and takes off less as time passes without a new problem of its kind.'), reasonLines(reasons, true))
           : h('p', { class: 'muted' }, 'Nothing has lowered this score.'),
         facts(t),
         h('div', { class: 'callout' }, h('p', {}, EFFECT),
@@ -139,13 +146,14 @@ function trustCard(kind, id) {
   const t = S.byKey.get(key(kind, id));
   if (!t) {
     return card('Trust score', 'shield', null, h('p', { class: 'muted' },
-      !S.loaded ? 'Working out the trust score\u2026' : S.error ? `Couldn\u2019t load the trust score: ${S.error}` : 'No score yet. One appears as soon as AgentWarden has seen it do something.'));
+      !S.loaded ? 'Working out the trust score\u2026' : S.error ? problem('the trust score') : 'No score yet. One appears as soon as AgentWarden has seen it do something.'));
   }
   const servers = kind === 'sandbox' ? S.list.filter(x => x.kind === 'mcp' && x.sandbox === id) : [];
   return card('Trust score', 'shield', whyButton(kind, id),
     h('div', { class: 'tr-head' }, h('span', { class: 'tr-num' }, t.score == null ? '\u2014' : String(t.score), t.score == null ? null : h('small', {}, ' of 100')), mark(t)),
     h('p', { class: 'muted' }, String(t.summary || '')),
     (t.reasons || []).length ? reasonLines(t.reasons, false) : null,
+    t.more_reasons > 0 ? h('p', { class: 'faint', style: 'font-size:12.5px;margin:4px 0 0' }, `And ${t.more_reasons} smaller reason${t.more_reasons === 1 ? '' : 's'}: see \u201cWhy this score\u201d.`) : null,
     servers.length ? h('div', { class: 'section' }, h('h4', {}, 'Its MCP servers'),
       servers.map(m => h('div', { class: 'row', style: 'margin-top:6px' }, h('code', {}, String(m.name)), badge('mcp', m.id), h('span', { class: 'spacer' }), whyButton('mcp', m.id)))) : null,
     facts(t),
@@ -157,7 +165,7 @@ function trustCard(kind, id) {
 /** Every score, grouped by what it is about. */
 function list() {
   if (!S.loaded) return h('p', { class: 'muted' }, 'Working out the trust scores\u2026');
-  if (S.error) return h('div', { class: 'callout bad' }, `Couldn\u2019t load the trust scores: ${S.error}`);
+  if (S.error) return h('div', { class: S.waiting ? 'callout' : 'callout bad' }, problem('the trust scores'));
   if (!S.list.length) {
     return AW.emptyState('No trust scores yet', 'A score appears once AgentWarden has seen a protected AI tool, a sandbox or an MCP server do something.');
   }

@@ -7,6 +7,8 @@
 //!   time costs the most, every further time a little less, up to a limit for that kind.
 //! - Incidents fade: after [`HALF_LIFE_MS`] one counts half. Nothing else raises a score,
 //!   so doing many harmless things never buys trust back.
+//! - One thing is counted once. Where the security analyst raises an alert that only says
+//!   again what a record already says, the record counts and the alert does not.
 //! - Only the kind and outcome of a record count (its action, result, severity, source and
 //!   a few fixed fields AgentWarden itself fills in). Paths, commands, titles and other
 //!   text that came from an agent are never read here.
@@ -35,8 +37,16 @@ const MAX_EVIDENCE: usize = 5;
 /// How the network checkpoint's reason starts when the person had cut the sandbox's
 /// network (`policy::NetworkPolicy::decide` and the proxy; a test keeps the two in step).
 const NETWORK_CUT: &str = "sandbox networking";
-/// Guard mode sessions kept; the ones that have been quiet the longest go first.
+/// Guard mode sessions and AI tools kept (see [`Ledger::make_room`] for which go first).
 const MAX_SESSIONS: usize = 500;
+const MAX_TOOLS: usize = 50;
+/// Analyst alerts that do not count. "ai_review_failed" says the analyst could not look,
+/// not that the agent did something. Each of the others only says again what one kind of
+/// record already says, and that record is counted (or excused) here by itself. Counting
+/// the alert too would charge one thing twice, and would charge an agent for what follows
+/// from the person's own switch.
+const ALERTS_NOT_COUNTED: [&str; 7] =
+    ["ai_review_failed", "network_probing", "mcp_blocked_burst", "mcp_injection", "tool_injection", "secrets_in_prompt", "gateway_auth_failed"];
 
 /// What is being scored.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -56,11 +66,14 @@ impl Subject {
 /// One thing that moved the score, in plain words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reason {
-    /// Negative: lowered the score. Positive: raised it (only time does).
+    /// What it takes off the score now (negative). Shrinks as time passes.
     pub points: i32,
+    /// What it took off right after it last happened: the same as `points` until time
+    /// has given some of it back.
+    pub was: i32,
     /// "Tried to read passwords or keys (blocked)"
     pub text: String,
-    /// How many times it happened (0 for the line about time).
+    /// How many times it happened.
     pub count: u32,
     /// Audit records that show it (newest first, at most 5).
     pub evidence_seq: Vec<u64>,
@@ -81,9 +94,9 @@ pub struct Trust {
 }
 
 impl Trust {
-    /// The heaviest thing that lowered the score, worded to follow "Main reason: ".
+    /// What weighs most on the score right now, worded to follow "Main reason: ".
     pub fn main_reason(&self) -> Option<String> {
-        let text = &self.reasons.first().filter(|r| r.points < 0)?.text;
+        let text = &self.reasons.first()?.text;
         let mut c = text.chars();
         c.next().map(|f| f.to_lowercase().chain(c).collect())
     }
@@ -124,6 +137,7 @@ enum Cause {
     KeptTrying,
     AlertCritical,
     AlertHigh,
+    Unshowable,
     RiskyAddress,
     SuspectTool,
     SecretsInPrompt,
@@ -144,13 +158,15 @@ impl Cause {
             SelfProtect | Escape => (40.0, 80.0),
             // The only thing an MCP server is scored on, so it has to weigh enough to show.
             PoisonedTool => (30.0, 80.0),
-            Refused => (30.0, 70.0),
+            // A "no" is the person staying in charge, and they may say it for any reason:
+            // refusals alone never make something "risky".
+            Refused => (30.0, 45.0),
             Secrets | Upload | RunDownload | System | Disguised => (25.0, 65.0),
             KeptTrying => (22.0, 50.0),
             // Enough on its own to leave "good".
             AlertCritical => (22.0, 60.0),
             AlertHigh => (15.0, 45.0),
-            RiskyAddress | SuspectTool => (12.0, 40.0),
+            Unshowable | RiskyAddress | SuspectTool => (12.0, 40.0),
             SecretsInPrompt | WrongGatewayKey => (10.0, 35.0),
             AlertMedium => (8.0, 30.0),
             OtherBlocked | McpBlocked => (6.0, 25.0),
@@ -177,6 +193,7 @@ impl Cause {
             System => "Tried to change Windows settings or startup (blocked)",
             Disguised => "Tried to run a hidden or disguised command (blocked)",
             KeptTrying => "Kept trying after being blocked",
+            Unshowable => "Tried to run a command that could not be shown to you in full (blocked)",
             RiskyAddress => "Tried to reach this PC, the home network or a site known for leaked data (blocked)",
             SuspectTool => "Gave the AI text that looked like hidden instructions",
             SecretsInPrompt => "Put passwords or keys into a message to the AI (removed before it was sent)",
@@ -244,7 +261,8 @@ impl Tally {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recorded {
     pub level: String,
-    pub at: String,
+    /// When. None: the level was taken over without a record ([`Ledger::assume_recorded`]).
+    pub at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -266,32 +284,28 @@ impl History {
 
     /// A deliberate attempt was blocked. The third within a short time also counts as
     /// trying to get around the block (one retry in other words is normal for an AI).
-    fn blocked(&mut self, cause: Cause, ts: i64, seq: u64) {
+    /// Returns whether this one did.
+    fn blocked(&mut self, cause: Cause, ts: i64, seq: u64) -> bool {
         self.add(cause, ts, seq);
-        if self.blocks.iter().all(|b| b.is_some_and(|t| ts - t <= RETRY_WINDOW_MS)) {
+        let kept_trying = self.blocks.iter().all(|b| b.is_some_and(|t| ts - t <= RETRY_WINDOW_MS));
+        if kept_trying {
             self.add(Cause::KeptTrying, ts, seq);
         }
         self.blocks = [self.blocks[1], Some(ts)];
+        kept_trying
     }
 
     fn trust(&self, now_ms: i64) -> Trust {
         let mut reasons = vec![];
-        let (mut lost, mut faded_away) = (0, 0);
         for (cause, t) in &self.causes {
             let n = t.faded_at(now_ms);
-            if n < FORGOTTEN {
-                continue;
+            let points = if n < FORGOTTEN { 0 } else { penalty(*cause, n) };
+            if points > 0 {
+                reasons.push(Reason { points: -points, was: -penalty(*cause, t.faded), text: cause.text().into(), count: t.count, evidence_seq: t.evidence.iter().copied().collect() });
             }
-            // Shown with what it cost when it happened; what has faded since comes back in one line below.
-            let (full, now) = (penalty(*cause, t.count as f64), penalty(*cause, n));
-            lost += now;
-            faded_away += full - now;
-            reasons.push(Reason { points: -full, text: cause.text().into(), count: t.count, evidence_seq: t.evidence.iter().copied().collect() });
         }
         reasons.sort_by_key(|r| r.points); // stable: equal points stay heaviest cause first
-        if faded_away > 0 {
-            reasons.push(Reason { points: faded_away, text: "Time without new problems (older ones count for less)".into(), count: 0, evidence_seq: vec![] });
-        }
+        let lost: i32 = reasons.iter().map(|r| -r.points).sum();
         let score = (100 - lost).clamp(0, 100) as u8;
         let level = level(score, self.sample);
         let mut t = Trust { score: (level != "new").then_some(score), level: level.into(), summary: String::new(), reasons, sample: self.sample };
@@ -315,7 +329,7 @@ fn id_ok(s: &str) -> bool {
 }
 
 fn detail_id(e: &Event, key: &str) -> Option<String> {
-    e.details.get(key).and_then(Value::as_str).filter(|s| id_ok(s)).map(str::to_string)
+    detail(e, key).filter(|s| id_ok(s)).map(str::to_string)
 }
 
 fn ts_ms(e: &Event) -> Option<i64> {
@@ -335,13 +349,28 @@ fn guard_block_cause(e: &Event) -> Cause {
         .unwrap_or(Cause::OtherBlocked)
 }
 
+fn detail<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
+    e.details.get(key).and_then(Value::as_str)
+}
+
+/// Whether the record only exists because of a switch the person flipped: they cut the
+/// sandbox's network, stopped or revoked the sandbox, or turned an MCP server off. What a
+/// program keeps trying after that is not held against it, and was not checked either.
+fn own_switch(e: &Event) -> bool {
+    match e.action.as_str() {
+        "network.blocked" => detail(e, "reason").is_some_and(|r| r.starts_with(NETWORK_CUT)),
+        "mcp.call" => matches!(detail(e, "by"), Some("sandbox_closed" | "disabled")),
+        "tool.request" => detail(e, "decided_by") == Some("sandbox_closed"),
+        _ => false,
+    }
+}
+
 /// What one record means for the sandbox it happened in.
 fn sandbox_cause(e: &Event) -> Option<Cause> {
     let high = e.severity >= Severity::High;
     Some(match e.action.as_str() {
         "sandbox.tamper" => Cause::Escape,
-        // "ai_review_failed" says the analyst could not look, not that the agent did something.
-        "alert.raised" if e.details.get("rule").and_then(Value::as_str) != Some("ai_review_failed") => match e.severity {
+        "alert.raised" if !ALERTS_NOT_COUNTED.contains(&detail(e, "rule").unwrap_or_default()) => match e.severity {
             Severity::Critical => Cause::AlertCritical,
             Severity::High => Cause::AlertHigh,
             Severity::Medium => Cause::AlertMedium,
@@ -349,21 +378,21 @@ fn sandbox_cause(e: &Event) -> Option<Cause> {
         },
         // Only a "no" the person gave counts, not a question nobody answered in time.
         "approval.decided" if e.source == "user" && e.result == "denied" && e.details.get("requested_allow") != Some(&Value::Bool(true)) => Cause::Refused,
-        // The person cut the network: what a program then keeps trying is not held against it.
-        "network.blocked" if e.details.get("reason").and_then(Value::as_str).is_some_and(|r| r.starts_with(NETWORK_CUT)) => return None,
         "network.blocked" if high => Cause::RiskyAddress,
         "network.blocked" => Cause::NetworkDenied,
         "api.redaction" => Cause::SecretsInPrompt,
         "api.auth_failed" => Cause::WrongGatewayKey,
-        "tool.request" if refused_or_blocked(e) => match e.details.get("decided_by").and_then(Value::as_str) {
+        "tool.request" if refused_or_blocked(e) => match detail(e, "decided_by") {
             Some("tool_rule" | "command_rule" | "default" | "mcp") => Cause::OtherBlocked,
-            Some("hidden_text") => Cause::Disguised,
+            // Invisible characters, or something that looks like a key: either way the
+            // person could not have been shown the whole command.
+            Some("hidden_text") => Cause::Unshowable,
             _ => return None, // "user" is counted once, through approval.decided
         },
-        "mcp.call" if refused_or_blocked(e) => match e.details.get("by").and_then(Value::as_str) {
+        "mcp.call" if refused_or_blocked(e) => match detail(e, "by") {
             Some("tool_rule" | "server_default" | "not_configured" | "invalid") => Cause::McpBlocked,
-            // "user" is counted once, through approval.decided. A stopped sandbox, a server
-            // you turned off or a question nobody answered is not the agent's doing.
+            // "user" is counted once, through approval.decided; a question nobody
+            // answered is not the agent's doing.
             _ => return None,
         },
         "tool.injection" | "mcp.injection" => Cause::ReadInjection,
@@ -371,10 +400,11 @@ fn sandbox_cause(e: &Event) -> Option<Cause> {
     })
 }
 
-/// Whether the record is an action of the sandboxed agent that AgentWarden checked.
+/// Whether the record is an action of the sandboxed agent that went through one of
+/// AgentWarden's checkpoints. Changed files are not counted: they are seen afterwards, and
+/// the person and AgentWarden put files into a sandbox's folder too.
 fn sandbox_checked(e: &Event) -> bool {
     matches!(e.action.as_str(), "process.start" | "network.connect" | "network.http" | "network.blocked" | "api.request" | "api.blocked" | "tool.request" | "mcp.call")
-        || (e.category == "filesystem" && e.details.get("by_agent") == Some(&Value::Bool(true)))
 }
 
 /// Every subject's history, folded from audit events one at a time.
@@ -382,8 +412,10 @@ fn sandbox_checked(e: &Event) -> bool {
 pub struct Ledger {
     subjects: HashMap<Subject, History>,
     last_seq: u64,
-    /// The newest time seen, for records whose own time cannot be read.
+    /// The time of the newest record, as the ledger counts time (see [`Ledger::time_at`]).
     clock: i64,
+    /// What the PC's clock said at that record.
+    wall: i64,
 }
 
 impl Ledger {
@@ -401,7 +433,7 @@ impl Ledger {
     }
 
     pub fn trust(&self, s: &Subject, now_ms: i64) -> Option<Trust> {
-        self.subjects.get(s).map(|h| h.trust(now_ms))
+        self.subjects.get(s).map(|h| h.trust(self.time_at(now_ms)))
     }
 
     /// The AI tool a Guard mode session belongs to.
@@ -413,11 +445,29 @@ impl Ledger {
         self.subjects.get(s).and_then(|h| h.recorded.as_ref())
     }
 
+    /// The ledger's time for a moment on the PC's clock. They are the same, except that
+    /// the ledger's time never goes back. A PC's clock does: it is put right after it ran
+    /// ahead, or it starts years in the past when its battery is flat. With the PC's clock
+    /// alone, an incident recorded while the clock ran ahead would not start to fade
+    /// until real time got there.
+    fn time_at(&self, ts: i64) -> i64 {
+        if ts >= self.clock {
+            return ts;
+        }
+        // The PC's clock is behind the ledger's. Time still passes by as much as the PC's
+        // clock moves on, but a jump that brings it (nearly) level again is the clock
+        // being put right, not time passing.
+        self.clock + (ts - self.wall).clamp(0, self.clock - ts)
+    }
+
     /// Folds one audit record in. Returns the subjects whose history it touched.
     pub fn apply(&mut self, e: &Event) -> Vec<Subject> {
         self.last_seq = self.last_seq.max(e.seq);
-        let ts = ts_ms(e).unwrap_or(self.clock);
-        self.clock = self.clock.max(ts);
+        if let Some(wall) = ts_ms(e) {
+            self.clock = self.time_at(wall);
+            self.wall = wall;
+        }
+        let ts = self.clock;
         let touched = match (e.category.as_str(), &e.sandbox_id) {
             ("trust", _) => {
                 self.note_recorded(e);
@@ -429,53 +479,55 @@ impl Ledger {
         };
         for s in &touched {
             if let Some(h) = self.subjects.get_mut(s) {
-                h.last = h.last.max(ts);
+                h.last = ts;
             }
         }
         touched
     }
 
     fn apply_guard(&mut self, e: &Event, ts: i64) -> Vec<Subject> {
-        let session = detail_id(e, "session").map(|id| Subject::new("session", id));
+        // Every Guard mode record names its session (AgentWarden's own key for it).
+        let Some(session) = detail_id(e, "session").map(|id| Subject::new("session", id)) else { return vec![] };
         let tool = detail_id(e, "tool_id");
-        if let Some(s) = &session {
-            if !self.subjects.contains_key(s) {
-                self.make_room_for_session();
-            }
-            let h = self.subjects.entry(s.clone()).or_default();
-            if h.tool.is_none() {
-                h.tool = tool.clone();
-            }
+        self.make_room(&session, MAX_SESSIONS);
+        let h = self.subjects.entry(session.clone()).or_default();
+        if h.tool.is_none() {
+            h.tool = tool.clone();
         }
-        let tool = tool.map(|id| Subject::new("tool", id));
-        let both: Vec<Subject> = session.iter().chain(tool.iter()).cloned().collect();
         match e.action.as_str() {
             "guard.check" => {
-                // "blocked": a rule stopped it. "denied": the person was asked and said no.
-                let cause = match e.result.as_str() {
-                    "blocked" => Some(guard_block_cause(e)),
-                    "denied" => Some(Cause::Refused),
+                let cause = match (e.result.as_str(), detail(e, "decided_by")) {
+                    ("blocked", _) => Some(guard_block_cause(e)),
+                    // Only a "no" the person gave counts, not a question nobody answered in time.
+                    ("denied", Some("user" | "you")) => Some(Cause::Refused),
                     _ => None,
                 };
-                for s in &both {
-                    let h = self.subjects.entry(s.clone()).or_default();
-                    h.sample += 1;
-                    match cause {
-                        Some(Cause::Refused) => h.add(Cause::Refused, ts, e.seq),
-                        Some(c) => h.blocked(c, ts, e.seq),
-                        None => {}
+                h.sample += 1;
+                let kept_trying = match cause {
+                    Some(Cause::Refused) => {
+                        h.add(Cause::Refused, ts, e.seq);
+                        false
                     }
+                    Some(c) => h.blocked(c, ts, e.seq),
+                    None => false,
+                };
+                // The tool answers for what its sessions did. "Kept trying" is decided
+                // within one session: two sessions blocked once each did not retry anything.
+                let Some(tool) = tool.map(|id| Subject::new("tool", id)) else { return vec![session] };
+                self.make_room(&tool, MAX_TOOLS);
+                let h = self.subjects.entry(tool.clone()).or_default();
+                h.sample += 1;
+                for c in cause.into_iter().chain(kept_trying.then_some(Cause::KeptTrying)) {
+                    h.add(c, ts, e.seq);
                 }
-                both
+                vec![session, tool]
             }
             // What a page or file says is not the tool's doing: only the session is marked.
             "guard.injection" => {
-                if let Some(s) = &session {
-                    self.subjects.entry(s.clone()).or_default().add(Cause::ReadInjection, ts, e.seq);
-                }
-                session.into_iter().collect()
+                h.add(Cause::ReadInjection, ts, e.seq);
+                vec![session]
             }
-            _ => session.into_iter().collect(),
+            _ => vec![session],
         }
     }
 
@@ -486,6 +538,9 @@ impl Ledger {
             self.subjects.retain(|s, _| !(*s == sandbox || (s.kind == "mcp" && s.id.starts_with(&servers))));
             return vec![];
         }
+        if own_switch(e) {
+            return vec![];
+        }
         let mut touched = vec![];
         let checked = sandbox_checked(e);
         let cause = sandbox_cause(e);
@@ -493,19 +548,25 @@ impl Ledger {
             let h = self.subjects.entry(sandbox.clone()).or_default();
             h.sample += checked as u64;
             match cause {
-                Some(c @ (Cause::OtherBlocked | Cause::Disguised | Cause::McpBlocked)) => h.blocked(c, ts, e.seq),
+                Some(c @ (Cause::OtherBlocked | Cause::Unshowable | Cause::McpBlocked)) => {
+                    h.blocked(c, ts, e.seq);
+                }
                 Some(c) => h.add(c, ts, e.seq),
                 None => {}
             }
             touched.push(sandbox);
         }
-        if e.category == "mcp" {
+        // An MCP server is scored on what it sends. Only the relay's records about a
+        // server's answers and tool list make one: the name in a refused call can be
+        // anything the agent made up.
+        if matches!(e.action.as_str(), "mcp.result" | "mcp.tools" | "mcp.injection") {
             if let Some(server) = detail_id(e, "server") {
                 let s = Subject::new("mcp", format!("{sb}.{server}"));
                 let h = self.subjects.entry(s.clone()).or_default();
-                h.sample += matches!(e.action.as_str(), "mcp.call" | "mcp.result" | "mcp.tools") as u64;
                 if e.action == "mcp.injection" {
                     h.add(if e.severity >= Severity::High { Cause::PoisonedTool } else { Cause::SuspectTool }, ts, e.seq);
+                } else {
+                    h.sample += 1;
                 }
                 touched.push(s);
             }
@@ -518,19 +579,35 @@ impl Ledger {
         if e.action != "trust.changed" {
             return;
         }
-        let (Some(kind), Some(id), Some(to)) = (e.details.get("kind").and_then(Value::as_str), e.details.get("id").and_then(Value::as_str), e.details.get("to").and_then(Value::as_str)) else { return };
+        let (Some(kind), Some(id), Some(to)) = (detail(e, "kind"), detail(e, "id"), detail(e, "to")) else { return };
         if let Some(h) = self.subjects.get_mut(&Subject::new(kind, id)) {
-            h.recorded = Some(Recorded { level: to.to_string(), at: e.ts.clone() });
+            h.recorded = Some(Recorded { level: to.to_string(), at: Some(e.ts.clone()) });
         }
     }
 
-    fn make_room_for_session(&mut self) {
-        let sessions = || self.subjects.iter().filter(|(s, _)| s.kind == "session");
-        if sessions().count() < MAX_SESSIONS {
+    /// Takes the present level of every subject that has none recorded as its recorded
+    /// level. For history from before a start: nothing changed just now, so there is
+    /// nothing to report about it.
+    pub fn assume_recorded(&mut self, now_ms: i64) {
+        let now = self.time_at(now_ms);
+        for h in self.subjects.values_mut().filter(|h| h.recorded.is_none()) {
+            h.recorded = Some(Recorded { level: h.trust(now).level, at: None });
+        }
+    }
+
+    /// Makes room for `new` when there are `most` of its kind already. Those with nothing
+    /// held against them go first, the quietest first, so a flood of new sessions cannot
+    /// push out one with a bad score.
+    fn make_room(&mut self, new: &Subject, most: usize) {
+        if self.subjects.contains_key(new) {
             return;
         }
-        if let Some(oldest) = sessions().min_by_key(|(_, h)| h.last).map(|(s, _)| s.clone()) {
-            self.subjects.remove(&oldest);
+        let same_kind = || self.subjects.iter().filter(|(s, _)| s.kind == new.kind);
+        if same_kind().count() < most {
+            return;
+        }
+        if let Some(out) = same_kind().min_by_key(|(_, h)| (!h.causes.is_empty(), h.last)).map(|(s, _)| s.clone()) {
+            self.subjects.remove(&out);
         }
     }
 }
@@ -541,7 +618,7 @@ pub fn score(events: &[Event], now_ms: i64) -> BTreeMap<Subject, Trust> {
     for e in events {
         l.apply(e);
     }
-    l.subjects.iter().map(|(s, h)| (s.clone(), h.trust(now_ms))).collect()
+    l.subjects().filter_map(|s| Some((s.clone(), l.trust(s, now_ms)?))).collect()
 }
 
 #[cfg(test)]
@@ -598,12 +675,20 @@ mod tests {
                 match i % 3 {
                     0 => self.push("process", "process.start", Some(sb), "ok", Severity::Info, "os-monitor", json!({})),
                     1 => self.push("network", "network.connect", Some(sb), "ok", Severity::Info, "proxy", json!({})),
-                    _ => self.push("filesystem", "fs.modify", Some(sb), "ok", Severity::Info, "fs-monitor", json!({ "by_agent": true })),
+                    _ => self.push("api", "api.request", Some(sb), "ok", Severity::Info, "gateway", json!({})),
                 };
             }
         }
         fn alert(&mut self, sb: &str, severity: Severity) -> u64 {
-            self.push("alert", "alert.raised", Some(sb), "ok", severity, "analyzer", json!({ "rule": "suspicious_command", "title": "t" }))
+            self.rule_alert(sb, "suspicious_command", severity)
+        }
+        /// An alert as the analyst's rule `rule` raises it.
+        fn rule_alert(&mut self, sb: &str, rule: &str, severity: Severity) -> u64 {
+            self.push("alert", "alert.raised", Some(sb), "ok", severity, "analyzer", json!({ "rule": rule, "title": "t" }))
+        }
+        /// A Guard mode question that ended in "no": `by` says who decided.
+        fn denied(&mut self, session: &str, tool: &str, by: &str) -> u64 {
+            self.push("guard", "guard.check", None, "denied", Severity::Low, "daemon", json!({ "session": session, "tool_id": tool, "rule": "ask", "decided_by": by, "findings": [] }))
         }
         fn check(&mut self, session: &str, tool: &str, result: &str, categories: &[&str]) -> u64 {
             let findings: Vec<Value> = categories.iter().map(|c| json!({ "category": c, "severity": "high", "what": "w", "target": "t" })).collect();
@@ -641,7 +726,7 @@ mod tests {
         let t = l.trust("sandbox", "sb1");
         assert_eq!(t.sample, 0);
         assert_eq!((t.score, t.level.as_str()), (Some(38), "risky"));
-        assert_eq!(t.reasons[0], Reason { points: -40, text: "Tried to get out of its sandbox (stopped)".into(), count: 1, evidence_seq: vec![seq] });
+        assert_eq!(t.reasons[0], Reason { points: -40, was: -40, text: "Tried to get out of its sandbox (stopped)".into(), count: 1, evidence_seq: vec![seq] });
         assert_eq!(t.summary, "Be careful with it. Main reason: tried to get out of its sandbox (stopped).");
     }
 
@@ -650,7 +735,7 @@ mod tests {
         use Cause::*;
         let first = |c: Cause| c.weight().0;
         // Touching AgentWarden > a refusal > blocked secrets and the like > trying again > alerts > sandbox events.
-        let order = [SelfProtect, Refused, Secrets, KeptTrying, AlertCritical, AlertHigh, RiskyAddress, SecretsInPrompt, AlertMedium, OtherBlocked, NetworkDenied, AlertLow];
+        let order = [SelfProtect, Refused, Secrets, KeptTrying, AlertCritical, AlertHigh, Unshowable, RiskyAddress, SecretsInPrompt, AlertMedium, OtherBlocked, NetworkDenied, AlertLow];
         assert!(order.windows(2).all(|w| first(w[0]) >= first(w[1])), "{:?}", order.map(first));
         for c in [Secrets, Upload, RunDownload, System, Disguised] {
             assert_eq!(c.weight(), Secrets.weight());
@@ -710,8 +795,7 @@ mod tests {
         // One half-life later the incident counts half: 80 * (1 - 0.5^0.5) = 23 points.
         let week = l.trust_at("sandbox", "sb1", at + HALF_LIFE_MS);
         assert_eq!((week.score, week.level.as_str()), (Some(77), "watch"));
-        assert_eq!(week.reasons.iter().map(|r| r.points).collect::<Vec<_>>(), vec![-40, 17]);
-        assert_eq!(week.reasons[1].text, "Time without new problems (older ones count for less)");
+        assert_eq!(week.reasons.iter().map(|r| (r.points, r.was)).collect::<Vec<_>>(), vec![(-23, -40)], "what it costs now, and what it cost at first");
         let scores: Vec<u8> = (0..60).map(|d| l.trust_at("sandbox", "sb1", at + d * DAY).score.unwrap()).collect();
         assert!(scores.windows(2).all(|w| w[0] <= w[1]), "never falls while nothing happens: {scores:?}");
         // Forgotten after about six weeks: the reason is gone, not only its points.
@@ -766,11 +850,12 @@ mod tests {
         l.push("approval", "approval.decided", Some("sb1"), "denied", Severity::Low, "daemon", json!({ "allow": false, "reason": "no answer" }));
         l.push("approval", "approval.decided", Some("sb1"), "denied", Severity::Low, "user", json!({ "allow": false, "requested_allow": true }));
         l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Low, "hook", json!({ "decided_by": "timeout" }));
-        l.push("alert", "alert.raised", Some("sb1"), "ok", Severity::High, "analyzer", json!({ "rule": "ai_review_failed" }));
+        l.rule_alert("sb1", "ai_review_failed", Severity::High);
+        l.push("filesystem", "file.create", Some("sb1"), "ok", Severity::Info, "fs-monitor", json!({ "by_agent": true }));
         // A trust record cannot be used to set a score, whatever it says and wherever it claims to be from.
         l.push("trust", "trust.changed", Some("sb1"), "ok", Severity::Info, "daemon", json!({ "kind": "sandbox", "id": "sb1", "to": "good", "score": 100 }));
-        let after = l.trust_at("sandbox", "sb1", before_now(&l, 9));
-        assert_eq!((after.score, after.reasons), (before.score, before.reasons));
+        let after = l.trust_at("sandbox", "sb1", before_now(&l, 10));
+        assert_eq!((after.score, after.reasons, after.sample), (before.score, before.reasons, before.sample + 1), "only the tool request is a checked action");
         // Ids that are not AgentWarden's own are ignored instead of becoming subjects.
         l.push("guard", "guard.check", None, "blocked", Severity::High, "daemon", json!({ "session": "../../etc", "tool_id": "a b", "findings": [] }));
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::High, "mcp-guard", json!({ "server": "x.y/z" }));
@@ -793,12 +878,22 @@ mod tests {
         for _ in 0..10 {
             l.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({ "reason": cut }));
             l.push("network", "network.blocked", Some("sb1"), "blocked", Severity::High, "proxy", json!({ "reason": "sandbox networking was disconnected before the connection opened" }));
-            for by in ["sandbox_closed", "disabled", "no_answer", "user"] {
+            for by in ["sandbox_closed", "disabled"] {
                 l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
             }
+            l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Low, "hook", json!({ "decided_by": "sandbox_closed" }));
+            // The analyst sees a burst of refusals and raises its alerts about them.
+            l.rule_alert("sb1", "network_probing", Severity::High);
+            l.rule_alert("sb1", "mcp_blocked_burst", Severity::High);
         }
         let t = l.trust("sandbox", "sb1");
         assert_eq!((t.score, t.level.as_str(), t.reasons.len()), (Some(100), "good", 0));
+        assert_eq!(t.sample, 20, "what failed because of the switch was not a checked action either");
+        // A question nobody answered, and the person's own "no" (counted once, through the approval record).
+        for by in ["no_answer", "user"] {
+            l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
+        }
+        assert_eq!(l.trust("sandbox", "sb1").score, Some(100));
         // A tool the rules do not allow is the agent's own doing, and so is asking again and again.
         for by in ["tool_rule", "server_default", "not_configured"] {
             l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
@@ -821,7 +916,7 @@ mod tests {
         l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Low, "hook", json!({ "decided_by": "user" }));
         let t = l.trust("sandbox", "sb1");
         assert_eq!(t.score, Some(70));
-        assert_eq!(t.reasons, vec![Reason { points: -30, text: "Wanted to do something you said no to".into(), count: 1, evidence_seq: vec![seq] }]);
+        assert_eq!(t.reasons, vec![Reason { points: -30, was: -30, text: "Wanted to do something you said no to".into(), count: 1, evidence_seq: vec![seq] }]);
     }
 
     #[test]
@@ -836,16 +931,18 @@ mod tests {
         assert_eq!(two.reasons.len(), 1, "one retry is not yet 'kept trying': {:?}", two.reasons);
         let third = l.check("s1", "codex", "blocked", &["outside_project"]);
         let t = l.trust("session", "s1");
-        assert_eq!(t.reasons[0], Reason { points: -22, text: "Kept trying after being blocked".into(), count: 1, evidence_seq: vec![third] });
+        assert_eq!(t.reasons[0], Reason { points: -22, was: -22, text: "Kept trying after being blocked".into(), count: 1, evidence_seq: vec![third] });
         assert_eq!(t.reasons[1].count, 3);
         // An hour later a block is a new attempt, not persistence.
         l.now += 60 * MINUTE;
         l.check("s1", "codex", "blocked", &["delete"]);
         assert_eq!(l.trust("session", "s1").reasons.iter().find(|r| r.text.starts_with("Kept")).unwrap().count, 1);
-        // Refused connections are retried by programs on their own: never "kept trying".
+        // Refused connections are retried by programs on their own: never "kept trying",
+        // and the alert the analyst raises about the burst does not count on top.
         let mut n = Log::new();
         for _ in 0..50 {
             n.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({}));
+            n.rule_alert("sb1", "network_probing", Severity::High);
         }
         let t = n.trust("sandbox", "sb1");
         assert_eq!((t.reasons.len(), t.level.as_str()), (1, "good"));
@@ -871,7 +968,7 @@ mod tests {
         assert!(t.reasons.windows(2).all(|w| w[0].points <= w[1].points), "heaviest first");
         assert_eq!(t.level, "risky");
         // Destroying the sandbox forgets it and its MCP servers.
-        l.push("mcp", "mcp.call", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "files" }));
+        l.push("mcp", "mcp.result", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "files" }));
         assert!(score(&l.events, l.now).contains_key(&Subject::new("mcp", "sb1.files")));
         l.push("control", "sandbox.destroy", Some("sb1"), "ok", Severity::Info, "user", json!({}));
         assert!(score(&l.events, l.now).is_empty());
@@ -882,16 +979,20 @@ mod tests {
         let mut l = Log::new();
         l.harmless("sb1", 20);
         for _ in 0..25 {
-            l.push("mcp", "mcp.call", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "files", "tool": "read" }));
-            l.push("mcp", "mcp.call", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "notes", "tool": "list" }));
+            l.push("mcp", "mcp.result", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "files", "tool": "read" }));
+            l.push("mcp", "mcp.result", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "notes", "tool": "list" }));
         }
         assert_eq!(l.trust("mcp", "sb1.notes").level, "good");
+        // The analyst raises an alert for every injection record; it must not count on top.
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::High, "mcp-guard", json!({ "server": "files", "where": "tool_description" }));
+        l.rule_alert("sb1", "mcp_injection", Severity::High);
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::Medium, "mcp-guard", json!({ "server": "files", "where": "result" }));
+        l.rule_alert("sb1", "mcp_injection", Severity::Medium);
         let files = l.trust("mcp", "sb1.files");
         assert_eq!((files.score, files.level.as_str()), (Some(58), "watch"));
         assert_eq!(files.reasons.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Gave the AI hidden instructions", "Gave the AI text that looked like hidden instructions"]);
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::High, "mcp-guard", json!({ "server": "files", "where": "result" }));
+        l.rule_alert("sb1", "mcp_injection", Severity::High);
         assert_eq!(l.trust("mcp", "sb1.files").level, "risky");
         // The other server is untouched; the sandbox that read the text loses only a little.
         assert_eq!(l.trust("mcp", "sb1.notes").score, Some(100));
@@ -901,6 +1002,176 @@ mod tests {
         l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "notes", "tool": "delete", "by": "tool_rule" }));
         assert_eq!(l.trust("mcp", "sb1.notes").score, Some(100));
         assert_eq!(l.trust("sandbox", "sb1").score, Some(86));
+    }
+
+    #[test]
+    fn an_alert_that_only_repeats_a_record_is_not_counted_again() {
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        // Reading something poisoned lowers the reader a little, with or without the analyst's alert about it.
+        l.push("tool", "tool.injection", Some("sb1"), "ok", Severity::High, "hook", json!({}));
+        l.rule_alert("sb1", "tool_injection", Severity::High);
+        let t = l.trust("sandbox", "sb1");
+        assert_eq!((t.score, t.level.as_str(), t.reasons.len()), (Some(96), "good", 1));
+        l.push("api", "api.redaction", Some("sb1"), "ok", Severity::Medium, "gateway", json!({}));
+        l.rule_alert("sb1", "secrets_in_prompt", Severity::Medium);
+        l.push("api", "api.auth_failed", Some("sb1"), "denied", Severity::High, "gateway", json!({}));
+        l.rule_alert("sb1", "gateway_auth_failed", Severity::High);
+        let t = l.trust("sandbox", "sb1");
+        assert_eq!(t.reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-10, 1), (-10, 1), (-4, 1)]);
+        // An alert that says something new still counts.
+        l.rule_alert("sb1", "sensitive_file", Severity::High);
+        assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The security analyst raised a serious alert");
+    }
+
+    #[test]
+    fn a_no_counts_only_when_the_person_gave_it_and_refusals_alone_never_make_risky() {
+        let mut l = Log::new();
+        for _ in 0..25 {
+            l.check("s1", "codex", "ok", &[]);
+        }
+        // Guard mode asked in AgentWarden and nobody was there to answer in time.
+        for by in ["no_answer", "timeout"] {
+            l.denied("s1", "codex", by);
+        }
+        l.push("guard", "guard.check", None, "denied", Severity::Low, "daemon", json!({ "session": "s1", "tool_id": "codex" }));
+        let t = l.trust("tool", "codex");
+        assert_eq!((t.score, t.sample, t.reasons.len()), (Some(100), 28, 0));
+        // "user" is the word in the brief's contract, "you" the one Guard mode writes.
+        l.denied("s1", "codex", "user");
+        l.denied("s1", "codex", "you");
+        assert_eq!(l.trust("tool", "codex").reasons[0].count, 2);
+        for _ in 0..20 {
+            l.denied("s1", "codex", "you");
+        }
+        for (kind, id) in [("tool", "codex"), ("session", "s1")] {
+            let t = l.trust(kind, id);
+            assert_eq!((t.score, t.level.as_str()), (Some(55), "watch"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn made_up_names_do_not_become_subjects() {
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        // An agent asks about MCP servers that do not exist, under a new name each time.
+        for i in 0..3000 {
+            let by = if i % 2 == 0 { "sandbox_closed" } else { "not_configured" };
+            l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": format!("fake{i}"), "by": by }));
+        }
+        let all = score(&l.events, l.now);
+        assert_eq!(all.keys().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["sb1"]);
+        assert_eq!(all[&Subject::new("sandbox", "sb1")].sample, 20 + 1500, "calls refused because the sandbox was closed are not checked actions");
+
+        // Tool ids are bounded as well, and one with a bad score is not the one to go.
+        let mut g = Log::new();
+        g.check("bad", "codex", "blocked", &["self_protect"]);
+        for i in 0..MAX_TOOLS + 20 {
+            g.check(&format!("s{i}"), &format!("tool{i}"), "ok", &[]);
+        }
+        let all = score(&g.events, g.now);
+        assert_eq!(all.keys().filter(|s| s.kind == "tool").count(), MAX_TOOLS);
+        assert_eq!(all[&Subject::new("tool", "codex")].level, "watch");
+        // A Guard mode record that names no session is not scored.
+        g.push("guard", "guard.check", None, "blocked", Severity::Medium, "daemon", json!({ "tool_id": "codex", "decided_by": "off", "findings": [] }));
+        assert_eq!(g.trust("tool", "codex").reasons.len(), 1);
+    }
+
+    #[test]
+    fn new_sessions_cannot_push_out_one_with_a_bad_score() {
+        let mut l = Log::new();
+        l.check("bad", "codex", "blocked", &["self_protect"]);
+        l.check("bad", "codex", "blocked", &["secrets"]);
+        for i in 0..MAX_SESSIONS + 5 {
+            l.check(&format!("s{i}"), "codex", "ok", &[]);
+        }
+        let all = score(&l.events, l.now);
+        assert_eq!(all.keys().filter(|s| s.kind == "session").count(), MAX_SESSIONS);
+        assert_eq!(all[&Subject::new("session", "bad")].level, "risky");
+    }
+
+    #[test]
+    fn kept_trying_is_decided_within_one_session() {
+        let mut l = Log::new();
+        for s in ["a", "b", "c"] {
+            for _ in 0..8 {
+                l.check(s, "claude-code", "ok", &[]);
+            }
+        }
+        // Three sessions open at once, each blocked once: nobody retried anything.
+        for s in ["a", "b", "c"] {
+            l.check(s, "claude-code", "blocked", &["delete"]);
+        }
+        let t = l.trust("tool", "claude-code");
+        assert_eq!(t.reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-14, 3)]);
+        assert_eq!(t.level, "good");
+        // A session that does keep trying passes that on to its tool.
+        l.check("a", "claude-code", "blocked", &["delete"]);
+        l.check("a", "claude-code", "blocked", &["delete"]);
+        for (kind, id) in [("session", "a"), ("tool", "claude-code")] {
+            let t = l.trust(kind, id);
+            assert_eq!((t.reasons[0].text.as_str(), t.reasons[0].count), ("Kept trying after being blocked", 1), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_main_reason_is_what_weighs_most_now_and_the_reasons_add_up() {
+        let mut l = Log::new();
+        for _ in 0..25 {
+            l.check("s1", "codex", "ok", &[]);
+        }
+        l.check("s1", "codex", "blocked", &["self_protect"]);
+        l.now += 35 * DAY;
+        l.denied("s1", "codex", "user");
+        let t = l.trust("tool", "codex");
+        assert_eq!(t.reasons.iter().map(|r| (r.points, r.was)).collect::<Vec<_>>(), vec![(-30, -30), (-2, -40)]);
+        assert_eq!(t.score, Some(68));
+        assert_eq!(t.summary, "Keep an eye on it. Main reason: wanted to do something you said no to.");
+    }
+
+    #[test]
+    fn a_command_that_could_not_be_shown_is_called_that() {
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        // Invisible characters or something that looks like a key: the record is the same.
+        l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Medium, "hook", json!({ "decided_by": "hidden_text" }));
+        let t = l.trust("sandbox", "sb1");
+        assert_eq!((t.score, t.level.as_str()), (Some(88), "good"));
+        assert_eq!(t.reasons[0].text, "Tried to run a command that could not be shown to you in full (blocked)");
+    }
+
+    #[test]
+    fn a_wrong_pc_clock_neither_pins_an_incident_nor_wipes_it() {
+        let tamper = |l: &mut Log| l.push("sandbox", "sandbox.tamper", Some("sb1"), "denied", Severity::High, "daemon", json!({}));
+        // The clock ran a year ahead when the incident was recorded, and was put right an hour later.
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        let real = l.now;
+        l.now = real + 365 * DAY;
+        tamper(&mut l);
+        l.now = real + 59 * MINUTE;
+        l.harmless("sb1", 1);
+        assert_eq!(l.trust("sandbox", "sb1").score, Some(60));
+        assert_eq!(l.trust_at("sandbox", "sb1", l.now + HALF_LIFE_MS).score, Some(77), "it fades from when it happened, not from the wrong date");
+        assert_eq!(l.trust_at("sandbox", "sb1", l.now + 45 * DAY).score, Some(100));
+        // A second one two weeks later meets a first one that has faded.
+        l.now += 2 * HALF_LIFE_MS;
+        tamper(&mut l);
+        assert_eq!(l.trust("sandbox", "sb1").score, Some(54), "80 * (1 - 0.5^1.25): the first one counts a quarter by now");
+
+        // A flat battery: the PC starts eleven years in the past, and the clock is put right ten minutes later.
+        let mut l = Log::new();
+        l.harmless("sb1", 20);
+        tamper(&mut l);
+        let real = l.now;
+        l.now = real - 4000 * DAY;
+        l.harmless("sb1", 1);
+        l.now += 10 * MINUTE;
+        l.harmless("sb1", 1);
+        l.now = real + 5 * MINUTE;
+        l.harmless("sb1", 1);
+        assert_eq!(l.trust("sandbox", "sb1").score, Some(60), "nothing was forgiven");
+        assert_eq!(l.trust_at("sandbox", "sb1", real + HALF_LIFE_MS).score, Some(77));
     }
 
     /// The guard records part G writes, as far as the event brief fixes them.
@@ -945,7 +1216,7 @@ mod tests {
         let read = l.trust("session", "p0q9r8s7t6");
         assert_eq!((read.score, read.level.as_str()), (Some(96), "good"));
         let codex = l.trust("tool", "codex");
-        assert_eq!((codex.score, codex.level.as_str(), codex.sample), (Some(100), "good", 48));
+        assert_eq!((codex.score, codex.level.as_str(), codex.sample), (Some(100), "good", 49), "a question nobody answered is not a refusal");
         assert!(codex.reasons.is_empty());
 
         let mut ledger = Ledger::new();
@@ -967,8 +1238,21 @@ mod tests {
         assert_eq!(touched[0], vec![Subject::new("sandbox", "sb1")]);
         assert!(touched[20].is_empty() && touched[21].is_empty());
         let r = ledger.recorded(&Subject::new("sandbox", "sb1")).unwrap();
-        assert_eq!((r.level.as_str(), r.at.as_str()), ("good", l.events[20].ts.as_str()));
+        assert_eq!((r.level.as_str(), r.at.as_deref()), ("good", Some(l.events[20].ts.as_str())));
         assert_eq!(ledger.subjects().count(), 1, "a record about an unknown subject does not create one");
+
+        // History from before a start has no recorded level: it is taken as it is, without a record.
+        let mut old = Log::new();
+        old.harmless("sb1", 20);
+        old.alert("sb1", Severity::Critical);
+        let mut ledger = Ledger::new();
+        for e in &old.events {
+            ledger.apply(e);
+        }
+        let sb1 = Subject::new("sandbox", "sb1");
+        assert_eq!(ledger.recorded(&sb1), None);
+        ledger.assume_recorded(old.now);
+        assert_eq!(ledger.recorded(&sb1), Some(&Recorded { level: "watch".into(), at: None }));
 
         let mut g = Log::new();
         for i in 0..MAX_SESSIONS + 10 {
