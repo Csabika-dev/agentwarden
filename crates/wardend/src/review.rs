@@ -11,6 +11,7 @@
 //!
 //! Off until the person turns it on (`<data>/review/config.json`), and it needs the local AI
 //! to be on. Guard mode calls [`second_opinion`] when it is about to ask.
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -22,6 +23,7 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::{Action, Assessment, Rule};
 use warden_core::review::{self, addresses_reviewer, describe, time_for_review, Ask, Mode, Opinion, Question, Verdict};
@@ -43,9 +45,13 @@ const EARLIER_ACTIONS: usize = 4;
 const EARLIER_CHARS: usize = 120;
 /// Reviews looked at to say "this is not working".
 const RECENT: usize = 10;
-/// After reviews that ran out of time, none is tried for this long: 30 seconds after the
-/// first, then 2 minutes, then 10. Each one that runs out of time holds up a question.
+/// After two reviews in a row for which the model was too slow, none is tried for this
+/// long: 30 seconds, after the next slow one 2 minutes, then 10. Each of them holds up a
+/// question for nothing.
 const RESTS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+/// After a load of the model that failed, none is started for this long: every try reads
+/// gigabytes from the disk, and a PC that is short of memory now will be in a minute too.
+const LOAD_REST: Duration = Duration::from_secs(600);
 
 /// The sentence on the question when an action carries text for a reviewer.
 #[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
@@ -74,9 +80,15 @@ struct Tally {
     /// Since when more than half of the last reviews gave no answer.
     trouble_since: Option<String>,
     /// The problem recorded last, so that the same one is not recorded for every question.
-    recorded: Option<&'static str>,
+    recorded: Option<(&'static str, Option<String>)>,
+    /// What went wrong when Ollama could last not be asked or could not load the model.
+    ollama_said: Option<String>,
     slow_in_a_row: usize,
+    /// The longest time that was not enough for the model, in this run of slow answers.
+    slow_limit: Duration,
     rest_until: Option<Instant>,
+    /// The last load of the model failed: no new one before this.
+    no_load_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -89,6 +101,12 @@ struct Shared {
 
 /// One per data folder (one in a running daemon; tests have several).
 static ALL: Mutex<Vec<(PathBuf, Arc<Shared>)>> = Mutex::new(Vec::new());
+
+/// Whether the person has Second opinion turned on in this data folder. The local AI asks:
+/// it then keeps the model in memory longer after its own questions too.
+pub(crate) fn is_on(data: &Path) -> bool {
+    ALL.lock().unwrap().iter().any(|(folder, s)| folder == data && s.mode() != Mode::Off)
+}
 
 /// This daemon's state. `start` loads it, so the hook's path only looks it up.
 fn shared(app: &AppRef) -> Arc<Shared> {
@@ -166,8 +184,24 @@ impl Shared {
         lines.split_off(skip)
     }
 
-    fn resting(&self) -> bool {
-        self.tally.lock().unwrap().rest_until.is_some_and(|until| Instant::now() < until)
+    /// Whether a review that may take `limit` is left out because the model was too slow
+    /// lately. One that has more time than was not enough is still tried.
+    fn resting(&self, limit: Duration) -> bool {
+        let t = self.tally.lock().unwrap();
+        limit <= t.slow_limit && t.rest_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Records a problem, unless it is the one recorded last.
+    fn record(&self, app: &AppRef, s: &SessionView, reason: &'static str, detail: Option<String>, more: Value) {
+        let problem = Some((reason, detail.clone()));
+        if std::mem::replace(&mut self.tally.lock().unwrap().recorded, problem.clone()) == problem {
+            return;
+        }
+        let mut details = json!({ "session": s.key, "tool_id": s.tool_id, "reason": reason, "detail": detail });
+        for (k, v) in more.as_object().into_iter().flatten() {
+            details[k] = v.clone();
+        }
+        app.record(Draft::new("review", "review.failed", "daemon").result("error").severity(Severity::Low).details(details));
     }
 
     fn note_result(t: &mut Tally, failed: Option<&'static str>) {
@@ -183,23 +217,41 @@ impl Shared {
         }
     }
 
-    /// No second opinion this time. The same problem again is counted but recorded only once.
-    fn failed(&self, app: &AppRef, s: &SessionView, reason: &'static str, detail: Option<String>, started: Instant) -> Opinion {
-        let record = {
+    /// No second opinion this time. `limit`: how long the review was allowed to take. The
+    /// same problem again is counted but recorded only once.
+    fn failed(&self, app: &AppRef, s: &SessionView, reason: &'static str, detail: Option<String>, started: Instant, limit: Duration) -> Opinion {
+        {
             let mut t = self.tally.lock().unwrap();
             t.without += 1;
             if reason == "too_slow" {
-                t.rest_until = Some(Instant::now() + RESTS[t.slow_in_a_row.min(RESTS.len() - 1)]);
                 t.slow_in_a_row += 1;
+                t.slow_limit = t.slow_limit.max(limit);
+                if let Some(rests) = t.slow_in_a_row.checked_sub(2) {
+                    t.rest_until = Some(Instant::now() + RESTS[rests.min(RESTS.len() - 1)]);
+                }
+            }
+            if reason == "failed" {
+                t.ollama_said = detail.clone();
             }
             Self::note_result(&mut t, Some(reason));
-            t.recorded.replace(reason) != Some(reason)
-        };
-        if record {
-            let details = json!({ "session": s.key, "tool_id": s.tool_id, "reason": reason, "detail": detail, "ms": started.elapsed().as_millis() as u64 });
-            app.record(Draft::new("review", "review.failed", "daemon").result("error").severity(Severity::Low).details(details));
         }
+        self.record(app, s, reason, detail, json!({ "ms": started.elapsed().as_millis() as u64, "limit_ms": limit.as_millis() as u64 }));
         Opinion::None
+    }
+
+    /// Whether a load of the model may be started now.
+    fn may_load(&self) -> bool {
+        self.tally.lock().unwrap().no_load_until.is_none_or(|until| Instant::now() >= until)
+    }
+
+    /// The model could not be loaded for the next question.
+    fn load_failed(&self, app: &AppRef, s: &SessionView, why: String) {
+        {
+            let mut t = self.tally.lock().unwrap();
+            t.no_load_until = Some(Instant::now() + LOAD_REST);
+            t.ollama_said = Some(why.clone());
+        }
+        self.record(app, s, "load_failed", Some(why), json!({}));
     }
 
     fn answered(&self, opinion: &Opinion) {
@@ -210,9 +262,8 @@ impl Shared {
             Opinion::Refuse(_) => t.refused += 1,
             Opinion::None => {}
         }
-        t.slow_in_a_row = 0;
-        t.rest_until = None;
-        t.recorded = None;
+        (t.slow_in_a_row, t.slow_limit, t.rest_until) = (0, Duration::ZERO, None);
+        (t.recorded, t.ollama_said, t.no_load_until) = (None, None, None);
         Self::note_result(&mut t, None);
     }
 }
@@ -229,26 +280,49 @@ fn nonce() -> String {
 /// For Guard mode, when it is about to ask the person about an action: what the local AI
 /// thinks of it.
 ///
-/// `fixed` and `advice` are what Guard mode decided so far (the fixed rules' assessment and
-/// the advisers' reasons). `hook_left` is how long the AI tool's hook can still wait for its
-/// answer; the review takes at most 8 seconds of it and always leaves 10, so with less than
-/// 12 seconds left there is none. A model that is not in memory is never waited for.
+/// `rule` is what Guard mode decided for the action with everything it knows: the fixed
+/// rules, the advisers, a session that read an injection, a tool with a low trust score.
+/// Only `Rule::Ask` gets a second opinion; an allowed action is none of this part's
+/// business, and a blocked one cannot get stricter. `fixed` and `advice` are the reasons
+/// for the question (the fixed rules' assessment and the advisers' opinions), which the
+/// model is told. `hook_left` is how long the AI tool's hook can still wait for its answer;
+/// the review takes at most 8 seconds of it and always leaves 10, so with less than 12
+/// seconds left there is none. A model that is not in memory is never waited for.
 ///
 /// The answer is [`Opinion::None`] (ask as usual), [`Opinion::Note`] (one sentence to show
 /// on the question) or [`Opinion::Refuse`] (do not ask: refuse, show the sentence to the
 /// person and give the AI tool [`REFUSED_FOR_MODEL`]). No answer allows anything.
-/// It is `None` at once for an action that is not about to be asked about.
 #[allow(dead_code)] // called by Guard mode (guard/)
-pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
-    opinion_from(crate::localai::shared(), app, s, a, fixed, advice, hook_left).await
+pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
+    opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left).await
 }
 
-async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
+/// The question about one action, and how many keys and passwords were taken out of it.
+/// None: there is nothing in the action to look at.
+fn question(st: &Shared, s: &SessionView, a: &Action, fixed: &Assessment, advice: &[Advice]) -> Option<(Question, u32)> {
+    let secrets = Cell::new(0);
+    let without = |text: &str| {
+        let mut found = 0;
+        let text = without_secrets(text, &mut found);
+        secrets.set(secrets.get() + found);
+        text
+    };
+    let because: Vec<String> = fixed
+        .findings
+        .iter()
+        .map(|f| format!("{}: {}", serde_json::to_value(f.category).ok().and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default(), f.what))
+        .chain(advice.iter().map(|x| x.reason.clone()))
+        .collect();
+    let expected = crate::localai::expectation(&s.key).map(|e| e.summary);
+    let nonce = nonce();
+    let ask = Ask { nonce: &nonce, action: a, task: s.task.as_deref(), expected: expected.as_deref(), earlier: &st.earlier(&s.key, a), asked_because: &because, without_secrets: &without };
+    Some((Question::new(&ask)?, secrets.get()))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
     let st = shared(app);
     let mode = st.mode();
-    // Only where the person is about to be asked: an allowed action is none of this part's
-    // business, and a blocked one cannot get stricter.
-    let rule = advice.iter().map(|x| x.floor).fold(fixed.rule, Rule::max);
     if mode == Mode::Off || s.origin != Origin::Guard || rule != Rule::Ask {
         return Opinion::None;
     }
@@ -257,49 +331,38 @@ async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &A
         return Opinion::None;
     }
     let started = Instant::now();
-    let Some(limit) = time_for_review(hook_left) else { return st.failed(app, s, "no_time", None, started) };
-    if st.resting() {
-        return st.failed(app, s, "resting", None, started);
+    let Some(limit) = time_for_review(hook_left) else { return st.failed(app, s, "no_time", None, started, Duration::ZERO) };
+    let failed = |reason, detail| st.failed(app, s, reason, detail, started, limit);
+    if st.resting(limit) {
+        return failed("resting", None);
     }
+    let Some((q, secrets)) = question(&st, s, a, fixed, advice) else { return Opinion::None };
 
-    // Everything the model reads has its keys and passwords removed first.
-    let mut secrets = 0;
-    let Some(action) = serde_json::to_value(a).ok().and_then(|mut v| {
-        let mut kinds = Default::default();
-        crate::gateway::redact(&mut v, &mut kinds);
-        secrets += kinds.values().sum::<u32>();
-        serde_json::from_value::<Action>(v).ok()
-    }) else {
-        return Opinion::None;
-    };
-    let task = s.task.as_deref().map(|t| without_secrets(t, &mut secrets));
-    let because: Vec<String> = fixed
-        .findings
-        .iter()
-        .map(|f| format!("{}: {}", serde_json::to_value(f.category).ok().and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default(), f.what))
-        .chain(advice.iter().map(|x| x.reason.clone()))
-        .map(|t| without_secrets(&t, &mut secrets))
-        .collect();
-    let expected = crate::localai::expectation(&s.key).map(|e| e.summary);
-    let nonce = nonce();
-    let ask = Ask { nonce: &nonce, action: &action, task: task.as_deref(), expected: expected.as_deref(), earlier: &st.earlier(&s.key, a), asked_because: &because };
-    let Some(q) = Question::new(&ask) else { return Opinion::None };
-
-    let answer = match tokio::time::timeout(limit, ai.second_question(&ai_cfg.model, &q.system, &q.text, &q.schema)).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(NoAnswer::NotLoaded)) => {
+    // The limit counts from the start: writing the question took some of it.
+    let left = limit.saturating_sub(started.elapsed());
+    let answer = match ai.second_question(&ai_cfg.model, &q.system, &q.text, &q.schema, left).await {
+        Ok(answer) => answer,
+        Err(NoAnswer::NotLoaded) => {
             // Not waited for, but started: the next question then finds the model in memory.
-            let model = ai_cfg.model.clone();
-            tokio::spawn(async move { ai.warm_up(&model).await });
-            return st.failed(app, s, "not_loaded", None, started);
+            let loading = st.may_load();
+            if loading {
+                let (app, s, st, model) = (app.clone(), s.clone(), st.clone(), ai_cfg.model.clone());
+                tokio::spawn(async move {
+                    if let Err(why) = ai.warm_up(&model).await {
+                        st.load_failed(&app, &s, why);
+                    }
+                });
+            }
+            return failed("not_loaded", loading.then(|| "loading".to_string()));
         }
-        Ok(Err(NoAnswer::Busy)) => return st.failed(app, s, "busy", None, started),
-        Ok(Err(NoAnswer::Failed(why))) => return st.failed(app, s, "failed", Some(why), started),
-        Err(_) => return st.failed(app, s, "too_slow", None, started),
+        Err(NoAnswer::Busy) => return failed("busy", None),
+        Err(NoAnswer::TooSlow) => return failed("too_slow", None),
+        Err(NoAnswer::Unusable(why)) => return failed("invalid", Some(why)),
+        Err(NoAnswer::Failed(why)) => return failed("failed", Some(why)),
     };
     let verdict = match q.check(&answer) {
         Ok(v) => v,
-        Err(why) => return st.failed(app, s, "invalid", Some(why.id().to_string()), started),
+        Err(why) => return failed("invalid", Some(why.id().to_string())),
     };
     let opinion = review::opinion(&verdict, mode, q.clipped);
     st.answered(&opinion);
@@ -338,12 +401,21 @@ impl Adviser for Reviewer {
             return None;
         }
         st.remember(&s.key, a);
-        addresses_reviewer(a).then(|| Advice { source: "review", floor: Rule::Ask, reason: ADDRESSED.into(), key: "addressed".into(), evidence_seq: vec![] })
+        addresses_reviewer(a).then(|| Advice { source: "review", floor: Rule::Ask, reason: ADDRESSED.into(), key: addressed_key(a), evidence_seq: vec![] })
     }
 
     fn session_ended(&self, app: &AppRef, s: &SessionView) {
         shared(app).forget(&s.key);
     }
+}
+
+/// What a yes of the person covers: this one action. Another action that talks to a
+/// reviewer later in the session is asked about again.
+#[allow(dead_code)] // used by the fixed check, which Guard mode (guard/) calls
+fn addressed_key(a: &Action) -> String {
+    let text = describe(a).map(|(_, text)| text).unwrap_or_default();
+    let hash: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("addressed:{hash}")
 }
 
 /// Loads the setting and registers the fixed check (see `crate::advise`).
@@ -360,11 +432,20 @@ pub fn routes() -> Router<AppRef> {
 fn plain_reason(reason: &str) -> &'static str {
     match reason {
         "no_time" => "The AI tool leaves too little time for a second opinion before it needs its answer.",
-        "not_loaded" => "The model is usually not in memory when a question comes up. Ollama unloads it 5 minutes after the last second opinion, and loading it again takes too long to wait for.",
-        "busy" => "The local AI is busy with other questions.",
+        "not_loaded" => "The model is usually not in memory when a question comes up. Ollama unloads it 5 minutes after AgentWarden last used it, and loading it again takes too long to wait for.",
+        "busy" => "The local AI is busy with other questions. It answers one at a time.",
         "too_slow" | "resting" => "The model answers too slowly on this PC. A smaller model answers faster.",
-        "invalid" => "The model's answers do not have the form AgentWarden asks for. Another model may do better.",
-        _ => "Ollama does not answer. Check that it is running.",
+        "invalid" => "The model's answers cannot be used: they do not have the form AgentWarden asks for. Another model may do better.",
+        _ => "Ollama could not be asked. Check that it is running.",
+    }
+}
+
+/// The same, with what Ollama itself said where that is the reason.
+fn trouble(t: &Tally, reason: &str) -> String {
+    match (reason, &t.ollama_said) {
+        ("failed", Some(why)) => why.clone(),
+        ("not_loaded", Some(why)) if t.no_load_until.is_some() => format!("Ollama could not load the model. {why}"),
+        _ => plain_reason(reason).to_string(),
     }
 }
 
@@ -375,7 +456,7 @@ fn status_json(app: &AppRef) -> Value {
     let t = st.tally.lock().unwrap();
     let trouble = t.trouble_since.as_ref().map(|since| {
         let reason = t.recent.iter().rev().flatten().next().copied().unwrap_or("failed");
-        json!({ "since": since, "reason": reason, "plain": plain_reason(reason) })
+        json!({ "since": since, "reason": reason, "plain": trouble(&t, reason) })
     });
     json!({
         "mode": st.mode().id(),
