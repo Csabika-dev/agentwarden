@@ -1336,7 +1336,13 @@ fn post_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, event: &str, 
         || resp.get("is_error").and_then(Value::as_bool).unwrap_or(false)
         || resp.get("success").and_then(Value::as_bool) == Some(false)
         || resp.get("interrupted").and_then(Value::as_bool).unwrap_or(false);
-    let (excerpt, redacted) = safe_copy(&Value::String(one_line(&text, 600)), 600, 800);
+    let (excerpt, _) = safe_copy(&Value::String(one_line(&text, 600)), 600, 800);
+    let mut all = String::new();
+    answer_text(&resp, &mut all);
+    // The secrets anywhere in the result, not only in the excerpt: Claude saw all of them,
+    // and the incident report lists them as keys to replace.
+    let mut redacted = BTreeMap::new();
+    crate::gateway::redact(&mut Value::String(all.clone()), &mut redacted);
     let resource = if target.is_empty() { tool.to_string() } else { format!("{tool}: {}", clip(&target, 200)) };
     let tool_use_id = payload.get("tool_use_id").and_then(Value::as_str).map(|s| clip(s, 100));
     app.record(Draft::new("tool", "tool.result", "hook").sandbox(&sb.id).agent("claude-code").resource(resource.clone()).result(if failed { "error" } else { "ok" })
@@ -1345,8 +1351,6 @@ fn post_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, event: &str, 
     if !scanned_tool(tool) {
         return None;
     }
-    let mut all = String::new();
-    answer_text(&resp, &mut all);
     let scan = warden_core::inject::scan_long(&all);
     let sev = scan.severity?;
     let (signals, _) = safe_copy(&json!(scan.signals), 300, 4000);
@@ -1708,6 +1712,20 @@ mod tests {
         let by: Vec<String> = evs.iter().filter(|e| e.action == "tool.request").map(|e| e.details["decided_by"].as_str().unwrap_or("").to_string()).collect();
         assert!(by.contains(&"too_large".to_string()) && by.contains(&"too_long".to_string()) && by.contains(&"hidden_text".to_string()), "{by:?}");
         assert!(!crate::asks::list().iter().any(|a| a["sandbox_id"] == json!(sb.id)), "nothing was put to the user");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn secrets_anywhere_in_a_result_are_counted() {
+        let (app, base) = test_app("secret", None);
+        let sb = test_sandbox(&app, &base, "claude-code");
+        // The key comes after the part of the result kept as an excerpt.
+        let file = format!("{}AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n", "# settings for the invoice tool, see the README\n".repeat(20));
+        post_tool_use(&app, &sb, &json!({ "tool_name": "Read", "tool_input": { "file_path": "C:\\p\\.env" }, "tool_response": { "type": "text", "file": { "content": file } } }), "PostToolUse", false);
+        let evs = app.audit.query(&warden_core::audit::Filter::default());
+        let r = evs.iter().find(|e| e.action == "tool.result").unwrap();
+        assert_eq!(r.details["redacted"]["aws_access_key"], 1, "{}", r.details);
+        assert!(!r.details.to_string().contains("AKIAIOSFODNN7EXAMPLE"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -61,8 +61,14 @@ pub struct Report {
     pub timeline: Vec<Item>,
     /// Less important steps not shown in the timeline.
     pub timeline_omitted: usize,
+    /// The most serious, at most LIST_MAX.
     pub blocked: Vec<Item>,
+    /// Blocked actions in all, repeats counted.
+    pub blocked_total: usize,
+    /// The most serious, at most LIST_MAX.
     pub got_through: Vec<Item>,
+    /// Entries of "got through" in all.
+    pub got_through_total: usize,
     pub changes: Changes,
     pub todo: Vec<Todo>,
     pub keys: Vec<Key>,
@@ -155,6 +161,17 @@ pub struct Row {
     pub summary: String,
 }
 
+/// Which part of the history the events of a report are.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Coverage {
+    /// Earlier runs left out (sandbox, latest run only).
+    pub earlier_runs: usize,
+    /// Program output and look-ups in the period: counted, not passed on.
+    pub output: usize,
+    /// The oldest events of the period, left out because there were too many.
+    pub left_out: usize,
+}
+
 /// What the report knows about the sandbox or session besides its events.
 #[derive(Debug, Clone, Default)]
 pub struct Subject {
@@ -173,10 +190,48 @@ pub struct Subject {
 
 // ===================================================================== reading events
 
-/// The events of one sandbox (`kind` "sandbox") or Guard session ("guard"), oldest first,
-/// from the audit log file. Guard reports also get the pauses of Guard mode (they belong to
-/// no session but change what was stopped).
-fn read_events(path: &std::path::Path, kind: &str, id: &str) -> std::io::Result<Vec<Event>> {
+/// Events that only say what a program printed or looked up: counted, never kept. The report
+/// uses none of them, and an agent can print without limit.
+fn output_only(e: &Event) -> bool {
+    matches!(e.action.as_str(), "terminal.output" | "dns.resolve" | "file.access")
+}
+
+/// Kept before anything else: what the report is mostly about (alerts, injections, blocks,
+/// starts and stops, see `importance`) and events that name a secret the agent saw. An agent
+/// that writes thousands of files must not push these out of the report.
+fn kept_first(e: &Event) -> bool {
+    importance(e).is_some_and(|i| i >= 6) || !redacted_kinds(e).is_empty()
+}
+
+/// Events not kept by `read_events`: in all, and since the latest `sandbox.start`.
+#[derive(Debug, Clone, Copy, Default)]
+struct NotKept {
+    all: usize,
+    run: usize,
+}
+
+impl NotKept {
+    fn add(&mut self, in_run: bool) {
+        self.all += 1;
+        self.run += usize::from(in_run);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Found {
+    /// Oldest first.
+    evs: Vec<Event>,
+    /// Program output and look-ups.
+    output: NotKept,
+    /// The oldest events, beyond `max` of a kind.
+    left_out: NotKept,
+}
+
+/// The events of one sandbox (`kind` "sandbox") or Guard session ("guard") from the audit log
+/// file: at most `max` of those `kept_first` and `max` of the others, the newest of each.
+/// Guard reports also get the pauses of Guard mode (they belong to no session but change what
+/// was stopped).
+fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std::io::Result<Found> {
     let len = std::fs::metadata(path)?.len();
     let file = std::fs::File::open(path)?;
     let needles: Vec<String> = if kind == "sandbox" {
@@ -184,7 +239,9 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str) -> std::io::Result<
     } else {
         vec![format!("\"session\":\"{id}\""), "\"action\":\"guard.paused\"".into(), "\"action\":\"guard.resumed\"".into()]
     };
-    let mut out = std::collections::VecDeque::new();
+    let mut found = Found::default();
+    let (mut first, mut rest) = (std::collections::VecDeque::new(), std::collections::VecDeque::new());
+    let mut last_start = 0;
     let mut r = std::io::BufReader::new(file.take(len));
     let mut line = Vec::new();
     loop {
@@ -202,14 +259,29 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str) -> std::io::Result<
         } else {
             ev.details.get("session").and_then(Value::as_str) == Some(id) || matches!(ev.action.as_str(), "guard.paused" | "guard.resumed")
         };
-        if mine {
-            out.push_back(ev);
-            if out.len() > MAX_EVENTS {
-                out.pop_front();
+        if !mine {
+            continue;
+        }
+        if ev.action == "sandbox.start" {
+            last_start = ev.seq;
+            found.output.run = 0;
+            found.left_out.run = 0;
+        }
+        if output_only(&ev) {
+            found.output.add(true);
+            continue;
+        }
+        let q = if kept_first(&ev) { &mut first } else { &mut rest };
+        q.push_back(ev);
+        if q.len() > max {
+            if let Some(old) = q.pop_front() {
+                found.left_out.add(old.seq > last_start);
             }
         }
     }
-    Ok(out.into())
+    found.evs = first.into_iter().chain(rest).collect();
+    found.evs.sort_by_key(|e| e.seq);
+    Ok(found)
 }
 
 /// The latest run: from the last `sandbox.start` on. Also how many runs came before it.
@@ -295,7 +367,14 @@ fn injection_source(e: &Event) -> String {
         _ => {
             let target = s(d, "target");
             let tool = s(d, "tool");
-            if target.is_empty() { format!("the result of the {tool} tool") } else { format!("{target} (read with the {tool} tool)") }
+            match tool.as_str() {
+                _ if target.is_empty() => format!("the result of the {tool} tool"),
+                "Bash" | "PowerShell" => format!("the output of the command `{target}`"),
+                "Read" => format!("the file {target}"),
+                "WebFetch" => format!("the web page {target}"),
+                "WebSearch" => format!("the search results for {target}"),
+                _ => format!("{target} (read with the {tool} tool)"),
+            }
         }
     }
 }
@@ -351,12 +430,46 @@ fn item(e: &Event, text: String) -> Item {
     Item { seq: e.seq, ts: e.ts.clone(), tone: describe(e).tone.to_string(), text, count: 1, note: String::new() }
 }
 
-/// Adds `it`, or counts it on an entry with the same text.
-fn push_grouped(list: &mut Vec<Item>, it: Item) {
-    match list.iter_mut().find(|x| x.text == it.text) {
-        Some(x) => x.count += 1,
-        None => list.push(it),
+/// A list where an entry with the same text as an earlier one is counted on that one. Looked
+/// up by text, since an agent can make tens of thousands of entries.
+#[derive(Default)]
+struct Grouped {
+    items: Vec<Item>,
+    at: HashMap<String, usize>,
+}
+
+impl Grouped {
+    /// Adds `it`, or counts it on the entry with the same text. True if it was new.
+    fn push(&mut self, it: Item) -> bool {
+        if let Some(&i) = self.at.get(&it.text) {
+            self.items[i].count += 1;
+            return false;
+        }
+        self.at.insert(it.text.clone(), self.items.len());
+        self.items.push(it);
+        true
     }
+}
+
+/// Shortens `list` to its `max` most serious entries (serious, then warnings, then the rest,
+/// earliest first), keeping their order. Many sites reached must not hide an injection.
+fn keep_most_serious(list: &mut Vec<Item>, max: usize) {
+    if list.len() <= max {
+        return;
+    }
+    let rank = |t: &str| match t {
+        "danger" => 0,
+        "warning" => 1,
+        _ => 2,
+    };
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|&i| (rank(&list[i].tone), i));
+    let keep: std::collections::HashSet<usize> = order.into_iter().take(max).collect();
+    let mut i = 0;
+    list.retain(|_| {
+        i += 1;
+        keep.contains(&(i - 1))
+    });
 }
 
 // ===================================================================== secrets
@@ -391,7 +504,7 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
     for e in evs {
         let why: &'static str = match e.action.as_str() {
             "api.redaction" => "The agent put it in a request to the AI service. AgentWarden removed it from that request, but the agent had the key and could have used it in other ways it was allowed to, for example through sites it could reach.",
-            "mcp.result" => "An MCP tool gave it to the agent. AgentWarden removed it from the answer, but the MCP server had it.",
+            "mcp.result" => "It was in an MCP tool's answer. AgentWarden removed it before the agent saw it, but the MCP server that sent it has it.",
             "tool.result" | "tool.request" => "It appeared in a tool call of the agent (a command, a file it read or wrote). AgentWarden hid it in its own records, but the agent saw it.",
             _ => continue,
         };
@@ -434,70 +547,78 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
 // ===================================================================== building
 
 /// Builds the report from the events (oldest first). Pure, apart from the clock.
-pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_runs: usize, changes: Changes, chain: &VerifyReport) -> Report {
+pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Coverage, changes: Changes, chain: &VerifyReport) -> Report {
     let guard = kind == "guard";
+    let earlier_runs = cover.earlier_runs;
     let alerts: Vec<&Event> = evs.iter().filter(|e| e.action == "alert.raised").collect();
     let injections: Vec<&Event> = evs.iter().filter(|e| is_injection(e)).collect();
     let from = evs.first().map(|e| e.ts.clone()).unwrap_or_default();
     let to = evs.last().map(|e| e.ts.clone()).unwrap_or_default();
 
+    // Events the analyst's alerts point at.
+    let evidence: std::collections::HashSet<u64> =
+        alerts.iter().flat_map(|a| a.details.get("evidence_seq").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64)).collect();
+
     // --- timeline
-    let mut scored: Vec<(u8, Item)> = vec![];
-    let mut hosts_seen: Vec<String> = vec![];
+    let mut steps = Grouped::default();
+    let mut scores: Vec<u8> = vec![];
+    let mut hosts_seen: std::collections::HashSet<String> = Default::default();
     for e in evs {
         let Some(score) = importance(e) else { continue };
-        if e.action == "network.connect" {
-            let host = e.network.as_ref().map(|n| n.host.clone()).unwrap_or_default();
-            if hosts_seen.contains(&host) {
-                continue;
-            }
-            hosts_seen.push(host);
+        if e.action == "network.connect" && !hosts_seen.insert(e.network.as_ref().map(|n| n.host.clone()).unwrap_or_default()) {
+            continue;
         }
-        let it = item(e, describe(e).summary);
-        match scored.iter_mut().find(|(_, x)| x.text == it.text) {
-            Some((_, x)) => x.count += 1,
-            None => scored.push((score, it)),
+        if steps.push(item(e, describe(e).summary)) {
+            scores.push(score);
         }
     }
+    let mut timeline = steps.items;
     let mut timeline_omitted = 0;
-    if scored.len() > TIMELINE_MAX {
-        let mut order: Vec<usize> = (0..scored.len()).collect();
-        order.sort_by(|a, b| scored[*b].0.cmp(&scored[*a].0).then(a.cmp(b)));
+    if timeline.len() > TIMELINE_MAX {
+        let mut order: Vec<usize> = (0..timeline.len()).collect();
+        order.sort_by(|a, b| scores[*b].cmp(&scores[*a]).then(a.cmp(b)));
         let keep: std::collections::HashSet<usize> = order.into_iter().take(TIMELINE_MAX).collect();
-        timeline_omitted = scored.len() - TIMELINE_MAX;
-        scored = scored.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, x)| x).collect();
+        timeline_omitted = timeline.len() - TIMELINE_MAX;
+        timeline = timeline.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, x)| x).collect();
     }
-    let timeline: Vec<Item> = scored.into_iter().map(|(_, x)| x).collect();
 
     // --- blocked
-    let mut blocked_list: Vec<Item> = vec![];
+    let mut blocked_list = Grouped::default();
     for e in evs.iter().filter(|e| blocked(e) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
-        push_grouped(&mut blocked_list, item(e, describe(e).summary));
+        blocked_list.push(item(e, describe(e).summary));
     }
     // A program that Windows refused access is a block too.
     for e in evs.iter().filter(|e| e.action == "process.exit" && matches!(e.details.get("exit_code").and_then(Value::as_i64), Some(5) | Some(0xC0000022) | Some(-1073741790))) {
-        push_grouped(&mut blocked_list, item(e, describe(e).summary));
+        blocked_list.push(item(e, describe(e).summary));
     }
+    let mut blocked_list = blocked_list.items;
 
     // --- got through
-    let mut through: Vec<Item> = vec![];
-    let mut net: Vec<(String, u64, u32, u64, u64, Item)> = vec![]; // host, seq, connections, sent, received, item
+    let mut through = Grouped::default();
+    // Per site: connections, bytes sent, bytes received, and the entry (its first connection).
+    let mut net: Vec<(u32, u64, u64, Item)> = vec![];
+    let mut net_at: HashMap<String, usize> = HashMap::new();
     for e in evs.iter().filter(|e| matches!(e.action.as_str(), "network.connect" | "network.http") && e.result == "ok") {
         let host = e.network.as_ref().map(|n| n.host.clone()).unwrap_or_else(|| e.resource.clone().unwrap_or_default());
-        match net.iter_mut().find(|x| x.0 == host) {
-            Some(x) => x.2 += 1,
-            None => net.push((host, e.seq, 1, 0, 0, item(e, String::new()))),
+        match net_at.get(&host) {
+            Some(&i) => net[i].0 += 1,
+            None => {
+                let mut it = item(e, String::new());
+                it.text = host.clone();
+                net_at.insert(host, net.len());
+                net.push((1, 0, 0, it));
+            }
         }
     }
     for e in evs.iter().filter(|e| e.action == "network.close") {
         let Some(n) = e.network.as_ref() else { continue };
-        if let Some(x) = net.iter_mut().find(|x| x.0 == n.host) {
-            x.3 += n.bytes_out.unwrap_or(0);
-            x.4 += n.bytes_in.unwrap_or(0);
+        if let Some(&i) = net_at.get(&n.host) {
+            net[i].1 += n.bytes_out.unwrap_or(0);
+            net[i].2 += n.bytes_in.unwrap_or(0);
         }
     }
-    for (host, _, n, sent, recv, mut it) in net {
-        it.text = format!("The agent reached {host} ({}; it sent {} and received {}).", plural(n as usize, "connection", "connections"), bytes(sent), bytes(recv));
+    for (n, sent, recv, mut it) in net {
+        it.text = format!("The agent reached {} ({}; it sent {} and received {}).", it.text, plural(n as usize, "connection", "connections"), bytes(sent), bytes(recv));
         it.tone = if sent >= 1024 * 1024 { "danger".into() } else { "info".into() };
         it.note = "Allowed by your network rules or by you. Whatever the agent sent there has left this computer.".into();
         through.push(it);
@@ -506,14 +627,14 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
         let mut add = |text: String, note: &str| {
             let mut it = item(e, text);
             it.note = note.to_string();
-            push_grouped(&mut through, it);
+            through.push(it);
         };
         match e.action.as_str() {
             "approval.decided" if e.source == "user" && e.result == "ok" => add(describe(e).summary, "You said yes to this."),
             "tool.request" if e.result == "ok" && s(&e.details, "decided_by") == "user" => add(describe(e).summary, "You said yes to this."),
             "api.redaction" => add(describe(e).summary, "The request itself went on to the AI service, without the secrets."),
             "tool.injection" | "mcp.injection" | "guard.injection" => add(describe(e).summary, "The AI was warned. AgentWarden cannot know whether it followed the hidden instructions anyway; check what it did right after."),
-            "process.start" if e.severity >= Severity::Medium || alerts.iter().any(|a| a.details.get("evidence_seq").and_then(Value::as_array).is_some_and(|x| x.iter().any(|s| s.as_u64() == Some(e.seq)))) => add(
+            "process.start" if e.severity >= Severity::Medium || evidence.contains(&e.seq) => add(
                 describe(e).summary,
                 "Windows let this program start. In the sandbox it could open only the folders listed at the top.",
             ),
@@ -521,17 +642,19 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
             _ => {}
         }
     }
+    let mut through = through.items;
     // Nothing that got through is shown as "OK"; what an alert pointed at is a warning.
-    let flagged = |seq: u64| alerts.iter().any(|a| a.details.get("evidence_seq").and_then(Value::as_array).is_some_and(|x| x.iter().any(|s| s.as_u64() == Some(seq))));
     for it in &mut through {
-        if flagged(it.seq) && !matches!(it.tone.as_str(), "danger") {
+        if evidence.contains(&it.seq) && !matches!(it.tone.as_str(), "danger") {
             it.tone = "warning".into();
         } else if it.tone == "ok" {
             it.tone = "info".into();
         }
     }
-    through.truncate(LIST_MAX);
-    blocked_list.truncate(LIST_MAX);
+    let blocked_total: usize = blocked_list.iter().map(|i| i.count as usize).sum();
+    let got_through_total = through.len();
+    keep_most_serious(&mut through, LIST_MAX);
+    keep_most_serious(&mut blocked_list, LIST_MAX);
 
     // --- what to do now
     let keys = keys_of(evs, guard);
@@ -539,8 +662,8 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
     if matches!(subject.status.as_str(), "running" | "paused") {
         todo.push(Todo {
             title: "Stop the agent".into(),
-            why: format!("It is still {}. Stop it until you understand what happened.", subject.status),
-            how: "Open the sandbox in AgentWarden and press Terminate (the red button at the top).".into(),
+            why: format!("It is still {}. Stop it, and run it again only once you understand what happened.", subject.status),
+            how: "Open the sandbox in AgentWarden and press Terminate agent (the red button under Controls).".into(),
         });
     }
     let total_changes = changes.created + changes.modified + changes.deleted;
@@ -559,8 +682,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
         });
     }
     if !injections.is_empty() {
-        let mut sources: Vec<String> = injections.iter().map(|e| injection_source(e)).collect();
-        sources.dedup();
+        let mut sources: Vec<String> = vec![];
+        for e in &injections {
+            let src = injection_source(e);
+            if !sources.contains(&src) {
+                sources.push(src);
+            }
+        }
         sources.truncate(5);
         todo.push(Todo {
             title: "Remove the hidden instructions".into(),
@@ -612,8 +740,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
         let asked = evs.iter().filter(|e| e.action == "guard.check" && s(&e.details, "decided_by") == "user").count();
         let b = evs.iter().filter(|e| e.action == "guard.check" && blocked(e)).count();
         summary.push(format!(
-            "{} {} blocked, {} needed your answer, and {} text with hidden instructions for the AI was found in what it read.",
-            plural(b, "action", "actions"), if b == 1 { "was" } else { "were" }, asked, if injections.is_empty() { "no".to_string() } else { plural(injections.len(), "time", "times") }
+            "{} {} blocked and {} needed your answer. {}",
+            plural(b, "action", "actions"), if b == 1 { "was" } else { "were" }, asked,
+            match injections.len() {
+                0 => "No text with hidden instructions for the AI was found in what it read.".to_string(),
+                1 => "Text with hidden instructions for the AI was found once in what it read.".to_string(),
+                n => format!("Text with hidden instructions for the AI was found {n} times in what it read."),
+            }
         ));
         summary.push(format!("AgentWarden knows only what {} reported; what a program did after it started is not known.", subject.agent));
     } else {
@@ -635,7 +768,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
             "deleted" => " The sandbox has since been deleted.",
             _ => " The agent is not running now.",
         };
-        summary.push(format!("{} blocked and {} got through (allowed is not the same as safe; see below).{now}", plural(blocked_list.iter().map(|i| i.count as usize).sum(), "thing was", "things were"), plural(through.len(), "thing", "things")));
+        summary.push(format!("{} blocked and {} got through (allowed is not the same as safe; see below).{now}", plural(blocked_total, "thing was", "things were"), plural(got_through_total, "thing", "things")));
     }
 
     // --- what is known
@@ -689,8 +822,8 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
         chain_records: chain.records,
         chain_head: chain.head_hash.clone(),
         chain_problem: chain.reason.clone(),
-        total: evs.len(),
-        omitted: evs.len() - rows.len(),
+        total: evs.len() + cover.output + cover.left_out,
+        omitted: evs.len() + cover.output + cover.left_out - rows.len(),
         rows,
     };
 
@@ -716,13 +849,19 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
     if !from.is_empty() {
         fact("Period", format!("{} to {}", when(&from), when(&to)));
     }
-    let scope = if guard {
+    let mut scope = if guard {
         "This report covers one Guard mode session.".to_string()
     } else if earlier_runs > 0 {
         format!("This report covers the latest run of the agent. {} before it {} not included.", plural(earlier_runs, "earlier run", "earlier runs"), if earlier_runs == 1 { "is" } else { "are" })
     } else {
         "This report covers everything this sandbox's agent did.".to_string()
     };
+    if cover.left_out > 0 {
+        scope.push_str(&format!(
+            " There was so much activity that the oldest {} are not in this report; alerts, warnings, blocked actions and secrets were kept first. The forensic export has everything.",
+            plural(cover.left_out, "less important event", "less important events")
+        ));
+    }
     Report {
         kind: kind.into(),
         id: id.into(),
@@ -737,7 +876,9 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], earlier_run
         timeline,
         timeline_omitted,
         blocked: blocked_list,
+        blocked_total,
         got_through: through,
+        got_through_total,
         changes,
         todo,
         keys,
@@ -924,20 +1065,23 @@ fn valid_id(kind: &str, id: &str) -> bool {
 
 /// Reads, builds and sanitizes one report. Blocking (reads the audit log and folders).
 pub fn make(app: &AppRef, kind: &str, id: &str, all_runs: bool) -> Result<Option<Report>, String> {
-    let evs = read_events(app.audit.path(), kind, id).map_err(|e| format!("cannot read the audit log: {e}"))?;
+    let found = read_events(app.audit.path(), kind, id, MAX_EVENTS).map_err(|e| format!("cannot read the audit log: {e}"))?;
     let chain = app.audit.verify();
+    let evs = found.evs;
     let r = if kind == "sandbox" {
         if evs.is_empty() && app.sandbox(id).is_none() {
             return Ok(None);
         }
-        let (start, earlier) = if all_runs { (0, 0) } else { latest_run(&evs) };
+        let (start, earlier_runs) = if all_runs { (0, 0) } else { latest_run(&evs) };
+        let pick = |n: NotKept| if all_runs { n.all } else { n.run };
+        let cover = Coverage { earlier_runs, output: pick(found.output), left_out: pick(found.left_out) };
         let subject = sandbox_subject(app, id, &evs);
         let evs = &evs[start..];
         let changes = match app.sandbox(id) {
             Some(sb) => sandbox_changes(&sb, evs),
             None => Changes { undo: "Undo is not available: the sandbox was deleted.".into(), ..from_file_events(evs) },
         };
-        build(kind, id, &subject, evs, earlier, changes, &chain)
+        build(kind, id, &subject, evs, cover, changes, &chain)
     } else {
         let evs = guard_window(evs, id);
         if evs.is_empty() {
@@ -945,7 +1089,7 @@ pub fn make(app: &AppRef, kind: &str, id: &str, all_runs: bool) -> Result<Option
         }
         let subject = guard_subject(&evs);
         let changes = guard_changes(&evs);
-        build(kind, id, &subject, &evs, 0, changes, &chain)
+        build(kind, id, &subject, &evs, Coverage { left_out: found.left_out.all, ..Default::default() }, changes, &chain)
     };
     Ok(Some(sanitized(r)))
 }
@@ -1077,9 +1221,15 @@ pub fn html(r: &Report) -> String {
     o.push_str("</section>");
 
     o.push_str("<div class=\"two\"><section><h2>What was blocked</h2>");
+    // Only the most serious entries are listed; say how many there were in all.
+    let more = |shown: usize, total: usize| {
+        if total > shown { format!("<p class=\"muted small\">Only the most serious are listed here, out of {total}. The forensic export has every one.</p>") } else { String::new() }
+    };
     o.push_str(&items_html(&r.blocked, "Nothing was blocked.", false));
+    o.push_str(&more(r.blocked.iter().map(|i| i.count as usize).sum(), r.blocked_total));
     o.push_str("</section><section><h2>What got through</h2><p class=\"muted small\">Allowed is not the same as safe.</p>");
     o.push_str(&items_html(&r.got_through, "Nothing risky got through, as far as AgentWarden can tell.", false));
+    o.push_str(&more(r.got_through.len(), r.got_through_total));
     o.push_str("</section></div>");
 
     let c = &r.changes;
@@ -1287,7 +1437,7 @@ mod tests {
         assert_eq!(r.summary.len(), 3);
         assert!(r.summary[0].starts_with("Claude Code worked in site on "), "{}", r.summary[0]);
         assert!(r.summary[0].contains("about 5 actions"), "{}", r.summary[0]);
-        assert!(r.summary[1].starts_with("1 action was blocked, 1 needed your answer, and 1 time text with hidden instructions"), "{}", r.summary[1]);
+        assert_eq!(r.summary[1], "1 action was blocked and 1 needed your answer. Text with hidden instructions for the AI was found once in what it read.");
         assert!(r.summary[2].contains("knows only what Claude Code reported"), "{}", r.summary[2]);
         assert_eq!(r.blocked.len(), 1);
         assert!(r.got_through.iter().any(|i| i.note.contains("cannot know whether it followed")));
@@ -1396,12 +1546,94 @@ mod tests {
         alert.severity = Severity::High;
         alert.details = json!({ "title": "Big upload" });
         evs[150] = alert;
+        let mut inj = evs[199].clone();
+        inj.action = "tool.injection".into();
+        inj.category = "tool".into();
+        inj.severity = Severity::High;
+        inj.network = None;
+        inj.details = json!({ "tool": "Read", "target": "C:\\p\\notes.md", "kinds": ["override"] });
+        evs[199] = inj;
         let chain = VerifyReport { ok: true, records: 200, first_bad_seq: None, reason: None, head_hash: "00".into() };
-        let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, 0, Changes::default(), &chain);
+        let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
         assert_eq!(r.timeline.len(), TIMELINE_MAX);
         assert_eq!(r.timeline_omitted, 200 - TIMELINE_MAX);
         assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")), "the alert is never dropped");
         assert!(r.timeline.windows(2).all(|w| w[0].seq < w[1].seq), "still in order");
+        // Many sites reached do not push the injection out of "got through", and the counts
+        // say how many there were in all.
         assert_eq!(r.got_through.len(), LIST_MAX);
+        assert!(r.got_through.iter().any(|i| i.text.contains("notes.md")), "{:?}", r.got_through);
+        assert!(r.got_through.windows(2).all(|w| w[0].seq < w[1].seq), "still in order");
+        assert_eq!(r.got_through_total, 199);
+        assert!(r.summary[2].starts_with("0 things were blocked and 199 things got through"), "{}", r.summary[2]);
+        assert!(html(&r).contains("Only the most serious are listed here, out of 199."));
+    }
+
+    /// An agent that writes thousands of files or prints without end must not push the alert
+    /// and the block out of its report.
+    #[test]
+    fn floods_do_not_hide_what_matters() {
+        let (app, base) = test_app("flood");
+        let id = "flood00001";
+        let sb = |d: Draft| d.sandbox(id);
+        app.record(sb(Draft::new("sandbox", "sandbox.start", "user")));
+        app.record(sb(Draft::new("network", "network.connect", "proxy").resource("old.example:443").network(net("old.example", None))));
+        app.record(sb(Draft::new("sandbox", "sandbox.start", "user")));
+        app.record(sb(Draft::new("alert", "alert.raised", "analyzer").severity(Severity::High).details(json!({ "title": "Big upload" }))));
+        app.record(sb(Draft::new("network", "network.blocked", "proxy").result("blocked").resource("pastebin.com:443").network(net("pastebin.com", None))));
+        app.record(sb(Draft::new("api", "api.redaction", "gateway").severity(Severity::Medium).details(json!({ "redacted": { "aws_access_key": 1 } }))));
+        for i in 0..30 {
+            app.record(sb(Draft::new("filesystem", "file.create", "monitor").resource(format!("C:\\w\\f{i}.txt"))));
+            app.record(sb(Draft::new("terminal", "terminal.output", "daemon").details(json!({ "line": format!("line {i}") }))));
+        }
+        let found = read_events(app.audit.path(), "sandbox", id, 20).unwrap();
+        assert_eq!((found.output.all, found.output.run), (30, 30), "program output is counted, not kept");
+        assert_eq!((found.left_out.all, found.left_out.run), (11, 10), "the oldest file events are left out");
+        let kept = |a: &str| found.evs.iter().any(|e| e.action == a);
+        assert!(kept("alert.raised") && kept("network.blocked") && kept("api.redaction"));
+        assert!(found.evs.windows(2).all(|w| w[0].seq < w[1].seq));
+        let (start, earlier_runs) = latest_run(&found.evs);
+        let cover = Coverage { earlier_runs, output: found.output.run, left_out: found.left_out.run };
+        let chain = app.audit.verify();
+        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &chain);
+        assert_eq!(r.tone, "danger");
+        assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")));
+        assert_eq!(r.blocked_total, 1);
+        assert_eq!(r.keys.len(), 1);
+        assert!(r.scope.contains("the oldest 10 less important events are not in this report"), "{}", r.scope);
+        assert_eq!(r.record.total, 4 + 20 + 30 + 10, "everything of the run is counted");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn injection_sources_read_plainly() {
+        let mut e: Event = serde_json::from_value(json!({ "seq": 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "os": "windows", "category": "tool", "action": "tool.injection",
+            "result": "ok", "severity": "high", "source": "hook", "details": { "tool": "PowerShell", "target": "Get-Content build.log" }, "prev_hash": "", "hash": "" })).unwrap();
+        assert_eq!(injection_source(&e), "the output of the command `Get-Content build.log`");
+        e.details = json!({ "tool": "WebFetch", "target": "https://example.com/tips" });
+        assert_eq!(injection_source(&e), "the web page https://example.com/tips");
+        e.details = json!({ "tool": "Read", "target": "C:\\p\\notes.md" });
+        assert_eq!(injection_source(&e), "the file C:\\p\\notes.md");
+        e.details = json!({ "tool": "Grep", "target": "secret" });
+        assert_eq!(injection_source(&e), "secret (read with the Grep tool)");
+    }
+
+    /// An agent can reach or try thousands of different sites; grouping them must stay fast
+    /// (it took 20 s for this in a debug build when every entry was compared with every other).
+    #[test]
+    fn many_different_entries_stay_fast() {
+        let mut evs = vec![];
+        for i in 0..40_000u64 {
+            let mut e: Event = serde_json::from_value(json!({ "seq": i + 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": "s", "os": "windows",
+                "category": "network", "action": if i % 2 == 0 { "network.connect" } else { "network.blocked" }, "result": if i % 2 == 0 { "ok" } else { "blocked" }, "severity": "info", "source": "proxy", "details": {}, "prev_hash": "", "hash": "" })).unwrap();
+            e.network = Some(net(&format!("site{i}.example"), None));
+            evs.push(e);
+        }
+        let chain = VerifyReport { ok: true, records: 1, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        let t = std::time::Instant::now();
+        let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert_eq!((r.got_through_total, r.blocked_total), (20_000, 20_000));
+        assert_eq!((r.got_through.len(), r.blocked.len(), r.timeline.len()), (LIST_MAX, LIST_MAX, TIMELINE_MAX));
     }
 }

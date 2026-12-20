@@ -10,8 +10,9 @@ about it. It can cover a sandbox or a Guard mode session. It has these sections:
 - **What happened, step by step**: at most 30 steps that matter. These are alerts, injection
   warnings, blocks, pauses, your decisions and the first connection to each site. Repeats are
   counted, not listed again.
-- **What was blocked**.
-- **What got through**. This section is honest that allowed is not the same as safe. It lists
+- **What was blocked** and **what got through** list at most 25 entries each, the most serious
+  first, and say how many there were in all.
+- **What got through** is honest that allowed is not the same as safe. It lists
   sites the agent reached and how much it sent, things you said yes to, and secrets removed from
   AI requests (the request still went out). It also lists text with hidden instructions that the
   AI read, and programs that started and that the analyst found suspicious.
@@ -56,7 +57,9 @@ screen, and prints cleanly: plain colours, the technical record on a new page, n
 - Sentences come from the same plain-language descriptions as the activity feed
   (`warden_core::humanize`). Guard events are written by the Guard core (part G).
 - Keys to replace come from the secret kinds that the gateway, the MCP guard and the tool records
-  redacted. For a Guard session they also come from secret files the tool was allowed to read.
+  redacted. A Claude Code tool result counts every secret in it, not only those in the short
+  excerpt the record keeps. For a Guard session they also come from secret files the tool was
+  allowed to read.
 - Files changed:
   - Sandbox: `changes::since_latest_run`.
   - Sandbox with no checkpoint: AgentWarden's file monitor.
@@ -72,7 +75,9 @@ Tests: `cargo test -p wardend --bin wardend incident::` covers:
 - a Guard session fixture, built from events as the contract describes them
 - the latest run of a sandbox, and `?run=all`
 - a quiet run
-- a long run, where the most important steps are kept
+- a long run, where the most important steps and entries are kept
+- a flood of file events and program output, which must not push the alert, the block and the
+  key out of the report
 
 `tests/incident-e2e.mjs` runs `demo/rogue-agent.js` in a real sandbox and checks the JSON, the
 page (headers, no script, no outside requests, every section) and the errors (400, 404, 401).
@@ -85,6 +90,9 @@ page (headers, no script, no outside requests, every section) and the errors (40
   known, and a modified tool could leave things out.
 - "Files that changed" in a sandbox covers the folders the checkpoint covered. For a Guard
   session it lists only what the tool announced.
-- The report reads at most the newest 20,000 events of a sandbox or session. The technical record
-  shows up to 400 of them. The forensic export on the Audit tab has everything.
+- Program output and look-ups are counted, not read into the report. Of the other events the
+  report keeps the newest 20,000 that matter most (alerts, injection warnings, blocks, starts and
+  stops, secrets) and the newest 20,000 of the rest. If the oldest were left out, the report says
+  so at the top. The technical record shows up to 400 events. The forensic export on the Audit
+  tab has everything.
 - Key-rotation steps name where to go. The names of console pages can change.

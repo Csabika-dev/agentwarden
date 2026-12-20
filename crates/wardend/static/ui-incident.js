@@ -32,14 +32,14 @@ function body(r, kind, id, close) {
   const tone = ['danger', 'warning', 'ok'].includes(r.tone) ? r.tone : 'warning';
   const changed = (r.changes.created || 0) + (r.changes.modified || 0) + (r.changes.deleted || 0);
   const count = (n, label) => h('div', { class: 'inc-count' }, h('b', {}, String(n)), h('span', {}, label));
-  const blocked = r.blocked.reduce((n, i) => n + (i.count || 1), 0);
+  const blocked = r.blocked_total;
   return h('div', { class: 'dlg-body' },
     h('h2', { id: 'dlgTitle' }, r.title),
     h('p', { class: 'muted' }, r.scope),
     h('div', { class: `inc-verdict inc-${tone}` }, h('h3', {}, r.headline), r.summary.map(p => h('p', {}, p))),
     h('div', { class: 'inc-counts' },
       count(blocked, blocked === 1 ? 'thing blocked' : 'things blocked'),
-      count(r.got_through.length, 'got through (allowed is not safe)'),
+      count(r.got_through_total, 'got through (allowed is not safe)'),
       count(changed, changed === 1 ? 'file changed' : 'files changed'),
       count(r.keys.length, r.keys.length === 1 ? 'key to replace' : 'keys to replace')),
     h('div', {}, h('h3', {}, 'What to do now'),
