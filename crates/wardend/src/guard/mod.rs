@@ -151,8 +151,14 @@ pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
     store::of(app).set_config(app, cfg).unwrap();
 }
 
-/// Lockdown started: every yes the person gave in a Guard session is taken back, and the
-/// questions AgentWarden is asking for a tool are answered no.
+/// Something in AgentWarden failed (a panic) while an action was checked: that action may
+/// have gone ahead without every check, so it is recorded and shown on the light.
+pub fn failed(app: &AppRef, part: &'static str) {
+    store::of(app).failed(app, part);
+}
+
+/// Lockdown started: a pause ends, every yes the person gave in a Guard session is taken
+/// back, and the questions AgentWarden is asking for a tool are answered no.
 pub fn lockdown_began(app: &AppRef, why: &str) {
     store::of(app).take_back_yeses(app, why);
 }

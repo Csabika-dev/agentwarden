@@ -136,7 +136,7 @@ async fn restore(State(app): State<AppRef>, Path(key): Path<String>, Json(b): Js
 }
 
 async fn hook(State(app): State<AppRef>, Json(b): Json<Value>) -> Json<Value> {
-    Json(super::hook::handle(&app, b).await)
+    Json(super::hook::handle_safely(&app, b).await)
 }
 
 pub fn routes() -> Router<AppRef> {

@@ -95,10 +95,23 @@ fn clean(c: PathBuf) -> PathBuf {
     }
 }
 
+/// Whether a path lies on a local fixed disk, judged from its text and the drive's type
+/// alone. A path a tool reported can name a network share, and opening that would make
+/// Windows sign in to someone else's server with the person's account: such a path is
+/// only ever text here.
+pub fn on_local_disk(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && crate::fsafe::local_path(&s[..3]).is_some()
+}
+
 /// The file a path really leads to: links and the short names Windows keeps for old
 /// programs (`SSH~1`) resolved, as far as the path exists. `assess` compares paths as
 /// text, so another name for a protected file has to be turned into its own first.
 pub fn real_path(p: &Path) -> PathBuf {
+    if !on_local_disk(p) {
+        return p.to_path_buf();
+    }
     let mut rest = vec![];
     let mut at = p;
     loop {
@@ -118,6 +131,9 @@ pub fn real_path(p: &Path) -> PathBuf {
 /// The path with the names as they are on disk (`assess` compares in lowercase). A link
 /// is never followed: it keeps its own name.
 fn pretty(p: &Path) -> PathBuf {
+    if !on_local_disk(p) {
+        return p.to_path_buf();
+    }
     if matches!(now_at(p), Now::File { .. }) {
         if let Ok(c) = std::fs::canonicalize(p) {
             return clean(c);
@@ -182,7 +198,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let mut files: Vec<PathBuf> = vec![];
     let mut partly: Vec<PathBuf> = vec![];
     for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
-        if rebuilt(&c.path) {
+        if rebuilt(&c.path) || !on_local_disk(&c.path) {
             continue;
         }
         match std::fs::symlink_metadata(&c.path) {

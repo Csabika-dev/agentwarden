@@ -105,7 +105,7 @@ pub fn advise(app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment, qui
         .iter()
         .filter_map(|adv| {
             // A broken adviser must not take the hook down with it, and must not loosen anything.
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adv.advise(app, s, a, fixed))).ok().flatten().map(|mut x| {
+            caught(app, adv, || adv.advise(app, s, a, fixed)).flatten().map(|mut x| {
                 x.source = adv.name();
                 x
             })
@@ -117,21 +117,27 @@ pub fn advise(app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment, qui
     Combined { rule, advice }
 }
 
+/// Runs one adviser. One that fails says nothing from then on, and that is not silent:
+/// it is recorded and shown on Guard mode's light.
+fn caught<T>(app: &AppRef, adv: &Arc<dyn Adviser>, f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| crate::guard::failed(app, adv.name())).ok()
+}
+
 pub fn session_started(app: &AppRef, s: &SessionView) {
     for adv in all() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adv.session_started(app, s)));
+        caught(app, &adv, || adv.session_started(app, s));
     }
 }
 
 pub fn observed(app: &AppRef, s: &SessionView, a: &Action, output: &str, scan: Option<&Scan>) {
     for adv in all() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adv.observed(app, s, a, output, scan)));
+        caught(app, &adv, || adv.observed(app, s, a, output, scan));
     }
 }
 
 pub fn session_ended(app: &AppRef, s: &SessionView) {
     for adv in all() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adv.session_ended(app, s)));
+        caught(app, &adv, || adv.session_ended(app, s));
     }
 }
 

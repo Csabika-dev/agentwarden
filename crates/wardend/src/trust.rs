@@ -78,6 +78,12 @@ pub fn brief(app: &AppRef, kind: &str, id: &str) -> Option<Value> {
     Some(entry(app, scores(), &s, &t))
 }
 
+/// False while the scores are not known (see [`is_risky`]): Guard mode then says so on its
+/// question instead of blaming a tool whose score nobody knows yet.
+pub fn scores_known() -> bool {
+    read(scores()).waiting.is_none()
+}
+
 fn risky_in(scores: &RwLock<Scores>, kind: &str, id: &str) -> bool {
     let s = read(scores);
     s.waiting.is_some() || s.risky.contains(&Subject::new(kind, id))
