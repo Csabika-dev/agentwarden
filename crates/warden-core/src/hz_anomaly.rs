@@ -5,8 +5,11 @@
 //! - `anomaly.normal`: something counts as normal from now on. details: profile, tool_id,
 //!   folder, key, by ("you": chosen in the dashboard; "answers": allowed on two different
 //!   days), everywhere (true: for this tool in every project)
-//! - `anomaly.normal_removed`: the person took that back. details: profile, tool_id, folder, key
+//! - `anomaly.normal_removed`: the person took that back. details: profile, tool_id, folder,
+//!   key, everywhere (true: it had held for this tool in every project)
 //! - `anomaly.reset`: the person had a project forgotten. details: profile, tool_id, folder
+//! - `anomaly.save_failed` / `anomaly.saved`: what was learned could not be written to the
+//!   disk / can be written again. Recorded once each time that changes. No details
 //!
 //! The folder name came from an AI tool, so it is shortened and stripped of anything odd.
 //! The key is shown through fixed words only (`anomaly::plain`).
@@ -59,8 +62,10 @@ pub fn sentence(e: &Event) -> Option<String> {
             format!("You allowed this on two different days, so AgentWarden now treats it as normal for {who} {scope}: {}. It will not ask about it again. You can take this back in Settings.", what(e))
         }
         "anomaly.normal" => format!("You told AgentWarden that this is normal for {who} {scope}: {}. It will not ask about it again.", what(e)),
-        "anomaly.normal_removed" => format!("You told AgentWarden to ask again when {who} does this {place}: {}.", what(e)),
+        "anomaly.normal_removed" => format!("You told AgentWarden to ask again when {who} does this {scope}: {}.", what(e)),
         "anomaly.reset" => format!("You told AgentWarden to forget what it learned about {who} {place}. It starts getting to know it again and does not ask about unusual behaviour there until it does."),
+        "anomaly.save_failed" => "AgentWarden could not save what it learned about what is normal for your AI tools. It keeps it in memory and tries again. If AgentWarden stops before that works, the newest of it is lost.".into(),
+        "anomaly.saved" => "AgentWarden can save what it learned about what is normal for your AI tools again.".into(),
         _ => return None,
     })
 }
@@ -71,7 +76,8 @@ pub fn tone(e: &Event) -> Option<&'static str> {
     }
     Some(match e.action.as_str() {
         "anomaly.ready" | "anomaly.normal" | "anomaly.reset" => "info",
-        "anomaly.normal_removed" => "ok",
+        "anomaly.normal_removed" | "anomaly.saved" => "ok",
+        "anomaly.save_failed" => "warning",
         _ => return None,
     })
 }
@@ -98,8 +104,14 @@ mod tests {
         assert!(s.starts_with("You allowed this on two different days") && s.contains("for Codex in every project: opening files in AppData") && s.contains("take this back in Settings"), "{s}");
         let s = describe(&ev("anomaly.normal_removed", json!({ "tool_id": "claude-code", "folder": "shop", "key": "mcp:github" }))).summary;
         assert_eq!(s, "You told AgentWarden to ask again when Claude Code does this in \"shop\": using the connected tool \"github\".");
+        let s = describe(&ev("anomaly.normal_removed", json!({ "tool_id": "claude-code", "folder": "shop", "key": "read:appdata", "everywhere": true }))).summary;
+        assert_eq!(s, "You told AgentWarden to ask again when Claude Code does this in every project: opening files in AppData or ProgramData, where programs keep their own data.");
         let s = describe(&ev("anomaly.reset", json!({ "tool_id": "claude-code", "folder": "shop" }))).summary;
         assert!(s.starts_with("You told AgentWarden to forget what it learned about Claude Code in \"shop\"."), "{s}");
+        let h = describe(&ev("anomaly.save_failed", json!({})));
+        assert!(h.summary.starts_with("AgentWarden could not save what it learned") && h.tone == "warning", "{h:?}");
+        let h = describe(&ev("anomaly.saved", json!({})));
+        assert!(h.summary.starts_with("AgentWarden can save what it learned") && h.tone == "ok", "{h:?}");
     }
 
     #[test]
