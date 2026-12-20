@@ -427,7 +427,11 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
     let real = s.dir.join("dotfiles").join("claude-settings.json");
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::fs::write(&real, CLAUDE_SETTINGS).unwrap();
-    if let Err(e) = std::os::windows::fs::symlink_file(&real, &file) {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, &file);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &file);
+    if let Err(e) = made {
         // Windows lets only administrators and Developer Mode make links.
         eprintln!("skipped: no link could be made here ({e})");
         return;

@@ -117,8 +117,13 @@ async fn main() -> anyhow::Result<()> {
     let iso = warden_platform::native();
     let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), iso.os())?;
     audit.set_notifier(Arc::new(state::OsLogNotifier));
+    #[cfg(windows)]
     let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
         .or_else(|| Some(PathBuf::from(r"C:\Program Files\nodejs\node.exe")).filter(|p| p.exists()));
+    // The real file, not a version manager's link: the sandbox gets the folder it is in.
+    #[cfg(not(windows))]
+    let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|f| f.is_file()))
+        .and_then(|p| std::fs::canonicalize(p).ok());
     // Per-run API credentials (docs/API.md, "Authentication"). Written only after
     // the data-dir lock and the port are ours, and before the analyzer is spawned
     // so it finds its token; overwritten on every start.

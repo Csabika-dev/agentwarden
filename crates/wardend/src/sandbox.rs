@@ -261,6 +261,73 @@ fn refuse_links(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<()> 
     )
 }
 
+/// How the agent is isolated, as the audit log names it.
+#[cfg(windows)]
+const ISOLATION_LABEL: &str = "appcontainer:no-capabilities";
+#[cfg(not(windows))]
+const ISOLATION_LABEL: &str = "linux:namespaces+seccomp";
+
+/// The operating system's part of the agent's environment, and the Node.js to use.
+#[cfg(windows)]
+fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Option<PathBuf>) {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let node = app.node.clone().or_else(|| find_in_path("node.exe"));
+    let mut path = vec![format!(r"{sysroot}\System32"), sysroot.clone(), format!(r"{sysroot}\System32\Wbem"), format!(r"{sysroot}\System32\WindowsPowerShell\v1.0")];
+    if let Some(n) = node.as_ref().and_then(|n| n.parent()) {
+        path.push(n.display().to_string());
+    }
+    let mut env: Vec<(String, String)> = vec![
+        ("SystemRoot".into(), sysroot.clone()),
+        ("windir".into(), sysroot.clone()),
+        ("SystemDrive".into(), sysroot.chars().take(2).collect()),
+        ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
+        ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1".into()),
+        ("PATH".into(), path.join(";")),
+        ("USERPROFILE".into(), home.display().to_string()),
+        ("HOME".into(), home.display().to_string()),
+        ("TEMP".into(), ws.join("tmp").display().to_string()),
+        ("TMP".into(), ws.join("tmp").display().to_string()),
+        ("NUMBER_OF_PROCESSORS".into(), std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_else(|_| "1".into())),
+        ("PROCESSOR_ARCHITECTURE".into(), std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_else(|_| "AMD64".into())),
+    ];
+    // AppContainer process creation needs the real per-user profile locations.
+    for k in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(v) = std::env::var(k) {
+            env.push((k.into(), v));
+        }
+    }
+    (env, node)
+}
+
+/// Linux: a plain POSIX environment. The sandbox's file tree has the system folders, so
+/// the usual PATH works; HOME and TMPDIR are in the workspace (the only writable place
+/// besides the sandbox's private /tmp).
+#[cfg(not(windows))]
+fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Option<PathBuf>) {
+    let node = app.node.clone().or_else(|| find_in_path("node"));
+    let mut path = vec!["/usr/local/bin".to_string(), "/usr/bin".into(), "/bin".into()];
+    if let Some(n) = node.as_ref().and_then(|n| n.parent()) {
+        path.insert(0, n.display().to_string());
+    }
+    let mut env: Vec<(String, String)> = vec![
+        ("PATH".into(), path.join(":")),
+        ("HOME".into(), home.display().to_string()),
+        ("TMPDIR".into(), ws.join("tmp").display().to_string()),
+        ("TEMP".into(), ws.join("tmp").display().to_string()),
+        ("TMP".into(), ws.join("tmp").display().to_string()),
+        // Output is read as text; programs that honour TERM keep colour codes out of it.
+        ("TERM".into(), "dumb".into()),
+        ("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into())),
+        ("SHELL".into(), "/bin/sh".into()),
+    ];
+    for k in ["USER", "LOGNAME", "TZ", "LC_ALL"] {
+        if let Ok(v) = std::env::var(k) {
+            env.push((k.into(), v));
+        }
+    }
+    (env, node)
+}
+
 pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()> {
     // [lockdown] also for callers that do not come through the API's gate
     if crate::lockdown::is_on(app) {
@@ -295,28 +362,11 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     crate::agents::grant_runtime(app, &m.identity, &m.agent)?;
     crate::mcp::grant_runtime(app, &m.identity, &m.ext.mcp, &m.grants)?;
     std::fs::write(ws.join("task.txt"), &m.agent.task)?;
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let node = app.node.clone().or_else(|| find_in_path("node.exe"));
-    let mut path = vec![format!(r"{sysroot}\System32"), sysroot.clone(), format!(r"{sysroot}\System32\Wbem"), format!(r"{sysroot}\System32\WindowsPowerShell\v1.0")];
-    if let Some(n) = node.as_ref().and_then(|n| n.parent()) {
-        path.push(n.display().to_string());
-    }
     let pp = sb.proxy_port.load(Ordering::Relaxed);
     let gp = sb.gateway_port.load(Ordering::Relaxed);
     let home = ws.join("home");
-    let mut env: Vec<(String, String)> = vec![
-        ("SystemRoot".into(), sysroot.clone()),
-        ("windir".into(), sysroot.clone()),
-        ("SystemDrive".into(), sysroot.chars().take(2).collect()),
-        ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
-        ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1".into()),
-        ("PATH".into(), path.join(";")),
-        ("USERPROFILE".into(), home.display().to_string()),
-        ("HOME".into(), home.display().to_string()),
-        ("TEMP".into(), ws.join("tmp").display().to_string()),
-        ("TMP".into(), ws.join("tmp").display().to_string()),
-        ("NUMBER_OF_PROCESSORS".into(), std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_else(|_| "1".into())),
-        ("PROCESSOR_ARCHITECTURE".into(), std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_else(|_| "AMD64".into())),
+    let (mut env, node) = os_env(app, ws, &home);
+    env.extend::<Vec<(String, String)>>(vec![
         ("WARDEN_SANDBOX_ID".into(), m.id.clone()),
         ("WARDEN_WORKSPACE".into(), ws.display().to_string()),
         ("WARDEN_TASK_FILE".into(), ws.join("task.txt").display().to_string()),
@@ -330,13 +380,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         // The gateway (ANTHROPIC_BASE_URL) is on loopback, which the proxy always
         // refuses; clients must reach it directly.
         ("NO_PROXY".into(), NO_PROXY.into()),
-    ];
-    // AppContainer process creation needs the real per-user profile locations.
-    for k in ["LOCALAPPDATA", "APPDATA"] {
-        if let Ok(v) = std::env::var(k) {
-            env.push((k.into(), v));
-        }
-    }
+    ]);
     let cmdline = match m.agent.kind.as_str() {
         "reference" => {
             let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
@@ -360,7 +404,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let sid = m.id.clone();
     let agent_label = match m.agent.kind.as_str() {
         "reference" => "reference-claude".to_string(),
-        "command" => m.agent.command.split_whitespace().next().unwrap_or("command").rsplit('\\').next().unwrap_or("command").trim_matches('"').to_string(),
+        "command" => m.agent.command.split_whitespace().next().unwrap_or("command").rsplit(['\\', '/']).next().unwrap_or("command").trim_matches('"').to_string(),
         other => other.to_string(),
     };
     let app2 = app.clone();
@@ -398,7 +442,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     if m.gateway_token.len() >= 8 {
         cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
     }
-    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission("appcontainer:no-capabilities")
+    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission(ISOLATION_LABEL)
         .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
     Ok(())
 }

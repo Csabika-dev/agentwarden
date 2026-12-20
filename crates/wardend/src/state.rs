@@ -114,10 +114,18 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    /// The proxy's named pipe (Windows) or Unix socket (Linux).
     pub fn proxy_pipe(&self) -> String {
+        #[cfg(target_os = "linux")]
+        return warden_platform::linux::socket_path(&self.id, "proxy").display().to_string();
+        #[cfg(not(target_os = "linux"))]
         format!(r"\\.\pipe\agentwarden-{}-proxy", self.id)
     }
+    /// The AI gateway's named pipe (Windows) or Unix socket (Linux).
     pub fn gateway_pipe(&self) -> String {
+        #[cfg(target_os = "linux")]
+        return warden_platform::linux::socket_path(&self.id, "gateway").display().to_string();
+        #[cfg(not(target_os = "linux"))]
         format!(r"\\.\pipe\agentwarden-{}-gateway", self.id)
     }
     pub fn save(&self) {

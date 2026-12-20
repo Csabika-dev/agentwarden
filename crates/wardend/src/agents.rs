@@ -285,11 +285,36 @@ fn strip_unc(p: PathBuf) -> PathBuf {
     }
 }
 
+#[cfg(windows)]
 fn under(p: &Path, root: &Path) -> bool {
     let (p, r) = (p.to_string_lossy().to_ascii_lowercase(), root.to_string_lossy().to_ascii_lowercase());
     let r = r.trim_end_matches('\\');
     p == r || p.starts_with(&format!("{r}\\"))
 }
+
+/// Linux and macOS: paths are case-sensitive.
+#[cfg(not(windows))]
+fn under(p: &Path, root: &Path) -> bool {
+    p.starts_with(root)
+}
+
+/// The separator between folders in PATH.
+#[cfg(windows)]
+const PATH_SEP: char = ';';
+#[cfg(not(windows))]
+const PATH_SEP: char = ':';
+
+/// Node.js's program file.
+#[cfg(windows)]
+const NODE_EXE: &str = "node.exe";
+#[cfg(not(windows))]
+const NODE_EXE: &str = "node";
+
+/// The bridge helper's file name.
+#[cfg(windows)]
+const BRIDGE_EXE: &str = "warden-bridge.exe";
+#[cfg(not(windows))]
+const BRIDGE_EXE: &str = "warden-bridge";
 
 fn env_roots(vars: &[&str]) -> Vec<PathBuf> {
     vars.iter().filter_map(|v| std::env::var(v).ok()).map(PathBuf::from).collect()
@@ -311,7 +336,12 @@ fn in_program_files(p: &Path) -> bool {
 /// corepack (their command shims and their packages). Nothing else, because
 /// node.exe may sit in a general folder (for example `%USERPROFILE%\bin` or
 /// `C:\tools`) next to scripts, keys or configuration files.
+#[cfg(windows)]
 const NODE_FILES: &[&str] = &["node.exe", "npm", "npm.cmd", "npm.ps1", "npx", "npx.cmd", "npx.ps1", "corepack", "corepack.cmd"];
+/// Linux: npm, npx and corepack are links into lib/node_modules, which are never copied;
+/// only node itself is (a Node.js installed under /usr is in the sandbox anyway, with npm).
+#[cfg(not(windows))]
+const NODE_FILES: &[&str] = &["node"];
 const NODE_PACKAGES: &[&str] = &["npm", "corepack"];
 
 /// A copy of Node.js that sandboxes may run.
@@ -386,18 +416,27 @@ fn copy_tree(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A real Windows program (PE file): the only kind of file an agent "command"
-/// may make AgentWarden grant read access to.
+/// A real program (a PE file on Windows, ELF on Linux, Mach-O on macOS): the only kind
+/// of file an agent "command" may make AgentWarden grant read access to.
 fn is_program(p: &Path) -> bool {
-    let mut b = [0u8; 2];
-    std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && &b == b"MZ"
+    let mut b = [0u8; 4];
+    if std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_err() {
+        return false;
+    }
+    if cfg!(windows) {
+        &b[..2] == b"MZ"
+    } else if cfg!(target_os = "macos") {
+        matches!(u32::from_be_bytes(b), 0xFEED_FACE | 0xFEED_FACF | 0xCEFA_EDFE | 0xCFFA_EDFE | 0xCAFE_BABE)
+    } else {
+        &b == b"\x7fELF"
+    }
 }
 
 /// The bridge helper, next to wardend.exe.
 pub fn bridge_path() -> Result<PathBuf> {
-    let p = std::env::current_exe().context("locating wardend.exe")?.with_file_name("warden-bridge.exe");
+    let p = std::env::current_exe().context("locating wardend.exe")?.with_file_name(BRIDGE_EXE);
     if !p.is_file() {
-        bail!("warden-bridge.exe is missing next to wardend.exe ({}); rebuild or reinstall AgentWarden", p.display());
+        bail!("{BRIDGE_EXE} is missing next to wardend ({}); rebuild or reinstall AgentWarden", p.display());
     }
     Ok(strip_unc(std::fs::canonicalize(&p).unwrap_or(p)))
 }
@@ -454,8 +493,8 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
             }
             let p = strip_unc(std::fs::canonicalize(raw).with_context(|| format!("Claude Code was not found at {raw}"))?);
             let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !p.is_file() || !name.ends_with(".exe") || !is_program(&p) {
-                bail!("{} is not a program; choose Claude Code's claude.exe (the native build; the npm version can't run in a sandbox yet)", p.display());
+            if !p.is_file() || (cfg!(windows) && !name.ends_with(".exe")) || !is_program(&p) {
+                bail!("{} is not a program; choose Claude Code's {} (the native build; the npm version can't run in a sandbox yet)", p.display(), if cfg!(windows) { "claude.exe" } else { "claude" });
             }
             if under(&p, &app.data) {
                 bail!("the agent program cannot be inside AgentWarden's own data folder");
@@ -592,6 +631,7 @@ pub fn revoke_legacy_node_grant(app: &AppRef, identity: &Identity, agent: &Agent
 /// of a per-user install is not granted (it may hold unrelated files). Anything
 /// else is returned unchanged. Used for MCP servers that Claude Code starts
 /// inside the sandbox.
+#[cfg_attr(not(windows), allow(dead_code))] // the MCP host is Windows-only for now
 pub fn sandbox_program(app: &AppRef, cmd: &Path) -> PathBuf {
     let Some(node) = app.node.clone() else { return cmd.to_path_buf() };
     let Some(node_dir) = node.parent() else { return cmd.to_path_buf() };
@@ -638,7 +678,18 @@ pub fn release_runtime(app: &AppRef, identity: &Identity, agent: &AgentSpec) -> 
     errors
 }
 
+/// Linux and macOS: the command line is run by /bin/sh, so arguments are quoted the way
+/// a POSIX shell reads them (single quotes; a single quote becomes '\'').
+#[cfg(not(windows))]
+pub fn quote_arg(s: &str) -> String {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=@%+,".contains(&b)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// Windows argv quoting (the rules CommandLineToArgvW and the MSVC runtime use).
+#[cfg(windows)]
 pub fn quote_arg(s: &str) -> String {
     if !s.is_empty() && !s.contains([' ', '\t', '"', '\n', '\r']) {
         return s.to_string();
@@ -742,6 +793,12 @@ static DRIVES: std::sync::Mutex<BTreeMap<String, (String, PathBuf)>> = std::sync
 /// own project, not to another sandbox's.
 static LAST_LETTER: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
 
+#[cfg(not(windows))]
+fn subst(_args: &[&str]) -> bool {
+    false // drive letters exist on Windows only
+}
+
+#[cfg(windows)]
 fn subst(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("subst.exe");
@@ -770,6 +827,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// lead somewhere else later, so AgentWarden never follows links in a sandbox's
 /// folders (see sandbox::start) and gives a sandbox its own letter again (see
 /// [`LAST_LETTER`]). It is removed when the agent exits (see [`agent_exited`]).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn map_project_drive(sb_id: &str, project: &Path) -> Result<String> {
     unmap_project_drive(sb_id);
     let want = strip_unc(std::fs::canonicalize(project).context("examining the project folder")?);
@@ -801,6 +859,7 @@ fn unmap_project_drive(sb_id: &str) {
 
 /// The order in which letters are tried for `sb_id`: the letter it had before,
 /// then letters no other sandbox has had (Z: down to P:), then the rest.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn letter_order(sb_id: &str, last: &BTreeMap<String, String>) -> Vec<String> {
     let all: Vec<String> = ('P'..='Z').rev().map(|c| format!("{c}:")).collect();
     let others: Vec<&String> = last.iter().filter(|(id, _)| id.as_str() != sb_id).map(|(_, l)| l).collect();
@@ -874,14 +933,14 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
     // The sandbox-readable Node.js goes first, so `node`, `npm` and `npx` find it.
     let node_dir = existing_node_runtime(app);
     if let Some(n) = &node_dir {
-        path = format!("{};{path}", n.display());
+        path = format!("{}{PATH_SEP}{path}", n.display());
         // Node resolves every folder above a script (realpath) unless told to keep paths
         // as written; the AppContainer cannot examine C:\, so npm and npx would fail.
         let old = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("NODE_OPTIONS")).map(|(_, v)| v.clone()).unwrap_or_default();
         set_env(env, "NODE_OPTIONS", format!("--preserve-symlinks --preserve-symlinks-main {old}").trim_end().to_string());
     }
     if let Some(g) = git_cmd_dir() {
-        path.push(';');
+        path.push(PATH_SEP);
         path.push_str(&g.display().to_string());
     }
     set_env(env, "PATH", path);
@@ -910,11 +969,16 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             // Commands run with Claude Code's PowerShell tool: Git Bash cannot start in an
             // AppContainer (see git_cmd_dir), and Claude Code finds it in Program Files on
             // its own, so its Bash tool is switched off for this run.
+            #[cfg(windows)]
             set_env(env, "CLAUDE_CODE_USE_POWERSHELL_TOOL", "1");
             // Claude Code normally starts PowerShell through a cmd.exe wrapper on a hidden
             // console; inside an AppContainer that cmd.exe crashes when the command ends
             // (0xC0000005, reported as "Exit code 5" although the command worked).
+            #[cfg(windows)]
             set_env(env, "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1");
+            // Linux: Claude Code's Bash tool works inside the sandbox (/bin/bash is in its
+            // read-only system folders), so it stays on.
+            let no_bash = if cfg!(windows) { " --disallowedTools Bash" } else { "" };
             let mcp = crate::mcp::claude_mcp_config(app, sb).unwrap_or_else(|| json!({ "mcpServers": {} }));
             // Settings and MCP configuration go on the command line, not in files: Claude
             // Code refuses settings files whose parent folders it cannot examine, and an
@@ -922,7 +986,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             let settings = claude_settings(&bridge);
             let claude = quote_arg(&m.agent.command);
             *cmdline = format!(
-                "{head} --format claude-stream --stdin-file {} -- {claude} -p --output-format stream-json --verbose --model {model} --permission-mode default --settings {} --setting-sources user --no-session-persistence --disallowedTools Bash --mcp-config {} --strict-mcp-config",
+                "{head} --format claude-stream --stdin-file {} -- {claude} -p --output-format stream-json --verbose --model {model} --permission-mode default --settings {} --setting-sources user --no-session-persistence{no_bash} --mcp-config {} --strict-mcp-config",
                 quote_arg(&task_file.display().to_string()),
                 quote_arg(&settings.to_string()),
                 quote_arg(&mcp.to_string()),
@@ -936,7 +1000,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             let prog = program_of(&command);
             let is_node = app.node.as_ref().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&prog));
             if let (true, Some(dir)) = (is_node, &node_dir) {
-                command = format!("{}{}", quote_arg(&dir.join("node.exe").display().to_string()), after_program(&command));
+                command = format!("{}{}", quote_arg(&dir.join(NODE_EXE).display().to_string()), after_program(&command));
             }
             *cmdline = format!("{head} --format plain --stdin-file {} -- {command}", quote_arg(&task_file.display().to_string()));
         }
@@ -946,6 +1010,8 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
     }
     // Last, after every check that can fail, so a failed start leaves no drive behind
     // (sandbox::start removes it if the launch itself fails).
+    // Windows only: on Linux the project is mounted at its own path inside the sandbox.
+    #[cfg(windows)]
     if let (Some(project), "claude-code") = (&m.agent.project, kind) {
         let letter = map_project_drive(&sb.id, project)?;
         *cwd = PathBuf::from(format!("{letter}\\"));
@@ -1511,6 +1577,17 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn posix_quoting_is_what_sh_reads() {
+        assert_eq!(quote_arg("simple"), "simple");
+        assert_eq!(quote_arg(""), "''");
+        assert_eq!(quote_arg("/opt/my tools/claude"), "'/opt/my tools/claude'");
+        assert_eq!(quote_arg(r#"{"a":"it's"}"#), r#"'{"a":"it'\''s"}'"#);
+        assert_eq!(quote_arg("$(rm -rf ~)"), "'$(rm -rf ~)'");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn argv_quoting_round_trips() {
         assert_eq!(quote_arg("simple"), "simple");
         assert_eq!(quote_arg(""), "\"\"");
