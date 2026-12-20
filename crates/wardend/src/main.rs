@@ -79,6 +79,11 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // [update] `wardend --finish-update <folder>` is not the daemon: it is the short-lived
+    // helper that starts the new daemon after an update and goes back if it does not answer.
+    if let Some(code) = update::helper_main() {
+        std::process::exit(code);
+    }
     let args = parse_args();
     std::fs::create_dir_all(&args.data)?;
     let data = std::fs::canonicalize(&args.data)?;
