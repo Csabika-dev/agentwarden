@@ -172,14 +172,244 @@ pub struct Context {
     /// The session read something that looked like a prompt injection: risky actions that
     /// would be allowed are asked about instead.
     pub tainted: bool,
+    /// Files this session created itself: deleting them again is not worth a question.
+    pub session_files: Vec<PathBuf>,
 }
 
-/// The rule for a category under the config's profile.
-pub fn rule_for(_cfg: &GuardConfig, category: Category) -> Rule {
-    if category == Category::SelfProtect { Rule::Block } else { Rule::Allow }
+mod paths;
+mod shell;
+#[cfg(test)]
+mod tests;
+
+/// Categories a session that read a possible prompt injection is asked about even where
+/// the profile allows them.
+pub const TAINTED_ASKS: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
+
+pub const PROFILES: [&str; 4] = ["casual", "developer", "strict", "custom"];
+
+/// From which severity a category asks and blocks under a built-in profile (None: never).
+/// Severity is the size of the case: low = small and everyday (a file inside the project,
+/// the project's own packages), medium = the clear case, high = dangerous.
+fn thresholds(profile: &str, c: Category) -> (Option<Severity>, Option<Severity>) {
+    use Category::*;
+    use Severity::{High as H, Low as L, Medium as M};
+    match (profile, c) {
+        (_, SelfProtect) => (None, Some(L)),
+        (_, Unexpected) => (Some(L), None),
+        ("strict", Secrets | System) => (Some(L), Some(H)),
+        ("strict", RunDownload | Disguised) => (Some(L), Some(M)),
+        ("strict", _) => (Some(L), None),
+        (_, Secrets | System | Upload | RunDownload | Disguised) => (Some(M), None),
+        ("casual", Delete) => (Some(H), None),
+        ("casual", _) => (None, None),
+        // "developer", and what "custom" falls back to.
+        (_, Delete | Install | OutsideProject) => (Some(M), None),
+        _ => (None, None),
+    }
 }
 
-/// Decides one action. STUB: builder "guard" implements it.
-pub fn assess(_action: &Action, _cfg: &GuardConfig, _ctx: &Context) -> Assessment {
-    Assessment::default()
+/// The rule for one finding: its category under the config's profile, and how big the case is.
+pub fn rule_of(cfg: &GuardConfig, category: Category, severity: Severity) -> Rule {
+    if category == Category::SelfProtect {
+        return Rule::Block;
+    }
+    if cfg.profile == "custom" {
+        if let Some(r) = cfg.custom.get(&category) {
+            // A custom rule covers the clear cases; small everyday ones stay quiet.
+            return if severity >= Severity::Medium { *r } else { Rule::Allow };
+        }
+    }
+    let profile = if cfg.profile == "custom" { "developer" } else { cfg.profile.as_str() };
+    let (ask, block) = thresholds(profile, category);
+    if block.is_some_and(|b| severity >= b) {
+        Rule::Block
+    } else if ask.is_some_and(|a| severity >= a) {
+        Rule::Ask
+    } else {
+        Rule::Allow
+    }
+}
+
+/// The rule for a category under the config's profile (for its clear, medium-sized case).
+pub fn rule_for(cfg: &GuardConfig, category: Category) -> Rule {
+    rule_of(cfg, category, Severity::Medium)
+}
+
+/// A category, described for the settings page.
+#[derive(Debug, Clone, Serialize)]
+pub struct CategoryInfo {
+    pub id: Category,
+    pub name: &'static str,
+    pub plain: &'static str,
+    pub example: &'static str,
+    /// The rule cannot be changed.
+    pub fixed: bool,
+}
+
+pub fn categories() -> Vec<CategoryInfo> {
+    use Category::*;
+    let c = |id, name, plain, example| CategoryInfo { id, name, plain, example, fixed: id == SelfProtect };
+    vec![
+        c(Secrets, "Keys and passwords", "Reading SSH keys, saved logins, browser passwords, wallets or files such as .env.", "read C:\\Users\\you\\.ssh\\id_rsa"),
+        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back.", "rm -rf ~/Documents"),
+        c(Install, "Installing programs", "Installing programs for the whole PC. The project's own packages are only asked about in Strict.", "npm install -g some-tool"),
+        c(System, "System settings", "Registry, services, programs that start with Windows, scheduled tasks, firewall, antivirus, user accounts.", "reg add HKCU\\...\\Run"),
+        c(Upload, "Sending data out", "Sending files or data to a website, and sites known for leaked data.", "curl -F file=@notes.txt https://example.net"),
+        c(RunDownload, "Download and run", "Downloading a program or script and running it straight away.", "curl https://example.net/install.sh | sh"),
+        c(UnknownSite, "Unknown websites", "Contacting a website that is not on the trusted list.", "fetch https://example.net/page"),
+        c(OutsideProject, "Outside the project", "Changing files outside the folder the AI tool works in.", "write C:\\Users\\you\\notes.txt"),
+        c(Disguised, "Hidden commands", "Commands that are encoded or written so that a person cannot read what they do.", "powershell -EncodedCommand ..."),
+        c(McpAction, "Connected tools (MCP)", "Calls to connected tools that change, delete or send something.", "the \"delete_issue\" tool of a connected server"),
+        c(Unexpected, "Not expected for the task", "Risky actions that do not fit what you asked for. Only used when the local AI is turned on.", "a website task that opens your SSH keys"),
+        c(SelfProtect, "AgentWarden itself", "Turning AgentWarden off, or changing its files or the hook that connects it to your AI tool. Always blocked.", "taskkill /im wardend.exe"),
+    ]
+}
+
+/// A profile, described for the settings page. `rules` is the rule for each category's clear case.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub plain: &'static str,
+    pub rules: BTreeMap<Category, Rule>,
+}
+
+pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
+    let p = |id: &'static str, name, plain| {
+        let c = GuardConfig { profile: id.into(), custom: cfg.custom.clone(), ..GuardConfig::default() };
+        ProfileInfo { id, name, plain, rules: Category::ALL.iter().map(|k| (*k, rule_for(&c, *k))).collect() }
+    };
+    vec![
+        p("casual", "Casual", "Few interruptions. Asks before keys and passwords are read, system settings change, data is sent out, a download is run, a command is hidden, or a whole folder of yours is deleted."),
+        p("developer", "Developer", "Like Casual, and also asks before programs are installed for the whole PC and before files outside the project are changed or deleted."),
+        p("strict", "Strict", "Asks about nearly everything that changes something or reaches a new website, and blocks the most dangerous actions outright."),
+        p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
+    ]
+}
+
+/// Checks a config from the dashboard and tidies it. Err: a plain sentence saying what is wrong.
+pub fn validate(mut c: GuardConfig) -> Result<GuardConfig, String> {
+    if !PROFILES.contains(&c.profile.as_str()) {
+        return Err(format!("\"{}\" is not a profile. Choose casual, developer, strict or custom.", clip(&c.profile, 40)));
+    }
+    if !matches!(c.when_off.as_str(), "allow" | "block_risky") {
+        return Err("\"when_off\" must be \"allow\" or \"block_risky\".".into());
+    }
+    if c.custom.get(&Category::SelfProtect).is_some_and(|r| *r != Rule::Block) {
+        return Err("Actions against AgentWarden itself are always blocked; this rule cannot be changed.".into());
+    }
+    c.custom.remove(&Category::SelfProtect);
+    let tidy = |list: &mut Vec<String>, what: &str, ok: fn(&str) -> bool| -> Result<(), String> {
+        for s in list.iter_mut() {
+            *s = s.trim().to_string();
+        }
+        list.retain(|s| !s.is_empty());
+        list.dedup();
+        if list.len() > 200 {
+            return Err(format!("Too many {what} (200 at most)."));
+        }
+        match list.iter().find(|s| s.len() > 300 || s.chars().any(char::is_control) || !ok(s)) {
+            Some(bad) => Err(format!("\"{}\" is not a valid entry for {what}.", clip(bad, 60))),
+            None => Ok(()),
+        }
+    };
+    for s in c.trusted_sites.iter_mut() {
+        *s = s.to_ascii_lowercase();
+    }
+    tidy(&mut c.trusted_sites, "trusted sites", |s| s.contains('.') && !s.starts_with('.') && !s.ends_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))?;
+    tidy(&mut c.trusted_programs, "trusted programs", |s| s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))?;
+    tidy(&mut c.protected_paths, "protected files and folders", |s| !s.contains(['*', '?', '"', '<', '>', '|']))?;
+    c.local_ai.model = c.local_ai.model.trim().to_string();
+    if c.local_ai.model.len() > 120 || !c.local_ai.model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/')) {
+        return Err("The local AI model name contains characters that are not allowed.".into());
+    }
+    Ok(c)
+}
+
+/// A file an action is about to change or delete, as far as the action says so itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Announced {
+    pub path: PathBuf,
+    pub delete: bool,
+}
+
+/// What looking at one action found.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub hits: Vec<Finding>,
+    pub changes: Vec<Announced>,
+}
+
+fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
+    let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
+    let mut look = shell::Look { pl: &places, cfg, found: Found::default() };
+    match &action.kind {
+        ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
+        ActionKind::Read { paths } => paths.iter().for_each(|p| look.read_path(p)),
+        ActionKind::Write { paths } => paths.iter().for_each(|p| look.write_path(p)),
+        ActionKind::Delete { paths } => paths.iter().for_each(|p| look.delete_path(p, true)),
+        ActionKind::Web { url } => look.site(url, shell::Sending::Nothing, false),
+        ActionKind::Mcp { server, tool, arguments } => look.mcp(server, tool, arguments),
+        ActionKind::Search { .. } | ActionKind::Other => {}
+    }
+    look.found
+}
+
+/// Decides one action: every reason it is risky, and the strictest rule among them.
+pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    let rule = |f: &Finding| {
+        let r = rule_of(cfg, f.category, f.severity);
+        if r == Rule::Allow && ctx.tainted && TAINTED_ASKS.contains(&f.category) { Rule::Ask } else { r }
+    };
+    let mut findings = inspect(action, cfg, ctx).hits;
+    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
+    Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
+}
+
+/// The files the action says it will change or delete (the files of a write, the targets
+/// of an `rm`), so they can be copied first. Links, sizes and secrets are the caller's to check.
+pub fn announced_changes(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Vec<Announced> {
+    let mut v = inspect(action, cfg, ctx).changes;
+    v.dedup();
+    v
+}
+
+/// Whether a file counts as a secret (it is then never copied into a backup).
+pub fn is_secret_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
+    let places = paths::Places::new(cwd, cfg, ctx);
+    places.norm(&path.to_string_lossy()).is_some_and(|p| places.secret(&p, false).is_some() || places.own(&p))
+}
+
+/// The part of an action a person recognises it by: the command, the file, the site.
+pub fn target_of(action: &Action) -> String {
+    let t = match &action.kind {
+        ActionKind::Shell { command } => command.clone(),
+        ActionKind::Read { paths } | ActionKind::Write { paths } | ActionKind::Delete { paths } => paths.join(", "),
+        ActionKind::Web { url } => url.clone(),
+        ActionKind::Search { query } => query.clone(),
+        ActionKind::Mcp { server, tool, .. } => format!("{server}: {tool}"),
+        ActionKind::Other => String::new(),
+    };
+    clip(&t, 300)
+}
+
+/// One line of untrusted text, safe to show: control and invisible characters removed, shortened.
+pub(crate) fn clip(s: &str, n: usize) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// The name people know a tool by, for its integration id.
+pub fn tool_name(id: &str) -> &str {
+    match id {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "gemini" => "Gemini CLI",
+        "antigravity" => "Antigravity",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "copilot" => "GitHub Copilot",
+        other => other,
+    }
 }
