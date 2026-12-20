@@ -1,0 +1,246 @@
+# Guard mode
+
+Guard mode checks the AI tools you already use (Claude Code and others), in the
+place where you use them. You do not move your work into a sandbox. Each tool
+asks AgentWarden before it does something, and tells AgentWarden what it read
+afterwards.
+
+Guard mode is a second pair of eyes, not a wall. The AI tool runs as you, with
+all your rights, and asks AgentWarden because its settings tell it to. See
+"Honest limits" at the end. For work you do not trust at all, use a sandbox.
+
+## What it does
+
+- **Checks every action before it happens**: commands (Bash, PowerShell, cmd),
+  files read and changed, web pages, searches, and calls to connected tools
+  (MCP). Each action is *allowed*, *asked about*, or *blocked*.
+- **Stays quiet for everyday work.** `git status`, `npm test`, `cargo build`,
+  editing files in the project, deleting `node_modules`: nothing is asked.
+- **Notices what matters**, in twelve kinds: secrets (SSH keys, password files,
+  browser logins, `.env`), deleting, installing, system changes (registry,
+  startup, services, firewall, antivirus, users), uploads, downloading and
+  running a program, unknown websites, changes outside the project, disguised
+  commands (encoded or hidden), actions of connected tools, actions that do not
+  fit the task (with the optional local AI), and attempts on AgentWarden itself.
+- **Protects itself.** An action that stops AgentWarden, changes its files or
+  its hook in a tool's settings, or calls its dashboard is blocked in every
+  profile, also while Guard mode is paused, whenever the check recognises it
+  (see "Honest limits").
+- **Keeps a copy of a file before a tool changes or deletes it**, so you can put
+  it back, and undo that again.
+- **Looks for hidden instructions** (prompt injection) in what the tool reads:
+  files, web pages, command output, answers of connected tools. When it finds
+  some, it tells the AI to treat the text as plain data, records it, and from
+  then on asks you before that session uploads or deletes data, reads secrets,
+  changes the system, runs a download or opens unknown sites. You can clear this
+  for a session once you have looked.
+- **Records everything** in the audit log, in plain sentences. Passwords and
+  keys that stand in a command or in your request are replaced by `[hidden]`
+  before anything is recorded or shown.
+
+## How to use it
+
+1. Protect a tool on the **AI tools** page (that part adds AgentWarden's hook to
+   the tool's own settings).
+2. Pick a protection level on the Guard mode page:
+   - **Casual**: asks about secrets, system changes, uploads, downloading and
+     running programs, disguised commands, and deleting a lot at once (your home
+     folder, Documents, a whole drive). Everything else is allowed.
+   - **Developer**: also asks about bigger deletes (outside the project, the
+     project's version history), changes outside the project and installing
+     programs for the whole PC.
+   - **Strict**: asks about every kind of risk, also the small ones, and blocks
+     the dangerous cases: reading your keys and passwords, dangerous system
+     changes, downloading and running programs, and disguised commands.
+   - **Custom**: your own allow / ask / block per kind. Small everyday cases (a
+     file in the project, the project's own packages) stay allowed.
+3. Work as usual. When something needs your answer, the AI tool asks you itself
+   where it can (Claude Code shows its normal permission question with
+   AgentWarden's reason). Where a tool cannot ask, the question appears in
+   AgentWarden's dashboard and the tool waits for up to two minutes; no answer
+   means no.
+4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
+   stopped except attempts on AgentWarden itself, everything is still recorded,
+   and the pause ends by itself, also if the PC restarts in between.
+5. **Sessions** shows each session of a tool: what it was asked to do, what it
+   did, what was asked about or blocked, and the files it changed. *Put back*
+   returns a file to how it was before the session touched it. AgentWarden keeps
+   the present version first, so putting back can be undone. A file that was
+   changed again after the tool's change is left alone unless you insist.
+6. **When AgentWarden is not running**, tools keep working. By default nothing
+   is checked then. You can choose "block risky actions" instead (see limits).
+   The same choice applies when AgentWarden runs but does not answer a tool
+   within five seconds. When it is back, it tells you how many actions went
+   ahead unchecked.
+
+The light: **red** when something was blocked or hidden instructions were found
+in the last 15 minutes and you have not looked yet; **yellow** when a question
+waits for you, when actions went unchecked, when something keeps Guard mode
+from working as you set it (your settings could not be read, the hook program
+could not be set up), when Guard mode is paused, or when a protected tool needs
+attention; **green** otherwise.
+
+## How it works
+
+```
+AI tool ── runs before/after each action ──> warden-guard.exe hook <tool> <event>
+                                                  │  POST /guard/hook (own token)
+                                                  ▼
+                                    wardend: guard/hook.rs
+              the tool's dialect ─> Action ─> assess ─> allow / ask / block
+                 (claude.rs, integrations)      │
+                                                ├─ copies files first (backup.rs)
+                                                ├─ records guard.check, counts (store.rs)
+                                                └─ answers in the tool's own format
+```
+
+- **The decision** (`warden-core/src/guard.rs`, `guard/shell.rs`, `guard/paths.rs`)
+  has no I/O. It splits a command line the way the shell would (chains, pipes,
+  `cmd /c`, `powershell -Command`, `-EncodedCommand` (decoded and checked),
+  `bash -c`, sub-expressions, here-documents), follows `cd`, and judges each
+  command by its program and arguments. The strictest finding decides. Each
+  finding has a kind and a size (small, clear, dangerous); a profile says from
+  which size a kind asks or blocks. Table tests (`guard/tests.rs`) hold the
+  everyday commands that must stay quiet in *casual* and *developer*, the risky
+  ones that must be noticed, and the ways around the check that were found and
+  closed, across Bash, PowerShell and cmd.
+- **Files a tool names itself** (Read, Edit, Write, a search) are resolved on
+  disk before they are judged: a link, a junction or a short name (`SSH~1`) that
+  leads to your keys or to AgentWarden's files is judged as that file. A search
+  is judged by the folder it looks through and the file pattern it is given.
+- **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
+  async runtime or HTTP library. It reads the tool's message (up to 16 MB),
+  reads its token from `<data>\secrets\guard.token`, posts to the daemon and
+  prints the answer. It finds the daemon through `warden-guard.json` next to
+  itself, which the daemon writes at every start (data folder, port, process
+  id, AgentWarden's own files). Whatever goes wrong, it prints nothing and
+  exits with 0, which every tool reads as "no opinion", so a problem in
+  AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
+  was asking you about an action, or still copying the files it changes, and the
+  answer never came back; nobody said yes to that action. Every action that
+  goes ahead without an answer leaves a line in `guard\offline.jsonl`, which the
+  daemon takes in and reports (`guard.missed`). It is a console program on
+  purpose: tools that start hooks through a shell wait only for console
+  programs. Tools start hooks hidden, so no window shows.
+- **Allow means "no opinion"**: AgentWarden never tells a tool to skip its own
+  permission question.
+- **Questions.** `{stdout, stderr, exit}` is the usual answer of `/guard/hook`.
+  When AgentWarden itself has to ask you, or copying files takes more than two
+  seconds, the answer is `{"hold": {"id", "seconds"}}` and the hook program
+  comes back with `{"hold": id}` to wait. A hook program that goes away
+  withdraws its question.
+- **Dialects.** `guard::Dialect` turns one tool's hook messages into actions and
+  the decision into that tool's answer. Claude Code's is `guard/claude.rs`
+  (tested with the real program, see below); the others belong to the
+  integrations part and are looked up through `integrations::dialect`.
+- **Storage** under the data folder: `guard.json` (settings),
+  `guard\state.json` (pause, today's counters), `guard\sessions\<key>\`
+  (`session.json`, and `backup\<n>.bin` for the file copies). 200 sessions and
+  200 actions per session are kept. A copy is on record before the tool goes
+  on; counters are saved within two seconds. Settings that cannot be read are
+  kept as `guard.json.bad`, the standard settings apply, and the light says so.
+- **Copies**: one per file and session, taken before the first change. Never
+  copied: links, files that count as secrets (also behind a link), files over
+  20 MB, anything beyond 500 MB per session, and folders *inside the project*
+  that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
+  like). Of a deleted folder the first 300 files are copied, the nearest first;
+  if there are more, the folder itself is on the list as "not fully copied".
+  Copies are kept for the 20 newest sessions that have any; when older ones are
+  removed, the audit log says so.
+- **A pause** ends by the clock and by the time the PC has been running,
+  whichever comes first, so a wrong clock cannot stretch it. A saved pause that
+  cannot be right is dropped at the next start.
+- **Only ever stricter**: a tainted session, a low trust score
+  (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
+  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+
+API (dashboard sign-in required): `GET /api/guard/state`, `GET`/`PUT
+/api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
+/api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
+.../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
+`guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
+`guard.config` (also for a problem with the settings or the hook program),
+`guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
+went ahead unchecked).
+
+## Testing
+
+- `cargo test -p warden-core guard` (the decision, the table test, sentences).
+- `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
+- `node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe>`
+  runs the **real Claude Code** (`claude -p`) with its settings folder, the home
+  folder and AgentWarden's data in a temporary folder, and a mock in place of
+  the model, so nothing reaches the real API or your real settings. It checks: a
+  harmless command passes silently; reading a planted SSH key is refused and the
+  model is told why; a planted injection is recorded, the model is warned in its
+  next request and the session then asks about an upload; an edit is copied and
+  put back; with the daemon stopped the hook does what "when off" says and the
+  daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
+  stand-in that stops answering) gets a refusal for the action it was asking
+  about; and it measures the hook program's own time.
+
+## Honest limits
+
+- **Guard mode can be switched off by anything that runs as you.** The tool asks
+  voluntarily. A program started by the tool (a script, a build step, a package's
+  install script) is not checked, and neither is a tool whose hooks are turned
+  off or that does not support them. AgentWarden blocks direct attempts on its
+  own files and hooks, but this is not a guarantee.
+- **Commands are read, not run.** The check understands common command forms. A
+  command built at run time (from a variable, a file, another program's output)
+  can do something the check did not see. Where it can tell that something is
+  hidden (encoded commands, piped downloads, a command too long to read to the
+  end) it says so; a script file is judged by its name, not its content.
+- **A command is text.** In a command, a path is compared as it is written.
+  A link, a junction or a short name (`SSH~1`) inside a command is not resolved,
+  and a variable the check does not know hides where a path leads (a recursive
+  delete of such a path asks from *developer* on; *casual* allows it). Files a
+  tool names through its own file tools are resolved. The same goes for
+  self-protection: stopping AgentWarden by its name, by a pattern that covers
+  the name, or by its process number is recognised; a name or number worked out
+  while the command runs is not.
+- **Searches.** Searching your home folder, or a folder that holds one of your
+  protected paths, asks. A search inside the project is allowed and can show a
+  `.env` or key file that lies in the project.
+- **Uploads.** Sending a file asks unless the site is on *your* list of trusted
+  sites. Text sent in a request to a well-known developer site (GitHub, npm,
+  PyPI and the like) is not asked about, so data can leave that way.
+- **Work that was never committed** cannot be copied first. `git reset --hard`,
+  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
+  *casual* allows them, as it allows deletes inside the project.
+- **What "when off: block risky" covers.** While the daemon is not running, the
+  hook program can only refuse in Claude Code's format. Other tools are allowed
+  then, whatever the setting. Nothing is copied or scanned while it is off; what
+  was blocked is recorded when the daemon starts again (the first 200 one by
+  one, the rest as a number), together with how many actions went unchecked.
+  If the settings file cannot be read while the daemon is off, the hook
+  program allows.
+- **A busy PC.** If AgentWarden does not answer a tool within five seconds, the
+  action is treated as if AgentWarden were not running. It is counted and shown,
+  but it was not checked.
+- **Claude Code specifics**: files you mention with `@` are read without a tool
+  call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
+  are not looked into. A question in a run without a person (`claude -p`) counts
+  as "no". Claude Desktop's ordinary chat has no hooks at all.
+- **Copies** cover what an action announces: the file of an edit, the targets of
+  `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
+  script or a build is copied only if the command names it. At most 300 files of
+  a deleted folder are copied. Copies are short-lived (the 20 newest sessions
+  with copies, 200 sessions in all): many short or scripted sessions push out
+  older ones. There is no check for free disk space; a copy that fails is
+  listed as "no copy". Copying waits for at most two minutes (files that a
+  cloud folder has to download first can take longer); after that Claude Code
+  is told no, and other tools get a refusal by exit code. Copies are a
+  convenience, not a backup: keep using git, File History or your cloud folder.
+- **What is hidden in the records** is found by patterns (common key shapes,
+  `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
+  in web addresses). A secret in an unusual form stays as typed in the audit
+  log and the session file on this PC.
+- **The project folder** is the folder the tool reports for each action. If a
+  tool changes into a sub-folder, files above it count as "outside the project".
+- **Hidden instructions** are found by patterns. New wordings can slip through,
+  and a text that only talks about prompt injection can cause a warning (it then
+  warns without tainting the session). The warning asks the AI to ignore the
+  text; it cannot force it to.
+- **Speed**: the hook program itself needs a few milliseconds; starting any
+  program on Windows costs more than that, on every action of the tool.

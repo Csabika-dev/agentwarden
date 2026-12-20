@@ -72,6 +72,11 @@ pub fn closed_reason(app: &AppRef, sandbox_id: &str) -> Option<&'static str> {
     if crate::lockdown::is_on(app) {
         return Some("lockdown is on");
     }
+    // [Guard mode] A question about an AI tool outside any sandbox ("guard:<session key>"):
+    // there is no sandbox whose state could close it.
+    if sandbox_id.starts_with("guard:") {
+        return None;
+    }
     let Some(sb) = app.sandbox(sandbox_id) else { return Some("the sandbox no longer exists") };
     if !matches!(sb.status().as_str(), "running" | "paused") {
         return Some("the sandbox is not running");
