@@ -11,11 +11,15 @@
 //! and `WARDEN_GUARD_TIMING` makes it report how long it ran.
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
-//! exits with 0, which every tool reads as "no opinion". When the daemon is not running
-//! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
-//! (the default), or block what the same rules would ask about or block. That second
-//! choice needs the tool's answer format, which only Claude Code's is built in here;
-//! other tools are allowed while the daemon is off.
+//! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
+//! or does not answer in time, it does what the settings say (`when_off` in
+//! `<data>/guard.json`): allow everything (the default), or block what the same rules
+//! would ask about or block. That second choice needs the tool's answer format, which
+//! only Claude Code's is built in here; other tools are allowed. Each action that goes
+//! ahead unchecked leaves a line in `<data>/guard/offline.jsonl`, which the daemon reports.
+//!
+//! One case is refused: the daemon was asking the person about an action, or copying
+//! the files it changes, and the answer never came. Nobody said yes to that action.
 //!
 //! No async runtime, no HTTP library and no window: it starts for every action of the
 //! tool, so it has to be quick. It is a console program on purpose: tools that start
@@ -48,8 +52,19 @@ const CONNECT: Duration = Duration::from_millis(300);
 /// How long the daemon gets for an ordinary answer. Questions to the person use the
 /// daemon's "hold" answer and wait as long as the daemon says.
 const ANSWER: Duration = Duration::from_secs(5);
-/// The record of what was blocked while the daemon was off never grows past this.
+/// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
+
+/// What came of asking the daemon.
+enum Asked {
+    Answer(HookReply),
+    /// Nobody there: it is not running.
+    Off,
+    /// It is there, but gave no answer that can be used in time.
+    NoAnswer,
+    /// It was asking the person, or copying files first, and the answer never came.
+    Lost,
+}
 
 /// Where the daemon is.
 struct Daemon {
@@ -100,9 +115,12 @@ impl Daemon {
         true
     }
 
-    /// One request to the daemon. None: no daemon, or no usable answer.
-    fn post(&self, token: &str, body: &[u8], wait: Duration) -> Option<Value> {
-        let mut s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), CONNECT).ok()?;
+    fn connect(&self) -> Option<TcpStream> {
+        TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), CONNECT).ok()
+    }
+
+    /// One request to the daemon. None: no usable answer.
+    fn post(&self, mut s: TcpStream, token: &str, body: &[u8], wait: Duration) -> Option<Value> {
         s.set_read_timeout(Some(wait)).ok()?;
         s.set_write_timeout(Some(ANSWER)).ok()?;
         let _ = s.set_nodelay(true);
@@ -123,34 +141,68 @@ impl Daemon {
         serde_json::from_slice(&answer[end + 4..]).ok()
     }
 
-    /// Asks the daemon about this message. None: decide without it.
-    fn ask(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
+    /// Asks the daemon about this message.
+    fn ask(&self, tool: &str, event: &str, input: &[u8]) -> Asked {
         if !self.may_be_running() {
-            return None;
+            return Asked::Off;
         }
-        let token = std::fs::read_to_string(self.data.join("secrets").join("guard.token")).ok()?;
+        let token = std::fs::read_to_string(self.data.join("secrets").join("guard.token")).unwrap_or_default();
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return None;
+            return Asked::Off;
         }
+        let Some(connection) = self.connect() else { return Asked::Off };
         // The tool's message goes in as it came; the names after it are this program's own
         // and win over anything of the same name inside a message that is not what it seems.
         let mut body = Vec::with_capacity(input.len() + 128);
         body.extend_from_slice(b"{\"payload\":");
         body.extend_from_slice(if input.iter().all(u8::is_ascii_whitespace) { b"null" } else { input });
         body.extend_from_slice(format!(",\"tool\":{},\"event\":{}}}", json!(tool), json!(event)).as_bytes());
-        let mut answer = self.post(token, &body, ANSWER)?;
-        // The daemon is asking the person: come back and wait for the answer.
+        let Some(mut answer) = self.post(connection, token, &body, ANSWER) else { return Asked::NoAnswer };
+        // The daemon is asking the person, or copying files: come back and wait for the answer.
         if let Some(hold) = answer.get("hold") {
-            let wait = Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600) + 5);
-            answer = self.post(token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), wait)?;
+            let claim = || {
+                let wait = Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600) + 5);
+                self.post(self.connect()?, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), wait)
+            };
+            match claim() {
+                Some(a) => answer = a,
+                None => return Asked::Lost,
+            }
         }
-        answer.get("exit")?;
-        serde_json::from_value(answer).ok()
+        match answer.get("exit").and_then(|_| serde_json::from_value(answer.clone()).ok()) {
+            Some(reply) => Asked::Answer(reply),
+            None => Asked::NoAnswer,
+        }
     }
 
-    /// The daemon is not running: do what the person chose for that case.
-    fn without_daemon(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
+    /// The answer to an action the daemon was asking about when it went quiet: no.
+    fn lost(&self, tool: &str, event: &str, input: &[u8]) -> HookReply {
+        let for_model = "AgentWarden was asking the user about this action, or copying the files it would change, and no answer came back, so it was not allowed. Do not try to reach the same result another way. Stop and tell the user; they can try again.";
+        let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: "AgentWarden got no answer about this action in time, so it was not allowed.".into(), warning: None };
+        let in_its_format = match tool {
+            "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
+            _ => None,
+        };
+        // Exit code 2 is the plainest "no" the tools share.
+        in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
+    }
+
+    /// No answer from the daemon. Says what the settings want for that case (see
+    /// `blocked_without_daemon`), and leaves a line when an action goes ahead unchecked.
+    fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
+        let blocked = self.blocked_without_daemon(tool, event, input, off);
+        // Every tool names the events that come before an action "Pre…" or "before…".
+        let before = event.to_ascii_lowercase();
+        if blocked.is_none() && (before.starts_with("pre") || before.starts_with("before")) {
+            self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": if off { "off" } else { "no_answer" } }));
+        }
+        blocked
+    }
+
+    /// The daemon is not running (`off`) or did not answer: what the person chose for
+    /// that case. None: the action goes ahead.
+    fn blocked_without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
         let cfg: GuardConfig = serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?;
         let cfg = validate(cfg).ok()?;
         if cfg.when_off != "block_risky" {
@@ -164,30 +216,33 @@ impl Daemon {
         let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return None };
         action.app = tool.to_string();
         let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        let ctx = Context { home, own_paths: self.own.clone(), own_port: self.port, tainted: false, session_files: vec![] };
+        let ctx = Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![] };
         let a = assess(&action, &cfg, &ctx);
         let first = a.findings.first()?;
         if a.rule == Rule::Allow {
             return None;
         }
-        self.note_blocked(tool, &action, &first.what, &first.target);
+        let kind = serde_json::to_value(&action.kind).ok().and_then(|k| k.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+        self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "tool": action.tool, "kind": kind, "target": warden_core::guard::target_of(&action), "what": first.what, "finding_target": first.target }));
         let what = if first.target.is_empty() { first.what.clone() } else { format!("{} ({})", first.what, first.target) };
+        // Said as it is: "not running" sends a person looking for the wrong thing when
+        // AgentWarden is only slow.
+        let (state, then) = if off { ("is not running", "they can start AgentWarden, or do this themselves") } else { ("did not answer in time", "they can try again, or do this themselves") };
         Some(d.reply(event, &payload, &Outcome {
             rule: Rule::Block,
-            for_model: format!("AgentWarden is not running, and the user's settings say to block risky actions until it is. This action would {what}. Do not try to reach the same result another way. Stop and tell the user: they can start AgentWarden, or do this themselves."),
-            for_user: format!("AgentWarden is not running. It blocked this because it would {what}."),
+            for_model: format!("AgentWarden {state}, and the user's settings say to block risky actions when it cannot check them. This action would {what}. Do not try to reach the same result another way. Stop and tell the user: {then}."),
+            for_user: format!("AgentWarden {state}. It blocked this because it would {what}."),
             warning: None,
         }))
     }
 
-    /// Keeps a line about a block for the daemon to record when it runs again.
-    fn note_blocked(&self, tool: &str, action: &warden_core::guard::Action, what: &str, target: &str) {
+    /// Keeps a line for the daemon to record when it can: a block, or an action that
+    /// went ahead unchecked.
+    fn note(&self, line: Value) {
         let path = self.data.join("guard").join("offline.jsonl");
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_OFFLINE_LOG) {
             return;
         }
-        let kind = serde_json::to_value(&action.kind).ok().and_then(|k| k.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
-        let line = json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "tool": action.tool, "kind": kind, "target": warden_core::guard::target_of(action), "what": what, "finding_target": target });
         let _ = std::fs::create_dir_all(self.data.join("guard"));
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(f, "{line}");
@@ -204,7 +259,12 @@ fn hook(tool: &str, event: &str) -> Option<HookReply> {
     // Some shells put a byte-order mark in front of what they pipe.
     let input = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&input);
     let daemon = Daemon::find()?;
-    daemon.ask(tool, event, input).or_else(|| daemon.without_daemon(tool, event, input))
+    match daemon.ask(tool, event, input) {
+        Asked::Answer(reply) => Some(reply),
+        Asked::Lost => Some(daemon.lost(tool, event, input)),
+        Asked::Off => daemon.without_daemon(tool, event, input, true),
+        Asked::NoAnswer => daemon.without_daemon(tool, event, input, false),
+    }
 }
 
 fn main() {

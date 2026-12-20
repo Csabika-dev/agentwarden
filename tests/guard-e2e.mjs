@@ -16,8 +16,11 @@
 //   3. a file with a planted prompt injection is recorded, the model is warned in its next
 //      request, and the session then asks about an upload it would otherwise allow;
 //   4. an edit is backed up and "restore" puts the file back;
-//   5. with the daemon stopped the hook does what `when_off` says and Claude Code still works;
-//   6. how long the hook program itself takes per call.
+//   5. with the daemon stopped the hook does what `when_off` says and Claude Code still works,
+//      and the daemon says afterwards how many actions went unchecked;
+//   6. a daemon that goes quiet: an action it was asking about is refused, one it never
+//      answered goes ahead (or is blocked, as `when_off` says) and leaves a line;
+//   7. how long the hook program itself takes per call.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -295,6 +298,11 @@ async function daemonOff() {
   check(r.told.length === 3 && r.told[2].includes(KEY_TEXT) && !r.all.includes('AgentWarden'), 'and nothing is checked (the fake key was read)', r.told[2]);
 
   await startDaemon();
+  let missed = await guardEvents('guard.missed');
+  check(missed.length === 1 && missed[0].details.off === 2 && /was not running and did not check 2 actions/.test(missed[0].summary), 'back on, the daemon says that 2 actions went unchecked', missed[0]);
+  let st = (await api('GET', '/api/guard/state')).json;
+  check(st.light === 'yellow' && /were not checked/.test(st.light_reason), 'and the light is yellow until that was seen', st);
+  await api('POST', '/api/guard/seen', {});
   const cfg = await api('PUT', '/api/guard/config', { when_off: 'block_risky', profile: 'strict' });
   check(cfg.status === 200 && cfg.json.config.when_off === 'block_risky', 'when_off set to "block_risky"', cfg.json);
   await stopDaemon();
@@ -306,11 +314,84 @@ async function daemonOff() {
   await startDaemon();
   const off = (await guardEvents('guard.check')).filter(e => e.details.decided_by === 'off');
   check(off.length === 1 && off[0].result === 'blocked' && /AgentWarden was not running/.test(off[0].summary), 'the daemon recorded that block when it started again', off[0]);
+  st = (await api('GET', '/api/guard/state')).json;
+  check(st.light === 'red' && st.today.blocked >= 1, 'and it counts: the light is red', st);
+  await api('POST', '/api/guard/seen', {});
   await api('PUT', '/api/guard/config', { when_off: 'allow', profile: 'casual' });
 }
 
+/** The hook program, run once against whatever listens on `port`, with its data in `dir`. */
+function hookOnce(port, dir, input) {
+  return new Promise(resolve => {
+    const c = spawn(GUARD, ['hook', 'claude-code', 'PreToolUse'], { env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_DATA: dir, WARDEN_GUARD_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let out = '', err = '';
+    c.stdout.on('data', d => { out += d; });
+    c.stderr.on('data', d => { err += d; });
+    c.once('exit', code => resolve({ code, out, err }));
+    c.stdin.end(JSON.stringify(input));
+  });
+}
+
+/** Stands in for a daemon: answers the first request with `first` (if given) and no request after it. */
+function quietServer(first) {
+  return new Promise(resolve => {
+    let requests = 0;
+    const open = new Set();
+    const s = net.createServer(c => {
+      open.add(c);
+      let buf = Buffer.alloc(0), done = false;
+      c.on('error', () => {});
+      c.on('close', () => open.delete(c));
+      c.on('data', d => {
+        buf = Buffer.concat([buf, d]);
+        const end = buf.indexOf('\r\n\r\n');
+        const len = /content-length: (\d+)/i.exec(buf.toString('latin1', 0, Math.max(end, 0)));
+        if (done || end < 0 || !len || buf.length < end + 4 + Number(len[1])) return;
+        done = true;
+        if (requests++ > 0) return void (first && c.destroy());
+        if (first) {
+          const body = JSON.stringify(first);
+          c.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        }
+      });
+    });
+    s.listen(0, '127.0.0.1', () => resolve({ port: s.address().port, close: () => { for (const c of open) c.destroy(); s.close(); } }));
+  });
+}
+
+async function quiet() {
+  console.log('6. a daemon that goes quiet');
+  const dir = path.join(scratch, 'quiet');
+  fs.mkdirSync(path.join(dir, 'secrets'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), 'tokenofthequietdaemon');
+  const pre = (tool, tool_input) => ({ session_id: 'quiet', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: tool, tool_input, tool_use_id: 'toolu_q' });
+  const lines = () => fs.existsSync(path.join(dir, 'guard', 'offline.jsonl')) ? fs.readFileSync(path.join(dir, 'guard', 'offline.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+
+  // It was asking the person (a "hold"), and the answer never comes.
+  let server = await quietServer({ hold: { id: 'question1', seconds: 1 } });
+  let r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
+  server.close();
+  let said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
+  check(r.code === 0 && said && said.permissionDecision === 'deny' && /no answer came back/.test(said.permissionDecisionReason), 'an action it was asking about is refused when the answer never comes', r);
+  check(lines().length === 0, 'and that is not counted as unchecked', lines());
+
+  // It takes the call and never answers: the action goes ahead after 5 seconds, and leaves a line.
+  server = await quietServer(null);
+  let t = Date.now();
+  r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
+  check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });
+  check(lines().length === 1 && lines()[0].unchecked === 'no_answer' && lines()[0].tool_id === 'claude-code', 'and a line says that this action was not checked', lines());
+
+  // The same with "block what is risky": refused, and said as it is.
+  fs.writeFileSync(path.join(dir, 'guard.json'), JSON.stringify({ profile: 'strict', when_off: 'block_risky' }));
+  r = await hookOnce(server.port, dir, pre('Read', { file_path: fakeKey }));
+  server.close();
+  said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
+  check(said && said.permissionDecision === 'deny' && /AgentWarden did not answer in time/.test(said.permissionDecisionReason) && /read your SSH keys/.test(said.permissionDecisionReason), 'when_off "block_risky": the risky read is refused, and the model is told AgentWarden did not answer', r);
+}
+
 async function timing() {
-  console.log("6. the hook program's own time per call");
+  console.log("7. the hook program's own time per call");
   const payload = JSON.stringify({ session_id: 'timing', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, tool_use_id: 'toolu_t' });
   // `timed`: the program reports how long it ran itself (from its first line to its last).
   const run = (timed, args = ['hook', 'claude-code', 'PreToolUse']) => {
@@ -363,6 +444,7 @@ try {
   await injection();
   await backup();
   await daemonOff();
+  await quiet();
   await timing();
 } catch (e) {
   failures++;

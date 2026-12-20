@@ -169,6 +169,8 @@ pub struct Context {
     pub own_paths: Vec<PathBuf>,
     /// Port of AgentWarden's own dashboard (for `SelfProtect`).
     pub own_port: u16,
+    /// The daemon's process number (for `SelfProtect`); 0: not known.
+    pub own_pid: u32,
     /// The session read something that looked like a prompt injection: risky actions that
     /// would be allowed are asked about instead.
     pub tainted: bool,
@@ -342,10 +344,15 @@ pub(crate) struct Found {
 
 fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
-    let mut look = shell::Look { pl: &places, cfg, found: Found::default() };
+    // Only a shell command is shell text: a file name a tool gives is taken as it is.
+    let literal = !matches!(action.kind, ActionKind::Shell { .. });
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default() };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
-        ActionKind::Read { paths } => paths.iter().for_each(|p| look.read_path(p)),
+        ActionKind::Read { paths } => paths.iter().for_each(|p| {
+            look.read_path(p);
+            look.search_path(p);
+        }),
         ActionKind::Write { paths } => paths.iter().for_each(|p| look.write_path(p)),
         ActionKind::Delete { paths } => paths.iter().for_each(|p| look.delete_path(p, true)),
         ActionKind::Web { url } => look.site(url, shell::Sending::Nothing, false),
@@ -377,14 +384,14 @@ pub fn announced_changes(action: &Action, cfg: &GuardConfig, ctx: &Context) -> V
 /// Whether a file counts as a secret (it is then never copied into a backup).
 pub fn is_secret_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
     let places = paths::Places::new(cwd, cfg, ctx);
-    places.norm(&path.to_string_lossy()).is_some_and(|p| places.secret(&p, false).is_some() || places.own(&p))
+    places.norm_literal(&path.to_string_lossy()).is_some_and(|p| places.secret(&p, false).is_some() || places.own(&p))
 }
 
-/// Whether deleting this is everyday clean-up (`node_modules`, `target`, build output, logs):
-/// not worth a copy.
+/// Whether this is, or lies in, a folder of the project that a command rebuilds
+/// (`node_modules`, `target`, build output): not worth a copy.
 pub fn is_junk_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
     let places = paths::Places::new(cwd, cfg, ctx);
-    places.norm(&path.to_string_lossy()).is_some_and(|p| places.junk(&p))
+    places.norm_literal(&path.to_string_lossy()).is_some_and(|p| places.junk_dir(&p))
 }
 
 /// The part of an action a person recognises it by: the command, the file, the site.
@@ -397,7 +404,36 @@ pub fn target_of(action: &Action) -> String {
         ActionKind::Mcp { server, tool, .. } => format!("{server}: {tool}"),
         ActionKind::Other => String::new(),
     };
-    clip(&t, 300)
+    clip(&hide_secrets(&t), 300)
+}
+
+/// The start of a command or a request with the passwords and keys in it replaced by
+/// "[hidden]", for everything that is recorded or shown. Only the first 4,000 characters
+/// are kept: what it is used for is shortened much further anyway.
+pub fn hide_secrets(s: &str) -> String {
+    use regex::Regex;
+    static RULES: std::sync::OnceLock<Vec<(Regex, &'static str)>> = std::sync::OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        [
+            // Keys by their shape (the same shapes the gateway removes from prompts).
+            (r"sk-[A-Za-z0-9_\-]{20,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bxox[abprs]-[A-Za-z0-9\-]{10,}|\bAIza[0-9A-Za-z_\-]{35}|\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}", "[hidden]"),
+            // "Authorization: Bearer ...", "x-api-key: ...".
+            (r#"(?i)\b(authorization|proxy-authorization|x-api-key|api-key|x-auth-token|cookie)(\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?[^\s"']+"#, "$1$2[hidden]"),
+            (r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=\-]{8,}", "$1 [hidden]"),
+            // "--password x", "--token=x", "PASSWORD=x", "?api_key=x".
+            (r#"(?i)(--?(?:password|passwd|pwd|token|secret|api-?key|access-key|auth)[= ]\s*)[^\s"']+"#, "$1[hidden]"),
+            (r#"(?i)((?:password|passwd|pwd|secret|token|api_?key|access_key)\w*=)[^&;\s"']{4,}"#, "$1[hidden]"),
+            // "mysql -pSECRET".
+            (r"(?i)(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*?\s-p)[^\s]+", "$1[hidden]"),
+            // "https://user:password@host".
+            (r"(://[^/\s:@]+:)[^/\s@]+@", "$1[hidden]@"),
+        ]
+        .into_iter()
+        .map(|(re, to)| (Regex::new(re).expect("a fixed pattern"), to))
+        .collect()
+    });
+    let start: String = s.chars().take(4000).collect();
+    rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned())
 }
 
 /// One line of untrusted text, safe to show: control and invisible characters removed, shortened.

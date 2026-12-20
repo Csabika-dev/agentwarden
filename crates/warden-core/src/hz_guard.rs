@@ -2,7 +2,8 @@
 //! `details.kind` is "guard" (Guard mode asking the person in AgentWarden).
 //!
 //! Events: `guard.check`, `guard.injection`, `guard.session`, `guard.paused`,
-//! `guard.resumed`, `guard.config`, `guard.backup`, `guard.restore`, `guard.trust`.
+//! `guard.resumed`, `guard.config`, `guard.backup`, `guard.restore`, `guard.trust`,
+//! `guard.missed`.
 //! Everything in the details that came from an AI tool is untrusted text: it is
 //! shortened and stripped of control characters before it is shown.
 use crate::event::{Event, Severity};
@@ -128,6 +129,27 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "guard.resumed" if e.source == "user" => "You turned Guard mode back on.".to_string(),
         "guard.resumed" => "The pause is over: Guard mode is on again.".to_string(),
+        "guard.config" if d(e, "problem").is_some() => match ds(e, "problem").as_deref() {
+            Some("settings") => "AgentWarden could not read your Guard mode settings, so it uses the standard ones until you save them again. Your file was kept as guard.json.bad.".to_string(),
+            Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
+            _ => format!("AgentWarden could not read its notes about {} of your AI tools, so {} not listed.", plural(du(e, "count").unwrap_or(1), "earlier session"), if du(e, "count").unwrap_or(1) == 1 { "it is" } else { "they are" }),
+        },
+        "guard.missed" => {
+            let (off, late, more) = (du(e, "off").unwrap_or(0), du(e, "no_answer").unwrap_or(0), du(e, "more_blocked").unwrap_or(0));
+            let mut s = match (off, late) {
+                (0, 0) => String::new(),
+                (_, 0) => format!("AgentWarden was not running and did not check {} of AI tools.", plural(off, "action")),
+                (0, _) => format!("AgentWarden did not answer in time and did not check {} of AI tools.", plural(late, "action")),
+                _ => format!("AgentWarden did not check {} of AI tools: for {off} it was not running, for {late} it did not answer in time.", plural(off + late, "action")),
+            };
+            if off + late > 0 {
+                s.push_str(if off + late == 1 { " It went ahead, as your settings say for that case." } else { " They went ahead, as your settings say for that case." });
+            }
+            if more > 0 {
+                s.push_str(&format!("{}While AgentWarden was not running it blocked {} that {} not listed one by one.", if s.is_empty() { "" } else { " " }, plural(more, "more action"), if more == 1 { "is" } else { "are" }));
+            }
+            s
+        }
         "guard.config" => {
             let changed: Vec<String> = d(e, "changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(setting_name).collect()).unwrap_or_default();
             if changed.is_empty() {
@@ -143,8 +165,12 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("too_big") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the file is larger than 20 MB."),
                 Some("session_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: this session's copies already take 500 MB."),
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
-                Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files."),
+                Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files. Only the first 300 can be put back."),
                 Some("link") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it is a link to another place."),
+                Some("room") => {
+                    let n = du(e, "files").unwrap_or(0);
+                    format!("AgentWarden removed the copies it kept for an older session to make room for newer ones. {} of that session can no longer be put back.", plural(n, "file"))
+                }
                 Some(_) => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it."),
             }
         }
@@ -160,6 +186,11 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.trust" => format!("You told AgentWarden to trust this {who} session again. It no longer asks about everything risky."),
         _ => return None,
     })
+}
+
+/// "1 file", "3 files".
+fn plural(n: u64, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
 fn setting_name(key: &str) -> String {
@@ -198,7 +229,8 @@ pub fn tone(e: &Event) -> Option<&'static str> {
             _ => "ok",
         },
         "guard.injection" if e.severity >= Severity::High => "danger",
-        "guard.injection" | "guard.paused" => "warning",
+        "guard.injection" | "guard.paused" | "guard.missed" => "warning",
+        "guard.config" if d(e, "problem").is_some() => "warning",
         "guard.backup" if d(e, "skipped").is_some() => "warning",
         "guard.resumed" | "guard.restore" | "guard.trust" => "ok",
         _ => "info",
@@ -295,6 +327,20 @@ mod tests {
 
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
+        // Something that keeps Guard mode from working as it is set.
+        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("sessions", "its notes about 2 earlier sessions")] {
+            let e = ev("guard.config", "daemon", json!({ "problem": problem, "count": 2 }));
+            assert!(sentence(&e).unwrap().contains(text), "{problem}");
+            assert_eq!(tone(&e), Some("warning"));
+        }
+        let missed = |off: u64, late: u64, more: u64| sentence(&ev("guard.missed", "daemon", json!({ "count": off + late, "off": off, "no_answer": late, "more_blocked": more }))).unwrap();
+        assert_eq!(missed(2, 1, 0), "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
+        assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead, as your settings say for that case.");
+        assert_eq!(missed(0, 4, 0), "AgentWarden did not answer in time and did not check 4 actions of AI tools. They went ahead, as your settings say for that case.");
+        assert_eq!(missed(0, 0, 30), "While AgentWarden was not running it blocked 30 more actions that are not listed one by one.");
+        assert_eq!(tone(&ev("guard.missed", "daemon", json!({}))), Some("warning"));
+        let room = ev("guard.backup", "daemon", json!({ "session": "abcdefghij", "files": 2, "skipped": "room" }));
+        assert!(sentence(&room).unwrap().ends_with("2 files of that session can no longer be put back."));
 
         let s = sentence(&ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "C:\\proj\\a.txt", "size": 2048 }))).unwrap();
         assert!(s.starts_with("AgentWarden kept a copy of \"C:\\proj\\a.txt\" (") && s.ends_with("before Claude Code changed it, so you can put it back."), "{s}");

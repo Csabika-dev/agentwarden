@@ -17,6 +17,7 @@ pub(crate) struct Places {
     pub cwd: Option<String>,
     own: Vec<String>,
     pub own_port: u16,
+    pub own_pid: u32,
     protected: Vec<String>,
     session_files: Vec<String>,
     /// Where relative paths start, once a command has changed folder with `cd`.
@@ -49,6 +50,9 @@ fn tidy(s: &str) -> String {
     let rooted = s.starts_with('/');
     let mut parts: Vec<&str> = vec![];
     for p in s.split('/') {
+        // Windows opens "id_rsa::$DATA", "id_rsa." and "id_rsa " as "id_rsa".
+        let p = if p.len() == 2 && p.ends_with(':') { p } else { p.split(':').next().unwrap_or(p) };
+        let p = if p.chars().all(|c| c == '.') { p } else { p.trim_end_matches(['.', ' ']) };
         match p {
             "" | "." => {}
             ".." => {
@@ -74,6 +78,34 @@ pub(crate) fn inside(p: &str, dir: &str) -> bool {
     !dir.is_empty() && (p == dir || (p.starts_with(dir) && (dir.ends_with('/') || p.as_bytes().get(dir.len()) == Some(&b'/'))))
 }
 
+/// Whether a shell pattern (`*`, `?`, `[..]`) matches a name.
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
+    fn m(p: &[u8], n: &[u8]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
+            Some((b'[', rest)) if rest.contains(&b']') => !n.is_empty() && m(&rest[rest.iter().position(|c| *c == b']').unwrap() + 1..], &n[1..]),
+            Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
+            Some((c, rest)) => n.first() == Some(c) && m(rest, &n[1..]),
+        }
+    }
+    pattern.len() <= 64 && m(pattern.as_bytes(), name.as_bytes())
+}
+
+/// Replaces a variable where its name ends (`$home/x`, not `$homework`).
+fn replace_var(s: &str, name: &str, value: &str) -> String {
+    let open = name.ends_with(|c: char| c.is_ascii_alphanumeric());
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(at) = rest.find(name) {
+        let after = &rest[at + name.len()..];
+        let ends_here = !open || !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..at]);
+        out.push_str(if ends_here { value } else { name });
+        rest = after;
+    }
+    out + rest
+}
+
 pub(crate) fn file_name(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
@@ -95,6 +127,12 @@ const TOOL_NOTES: &[&str] = &[".claude/projects", ".claude/plans", ".claude/todo
 /// Files in a project that hold an AI tool's own settings: a change can switch its checks off.
 const TOOL_SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json", ".gemini/settings.json", ".cursor/hooks.json", ".codex/config.toml", ".codex/hooks.json"];
 
+/// File names that are secrets wherever they lie: what a pattern such as `.e*` is tried against.
+const SECRET_NAMES: &[&str] = &[
+    ".env", ".env.local", ".env.production", ".envrc", ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials", ".pgpass", "credentials.json", "credentials", "secrets.json",
+    "secrets.yaml", "secrets.yml", "secrets.toml", "secret.json", "token.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".bash_history", ".zsh_history", "wallet.dat",
+];
+
 const USER_FOLDERS: &[&str] = &["documents", "desktop", "downloads", "pictures", "music", "videos", "onedrive", "appdata", "appdata/roaming", "appdata/local"];
 
 impl Places {
@@ -105,11 +143,12 @@ impl Places {
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
             own: ctx.own_paths.iter().map(|p| t(p)).filter(|p| !p.is_empty()).collect(),
             own_port: ctx.own_port,
+            own_pid: ctx.own_pid,
             protected: vec![],
             session_files: ctx.session_files.iter().map(|p| t(p)).collect(),
             base: RefCell::new(Base::Project),
         };
-        pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm(p)).filter(|p| is_absolute(p)).collect();
+        pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
     }
 
@@ -118,30 +157,28 @@ impl Places {
         let h = &self.home;
         let cwd = self.cwd.clone().unwrap_or_default();
         let mut s = s.to_string();
-        if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
-            s = format!("{h}{}", &s[1..]);
-        }
         let roaming = format!("{h}/appdata/roaming");
         let local = format!("{h}/appdata/local");
         let temp = format!("{local}/temp");
         let profile = format!("{h}/documents/windowspowershell/microsoft.powershell_profile.ps1");
-        // Longer names first, so "$homedrive" is not read as "$home" + "drive".
+        // The pairs first, so "$homedrive$homepath" is taken as a whole. The plain `$NAME`
+        // forms are what Git Bash passes on from Windows.
         let vars: &[(&[&str], &str)] = &[
-            (&["%homedrive%%homepath%", "$env:homedrive$env:homepath", "%userprofile%", "$env:userprofile", "${env:userprofile}", "$env:home", "${home}", "$home", "%home%"], h),
-            (&["%localappdata%", "$env:localappdata", "${env:localappdata}"], &local),
-            (&["%appdata%", "$env:appdata", "${env:appdata}"], &roaming),
-            (&["%temp%", "%tmp%", "$env:temp", "$env:tmp", "${env:temp}", "$tmpdir", "${tmpdir}"], &temp),
-            (&["%systemroot%", "%windir%", "$env:systemroot", "$env:windir"], "c:/windows"),
+            (&["%homedrive%%homepath%", "$env:homedrive$env:homepath", "$homedrive$homepath", "%userprofile%", "$env:userprofile", "${env:userprofile}", "$userprofile", "${userprofile}", "$env:home", "${home}", "$home", "%home%"], h),
+            (&["%localappdata%", "$env:localappdata", "${env:localappdata}", "$localappdata", "${localappdata}"], &local),
+            (&["%appdata%", "$env:appdata", "${env:appdata}", "$appdata", "${appdata}"], &roaming),
+            (&["%temp%", "%tmp%", "$env:temp", "$env:tmp", "${env:temp}", "$tmpdir", "${tmpdir}", "$temp", "$tmp"], &temp),
+            (&["%systemroot%", "%windir%", "$env:systemroot", "$env:windir", "$systemroot", "$windir"], "c:/windows"),
             (&["%programfiles(x86)%", "${env:programfiles(x86)}"], "c:/program files (x86)"),
-            (&["%programfiles%", "$env:programfiles"], "c:/program files"),
-            (&["%programdata%", "$env:programdata", "%allusersprofile%", "$env:allusersprofile"], "c:/programdata"),
+            (&["%programfiles%", "$env:programfiles", "$programfiles"], "c:/program files"),
+            (&["%programdata%", "$env:programdata", "%allusersprofile%", "$env:allusersprofile", "$programdata"], "c:/programdata"),
             (&["%systemdrive%", "$env:systemdrive"], "c:"),
             (&["$profile"], &profile),
         ];
         for (names, value) in vars {
             for n in *names {
                 if s.contains(n) {
-                    s = s.replace(n, value);
+                    s = replace_var(&s, n, value);
                 }
             }
         }
@@ -153,18 +190,33 @@ impl Places {
         s
     }
 
-    /// The normal form of a path as written in a command or sent by a tool. None: it
-    /// contains something that is only known when the command runs (a variable).
+    /// The normal form of a path as written in a command. None: it contains something
+    /// that is only known when the command runs (a variable).
     pub fn norm(&self, raw: &str) -> Option<String> {
-        let s = raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+        self.norm_as(raw, true)
+    }
+
+    /// The normal form of a path a tool gives as data, not as shell text: `$` and `%` are
+    /// ordinary characters of a file name there (`routes/$id.tsx`).
+    pub fn norm_literal(&self, raw: &str) -> Option<String> {
+        self.norm_as(raw, false)
+    }
+
+    fn norm_as(&self, raw: &str, shell: bool) -> Option<String> {
+        let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase();
         if s.is_empty() {
             return None;
         }
-        let s = self.expand(&s);
-        if s.contains('$') || s.contains('`') || s.matches('%').count() >= 2 {
-            return None;
+        if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
+            s = format!("{}{}", self.home, &s[1..]);
+        }
+        if shell {
+            s = self.expand(&s);
         }
         let p = tidy(&s);
+        if shell && (p.contains('$') || p.contains('`') || p.matches('%').count() >= 2) {
+            return None;
+        }
         if is_absolute(&p) {
             return Some(p);
         }
@@ -173,6 +225,12 @@ impl Places {
             // Where it is cannot be said; its name can still give it away (".env").
             _ => p,
         })
+    }
+
+    /// A path whose folder is only known when the command runs, as far as it is written:
+    /// its name can still give it away (`$dir/.ssh/id_rsa`).
+    pub fn by_name(&self, raw: &str) -> String {
+        tidy(&raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase())
     }
 
     /// A `cd` inside the command: relative paths after it start at `to` (None: a folder
@@ -200,6 +258,21 @@ impl Places {
     /// AgentWarden's own files, or a hook file it manages.
     pub fn own(&self, p: &str) -> bool {
         self.own.iter().any(|o| inside(p, o))
+    }
+
+    /// A folder that AgentWarden's own files lie in: deleting or moving it takes them along.
+    pub fn above_own(&self, p: &str) -> bool {
+        self.own.iter().any(|o| o != p && inside(o, p))
+    }
+
+    /// A folder that holds the person's keys and saved logins somewhere inside: the home
+    /// folder and what is above it, the folders programs keep their data in, and any
+    /// folder with something the person marked as protected.
+    pub fn holds_secrets(&self, p: &str) -> bool {
+        let h = &self.home;
+        p.is_empty() || p == "/" || (p.len() == 2 && p.ends_with(':')) || (!h.is_empty() && inside(h, p))
+            || ["appdata", "appdata/roaming", "appdata/local", ".config"].iter().any(|d| p == format!("{h}/{d}"))
+            || self.protected.iter().any(|d| d != p && inside(d, p))
     }
 
     /// AgentWarden's own keys (reading them would let a program answer its own questions).
@@ -251,10 +324,32 @@ impl Places {
         ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata", "/etc", "/usr", "/home", "/users"].contains(&p).then(|| "a system folder".into())
     }
 
+    /// Whether this is, or lies in, a folder of the project that a command rebuilds
+    /// (`node_modules`, `target`). Outside the project a folder's name says nothing.
+    pub fn junk_dir(&self, p: &str) -> bool {
+        let rel = match &self.cwd {
+            Some(c) if inside(p, c) => &p[c.len()..],
+            _ if !is_absolute(p) => p,
+            _ => return false,
+        };
+        rel.split('/').any(|part| JUNK_DIRS.contains(&part))
+    }
+
     /// Whether deleting this inside the project is everyday work.
     pub fn junk(&self, p: &str) -> bool {
-        let rel = self.cwd.as_deref().and_then(|c| p.strip_prefix(c)).unwrap_or(p);
-        rel.split('/').any(|part| JUNK_DIRS.contains(&part)) || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
+        self.junk_dir(p) || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
+    }
+
+    /// What a pattern such as `.e*` or `~/.git-cred*` would open, if that is a secret.
+    /// Only a pattern that begins like a name is aimed at something: `*` and `*.json`
+    /// take whatever is there, which is everyday work.
+    pub fn secret_pattern(&self, p: &str) -> Option<(&'static str, Severity)> {
+        let (dir, pattern) = (parent(p), file_name(p));
+        let begins = pattern.find(['*', '?', '['])?;
+        if begins < 2 && !pattern.starts_with('.') {
+            return None;
+        }
+        SECRET_NAMES.iter().filter(|n| glob(pattern, n)).find_map(|n| self.secret(&format!("{dir}/{n}"), false))
     }
 
     /// What a secret file or folder is, and how serious it is. `write`: about to be

@@ -5,8 +5,11 @@
 //! copied (the file of an edit, the targets of an `rm`); a script that changes files
 //! without naming them is not seen.
 //!
-//! Never copied: links, files that count as secrets, files over 20 MB, and anything once a
-//! session's copies reach 500 MB. Copies are kept for the 20 newest sessions.
+//! Never copied: links, files that count as secrets (also when a link in the path leads
+//! to them), files over 20 MB, anything once a session's copies reach 500 MB, and folders
+//! a command rebuilds (`node_modules`, build output). Of a deleted folder the first 300
+//! files are copied, the nearest first; the list of changes then names the folder as
+//! not fully copied. Copies are kept for the 20 newest sessions.
 //!
 //! Putting a file back first keeps the present version (`<n>.now.bin`), so it can be
 //! undone, and refuses when the file changed again after the tool's own change unless
@@ -83,16 +86,38 @@ fn mtime(md: &std::fs::Metadata) -> u64 {
     md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
 }
 
+/// What `canonicalize` answers, in the form paths are written in.
+fn clean(c: PathBuf) -> PathBuf {
+    let s = c.to_string_lossy();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => PathBuf::from(s.trim_start_matches(r"\\?\").to_string()),
+    }
+}
+
+/// The file a path really leads to: links and the short names Windows keeps for old
+/// programs (`SSH~1`) resolved, as far as the path exists. `assess` compares paths as
+/// text, so another name for a protected file has to be turned into its own first.
+pub fn real_path(p: &Path) -> PathBuf {
+    let mut rest = vec![];
+    let mut at = p;
+    loop {
+        if let Ok(c) = std::fs::canonicalize(at) {
+            return rest.iter().rev().fold(clean(c), |path, name| path.join(name));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => {
+                rest.push(name);
+                at = dir;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 /// The path with the names as they are on disk (`assess` compares in lowercase). A link
 /// is never followed: it keeps its own name.
 fn pretty(p: &Path) -> PathBuf {
-    let clean = |c: PathBuf| {
-        let s = c.to_string_lossy();
-        match s.strip_prefix(r"\\?\UNC\") {
-            Some(rest) => PathBuf::from(format!(r"\\{rest}")),
-            None => PathBuf::from(s.trim_start_matches(r"\\?\").to_string()),
-        }
-    };
     if matches!(now_at(p), Now::File { .. }) {
         if let Ok(c) = std::fs::canonicalize(p) {
             return clean(c);
@@ -117,24 +142,33 @@ fn why_text(why: &str) -> &'static str {
     }
 }
 
-/// The plain files in a folder, without following links. False if there were too many.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> bool {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let Ok(md) = std::fs::symlink_metadata(e.path()) else { continue };
-        if is_link(&md) {
-            continue;
-        }
-        if md.is_dir() {
-            if !walk(&e.path(), out) {
-                return false;
+/// The plain files in a folder, the nearest first, without following links and without
+/// the folders a command rebuilds (`skip`). False if there were more than are copied.
+fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) -> bool {
+    let mut folders = std::collections::VecDeque::from([dir.to_path_buf()]);
+    while let Some(folder) = folders.pop_front() {
+        for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let Ok(md) = std::fs::symlink_metadata(e.path()) else { continue };
+            if is_link(&md) {
+                continue;
             }
-        } else if out.len() >= MAX_FOLDER_FILES {
-            return false;
-        } else {
-            out.push(e.path());
+            if md.is_dir() {
+                if !skip(&e.path()) {
+                    folders.push_back(e.path());
+                }
+            } else if out.len() >= MAX_FOLDER_FILES {
+                return false;
+            } else {
+                out.push(e.path());
+            }
         }
     }
     true
+}
+
+/// A session's copies were removed to make room: said once, with how many files.
+pub fn record_removed(app: &AppRef, key: &str, copies: usize) {
+    app.record(Draft::new("guard", "guard.backup", "daemon").result("error").severity(Severity::Low).details(json!({ "session": key, "files": copies, "skipped": "room" })));
 }
 
 /// Copies the files an action is about to change or delete. Blocking file work.
@@ -143,36 +177,66 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         return;
     }
     let cwd = action.cwd.as_deref();
+    // Build output and package folders are remade by a command: no copy.
+    let rebuilt = |p: &Path| core::is_junk_path(p, cwd, cfg, ctx);
     let mut files: Vec<PathBuf> = vec![];
+    let mut partly: Vec<PathBuf> = vec![];
     for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
-        // Build output and package folders are remade by a command: no copy.
-        if core::is_junk_path(&c.path, cwd, cfg, ctx) {
+        if rebuilt(&c.path) {
             continue;
         }
         match std::fs::symlink_metadata(&c.path) {
             Ok(md) if md.is_dir() && !is_link(&md) => {
-                if c.delete && !walk(&c.path, &mut files) {
-                    app.record(Draft::new("guard", "guard.backup", "daemon").resource(c.path.to_string_lossy()).result("error").severity(Severity::Low)
-                        .details(json!({ "session": key, "tool_id": action.app, "path": pretty(&c.path), "skipped": "too_many" })));
+                if c.delete && !walk(&c.path, &rebuilt, &mut files) {
+                    partly.push(c.path);
                 }
             }
             _ => files.push(c.path),
         }
     }
+    if files.is_empty() && partly.is_empty() {
+        return;
+    }
     for p in files {
         copy_one(app, g, key, action, cfg, ctx, &p);
+    }
+    // A folder with more files than are copied is on the list itself, as not restorable,
+    // so the list never looks complete when it is not.
+    for dir in partly {
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: norm_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
+        if g.session(key, |s| add(s, rec.clone())).flatten().is_some() {
+            app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result("error").severity(Severity::Low)
+                .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "skipped": "too_many" })));
+        }
     }
     // Copies are kept for the newest sessions only.
     let with_copies = g.sessions_with_copies();
     for old in with_copies.iter().take(with_copies.len().saturating_sub(MAX_SESSIONS_WITH_COPIES)) {
         let _ = std::fs::remove_dir_all(g.session_dir(old).join("backup"));
-        g.session(old, |s| {
-            for f in s.files.iter_mut().filter(|f| f.copy) {
+        let removed = g.session(old, |s| {
+            let copies = s.files.iter_mut().filter(|f| f.copy);
+            copies.map(|f| {
                 f.copy = false;
                 f.why_not = Some("its copy was removed to make room for newer sessions".into());
-            }
+            })
+            .count()
         });
+        record_removed(app, old, removed.unwrap_or(0));
     }
+    // The record of a copy is all that leads back to it: saved now, not a moment later.
+    g.flush();
+}
+
+/// Puts a file on the session's list of changes, unless it is there. Answers its number.
+fn add(s: &mut Session, mut rec: FileRec) -> Option<u32> {
+    if s.files.iter().any(|f| f.norm == rec.norm) {
+        return None;
+    }
+    s.next_n = s.next_n.max(1) + 1;
+    rec.n = s.next_n - 1;
+    let n = rec.n;
+    s.files.push(rec);
+    Some(n)
 }
 
 fn norm_of(p: &Path) -> String {
@@ -198,7 +262,8 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             rec.existed = true;
             rec.size = md.len();
             rec.mtime = mtime(&md);
-            if core::is_secret_path(p, action.cwd.as_deref(), cfg, ctx) {
+            // Also a secret that a link somewhere in the path leads to.
+            if core::is_secret_path(p, action.cwd.as_deref(), cfg, ctx) || core::is_secret_path(&real_path(p), action.cwd.as_deref(), cfg, ctx) {
                 skipped = Some("secret");
             } else if md.len() > MAX_FILE {
                 skipped = Some("too_big");
@@ -215,10 +280,14 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     };
     rec.n = n;
     if rec.existed && skipped.is_none() {
-        let dir = g.session_dir(key).join("backup");
-        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(p, dir.join(format!("{n}.bin")))) {
+        let to = g.session_dir(key).join("backup").join(format!("{n}.bin"));
+        match std::fs::create_dir_all(to.parent().unwrap_or(&to)).and_then(|_| std::fs::copy(p, &to)) {
             Ok(_) => rec.copy = true,
-            Err(_) => skipped = Some("error"),
+            Err(_) => {
+                // Half a copy (a full disk) is of no use and only takes room.
+                let _ = std::fs::remove_file(&to);
+                skipped = Some("error");
+            }
         }
     }
     rec.why_not = skipped.map(|w| why_text(w).to_string());
@@ -307,13 +376,13 @@ fn replace(from: &Path, to: &Path) -> Result<(), String> {
 /// Puts one file back the way it was. Answers what was undone and whether the present
 /// version was kept.
 fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(String, Option<bool>), String> {
+    if f.existed && !f.copy {
+        return Err(format!("no copy was kept: {}", f.why_not.as_deref().unwrap_or("the copy could not be made")));
+    }
     let Some(op) = op(f) else { return Err("it is already the way it was".into()) };
     let now = now_at(&f.path);
     if now == Now::Other {
         return Err("there is a link or a folder in its place now".into());
-    }
-    if f.existed && !f.copy {
-        return Err(format!("no copy was kept: {}", f.why_not.as_deref().unwrap_or("the copy could not be made")));
     }
     if !force && f.after.is_some_and(|after| after != now) {
         return Err("it was changed again after the AI tool changed it; putting it back would lose that change".into());
