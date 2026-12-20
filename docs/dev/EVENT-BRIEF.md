@@ -249,3 +249,43 @@ AgentWarden keeps itself up to date without the person doing anything, and an up
   `-NewKey` creates the publisher key pair, stores the private key outside the repository protected with
   Windows DPAPI, and prints the public key to put in the source. Do not create or embed a real publisher key
   yourself: tests use keys made in a temporary folder.
+
+## Tool facts (researched and checked on December 20; details in `docs/dev/tool-facts/<tool>.md`)
+
+Read your tool's fact sheet completely before writing its code, and where the sheet's "Corrections" differ from
+the rest, the corrections win. The sheets are documentation research: only Claude Code and VS Code are installed
+on the build PC, so every other tool is built from its documentation and **must be labelled so** in the UI and
+docs ("built from the tool's documentation; not yet tested with the real program").
+
+Decisions that follow from the facts:
+
+- **Hook command**: `<warden-guard.exe> hook <tool id> <event>` and nothing else. No folder, no port: the
+  program finds the daemon through a small file next to itself (`guard::hook_program()`, part G). Tool ids:
+  `claude-code`, `codex`, `gemini`, `antigravity`, `cursor`, `grok`, `copilot`.
+- **Prefer the form without a shell** (Claude Code `command` + `args`; Copilot `exec` + `args` where the fact sheet
+  says it is safe). Where a tool runs the hook string through PowerShell or cmd, build the string exactly as the
+  fact sheet says, and **test the exact string with that shell** against a stand-in exe in folders with spaces,
+  brackets, `&`, `'` and non-ASCII letters. A quoted path alone prints the path under PowerShell and "succeeds":
+  that would switch the guard off silently, so a test must prove the program really ran.
+- **Never loosen a tool's own permission system**: when Guard mode allows, answer with "no opinion" in that
+  tool's format, never with an "allow" that would skip the tool's own question to the user.
+- **"Ask"**: Claude Code can ask the person itself: use that. Codex, Cursor / Grok Build, Gemini CLI,
+  Antigravity and Copilot cannot be relied on to ask: there Guard mode asks in AgentWarden (dashboard and tray
+  notification) and holds the hook until the answer or shortly before the tool's time limit, then refuses
+  with a reason. Give each tool's hook a time limit long enough for that, per its fact sheet.
+- **When the hook program itself fails** the tools let the action through (most fail open). So the hook program
+  must catch its own errors and time limit and print a valid answer. Use a tool's "block on failure" option
+  only in the strict profile: with it, an uninstalled or broken AgentWarden would stop the person's AI tool
+  from working at all.
+- **Trust steps**: Codex runs a new hook only after the person approves it in Codex's own review screen. Never
+  write that approval for them: show `needs_attention` with the exact next step. Tools that skip user hooks in
+  an untrusted folder (Claude Code, Gemini CLI) get a note under `limits`.
+- **What is honestly not coverable**, shown as such under `limits` or as its own entry with `not_supported`:
+  ChatGPT and other tools running in the cloud (nothing on the PC sees their actions); files the person
+  @-mentions in Claude Code; Codex's hosted web search; Gemini CLI in editor (ACP) mode; Antigravity `/swarm`
+  workers; Copilot's deprecated "Local" harness unless tested; anything else a fact sheet lists as a gap.
+- **Hook formats are owned per tool**: part G writes the Claude Code dialect (the reference, and the only one that
+  can be tested with the real program); part I writes one file per other tool holding both its settings writer
+  and its `guard::Dialect`. Order of work for part I: Claude Code settings, Codex, Copilot, Gemini CLI,
+  Cursor, then Antigravity and the Grok terminal tool; a tool that is not finished is listed as "not yet
+  supported", never half-protected.
