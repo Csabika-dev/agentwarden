@@ -6,7 +6,9 @@
 //! - `pricing`: model price table for the AI API gateway
 //! - `inject`: the prompt-injection scanner
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
+//! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
 //! - `humanize`: plain-language sentences for audit events
+pub mod anomaly;
 pub mod audit;
 pub mod event;
 pub mod guard;
