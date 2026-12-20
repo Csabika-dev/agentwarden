@@ -15,7 +15,8 @@ From top to bottom:
   Buttons: *Answer the question* (moves the focus to the waiting question in the bar at the
   top), *Mark as seen* (red light), *Pause* and *Turn protection back on*.
 - **Needs your decision.** Sessions that read something with hidden instructions for the AI
-  ("See what it read", "It is harmless"), and AI tools whose protection stopped working.
+  ("See what it read" opens the session at *What it did*, "It is harmless"), and AI tools whose
+  protection stopped working ("Go to your AI tools" moves the focus to that list).
   Questions that wait for an answer stay in the approval bar above every page, so they are
   answered in one place.
 - **Your AI tools.** Drawn by the integrations part (`AW.integrations.section()`). Until that part
@@ -39,14 +40,16 @@ was):
 - the session: tool, folder, what was asked, what the local AI expected, times, counts;
 - **Files it changed**, grouped per file, the most recent first, the first 50 (all on request).
   Each file: *Remove* (created), *Put back* (changed), *Bring back* (deleted), or why it cannot
-  be undone. A file changed several times lists its changes, each with its own Put back. *Undo
+  be undone. Undo starts from the oldest change that is not undone yet, so a file the AI tool
+  changed again after an earlier Undo can be put back again. A file changed several times lists its changes, each with its own Put back. *Undo
   everything* says what it will do before it does it. Files the service skipped are listed with
   the reason, and *Undo these too* sends `force: true` after a second question;
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
   (the last 200 actions).
 
 The pause dialog offers 15 minutes, 1 hour or 8 hours, shows the end time of each, and (with
-more than one protected tool) which tool. The confirm button says the end time.
+more than one protected tool) which tool. The confirm button says the end time. A pause of one
+tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 ## How to use it
 
@@ -64,12 +67,14 @@ or *Paused*.
 
 - `AW.registerPage('protection', 'Protection', view, { badge })`.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
-  sidebar word), and every 60 s if the service has no such route. Sessions are fetched again
+  sidebar word), and every 60 s if the service has no such route. The wait is chosen again after
+  every look and when the page is shown, so opening the page never keeps a 20 s wait. Sessions are fetched again
   only when the state changed, or on a `guard` / `integration` / `approval` event (at most every
   2 s). It stops after a 401, like the rest of the dashboard.
 - Routes used: everything under `/api/guard/...` and `GET /api/integrations` from the event brief.
   A route that answers 404 hides its part of the page; other errors are shown in place with the
-  service's message, and the last good data stays.
+  service's message, and the last good data stays. After a failed undo the file list is loaded
+  again, since part of it may have been done.
 - Settings are saved as "read the stored config, change my fields, PUT it", so settings changed
   elsewhere (the local AI model) are kept.
 - The *Adjust the rules* form is built once per stored version and never rebuilt while it has
@@ -78,7 +83,10 @@ or *Paused*.
   wants to …" (from `tool_name`, else the session). The full command is shown.
 - `AW.guard.openSession(key)` lets other parts (incident report, notifications) open a session.
 - Everything from the service is shown as text. Characters that reverse text direction are
-  replaced by `�`, so `evil‮gpj.exe` cannot pass as `evilexe.jpg`.
+  replaced by `�`, so `evil‮gpj.exe` cannot pass as `evilexe.jpg`. This includes the full
+  command in a guard question, where a reversed piece could make a command look harmless.
+- *Save changes* in *Adjust the rules* first adds a website that was typed but not added with
+  *Add*; if it is not a valid site it stops there with the message, instead of dropping it.
 
 Two small edits to `index.html`, marked `[feature U]`: a hook `AW.hooks.ready` (runs once when
 the sandbox list is first known, so the start page can be chosen without a flash of another
@@ -107,7 +115,9 @@ node tests/ui-guard-check.mjs --port 7895 --out %TEMP%\aw-ui-check
 these states: `first` (nothing protected), `fine`, `decision` (a waiting question), `blocked`,
 `injection` (also a tool that needs attention), `paused`, `many` (10 sessions, 154 changes, 200
 actions), `long` (very long names, paths and commands, a file name with a reversing character),
-`errors` (every route answers 500) and `bare` (no Guard mode routes at all). `&parts=1` adds
+`errors` (every route answers 500) and `bare` (no Guard mode routes at all). `blocked` also has a
+file that was put back and then changed again, and one whose undo fails half way; `decision`
+has a command with a text-reversing character. `&parts=1` adds
 stand-ins for the integrations, local AI and incident parts; `&sandboxes=1` adds a sandbox. It is
 test data and is never used by the product.
 
@@ -117,7 +127,9 @@ screen, and saves a screenshot), the start page rules, the stand-ins, pause / re
 trust, undo of one file, skipped files and *Undo these too*, undo everything, profiles and own
 rules, and keyboard only (reach and answer the question, open and close the pause dialog with
 Escape, open a session and go back, choose a profile with the arrow keys). With
-`--token <api token>` it opens the real service instead and checks the page there.
+`--token <api token>` it opens the real service instead and checks the page there. `--quick`
+skips the 60 loads of every state at every width (about 25 s instead of 2 minutes). A step that
+throws counts as a failure and the run goes on, so Edge is always closed at the end.
 
 ## Limits
 
@@ -132,3 +144,7 @@ Escape, open a session and go back, choose a profile with the arrow keys). With
 - Grouping changes per file uses the path without regard to case (Windows). Undo of a file goes
   back to before the first change of the session; earlier versions are under "Show its changes".
 - Times are shown in the browser's local time and language format.
+- Without the integrations part, *Nothing is protected yet* asks to choose AI tools, but the
+  plain list cannot protect anything: choosing is done in part I's section.
+- Choosing profiles quickly on a very slow service could, in theory, show "Saved" for a card
+  while an earlier choice is still being saved; the cards then show what is stored.

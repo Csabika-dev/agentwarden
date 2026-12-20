@@ -3,7 +3,8 @@
 // Writes screenshots to <out> and prints PASS / FAIL lines. No window is shown.
 //
 //   node tests/ui-mock.mjs 7895            (in another terminal)
-//   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0]
+//   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
+//   (--quick skips the 60 loads of every state at every width)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +13,7 @@ const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ?
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', 9395));
 const OUT = path.resolve(arg('out', 'ui-guard-check'));
 const SHOTS = arg('shots', '1') !== '0';
+const QUICK = process.argv.includes('--quick');
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -39,7 +41,7 @@ ws.onmessage = m => {
   if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map(a => a.value ?? a.description).join(' '));
 };
 const send = (method, params = {}) => new Promise(r => { const id = nextId++; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
-const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || expr); return r?.result?.value; };
+const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) { check(false, `script error: ${r.exceptionDetails.exception?.description || expr}`); return undefined; } return r?.result?.value; }; // carry on, so Edge is always closed
 const until = async (expr, what, ms = 5000) => { for (let t = 0; t < ms; t += 100) { if (await js(expr)) return true; await sleep(100); } check(false, `waited for ${what}`); return false; };
 const text = () => js('document.querySelector("#content").innerText');
 // Focuses before clicking, as a real click does, so that focus can be put back afterwards.
@@ -99,7 +101,7 @@ const EXPECT = {
   injection: 'may have read hidden instructions', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
   errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
-for (const [sc, want] of Object.entries(EXPECT)) {
+for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
   for (const width of [1280, 900, 390]) for (const dark of [false, true]) {
     errors.length = 0;
     await open(sc, { width, dark });
@@ -205,6 +207,9 @@ await js('document.querySelector(".gd-rule input[value=\'ask\']").click()');
 check((await text()).includes('Saving switches from “Careful” to your own rules'), 'changing a rule says that it switches to own rules');
 await js('const i = document.querySelector("#gd-sites"); i.value = "*.example"; i.nextElementSibling.click()');
 check((await text()).includes("doesn't look like a domain") || (await text()).includes('*.example'), 'a site is checked when added');
+await click('Save changes');
+check(await js('document.activeElement.id === "gd-sites" && !document.querySelector("#toasts").innerText.includes("saved")'), 'Save stops at a site that is not valid instead of dropping it');
+await js('(() => { const i = document.querySelector("#gd-sites"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); })()');
 await shot('rules-1280-light');
 await click('Save changes');
 await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'own rules to be saved');
@@ -238,6 +243,57 @@ check(await tabTo('Relaxed'), 'keyboard: the profile cards can be reached');
 await key('ArrowRight');
 await until('document.querySelector("#toasts").innerText.includes("Saved: Developer")', 'arrow keys to choose a profile');
 await shot('keyboard-focus-1280-light');
+
+// --- problems found in review ----------------------------------------------------------
+// A command shown for a decision must not be reordered by text-direction characters.
+await open('decision');
+check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), 'a question shows text-direction characters as \ufffd');
+
+// A file that was put back and then changed again can be put back again.
+await open('blocked');
+await click('Undo changes (');
+await until('document.querySelector("#content").innerText.includes("Files it changed")', 'the blocked session');
+check(await js('!!document.querySelector("[aria-label^=\'Put back\'][aria-label$=\'ci.yml\']")'), 'a file changed again after Undo offers Put back, not "Undone"');
+// A restore that fails half way: the list shows what really happened, and nothing claims otherwise.
+await js('document.querySelector("[aria-label^=\'Put back\'][aria-label$=\'fail-midway.md\']").click()');
+await until('document.querySelector("#dlg").open', 'the confirm dialog');
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('document.querySelector("#toasts").innerText.includes("Couldn")', 'the error');
+check(!(await js('document.querySelector("#toasts").innerText')).includes('Nothing was changed'), 'a failed undo does not claim that nothing was changed');
+await until('!document.querySelector("[aria-label$=\'fail-midway.md\']")', 'the list to show the file as undone after the failure');
+await shot('review-undo-again-1280-light');
+
+// A session opened from another page (before the list of sessions was loaded) is named.
+await open('fine', { query: '&sandboxes=1' });
+await js('AW.guard.openSession("k3m9x2p0qa")');
+await until('document.querySelector("#content").innerText.includes("Files it changed")', 'the session from another page');
+check((await js('document.querySelector("#gd-h").textContent')).startsWith('Claude Code in webshop'), 'a session opened from another page has its name as heading');
+
+// "Go to your AI tools" moves the focus there, also to the plain list without buttons.
+await open('injection');
+await click('Go to your AI tools');
+check(await js('!!document.activeElement.closest("[data-slot=gd-tools]")'), '"Go to your AI tools" moves the focus to the tools');
+// "See what it read" leads to what it read, not to a long list of files.
+await click('See what it read');
+await until('document.activeElement && document.activeElement.id === "gd-acts"', 'the focus on "What it did"');
+await shot('review-what-it-read-1280-light');
+
+// A site typed but not added with "Add" is not lost on Save.
+await open('fine');
+await js('document.querySelector("details.adv summary").click()');
+await js('(() => { const i = document.querySelector("#gd-sites"); i.value = "docs.example.org"; i.dispatchEvent(new Event("input", { bubbles: true })); })()');
+await click('Save changes');
+await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'the rules to be saved');
+check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.trusted_sites.includes('docs.example.org'), 'a typed site is saved with Save changes');
+
+// A list that cannot be loaded says so instead of disappearing.
+await open('errors');
+check((await text()).includes('Your AI tools could not be loaded'), 'an error loading the AI tools is shown');
+
+// A pause of one tool says which tool.
+await open('fine');
+await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15, tool: 'claude-code' }) });
+await until('document.querySelector("#content").innerText.includes("Protection for Claude Code is paused until")', 'the headline to name the paused tool', 8000);
 
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');

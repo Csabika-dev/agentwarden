@@ -55,6 +55,7 @@ document.head.append(h('style', {}, `
 .gd-rule small { display: block; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
 .gd .hint { color: var(--muted); }
+.gd-back svg.i { transform: rotate(180deg); } /* not the Undo arrow: going back undoes nothing */
 @media (max-width: 820px) {
   .gd-top { grid-template-columns: 56px minmax(0,1fr); }
   .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; }
@@ -120,12 +121,18 @@ async function loadAll() {
   await Promise.all([refreshState(true), load(G.config).then(redraw), load(G.tools).then(redraw)]);
 }
 
-(function poll() {
+// The wait is chosen after each look, and again when the page is shown, so the page never
+// keeps the long wait of a moment when it was not shown.
+let pollTimer = null;
+function schedule() {
+  clearTimeout(pollTimer);
   if (S.unauth) return; // stopped until the page is reloaded, like the rest of the dashboard
-  const wait = G.state.missing ? 60000 : shown() && !document.hidden ? 4000 : 20000;
-  const next = () => setTimeout(poll, wait);
-  if (S.online === false) next(); else refreshState().then(next, next);
-})();
+  pollTimer = setTimeout(poll, G.state.missing ? 60000 : shown() && !document.hidden ? 4000 : 20000);
+}
+function poll() {
+  if (S.online === false) schedule(); else refreshState().then(schedule, schedule);
+}
+poll();
 
 // An AI tool at work makes many events: refresh at most every 2 seconds.
 let eventTimer = null;
@@ -139,19 +146,21 @@ AW.hooks.events.push(e => {
 /** Runs a change the user asked for and says what went wrong if it fails. Returns null then. */
 async function change(what, fn) {
   try { return (await fn()) || {}; } catch (err) {
-    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, 'Nothing was changed. Try again in a moment.');
+    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, 'Try again in a moment.');
     return null;
   }
 }
 
 // ------------------------------------------------------------------ wording
-/** One line of untrusted text. Characters that reorder text could make a path look like another one. */
-const clean = s => String(s ?? '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd').replace(/\s+/g, ' ').trim();
+/** Untrusted text. Characters that reorder text could make a path or a command look like another one. */
+const unbidi = s => String(s ?? '').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
+/** One line of untrusted text. */
+const clean = s => unbidi(s).replace(/\s+/g, ' ').trim();
 const short = (s, n) => AW.trunc(clean(s), n);
 const folderName = s => short(s.project || base(String(s.cwd || '').replace(/[\\/]+$/, '')), 80);
-function toolName(id) {
+function toolName(id, name) {
   const known = [...(G.tools.data || []), ...(G.sessions.data || []).map(s => ({ id: s.tool, name: s.tool_name }))].find(t => t.id === id);
-  return short((known && known.name) || id || 'Your AI tool', 60);
+  return short((known && known.name) || name || id || 'Your AI tool', 60);
 }
 /** "15:20", or "tomorrow at 09:10" / a full date when it is not today. */
 function clock(ts) {
@@ -178,7 +187,7 @@ function light() {
   const why = clean(d.light_reason);
   if (d.paused) {
     const who = d.paused.tool ? `${toolName(d.paused.tool)} is` : 'Your AI tools are';
-    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection is paused until ${clock(d.paused.until)}`, text: `${who} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).` };
+    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${d.paused.tool ? ` for ${toolName(d.paused.tool)}` : ''} is paused until ${clock(d.paused.until)}`, text: `${who} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).` };
   }
   if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'AgentWarden blocked something or found a warning.' };
   if (d.light === 'yellow') return { tone: 'yellow', icon: 'alert', title: 'Something is waiting for you', text: why || 'Look at the items below.' };
@@ -235,6 +244,14 @@ function focusFirst(root) {
   const el = root && root.querySelector('button, input, select, a[href], summary');
   if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
 }
+/** Moves the focus to the heading of a part of the page that may have nothing to click. */
+function goTo(root) {
+  const el = root && (root.querySelector('h2, h3') || root.firstElementChild);
+  if (!el) return;
+  el.setAttribute('tabindex', '-1');
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'start' });
+}
 
 // ------------------------------------------------------------------ overview: light, decisions
 function lightCard() {
@@ -272,14 +289,14 @@ function decisions() {
     h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} may have read hidden instructions`),
       h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
     h('div', { class: 'gd-actions' },
-      h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key) }, icon('eye'), 'See what it read'),
+      h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
   for (const t of G.tools.data || []) {
     if (t.status !== 'needs_attention') continue;
     items.push(h('li', { key: 'tool-' + t.id },
       h('div', {}, h('div', { class: 'gd-name' }, `${toolName(t.id)} is not fully protected`),
         h('div', { class: 'gd-sub' }, clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.')),
-      h('div', { class: 'gd-actions' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-ta-' + t.id, onclick: () => focusFirst($('[data-slot="gd-tools"]')) }, 'Go to your AI tools'))));
+      h('div', { class: 'gd-actions' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-ta-' + t.id, onclick: () => goTo($('[data-slot="gd-tools"]')) }, 'Go to your AI tools'))));
   }
   return items.length ? card('Needs your decision', 'alert', null, h('ul', { class: 'gd-list' }, items)) : null;
 }
@@ -298,13 +315,14 @@ const STATUS = { protected: 'Protected', off: 'Not protected', needs_attention: 
 function toolsSection() {
   if (AW.integrations && AW.integrations.section) return AW.integrations.section();
   const list = G.tools.data || [];
-  if (!list.length) return null;
+  if (!list.length) return G.tools.error ? card('Your AI tools', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
   return card('Your AI tools', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
     h('span', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
 }
 
 // ------------------------------------------------------------------ overview: sessions
+const sessionName = s => `${toolName(s.tool, s.tool_name)}${folderName(s) ? ` in ${folderName(s)}` : ''}`;
 const sessionUrl = (key, rest) => `/api/guard/sessions/${encodeURIComponent(key)}${rest || ''}`;
 const isLive = s => Date.now() - new Date(s.last_seen) < 120000;
 function counts(s) {
@@ -330,13 +348,13 @@ function sessionsCard() {
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
     list.length ? h('ul', { class: 'gd-list' }, list.map(s => h('li', { key: 's-' + s.key },
       h('div', {},
-        h('div', { class: 'gd-name' }, toolName(s.tool), folderName(s) ? ` in ${folderName(s)}` : ''),
+        h('div', { class: 'gd-name' }, sessionName(s)),
         s.task ? h('div', { class: 'gd-sub gd-task' }, `“${short(s.task, 300)}”`) : null,
         h('div', { class: 'gd-meta' }, h('span', { title: fmtDateTime(s.last_seen) }, isLive(s) ? 'Active now' : fmtAgo(s.last_seen)), counts(s))),
       h('div', { class: 'gd-actions' },
         Number(s.changes) ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-su-' + s.key, onclick: () => openSession(s.key, 'files') }, icon('restore'), `Undo changes (${s.changes})`) : null,
         Number(s.blocked) || Number(s.injections) ? reportButton(s, 'gd-sr-' + s.key) : null,
-        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sd-' + s.key, 'aria-label': `Show details of ${toolName(s.tool)} in ${folderName(s)}`, onclick: () => openSession(s.key) }, 'Show details')))))
+        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sd-' + s.key, 'aria-label': `Show details of ${sessionName(s)}`, onclick: () => openSession(s.key) }, 'Show details')))))
       : h('p', { class: 'muted', style: 'margin:0' }, protectedIds().length
         ? 'No sessions yet. Start one of your protected AI tools and work as usual: it shows up here.'
         : 'When a protected AI tool works on this PC, you see here what it did, what was stopped, and you can undo its changes.'),
@@ -345,14 +363,14 @@ function sessionsCard() {
 }
 
 // ------------------------------------------------------------------ one session
-/** Shows one session instead of the overview. `at`: 'files' jumps to the changed files. */
+/** Shows one session instead of the overview. `at`: 'files' or 'actions' jumps there. */
 async function openSession(key, at) {
   const o = G.open = { key, data: null, changes: null, error: null, filesError: null, all: null, allFiles: false, versions: new Set(), skipped: [], busy: false, back: document.activeElement && document.activeElement.dataset.fkey };
   AW.goPage(PAGE);
   focusOn('#gd-h');
   await loadOpen();
   redraw();
-  if (at === 'files' && G.open === o) focusOn('#gd-files');
+  if (at && G.open === o) focusOn(at === 'files' ? '#gd-files' : '#gd-acts');
 }
 function closeSession() {
   const back = G.open && G.open.back;
@@ -364,7 +382,7 @@ function focusOn(sel) {
   const el = $(sel, $('#content')) || $('#gd-h');
   if (!el) return;
   el.focus({ preventScroll: true });
-  el.scrollIntoView({ block: sel === '#gd-files' ? 'start' : 'nearest' });
+  el.scrollIntoView({ block: sel === '#gd-h' ? 'nearest' : 'start' });
 }
 async function loadOpen() {
   const o = G.open;
@@ -396,7 +414,8 @@ function actionsCard(o) {
   const all = o.all ?? !key.length; // start with what mattered, if anything did
   const rows = all ? list : key;
   const choose = (v, text) => h('label', {}, h('input', { type: 'radio', name: 'gd-all', checked: all === v, 'data-fkey': 'gd-all-' + v, onchange: () => { o.all = v; redraw(); } }), h('span', {}, text));
-  return card('What it did', 'activity', null,
+  return h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h3', { id: 'gd-acts', tabindex: '-1' }, icon('activity'), 'What it did')),
     list.length ? h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Which actions to show', style: 'margin-bottom:8px' },
       choose(false, `What mattered (${key.length})`), choose(true, `Everything (${list.length})`)) : null,
     rows.length ? h('ul', { class: 'gd-acts' }, rows.map(actionRow)) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
@@ -429,8 +448,8 @@ async function restore(o, items, question, force) {
     const n = Number(Array.isArray(r.restored) ? r.restored.length : r.restored) || 0;
     if (o.skipped.length) toast('warn', n ? `${plural(n, 'change', 'changes')} undone, ${o.skipped.length} left as they are` : 'Nothing was undone', 'The list says why.');
     else toast('ok', `${plural(n, 'change', 'changes')} undone`);
-    await Promise.all([loadOpen(), load(G.sessions)]);
   }
+  await Promise.all([loadOpen(), load(G.sessions)]); // also after a failure: part of it may be done
   redraw();
 }
 const SAFE_NOTE = 'AgentWarden first saves the files as they are now. A file you changed yourself since then is left alone.';
@@ -458,14 +477,17 @@ function undoButton(o, c, fkey) {
 }
 function fileRow(o, f, cwd) {
   const first = f[0], last = f[f.length - 1], path = clean(first.path), open = o.versions.has(path);
+  // The oldest change that is not undone leads back to how the file was, also when the
+  // AI tool changed it again after an earlier Undo.
+  const target = f.find(c => !c.restored) || last;
   const inside = cwd && path.toLowerCase().startsWith(cwd.toLowerCase() + '\\') ? path.slice(cwd.length + 1) : path;
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, inside),
       h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
-      !first.can_restore && !first.restored && first.why_not ? h('div', { class: 'gd-sub' }, clean(first.why_not)) : null),
-    h('div', { class: 'gd-actions' }, undoButton(o, first, 'gd-fu-' + first.n)),
+      !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
+    h('div', { class: 'gd-actions' }, undoButton(o, target, 'gd-fu-' + first.n)),
     open ? h('ul', { class: 'gd-versions' }, f.map(c => h('li', { key: 'v-' + c.n },
       h('span', {}, `${opOf(c).name} at ${fmtTime(c.ts)}`, !c.can_restore && !c.restored && c.why_not ? h('span', { class: 'muted' }, `: ${clean(c.why_not)}`) : null),
       undoButton(o, c, 'gd-vu-' + c.n)))) : null);
@@ -510,7 +532,7 @@ function sessionHead(o) {
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
     s.tool ? card('Session', 'clock', reportButton({ key: o.key }, 'gd-o-report'),
       h('dl', { class: 'kv', style: 'margin:0' },
-        dt('AI tool', toolName(s.tool)),
+        dt('AI tool', toolName(s.tool, s.tool_name)),
         s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
         s.task ? dt('What you asked', short(s.task, 1000)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
@@ -581,6 +603,10 @@ function drawAdjust(box) {
   const onEdit = () => { note.textContent = rulesChanged() && cfg.profile !== 'custom' ? `Saving switches from “${profileName(cfg.profile)}” to your own rules.` : box._dirty() ? 'You have changes that are not saved.' : ''; err.replaceChildren(); };
   const discard = () => { box._stored = null; box._dirty = null; drawAdjust(box); focusFirst(box); };
   const submit = async () => {
+    // A site typed without choosing "Add" would be lost: add it the same way, or stop at its error.
+    const site = box.querySelector('#gd-sites');
+    if (site.value.trim()) site.nextElementSibling.click();
+    if (site.value.trim()) { site.focus(); return; }
     const fields = { trusted_sites: d.trusted_sites, trusted_programs: lines(d.programs), protected_paths: lines(d.paths), scan_content: d.scan_content, backups: d.backups, when_off: d.when_off };
     if (rulesChanged()) { fields.profile = 'custom'; fields.custom = d.rules; }
     save.disabled = true; err.replaceChildren();
@@ -633,10 +659,9 @@ function honestNote() {
 const view = {
   mount(el) {
     if (G.open) {
-      const s = (G.sessions.data || []).find(x => x.key === G.open.key) || {};
       el.append(h('div', { class: 'gd' },
-        h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: closeSession }, icon('restore'), 'Back to Protection')),
-        h('h1', { id: 'gd-h', tabindex: '-1' }, s.tool ? `${toolName(s.tool)}${folderName(s) ? ` in ${folderName(s)}` : ''}` : 'Session'),
+        h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost gd-back', onclick: closeSession }, icon('chevron'), 'Back to Protection')),
+        h('h1', { id: 'gd-h', tabindex: '-1' }),
         slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-files'), slotDiv('gd-o-actions')));
       return;
     }
@@ -648,11 +673,13 @@ const view = {
         slotDiv('gd-profiles'),
         h('details', { class: 'adv', style: 'margin-top:12px' }, h('summary', {}, icon('chevron'), 'Adjust the rules'), h('div', { class: 'adv-body', 'data-adjust': '' }))),
       slotDiv('gd-localai'), slotDiv('gd-note')));
-    loadAll();
+    loadAll().then(schedule);
   },
   update(el) {
     const o = G.open;
     if (o) {
+      const s = o.data || (G.sessions.data || []).find(x => x.key === o.key);
+      $('#gd-h', el).textContent = s && s.tool ? sessionName(s) : 'Session';
       slot(el, 'gd-o-head', sessionHead(o));
       slot(el, 'gd-o-files', o.data || o.changes ? filesCard(o) : null);
       slot(el, 'gd-o-actions', o.data ? actionsCard(o) : o.error ? null : h('p', { class: 'muted' }, 'Loading…'));
@@ -689,7 +716,7 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
     icon('approval'),
     h('div', { class: 'what' },
       h('div', {}, h('span', { class: 'muted' }, `${who}${s && folderName(s) ? ` in ${folderName(s)}` : ''} wants to `), h('strong', {}, clean(a.title) || 'do something that needs your approval')),
-      a.detail ? h('pre', { class: 'ap-detail', tabindex: '0' }, a.detail) : null,
+      a.detail ? h('pre', { class: 'ap-detail', tabindex: '0' }, unbidi(a.detail)) : null,
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
       btn('once', '', 'Allow once', true, false, 'check'),
