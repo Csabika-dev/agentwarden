@@ -376,10 +376,11 @@ scenarios.update = async () => {
   // "Tell me first": found, but nothing is downloaded until the click.
   let r = await api('PUT', '/api/update/config', { mode: 'notify' });
   check(r.status === 200 && r.json.mode === 'notify' && JSON.parse(fs.readFileSync(path.join(DATA, 'update.json'), 'utf8')).mode === 'notify', 'mode "notify" is saved in update.json');
+  const before = fetched('wardend.exe');
   r = await api('POST', '/api/update/check');
   check(r.json.state === 'available' && r.json.latest === newVer && r.json.notes_url === `${mockBase}/releases/tag/v${newVer}`, 'notify mode: the new version is announced', r.json);
   await sleep(3000);
-  check(fetched('wardend.exe') === 0 && (await upd()).state === 'available', '  and nothing is downloaded until the user asks');
+  check(fetched('wardend.exe') === before && (await upd()).state === 'available', '  and nothing is downloaded until the user asks');
   check((await lastEvent('update.available'))?.details.version === newVer, '  update.available is recorded');
 
   // Something is running: a real sandbox with a waiting agent.
@@ -393,6 +394,10 @@ scenarios.update = async () => {
   const cut = await waitFor(async () => { const u = await upd(); return u && u.error ? u : null; }, 60000, 'the interrupted download is reported');
   check(cut && cut.state === 'available' && /interrupted/.test(cut.error) && !cut.refused, 'a connection cut during the download is an error to retry, not a refused release', cut);
   check(isInstalled(OLD), '  nothing was installed');
+  // The background task looks every 15 s. It must not start the download again at once.
+  const asked = mockRequests().length;
+  await sleep(20000);
+  check(mockRequests().length === asked && (await upd()).state === 'available', '  and it is not tried again right away (no request in 20 s)', mockRequests().length - asked);
 
   await mock({ latest: 'good' });
   r = await api('POST', '/api/update/install');

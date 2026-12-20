@@ -95,7 +95,8 @@ A GitHub release with the tag `v<version>` and these files:
 ### Looking for a release
 
 - When: 20 to 120 seconds after start, then every 24 hours plus up to one more hour (both random,
-  so that not every PC asks at the same moment), and on **Check now**.
+  so that not every PC asks at the same moment), and on **Check now**. If GitHub cannot be
+  reached, the next try is about an hour later.
 - How: `https://github.com/<repository>/releases/latest/download/<file>`. This needs no GitHub
   API and no account. The address GitHub redirects to contains the release's tag.
 - Redirects are followed one by one, at most 5, and only to `github.com`,
@@ -144,7 +145,8 @@ update\update.log           what the updater did, in plain lines
 ```
 
 1. **Download** each file to `staging`, stopping at the signed size and comparing the SHA-256.
-   A cut connection is an error to retry, not a refusal.
+   A cut connection is an error to retry, not a refusal: the next try is 15 minutes later, or
+   at once when you click.
 2. **Wait** until nothing is running (see "How to use it").
 3. **Switch.** The journal is written first. Each file is checked once more, then replaced. The
    old file gets a second name in `previous`, and the new file is renamed over the installed one.
