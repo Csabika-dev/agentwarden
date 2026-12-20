@@ -134,6 +134,9 @@ async function apiTests() {
   console.log('one at a time, newest task wins');
   const slow = tryTask('SLOW: make a website');
   check(await until('busy', async () => (await call('GET', '/api/localai')).json.busy === true), 'busy while the model works');
+  // "Busy" starts before the question is with Ollama (the model is checked and loaded first).
+  // On a loaded PC the newer task could arrive in between, and then there is no request to cancel.
+  await until('the slow question at Ollama', () => chats().some(c => String(c.body.messages[1]?.content).includes('SLOW')));
   const t0 = Date.now();
   const fast = await tryTask('Make a website');
   const late = await slow;

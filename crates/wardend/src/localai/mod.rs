@@ -80,6 +80,8 @@ pub struct LocalAi {
     bell: watch::Sender<u64>,
     /// Held while a question is with Ollama.
     turn: tokio::sync::Mutex<()>,
+    /// A load for the second opinion is under way (part V, see the end of this file).
+    warming: std::sync::atomic::AtomicBool,
     shared: Mutex<Shared>,
 }
 
@@ -91,7 +93,7 @@ enum Failure {
 
 impl LocalAi {
     fn new(ollama: Ollama) -> Self {
-        Self { ollama, limit: TIME_LIMIT, load_limit: LOAD_LIMIT, bell: watch::Sender::new(0), turn: tokio::sync::Mutex::new(()), shared: Mutex::default() }
+        Self { ollama, limit: TIME_LIMIT, load_limit: LOAD_LIMIT, bell: watch::Sender::new(0), turn: tokio::sync::Mutex::new(()), warming: Default::default(), shared: Mutex::default() }
     }
 
     fn global() -> &'static LocalAi {
@@ -321,5 +323,61 @@ async fn try_task(State(app): State<AppRef>, Extension(c): Extension<Caller>, Js
     }
 }
 
+// ---- Second opinion (part V, `crate::review`) -------------------------------------------
+// A second kind of question through the same client and the same turn: "is this action,
+// which the person is about to be asked about, harmful or out of place?". It belongs to no
+// session and replaces nothing. The caller sets the time limit by dropping the future, which
+// closes the connection and so tells Ollama to stop.
+
+/// Longest wait for a turn: enough for another session's answer from a loaded model to
+/// finish, not long enough to hold up the question to the person.
+const TURN_WAIT: Duration = Duration::from_secs(3);
+
+/// Why a second-opinion question got no answer.
+pub(crate) enum NoAnswer {
+    /// The model is not in memory, and loading it takes far longer than a hook can wait.
+    NotLoaded,
+    /// Another question is with Ollama.
+    Busy,
+    Failed(String),
+}
+
+/// The one local AI of this daemon.
+pub(crate) fn shared() -> &'static LocalAi {
+    LocalAi::global()
+}
+
+impl LocalAi {
+    pub(crate) async fn second_question(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, NoAnswer> {
+        // Asked first, and without a turn: while another session's task loads the model, the
+        // answer is "not loaded" at once instead of a wait that ends the same way.
+        if !self.ollama.loaded(model).await.map_err(NoAnswer::Failed)? {
+            return Err(NoAnswer::NotLoaded);
+        }
+        let _turn = tokio::time::timeout(TURN_WAIT, self.turn.lock()).await.map_err(|_| NoAnswer::Busy)?;
+        self.ollama.ask_for_review(model, system, question, schema).await.map_err(NoAnswer::Failed)
+    }
+
+    /// Loads the model, so that the next second-opinion question finds it in memory. Only
+    /// one of these runs at a time, and it takes its turn like every question.
+    pub(crate) async fn warm_up(&self, model: &str) {
+        if self.warming.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let _turn = self.turn.lock().await;
+        if self.ollama.models().await.is_ok_and(|m| m.local.iter().any(|x| x == model)) {
+            let _ = tokio::time::timeout(self.load_limit, self.ollama.load_for_review(model)).await;
+        }
+        self.warming.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_port(port: u16) -> LocalAi {
+        LocalAi::new(Ollama::at_port(port))
+    }
+}
+
+// ---- end of the second opinion's part ---------------------------------------------------
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
