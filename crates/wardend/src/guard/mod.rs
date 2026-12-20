@@ -32,6 +32,69 @@ pub fn local_appdata() -> PathBuf {
     if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Local") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local")) }
 }
 
+/// What a tool's hook message means, in one shape for every tool.
+#[derive(Debug, Clone)]
+pub enum HookEvent {
+    /// The tool is about to do something and waits for the answer.
+    Before(warden_core::guard::Action),
+    /// The tool did something. `output` is what the AI is about to read (a file's text, a
+    /// page, a command's output), as far as the tool reports it.
+    After { action: warden_core::guard::Action, output: String, failed: bool },
+    /// The person's own request to the tool.
+    Prompt { session: String, cwd: Option<PathBuf>, text: String },
+    SessionStart { session: String, cwd: Option<PathBuf> },
+    SessionEnd { session: String },
+}
+
+/// What Guard mode decided, for a dialect to put into the tool's own answer.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// Allow: say nothing, so the tool's own permission questions still apply (never answer
+    /// "allow" where that would skip them). Ask: only when [`Dialect::asks_natively`]; otherwise
+    /// Guard mode has already asked the person itself and passes Allow or Block. Block: refuse.
+    pub rule: warden_core::guard::Rule,
+    /// For the AI: why it was refused and what to do instead (stop, tell the user).
+    pub for_model: String,
+    /// For the person, where the tool shows hook messages.
+    pub for_user: String,
+    /// After an action: a notice to put in front of what the AI reads (possible prompt injection).
+    pub warning: Option<String>,
+}
+
+/// What the hook program prints and how it exits.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HookReply {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub exit: i32,
+}
+
+/// One AI tool's hook format: reads its messages, writes its answers. No I/O.
+pub trait Dialect: Send + Sync {
+    /// Integration id, as in the hook command line: `warden-guard.exe hook <id> <event>`.
+    fn id(&self) -> &'static str;
+    /// None: an event Guard mode does not handle (answer with nothing, exit 0).
+    fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent>;
+    /// Whether the tool can put a question to the person itself when a hook says "ask".
+    fn asks_natively(&self, event: &str, payload: &Value) -> bool;
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply;
+}
+
+/// The dialect for a tool id: Claude Code's is built in (the reference); the others come
+/// from `crate::integrations`.
+pub fn dialect(id: &str) -> Option<&'static dyn Dialect> {
+    crate::integrations::dialect(id)
+}
+
+/// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
+/// It sits next to wardend.exe and finds this daemon through a small file next to itself,
+/// so the command line needs no folder or port (and no quoting beyond its own path).
+pub fn hook_program() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()?.with_file_name("warden-guard.exe");
+    anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    Ok(exe)
+}
+
 /// What the local AI expects a task to need; see `localai`.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Expectation {

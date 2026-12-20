@@ -19,10 +19,13 @@ pub mod hz_localai;
 pub mod hz_lab;
 pub mod hz_mcp;
 pub mod hz_setup;
+pub mod hz_trust;
+pub mod hz_update;
 pub mod inject;
 pub mod platform;
 pub mod policy;
 pub mod pricing;
+pub mod trust;
 
 pub fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)

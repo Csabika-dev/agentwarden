@@ -213,6 +213,8 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::integrations::routes())
         .merge(crate::incident::routes())
         .merge(crate::localai::routes())
+        .merge(crate::trust::routes())
+        .merge(crate::update::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -567,6 +569,8 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "integrations.js" => include_str!("../static/ui-integrations.js"),
         "incident.js" => include_str!("../static/ui-incident.js"),
         "localai.js" => include_str!("../static/ui-localai.js"),
+        "trust.js" => include_str!("../static/ui-trust.js"),
+        "update.js" => include_str!("../static/ui-update.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
