@@ -8,6 +8,7 @@
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
 //! - `lockdown`: the emergency stop's file and what may still run while it is on
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
+//! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -38,6 +39,7 @@ pub mod hz_publish;
 pub mod hz_auditcheck;
 pub mod inject;
 pub mod lockdown;
+pub mod netwatch;
 pub mod platform;
 pub mod policy;
 pub mod pricing;

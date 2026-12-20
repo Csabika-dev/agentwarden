@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use warden_core::platform::Isolator;
 
+pub mod netstat;
 #[cfg(windows)]
 pub mod windows;
 
