@@ -723,6 +723,7 @@ function fixFor(err) {
   if (err.status === 403) return 'The service refused the request as a safety precaution. Reload this page and try again.';
   if (err.status === 404) return 'It may already have been removed. The list has been refreshed.';
   if (err.status === 409) return 'The sandbox is not in a state that allows this right now. Wait a moment and try again.';
+  if (err.status === 423) return 'Use "End lockdown" in the red banner at the top of this page.'; // [lockdown]
   if (err.status === 400 || err.status === 422) return 'The service could not accept these values. Adjust them and try again.';
   if (err.status === 401) return 'Open AgentWarden from the link printed by the launcher or the wardend console, then reload this page.';
   if (err.status >= 500) return 'Something went wrong inside the service. Try again; if it keeps happening, check the wardend log in the data folder.';
