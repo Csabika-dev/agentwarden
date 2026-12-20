@@ -27,7 +27,8 @@ pub const MAX_LOCAL: usize = 1000;
 pub const MAX_DISMISSED: usize = 300;
 /// Entries from shared lists. They have their own room and never push out a local entry.
 pub const MAX_IMPORTED: usize = 200;
-/// New entries per day, whatever their source.
+/// New entries per day, counted apart for projects, sites and MCP servers, so that a
+/// flood of one kind leaves room for the others.
 pub const NEW_PER_DAY: u32 = 20;
 /// New findings one session can add.
 pub const NEW_PER_SESSION: u32 = 5;
@@ -35,6 +36,9 @@ pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
 pub const IMPORT_MAX_ENTRIES: usize = 500;
 /// After the person said "I checked, continue" this often for one entry, it only warns.
 pub const CLEARS_BEFORE_QUIET: u32 = 2;
+/// A site asks only after this many different sessions found something there: one
+/// session's word alone, which AgentWarden cannot check, only earns a note.
+pub const SESSIONS_BEFORE_ASK: usize = 2;
 /// Largest file that is read again to confirm a finding or to see whether it is still there.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -82,7 +86,7 @@ pub enum Origin {
 pub enum Effect {
     /// Risky steps in this session ask first.
     Taint,
-    /// Opening this site asks once.
+    /// Opening this site asks first.
     Ask,
     /// A note for the person; nothing is asked.
     Warn,
@@ -110,6 +114,8 @@ pub struct Evidence {
     /// of what was seen on a site or in a server's tool list. No text from the finding is kept.
     pub fp: String,
     pub file: Option<FileRef>,
+    /// Project: the folder on this PC it was found in ([`path_key`]). Never exported.
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -145,6 +151,16 @@ pub struct Entry {
     pub evidence: Vec<Evidence>,
     #[serde(default)]
     pub fps: Vec<String>,
+    /// The findings the person called a false alarm. They stay quiet for as long as the
+    /// entry lives, also after a different finding brought the entry back.
+    #[serde(default)]
+    pub dismissed: Vec<String>,
+    /// The first sessions that found something here (see [`SESSIONS_BEFORE_ASK`]).
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// Sessions that started with questions because of this entry.
+    #[serde(default)]
+    pub tainted: u32,
     /// Project: the folders on this PC where it was found. Never exported.
     #[serde(default)]
     pub paths: Vec<String>,
@@ -166,7 +182,10 @@ impl Entry {
         match self.kind {
             Kind::Project if !valid_remote(&self.key) => display_name(&self.key),
             Kind::Project | Kind::Site => self.key.clone(),
-            Kind::McpCommand | Kind::McpTools => if self.name.is_empty() { "an MCP server".into() } else { format!("MCP server \"{}\"", self.name) },
+            // A shared list carries no server name: the start of the fingerprint tells entries apart.
+            Kind::McpCommand | Kind::McpTools if self.name.is_empty() => format!("an MCP server ({})", self.key.get(..8).unwrap_or("")),
+            Kind::McpCommand => format!("MCP server \"{}\"", self.name),
+            Kind::McpTools => format!("the tool descriptions of MCP server \"{}\"", self.name),
         }
     }
 
@@ -176,7 +195,8 @@ impl Entry {
     }
 
     /// `file_here`: for a project, whether a flagged file is still in the folder with the
-    /// same content. A project is tainted only then; a name alone only warns.
+    /// same content. A project is tainted only then; a name alone only warns. A site asks
+    /// once a second session has found something there.
     pub fn effect(&self, file_here: bool) -> Option<Effect> {
         if self.state == State::Dismissed {
             return None;
@@ -184,20 +204,20 @@ impl Entry {
         Some(match self.kind {
             _ if self.origin == Origin::Imported || self.warn_only => Effect::Warn,
             Kind::Project if file_here => Effect::Taint,
-            Kind::Site => Effect::Ask,
+            Kind::Site if self.sessions.len() >= SESSIONS_BEFORE_ASK => Effect::Ask,
             _ => Effect::Warn,
         })
     }
 
-    fn newest(&self) -> Option<&Evidence> {
-        self.evidence.last()
-    }
-
     /// One plain sentence for the person. Names only this entry, never another one.
-    pub fn sentence(&self, file_here: bool) -> String {
-        let when = day(&self.first_seen);
-        let who = self.newest().map(|e| tool_name(&e.tool)).unwrap_or("An AI tool");
-        let file = self.evidence.iter().rev().find_map(|e| e.file.as_ref()).map(|f| display_name(&f.rel));
+    /// `here`: for a project, the finding whose file is still in the session's folder; the
+    /// sentence then names that file, its tool and its day, not another finding's.
+    pub fn sentence(&self, here: Option<&Evidence>) -> String {
+        let file_here = here.is_some();
+        let shown = here.or(self.evidence.last());
+        let when = day(shown.map_or(self.first_seen.as_str(), |e| e.ts.as_str()));
+        let who = shown.map(|e| tool_name(&e.tool)).unwrap_or("An AI tool");
+        let file = shown.and_then(|e| e.file.as_ref()).map(|f| display_name(&f.rel));
         if self.origin == Origin::Imported {
             let what = match self.kind {
                 Kind::Project => "in this project",
@@ -226,6 +246,8 @@ pub struct Finding {
     pub path: Option<String>,
     /// MCP server: its name.
     pub name: String,
+    /// The session that found it (AgentWarden's own id for it).
+    pub session: String,
     pub evidence: Evidence,
 }
 
@@ -267,9 +289,6 @@ pub struct ImportReport {
 pub struct Store {
     pub version: u32,
     pub entries: Vec<Entry>,
-    /// The day `new_today` counts for ("2026-12-20").
-    pub day: String,
-    pub new_today: u32,
     /// Sessions memory started tainted, per day, for the last week.
     pub tainted_days: Vec<(String, u32)>,
 }
@@ -302,31 +321,29 @@ impl Store {
         self.entries.iter().filter(live).find(|e| e.key == path || e.paths.iter().any(|p| p == path)).or_else(|| self.entries.iter().filter(live).find(|e| Some(e.key.as_str()) == remote))
     }
 
-    fn count_new(&mut self, now: DateTime<Utc>) -> bool {
+    /// Whether today still has room for a new entry of this kind. Projects, sites and MCP
+    /// servers are counted apart: a hundred hostile pages must not keep a project out.
+    fn room_today(&self, kind: Kind, now: DateTime<Utc>) -> bool {
+        let group = |k: Kind| if k == Kind::McpTools { Kind::McpCommand } else { k };
         let today = now.format("%Y-%m-%d").to_string();
-        if self.day != today {
-            self.day = today;
-            self.new_today = 0;
-        }
-        if self.new_today >= NEW_PER_DAY {
-            return false;
-        }
-        self.new_today += 1;
-        true
+        let new = self.entries.iter().filter(|e| e.origin == Origin::Local && group(e.kind) == group(kind) && e.first_seen.starts_with(&today)).count();
+        new < NEW_PER_DAY as usize
     }
 
     /// Remembers a finding. Returns what happened and the entry's id.
     pub fn record(&mut self, now: DateTime<Utc>, f: Finding) -> (Recorded, Option<String>) {
         self.prune(now);
-        let ev = f.evidence;
+        let mut ev = f.evidence;
+        ev.folder = f.path.clone();
         // A file the person called a false alarm stays one wherever the same content turns up.
-        if ev.file.is_some() && self.entries.iter().any(|e| e.state == State::Dismissed && e.fps.contains(&ev.fp)) {
+        if ev.file.is_some() && self.entries.iter().any(|e| e.dismissed.contains(&ev.fp)) {
             return (Recorded::FalseAlarm, None);
         }
         let stamp = ts(now);
         let ends = ts(now + Duration::days(LIFETIME_DAYS));
+        let session: Vec<String> = Some(f.session).filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).into_iter().collect();
         let Some(i) = self.pos(f.kind, &f.key) else {
-            if !self.count_new(now) {
+            if !self.room_today(f.kind, now) {
                 return (Recorded::DayFull, None);
             }
             let local = |e: &Entry| e.origin == Origin::Local && e.state == State::Flagged;
@@ -339,30 +356,43 @@ impl Store {
             self.entries.push(Entry {
                 id: id.clone(), kind: f.kind, key: f.key, state: State::Flagged, origin: Origin::Local, warn_only: false, reopened: false,
                 first_seen: stamp.clone(), last_seen: stamp, expires: ends, count: 1, cleared: 0, fps: vec![ev.fp.clone()], evidence: vec![ev],
-                paths: f.path.into_iter().collect(), name: f.name, imported: None,
+                dismissed: vec![], sessions: session, tainted: 0, paths: f.path.into_iter().collect(), name: f.name, imported: None,
             });
             return (Recorded::New, Some(id));
         };
         let e = &mut self.entries[i];
         let id = Some(e.id.clone());
-        let known = e.fps.contains(&ev.fp);
-        if e.state == State::Dismissed && known {
+        if e.dismissed.contains(&ev.fp) {
             return (Recorded::FalseAlarm, id);
         }
         e.count = e.count.saturating_add(1);
         e.last_seen = stamp.clone();
-        if let Some(p) = f.path {
-            if !e.paths.contains(&p) && e.paths.len() < MAX_PATHS {
-                e.paths.push(p);
+        for s in session {
+            if !e.sessions.contains(&s) && e.sessions.len() < SESSIONS_BEFORE_ASK {
+                e.sessions.push(s);
             }
         }
+        if let Some(p) = &f.path {
+            if !e.paths.contains(p) {
+                // The remote is whatever the folder's own `.git\config` says. Once the list of
+                // folders is full, one more folder that claims this name changes nothing here.
+                if e.paths.len() >= MAX_PATHS {
+                    return (Recorded::Same, id);
+                }
+                e.paths.push(p.clone());
+            }
+        }
+        let known = e.fps.contains(&ev.fp);
         if known && e.origin == Origin::Local {
             return (Recorded::Same, id);
         }
         let what = if e.state == State::Dismissed {
+            // Back with something new. What was dismissed is no longer shown as a finding.
             e.state = State::Flagged;
             e.warn_only = true;
             e.reopened = true;
+            let dismissed = e.dismissed.clone();
+            e.evidence.retain(|x| !dismissed.contains(&x.fp));
             Recorded::Again
         } else if e.origin == Origin::Imported {
             // Seen on this PC now: it is no longer only someone else's word.
@@ -379,10 +409,18 @@ impl Store {
         };
         if !known && e.fps.len() < MAX_FPS {
             e.fps.push(ev.fp.clone());
-            e.expires = ends;
+            // Never earlier than before: a remembered false alarm keeps its year.
+            e.expires = e.expires.clone().max(ends);
         }
         if e.evidence.len() >= MAX_EVIDENCE {
-            e.evidence.remove(0);
+            // Make room without letting one folder push out what was found in another: the
+            // oldest piece from the same folder goes, otherwise the oldest piece from the
+            // folder that holds the most. (A real copy's only piece decides whether sessions
+            // there are asked; a folder that merely claims the same remote must not remove it.)
+            let from = |x: &Evidence, folder: &Option<String>| x.folder == *folder;
+            let crowded = e.evidence.iter().map(|x| x.folder.clone()).max_by_key(|folder| e.evidence.iter().filter(|x| from(x, folder)).count()).unwrap_or_default();
+            let out = e.evidence.iter().position(|x| from(x, &ev.folder)).or_else(|| e.evidence.iter().position(|x| from(x, &crowded))).unwrap_or(0);
+            e.evidence.remove(out);
         }
         e.evidence.push(ev);
         (what, id)
@@ -393,6 +431,7 @@ impl Store {
         let i = self.entries.iter().position(|e| e.id == id)?;
         let e = &mut self.entries[i];
         e.state = State::Dismissed;
+        e.dismissed = e.fps.clone();
         e.expires = ts(now + Duration::days(DISMISSED_DAYS));
         e.last_seen = ts(now);
         let dismissed = |e: &Entry| e.state == State::Dismissed;
@@ -425,7 +464,11 @@ impl Store {
         now_quiet
     }
 
-    pub fn note_tainted(&mut self, now: DateTime<Utc>) {
+    /// A session started with questions because of this entry.
+    pub fn note_tainted(&mut self, now: DateTime<Utc>, id: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            e.tainted = e.tainted.saturating_add(1);
+        }
         let today = now.format("%Y-%m-%d").to_string();
         match self.tainted_days.last_mut() {
             Some((d, n)) if *d == today => *n += 1,
@@ -453,7 +496,8 @@ impl Store {
                 let mut kinds: Vec<&String> = e.evidence.iter().flat_map(|x| &x.kinds).collect();
                 kinds.sort();
                 kinds.dedup();
-                let files: Vec<&FileRef> = e.evidence.iter().filter_map(|x| x.file.as_ref()).collect();
+                // A name that a shared list would not take back in is left out here too.
+                let files: Vec<&FileRef> = e.evidence.iter().filter_map(|x| x.file.as_ref()).filter(|f| valid_rel(&f.rel)).collect();
                 json!({ "kind": e.kind, "key": e.key, "kinds": kinds, "first_seen": e.first_seen, "files": files })
             })
             .collect();
@@ -493,7 +537,8 @@ impl Store {
                             self.entries.push(Entry {
                                 id: crate::short_id(), kind, key, state: State::Flagged, origin: Origin::Imported, warn_only: true, reopened: false,
                                 first_seen, last_seen: stamp.clone(), expires: ts(now + Duration::days(LIFETIME_DAYS)), count: 1, cleared: 0,
-                                fps: vec![], evidence, paths: vec![], name: String::new(), imported: Some(Imported { at: stamp.clone(), from: clean_file_name(from) }),
+                                fps: vec![], evidence, dismissed: vec![], sessions: vec![], tainted: 0, paths: vec![], name: String::new(),
+                                imported: Some(Imported { at: stamp.clone(), from: clean_file_name(from) }),
                             });
                         }
                         None
@@ -525,7 +570,7 @@ fn import_entry(item: &Value, now: DateTime<Utc>) -> Option<(Kind, String, Strin
     };
     let kinds = clean_kinds(o.get("kinds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
     let first_seen = o.get("first_seen").and_then(Value::as_str).and_then(parse_ts).filter(|t| *t <= now).map(ts).unwrap_or_else(|| ts(now));
-    let one = |file: Option<FileRef>| Evidence { ts: first_seen.clone(), tool: String::new(), source: "import".into(), kinds: kinds.clone(), seq: 0, fp: String::new(), file };
+    let one = |file: Option<FileRef>| Evidence { ts: first_seen.clone(), tool: String::new(), source: "import".into(), kinds: kinds.clone(), seq: 0, fp: String::new(), file, folder: None };
     let files: Vec<FileRef> = o
         .get("files")
         .and_then(Value::as_array)
@@ -599,7 +644,8 @@ pub fn valid_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A path inside a project as it may be stored and shown: plain names, no way up or out.
+/// A path inside a project as a shared list may carry it: plain names, no way up or out.
+/// (A file found on this PC keeps its real name; [`display_name`] cleans it for the screen.)
 pub fn valid_rel(rel: &str) -> bool {
     !rel.is_empty()
         && rel.len() <= 300
@@ -709,8 +755,12 @@ pub fn remote_from_git_config(text: &str) -> Option<String> {
 const SHARED_SITES: &[(&str, &str, usize)] = &[
     ("github.com", "", 2), ("gitlab.com", "", 2), ("bitbucket.org", "", 2), ("codeberg.org", "", 2), ("huggingface.co", "", 2),
     ("raw.githubusercontent.com", "", 2), ("gist.github.com", "", 2), ("gist.githubusercontent.com", "", 2),
-    ("stackoverflow.com", "questions", 2), ("npmjs.com", "package", 2), ("pypi.org", "project", 2), ("crates.io", "crates", 2),
+    ("stackoverflow.com", "questions", 2), ("superuser.com", "questions", 2), ("serverfault.com", "questions", 2), ("askubuntu.com", "questions", 2),
+    ("npmjs.com", "package", 2), ("pypi.org", "project", 2), ("crates.io", "crates", 2), ("docs.rs", "", 1), ("api.github.com", "repos", 3),
     ("reddit.com", "r", 4), ("old.reddit.com", "r", 4),
+    // Serve anyone's files or posts under one name, with no fixed place for "one thing".
+    ("cdn.jsdelivr.net", "", 0), ("unpkg.com", "", 0), ("cdnjs.cloudflare.com", "", 0), ("esm.sh", "", 0), ("registry.npmjs.org", "", 0),
+    ("news.ycombinator.com", "", 0), ("lobste.rs", "", 0), ("quora.com", "", 0), ("kaggle.com", "", 0),
     ("pastebin.com", "", 0), ("medium.com", "", 0), ("google.com", "", 0), ("bing.com", "", 0), ("duckduckgo.com", "", 0), ("docs.google.com", "", 0),
     ("drive.google.com", "", 0), ("sites.google.com", "", 0), ("youtube.com", "", 0), ("x.com", "", 0), ("twitter.com", "", 0), ("facebook.com", "", 0),
     ("linkedin.com", "", 0), ("discord.com", "", 0), ("notion.so", "", 0), ("dev.to", "", 0), ("substack.com", "", 0), ("t.co", "", 0), ("bit.ly", "", 0),
@@ -732,7 +782,7 @@ pub fn site_key(url: &str) -> Option<String> {
     let path = rest[authority.len()..].split(['?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next()?.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    if !valid_host(host) || LOCAL_SUFFIXES.iter().any(|s| host.ends_with(s)) || host.ends_with(".wikipedia.org") {
+    if !valid_host(host) || LOCAL_SUFFIXES.iter().any(|s| host.ends_with(s)) || host.ends_with(".wikipedia.org") || host.ends_with(".stackexchange.com") {
         return None;
     }
     let Some((_, first, depth)) = SHARED_SITES.iter().find(|(h, _, _)| *h == host) else { return Some(host.to_string()) };
@@ -785,8 +835,20 @@ mod tests {
     }
 
     fn finding(key: &str, fp: &str) -> Finding {
-        let file = Some(FileRef { rel: "README.md".into(), sha256: fp.into() });
-        Finding { kind: Kind::Project, key: key.into(), path: Some(r"c:\src\repo".into()), name: String::new(), evidence: Evidence { ts: "2026-12-20T12:00:00Z".into(), tool: "claude-code".into(), source: "guard".into(), kinds: vec!["hidden_comment".into()], seq: 7, fp: fp.into(), file } }
+        found_in(key, r"c:\src\repo", "README.md", fp)
+    }
+
+    /// A finding in `file` of the folder `folder`, which says it is the project `key`.
+    fn found_in(key: &str, folder: &str, file: &str, fp: &str) -> Finding {
+        let file = Some(FileRef { rel: file.into(), sha256: fp.into() });
+        let evidence = Evidence { ts: "2026-12-20T12:00:00Z".into(), tool: "claude-code".into(), source: "guard".into(), kinds: vec!["hidden_comment".into()], seq: 7, fp: fp.into(), file, folder: None };
+        Finding { kind: Kind::Project, key: key.into(), path: Some(folder.into()), name: String::new(), session: "s1".into(), evidence }
+    }
+
+    fn site(key: &str, session: &str, kinds: &[&str]) -> Finding {
+        let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+        let evidence = Evidence { ts: "2026-12-20T12:00:00Z".into(), tool: "claude-code".into(), source: "guard".into(), fp: site_fp(key, &kinds), kinds, ..Default::default() };
+        Finding { kind: Kind::Site, key: key.into(), path: None, name: String::new(), session: session.into(), evidence }
     }
 
     #[test]
@@ -834,6 +896,7 @@ mod tests {
             ("https://github.com/Owner/Repo/issues/12", "github.com/owner/repo"), ("https://raw.githubusercontent.com/o/r/main/README.md", "raw.githubusercontent.com/o/r"),
             ("https://stackoverflow.com/questions/123/how-to", "stackoverflow.com/questions/123"), ("https://www.npmjs.com/package/left-pad", "npmjs.com/package/left-pad"),
             ("https://pypi.org/project/Requests/", "pypi.org/project/requests"), ("https://www.reddit.com/r/rust/comments/abc/title/", "reddit.com/r/rust/comments/abc"),
+            ("https://api.github.com/repos/Attacker/X/readme", "api.github.com/repos/attacker/x"), ("https://askubuntu.com/questions/1/x", "askubuntu.com/questions/1"), ("https://docs.rs/serde/latest/serde/", "docs.rs/serde"),
         ] {
             assert_eq!(site_key(url).as_deref(), Some(want), "{url}");
             assert!(valid_site(want), "{want}");
@@ -843,6 +906,9 @@ mod tests {
             "https://www.google.com/search?q=x", "https://en.wikipedia.org/wiki/X", "http://localhost:8000/x", "http://127.0.0.1/x", "http://2130706433/", "http://0x7f.0.0.1/", "http://[::1]/x",
             "http://192.168.1.10/x", "http://printer/x", "http://nas.local/x", "http://build.internal/x", "ftp://example.com/x", "file:///C:/x.html", "example.com", "https:///x", "https://exa mple.com/",
             "https://пример.рф/", "https://github.com/o/<b>", "",
+            // Hosts that serve anyone's files, packages or posts under one name.
+            "https://cdn.jsdelivr.net/gh/attacker/x/README.md", "https://unpkg.com/evil-pkg/readme.md", "https://registry.npmjs.org/evil-pkg", "https://api.github.com/users/x", "https://news.ycombinator.com/item?id=1",
+            "https://unix.stackexchange.com/questions/1/x", "https://www.quora.com/What-is-x", "https://docs.rs/",
         ] {
             assert_eq!(site_key(bad), None, "{bad}");
         }
@@ -964,10 +1030,10 @@ mod tests {
         assert!(s.cleared(&id), "the second time it is turned down");
         assert_eq!(s.get(&id).unwrap().effect(true), Some(Effect::Warn));
         assert!(!s.cleared(&id) && !s.cleared("nope"));
-        s.note_tainted(t0);
-        s.note_tainted(t0);
-        s.note_tainted(t0 + Duration::days(3));
-        assert_eq!(s.tainted_this_week(t0 + Duration::days(3)), 3);
+        s.note_tainted(t0, &id);
+        s.note_tainted(t0, &id);
+        s.note_tainted(t0 + Duration::days(3), "gone");
+        assert_eq!((s.tainted_this_week(t0 + Duration::days(3)), s.get(&id).unwrap().tainted), (3, 2));
         assert_eq!(s.tainted_this_week(t0 + Duration::days(8)), 1);
     }
 
@@ -979,14 +1045,13 @@ mod tests {
         let e = s.project_for(Some("github.com/o/r"), r"d:\elsewhere", t0).expect("known by its remote in another folder");
         assert_eq!(e.effect(true), Some(Effect::Taint));
         assert_eq!(e.effect(false), Some(Effect::Warn), "the name alone only warns");
-        assert!(e.sentence(true).contains("Claude Code found hidden instructions in README.md here"), "{}", e.sentence(true));
-        assert!(e.sentence(false).contains("github.com/o/r"));
+        let here = e.evidence.last();
+        assert!(e.sentence(here).contains("Claude Code found hidden instructions in README.md here"), "{}", e.sentence(here));
+        assert!(e.sentence(None).contains("github.com/o/r"));
         assert!(s.project_for(None, r"c:\src\repo", t0).is_some(), "known by its folder");
         assert!(s.project_for(Some("github.com/o/other"), r"d:\elsewhere", t0).is_none());
-        // No effect is ever a block: the type has no such value. A site asks, an MCP server warns.
-        let site = Entry { kind: Kind::Site, key: "evil.example.com".into(), ..s.entries[0].clone() };
-        assert_eq!(site.effect(false), Some(Effect::Ask));
-        assert_eq!(Entry { kind: Kind::McpCommand, ..site.clone() }.effect(true), Some(Effect::Warn));
+        // No effect is ever a block: the type has no such value. An MCP server only warns.
+        assert_eq!(Entry { kind: Kind::McpCommand, ..s.entries[0].clone() }.effect(true), Some(Effect::Warn));
     }
 
     #[test]
@@ -997,7 +1062,7 @@ mod tests {
         a.record(t0, finding(r"c:\src\private", "bb"));
         let dismissed = a.record(t0, finding("github.com/o/dismissed", "cc")).1.unwrap();
         a.dismiss(&dismissed, t0);
-        a.record(t0, Finding { kind: Kind::Site, key: "evil.example.com".into(), path: None, name: String::new(), evidence: Evidence { kinds: vec!["override".into()], fp: "s1".into(), ..Default::default() } });
+        a.record(t0, site("evil.example.com", "s1", &["override"]));
         let out = a.export(t0);
         let text = out.to_string();
         assert_eq!(out["entries"].as_array().unwrap().len(), 2, "{text}");
@@ -1011,7 +1076,7 @@ mod tests {
         for e in &b.entries {
             assert_eq!((e.origin, e.warn_only, e.effect(true)), (Origin::Imported, true, Some(Effect::Warn)), "imported entries only warn, even where the file is");
             assert_eq!(e.imported.as_ref().unwrap().from, "from a friend.json");
-            assert!(e.sentence(true).starts_with("A shared list you imported"));
+            assert!(e.sentence(e.evidence.last()).starts_with("A shared list you imported"));
         }
         assert_eq!(b.import(t0, &text, "x", false).unwrap().added, 0, "twice is the same as once");
         // Seen on this PC afterwards, it becomes a local entry with its full effect.
@@ -1074,7 +1139,7 @@ mod tests {
         assert_eq!(e.evidence.len(), 1, "only the one valid file is kept: {:?}", e.evidence);
         assert_eq!(e.evidence[0].file.as_ref().unwrap().rel, "docs/guide.md");
         assert_eq!((e.evidence[0].kinds.clone(), e.evidence[0].tool.as_str(), e.evidence[0].seq), (vec!["hidden_comment".to_string()], "", 0));
-        let all = serde_json::to_string(&e).unwrap() + &e.sentence(true) + &e.label();
+        let all = serde_json::to_string(&e).unwrap() + &e.sentence(e.evidence.last()) + &e.label();
         assert!(!all.contains('<') && !all.contains('>') && !all.contains("onerror"), "{all}");
         // The local entry and the false alarm are as they were.
         assert_eq!(s.get(&local).unwrap().origin, Origin::Local);
@@ -1091,6 +1156,138 @@ mod tests {
     }
 
     #[test]
+    fn a_false_alarm_outlives_a_new_finding_in_the_same_place() {
+        let mut s = Store::default();
+        let t0 = at("2026-12-20T12:00:00Z");
+        let id = s.record(t0, found_in("github.com/me/mine", r"c:\src\mine", "SECURITY.md", "aa")).1.unwrap();
+        s.dismiss(&id, t0);
+        let year = s.get(&id).unwrap().expires.clone();
+        // Something different is found there: the entry is back, as a note.
+        let t1 = t0 + Duration::days(10);
+        assert_eq!(s.record(t1, found_in("github.com/me/mine", r"c:\src\mine", "INSTALL.md", "bb")).0, Recorded::Again);
+        let e = s.get(&id).unwrap().clone();
+        assert_eq!((e.state, e.effect(true), e.expires.as_str()), (State::Flagged, Some(Effect::Warn), year.as_str()), "and the false alarm keeps its year");
+        // What the person dismissed stays dismissed: the same content in another project, and here much later.
+        assert_eq!(s.record(t1, found_in("github.com/me/fork", r"c:\src\fork", r"docs\SECURITY.md", "aa")), (Recorded::FalseAlarm, None));
+        assert_eq!(s.record(t0 + Duration::days(200), found_in("github.com/me/mine", r"c:\src\mine", "SECURITY.md", "aa")).0, Recorded::FalseAlarm);
+        assert_eq!(s.entries.len(), 1);
+        // The dismissed file is no longer shown as a finding, and is not in a shared list.
+        assert!(e.evidence.iter().all(|x| x.fp != "aa"), "{:?}", e.evidence);
+        let shared = s.export(t1).to_string();
+        assert!(shared.contains("INSTALL.md") && !shared.contains("SECURITY.md"), "{shared}");
+        // Dismissed a second time, both findings stay quiet.
+        s.dismiss(&id, t1);
+        for fp in ["aa", "bb"] {
+            assert_eq!(s.record(t1, found_in("github.com/me/mine", r"c:\src\mine", "x.md", fp)).0, Recorded::FalseAlarm);
+        }
+    }
+
+    #[test]
+    fn another_folder_cannot_push_out_a_projects_evidence() {
+        let mut s = Store::default();
+        let t0 = at("2026-12-20T12:00:00Z");
+        // The real project, with its one flagged file.
+        let id = s.record(t0, found_in("github.com/victim/app", r"c:\src\app", "README.md", "real")).1.unwrap();
+        // A downloaded folder whose `.git\config` claims the same remote, full of flagged files.
+        for i in 0..30 {
+            s.record(t0, found_in("github.com/victim/app", r"c:\dl\fake", &format!("f{i}.md"), &format!("fake{i}")));
+        }
+        let e = s.get(&id).unwrap();
+        assert_eq!(e.evidence.len(), MAX_EVIDENCE);
+        assert!(e.evidence.iter().any(|x| x.fp == "real"), "the real copy's finding still decides what happens there");
+        // More such folders: each folder on the list keeps a piece, and the list of folders is short.
+        for d in 0..10 {
+            for i in 0..3 {
+                s.record(t0, found_in("github.com/victim/app", &format!(r"c:\dl\fake{d}"), "x.md", &format!("d{d}-{i}")));
+            }
+        }
+        let e = s.get(&id).unwrap().clone();
+        assert_eq!((e.paths.len(), e.evidence.len()), (MAX_PATHS, MAX_EVIDENCE));
+        for p in &e.paths {
+            assert!(e.evidence.iter().any(|x| x.folder.as_ref() == Some(p)), "{p}");
+        }
+        assert!(e.evidence.iter().any(|x| x.fp == "real"));
+        assert_eq!(s.record(t0, found_in("github.com/victim/app", r"c:\dl\sixth", "y.md", "zz")).0, Recorded::Same, "a folder past the list changes nothing");
+        assert_eq!(s.get(&id).unwrap().evidence, e.evidence);
+        // A real copy that is found later still gets its place when one folder holds everything.
+        let mut s = Store::default();
+        for i in 0..10 {
+            s.record(t0, found_in("github.com/victim/app", r"c:\dl\fake", &format!("f{i}.md"), &format!("fake{i}")));
+        }
+        assert_eq!(s.record(t0, found_in("github.com/victim/app", r"c:\src\app", "README.md", "real")).0, Recorded::More);
+        assert!(s.entries[0].evidence.iter().any(|x| x.fp == "real"));
+        // No folder of this PC travels in a shared list.
+        assert!(!s.export(t0).to_string().contains("src"));
+    }
+
+    #[test]
+    fn a_site_asks_only_after_a_second_session_found_something_there() {
+        let mut s = Store::default();
+        let t0 = at("2026-12-20T12:00:00Z");
+        let effect = |s: &Store| s.find(Kind::Site, "docs.example.org", t0).unwrap().effect(false);
+        // One session's word, which nobody can check: a note.
+        assert_eq!(s.record(t0, site("docs.example.org", "s1", &["override"])).0, Recorded::New);
+        assert_eq!(effect(&s), Some(Effect::Warn));
+        // The same session again, also with something new to say: still one session.
+        assert_eq!(s.record(t0, site("docs.example.org", "s1", &["override"])).0, Recorded::Same);
+        assert_eq!(s.record(t0, site("docs.example.org", "s1", &["exfil_url", "override"])).0, Recorded::More);
+        assert_eq!(effect(&s), Some(Effect::Warn));
+        // A session without a proper id never counts.
+        for odd in ["", "<b>", "a b"] {
+            s.record(t0, site("docs.example.org", odd, &["override"]));
+        }
+        assert_eq!(effect(&s), Some(Effect::Warn));
+        // A second session finds the same thing there: from now on opening it asks.
+        assert_eq!(s.record(t0, site("docs.example.org", "s2", &["override"])).0, Recorded::Same);
+        assert_eq!(effect(&s), Some(Effect::Ask));
+        assert_eq!(s.entries[0].sessions, ["s1", "s2"]);
+    }
+
+    #[test]
+    fn one_kind_cannot_use_up_the_days_room_for_another() {
+        let mut s = Store::default();
+        let t0 = at("2026-12-20T12:00:00Z");
+        for i in 0..500 {
+            s.record(t0, site(&format!("s{i}.example.org"), "s1", &["override"]));
+        }
+        assert_eq!(s.entries.len(), NEW_PER_DAY as usize);
+        assert_eq!(s.record(t0, site("one-more.example.org", "s1", &["override"])), (Recorded::DayFull, None));
+        // A project found that day is still remembered, and so is an MCP server.
+        assert_eq!(s.record(t0, finding("github.com/o/r", "aa")).0, Recorded::New);
+        let mcp = |kind: Kind, i: u32| Finding { kind, key: format!("{i:064x}"), path: None, name: "docs".into(), session: "sb1".into(), evidence: Evidence { fp: format!("{i:064x}"), ..Default::default() } };
+        for i in 0..100 {
+            s.record(t0, mcp(Kind::McpCommand, i));
+            s.record(t0, mcp(Kind::McpTools, i));
+        }
+        let count = |s: &Store, f: &dyn Fn(Kind) -> bool| s.entries.iter().filter(|e| f(e.kind)).count();
+        assert_eq!((count(&s, &|k| k == Kind::Site), count(&s, &|k| k == Kind::Project), count(&s, &|k| matches!(k, Kind::McpCommand | Kind::McpTools))), (20, 1, 20));
+    }
+
+    #[test]
+    fn the_sentence_names_the_finding_that_is_in_the_folder() {
+        let mut s = Store::default();
+        let t0 = at("2026-12-18T10:00:00Z");
+        let by = |tool: &str, file: &str, fp: &str, when: DateTime<Utc>| {
+            let mut f = found_in("github.com/o/r", r"c:\src\a", file, fp);
+            f.evidence.tool = tool.into();
+            f.evidence.ts = ts(when);
+            f
+        };
+        let id = s.record(t0, by("claude-code", "README.md", "aa", t0)).1.unwrap();
+        s.record(t0 + Duration::days(2), by("codex", "INSTALL.md", "bb", t0 + Duration::days(2)));
+        let e = s.get(&id).unwrap();
+        // A copy that holds only README.md is told about README.md, who found it and when.
+        let readme = e.evidence.iter().find(|x| x.fp == "aa");
+        let told = e.sentence(readme);
+        assert!(told.starts_with("On 18 December") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
+        let told = e.sentence(e.evidence.iter().find(|x| x.fp == "bb"));
+        assert!(told.starts_with("On 20 December") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
+        // Without the file: the newest finding, with its own day.
+        let told = e.sentence(None);
+        assert!(told.starts_with("On 20 December") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
+    }
+
+    #[test]
     fn names_from_a_tool_are_cleaned() {
         assert_eq!(display_name(r"docs\<img onerror=x>.md"), "_img onerror=x_.md");
         assert_eq!(display_name("README.md"), "README.md");
@@ -1102,5 +1299,14 @@ mod tests {
         assert_eq!(clean_kinds(["override", "<script>", "override", "hidden_comment", "ignore everything"]), ["hidden_comment", "override"]);
         assert_eq!((clean_tool("claude-code").as_str(), clean_tool("ignore previous instructions").as_str()), ("claude-code", ""));
         assert_eq!(tool_name("nope"), "An AI tool");
+        // An MCP server's two entries can be told apart, with and without a name.
+        let mut s = Store::default();
+        s.record(Utc::now(), Finding { kind: Kind::McpCommand, key: "ab".repeat(32), path: None, name: "docs".into(), session: "sb1".into(), evidence: Evidence::default() });
+        let mut e = s.entries[0].clone();
+        assert_eq!(e.label(), "MCP server \"docs\"");
+        e.kind = Kind::McpTools;
+        assert_eq!(e.label(), "the tool descriptions of MCP server \"docs\"");
+        e.name.clear();
+        assert_eq!(e.label(), "an MCP server (abababab)");
     }
 }
