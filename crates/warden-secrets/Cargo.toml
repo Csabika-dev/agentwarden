@@ -9,3 +9,8 @@ anyhow.workspace = true
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
 features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory"]
+
+# macOS: the login Keychain through Security.framework. Same version native-tls already
+# uses on macOS (in Cargo.lock), so nothing new is downloaded or built.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
