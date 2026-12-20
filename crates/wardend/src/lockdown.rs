@@ -5,7 +5,8 @@
 //!    that file when the daemon is down). Nothing slow comes before the flag;
 //! 2. every sandbox is frozen (suspended, not killed: unsaved work survives), each on its own
 //!    thread with a time limit. Its network and AI access are cut by the flag alone
-//!    ([`holds`]), with no setting changed, so nothing has to be put back afterwards;
+//!    ([`holds`]), with no setting changed, so nothing has to be put back afterwards. Its
+//!    MCP servers run outside the frozen agent, so they are stopped;
 //! 3. every waiting question is answered "no";
 //! 4. `lockdown.started` is recorded and the audit log anchored, on a thread of its own, so a
 //!    slow log or Event Log can never delay 1 to 3.
@@ -17,19 +18,21 @@
 //!
 //! **Never lock the person out.** At startup only a file that can be read and says "on"
 //! means ON; a damaged or missing file means OFF and is reported. Nothing rewrites the file
-//! behind the person's back: stopping AgentWarden and deleting it is the manual way out.
+//! behind the person's back: deleting it and starting AgentWarden again is the manual way out.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use warden_core::audit::Filter;
 use warden_core::event::{Draft, Severity};
@@ -45,7 +48,10 @@ use crate::state::{AppRef, Sandbox};
 pub const FREEZE_LIMIT: Duration = Duration::from_secs(2);
 
 /// What the dashboard is told when lockdown refuses one of its requests (HTTP 423).
-pub const LOCKED: &str = "Lockdown is on, so this is switched off. End lockdown first, then try again.";
+pub const LOCKED: &str = "Lockdown is on, so this is switched off. End lockdown first.";
+
+/// How long a start of the daemon waits for a lockdown file that another program holds.
+const BUSY_FILE_WAIT: Duration = Duration::from_secs(2);
 
 const DENIED_WHY: &str = "lockdown is on: every waiting question was answered \"no\"";
 
@@ -63,6 +69,8 @@ struct Switch {
     froze: Mutex<BTreeSet<String>>,
     /// The audit record of `lockdown.started` (0: not recorded yet).
     started_seq: AtomicU64,
+    /// The thread that writes that record, until `end` has waited for it.
+    recording: Mutex<Option<JoinHandle<()>>>,
     refused_actions: AtomicU64,
     refused_requests: AtomicU64,
 }
@@ -72,8 +80,13 @@ struct Ctl {
     now: Option<LockFile>,
     file_step: Option<Step>,
     run: Option<Arc<Run>>,
-    /// Lockdown had been on, but its file could not be used at startup: `{cause, at}`.
+    /// Lockdown had been on, but its file could not be used at startup: `{cause, at, seq}`.
     lost: Option<Value>,
+    /// This lockdown comes from a file found at startup that AgentWarden's own records do
+    /// not explain.
+    found: bool,
+    /// The last lockdown has ended, but its file could not be deleted.
+    file_left: bool,
 }
 
 /// One pass over the sandboxes. The workers put their results here; a result that arrives
@@ -101,9 +114,21 @@ struct Step {
     ms: u64,
     us: u64,
     note: String,
-    /// For "questions": how many were answered "no".
+    /// For "questions": how many were answered "no". For a sandbox: how many of its MCP
+    /// servers were stopped.
     #[serde(skip)]
     count: usize,
+}
+
+/// What one pass did, in numbers, for the `lockdown.started` record.
+struct Tally {
+    frozen: usize,
+    stopped: usize,
+    idle: usize,
+    /// Sandboxes that were not dealt with in time.
+    failed: usize,
+    questions: usize,
+    mcp_stopped: usize,
 }
 
 static SWITCHES: RwLock<Vec<Arc<Switch>>> = RwLock::new(Vec::new());
@@ -132,6 +157,7 @@ fn switch(app: &AppRef) -> Arc<Switch> {
         ctl: Mutex::default(),
         froze: Mutex::default(),
         started_seq: AtomicU64::new(0),
+        recording: Mutex::default(),
         refused_actions: AtomicU64::new(0),
         refused_requests: AtomicU64::new(0),
     });
@@ -149,6 +175,16 @@ pub fn is_on(app: &AppRef) -> bool {
 /// data folder of the daemon it belongs to).
 pub fn holds(sb: &Sandbox) -> bool {
     SWITCHES.read().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s.on.load(Ordering::SeqCst) && sb.dir.starts_with(&s.data))
+}
+
+/// For `sandbox::start` and `sandbox::resume`, right after they set an agent running. The
+/// sandbox no longer counts as "still paused from the lockdown". True if lockdown is on:
+/// it was pressed in this very moment, and its pass over the sandboxes looked at this one
+/// before there was anything to freeze. The caller must then stop or freeze the agent.
+pub fn runs_again(app: &AppRef, sb: &Sandbox) -> bool {
+    let Some(sw) = find(&app.data) else { return false };
+    locked(&sw.froze).remove(&sb.id);
+    sw.on.load(Ordering::SeqCst)
 }
 
 /// Whether a request of the signed-in person is refused because lockdown is on. Looking is
@@ -200,39 +236,61 @@ pub fn start(app: &AppRef) {
     crate::advise::register(Arc::new(Stop));
     let sw = switch(app);
     let path = file::path(&app.data);
-    let lock = file::read(&app.data);
-    if let Lock::On(now) = lock {
-        sw.on.store(true, Ordering::SeqCst);
-        app.record(Draft::new("lockdown", "lockdown.kept", "daemon").severity(Severity::High).details(json!({ "id": now.id, "since": now.since, "by": by_word(&now.by) })));
-        locked(&sw.ctl).now = Some(now);
-        return;
-    }
-    // Off. Say so loudly if that is not how the last run ended: the person may believe
-    // the emergency stop still holds.
-    let cause = match lock {
-        Lock::Damaged(_) => {
-            // Sets the file aside and records `health.file_damaged`.
+    // The audit log's last word on lockdown.
+    let last = app.audit.query(&Filter { category: Some("lockdown".into()), limit: Some(1), ..Default::default() }).into_iter().next();
+    let was_on = last.as_ref().is_some_and(|e| matches!(e.action.as_str(), "lockdown.started" | "lockdown.kept"));
+    let cause = match read_patiently(&app.data, BUSY_FILE_WAIT) {
+        // The person ended exactly this lockdown, but its file could not be deleted then.
+        // Ended is ended: a leftover file must not bring it back.
+        Lock::On(now) if !now.id.is_empty() && last.as_ref().is_some_and(|e| e.action == "lockdown.ended" && e.details["id"] == now.id.as_str()) => {
+            locked(&sw.ctl).file_left = !remove(&path);
+            None
+        }
+        Lock::On(now) => {
+            sw.on.store(true, Ordering::SeqCst);
+            app.record(Draft::new("lockdown", "lockdown.kept", "daemon").severity(Severity::High).details(json!({ "id": now.id, "since": now.since, "found": !was_on })));
+            let mut ctl = locked(&sw.ctl);
+            ctl.now = Some(now);
+            ctl.found = !was_on;
+            return;
+        }
+        Lock::Off => {
+            let said_off = path.exists();
+            // A leftover file that says "off" is not needed for anything.
+            let _ = std::fs::remove_file(&path);
+            was_on.then_some(json!({ "cause": if said_off { "changed" } else { "missing" } }))
+        }
+        // Off. Never locked out by a broken file.
+        unusable => {
+            // Sets a file with damaged content aside and records `health.file_damaged`.
             let _: LockFile = crate::follow::load(app, &path);
             if path.exists() {
                 let _ = std::fs::rename(&path, path.with_file_name(format!("lockdown.json.bad-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"))));
             }
-            Some("damaged")
+            // The number of Windows' error tells "another program held it" from "damaged".
+            Some(json!({ "cause": "damaged", "os_error": if let Lock::Unreadable(code) = unusable { code } else { None } }))
         }
-        _ if !was_on_last(app) => None,
-        _ if path.exists() => Some("changed"),
-        _ => Some("missing"),
     };
-    // A leftover file that says "off" is not needed for anything.
-    let _ = std::fs::remove_file(&path);
-    if let Some(cause) = cause {
-        let ev = app.record(Draft::new("lockdown", "lockdown.lost", "daemon").severity(Severity::High).details(json!({ "cause": cause })));
-        locked(&sw.ctl).lost = Some(json!({ "cause": cause, "at": ev.ts, "seq": ev.seq }));
+    // Said loudly: the person may believe the emergency stop still holds.
+    if let Some(mut lost) = cause {
+        let ev = app.record(Draft::new("lockdown", "lockdown.lost", "daemon").severity(Severity::High).details(lost.clone()));
+        lost["at"] = json!(ev.ts);
+        lost["seq"] = json!(ev.seq);
+        locked(&sw.ctl).lost = Some(lost);
     }
 }
 
-/// Whether the audit log's last word on lockdown is that it is on.
-fn was_on_last(app: &AppRef) -> bool {
-    app.audit.query(&Filter { category: Some("lockdown".into()), limit: Some(1), ..Default::default() }).first().is_some_and(|e| matches!(e.action.as_str(), "lockdown.started" | "lockdown.kept"))
+/// Reads the lockdown file when the daemon starts. Another program (a virus scanner, a
+/// backup) can hold a file for a moment, and a lockdown must not be dropped for that: a
+/// file that cannot be opened is tried again until `limit` has passed.
+fn read_patiently(data: &Path, limit: Duration) -> Lock {
+    let give_up = Instant::now() + limit;
+    loop {
+        match file::read(data) {
+            Lock::Unreadable(_) if Instant::now() < give_up => std::thread::sleep(Duration::from_millis(100)),
+            lock => return lock,
+        }
+    }
 }
 
 /// Where a lockdown was started or ended, as one of the two words the records use.
@@ -275,14 +333,15 @@ pub fn begin(app: &AppRef, by: &str) -> Value {
     for sb in sbs {
         let (app, sw, run) = (app.clone(), sw.clone(), run.clone());
         std::thread::spawn(move || {
-            let (outcome, ok, note) = freeze(&app, &sw, &sb);
-            run.finish(sb.id.clone(), Step { name: "sandbox", sandbox: Some(sb.id.clone()), outcome: Some(outcome), ok, ms: 0, us: 0, note, count: 0 });
+            let (outcome, ok, note, servers) = freeze(&app, &sw, &sb);
+            run.finish(sb.id.clone(), Step { name: "sandbox", sandbox: Some(sb.id.clone()), outcome: Some(outcome), ok, ms: 0, us: 0, note, count: servers });
         });
     }
     {
         let (app, run) = (app.clone(), run.clone());
         std::thread::spawn(move || {
-            for (id, _) in &waiting {
+            // Every sandbox, not only the ones counted: a question may have arrived since.
+            for id in &run.sandboxes {
                 crate::approvals::cancel_for(&app, id, DENIED_WHY);
                 crate::asks::cancel_for(&app, id, DENIED_WHY);
             }
@@ -301,19 +360,20 @@ pub fn begin(app: &AppRef, by: &str) -> Value {
     let us = t0.elapsed().as_micros() as u64;
     locked(&sw.ctl).file_step = Some(Step { name: "file", sandbox: None, outcome: None, ok: saved.is_ok(), ms: us.div_ceil(1000), us, note, count: 0 });
 
-    let (frozen, stopped, idle, failed, questions) = run.wait(t0 + FREEZE_LIMIT);
+    let n = run.wait(t0 + FREEZE_LIMIT);
 
     // 4. The record, off this thread: the answer never waits for the audit log or the Event Log.
     if fresh {
-        let (app, sw, frozen_ms) = (app.clone(), sw.clone(), run.frozen_us().map(|us| us.div_ceil(1000)));
-        std::thread::spawn(move || {
+        let (app, sw2, frozen_ms) = (app.clone(), sw.clone(), run.frozen_us().map(|us| us.div_ceil(1000)));
+        let recording = std::thread::spawn(move || {
             let (seq, hash) = app.audit.head();
-            let ev = app.record(Draft::new("lockdown", "lockdown.started", "user").severity(if failed > 0 { Severity::Critical } else { Severity::High }).details(json!({
-                "id": now.id, "by": now.by, "frozen": frozen, "stopped": stopped, "idle": idle, "failed": failed,
-                "questions_denied": questions, "frozen_ms": frozen_ms, "head": { "seq": seq, "hash": hash } })));
-            sw.started_seq.store(ev.seq, Ordering::Relaxed);
+            let ev = app.record(Draft::new("lockdown", "lockdown.started", "user").severity(if n.failed > 0 { Severity::Critical } else { Severity::High }).details(json!({
+                "id": now.id, "by": now.by, "frozen": n.frozen, "stopped": n.stopped, "idle": n.idle, "failed": n.failed, "mcp_stopped": n.mcp_stopped,
+                "questions_denied": n.questions, "frozen_ms": frozen_ms, "head": { "seq": seq, "hash": hash } })));
+            sw2.started_seq.store(ev.seq, Ordering::Relaxed);
             app.audit.anchor_now("lockdown");
         });
+        *locked(&sw.recording) = Some(recording);
     }
     view(app)
 }
@@ -326,10 +386,8 @@ impl Run {
         self.cv.notify_all();
     }
 
-    /// Waits until every worker is done or the deadline has passed. Returns how many
-    /// sandboxes were frozen, stopped instead, not running, and not dealt with, and how
-    /// many questions were answered "no".
-    fn wait(&self, deadline: Instant) -> (usize, usize, usize, usize, usize) {
+    /// Waits until every worker is done or the deadline has passed.
+    fn wait(&self, deadline: Instant) -> Tally {
         let mut done = locked(&self.done);
         while done.len() < self.sandboxes.len() + 1 {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -341,7 +399,8 @@ impl Run {
         let count = |what: &str| done.values().filter(|s| s.outcome == Some(what)).count();
         let (frozen, stopped, idle) = (count("frozen"), count("stopped"), count("idle"));
         let questions = done.get(QUESTIONS).map(|s| s.count).unwrap_or(0);
-        (frozen, stopped, idle, self.sandboxes.len() - frozen - stopped - idle, questions)
+        let mcp_stopped = done.values().filter(|s| s.name == "sandbox").map(|s| s.count).sum();
+        Tally { frozen, stopped, idle, failed: self.sandboxes.len() - frozen - stopped - idle, questions, mcp_stopped }
     }
 
     /// The step of every sandbox, in a fixed order; "no_answer" for one whose worker is not done.
@@ -372,12 +431,25 @@ impl Run {
     }
 }
 
-/// Freezes one sandbox. Returns the outcome word, whether that is good enough, and a note.
-fn freeze(app: &AppRef, sw: &Switch, sb: &Arc<Sandbox>) -> (&'static str, bool, String) {
+/// Freezes one sandbox. Returns the outcome word, whether that is good enough, a note, and
+/// how many of its MCP servers were stopped.
+fn freeze(app: &AppRef, sw: &Switch, sb: &Arc<Sandbox>) -> (&'static str, bool, String, usize) {
     // Open connections first: their watchers re-check `approvals::sandbox_live`, which is
     // false from the moment the flag was set. The stored setting is not touched.
     let connected = sb.meta.read().unwrap_or_else(|e| e.into_inner()).network.connected;
     let _ = sb.connected.send(connected);
+    let (outcome, ok, mut note) = freeze_agent(app, sw, sb);
+    // The sandbox's MCP servers run in a job of their own, so freezing the agent does not
+    // reach a tool call one of them is working on. They are stopped: a frozen server would
+    // have to be woken again with its agent, and no new one is started during lockdown.
+    let servers = crate::mcp::host::stop_sessions(&sb.id, |_| true);
+    if servers > 0 {
+        note += &format!(" {servers} MCP server{} of this sandbox {} stopped.", if servers == 1 { "" } else { "s" }, if servers == 1 { "was" } else { "were" });
+    }
+    (outcome, ok, note, servers)
+}
+
+fn freeze_agent(app: &AppRef, sw: &Switch, sb: &Arc<Sandbox>) -> (&'static str, bool, String) {
     let alive = |sb: &Sandbox| sb.running_agent().is_some_and(|a| a.alive());
     if !alive(sb) {
         return ("idle", true, "Nothing was running.".into());
@@ -410,20 +482,35 @@ fn questions(app: &AppRef) -> BTreeMap<String, usize> {
 }
 
 /// Ends lockdown. Lifts the switch and nothing else: sandboxes stay frozen until the person
-/// resumes each one. Returns what `GET /api/lockdown` returns.
+/// resumes each one. Returns what `GET /api/lockdown` returns. Can block for a few seconds
+/// (a start that is still freezing sandboxes, a file another program holds), so call it
+/// from a thread of its own.
 pub fn end(app: &AppRef, by: &str) -> Value {
     let sw = switch(app);
     let _one_at_a_time = locked(&sw.busy);
-    let Some(was) = locked(&sw.ctl).now.take() else { return view(app) };
+    let path = file::path(&app.data);
+    // `lockdown.started` first: the log must never say "ended" before it says "started",
+    // or the next start of the daemon would report a lockdown that went missing.
+    if let Some(recording) = locked(&sw.recording).take() {
+        let _ = recording.join();
+    }
+    let Some(was) = locked(&sw.ctl).now.take() else {
+        // Not on. If the last lockdown's file could not be deleted, it may be possible now.
+        let mut ctl = locked(&sw.ctl);
+        ctl.file_left = ctl.file_left && std::fs::remove_file(&path).is_err() && path.exists();
+        drop(ctl);
+        return view(app);
+    };
     // The file first: if the daemon stops right here, the next start must not bring back a
     // lockdown the person has just ended.
-    let path = file::path(&app.data);
     let file_left = !remove(&path) && crate::follow::save(&path, &LockFile { on: false, ..was.clone() }).is_err();
     sw.on.store(false, Ordering::SeqCst);
     {
         let mut ctl = locked(&sw.ctl);
         ctl.run = None;
         ctl.file_step = None;
+        ctl.found = false;
+        ctl.file_left = file_left;
     }
     let lasted_s = chrono::DateTime::parse_from_rfc3339(&was.since).map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds().max(0)).unwrap_or(0);
     app.record(Draft::new("lockdown", "lockdown.ended", "user").severity(Severity::High).details(json!({
@@ -475,8 +562,10 @@ fn view(app: &AppRef) -> Value {
     json!({
         "on": now.is_some(),
         "id": now.map(|n| n.id.clone()),
-        "since": now.map(|n| n.since.clone()),
-        "by": now.map(|n| by_word(&n.by)),
+        // A file that did not come from AgentWarden may say neither.
+        "since": now.map(|n| n.since.clone()).filter(|t| !t.is_empty()),
+        "by": now.filter(|n| !n.by.is_empty()).map(|n| by_word(&n.by)),
+        "found": ctl.found,
         "promise_ms": FREEZE_LIMIT.as_millis() as u64,
         "frozen_ms": frozen_us.map(|us| us.div_ceil(1000)),
         "frozen_us": frozen_us,
@@ -486,17 +575,15 @@ fn view(app: &AppRef) -> Value {
         "refused": { "actions": sw.refused_actions.load(Ordering::Relaxed), "requests": sw.refused_requests.load(Ordering::Relaxed) },
         "record": (seq > 0).then_some(seq),
         "lost": ctl.lost,
+        "file_left": ctl.file_left,
     })
 }
 
-#[derive(Deserialize, Default)]
-struct Req {
-    /// "tray" when the tray icon sent it; anything else counts as the dashboard.
-    by: Option<String>,
-}
-
-fn origin(b: Option<Json<Req>>) -> &'static str {
-    by_word(b.and_then(|j| j.0.by).as_deref().unwrap_or(""))
+/// Where a request says it comes from: `{"by":"tray"}` from the tray icon, anything else
+/// counts as the dashboard. The body is only this label, so whatever arrives (nothing,
+/// something that is not JSON) must never make the emergency stop fail.
+fn origin(body: &[u8]) -> &'static str {
+    serde_json::from_slice::<Value>(body).map_or("dashboard", |v| by_word(v["by"].as_str().unwrap_or("")))
 }
 
 /// The middleware already keeps the analyst's and the hook program's tokens away from these
@@ -508,30 +595,36 @@ fn person_only(c: &Caller) -> Result<(), Response> {
     Err((StatusCode::FORBIDDEN, Json(json!({ "error": "only the signed-in person can start or end lockdown" }))).into_response())
 }
 
-async fn get_state(State(app): State<AppRef>) -> Json<Value> {
-    Json(view(&app))
-}
-
-async fn post_start(State(app): State<AppRef>, Extension(c): Extension<Caller>, b: Option<Json<Req>>) -> Response {
-    if let Err(no) = person_only(&c) {
-        return no;
-    }
-    let by = origin(b);
-    // On a thread of its own: it waits for the sandboxes, and must neither hold up the
-    // workers that serve everything else nor queue behind slow work on the blocking pool.
+/// Runs `work` on a thread of its own and answers with its result. Starting and ending wait
+/// (for sandboxes, a file, the audit log), and must neither hold up the workers that serve
+/// every other request nor queue behind slow work on the blocking pool.
+async fn on_its_own_thread(app: AppRef, work: impl FnOnce(&AppRef) -> Value + Send + 'static) -> Response {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let a2 = app.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(begin(&a2, by));
+        let _ = tx.send(work(&a2));
     });
     Json(rx.await.unwrap_or_else(|_| view(&app))).into_response()
 }
 
-async fn post_end(State(app): State<AppRef>, Extension(c): Extension<Caller>, b: Option<Json<Req>>) -> Response {
+async fn get_state(State(app): State<AppRef>) -> Json<Value> {
+    Json(view(&app))
+}
+
+async fn post_start(State(app): State<AppRef>, Extension(c): Extension<Caller>, body: Bytes) -> Response {
     if let Err(no) = person_only(&c) {
         return no;
     }
-    Json(end(&app, origin(b))).into_response()
+    let by = origin(&body);
+    on_its_own_thread(app, move |app| begin(app, by)).await
+}
+
+async fn post_end(State(app): State<AppRef>, Extension(c): Extension<Caller>, body: Bytes) -> Response {
+    if let Err(no) = person_only(&c) {
+        return no;
+    }
+    let by = origin(&body);
+    on_its_own_thread(app, move |app| end(app, by)).await
 }
 
 pub fn routes() -> Router<AppRef> {
@@ -546,7 +639,7 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
     use warden_core::guard::ActionKind;
-    use warden_core::platform::{PauseFailed, RunningAgent, Stats};
+    use warden_core::platform::{Access, AclReport, Capability, Identity, Isolator, LaunchSpec, PauseFailed, RunningAgent, Sink, Stats};
 
     /// A stand-in for a sandboxed agent's processes.
     #[derive(Default)]
@@ -557,6 +650,9 @@ mod tests {
         stuck: AtomicBool,
         /// `pause` fails, and the platform stops the agent instead (fail closed).
         cannot_freeze: bool,
+        /// `resume` does not return until this is cleared; `in_resume` says it got that far.
+        resume_held: AtomicBool,
+        in_resume: AtomicBool,
     }
 
     impl RunningAgent for Fake {
@@ -575,6 +671,10 @@ mod tests {
             Ok(())
         }
         fn resume(&self) -> anyhow::Result<()> {
+            self.in_resume.store(true, Ordering::SeqCst);
+            while self.resume_held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             self.paused.store(false, Ordering::SeqCst);
             Ok(())
         }
@@ -710,6 +810,9 @@ mod tests {
         crate::sandbox::resume(&app, &a).unwrap();
         assert!(!fa.paused.load(Ordering::SeqCst));
         assert_eq!(view(&app)["still_paused"], json!(["lkmainb002"]));
+        // Paused again later for another reason: that is no longer "paused from the lockdown".
+        crate::sandbox::pause(&app, &a, "the analyst saw it read a key", "analyzer").unwrap();
+        assert_eq!(view(&app)["still_paused"], json!(["lkmainb002"]));
         assert_eq!(end(&app, "dashboard")["on"], false, "ending twice is harmless");
         assert_eq!(lockdown_events(&app, "lockdown.ended").len(), 1);
     }
@@ -765,6 +868,7 @@ mod tests {
         start(&app);
         assert!(is_on(&app) && holds(&sb));
         assert_eq!(lockdown_events(&app, "lockdown.kept").len(), 1);
+        assert_eq!(lockdown_events(&app, "lockdown.kept")[0].details["found"], false);
         let v = view(&app);
         assert_eq!((v["on"].clone(), v["lost"].clone()), (json!(true), Value::Null));
         assert!(crate::sandbox::start(&app, &sb, None).is_err());
@@ -898,6 +1002,283 @@ mod tests {
         assert!(evs.iter().any(|e| e.action == "network.blocked" && e.details["reason"].as_str().unwrap_or("").contains("lockdown is on")));
         assert!(!evs.iter().any(|e| matches!(e.action.as_str(), "approval.requested" | "network.connect" | "dns.lookup")));
         end(&app, "dashboard");
+    }
+
+    /// An isolation backend whose `launch` waits until the test lets it go, so that lockdown
+    /// can be pressed in the middle of a sandbox start.
+    #[derive(Default)]
+    struct SlowLaunch {
+        launching: AtomicBool,
+        go: AtomicBool,
+        agent: Arc<Fake>,
+    }
+
+    impl Isolator for SlowLaunch {
+        fn os(&self) -> &'static str {
+            "test"
+        }
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![]
+        }
+        fn create_identity(&self, id: &str) -> anyhow::Result<Identity> {
+            Ok(Identity { name: format!("aw-test-{id}"), sid: "S-1-15-2-424242".into() })
+        }
+        fn delete_identity(&self, _: &Identity) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn grant(&self, _: &Identity, _: &Path, _: Access) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn revoke(&self, _: &Identity, _: &Path) -> anyhow::Result<AclReport> {
+            Ok(AclReport::default())
+        }
+        fn launch(&self, _: &Identity, _: LaunchSpec, _: Sink) -> anyhow::Result<Arc<dyn RunningAgent>> {
+            self.launching.store(true, Ordering::SeqCst);
+            while !self.go.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(self.agent.clone())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lockdown_pressed_while_an_agent_is_starting_stops_that_agent() {
+        let data = testutil::temp_dir("lockdown-starting");
+        let iso = Arc::new(SlowLaunch::default());
+        let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), "test").unwrap();
+        let app: AppRef = Arc::new(crate::state::App::new(data.clone(), crate::state::ApiTokens::generate().unwrap(), audit, iso.clone(), data.join("agent"), None).unwrap());
+        let sb = crate::sandbox::create(&app, crate::sandbox::CreateReq {
+            name: "starting".into(),
+            agent: crate::state::AgentSpec { kind: "command".into(), command: "cmd.exe /c rem".into(), ..Default::default() },
+            grants: vec![], network: None, gateway: None, limits: None, tools: None, mcp: None, profile: None,
+        })
+        .unwrap();
+        let (a2, s2) = (app.clone(), sb.clone());
+        let starting = tokio::task::spawn_blocking(move || crate::sandbox::start(&a2, &s2, None));
+        wait_until("the launch", || iso.launching.load(Ordering::SeqCst));
+
+        // Pressed now: the start is past its own check, and there is no agent to freeze yet.
+        let v = begin(&app, "dashboard");
+        assert_eq!(step(&v, &sb.id)["outcome"], "idle");
+        iso.go.store(true, Ordering::SeqCst);
+
+        let refused = starting.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains("Lockdown is on"), "{refused}");
+        assert!(!iso.agent.alive(), "the agent that came up during lockdown was stopped before it did anything");
+        assert_ne!(sb.status(), "running");
+        end(&app, "dashboard");
+        let _ = crate::sandbox::destroy(&app, &sb);
+    }
+
+    #[test]
+    fn lockdown_pressed_while_an_agent_is_being_resumed_freezes_it_again() {
+        let app = testutil::app("lockdown-resuming");
+        let (sb, fake) = running(&app, "lkresumea1", Fake { resume_held: AtomicBool::new(true), ..Default::default() });
+        crate::sandbox::pause(&app, &sb, "paused by the person", "user").unwrap();
+        let (a2, s2) = (app.clone(), sb.clone());
+        let resuming = std::thread::spawn(move || crate::sandbox::resume(&a2, &s2));
+        wait_until("the resume", || fake.in_resume.load(Ordering::SeqCst));
+
+        // Pressed now: the resume is past its own check, and lockdown finds the sandbox still paused.
+        begin(&app, "dashboard");
+        fake.resume_held.store(false, Ordering::SeqCst);
+
+        assert!(resuming.join().unwrap().unwrap_err().to_string().contains("Lockdown is on"));
+        assert!(fake.paused.load(Ordering::SeqCst), "nothing runs while lockdown is on");
+        assert_eq!(sb.status(), "paused");
+        end(&app, "dashboard");
+    }
+
+    #[test]
+    fn a_snapshot_that_finishes_during_lockdown_leaves_the_agent_frozen() {
+        let app = testutil::app("lockdown-snapshot");
+        let (sb, fake) = running(&app, "lksnapa001", Fake::default());
+        std::fs::create_dir_all(&sb.meta.read().unwrap().workspace).unwrap();
+        // A snapshot freezes the agent for its copy and lets it go afterwards. Here lockdown
+        // is pressed during the copy, and the copy is done before lockdown gets to this sandbox.
+        switch(&app).on.store(true, Ordering::SeqCst);
+        crate::sandbox::snapshot(&app, &sb, "during lockdown").unwrap();
+        assert!(fake.paused.load(Ordering::SeqCst), "the snapshot must not let the agent run again while lockdown is on");
+        switch(&app).on.store(false, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn every_decision_a_sandbox_asks_for_is_no() {
+        let app = testutil::app("lockdown-decisions");
+        let sb = testutil::sandbox(&app, "lkdecide01", Default::default());
+        // A security test's sandbox is exempt from the "closed sandbox" rule, but not from lockdown.
+        let lab = testutil::sandbox(&app, "lkdecide02", Default::default());
+        crate::testlab::mark_lab_for_test("lkdecide02");
+        begin(&app, "dashboard");
+        for sb in [&sb, &lab] {
+            sb.meta.write().unwrap().agent.kind = "claude-code".into();
+            let hook = json!({ "event": "PreToolUse", "payload": { "tool_name": "Read", "tool_input": { "file_path": "notes.txt" } } });
+            let (_, v) = crate::sbcall::dispatch(&app, sb, "/warden/agent/hook", hook.to_string().as_bytes()).await;
+            assert_eq!(v.pointer("/output/hookSpecificOutput/permissionDecision"), Some(&json!("deny")), "{}: {v}", sb.id);
+            let (_, v) = crate::sbcall::dispatch(&app, sb, "/warden/mcp/check", json!({ "server": "files", "tool": "read_note" }).to_string().as_bytes()).await;
+            assert_eq!((v["decision"].clone(), v["reason"].clone()), (json!("block"), json!("lockdown is on")), "{}", sb.id);
+        }
+        end(&app, "dashboard");
+    }
+
+    #[test]
+    fn started_is_always_recorded_before_ended() {
+        let data = testutil::temp_dir("lockdown-order");
+        let app = app_at(&data);
+        start(&app);
+        for round in 1..=40 {
+            let id = begin(&app, "dashboard")["id"].clone();
+            end(&app, "dashboard");
+            wait_until("lockdown.started", || lockdown_events(&app, "lockdown.started").len() == round);
+            let mut mine: Vec<_> = app.audit.query(&Filter { category: Some("lockdown".into()), ..Default::default() }).into_iter().filter(|e| e.details["id"] == id).collect();
+            mine.sort_by_key(|e| e.seq);
+            assert_eq!(mine.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), ["lockdown.started", "lockdown.ended"], "round {round}");
+        }
+        // So the next start has nothing to report.
+        wait_until("the record thread", || Arc::strong_count(&app) == 1);
+        SWITCHES.write().unwrap().retain(|s| s.data != data);
+        drop(app);
+        let app = app_at(&data);
+        start(&app);
+        assert_eq!((is_on(&app), view(&app)["lost"].clone()), (false, Value::Null));
+    }
+
+    /// Opens the lockdown file the way a program does that shares it with nobody.
+    #[cfg(windows)]
+    fn held_by_another_program(data: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(file::path(data)).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lockdown_file_that_cannot_be_deleted_is_reported_and_does_not_bring_lockdown_back() {
+        let data = testutil::temp_dir("lockdown-file-left");
+        let app = app_at(&data);
+        start(&app);
+        begin(&app, "dashboard");
+        let held = held_by_another_program(&data);
+        let v = end(&app, "dashboard");
+        assert_eq!((v["on"].clone(), v["file_left"].clone()), (json!(false), json!(true)), "ended, and the answer says the file is still there");
+        assert!(!is_on(&app));
+        assert_eq!(lockdown_events(&app, "lockdown.ended")[0].details["file_left"], true);
+        drop(held);
+        assert!(file::is_on(&data), "the file still says on");
+
+        wait_until("the record thread", || Arc::strong_count(&app) == 1);
+        SWITCHES.write().unwrap().retain(|s| s.data != data);
+        drop(app);
+        let app = app_at(&data);
+        start(&app);
+        assert!(!is_on(&app), "the person ended this lockdown: a leftover file does not bring it back");
+        assert!(lockdown_events(&app, "lockdown.kept").is_empty() && lockdown_events(&app, "lockdown.lost").is_empty());
+        assert!(!file::path(&data).exists(), "and the leftover file is gone now");
+        assert_eq!(view(&app)["file_left"], false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_busy_for_a_moment_at_startup_does_not_end_lockdown() {
+        let data = stopped_while_locked("lockdown-busy");
+        let held = held_by_another_program(&data);
+        assert!(matches!(file::read(&data), Lock::Unreadable(Some(_))), "{:?}", file::read(&data));
+        // The other program lets go while the daemon's start is waiting for the file.
+        let d2 = data.clone();
+        let reading = std::thread::spawn(move || read_patiently(&d2, Duration::from_secs(120)));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+        assert!(matches!(reading.join().unwrap(), Lock::On(_)));
+        let app = app_at(&data);
+        start(&app);
+        assert!(is_on(&app), "lockdown is still on");
+        assert_eq!(lockdown_events(&app, "lockdown.kept").len(), 1);
+        assert!(lockdown_events(&app, "lockdown.lost").is_empty());
+        end(&app, "dashboard");
+
+        // Held for longer than a start waits: off (never locked out), and the record says what it was.
+        let data = stopped_while_locked("lockdown-held");
+        let held = held_by_another_program(&data);
+        let app = app_at(&data);
+        start(&app);
+        assert!(!is_on(&app));
+        let lost = lockdown_events(&app, "lockdown.lost").remove(0);
+        assert_eq!((lost.details["cause"].clone(), lost.details["os_error"].clone()), (json!("damaged"), json!(32)), "32 is Windows' number for \"another program is using the file\"");
+        assert_eq!(view(&app)["lost"]["cause"], "damaged");
+        drop(held);
+    }
+
+    #[test]
+    fn a_lockdown_file_from_somewhere_else_counts_as_on_and_is_called_what_it_is() {
+        let data = testutil::temp_dir("lockdown-found");
+        std::fs::write(file::path(&data), br#"{"on":true}"#).unwrap();
+        let app = app_at(&data);
+        start(&app);
+        assert!(is_on(&app), "the careful direction: the person can end it");
+        let v = view(&app);
+        assert_eq!((v["on"].clone(), v["by"].clone(), v["since"].clone()), (json!(true), Value::Null, Value::Null), "nobody is named who did not start it");
+        assert_eq!(v["found"], true);
+        assert_eq!(lockdown_events(&app, "lockdown.kept")[0].details["found"], true);
+        assert_eq!(end(&app, "dashboard")["on"], false);
+    }
+
+    async fn send_body(r: &Router, uri: &str, token: &str, content_type: Option<&str>, body: &str) -> (StatusCode, Value) {
+        let mut b = Request::builder().method("POST").uri(uri).header("host", "127.0.0.1:7904").header("authorization", format!("Bearer {token}")).header("x-warden", "1");
+        if let Some(ct) = content_type {
+            b = b.header("content-type", ct);
+        }
+        let res = r.clone().oneshot(b.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = res.status();
+        let bytes = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_switch_works_whatever_the_request_body_is() {
+        let app = testutil::app("lockdown-body");
+        let r = crate::api::router(app.clone());
+        let user = app.tokens.user.clone();
+        // The body only carries a label. Nothing in it may keep the emergency stop from working.
+        for (content_type, body, by) in [
+            (Some("application/json"), "", "dashboard"),
+            (Some("application/json"), r#"{"by":5}"#, "dashboard"),
+            (Some("application/json"), r#"{"by":"tr"#, "dashboard"),
+            (Some("application/json"), "[]", "dashboard"),
+            (Some("text/plain"), "now", "dashboard"),
+            (Some("application/x-www-form-urlencoded"), "by=tray", "dashboard"),
+            (None, "", "dashboard"),
+            (None, r#"{"by":"tray"}"#, "tray"),
+            (Some("application/json"), r#"{"by":"tray","more":1}"#, "tray"),
+        ] {
+            let (st, v) = send_body(&r, "/api/lockdown/start", &user, content_type, body).await;
+            assert_eq!((st, v["on"].clone(), v["by"].clone()), (StatusCode::OK, json!(true), json!(by)), "start with {content_type:?} {body:?}");
+            let (st, v) = send_body(&r, "/api/lockdown/end", &user, content_type, body).await;
+            assert_eq!((st, v["on"].clone()), (StatusCode::OK, json!(false)), "end with {content_type:?} {body:?}");
+        }
+    }
+
+    /// One worker serves every request here, as on a PC with a single free core.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn ending_does_not_hold_up_other_requests() {
+        let app = testutil::app("lockdown-end-waits");
+        begin(&app, "dashboard");
+        let r = crate::api::router(app.clone());
+        let user = app.tokens.user.clone();
+        // Something keeps `end` waiting (a start that is still freezing sandboxes, a slow disk).
+        let sw = switch(&app);
+        let kept_waiting = locked(&sw.busy);
+        let (r2, u2) = (r.clone(), user.clone());
+        let ending = tokio::spawn(async move { send(&r2, "POST", "/api/lockdown/end", &u2, "{}").await });
+        let looking = tokio::spawn(async move { send(&r, "GET", "/api/status", &user, "").await });
+        // Waited for with the clock of this thread: the runtime's own timers stand still when its worker is blocked.
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while !looking.is_finished() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let answered = looking.is_finished();
+        drop(kept_waiting);
+        assert!(answered, "the dashboard still gets answers while lockdown is ending");
+        assert_eq!(looking.await.unwrap().0, StatusCode::OK);
+        assert_eq!(ending.await.unwrap().1["on"], false);
     }
 
     async fn send(r: &Router, method: &str, uri: &str, token: &str, body: &str) -> (StatusCode, Value) {

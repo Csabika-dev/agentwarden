@@ -383,6 +383,14 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
+    // [lockdown] The emergency stop may have been pressed while this agent was being set
+    // up: it found nothing to freeze here then. Stop the agent before it does anything.
+    if crate::lockdown::runs_again(app, sb) {
+        if terminate(app, sb, "lockdown was started while this agent was starting", "user").is_err() {
+            let _ = pause(app, sb, "emergency lockdown", "user");
+        }
+        bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
+    }
     // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
     let mut logged = serde_json::Value::String(cmdline);
     crate::gateway::redact(&mut logged, &mut Default::default());
@@ -438,6 +446,12 @@ pub fn resume(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     }
     a.resume()?;
     sb.set_status("running");
+    // [lockdown] pressed in this very moment: it found this sandbox still paused and left
+    // it at that. Freeze it again (if that fails, `pause` stops the agent).
+    if crate::lockdown::runs_again(app, sb) {
+        let _ = pause(app, sb, "emergency lockdown", "user");
+        bail!("Lockdown is on: end it first, then resume this agent");
+    }
     notify_network_watchers(sb);
     app.record(Draft::new("control", "sandbox.resume", "user").sandbox(&sb.id));
     Ok(())
@@ -781,6 +795,12 @@ fn release_agent(sb: &Arc<Sandbox>, agent: &Option<Arc<dyn RunningAgent>>, pause
         if let Some(a) = agent {
             if let Err(e) = a.resume() {
                 errors.push(format!("resuming the agent: {e:#}"));
+            } else if crate::lockdown::holds(sb) {
+                // [lockdown] pressed during the snapshot or restore: it found the agent frozen
+                // already, so nothing but this keeps it frozen now.
+                if let Err(e) = a.pause() {
+                    errors.push(format!("freezing the agent again for the lockdown: {e:#}"));
+                }
             }
         }
     }

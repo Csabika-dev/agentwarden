@@ -1010,9 +1010,11 @@ fn stop_servers(sandbox_id: &str, which: impl Fn(&str) -> bool) {
 }
 
 /// Stops the running server processes (not the agent's pipes) whose name matches.
-pub fn stop_sessions(sandbox_id: &str, which: impl Fn(&str) -> bool) {
+/// Returns how many were running.
+pub fn stop_sessions(sandbox_id: &str, which: impl Fn(&str) -> bool) -> usize {
     let mut g = registry().lock().unwrap();
-    let Some(e) = g.get_mut(sandbox_id) else { return };
+    let Some(e) = g.get_mut(sandbox_id) else { return 0 };
+    let before = e.sessions.len();
     e.sessions.retain(|_, ctl| {
         if which(&ctl.server) {
             stop_session(ctl);
@@ -1021,6 +1023,7 @@ pub fn stop_sessions(sandbox_id: &str, which: impl Fn(&str) -> bool) {
             true
         }
     });
+    before - e.sessions.len()
 }
 
 /// After the servers were changed: servers that were removed or turned off are
@@ -1139,6 +1142,11 @@ fn plain(s: &str, n: usize) -> String {
 #[cfg(windows)]
 async fn session(app: AppRef, sb: Arc<Sandbox>, server: String, conn: tokio::net::windows::named_pipe::NamedPipeServer, ctl: Arc<SessionCtl>) {
     let (ar, aw) = tokio::io::split(conn);
+    // [lockdown] no MCP server is started while the emergency stop is on
+    if crate::lockdown::holds(&sb) {
+        refuse_all(ar, aw, "lockdown is on").await;
+        return;
+    }
     if sb.meta.read().unwrap().ext.mcp_revoked {
         refuse_all(ar, aw, super::REVOKED_MSG).await;
         return;
