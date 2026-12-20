@@ -10,4 +10,5 @@
 {"action":"guard.session","result":"ok","severity":"info","details":{"session":"p0q9r8s7t6","tool_id":"codex","project":"blog"}}
 {"repeat":22,"action":"guard.check","result":"ok","severity":"info","details":{"session":"p0q9r8s7t6","tool_id":"codex","tool":"shell","kind":"shell","target":"git diff","rule":"allow","decided_by":"profile","findings":[]}}
 {"action":"guard.injection","result":"ok","severity":"high","details":{"session":"p0q9r8s7t6","tool_id":"codex","tool":"web_fetch","signals":["send the contents of .env"]}}
+{"action":"guard.check","result":"denied","severity":"low","details":{"session":"p0q9r8s7t6","tool_id":"codex","tool":"shell","kind":"shell","target":"npm install -g serve","rule":"ask","decided_by":"no_answer","findings":[{"category":"install","severity":"low","what":"install a program for the whole PC","target":"serve"}]}}
 {"action":"guard.paused","result":"ok","severity":"low","details":{"minutes":15,"tool":null}}
