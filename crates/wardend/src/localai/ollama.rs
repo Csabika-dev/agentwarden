@@ -20,7 +20,9 @@ const ANSWER_TOKENS: u32 = 400;
 const KEEP_ALIVE: &str = "30s";
 
 pub struct Ollama {
-    base: String,
+    /// None: the standard port, or the tests' port, looked up at each call. The daemon keeps
+    /// one client for its whole life, and a test's mock server starts after that client exists.
+    port: Option<u16>,
     http: reqwest::Client,
 }
 
@@ -35,11 +37,15 @@ pub struct Models {
 
 impl Ollama {
     pub fn new() -> Self {
-        let port = std::env::var(TEST_PORT_VAR).ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
-        Self::at_port(port)
+        Self::with(None)
     }
 
+    #[cfg(test)]
     pub fn at_port(port: u16) -> Self {
+        Self::with(Some(port))
+    }
+
+    fn with(port: Option<u16>) -> Self {
         // No proxy and no redirects: the task must not be able to leave this PC.
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -47,26 +53,31 @@ impl Ollama {
             .connect_timeout(Duration::from_secs(2))
             .build()
             .unwrap_or_default();
-        Self { base: format!("http://127.0.0.1:{port}"), http }
+        Self { port, http }
+    }
+
+    fn base(&self) -> String {
+        let port = self.port.or_else(|| std::env::var(TEST_PORT_VAR).ok().and_then(|p| p.parse().ok())).unwrap_or(PORT);
+        format!("http://127.0.0.1:{port}")
     }
 
     /// The models the user already has.
     pub async fn models(&self) -> Result<Models, String> {
-        let list = read_json(self.http.get(format!("{}/api/tags", self.base)).timeout(LIST_LIMIT)).await?;
+        let list = read_json(self.http.get(format!("{}/api/tags", self.base())).timeout(LIST_LIMIT)).await?;
         Ok(sort_models(&list))
     }
 
     /// Loads `model` if it is not loaded yet (a chat without messages), with the same settings
     /// as the questions, so that a question does not load it again.
     pub async fn load(&self, model: &str) -> Result<(), String> {
-        read_json(self.http.post(format!("{}/api/chat", self.base)).json(&load_body(model))).await.map(drop)
+        read_json(self.http.post(format!("{}/api/chat", self.base())).json(&load_body(model))).await.map(drop)
     }
 
     /// Asks `model` one question and returns its answer, which has the shape of `schema` if the
     /// model behaves: the caller still has to check every value.
     pub async fn ask(&self, model: &str, system: &str, question: &str, schema: &Value) -> Result<Value, String> {
         let body = request_body(model, system, question, schema);
-        let answer = read_json(self.http.post(format!("{}/api/chat", self.base)).json(&body)).await?;
+        let answer = read_json(self.http.post(format!("{}/api/chat", self.base())).json(&body)).await?;
         parse_answer(&answer)
     }
 }

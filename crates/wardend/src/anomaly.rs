@@ -492,18 +492,9 @@ impl Part {
         // None: there was no file, or it could not be used.
         let loaded: Option<Store> = crate::follow::load(app, &file);
         let lost = existed && loaded.is_none();
-        // `follow::load` sets aside and reports a file whose text is damaged. One it cannot
-        // read at all (in use by another program, not text) it takes for a missing one, and
-        // that file is still here. The next save must not wipe it.
-        let mut in_the_way = false;
-        if lost && file.exists() {
-            let unreadable = std::fs::read_to_string(&file).err();
-            let kept_as = set_aside(&file);
-            in_the_way = kept_as.is_none();
-            if let Some(e) = unreadable {
-                app.record(Draft::new("health", "health.file_damaged", "daemon").resource("profiles.json").severity(Severity::Medium).details(json!({ "file": "profiles.json", "error": e.to_string(), "kept_as": kept_as })));
-            }
-        }
+        // `follow::load` reports a file it cannot use and sets it aside. One that is in use by
+        // another program cannot be moved and is still here. The next save must not wipe it.
+        let in_the_way = lost && file.exists() && set_aside(&file).is_none();
         let head = app.audit.head().0;
         // With nothing learned so far, learning starts now: the records from before do not
         // say what a session did, so they cannot bring a profile back.
