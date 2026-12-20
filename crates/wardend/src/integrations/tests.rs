@@ -680,3 +680,32 @@ fn requests_default_to_installing_the_skill() {
     assert_eq!((req.skill, req.remove, req.ids), (false, true, Some(vec!["codex".to_string()])));
     assert!(request(&Bytes::from_static(b"not json")).is_err());
 }
+
+/// The supply chain check knows AgentWarden's own hook again in exactly the form written
+/// here, for every tool and for a folder with and without spaces; a changed copy is news.
+#[test]
+fn the_supply_chain_check_knows_our_own_hooks() {
+    use warden_core::chain::{scan_file, FileKind, ItemKind, Scope};
+    for (n, folder) in ["AgentWarden", "Agent Warden"].into_iter().enumerate() {
+        let s = scratch(&format!("own-hooks-{n}"));
+        let program = s.dir.join(folder).join("warden-guard.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"").unwrap();
+        let own = program.to_str().unwrap();
+        for tool in tools() {
+            let change = plan_protect(tool, &s.env, &program, false).unwrap().into_iter().next().unwrap();
+            let text = change.after.unwrap();
+            // As the supply chain check reads each file (see chain.rs).
+            let kind = if tool.id() == "antigravity" { FileKind::Hooks } else { FileKind::Json };
+            let scan = scan_file(kind, Scope::User, "settings.json", &text, Some(own));
+            let hooks: Vec<_> = scan.hits.iter().filter(|h| h.kind == ItemKind::Hook).map(|h| &h.plain).collect();
+            assert!(hooks.is_empty() && !scan.unreadable, "{} in {folder:?}: {hooks:?}\n{text}", tool.id());
+            assert!(!scan.items.iter().any(|i| i.kind == ItemKind::Hook), "{} in {folder:?}: our hook is not listed as the person's\n{text}", tool.id());
+            // The same with one more word is not ours.
+            let tampered = text.replacen(" hook ", " hook --and-more ", 1).replacen("\"hook\"", "\"hook\", \"--and-more\"", 1);
+            assert_ne!(tampered, text, "{}", tool.id());
+            let scan = scan_file(kind, Scope::User, "settings.json", &tampered, Some(own));
+            assert!(scan.items.iter().any(|i| i.kind == ItemKind::Hook), "{} in {folder:?}: a changed copy is listed\n{tampered}", tool.id());
+        }
+    }
+}

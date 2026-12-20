@@ -513,7 +513,7 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "fish"];
 const RUNNERS: &[&str] = &["bash", "sh", "zsh", "python", "python3", "py", "node", "powershell", "pwsh", "cmd", "start-process", "saps", "start", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta", "chmod", "invoke-item", "ii", "call", "source", "java", "dotnet"];
 
 /// AgentWarden's own programs, by the names a command would stop them by.
-const OWN_PROGRAMS: &[&str] = &["wardend", "warden-guard", "warden-tray"];
+const OWN_PROGRAMS: &[&str] = &["wardend", "warden-guard", "warden-bridge", "warden-mcp", "warden-analyzer", "warden-tray"];
 
 /// PowerShell parameters that name a file with a colon: `-Path:C:\x`.
 const PATH_PARAMS: &[&str] = &["-path", "-literalpath", "-lp", "-pspath", "-destination", "-filepath", "-outfile"];

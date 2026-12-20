@@ -137,6 +137,22 @@ pub fn start(app: &AppRef, port: u16) {
     });
 }
 
+/// Guard mode's settings as Guard core uses them, for the parts that follow them. An error
+/// when the person's settings file could not be used: then the standard ones are in use, and
+/// a part that keeps its own copy should keep what it had rather than loosen anything.
+pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String> {
+    let g = store::of(app);
+    if g.settings_unusable() {
+        return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
+    }
+    Ok(g.config())
+}
+
+#[cfg(test)]
+pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
+    store::of(app).set_config(app, cfg).unwrap();
+}
+
 /// Lockdown started: every yes the person gave in a Guard session is taken back, and the
 /// questions AgentWarden is asking for a tool are answered no.
 pub fn lockdown_began(app: &AppRef, why: &str) {
