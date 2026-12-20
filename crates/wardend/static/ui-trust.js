@@ -1,4 +1,200 @@
-// AgentWarden dashboard: trust (event week). Extends the dashboard only through window.AW.
+// AgentWarden dashboard: trust scores (event week, part S). Extends the dashboard only through
+// window.AW. Builds every element with AW.h (no innerHTML): names and record sentences can hold
+// text that came from an agent.
+//
+// For other pages: AW.trust = { badge(kind, id), card(kind, id), list() }, each returning an
+// element (badge: or null while there is nothing to show). kind is 'tool', 'session', 'sandbox'
+// or 'mcp'; an MCP server's id is '<sandbox id>.<server name>'.
 (() => {
 'use strict';
+const AW = window.AW;
+if (!AW) return;
+const { h, api, icon, card, openDialog, fmtDateTime, fmtAgo } = AW;
+
+document.head.append(h('style', {}, `
+.tr-badge { gap: 5px; font-variant-numeric: tabular-nums; }
+.tr-badge svg, .tr-mark svg { width: 13px; height: 13px; }
+.tr-good { color: var(--ok); } .tr-watch { color: var(--warn); } .tr-risky { color: var(--danger-strong); } .tr-new { color: var(--muted); }
+.tr-badge.tr-risky { border-color: var(--danger); background: var(--danger-soft); }
+.tr-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.tr-num { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; }
+.tr-num small { font-size: 13px; font-weight: 400; color: var(--muted); }
+.tr-mark { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.tr-reasons { list-style: none; margin: 0; padding: 0; }
+.tr-reasons li { display: grid; grid-template-columns: 44px minmax(0,1fr); gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13.5px; }
+.tr-reasons li:first-child { border-top: 0; }
+.tr-pts { font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
+.tr-reasons details { grid-column: 2; font-size: 13px; }
+.tr-reasons summary { cursor: pointer; color: var(--muted); }
+.tr-records { list-style: none; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--border); }
+.tr-records li { display: block; border: 0; padding: 3px 0; }
+`));
+
+// A different icon for every level, so the level never depends on colour alone.
+const LEVELS = {
+  good: ['Good', 'check', 'tr-good'],
+  watch: ['Watch', 'eye', 'tr-watch'],
+  risky: ['Risky', 'alert', 'tr-risky'],
+  new: ['New', 'clock', 'tr-new'],
+};
+const KINDS = [['tool', 'AI tools'], ['session', 'Guard mode sessions'], ['sandbox', 'Sandboxes'], ['mcp', 'MCP servers (tools connected to an agent)']];
+const EFFECT = 'A low score makes AgentWarden ask more often. A high score never makes it ask less.';
+const level = t => LEVELS[t && t.level] || LEVELS.new;
+const key = (kind, id) => kind + ':' + id;
+
+// ------------------------------------------------------------------ data
+const S = { byKey: new Map(), list: [], loaded: false, error: null, loading: false, raw: '' };
+
+async function load() {
+  if (S.loading || AW.S.unauth || AW.S.online === false || document.hidden) return;
+  S.loading = true;
+  let raw = S.raw;
+  try {
+    const list = await api('GET', '/api/trust');
+    S.list = Array.isArray(list) ? list : [];
+    S.byKey = new Map(S.list.map(t => [key(t.kind, t.id), t]));
+    S.error = null;
+    raw = JSON.stringify(S.list);
+  } catch (err) {
+    S.error = err.message || String(err);
+    raw = 'error:' + S.error;
+  }
+  S.loading = false;
+  const changed = raw !== S.raw || !S.loaded;
+  S.raw = raw; S.loaded = true;
+  // Never re-render in the same task as the request that asked for the data.
+  if (changed) setTimeout(() => { AW.renderChrome(); AW.updateMounted(); }, 0);
+}
+setInterval(load, 15000);
+load();
+// A changed level, a new alert or an answered approval can move a score: look again soon after.
+let soon = null;
+AW.hooks.events.push(e => {
+  if (!e || soon || !['trust', 'alert', 'approval', 'guard'].includes(e.category)) return;
+  soon = setTimeout(() => { soon = null; load(); }, 800);
+});
+
+// ------------------------------------------------------------------ pieces
+function mark(t) {
+  const [word, ic, cls] = level(t);
+  return h('span', { class: 'tr-mark ' + cls }, icon(ic), word);
+}
+function points(n) { return (n > 0 ? '+' : n < 0 ? '\u2212' : '') + Math.abs(Number(n) || 0); }
+function times(n) { return n > 1 ? ` \u00b7 ${n} times` : ''; }
+function scoreText(t) { return t.score == null ? 'no score yet' : `${t.score} of 100`; }
+
+/** Small mark for lists: the level's icon, the number and the level in words. Null if unknown. */
+function badge(kind, id) {
+  const t = S.byKey.get(key(kind, id));
+  if (!t) return null;
+  const [word, ic, cls] = level(t);
+  return h('span', { class: `badge tr-badge ${cls}`, title: `Trust: ${scoreText(t)} (${word.toLowerCase()}). ${t.summary || ''}` },
+    icon(ic), t.score == null ? null : String(t.score), word);
+}
+
+function reasonLines(reasons, withRecords) {
+  return h('ul', { class: 'tr-reasons' }, reasons.map(r => h('li', {},
+    h('span', { class: 'tr-pts ' + (r.points > 0 ? 'tr-good' : '') }, points(r.points)),
+    h('span', {}, String(r.text || ''), times(r.count)),
+    withRecords && Array.isArray(r.evidence) && r.evidence.length ? h('details', {},
+      h('summary', {}, r.evidence.length === 1 ? 'Show the record' : `Show the ${r.evidence.length} newest records`),
+      h('ul', { class: 'tr-records' }, r.evidence.map(ev => h('li', {},
+        ev.ts ? [h('span', { class: 'faint' }, fmtDateTime(ev.ts) + ' \u00b7 '), h('span', { class: AW.toneClass(ev) }, String(ev.summary || '')), h('span', { class: 'faint' }, ` (record #${ev.seq})`)]
+          : h('span', { class: 'faint' }, `Record #${ev.seq} is older than what the dashboard keeps ready. It is still in the audit log: export the forensic log to read it.`))))) : null)));
+}
+
+function facts(t) {
+  const n = Number(t.sample) || 0;
+  return h('p', { class: 'faint', style: 'font-size:12.5px;margin:8px 0 0' },
+    `Based on ${n.toLocaleString()} checked action${n === 1 ? '' : 's'}.`,
+    t.changed ? [' Level changed ', h('span', { title: fmtDateTime(t.changed) }, fmtAgo(t.changed)), '.'] : null);
+}
+
+/** "Why this score": every reason with the records behind it. */
+function why(kind, id) {
+  openDialog(close => {
+    const body = h('div', { class: 'stack', style: 'gap:10px' }, h('p', { class: 'muted' }, 'Loading the reasons\u2026'));
+    api('GET', `/api/trust/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`).then(t => {
+      const reasons = Array.isArray(t.reasons) ? t.reasons : [];
+      body.replaceChildren(
+        h('div', { class: 'tr-head' }, h('span', { class: 'tr-num' }, t.score == null ? '\u2014' : String(t.score), t.score == null ? null : h('small', {}, ' of 100')), mark(t), h('span', { class: 'muted' }, String(t.name || ''))),
+        h('p', {}, String(t.summary || '')),
+        reasons.length
+          ? h('div', {}, h('p', { class: 'muted', style: 'font-size:13px' }, 'Every score starts at 100. Each line below took points off, or gave some back.'), reasonLines(reasons, true))
+          : h('p', { class: 'muted' }, 'Nothing has lowered this score.'),
+        facts(t),
+        h('div', { class: 'callout' }, h('p', {}, EFFECT),
+          h('p', { class: 'muted', style: 'margin:0;font-size:13px' }, 'A score comes only from AgentWarden\u2019s own record of what happened, which cannot be changed without leaving a trace. Nothing an AI writes can raise it, and doing many harmless things does not either. Only time without new problems does: a problem counts half after 7 days.')));
+    }, err => body.replaceChildren(h('div', { class: 'callout bad' }, `Couldn\u2019t load the reasons: ${err.message || err}`)));
+    return h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, 'Why this score'), body,
+      h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close')));
+  }, true);
+}
+function whyButton(kind, id) {
+  return h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `tr-why-${kind}-${id}`, onclick: () => why(kind, id) }, 'Why this score');
+}
+
+/** A card with the score, the level, the main reasons and "Why this score". */
+function trustCard(kind, id) {
+  const t = S.byKey.get(key(kind, id));
+  if (!t) {
+    return card('Trust score', 'shield', null, h('p', { class: 'muted' },
+      !S.loaded ? 'Working out the trust score\u2026' : S.error ? `Couldn\u2019t load the trust score: ${S.error}` : 'No score yet. One appears as soon as AgentWarden has seen it do something.'));
+  }
+  const servers = kind === 'sandbox' ? S.list.filter(x => x.kind === 'mcp' && x.sandbox === id) : [];
+  return card('Trust score', 'shield', whyButton(kind, id),
+    h('div', { class: 'tr-head' }, h('span', { class: 'tr-num' }, t.score == null ? '\u2014' : String(t.score), t.score == null ? null : h('small', {}, ' of 100')), mark(t)),
+    h('p', { class: 'muted' }, String(t.summary || '')),
+    (t.reasons || []).length ? reasonLines(t.reasons, false) : null,
+    servers.length ? h('div', { class: 'section' }, h('h4', {}, 'Its MCP servers'),
+      servers.map(m => h('div', { class: 'row', style: 'margin-top:6px' }, h('code', {}, String(m.name)), badge('mcp', m.id), h('span', { class: 'spacer' }), whyButton('mcp', m.id)))) : null,
+    facts(t),
+    h('p', { class: 'faint', style: 'font-size:12.5px;margin:6px 0 0' }, kind === 'sandbox' || kind === 'mcp'
+      ? 'The score is worked out by AgentWarden; nobody sets it by hand. A sandbox keeps the limits you gave it whatever its score.'
+      : EFFECT));
+}
+
+/** Every score, grouped by what it is about. */
+function list() {
+  if (!S.loaded) return h('p', { class: 'muted' }, 'Working out the trust scores\u2026');
+  if (S.error) return h('div', { class: 'callout bad' }, `Couldn\u2019t load the trust scores: ${S.error}`);
+  if (!S.list.length) {
+    return AW.emptyState('No trust scores yet', 'A score appears once AgentWarden has seen a protected AI tool, a sandbox or an MCP server do something.');
+  }
+  return h('div', { class: 'stack', style: 'gap:14px' }, KINDS.map(([kind, title]) => {
+    const rows = S.list.filter(t => t.kind === kind);
+    if (!rows.length) return null;
+    return card(title, null, null, h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Trust'), h('th', {}, 'In short'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
+      h('tbody', {}, rows.map(t => h('tr', { key: key(t.kind, t.id) },
+        h('td', {}, String(t.name || t.id), kind === 'mcp' ? h('div', { class: 'faint' }, 'in sandbox ' + String(t.sandbox_name || t.sandbox || '')) : kind === 'session' ? h('div', { class: 'faint mono' }, String(t.id)) : null),
+        h('td', { class: 'nowrap' }, badge(t.kind, t.id)),
+        h('td', { class: 'what' }, String(t.summary || '')),
+        h('td', {}, whyButton(t.kind, t.id))))))));
+  }));
+}
+
+AW.trust = { badge, card: trustCard, list };
+
+// ------------------------------------------------------------------ where it shows
+// The sidebar's sandbox list has no hook for add-ons, so a sandbox's score is an Overview card.
+AW.hooks.overviewCards.push(sb => trustCard('sandbox', sb.id));
+
+AW.registerPage('trust', 'Trust scores', {
+  mount(el) {
+    el.append(
+      h('div', { class: 'toolbar' }, h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Trust scores'),
+        h('span', { class: 'muted', style: 'font-size:13px' }, 'How each AI tool, session, sandbox and MCP server has behaved so far, from 0 to 100. AgentWarden works the scores out by itself; nobody sets them by hand.'))),
+      h('div', { class: 'callout', style: 'margin-bottom:14px' }, EFFECT),
+      AW.slotDiv('trust-list'));
+    load();
+  },
+  update(el) { AW.slot(el, 'trust-list', list()); },
+}, {
+  icon: 'shield',
+  badge() {
+    const n = S.list.filter(t => t.level === 'risky').length;
+    return n ? h('span', { class: 'badge tr-badge tr-risky', title: `${n} with a risky trust score` }, icon('alert'), String(n)) : null;
+  },
+});
 })();
