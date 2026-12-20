@@ -21,6 +21,9 @@
 //! One case is refused: the daemon was asking the person about an action, or copying
 //! the files it changes, and the answer never came. Nobody said yes to that action.
 //!
+//! Lockdown (the person's emergency stop, `<data>/lockdown.json`) holds without the
+//! daemon too: then everything but reading is refused, whatever `when_off` says.
+//!
 //! No async runtime, no HTTP library and no window: it starts for every action of the
 //! tool, so it has to be quick. It is a console program on purpose: tools that start
 //! hooks through a shell only wait for console programs and read their output.
@@ -188,16 +191,47 @@ impl Daemon {
         in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
     }
 
-    /// No answer from the daemon. Says what the settings want for that case (see
-    /// `blocked_without_daemon`), and leaves a line when an action goes ahead unchecked.
+    /// No answer from the daemon. Lockdown first; then what the settings want for that
+    /// case (see `blocked_without_daemon`), and a line when an action goes ahead unchecked.
     fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
-        let blocked = self.blocked_without_daemon(tool, event, input, off);
         // Every tool names the events that come before an action "Pre…" or "before…".
         let before = event.to_ascii_lowercase();
-        if blocked.is_none() && (before.starts_with("pre") || before.starts_with("before")) {
+        let before = before.starts_with("pre") || before.starts_with("before");
+        if before && warden_core::lockdown::is_on(&self.data) {
+            return self.locked_down(tool, event, input);
+        }
+        let blocked = self.blocked_without_daemon(tool, event, input, off);
+        if blocked.is_none() && before {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": if off { "off" } else { "no_answer" } }));
         }
         blocked
+    }
+
+    /// Lockdown is on and the daemon cannot say so itself: only reading what the rules have
+    /// nothing against goes ahead. None: it may.
+    fn locked_down(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
+        let refused = Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None };
+        // Only Claude Code's format is built in here; for the others exit code 2 is the plainest "no".
+        let plain = || Some(HookReply { stdout: None, stderr: Some(warden_core::lockdown::FOR_MODEL.into()), exit: 2 });
+        if tool != "claude-code" {
+            return plain();
+        }
+        let d = &claude::Claude;
+        let Ok(payload) = serde_json::from_slice::<Value>(input) else { return plain() };
+        let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return Some(d.reply(event, &payload, &refused)) };
+        action.app = tool.to_string();
+        // Settings that cannot be read do not make reading impossible: the defaults judge it.
+        let cfg = std::fs::read(self.data.join("guard.json")).ok().and_then(|b| serde_json::from_slice::<GuardConfig>(&b).ok()).and_then(|c| validate(c).ok()).unwrap_or_default();
+        let a = assess(&action, &cfg, &self.context());
+        if warden_core::lockdown::allows(&action.kind, a.rule) {
+            return None;
+        }
+        Some(d.reply(event, &payload, &refused))
+    }
+
+    fn context(&self) -> Context {
+        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![] }
     }
 
     /// The daemon is not running (`off`) or did not answer: what the person chose for
@@ -215,9 +249,7 @@ impl Daemon {
         let payload: Value = serde_json::from_slice(input).ok()?;
         let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return None };
         action.app = tool.to_string();
-        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        let ctx = Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![] };
-        let a = assess(&action, &cfg, &ctx);
+        let a = assess(&action, &cfg, &self.context());
         let first = a.findings.first()?;
         if a.rule == Rule::Allow {
             return None;
@@ -293,4 +325,54 @@ fn main() {
         eprintln!("warden-guard: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
     std::process::exit(reply.exit.clamp(0, 255));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn daemon(tag: &str) -> Daemon {
+        let data = std::env::temp_dir().join(format!("aw-guard-bin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        // Nobody listens on this port: the daemon is off.
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None }
+    }
+
+    fn pre(tool: &str, input: Value) -> Vec<u8> {
+        json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "tool_name": tool, "tool_input": input }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn lockdown_holds_without_the_daemon() {
+        let d = daemon("lockdown");
+        let bash = pre("Bash", json!({ "command": "git status" }));
+        let read = pre("Read", json!({ "file_path": "README.md" }));
+        // Off: the default lets everything go ahead.
+        assert!(d.without_daemon("claude-code", "PreToolUse", &bash, true).is_none());
+        let offline = d.data.join("guard").join("offline.jsonl");
+        assert!(std::fs::read_to_string(&offline).unwrap().contains("\"unchecked\":\"off\""));
+        std::fs::remove_file(&offline).unwrap();
+        std::fs::write(warden_core::lockdown::path(&d.data), r#"{"v":1,"on":true,"id":"abcdefghij","since":"2026-12-20T10:00:00Z","by":"tray"}"#).unwrap();
+        for (input, off) in [(&bash, true), (&bash, false), (&pre("WebSearch", json!({ "query": "rust" })), true)] {
+            let r = d.without_daemon("claude-code", "PreToolUse", input, off).expect("refused");
+            let out: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert_eq!(out["hookSpecificOutput"]["permissionDecisionReason"], warden_core::lockdown::FOR_MODEL);
+            assert_eq!(out["systemMessage"], warden_core::lockdown::FOR_USER);
+        }
+        // Reading goes on, even with settings that cannot be read; reading a secret does not.
+        std::fs::write(d.data.join("guard.json"), "not json").unwrap();
+        assert!(d.without_daemon("claude-code", "PreToolUse", &read, true).is_none());
+        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+        let key = pre("Read", json!({ "file_path": home.join(".ssh").join("id_rsa") }));
+        assert!(d.without_daemon("claude-code", "PreToolUse", &key, true).is_some());
+        // Other tools: the plainest no. What comes after an action is not refused.
+        let r = d.without_daemon("gemini-cli", "BeforeTool", &bash, true).unwrap();
+        assert_eq!((r.exit, r.stderr.as_deref()), (2, Some(warden_core::lockdown::FOR_MODEL)));
+        assert!(d.without_daemon("claude-code", "PostToolUse", &bash, true).is_none());
+        // Nothing went ahead unchecked while it was on.
+        assert!(!offline.exists());
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
 }
