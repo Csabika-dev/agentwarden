@@ -7,7 +7,7 @@
   if (!AW) return;
   const { h, api, act, icon, card, slot, slotDiv } = AW;
 
-  // What GET /api/memory answered last: { counts, tainted_this_week, limits, status, entries }.
+  // What GET /api/memory answered last: { counts, tainted_this_week, limits, left_out, entries }.
   const st = { data: null, at: 0, loading: false, error: null };
   const IMPORT_MAX_BYTES = 1024 * 1024; // the service refuses more; checked here first to say so plainly
 
@@ -29,7 +29,6 @@
 
   const day = (ts) => { const d = new Date(ts); return isNaN(d) ? 'an unknown day' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const list = (items) => items.length <= 1 ? (items[0] || '') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
 
   const KIND = {
     project: ['Project', 'folder'], site: ['Website', 'globe'],
@@ -40,26 +39,36 @@
     if (e.state === 'dismissed') return h('span', { class: 'badge st-unsupported' }, icon('check'), 'False alarm');
     if (e.effect === 'taint') return h('span', { class: 'badge st-partial' }, icon('alert'), 'Risky steps ask first');
     if (e.effect === 'ask') return h('span', { class: 'badge st-partial' }, icon('alert'), 'Asks before opening');
+    if (isMcp(e)) return h('span', { class: 'badge' }, icon('eye'), 'Only listed');
     return h('span', { class: 'badge' }, icon('eye'), 'Only mentioned');
   }
 
+  const isMcp = (e) => e.kind === 'mcp_command' || e.kind === 'mcp_tools';
+
+  // One line per finding, each with its own tool, file and day.
   function what(e) {
     if (e.origin === 'imported') {
       const from = e.imported && e.imported.from ? ` (${e.imported.from})` : '';
-      return `Named in a shared list${from} that you imported on ${day(e.imported && e.imported.at)}. AgentWarden has not seen it itself, so it is only mentioned.`;
+      return [`Named in a shared list${from} that you imported on ${day(e.imported && e.imported.at)}. AgentWarden has not seen it itself.`];
     }
-    const who = e.tools && e.tools.length ? list(e.tools) : 'An AI tool';
-    if (e.kind === 'project') return `${who} found hidden instructions in ${e.files && e.files.length ? list([...new Set(e.files)]) : 'a file'} on ${day(e.first_seen)}.`;
-    if (e.kind === 'site') return `${who} found hidden instructions on this website on ${day(e.first_seen)}.`;
-    return `Hidden instructions were found in this server's tool descriptions on ${day(e.first_seen)}.`;
+    const found = (e.evidence || []).slice().reverse();
+    if (!found.length) return [`Hidden instructions were found here on ${day(e.first_seen)}.`];
+    return found.map(x => {
+      if (isMcp(e)) return `Hidden instructions were found in this server's tool descriptions on ${day(x.ts)}.`;
+      const where = e.kind === 'site' ? 'on this website' : `in ${x.file || 'a file'}`;
+      return `${x.who || 'An AI tool'} found hidden instructions ${where} on ${day(x.ts)}.`;
+    });
   }
 
   function does(e) {
     if (e.state === 'dismissed') return `You marked this as a false alarm. The same finding stays quiet until ${day(e.expires)}.`;
+    // Nothing looks these entries up yet: say so instead of promising a warning.
+    if (isMcp(e)) return 'Listed here only. AgentWarden does not yet warn when this server is used again.';
     if (e.reopened) return 'Something new was found here after you marked it as a false alarm, so new sessions are told. Nothing asks because of it.';
     if (e.effect === 'taint') return 'A session that starts in a folder where that file still is asks before risky steps (deleting, uploading, secrets, system changes, downloads that run, unknown sites) until you say you checked it. Elsewhere it is only mentioned.';
     if (e.effect === 'ask') return 'An AI tool that wants to open this website asks you first.';
     if (e.warn_only && e.cleared >= 2) return 'You checked sessions here twice and continued, so it is only mentioned now.';
+    if (e.kind === 'site' && e.origin === 'local') return 'One session found this. AI tools that open the website are noted in the activity list. If another session finds hidden instructions there too, they ask you first.';
     return 'New sessions are told about it. Nothing asks because of it.';
   }
 
@@ -113,7 +122,7 @@
     const yes = await AW.confirmDialog({
       title: `Add ${plural(preview.added, 'entry', 'entries')} from this list?`, danger: false, confirm: 'Add them',
       body: [
-        'Entries from a shared list are marked as imported. They are only mentioned when an AI tool starts work in such a place: nothing asks or stops because of them, and they never replace what AgentWarden found itself.',
+        'Entries from a shared list are marked as imported. A project or website from the list is only mentioned when an AI tool works there, and an MCP server is only listed: nothing asks or stops because of them, and they never replace what AgentWarden found itself.',
         preview.skipped_count ? h('div', { class: 'muted' }, `${plural(preview.skipped_count, 'entry is', 'entries are')} left out:`, h('ul', {}, reasons, preview.skipped_count > reasons.length ? h('li', {}, 'and more') : null)) : null,
       ].filter(Boolean),
     });
@@ -161,12 +170,13 @@
         effectBadge(e),
         e.origin === 'imported' ? h('span', { class: 'badge' }, icon('download'), 'Imported') : null),
       h('div', { class: 'stack' },
-        h('div', {}, what(e)),
+        what(e).map(line => h('div', {}, line)),
         h('div', { class: 'muted' }, does(e)),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Kind'), h('dd', {}, kind),
           signs.length ? [h('dt', {}, 'Signs'), h('dd', {}, signs.join(', '))] : null,
           e.count > 1 ? [h('dt', {}, 'Seen'), h('dd', {}, `${e.count} times, last on ${day(e.last_seen)}`)] : null,
+          e.tainted ? [h('dt', {}, 'Sessions asked'), h('dd', {}, `${plural(e.tainted, 'session', 'sessions')} started with risky steps asking first because of this. If it is not a real problem, mark it as a false alarm.`)] : null,
           e.paths && e.paths.length ? [h('dt', {}, 'On this PC'), h('dd', { class: 'mono' }, e.paths.map(p => h('div', {}, p)))] : null,
           e.state === 'dismissed' ? null : [h('dt', {}, 'Kept until'), h('dd', {}, day(e.expires))]),
         h('div', { class: 'row' },
@@ -174,20 +184,22 @@
           h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => forget(e) }, icon('trash'), 'Forget'))));
   }
 
+  // What was found but not remembered, and why. Shown with or without entries: a list that
+  // stays empty because everything was left out must say so.
+  function leftOut(d) {
+    const left = Object.entries(d.left_out || {}).filter(([, n]) => n > 0).map(([why, n]) => `${why} (${n})`);
+    if (!left.length) return null;
+    return h('p', { class: 'faint' }, 'Found but not remembered since AgentWarden started, with the reason and how often: ' + left.join('; ') + '.');
+  }
+
   function entries() {
     const d = st.data;
     if (!d) return st.error ? null : h('p', { class: 'muted' }, 'Loading…');
-    if (!d.entries.length) return AW.emptyState('Nothing remembered', 'AgentWarden has not found hidden instructions in any project, website or MCP server, or what it found has run out. There is nothing to do here.');
-    const s = d.status || {};
-    const left = [
-      s.own_file ? `${plural(s.own_file, 'finding', 'findings')} in files that an AI session had written or changed itself` : null,
-      s.not_confirmed ? `${plural(s.not_confirmed, 'report', 'reports')} that AgentWarden's own check of the file did not confirm` : null,
-      s.no_session ? `${plural(s.no_session, 'finding', 'findings')} from sessions that were already running when AgentWarden started` : null,
-      (s.capped || s.dropped) ? `${plural((s.capped || 0) + (s.dropped || 0), 'finding', 'findings')} over the limit (${d.limits.new_per_session} new places per session, ${d.limits.new_per_day} per day)` : null,
-    ].filter(Boolean);
     return [
-      d.entries.map(entry),
-      left.length ? h('p', { class: 'faint' }, 'Not remembered since AgentWarden started: ' + left.join('; ') + '.') : null,
+      d.entries.length
+        ? d.entries.map(entry)
+        : AW.emptyState('Nothing remembered', 'AgentWarden has not remembered hidden instructions in any project, website or MCP server, or what it remembered has run out.'),
+      leftOut(d),
     ];
   }
 
@@ -200,14 +212,14 @@
   AW.hooks.events.push(ev => { if (ev && ev.category === 'memory') load(true); });
 
   AW.memory = {
-    // For another page (Settings, Protection): one short card, and only when memory did
-    // something this week. Null when there is nothing to say.
+    // For another page (Settings, Protection): one short card, and only when memory made
+    // sessions ask this week and an entry that can still do so is left. Null otherwise.
     card() {
       load(false);
       const d = st.data;
-      if (!d || !d.tainted_this_week) return null;
+      if (!d || !d.tainted_this_week || !d.entries.some(e => e.effect === 'taint')) return null;
       return card('Security memory', 'clock', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => AW.goPage('memory') }, 'Review'),
-        h('p', { class: 'muted' }, `${plural(d.tainted_this_week, 'AI session', 'AI sessions')} started in a place where hidden instructions were found before, in the last 7 days. Risky steps there ask first.`));
+        h('p', { class: 'muted' }, `In the last 7 days, ${plural(d.tainted_this_week, 'AI session', 'AI sessions')} started in a place where hidden instructions had been found before, and asked before risky steps. Review what is remembered, and mark what is not a real problem as a false alarm.`));
     },
   };
 })();
