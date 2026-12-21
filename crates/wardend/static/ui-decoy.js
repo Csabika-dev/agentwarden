@@ -45,7 +45,7 @@ function sandboxBlock(sb) {
   return h('div', { class: 'section' },
     h('div', { class: 'row' }, h('strong', {}, 'Sandboxes'), h('span', { class: 'badge' }, 'Always on')),
     h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' },
-      'Every new sandbox gets these decoys in its own home folder, never in your project. An agent that opens one is paused, and you see it in Activity.'),
+      'Every new sandbox gets these decoys in its own home folder, never in your project. When a decoy\'s key shows up where AgentWarden sees text (a message to the AI, a plain web request, a tool result, an MCP call), the agent is paused and you see it in Activity. Opening the file alone is not seen.'),
     places.length ? h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' },
       places.map(p => h('li', {}, String(p.label || ''), ': ', h('code', {}, String(p.file || ''))))) : null);
 }
@@ -68,7 +68,7 @@ function guardBlock(g) {
             body: [
               `AgentWarden makes ${Number((data && data.sandbox && data.sandbox.places || []).length) || 4} small files with fake keys in new folders of your home folder (${String(g.home || 'your home folder')}). No real program reads them by itself, and the keys open nothing.`,
               'When a protected AI tool names one of them, AgentWarden refuses the action. When one shows up in what a tool returned, the session is treated as possibly misled: risky steps ask you first.',
-              'Other secret scanners on this PC may report these files as leaked keys. You can remove them here with one click, and uninstalling AgentWarden removes them too.',
+              'Other secret scanners on this PC may report these files as leaked keys. You can remove them here with one click, and uninstalling AgentWarden removes them too, even when AgentWarden is not running (a file you changed is left for you).',
             ] });
           if (yes) setGuard(true);
         } }, 'Put decoys in my home folder')));
@@ -107,7 +107,7 @@ function touchedBlock(list) {
 function cardEl() {
   const body = [];
   body.push(h('p', { class: 'muted', style: 'font-size:13px' },
-    'AgentWarden leaves a few fake keys where someone looking for keys would look. Nothing honest ever uses them. The moment an agent opens one, it is stopped and you are told: it had no reason to look for a key.'));
+    'AgentWarden leaves a few fake keys where someone looking for keys would look. Nothing honest ever uses them. When a decoy\'s key shows up where AgentWarden sees text, or a protected AI tool names a decoy file, the agent is stopped and you are told: it had no reason to look for a key.'));
   if (failed && !data) body.push(h('div', { class: 'callout bad' }, `Couldn't load this: ${failed}`));
   else if (!data) body.push(h('p', { class: 'muted' }, 'Loading…'));
   if (data) {
