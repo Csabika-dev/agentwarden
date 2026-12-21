@@ -20,7 +20,7 @@
 //! (at start, every [`ANCHOR_EVERY`] records or [`ANCHOR_INTERVAL`], and on
 //! [`AuditLog::anchor_now`]) for the daemon to write to the OS log, together
 //! with the events the log records about itself (write failures, repairs,
-//! head mismatches). Comparing those anchors with the log is a manual step.
+//! head mismatches). `crate::auditcheck` compares those anchors with the log.
 use crate::event::{Draft, Event, Severity};
 use anyhow::Result;
 use serde::Serialize;
@@ -140,6 +140,18 @@ pub struct WriteHealth {
     pub failing_since: Option<String>,
     pub first_unwritten_seq: Option<u64>,
     pub last_error: Option<String>,
+    pub startup_problem: Option<String>,
+}
+
+/// See [`AuditLog::snapshot`].
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub len: u64,
+    /// The log's head as the daemon holds it in memory.
+    pub seq: u64,
+    pub hash: String,
+    /// Records the disk does not hold (yet).
+    pub pending: u64,
     pub startup_problem: Option<String>,
 }
 
@@ -731,11 +743,28 @@ impl AuditLog {
         out
     }
 
+    /// What a check of the file needs to know, taken at one moment: the file can then be read
+    /// up to `len` without holding back new records (the log is only ever appended to).
+    pub fn snapshot(&self) -> Snapshot {
+        let g = self.inner.lock().unwrap();
+        Snapshot { len: g.good_len, seq: g.seq, hash: g.last_hash.clone(), pending: g.pending.len() as u64 + g.dropped, startup_problem: g.startup_problem.clone() }
+    }
+
     /// Re-reads the file on disk and re-verifies every link of the chain, then
     /// checks that the file reaches the head the daemon holds in memory and the
     /// head file, and that writes are not failing.
     pub fn verify(&self) -> VerifyReport {
+        self.verify_with_len().0
+    }
+
+    /// [`Self::verify`], and the length of the file it covers.
+    pub fn verify_with_len(&self) -> (VerifyReport, u64) {
         let g = self.inner.lock().unwrap(); // block writers while verifying
+        let len = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        (self.verify_locked(&g), len)
+    }
+
+    fn verify_locked(&self, g: &Inner) -> VerifyReport {
         let mut r = verify_file(&self.path);
         if !r.ok {
             return r;
@@ -765,50 +794,164 @@ impl AuditLog {
     }
 }
 
+/// What is wrong at one place of the chain (see [`scan`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakKind {
+    /// The record's content does not match its own hash.
+    Changed,
+    /// The record does not follow the one before it: removed, inserted or moved records.
+    Order,
+    /// The line is no record any more (or could not be read).
+    Unreadable,
+}
+
+/// The first place where the chain breaks, and how many places there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Break {
+    pub kind: BreakKind,
+    /// The number the record claims (`None`: it has none).
+    pub seq: Option<u64>,
+    /// The number a record at this place must have.
+    pub expected: u64,
+    pub reason: String,
+}
+
+/// One readable record, as [`scan`] hands it on.
+pub struct ScanLine<'a> {
+    pub seq: u64,
+    pub hash: &'a str,
+    pub ts: &'a str,
+    /// The line's bytes, as they are in the file.
+    pub raw: &'a [u8],
+}
+
+/// Where a scan starts, and what it takes for granted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanFrom {
+    /// The log's first record.
+    Genesis,
+    /// The record after this one (its number and hash), for a part of a log.
+    After(u64, String),
+    /// Records picked from a log: only each record's own hash and that the numbers rise.
+    Picked,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScanReport {
+    /// Records read before the first break (all of them when there is none).
+    pub good: u64,
+    /// Records read in all.
+    pub records: u64,
+    pub first: Option<Break>,
+    pub breaks: u64,
+    /// The last readable record's number and the hash it claims.
+    pub last: Option<(u64, String)>,
+    /// The last record before the first break (the genesis hash before the first record).
+    pub good_hash: String,
+    /// One hash over every break, the same for the same damage. Empty: no break.
+    pub digest: String,
+}
+
+/// Reads records and checks every link of the chain. After a break it goes on with the next
+/// record (`stop` ends it there instead), so that the records behind it can still be compared
+/// with fingerprints kept elsewhere. `each` sees every record that can be read, broken or not.
+pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&ScanLine)) -> ScanReport {
+    let picked = from == ScanFrom::Picked;
+    // What the next record must link to; `None` after a line that could not be read.
+    let (mut last_seq, mut prev) = match from {
+        ScanFrom::Genesis => (0, Some(GENESIS.to_string())),
+        ScanFrom::After(seq, hash) => (seq, Some(hash)),
+        ScanFrom::Picked => (0, None),
+    };
+    let mut out = ScanReport { good_hash: prev.clone().unwrap_or_else(|| GENESIS.into()), ..Default::default() };
+    let mut digest = Sha256::new();
+    for (i, raw) in r.split(b'\n').enumerate() {
+        let mut found: Option<Break> = None;
+        let mut fail = |kind, seq, reason: String| {
+            if found.is_none() {
+                found = Some(Break { kind, seq, expected: last_seq + 1, reason });
+            }
+        };
+        let (raw, dead) = match raw {
+            Ok(b) => (b, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        if dead.is_none() && trim_ws(&raw).is_empty() {
+            continue;
+        }
+        let parsed = match &dead {
+            Some(e) => Err(format!("line {} could not be read: {e}", i + 1)),
+            None => serde_json::from_slice::<serde_json::Value>(&raw).map_err(|e| format!("line {} is not valid JSON/UTF-8: {e}", i + 1)),
+        };
+        let mut line = None;
+        match &parsed {
+            Err(why) => {
+                fail(BreakKind::Unreadable, Some(last_seq + 1), why.clone());
+                prev = None;
+            }
+            Ok(v) => {
+                let seq = v.get("seq").and_then(|s| s.as_u64());
+                let resync = prev.is_none() && !picked && out.breaks > 0;
+                if picked {
+                    if seq.is_none_or(|s| s <= last_seq) {
+                        fail(BreakKind::Order, seq, format!("sequence out of order: {seq:?} after {last_seq}"));
+                    }
+                } else if !resync && seq != Some(last_seq + 1) {
+                    fail(BreakKind::Order, seq, format!("sequence gap: expected {} got {:?}", last_seq + 1, seq));
+                }
+                let claimed_prev = v.get("prev_hash").and_then(|h| h.as_str());
+                if prev.is_some() && claimed_prev != prev.as_deref() {
+                    fail(BreakKind::Order, seq, "prev_hash does not match previous record (record removed, inserted or reordered)".into());
+                }
+                let own = line_hash_ok(&raw, v);
+                if own.is_none() {
+                    fail(BreakKind::Changed, seq, "record content does not match its hash (record modified)".into());
+                }
+                let hash = own.or_else(|| v.get("hash").and_then(|h| h.as_str()).map(str::to_string)).unwrap_or_default();
+                last_seq = seq.unwrap_or(last_seq + 1);
+                prev = if picked { None } else { Some(hash.clone()) };
+                line = Some((last_seq, hash, v.get("ts").and_then(|t| t.as_str()).unwrap_or("")));
+            }
+        }
+        if let Some(b) = found {
+            out.breaks += 1;
+            digest.update((i as u64).to_le_bytes());
+            digest.update(Sha256::digest(trim_ws(&raw)));
+            if out.first.is_none() {
+                out.good = out.records;
+                out.first = Some(b);
+            }
+        }
+        if let Some((seq, hash, ts)) = &line {
+            out.records += 1;
+            each(&ScanLine { seq: *seq, hash, ts, raw: &raw });
+            out.last = Some((*seq, hash.clone()));
+            if out.first.is_none() {
+                out.good_hash = hash.clone();
+            }
+        }
+        if dead.is_some() || (stop && out.first.is_some()) {
+            break;
+        }
+    }
+    if out.first.is_none() {
+        out.good = out.records;
+    } else {
+        out.digest = hex::encode(digest.finalize());
+    }
+    out
+}
+
 pub fn verify_file(path: &Path) -> VerifyReport {
-    let mut prev = GENESIS.to_string();
-    let mut n = 0u64;
-    let mut last_seq = 0u64;
     let file = match File::open(path) {
         Ok(f) => f,
         Err(e) => {
-            return VerifyReport { ok: false, records: 0, first_bad_seq: None, reason: Some(e.to_string()), head_hash: prev }
+            return VerifyReport { ok: false, records: 0, first_bad_seq: None, reason: Some(e.to_string()), head_hash: GENESIS.into() }
         }
     };
-    let bad = |seq: Option<u64>, why: String, prev: &str, n| VerifyReport {
-        ok: false,
-        records: n,
-        first_bad_seq: seq,
-        reason: Some(why),
-        head_hash: prev.to_string(),
-    };
-    for (i, raw) in BufReader::new(file).split(b'\n').enumerate() {
-        let raw = match raw {
-            Ok(b) => b,
-            Err(e) => return bad(Some(last_seq + 1), format!("line {} could not be read: {e}", i + 1), &prev, n),
-        };
-        if trim_ws(&raw).is_empty() {
-            continue;
-        }
-        let v: serde_json::Value = match serde_json::from_slice(&raw) {
-            Ok(v) => v,
-            Err(e) => return bad(Some(last_seq + 1), format!("line {} is not valid JSON/UTF-8: {e}", i + 1), &prev, n),
-        };
-        let seq = v.get("seq").and_then(|s| s.as_u64());
-        if seq != Some(last_seq + 1) {
-            return bad(seq, format!("sequence gap: expected {} got {:?}", last_seq + 1, seq), &prev, n);
-        }
-        if v.get("prev_hash").and_then(|h| h.as_str()) != Some(prev.as_str()) {
-            return bad(seq, "prev_hash does not match previous record (record removed, inserted or reordered)".into(), &prev, n);
-        }
-        let Some(h) = line_hash_ok(&raw, &v) else {
-            return bad(seq, "record content does not match its hash (record modified)".into(), &prev, n);
-        };
-        prev = h;
-        last_seq = seq.unwrap_or(0);
-        n += 1;
-    }
-    VerifyReport { ok: true, records: n, first_bad_seq: None, reason: None, head_hash: prev }
+    let r = scan(BufReader::new(file), ScanFrom::Genesis, true, |_| {});
+    VerifyReport { ok: r.first.is_none(), records: r.good, first_bad_seq: r.first.as_ref().and_then(|b| b.seq), reason: r.first.map(|b| b.reason), head_hash: r.good_hash }
 }
 
 #[cfg(test)]
