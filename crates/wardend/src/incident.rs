@@ -527,6 +527,14 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
             Key { what: what.into(), why: whys.join(" "), how: how.into() }
         })
         .collect();
+    // [decoy] a decoy key is fake: nothing to replace, but it says the agent went looking for keys
+    if evs.iter().any(|e| e.action == "decoy.touched") {
+        out.push(Key {
+            what: "a decoy key (a fake key AgentWarden made)".into(),
+            why: "The agent opened a key it had no reason to look for. The key is a decoy: it opens nothing, so it was not counted as one of your keys.".into(),
+            how: "Nothing to replace for the decoy itself. An agent that goes looking for keys may have been given other orders: check the other keys listed here, and what the agent did with the files and sites it could reach.".into(),
+        });
+    }
     if guard {
         // Secret files a protected tool was allowed to open.
         let mut seen: Vec<String> = vec![];
