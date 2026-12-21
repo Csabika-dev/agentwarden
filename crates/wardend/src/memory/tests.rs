@@ -222,10 +222,12 @@ fn memory_only_asks_and_never_blocks() {
     let a = Action { kind: ActionKind::Web { url: "https://docs.evil-example.com/".into() }, ..Default::default() };
     let quiet = |src: &str, key: &str| src == "memory" && key == site.key;
     assert!(crate::advise::advise(&app, &view("s3", "codex", &base), &a, &Assessment::default(), &quiet).advice.iter().all(|x| x.source != "memory"));
-    // A security test session is neither remembered nor warned.
+    // A security test session is asked about the site like any other, but it is not kept.
     let lab = SessionView { lab: true, ..view("lab1", "codex", &p) };
     Memory.session_started(&app, &lab);
-    assert!(drain(&app, &sh, &rx).is_empty() && Memory.advise(&app, &lab, &a, &Assessment::default()).is_none());
+    Memory.observed(&app, &lab, &a, "", None);
+    assert!(drain(&app, &sh, &rx).is_empty() && !sh.sessions.lock().unwrap().map.contains_key("lab1"));
+    assert_eq!(Memory.advise(&app, &lab, &a, &Assessment::default()).map(|x| x.key), Some(site.key.clone()));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&app.data);
 }

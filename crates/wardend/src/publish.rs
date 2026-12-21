@@ -582,7 +582,7 @@ impl Adviser for PublishAdviser {
     }
 
     fn session_started(&self, app: &AppRef, s: &SessionView) {
-        if s.origin != Origin::Guard || s.lab {
+        if s.origin != Origin::Guard {
             return;
         }
         let Some(sh) = shared(app) else { return };
@@ -592,7 +592,7 @@ impl Adviser for PublishAdviser {
     }
 
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
-        if s.origin != Origin::Guard || s.lab || fixed.rule == Rule::Block {
+        if s.origin != Origin::Guard || fixed.rule == Rule::Block {
             return None;
         }
         let sh = shared(app)?;

@@ -488,6 +488,10 @@ impl Ledger {
     }
 
     fn apply_guard(&mut self, e: &Event, ts: i64) -> Vec<Subject> {
+        // A security test of AgentWarden's own (the test lab) is nothing the tool did.
+        if e.details.get("lab").and_then(Value::as_bool) == Some(true) {
+            return vec![];
+        }
         // Every Guard mode record names its session (AgentWarden's own key for it).
         let Some(session) = detail_id(e, "session").map(|id| Subject::new("session", id)) else { return vec![] };
         let tool = detail_id(e, "tool_id");
@@ -1028,6 +1032,20 @@ mod tests {
         // An alert that says something new still counts.
         l.rule_alert("sb1", "sensitive_file", Severity::High);
         assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The security analyst raised a serious alert");
+    }
+
+    #[test]
+    fn a_security_test_changes_no_score() {
+        let mut l = Log::new();
+        for _ in 0..25 {
+            l.check("s1", "codex", "ok", &[]);
+        }
+        let state = |l: &Log| (l.trust_at("tool", "codex", T0 + 100 * MINUTE).score, l.trust("tool", "codex").sample, score(&l.events, l.now).len());
+        let before = state(&l);
+        for action in ["guard.check", "guard.injection", "guard.session"] {
+            l.push("guard", action, None, "blocked", Severity::High, "daemon", json!({ "session": "labsession", "tool_id": "codex", "rule": "block", "decided_by": "self_protect", "lab": true }));
+        }
+        assert_eq!(state(&l), before);
     }
 
     #[test]

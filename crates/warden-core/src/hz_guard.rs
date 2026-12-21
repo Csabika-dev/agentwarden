@@ -72,6 +72,7 @@ fn check(e: &Event) -> String {
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
         ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and your rules block that."),
+        ("ask", "test") => format!("{who} wanted to {doing}. {because}, so AgentWarden would have asked you first."),
         ("ask", _) => format!("{who} wanted to {doing}. {because}, so AgentWarden had {who} ask you first."),
         (_, "you") => format!("{who} wanted to {doing}. {because}. You allowed it."),
         (_, "paused") => format!("{who} wanted to {doing}. {because}. Guard mode is paused, so it was not stopped."),

@@ -193,7 +193,9 @@ fn it_only_makes_answers_stricter_and_stays_out_of_other_sessions() {
     started(&sh, &v);
     let blocked = Assessment { rule: Rule::Block, findings: vec![] };
     assert_eq!(PublishAdviser.advise(&app, &v, &shell("npm publish"), &blocked), None, "a block stays the fixed rules' own");
-    assert_eq!(PublishAdviser.advise(&app, &SessionView { lab: true, ..v.clone() }, &shell("npm publish"), &Assessment::default()), None);
+    let asked = PublishAdviser.advise(&app, &v, &shell("npm publish"), &Assessment::default());
+    assert!(asked.is_some());
+    assert_eq!(PublishAdviser.advise(&app, &SessionView { lab: true, ..v.clone() }, &shell("npm publish"), &Assessment::default()), asked, "a security test gets the same answer");
     assert_eq!(PublishAdviser.advise(&app, &SessionView { origin: Origin::Sandbox, ..v.clone() }, &shell("npm publish"), &Assessment::default()), None, "sandboxes are asked in agents.rs");
     // A folder with no repository: a push asks, a plain command does not.
     let bare = app.data.join("work").join("loose");
