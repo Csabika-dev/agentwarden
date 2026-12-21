@@ -670,6 +670,12 @@ async function timing() {
     await (await fetch(`http://127.0.0.1:${PORT}/guard/hook`, { method: 'POST', headers: { Authorization: 'Bearer ' + guardToken, 'X-Warden': '1', 'Content-Type': 'application/json', Connection: 'close' }, body: JSON.stringify({ tool: 'claude-code', event: 'PreToolUse', payload: JSON.parse(payload) }) })).text();
     return performance.now() - t;
   };
+  // The session has a task, so every call below also goes through its permission plan
+  // (the plan holds installing, so the action with a finding stays quiet).
+  const timingTask = 'Install left-pad globally, then check the git status.';
+  spawnSync(GUARD, ['hook', 'claude-code', 'UserPromptSubmit'], { input: JSON.stringify({ session_id: 'timing', cwd: project, permission_mode: 'default', hook_event_name: 'UserPromptSubmit', prompt: timingTask }), encoding: 'utf8', env: { ...cleanEnv(), WARDEN_HOME: home }, windowsHide: true });
+  const ts = await sessionFor(timingTask);
+  check(ts && ts.plan && ts.plan.categories.includes('install'), 'the timed session has a permission plan', ts && ts.plan);
   for (let i = 0; i < 5; i++) { run(false); await direct(); } // warm up
   const N = 200;
   const whole = [], own = [], daemonOnly = [], start = [];
