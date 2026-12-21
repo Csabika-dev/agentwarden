@@ -526,12 +526,11 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
     }
     let path = app.audit.path().to_path_buf();
     let a2 = app.clone();
-    // Length first, then verify: the log is append-only, so the first `len`
-    // bytes are covered by the verification.
-    let (len, verify) = tokio::task::spawn_blocking(move || (std::fs::metadata(a2.audit.path()).map(|m| m.len()), a2.audit.verify()))
+    // Both at one moment: `warden-verify` compares the exported records with the count and
+    // the last hash in the first line.
+    let (verify, len) = tokio::task::spawn_blocking(move || a2.audit.verify_with_len())
         .await
         .map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let len = len.map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let report = q.format.as_deref() == Some("report");
     let mut head = json!({ "export": "agentwarden-forensic-log", "generated": warden_core::now_rfc3339(), "sandbox": sb, "chain_verification": verify,
         "note": "Lines are original audit records. Each carries prev_hash/hash; a filtered export keeps each record's original hashes, so verify against the full log." }).to_string();
@@ -910,7 +909,7 @@ mod tests {
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
             (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects"),
-            (Method::PUT, "/api/decoy/guard")] {
+            (Method::PUT, "/api/decoy/guard"), (Method::POST, "/api/auditcheck/check"), (Method::POST, "/api/auditcheck/known")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
         assert!([(Method::POST, "/api/memory/import"), (Method::POST, "/api/memory/abc/dismiss"), (Method::DELETE, "/api/memory/abc"), (Method::DELETE, "/api/memory")].iter().all(|(m, p)| !analyzer_may(m, p)), "security memory is changed only by the signed-in person");

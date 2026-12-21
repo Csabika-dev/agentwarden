@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -144,9 +144,9 @@ ws.addEventListener('message', async m => {
     await send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode || 200, responseHeaders, body: changed });
   } catch { await send('Fetch.continueRequest', { requestId }); }
 });
-async function withState(fields, work) {
+async function withState(fields, work, url = '*/api/guard/state*') {
   rewriteState = fields;
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/guard/state*', requestStage: 'Response' }] });
+  await send('Fetch.enable', { patterns: [{ urlPattern: url, requestStage: 'Response' }] });
   try { await work(); } finally { rewriteState = null; await send('Fetch.disable'); }
 }
 const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) { errors.push('check script: ' + (r.exceptionDetails.exception?.description || expr)); return undefined; } return r?.result?.value; };
@@ -345,6 +345,82 @@ try {
     await look('failed', 'protection', { want: ['Something is waiting for you', "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
   });
   await api('POST', '/api/guard/seen', {});
+
+  // ------------------------------------------------------------ 2c. the record checks itself
+  console.log('\n== 2c. the record checks itself ==');
+  let ac = (await api('GET', '/api/auditcheck')).json || {};
+  for (let i = 0; i < 240 && ac.phase !== 'done'; i++) { await sleep(250); ac = (await api('GET', '/api/auditcheck')).json || {}; }
+  // The real log of this PC, read with the rights this user has. What it says depends on them.
+  check(ac.phase === 'done' && ac.verdict && ['intact', 'new', 'unconfirmed'].includes(ac.verdict.state), `the record was compared with ${ac.source} at the start, in ${ac.ms} ms: ${ac.verdict && ac.verdict.sentence}`);
+  await reload();
+  const limits = ['drops old entries when it is full', 'a false alarm is possible', 'What it does not show: that the record is complete'];
+  await look('record', 'settings', { want: ['The record checks itself', ac.verdict.sentence, 'Check now', 'Try it: change one character', ...limits], not: ['I know about this', 'tamper-proof', 'cannot be changed', 'Not checked yet'] });
+  await view(1280, false);
+  await goTo('protection');
+  check(!(await text()).includes('The record checks itself'), 'record: the Protection page stays quiet while nothing is wrong');
+  await goTo('settings');
+  errors.length = 0;
+  await js('document.querySelector("[data-fkey=ac-check]").click()');
+  let second = ac;
+  for (let i = 0; i < 240 && !(second.phase === 'done' && second.finished !== ac.finished); i++) { await sleep(250); second = (await api('GET', '/api/auditcheck')).json || {}; }
+  check(second.finished !== ac.finished && second.verdict && second.verdict.state !== 'mismatch', `"Check now" checked again: ${second.verdict && second.verdict.sentence}`);
+  await until(`document.querySelector("[data-slot=auditcheck]").innerText.includes(${JSON.stringify(second.verdict.sentence)}) && !document.querySelector("[data-fkey=ac-check]").disabled && !/Checking the record/.test(document.querySelector("[data-slot=auditcheck]").innerText)`, 'the page to show the new result');
+  await js('document.querySelector("[data-fkey=ac-try]").closest("details").querySelector("summary").click()');
+  await js('document.querySelector("[data-fkey=ac-try]").click()');
+  await until('document.querySelector("[data-slot=auditcheck]").innerText.includes("Caught: ")', 'the trial to be caught');
+  const tried = await js('document.querySelector("[data-slot=auditcheck]").innerText') || '';
+  check(/changed one digit in the time of record #\d+/.test(tried) && /no longer matches its own fingerprint\. The record on your disk was not touched\./.test(tried), 'Try it: names the record, and says that the real one was not touched');
+  check(/Export the record/.test(tried) && /change one character and save it/.test(tried) && /warden-verify\.exe"/.test(tried) && /Keep it to yourself/.test(tried), 'Try it: says how to do it by hand, with the path of warden-verify');
+  await until('!document.querySelector("#toasts").innerText.trim()', 'the notes to go', 12000);
+  for (const [w, dark] of [[1280, false], [1280, true], [390, false], [390, true]]) {
+    await view(w, dark); await sleep(250);
+    if (!dark) { const o = await js(OVERFLOW(w)); check(!o, `Try it ${w}: nothing wider than the screen ${o}`); }
+    await shot(`record-try-${w}-${dark ? 'dark' : 'light'}`);
+  }
+  check(!errors.length, `Try it: no script errors ${errors.join(' | ')}`);
+  // By hand, as the page says: a real export, the program alone, then one character changed.
+  const exported = await (await fetch(`${BASE}/api/audit/export`, { headers: { Authorization: 'Bearer ' + token } })).text();
+  const copy = path.join(scratch, 'my export.ndjson');
+  const verify = () => { const r = spawnSync(path.join(path.dirname(WARDEND), 'warden-verify.exe'), [copy], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }); return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}${r.error || ''}` }; };
+  fs.writeFileSync(copy, exported);
+  let v = verify();
+  check(v.code === 0 && v.out.startsWith('INTACT: '), `warden-verify: the export as it came (${v.code} ${v.out.split('\n')[0]})`);
+  const rows = exported.split('\n'), victim = rows.findIndex(l => l.includes('"action":"guard.')), seq = victim > 0 && JSON.parse(rows[victim]).seq;
+  rows[victim] = rows[victim].replace('"action":"guard.', '"action":"guarb.');
+  fs.writeFileSync(copy, rows.join('\n'));
+  v = verify();
+  check(v.code === 1 && v.out.startsWith(`CHANGED: record #${seq} is not what AgentWarden wrote.`), `warden-verify: one character changed (${v.code} ${v.out.split('\n')[0]})`);
+  // A forged record would make this daemon write a critical entry into the PC's real log, so the
+  // page is given the daemon's answer with a finding in it. That the daemon finds one, records
+  // it and turns the light red is tested in crates/wardend/src/auditcheck/tests.rs.
+  const finding = 'Record #1234 was changed after 5 December 14:02.';
+  await withState({ phase: 'done', known: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'changed', sentence: finding, key: 'test', from_seq: 1234, to_seq: 1234 } }, async () => {
+    await reload();
+    await look('record-changed', 'protection', { want: ['The record checks itself', 'Changed: ', finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
+    await view(1280, false);
+    await js('document.querySelector("[data-fkey=ac-known]").click()');
+    await until('document.querySelector("#dlg").open', 'the question about a known change');
+    check(/goes on saying here what is wrong/.test(await js('document.querySelector("#dlg").innerText') || ''), 'a known change: the question says what it does');
+    await key('Escape');
+  }, '*/api/auditcheck');
+  // Where a harmless explanation cannot be told from the other one.
+  const doubt = 'An earlier record is gone: on 5 December 14:02 it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
+  await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
+    await reload();
+    await look('record-unclear', 'protection', { want: ['The record checks itself', 'Have a look: ', doubt, 'I know about this'], not: ['Changed: '] });
+  }, '*/api/auditcheck');
+  // Nothing to know once and for all: no such button, and the card goes when it was seen.
+  const crowded = { ...ac.verdict, state: 'unclear', kind: 'crowded', sentence: 'There are more than 200,000 lines. Older fingerprints may be hidden.', key: null };
+  await withState({ phase: 'done', known: false, seen: false, verdict: crowded }, async () => {
+    await reload();
+    await look('record-crowded', 'protection', { want: ['The record checks itself', 'Older fingerprints may be hidden'], not: ['I know about this'] });
+  }, '*/api/auditcheck');
+  await withState({ phase: 'done', known: false, seen: true, verdict: crowded }, async () => {
+    await reload();
+    await goTo('protection');
+    check(!(await text()).includes('The record checks itself'), 'record: a crowded log that was marked as seen leaves the Protection page');
+  }, '*/api/auditcheck');
+  await reload();
 
   // ------------------------------------------------------------ 3. trouble
   console.log('\n== 3. a block, hidden instructions, questions waiting, a sandbox ==');
