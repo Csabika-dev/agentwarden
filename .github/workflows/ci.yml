@@ -127,6 +127,26 @@ jobs:
           [ -n "$f" ] && head -c 4000 "$f"
           true
 
+      # setup.sh, first with stand-ins for cargo and the programs (every refusal and repair),
+      # then for real: built, installed into a temporary home, run twice and removed again.
+      # /bin/bash on macOS is the old 3.2 that a user there has.
+      - name: setup.sh with stand-ins
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: node tests/setup-unix-check.mjs /bin/bash
+
+      # Only a report for now: it had not been run on this script when the step was written.
+      - name: shellcheck of setup.sh (report)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        continue-on-error: true
+        run: shellcheck --severity=warning setup.sh tests/setup-unix-real.sh && echo "nothing to report"
+
+      - name: setup.sh for real (install, second run, uninstall)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: /bin/bash tests/setup-unix-real.sh "$RUNNER_TEMP/aw setup" 7912
+
       - name: Test summary
         if: always()
         shell: bash
