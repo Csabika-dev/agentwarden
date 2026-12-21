@@ -295,6 +295,61 @@ async fn decoys_are_left_alone() {
     assert!(r.files == 1 && r.findings.is_empty(), "{} places", r.findings.len());
 }
 
+/// The decoys turned on in the (test's) home folder: read by an AI tool they fire, are not
+/// listed as real keys however the text is cut or wrapped, and the search leaves their files out.
+#[tokio::test]
+async fn a_decoy_still_fires_and_is_never_a_real_key() {
+    let (app, project) = setup("vault-decoy-on");
+    let home = project.parent().unwrap().parent().unwrap().to_path_buf();
+    let files = crate::decoy::guard_on_in(&app, &home);
+    assert_eq!(files.len(), 4);
+    let read_file = |part: &str| std::fs::read_to_string(files.iter().find(|p| p.to_string_lossy().contains(part)).unwrap()).unwrap();
+    let ssh = read_file("ssh");
+    let body: String = ssh.lines().filter(|l| !l.starts_with("---")).collect();
+    let wrapped: Vec<String> = body.as_bytes().chunks(33).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+    let head = |n: usize| ssh.lines().take(n).collect::<Vec<_>>().join("\n");
+    let numbered: String = ssh.lines().enumerate().map(|(i, l)| format!("{:>6}→{l}\n", i + 1)).collect();
+    let mut texts: Vec<String> = files.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    texts.extend([ssh.replace('\n', "\\n"), numbered, format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----", wrapped.join("\n"))]);
+    texts.extend((1..7).map(head));
+    texts.extend((40..ssh.len()).step_by(17).map(|n| ssh[..n].to_string()));
+    for (i, t) in texts.iter().enumerate() {
+        let out = hook(&app, "claude-code", "PostToolUse", read("d1", &project, "found.txt", t)).await;
+        assert!(out["hookSpecificOutput"].get("updatedToolOutput").is_none(), "row {i}: a decoy is not hidden");
+        put(&project, &format!("copies/{i}.txt"), t);
+    }
+    assert!(events(&app, "vault.key_seen").is_empty(), "no decoy is noted as a real key");
+    // With a real key next to it: the real one is hidden, and the decoy still fires.
+    let a = github(52);
+    let msg = did("d2", &project, "Bash", json!({ "command": "cat x" }), json!({ "stdout": format!("{}\nTOKEN={a}", read_file("github")), "stderr": "", "interrupted": false }));
+    let out = hook(&app, "claude-code", "PostToolUse", msg).await;
+    assert_eq!(out["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap().matches("[hidden by AgentWarden: ").count(), 1);
+    assert_eq!(events(&app, "vault.key_seen").len(), 1);
+    let touched: Vec<Event> = app.audit.query(&Filter { category: Some("decoy".into()), limit: Some(100), ..Default::default() }).into_iter().filter(|e| e.action == "decoy.touched").collect();
+    let second = events(&app, "vault.key_seen")[0].details["session"].clone();
+    assert!(touched.iter().any(|e| e.details["session"] == second && e.details["decoy"] == "github"), "{} touches", touched.len());
+    // The search: the copies hold nothing real, and a folder with the decoy files is left out.
+    let r = scan::run(&app, &part(&app), &project, scan::CAPS);
+    assert!(r.files == texts.len() && r.findings.is_empty(), "{} files, {} places", r.files, r.findings.len());
+    let r = scan::run(&app, &part(&app), &home, scan::CAPS);
+    assert!(r.skipped.own >= 3 && r.findings.is_empty(), "{} left out, {} places", r.skipped.own, r.findings.len());
+}
+
+/// The audit log is permanent: whatever part records a text with a key in it, the key is not kept.
+#[tokio::test]
+async fn no_part_can_put_a_key_into_the_log() {
+    let (app, _) = setup("vault-log");
+    let (a, b, c, d) = (stripe(71), rnd(32, 72), rnd(16, 73), pem(74));
+    app.record(Draft::new("tool", "tool.result", "hook").resource(format!("Bash: pay --key {a}")).details(json!({
+        "excerpt": format!("SESSION_SECRET={b}\nserver postgres://app:{c}@db/x"), "list": [{ "deep": d }], "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    })));
+    let e = app.audit.query(&Filter { category: Some("tool".into()), ..Default::default() }).into_iter().next().unwrap();
+    assert_eq!(e.resource.as_deref(), Some("Bash: pay --key [hidden]"));
+    assert!(e.details["excerpt"] == "SESSION_SECRET=[hidden]\nserver postgres://app:[hidden]@db/x" && e.details["list"][0]["deep"] == "[hidden]", "a key is still there");
+    assert_eq!(e.details["sha256"], "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    nowhere(&app.data, &[a, b, c, d]);
+}
+
 #[tokio::test]
 async fn a_sandboxed_agents_keys_are_noted_but_not_a_security_tests() {
     let (app, _) = setup("vault-sandbox");

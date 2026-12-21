@@ -192,9 +192,32 @@ impl Part {
     }
 }
 
+/// One of AgentWarden's own decoys, in any form that part knows. A private key is also
+/// compared without its line breaks, however it was wrapped.
+fn is_decoy(f: &Found, text: &str) -> bool {
+    crate::decoy::contains_decoy(f.value(text)) || (f.kind.id == "private_key" && crate::decoy::contains_decoy(&f.unbroken(text)))
+}
+
 /// The keys in a text that are the person's: AgentWarden's own decoys are left out.
 fn keys_in(text: &str) -> Vec<Found> {
-    core::scan(text).into_iter().filter(|f| !crate::decoy::contains_decoy(f.value(text))).collect()
+    core::scan(text).into_iter().filter(|f| !is_decoy(f, text)).collect()
+}
+
+/// A text that is kept, without the keys in it (the likely ones too).
+pub fn without_keys(text: &str) -> std::borrow::Cow<'_, str> {
+    core::mask_all(text).map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+}
+
+/// An event about to go into the permanent audit log, with every key this part knows by its
+/// format replaced by `[hidden]`. `AppState::record` passes every event through here, so no
+/// part (a command's text, the start of a tool's output, a file name) keeps one.
+pub fn scrub(mut d: Draft) -> Draft {
+    crate::decoy::each_text(&mut d, &|s| {
+        if let Some(new) = core::mask_all(s) {
+            *s = new;
+        }
+    });
+    d
 }
 
 fn start_of(s: &str, max: usize) -> &str {
@@ -324,7 +347,7 @@ fn hide_in(v: &mut Value, p: &Part, hidden: &mut Vec<(Kind, String)>) {
     match v {
         Value::String(s) => {
             let new = core::replace(s, &mut |f| {
-                if crate::decoy::contains_decoy(f.value(s)) {
+                if is_decoy(f, s) {
                     return None;
                 }
                 let key = p.fingerprint(f, s);

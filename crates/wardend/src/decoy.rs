@@ -422,11 +422,16 @@ pub fn scrub(mut d: Draft) -> Draft {
     if parts.is_empty() {
         return d;
     }
-    let hide = |s: &mut String| {
+    each_text(&mut d, &|s| {
         if parts.iter().any(|p| p.matcher.find(s.as_bytes()).is_some()) {
             *s = parts.iter().fold(std::mem::take(s), |t, p| p.matcher.hide(&t));
         }
-    };
+    });
+    d
+}
+
+/// Every text in an event that can come from outside (also used by `crate::vault::scrub`).
+pub fn each_text(d: &mut Draft, hide: &dyn Fn(&mut String)) {
     fn walk(v: &mut Value, hide: &dyn Fn(&mut String)) {
         match v {
             Value::String(s) => hide(s),
@@ -447,8 +452,7 @@ pub fn scrub(mut d: Draft) -> Draft {
         hide(&mut n.host);
     }
     hide(&mut d.result);
-    walk(&mut d.details, &hide);
-    d
+    walk(&mut d.details, hide);
 }
 
 // ------------------------------------------------------------------ Guard mode
@@ -613,6 +617,17 @@ fn guard_output(app: &AppRef, s: &SessionView, output: &str) {
 /// a decoy value in it counts as read.
 pub fn guard_failed_output(app: &AppRef, s: &SessionView, output: &str) {
     guard_output(app, s, output);
+}
+
+/// For another part's tests: Guard mode's decoys made in the test's own home folder, as the
+/// switch in Settings does. The files made.
+#[cfg(test)]
+pub fn guard_on_in(app: &AppRef, home: &Path) -> Vec<PathBuf> {
+    let p = part(app);
+    crate::advise::register(Arc::new(Decoys));
+    turn_on(app, &p, home).unwrap();
+    let files = p.guard.lock().unwrap().files.iter().map(|f| f.path.clone()).collect();
+    files
 }
 
 /// Starts this part's background work and registers its adviser (see `crate::advise`).
