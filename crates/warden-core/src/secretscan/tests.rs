@@ -571,3 +571,35 @@ fn nothing_in_front_of_a_key_hides_it() {
         assert!(!start_without_half_a_key(&text, before.chars().count() + 200).contains(key.lines().nth(1).unwrap()), "row {i}: half a key is kept after {before:?}");
     }
 }
+
+/// A tool's result has the file's path right after its text. The start of an OpenSSH key holds
+/// nothing secret, and a path after it must not count as more of the key: on macOS the
+/// temporary folder alone is 56 letters that could all be base64.
+#[test]
+fn a_path_after_a_cut_off_key_is_no_part_of_it() {
+    let whole = pem("OPENSSH PRIVATE KEY", 77);
+    let head = "-----BEGIN OPENSSH PRIVATE KEY-----\n".len();
+    let letters = |n: usize| whole[head..n].bytes().filter(|c| *c != b'\n').count();
+    let paths = [
+        "/private/var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/wardend-vault-decoy-on-home-14290-ab12cd34/code/shop/found.txt",
+        "/Users/alexandra/Documents/projects/customers/webshop/backend/src/main/resources/keys/deploy_key",
+        "/Users/alexandra/Documents/projects/customers/webshop/backend/src/main/resources/keys/production/deploykey",
+        "/home/alexandra/projects/customers/webshop/backend/src/main/resources/production/deploy.key",
+    ];
+    for path in paths {
+        for n in (40..whole.len() - 40).filter(|n| letters(*n) > 0) {
+            for t in [format!("{}\n{path}\n3\n1\n", &whole[..n]), format!("{}\\n{path}\"", &whole[..n].replace('\n', "\\n"))] {
+                let found = scan(&t);
+                assert_eq!(found.len(), usize::from(letters(n) >= 215), "{} letters, then {path}", letters(n));
+                assert!(found.iter().all(|f| !f.value(&t).contains("/alexandra/") && !f.value(&t).contains("/private/var")), "{} letters: the path is not in the key", letters(n));
+            }
+        }
+    }
+}
+
+/// A line of a program is counted once, also when it is looked at twice.
+#[test]
+fn a_short_piece_in_a_line_of_code_is_not_counted_twice() {
+    let piece: String = pem("RSA PRIVATE KEY", 78).lines().nth(1).unwrap().chars().take(45).collect();
+    assert!(scan(&format!("-----BEGIN RSA PRIVATE KEY-----\necho \"{piece}\" >> file.pem\n")).is_empty(), "45 letters are no key");
+}
