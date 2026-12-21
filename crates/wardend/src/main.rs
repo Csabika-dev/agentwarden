@@ -4,7 +4,8 @@ mod agents;
 mod api;
 // Windows: Setup.ps1 handles start at login; the module's tests still run there.
 #[cfg(any(not(windows), test))]
-#[cfg_attr(windows, allow(dead_code))]
+// macOS uses only its LaunchAgent part, Linux only the systemd/XDG part.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod autostart;
 mod approvals;
 mod asks;
