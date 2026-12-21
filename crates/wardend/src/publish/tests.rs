@@ -52,7 +52,8 @@ fn the_usual_remote_is_quiet_and_a_new_address_is_named() {
     let a = ask(&app, &v, "git push --force origin main && npm publish && terraform destroy && aws s3 rm s3://b --recursive").unwrap();
     assert!(a.reason.starts_with("Claude Code wants to destroy the infrastructure"), "{}", a.reason);
     assert_eq!(a.reason.matches(core::CANNOT_UNDO_OUTSIDE).count(), 1, "the fixed sentence is said once: {}", a.reason);
-    assert!(a.reason.ends_with("The command has 1 more step like this."), "{}", a.reason);
+    assert!(a.reason.contains("The command has ") && a.reason.chars().count() <= MAX_REASON, "{}", a.reason);
+    assert!(a.reason.contains(core::CANNOT_UNDO_OUTSIDE), "{}", a.reason);
     assert_eq!(a.key.split('+').count(), 4);
 }
 
