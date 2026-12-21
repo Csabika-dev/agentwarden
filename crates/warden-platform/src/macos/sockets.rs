@@ -25,6 +25,17 @@ pub fn socket_in(base: &Path, sandbox_id: &str, which: &str) -> PathBuf {
     base.join(folder_name(sandbox_id)).join(format!("{which}.sock"))
 }
 
+/// The candidates for the socket base, in order of preference: `<real TMPDIR>/aw`, then
+/// `/private/tmp/aw-<uid>`. Both are AgentWarden's own folders, never a grant.
+pub fn base_candidates(tmp_real: Option<&Path>, uid: u32) -> Vec<PathBuf> {
+    let mut v = vec![];
+    if let Some(t) = tmp_real {
+        v.push(t.join("aw"));
+    }
+    v.push(PathBuf::from(format!("/private/tmp/aw-{uid}")));
+    v
+}
+
 /// Whether every socket of `sandbox_id` under `base` fits in `sun_path` (with its NUL).
 pub fn fits(base: &Path, sandbox_id: &str) -> bool {
     NAMES.iter().all(|w| socket_in(base, sandbox_id, w).as_os_str().len() < SUN_PATH_MAX)
@@ -42,37 +53,41 @@ mod imp {
 
     use super::{fits, socket_in};
 
-    /// Makes `dir` (one level) a private folder of this user, or says why it cannot be.
+    /// Makes `dir` (one level) a private folder of this user, or says why it cannot be. The
+    /// checks and the mode change go through one handle opened without following a link,
+    /// so a folder swapped for a link in between is never changed or used.
     fn private_dir(dir: &Path) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
         let uid = super::super::sys::uid();
         if std::fs::symlink_metadata(dir).is_err() {
             std::fs::DirBuilder::new().mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let md = std::fs::symlink_metadata(dir)?;
-        if md.file_type().is_symlink() || !md.is_dir() {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(dir)
+            .with_context(|| format!("{} is not a plain folder; remove it", dir.display()))?;
+        let md = f.metadata()?;
+        if !md.is_dir() {
             bail!("{} is not a plain folder; remove it", dir.display());
         }
         if md.uid() != uid {
             bail!("{} belongs to another user", dir.display());
         }
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o700))?;
         Ok(())
     }
 
     /// The candidates for the socket base, in order of preference.
-    fn bases() -> Vec<PathBuf> {
-        let mut v = vec![];
-        if let Ok(t) = std::fs::canonicalize(std::env::temp_dir()) {
-            v.push(t.join("aw"));
-        }
-        v.push(PathBuf::from(format!("/private/tmp/aw-{}", super::super::sys::uid())));
-        v
+    pub fn base_folders() -> Vec<PathBuf> {
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).ok();
+        super::base_candidates(tmp.as_deref(), super::super::sys::uid())
     }
 
     /// The private folder that holds the socket folders of every sandbox, for this id.
     fn base_for(sandbox_id: &str) -> Result<PathBuf> {
         let mut why = vec![];
-        for b in bases() {
+        for b in base_folders() {
             if !fits(&b, sandbox_id) {
                 why.push(format!("{}: too long for a socket path", b.display()));
                 continue;
@@ -99,7 +114,7 @@ mod imp {
     /// [`socket_dir`]). When no base can be used, the path names the last candidate and the
     /// daemon's bind there fails, so the start fails with the reason.
     pub fn socket_path(sandbox_id: &str, which: &str) -> PathBuf {
-        let base = base_for(sandbox_id).unwrap_or_else(|_| bases().pop().unwrap_or_else(|| PathBuf::from("/private/tmp/aw")));
+        let base = base_for(sandbox_id).unwrap_or_else(|_| base_folders().pop().unwrap_or_else(|| PathBuf::from("/private/tmp/aw")));
         socket_in(&base, sandbox_id, which)
     }
 }
@@ -124,5 +139,12 @@ mod tests {
         assert!(fits(&edge, "sb"));
         let over = PathBuf::from(format!("/{}", "e".repeat(103 - "/sb/gateway.sock".len())));
         assert!(!fits(&over, "sb"));
+    }
+
+    #[test]
+    fn socket_bases_are_temp_then_private_tmp() {
+        let t = Path::new("/private/var/folders/zz/abc/T");
+        assert_eq!(base_candidates(Some(t), 501), vec![t.join("aw"), PathBuf::from("/private/tmp/aw-501")]);
+        assert_eq!(base_candidates(None, 0), vec![PathBuf::from("/private/tmp/aw-0")]);
     }
 }

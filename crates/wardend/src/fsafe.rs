@@ -235,13 +235,31 @@ const UNIX_HOME_TREES: &[&str] = &[
     ".ssh", ".gnupg", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
     ".config/fish", ".config/autostart", ".config/systemd", ".config/environment.d", "Library/LaunchAgents", "Library/Keychains",
 ];
+/// Programs (and settings that start programs) that run outside the sandbox later: package
+/// managers' folders, and the home folders that are usually on PATH. Code written there runs
+/// unsandboxed the next time the person types a command.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_PROGRAM_TREES: &[&str] = &["/opt/homebrew", "/opt/local", "/home/linuxbrew", "/usr/local"];
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_HOME_PROGRAMS: &[&str] = &[".local/bin", ".cargo/bin", "bin", "go/bin", ".config/git", ".oh-my-zsh"];
+/// macOS: programs' settings, saved logins, mail and messages (the counterpart of Windows'
+/// AppData, which setup refuses there).
+#[cfg_attr(windows, allow(dead_code))]
+const MAC_APP_DATA: &[&str] = &[
+    "Library/Application Support", "Library/Preferences", "Library/Cookies", "Library/HTTPStorages", "Library/Mail", "Library/Messages", "Library/Safari",
+    "Library/Containers", "Library/Group Containers", "Library/Accounts",
+];
 
 /// Why `p` (an absolute folder with links resolved) may never be a project folder or a grant
 /// on Linux and macOS, if it may not. `home` is the person's home folder, `own` AgentWarden's
-/// own folders (its data and where it is installed); `fold` compares without case (macOS).
+/// own folders (its data, where it is installed, its socket folders), `on_path` the folders
+/// on PATH (refused themselves and every folder that contains one); `fold` compares without
+/// case (macOS). A path whose name cannot be checked is refused.
 #[cfg_attr(windows, allow(dead_code))]
-pub fn unix_refusal(p: &str, home: Option<&str>, own: &[String], fold: bool) -> Option<&'static str> {
-    let p = unix_lexical(p)?;
+pub fn unix_refusal(p: &str, home: Option<&str>, own: &[String], on_path: &[String], fold: bool) -> Option<&'static str> {
+    let Some(p) = unix_lexical(p) else {
+        return Some("a folder whose name AgentWarden cannot check");
+    };
     let guarded = |root: &str| unix_inside(&p, root, fold) || unix_inside(root, &p, fold);
     if p == "/" {
         return Some("the whole disk");
@@ -253,9 +271,18 @@ pub fn unix_refusal(p: &str, home: Option<&str>, own: &[String], fold: bool) -> 
     if own.iter().filter_map(|o| unix_lexical(o)).any(|o| guarded(&o)) {
         return Some("AgentWarden's own folder (or a folder that contains it)");
     }
-    if let Some(h) = home {
+    if let Some(h) = &home {
         if UNIX_HOME_TREES.iter().any(|t| guarded(&format!("{h}/{t}"))) {
             return Some("a folder with your keys, sign-in settings or start-up files");
+        }
+    }
+    let home_programs = home.as_deref().is_some_and(|h| UNIX_HOME_PROGRAMS.iter().any(|t| guarded(&format!("{h}/{t}"))));
+    if home_programs || UNIX_PROGRAM_TREES.iter().any(|t| guarded(t)) || on_path.iter().filter_map(|d| unix_lexical(d)).any(|d| unix_inside(&d, &p, fold)) {
+        return Some("a folder with programs that run outside the sandbox (a package manager's folder or a folder on PATH)");
+    }
+    if let Some(h) = &home {
+        if MAC_APP_DATA.iter().any(|t| guarded(&format!("{h}/{t}"))) {
+            return Some("a folder with your programs' settings and saved logins (Library)");
         }
     }
     if UNIX_SYSTEM_TREES.iter().any(|t| guarded(t)) {
@@ -269,17 +296,24 @@ pub fn unix_refusal(p: &str, home: Option<&str>, own: &[String], fold: bool) -> 
 }
 
 /// Linux and macOS: [`unix_refusal`] for this person (home from `guard::home()`) and this
-/// installation. `own` are AgentWarden's folders besides the one it runs from.
+/// installation. `own` are AgentWarden's folders besides the one it runs from (and, on macOS,
+/// its socket folders).
 #[cfg(not(windows))]
 pub fn refused_folder(p: &Path, own: &[PathBuf]) -> Option<&'static str> {
     let home = crate::guard::home();
     let home = std::fs::canonicalize(&home).unwrap_or(home);
-    let mut mine: Vec<String> = own.iter().map(|o| std::fs::canonicalize(o).unwrap_or_else(|_| o.clone()).display().to_string()).collect();
+    let real = |o: &Path| std::fs::canonicalize(o).unwrap_or_else(|_| o.to_path_buf()).display().to_string();
+    let mut mine: Vec<String> = own.iter().map(|o| real(o)).collect();
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()).and_then(|e| e.parent().map(Path::to_path_buf)) {
         mine.push(dir.display().to_string());
     }
-    let p = p.to_str()?;
-    unix_refusal(p, home.to_str(), &mine, cfg!(target_os = "macos"))
+    #[cfg(target_os = "macos")]
+    mine.extend(warden_platform::macos::sockets::base_folders().iter().map(|b| real(b)));
+    let on_path: Vec<String> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).filter(|d| d.is_absolute()).map(|d| real(&d)).collect()).unwrap_or_default();
+    let Some(p) = p.to_str() else {
+        return Some("a folder whose name AgentWarden cannot check");
+    };
+    unix_refusal(p, home.to_str(), &mine, &on_path, cfg!(target_os = "macos"))
 }
 
 #[cfg(test)]
@@ -301,7 +335,7 @@ mod tests {
     #[test]
     fn unix_system_folders_are_never_a_project_or_a_grant() {
         let own = vec!["/home/me/.local/share/agentwarden".to_string(), "/opt/agentwarden/bin".to_string()];
-        let r = |p: &str| unix_refusal(p, Some("/home/me"), &own, false);
+        let r = |p: &str| unix_refusal(p, Some("/home/me"), &own, &[], false);
         for bad in [
             "/", "/usr", "/usr/local/bin", "/etc", "/etc/ssh", "/bin", "/sbin", "/lib", "/lib64", "/lib/x86_64-linux-gnu", "/opt", "/var", "/var/lib/docker", "/var/log",
             "/boot", "/proc", "/run/user/1000", "/root", "/home", "/home/me", "/home/me/.ssh", "/home/me/.ssh/keys", "/home/me/.gnupg", "/home/me/.bashrc", "/home/me/.zshrc",
@@ -321,7 +355,7 @@ mod tests {
 
     #[test]
     fn macos_system_folders_are_refused_whatever_the_case() {
-        let r = |p: &str| unix_refusal(p, Some("/Users/me"), &["/Users/me/Library/Application Support/AgentWarden".to_string()], true);
+        let r = |p: &str| unix_refusal(p, Some("/Users/me"), &["/Users/me/Library/Application Support/AgentWarden".to_string()], &[], true);
         for bad in [
             "/System", "/system/Library", "/Library", "/Library/LaunchDaemons", "/private/etc", "/private", "/private/var", "/private/var/db", "/Users", "/Users/me", "/USERS/ME",
             "/Users/me/.ssh", "/Users/me/.SSH", "/Users/me/Library/LaunchAgents", "/Users/me/Library/Keychains", "/Users/me/.zprofile", "/Applications", "/Volumes",
@@ -332,6 +366,67 @@ mod tests {
         for good in ["/Users/me/code/app", "/private/var/folders/zz/abc/T/aw-test", "/private/tmp/aw-x", "/Volumes/Work/project", "/Users/me/Library/Mobile Documents/x"] {
             assert_eq!(r(good), None, "{good} is an ordinary folder");
         }
+    }
+
+    #[test]
+    fn unix_names_that_cannot_be_checked_are_refused() {
+        let r = |p: &str| unix_refusal(p, Some("/home/me"), &[], &[], false);
+        for bad in ["/home/me/.ssh/a\tb", "/home/me/.ssh/a\u{7f}b", "relative/x", "/home/me/../me/.ssh/x", ""] {
+            assert!(r(bad).is_some(), "{bad:?} must be refused, not let through");
+        }
+        let deep = format!("/home/me/.ssh/{}", "d/".repeat(MAX_LEN / 2));
+        assert!(r(&deep).is_some(), "a path too long to check is refused");
+    }
+
+    #[test]
+    fn package_manager_and_path_folders_are_never_a_grant() {
+        let on_path = vec!["/home/me/tools/bin".to_string()];
+        let r = |p: &str| unix_refusal(p, Some("/home/me"), &[], &on_path, false);
+        for bad in [
+            "/opt/homebrew", "/opt/homebrew/bin", "/opt/homebrew/Cellar/git", "/opt/local", "/opt/local/bin", "/home/linuxbrew", "/home/linuxbrew/.linuxbrew/bin", "/usr/local",
+            "/home/me/.local/bin", "/home/me/.cargo/bin", "/home/me/.cargo", "/home/me/bin", "/home/me/go/bin", "/home/me/.config/git", "/home/me/.oh-my-zsh/custom",
+            "/home/me/tools/bin", "/home/me/tools",
+        ] {
+            assert!(r(bad).is_some(), "{bad} must be refused");
+        }
+        for good in ["/home/me/tools/src", "/opt/projects/x", "/home/me/code/shop", "/home/me/go/src/example.com/app", "/home/me/binder"] {
+            assert_eq!(r(good), None, "{good} is an ordinary folder");
+        }
+        let fold = |p: &str| unix_refusal(p, Some("/Users/me"), &[], &[], true);
+        assert!(fold("/OPT/Homebrew/bin").is_some());
+    }
+
+    #[test]
+    fn macos_app_data_in_library_is_never_shared() {
+        let r = |p: &str| unix_refusal(p, Some("/Users/me"), &[], &[], true);
+        for bad in [
+            "/Users/me/Library/Application Support/Google/Chrome", "/Users/me/Library/Application Support", "/Users/me/Library/Cookies", "/Users/me/Library/Mail",
+            "/Users/me/Library/Messages", "/Users/me/Library/Containers/com.apple.Notes", "/Users/me/Library/Group Containers", "/Users/me/Library/Safari",
+            "/Users/me/Library/Preferences", "/users/me/library/mail/V10",
+        ] {
+            assert!(r(bad).is_some(), "{bad} must be refused");
+        }
+        assert_eq!(r("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/proj"), None, "iCloud Drive holds the person's own documents");
+    }
+
+    #[test]
+    fn macos_socket_folders_are_never_a_grant() {
+        let own: Vec<String> = warden_platform::macos::sockets::base_candidates(Some(Path::new("/private/var/folders/zz/abc/T")), 501).iter().map(|p| p.display().to_string()).collect();
+        let r = |p: &str| unix_refusal(p, Some("/Users/me"), &own, &[], true);
+        for bad in ["/private/var/folders/zz/abc/T", "/private/var/folders/zz/abc/T/aw", "/private/var/folders/zz/abc/T/aw/sb1", "/private/var/folders/zz/abc", "/private/tmp/aw-501", "/private/tmp/aw-501/sb1"] {
+            assert!(r(bad).is_some(), "{bad} must be refused");
+        }
+        for good in ["/private/var/folders/zz/abc/T/aw-test", "/private/tmp/aw-x", "/private/tmp/aw-5011"] {
+            assert_eq!(r(good), None, "{good} is an ordinary folder");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_folder_names_that_are_not_utf8_are_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/aw-\xff-x"));
+        assert!(refused_folder(p, &[]).is_some());
     }
 
     #[test]
