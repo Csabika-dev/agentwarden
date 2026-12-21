@@ -84,10 +84,18 @@ fn unix_loop(app: AppRef, sb: Arc<Sandbox>, path: String, is_proxy: bool) -> Res
     use std::os::unix::fs::PermissionsExt;
     let path = std::path::PathBuf::from(path);
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("bad socket path"))?;
+    // macOS: socket_dir checks every folder on the way (plain, this user's, 0700) through a
+    // handle that never follows a link, right before the bind; nothing here follows one after.
     #[cfg(target_os = "macos")]
-    warden_platform::macos::socket_dir(&sb.id)?;
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    {
+        let checked = warden_platform::macos::socket_dir(&sb.id)?;
+        anyhow::ensure!(checked == dir, "socket folder changed: {} is not {}", dir.display(), checked.display());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     if std::fs::symlink_metadata(&path).is_ok() {
         std::fs::remove_file(&path)?; // a socket left behind by an earlier run
     }
