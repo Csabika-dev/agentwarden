@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::paths::{file_name, glob, is_absolute, Places};
-use super::{clip, Announced, Category, Finding, Found, GuardConfig};
+use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
 
@@ -299,6 +299,13 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 i += 1;
             }
+            // `git rev-parse --git-dir`/hooks/x: a part of the word that can be worked out.
+            '`' if sh == Sh::Bash && place_end(&c, i + 1, '`').is_some() => {
+                let end = place_end(&c, i + 1, '`').unwrap_or(i);
+                word.extend(&c[i..=end]);
+                in_word = true;
+                i = end;
+            }
             '`' if sh == Sh::Bash => {
                 end_seg!(false);
             }
@@ -412,6 +419,16 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 word.push_str("(x86)");
                 i += 4;
             }
+            // The same as `$(git rev-parse --git-dir)/hooks/x` (PowerShell: also without the `$`).
+            '(' if ((word.ends_with('$') && sh != Sh::Cmd) || (sh == Sh::Ps && !in_word)) && place_end(&c, i + 1, ')').is_some() => {
+                let end = place_end(&c, i + 1, ')').unwrap_or(i);
+                if !in_word {
+                    word.push('$');
+                }
+                word.extend(&c[i..=end]);
+                in_word = true;
+                i = end;
+            }
             '(' | ')' => {
                 if ch == '(' && word.ends_with('$') {
                     word.pop();
@@ -455,6 +472,125 @@ fn split(cmd: &str, sh: Sh) -> Split {
     }
     end_seg!(false);
     out
+}
+
+/// What a command inside `$( )` prints, where that is a place in the project everybody asks
+/// git or the shell for. Relative: from which folder it is run is not known for certain, so
+/// this is for judging what is written ([`Look::filled`]), never for what is deleted.
+fn place_of(command: &str) -> Option<String> {
+    let command = command.trim();
+    if command == "pwd" {
+        return Some(".".into());
+    }
+    let rest = command.strip_prefix("git rev-parse ")?;
+    let w: Vec<&str> = rest.split_whitespace().map(|x| x.trim_matches(['"', '\''])).collect();
+    if let Some(k) = w.iter().position(|a| *a == "--git-path") {
+        return w.get(k + 1).filter(|x| !x.contains(['$', '`'])).map(|x| format!(".git/{x}"));
+    }
+    w.iter().find_map(|a| match *a {
+        "--git-dir" | "--git-common-dir" | "--absolute-git-dir" => Some(".git".to_string()),
+        "--show-toplevel" => Some(".".to_string()),
+        "--show-cdup" => Some("./".to_string()),
+        _ => None,
+    })
+}
+
+/// Where the command that starts at `from` ends (`close`), when [`place_of`] knows it.
+fn place_end(c: &[char], from: usize, close: char) -> Option<usize> {
+    let n = c[from..].iter().take(160).position(|x| *x == close)?;
+    place_of(&c[from..from + n].iter().collect::<String>()).map(|_| from + n)
+}
+
+/// `$(git rev-parse --git-dir)` and the like in a word, put in.
+fn with_places(s: &str) -> String {
+    let mut out = s.to_string();
+    for (open, close) in [("$(", ')'), ("`", '`')] {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(open).map(|k| from + k) {
+            let start = at + open.len();
+            let Some(end) = out[start..].find(close).map(|k| start + k) else { break };
+            from = match place_of(&out[start..end]) {
+                Some(place) => {
+                    out.replace_range(at..=end, &place);
+                    at + place.len()
+                }
+                None => start,
+            };
+        }
+    }
+    out
+}
+
+/// The first use of the variable `name` (lower case) in `s`, replaced: `$x`, `${x}`, `%x%`.
+fn put_in(s: &str, name: &str, value: &str) -> Option<String> {
+    let low = s.to_ascii_lowercase();
+    for (open, close) in [("${", "}"), ("%", "%"), ("$", "")] {
+        let pat = format!("{open}{name}{close}");
+        for (at, _) in low.match_indices(&pat) {
+            let end = at + pat.len();
+            if !close.is_empty() || !low[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                return Some(format!("{}{value}{}", &s[..at], &s[end..]));
+            }
+        }
+    }
+    None
+}
+
+/// Variables of one line that are followed, the values each may have, and words made of them.
+const MAX_VARS: usize = 32;
+const MAX_VALUES: usize = 8;
+const MAX_FILLED: usize = 16;
+
+/// The value of a PowerShell parameter that may be shortened: `-Dest x`, `-Destination:x`.
+fn ps_param<'a>(args: &'a [String], full: &str) -> Option<&'a str> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        let a = a.strip_prefix('-')?;
+        let (name, value) = a.split_once(':').map_or((a, ""), |(n, v)| (n, v));
+        if name.is_empty() || !full.starts_with(&name.to_ascii_lowercase()) {
+            return None;
+        }
+        if value.is_empty() { args.get(i + 1).map(String::as_str) } else { Some(value) }
+    })
+}
+
+/// `Join-Path a b`: `a/b`.
+fn join_path(w: &[String]) -> Option<String> {
+    if w.first().map(|f| program(f)).as_deref() != Some("join-path") {
+        return None;
+    }
+    let parts: Vec<&str> = w[1..].iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+    let (first, rest) = parts.split_first().filter(|(_, r)| !r.is_empty())?;
+    Some(rest.iter().fold(first.trim_end_matches(['/', '\\']).to_string(), |p, x| format!("{p}/{}", x.trim_matches(['/', '\\']))))
+}
+
+/// The folder part of a path as written, with its separator ("" when there is none).
+fn folder_part(p: &str) -> &str {
+    p.rfind(['/', '\\']).map_or("", |k| &p[..=k])
+}
+
+/// The folder `cp -t`, `mv -t`, `install -t` and `ln -t` put things in.
+fn target_folder(args: &[String]) -> Option<&str> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        let next = || args.get(i + 1).map(String::as_str);
+        match a.strip_prefix("--target-directory") {
+            Some("") => next(),
+            Some(v) => v.strip_prefix('='),
+            None if a.starts_with("--") || !a.starts_with('-') => None,
+            None if a.ends_with('t') && a[1..].chars().all(|c| c.is_ascii_alphabetic()) => next(),
+            None => a.strip_prefix("-t"),
+        }
+    })
+}
+
+/// Options of the copying programs that a value follows: no file of theirs.
+fn copy_takes(p: &str) -> &'static [&'static str] {
+    match p {
+        "install" => &["-m", "-o", "-g", "-S", "--mode", "--owner", "--group", "--suffix"],
+        "rsync" => &["-e", "-f", "--rsh", "--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--files-from"],
+        "scp" => &["-P", "-i", "-o", "-F", "-c", "-l", "-S", "-J"],
+        "cp" | "mv" | "ln" => &["-S", "--suffix"],
+        _ => &[],
+    }
 }
 
 /// A Bash word with a brace list or range left in it (one too long to expand here).
@@ -837,6 +973,21 @@ const MCP_CHANGES: &[&str] = &[
     "share", "invite", "forward", "trash", "archive", "commit", "put", "patch", "apply", "restore", "revoke", "grant", "submit", "book", "schedule", "click", "fill", "upsert",
 ];
 
+/// Whether the name of a connected tool says that it changes or sends something.
+/// "deleteIssue", "delete_issue" and "delete-issue" all contain the word "delete".
+pub(crate) fn mcp_changes(tool: &str) -> bool {
+    let mut words = vec![String::new()];
+    for c in tool.chars() {
+        if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && words.last().is_some_and(|w| w.chars().last().is_some_and(|l| l.is_ascii_lowercase()))) {
+            words.push(String::new());
+        }
+        if c.is_ascii_alphanumeric() {
+            words.last_mut().unwrap().push(c.to_ascii_lowercase());
+        }
+    }
+    words.iter().any(|w| MCP_CHANGES.contains(&w.as_str()))
+}
+
 /// The address a host stands for when it is written as a number, in any of the ways a
 /// program accepts: "2130706433", "0x7f.1", "127.1", "::ffff:127.0.0.1".
 fn address(host: &str) -> Option<IpAddr> {
@@ -895,6 +1046,9 @@ pub(crate) struct Look<'a> {
     pub found: Found,
     /// What the command before the pipe lists comes from every folder below.
     pub listed_deep: bool,
+    /// Variables the line itself sets to plain text, by name (lower case), with every value
+    /// it gives them.
+    pub vars: Vec<(String, Vec<String>)>,
 }
 
 impl Look<'_> {
@@ -936,15 +1090,157 @@ impl Look<'_> {
         }
     }
 
+    /// The line sets a variable: `NAME=value`, `$name = 'value'`, `set NAME=value`.
+    fn set_var(&mut self, name: &str, value: &str) {
+        let name = name.trim().trim_start_matches('$').to_ascii_lowercase();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':')) || value.is_empty() || value.len() > 600 || value.contains('\n') {
+            return;
+        }
+        let room = self.vars.len() < MAX_VARS;
+        match self.vars.iter_mut().find(|(n, _)| *n == name) {
+            // Which one it has when it is used can depend on what happens: each is possible.
+            Some((_, v)) if v.len() < MAX_VALUES && !v.iter().any(|x| x == value) => v.push(value.to_string()),
+            Some(_) => {}
+            None if room => self.vars.push((name, vec![value.to_string()])),
+            None => {}
+        }
+    }
+
+    /// `NAME=value`, as one word.
+    fn assign(&mut self, word: &str) {
+        if let Some((name, value)) = word.split_once('=') {
+            self.set_var(name, value);
+        }
+    }
+
+    /// A word with what the line itself says put in: its variables, and where git keeps its
+    /// files. More than one where a variable can have several values.
+    fn filled(&self, raw: &str) -> Vec<String> {
+        if self.literal || !raw.contains(['$', '`', '%']) {
+            return vec![raw.to_string()];
+        }
+        let mut out = vec![with_places(raw)];
+        // A variable can be set from another one.
+        for _ in 0..8 {
+            let mut next: Vec<String> = vec![];
+            let mut any = false;
+            for s in &out {
+                match self.vars.iter().find(|(n, _)| put_in(s, n, "").is_some()) {
+                    Some((n, values)) => {
+                        any = true;
+                        next.extend(values.iter().filter_map(|v| put_in(s, n, v)).filter(|x| x.len() < 2000).map(|x| with_places(&x)));
+                    }
+                    None => next.push(s.clone()),
+                }
+            }
+            next.truncate(MAX_FILLED);
+            out = next;
+            if !any {
+                break;
+            }
+        }
+        out
+    }
+
     pub fn write_path(&mut self, raw: &str) {
+        self.write_to(raw, true);
+    }
+
+    /// A file that is written. `judge`: by the fixed rules too.
+    fn write_to(&mut self, raw: &str, judge: bool) {
         if null_device(raw) {
             return;
         }
         if registry_path(raw) {
-            return self.registry(raw);
+            if judge {
+                self.registry(raw);
+            }
+            return;
         }
-        let Some(p) = self.norm(raw) else { return };
-        self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(raw, &p)), delete: false });
+        for path in self.filled(raw) {
+            if null_device(&path) {
+                continue;
+            }
+            let Some(p) = self.norm(&path) else {
+                if self.found.unclear.len() < 64 {
+                    self.found.unclear.push(path);
+                }
+                continue;
+            };
+            self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(&path, &p)), ..Default::default() });
+            if judge {
+                self.judge_write(&p, raw);
+            }
+        }
+    }
+
+    /// Notes something about the files announced since `from`.
+    fn mark(&mut self, from: usize, f: impl Fn(&mut Announced)) {
+        self.found.changes[from..].iter_mut().for_each(f);
+    }
+
+    /// `sources` are copied, moved or linked to `dest` by `p`. `folder`: the command says that
+    /// `dest` is a folder. What lies in it afterwards is named as far as the text says.
+    fn copy_to(&mut self, p: &str, dest: &str, sources: &[&str], folder: bool) {
+        use crate::runlater;
+        let (hits, from) = (self.found.hits.len(), self.found.changes.len());
+        self.write_path(dest);
+        // What the fixed rules said about the folder is not said again about the file in it.
+        let quiet = self.found.hits.len() == hits;
+        let text = dest.trim().trim_matches(['"', '\'']).replace('\\', "/");
+        let slash = text.ends_with('/');
+        let base = text.trim_end_matches('/');
+        let folder = folder
+            || slash
+            || matches!(file_name(base), "" | "." | ".." | "~")
+            || runlater::is_folder(base)
+            || self.found.changes[from..].iter().any(|a| runlater::is_folder(&a.path.to_string_lossy()));
+        // The name each has there. None: what is in it goes there (`src/.`), or not known.
+        let name = |s: &str| -> Option<String> {
+            let s = self.filled(s).into_iter().next()?.replace('\\', "/");
+            let s = s.rsplit_once(':').map_or(s.as_str(), |(_, r)| r);
+            let s = if p == "rsync" { s } else { s.trim_end_matches('/') };
+            Some(file_name(s).to_string()).filter(|n| !matches!(n.as_str(), "" | "." | ".." | "*" | "*.*") && !n.contains(['$', '`']))
+        };
+        let names: Vec<Option<String>> = sources.iter().map(|s| name(s)).collect();
+        let place = |s: &str| -> Option<PathBuf> {
+            let s = self.filled(s).into_iter().next()?;
+            self.norm(&s).filter(|n| is_absolute(n)).map(|n| PathBuf::from(self.pl.named(&s, &n)))
+        };
+        let places: Vec<Option<PathBuf>> = sources.iter().map(|s| place(s)).collect();
+        let all_named = names.iter().all(Option::is_some);
+        // A source without an ending may be a folder that gets this name itself.
+        let bare = |n: &Option<String>| n.as_deref().is_none_or(|n| !n.get(1..).unwrap_or("").contains('.'));
+        let itself = !all_named || p == "ln" || (sources.len() == 1 && !slash && bare(&names[0]));
+        let into: Vec<String> = names.iter().flatten().cloned().collect();
+        let only = if sources.len() == 1 { places[0].clone() } else { None };
+        self.mark(from, |a| {
+            a.way = if itself && (!folder || !all_named || runlater::as_folder(&a.path.to_string_lossy()).is_some()) {
+                Way::Whole
+            } else if folder && all_named && (slash || sources.len() == 1) {
+                Way::Folder
+            } else {
+                Way::Write
+            };
+            a.from = only.clone();
+            a.into = into.clone();
+        });
+        if !folder && sources.len() < 2 {
+            return;
+        }
+        for (n, at) in names.iter().zip(&places).filter_map(|(n, at)| Some((n.as_ref()?, at))) {
+            let from = self.found.changes.len();
+            self.write_to(&format!("{base}/{n}"), quiet);
+            self.mark(from, |a| {
+                a.way = Way::Whole;
+                a.from = at.clone();
+            });
+        }
+    }
+
+    /// What the fixed rules say about writing `p` (the normal form of `raw`).
+    fn judge_write(&mut self, p: &str, raw: &str) {
+        let p = p.to_string();
         let pl = self.pl;
         if pl.own(&p) {
             self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", raw);
@@ -1019,7 +1315,7 @@ impl Look<'_> {
             let named = self.pl.named(raw, &full);
             let named = if full == p { named } else { named.rsplit_once('/').map_or(p.to_string(), |(dir, _)| dir.to_string()) };
             let named = if named.to_lowercase() == p { named } else { p.to_string() };
-            self.found.changes.push(Announced { path: PathBuf::from(p), named: PathBuf::from(named), delete: true });
+            self.found.changes.push(Announced { path: PathBuf::from(p), named: PathBuf::from(named), delete: true, ..Default::default() });
         }
         if whole && pl.above_own(p) {
             self.hit(Category::SelfProtect, High, "delete a folder that holds AgentWarden's own files", raw);
@@ -1104,17 +1400,7 @@ impl Look<'_> {
     }
 
     pub fn mcp(&mut self, server: &str, tool: &str, arguments: &str) {
-        // "deleteIssue", "delete_issue" and "delete-issue" all contain the word "delete".
-        let mut words = vec![String::new()];
-        for c in tool.chars() {
-            if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && words.last().is_some_and(|w| w.chars().last().is_some_and(|l| l.is_ascii_lowercase()))) {
-                words.push(String::new());
-            }
-            if c.is_ascii_alphanumeric() {
-                words.last_mut().unwrap().push(c.to_ascii_lowercase());
-            }
-        }
-        if words.iter().any(|w| MCP_CHANGES.contains(&w.as_str())) {
+        if mcp_changes(tool) {
             self.hit(Category::McpAction, Medium, format!("use the \"{}\" tool of the connected server \"{}\", which changes or sends something", clip(tool, 60), clip(server, 60)), &format!("{server}: {tool}"));
         }
         fn strings(v: &Value, out: &mut Vec<String>) {
@@ -1199,7 +1485,10 @@ impl Look<'_> {
         let mut listed: Vec<String> = vec![];
         let mut listed_deep = false;
         let mut kills = false;
-        for seg in &sp.segs {
+        for (n, seg) in sp.segs.iter().enumerate() {
+            if sh == Sh::Ps && seg.arg && n > 0 {
+                self.in_brackets(&sp.segs[n - 1], seg);
+            }
             let rest: String = chars[seg.at.min(chars.len())..].iter().collect();
             self.listed_deep = piped_in && listed_deep;
             let (flow, prog) = self.segment(seg, sh, depth, &rest, piped_in.then_some(listed.as_slice()), &mut downloads);
@@ -1273,6 +1562,30 @@ impl Look<'_> {
         }
     }
 
+    /// PowerShell: a file that is written and named in brackets, as in
+    /// `[IO.File]::WriteAllText("file", ...)` or `Set-Content (Join-Path a b) ...`.
+    fn in_brackets(&mut self, before: &Seg, seg: &Seg) {
+        let Some(last) = before.words.last().map(|w| w.to_ascii_lowercase()) else { return };
+        if let Some((_, method)) = last.split_once("file]::") {
+            let at = match method {
+                "writealltext" | "writealllines" | "writeallbytes" | "appendalltext" | "appendalllines" | "create" | "createtext" | "appendtext" | "openwrite" => 0,
+                "copy" | "move" | "replace" => 1,
+                _ => return,
+            };
+            if let Some(file) = seg.words.get(at) {
+                self.write_path(file);
+            }
+            return;
+        }
+        let Some(file) = join_path(&seg.words) else { return };
+        let ops = operands(&before.words[1..], "");
+        match program(&before.words[0]).as_str() {
+            "set-content" | "sc" | "add-content" | "ac" | "out-file" | "new-item" | "ni" | "tee-object" | "tee" | "set-item" => self.write_path(&file),
+            p @ ("copy-item" | "copy" | "cp" | "cpi" | "move-item" | "move" | "mv" | "mi") if !ops.is_empty() => self.copy_to(p, &file, &ops, false),
+            _ => {}
+        }
+    }
+
     /// Whether a command that stops programs is aimed at AgentWarden: by its name, also
     /// when that is put together from pieces, by a pattern that covers it, or by the
     /// daemon's process number.
@@ -1321,10 +1634,21 @@ impl Look<'_> {
         let (prog, args) = loop {
             // What comes before the program: `&`, `.`, `VAR=value`, `$x =`.
             while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
-                w.remove(0);
+                let f = w.remove(0);
+                self.assign(&f);
             }
+            // `$x = 'a'` and `$x='a'`: what it is set to, where that is plain text.
+            let plain = |v: &[String]| join_path(v).or_else(|| if v.len() == 1 { Some(v[0].clone()) } else { None });
             if w.len() >= 2 && w[0].starts_with('$') && w[1] == "=" {
+                if let Some(v) = plain(&w[2..]) {
+                    self.set_var(&w[0], &v);
+                }
                 w.drain(..2);
+            } else if let Some((name, first)) = w.first().filter(|f| f.starts_with('$')).and_then(|f| f.split_once('=')) {
+                let v: Vec<String> = std::iter::once(first.to_string()).chain(w[1..].iter().cloned()).collect();
+                if let Some(v) = plain(&v) {
+                    self.set_var(name, &v);
+                }
             }
             let Some(first) = w.first() else { return (flow, String::new()) };
             let prog = program(first);
@@ -1401,6 +1725,8 @@ impl Look<'_> {
                 }
             }
             "popd" | "pop-location" => self.pl.pop_folder(),
+            "export" | "declare" | "local" | "readonly" | "typeset" | "set" => args.iter().for_each(|a| self.assign(a)),
+            "for" if args.get(1).is_some_and(|a| a == "in") => args[2..].iter().for_each(|v| self.set_var(&args[0], v)),
             "echo" | "printf" | "write-output" | "write-host" => flow.text = Some(args.join(" ")),
             "cmd" => {
                 if let Some(k) = l_args.iter().position(|a| matches!(a.as_str(), "/c" | "/k" | "/r")) {
@@ -1439,6 +1765,10 @@ impl Look<'_> {
                 }
             }
             "python" | "python3" | "py" | "node" | "deno" | "bun" | "perl" | "ruby" | "php" => {
+                // `perl -pi -e '...' file`: the files are changed where they lie.
+                if matches!(p, "perl" | "ruby") && args.iter().any(|a| a.starts_with("-i") || (a.starts_with('-') && !a.starts_with("--") && a.contains('p') && a.contains('i'))) {
+                    ops.iter().skip(1).for_each(|o| self.write_path(o));
+                }
                 if let Some(code) = value_of(&args, &["-c", "-e", "-p", "--eval", "-r", "--print", "eval"]) {
                     self.inline_code(code);
                 } else if l_args.first().is_some_and(|a| a == "-m") && l_args.get(1).is_some_and(|a| a == "pip") {
@@ -1512,16 +1842,70 @@ impl Look<'_> {
                 scan = false;
             }
             "git" => self.git(&args, &l_args),
-            "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item" | "rni" | "cp" | "copy" | "copy-item" | "cpi" | "xcopy" | "robocopy" | "rsync" | "scp" | "install" => {
-                let moving = matches!(p, "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item" | "rni");
-                let ops: Vec<&str> = ops.iter().copied().filter(|o| !(p == "robocopy" && o.contains('*'))).collect();
+            "ren" | "rename" | "rename-item" | "rni" if !(sh == Sh::Bash && p == "rename") => {
+                // The new name lies in the folder of the old one.
+                let new = if p.contains('-') || sh == Sh::Ps { ps_param(&args, "newname") } else { None }.or(ops.get(1).copied());
+                if let (Some(new), Some(old)) = (new, ops.iter().copied().find(|o| Some(*o) != new)) {
+                    let dest = if folder_part(new).is_empty() { format!("{}{new}", folder_part(old)) } else { new.to_string() };
+                    let from = self.found.changes.len();
+                    self.write_path(&dest);
+                    let was = self.norm(old).filter(|n| is_absolute(n)).map(|n| PathBuf::from(self.pl.named(old, &n)));
+                    self.mark(from, |a| {
+                        a.way = Way::Whole;
+                        a.from = was.clone();
+                    });
+                    self.move_away(old);
+                    used = vec![new, old];
+                }
+            }
+            "mv" | "move" | "move-item" | "mi" | "rename" | "cp" | "copy" | "copy-item" | "cpi" | "xcopy" | "robocopy" | "rsync" | "scp" | "install" => {
+                let moving = matches!(p, "mv" | "move" | "move-item" | "mi" | "rename");
+                if p == "rename" {
+                    // `rename 's/a/b/' files`: each gets another name in its own folder.
+                    for o in ops.iter().skip(1).take(16) {
+                        self.write_to(&format!("{}*", folder_part(o)), false);
+                    }
+                }
+                let mut ops: Vec<&str> = ops.iter().copied().filter(|o| !(p == "robocopy" && o.contains('*'))).collect();
+                // Where it goes can be said by an option instead of the last word.
+                let option = if p.ends_with("-item") || (sh == Sh::Ps && matches!(p, "mv" | "move" | "mi" | "cp" | "copy" | "cpi")) {
+                    ps_param(&args, "destination")
+                } else if matches!(p, "cp" | "mv" | "install") {
+                    target_folder(&args)
+                } else {
+                    None
+                };
+                if let Some(o) = option {
+                    ops.retain(|x| *x != o);
+                    ops.push(o);
+                } else if p == "robocopy" && ops.len() > 2 {
+                    // Source, destination, then the names of the files.
+                    let dest = ops.remove(1);
+                    ops.remove(0);
+                    ops.push(dest);
+                }
                 if let Some((dest, sources)) = ops.split_last().filter(|(_, s)| !s.is_empty()) {
                     // "host:folder" is another computer; "C:\x" is a drive.
                     let remote = |o: &str| o.split_once(':').is_some_and(|(h, _)| h.len() > 1 && !h.contains(['/', '\\'])) || o.starts_with("\\\\") || o.starts_with("//");
                     if remote(dest) && !sources.iter().all(|s| remote(s)) {
                         self.hit(Category::Upload, Medium, "send files to another computer", dest);
                     } else if !remote(dest) {
-                        self.write_path(dest);
+                        // `-m 755`, `-e ssh`: the value of an option is no file.
+                        let takes = copy_takes(p);
+                        let files: Vec<&str> = sources.iter().copied().filter(|s| !args.windows(2).any(|w| takes.contains(&w[0].as_str()) && w[1] == *s)).collect();
+                        // robocopy and xcopy copy what is in a folder.
+                        let inside = match p {
+                            "robocopy" => args.iter().filter(|a| !a.starts_with('/')).count() < 3 || args.iter().any(|a| a.contains('*')),
+                            "xcopy" => files.iter().all(|f| !file_name(&f.replace('\\', "/")).contains('.')),
+                            _ => false,
+                        };
+                        let files = if inside { vec!["."] } else { files };
+                        if files.is_empty() {
+                            self.write_path(dest);
+                        } else {
+                            let folder = if p == "robocopy" { !inside } else { option.is_some() && !p.ends_with("-item") && sh != Sh::Ps };
+                            self.copy_to(p, dest, &files, folder);
+                        }
                         if has(&args, &["/mir", "/purge", "--delete", "--delete-after", "--delete-before"]) {
                             let from = self.found.deletes.targets.len();
                             self.delete_path(&format!("{}/*", dest.trim_end_matches(['/', '\\'])), true);
@@ -1538,15 +1922,58 @@ impl Look<'_> {
                     }
                 }
             }
-            "tee" | "set-content" | "add-content" | "ac" | "out-file" | "touch" | "mkdir" | "md" | "export-csv" | "export-clixml" | "set-item" | "ln" | "mklink" | "new-item" | "ni" | "truncate" | "expand-archive" | "unzip" | "tar" => {
+            "ln" if ops.len() > 1 || target_folder(&args).is_some() => {
+                let t = target_folder(&args);
+                let (dest, sources): (&str, Vec<&str>) = match t {
+                    Some(t) => (t, ops.iter().copied().filter(|o| *o != t).collect()),
+                    None => (ops[ops.len() - 1], ops[..ops.len() - 1].to_vec()),
+                };
+                // What is written to the link later goes into the file it leads to.
+                for s in &sources {
+                    self.write_path(s);
+                }
+                if !sources.is_empty() {
+                    self.copy_to(p, dest, &sources, t.is_some());
+                }
+                flow.saves = ops.iter().map(|t| t.to_string()).collect();
+                used = ops.clone();
+            }
+            "new-item" | "ni" => {
+                let kind = ps_param(&args, "itemtype").or(ps_param(&args, "type")).unwrap_or("").to_ascii_lowercase();
+                let folder = kind.starts_with('d') || kind == "container";
+                let link = kind.contains("link") || kind == "junction";
+                let from = self.found.changes.len();
+                for t in &ops {
+                    self.write_path(t);
+                }
+                let name = args.iter().position(|a| a.len() > 1 && "-name".starts_with(&a.to_ascii_lowercase())).and_then(|k| args.get(k + 1));
+                let way = if folder { Way::Folder } else if link { Way::Whole } else { Way::Write };
+                if let Some(name) = name {
+                    self.mark(from, |a| a.way = Way::Folder);
+                    let from = self.found.changes.len();
+                    self.write_path(&format!("{}/{name}", ops.first().copied().unwrap_or(".")));
+                    self.mark(from, |a| a.way = way);
+                } else {
+                    self.mark(from, |a| a.way = way);
+                }
+                flow.saves = ops.iter().map(|t| t.to_string()).collect();
+                used = ops.clone();
+            }
+            "tee" | "tee-object" | "set-content" | "add-content" | "ac" | "out-file" | "touch" | "mkdir" | "md" | "export-csv" | "export-clixml" | "set-item" | "ln" | "mklink" | "truncate" | "expand-archive" | "unzip" | "tar" => {
                 let targets: Vec<&str> = match p {
                     "expand-archive" => value_of(&args, &["-destinationpath", "-dest"]).into_iter().collect(),
                     "unzip" => value_of(&args, &["-d"]).into_iter().collect(),
                     "tar" => args.iter().position(|a| a == "-C" || a == "--directory").and_then(|k| args.get(k + 1)).map(String::as_str).into_iter().collect(),
                     _ => ops.clone(),
                 };
+                let from = self.found.changes.len();
                 for t in &targets {
                     self.write_path(t);
+                }
+                match p {
+                    "mkdir" | "md" => self.mark(from, |a| a.way = Way::Folder),
+                    "mklink" => self.mark(from, |a| a.way = Way::Whole),
+                    _ => {}
                 }
                 flow.saves = targets.iter().map(|t| t.to_string()).collect();
                 used = targets;
@@ -1677,7 +2104,7 @@ impl Look<'_> {
     /// A file that is moved away from where it was.
     fn move_away(&mut self, raw: &str) {
         let Some(p) = self.norm(raw) else { return };
-        self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(raw, &p)), delete: true });
+        self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(raw, &p)), delete: true, ..Default::default() });
         let pl = self.pl;
         if pl.above_own(&p) {
             self.hit(Category::SelfProtect, High, "move a folder that holds AgentWarden's own files", raw);
@@ -1800,6 +2227,13 @@ impl Look<'_> {
             }
             "stash" if rest.get(1).is_some_and(|a| a == "drop" || a == "clear") => self.hit(Category::Delete, Low, "throw away changes that were put aside", &whole),
             "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => self.hit(Category::Delete, Low, "delete a branch whose work may be nowhere else", &whole),
+            "mv" => {
+                let named: Vec<String> = args.iter().skip_while(|a| !a.eq_ignore_ascii_case("mv")).skip(1).filter(|a| !a.starts_with('-')).map(|p| inside(p)).collect();
+                if let Some((dest, sources)) = named.split_last().filter(|(_, s)| !s.is_empty()) {
+                    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+                    self.copy_to("mv", dest, &sources, false);
+                }
+            }
             "clone" => {
                 if let Some(dir) = rest.iter().skip(1).filter(|a| !a.starts_with('-')).nth(1) {
                     self.write_path(dir);

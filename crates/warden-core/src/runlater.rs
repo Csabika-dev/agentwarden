@@ -10,7 +10,7 @@
 //!
 //! Pure: nothing here opens a file. Paths are compared without case and with either
 //! separator. On Linux, where `.GIT` is not `.git`, that can only ask once too often.
-use crate::guard::{clip, command_words, hide_secrets, Announced, Sh};
+use crate::guard::{clip, command_words, hide_secrets, mcp_changes, Announced, Sh, Way};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -38,10 +38,12 @@ pub struct Entry {
     pub phrase: &'static str,
     /// Guard mode asks before it is written. Otherwise it is only on the list.
     pub asks: bool,
+    /// What the list says about it depends on what is in it ([`look`]).
+    pub reads: bool,
 }
 
 const fn e(id: &'static str, kind: Kind, phrase: &'static str, asks: bool) -> Entry {
-    Entry { id, kind, phrase, asks }
+    Entry { id, kind, phrase, asks, reads: matches!(id.as_bytes(), b"package-json" | b"git-config" | b"vscode-tasks") }
 }
 
 const GIT_HOOK: usize = 0;
@@ -100,11 +102,130 @@ fn is_home(dir: &[&str]) -> bool {
     matches!(dir, ["root"] | ["home" | "users", _]) || matches!(dir, [d, "users", _] if d.ends_with(':'))
 }
 
+/// Folders where such files lie next to others, and what a whole folder put there under that
+/// name stands for ("AI settings" for `.claude`). None: nothing worth a question.
+const FOLDERS: &[(&str, Option<usize>)] = &[
+    (".git", Some(GIT_HOOK)), (".vscode", Some(VSCODE_TASKS)), (".cargo", Some(CARGO_CONFIG)), (".config/git", Some(GIT_CONFIG)), (".config/fish", Some(SHELL_PROFILE)),
+    (".claude", Some(AI_SETTINGS)), (".cursor", Some(AI_SETTINGS)), (".codex", Some(AI_SETTINGS)), (".gemini", Some(AI_SETTINGS)), (".agents", Some(AI_SETTINGS)), (".github/copilot", Some(AI_SETTINGS)),
+    (".git/hooks", None), (".husky", None), (".github", None), (".grok", None), (".copilot", None),
+];
+
+/// Names Windows gives these folders and files beside their own (`GIT~1` for `.git`).
+const SHORT_NAMES: &[(&str, &str)] = &[
+    ("git~1", ".git"), ("husky~1", ".husky"), ("vscode~1", ".vscode"), ("claude~1", ".claude"), ("cargo~1", ".cargo"), ("cursor~1", ".cursor"), ("codex~1", ".codex"), ("gemini~1", ".gemini"),
+    ("agents~1", ".agents"), ("github~1", ".github"), ("copilo~1", ".copilot"), ("grok~1", ".grok"), ("npmrc~1", ".npmrc"), ("tasks~1.jso", "tasks.json"), ("settin~1.jso", "settings.json"),
+    ("config~1.tom", "config.toml"), ("mcp~1.jso", ".mcp.json"), ("gitcon~1", ".gitconfig"),
+];
+
+/// The parts of a path (lower case, forward slashes), Windows' short names written out.
+fn parts(whole: &str) -> Vec<&str> {
+    whole.split('/').filter(|p| !p.is_empty() && *p != ".").map(|p| SHORT_NAMES.iter().find(|(s, _)| *s == p).map_or(p, |(_, long)| long)).collect()
+}
+
+fn lower(path: &str) -> String {
+    path.replace('\\', "/").to_lowercase()
+}
+
+fn ends_in(c: &[&str], tail: &str) -> bool {
+    let n = tail.split('/').count();
+    c.len() >= n && c[c.len() - n..].iter().copied().eq(tail.split('/'))
+}
+
+/// Whether a path is a folder that files of the catalogue lie in, by its name.
+pub fn is_folder(path: &str) -> bool {
+    let whole = lower(path);
+    let c = parts(&whole);
+    FOLDERS.iter().any(|(f, _)| ends_in(&c, f)) || SKILL_DIRS.iter().any(|f| ends_in(&c, f)) || (c.last() == Some(&"hooks") && by_path(path).is_some())
+}
+
+/// The entry a whole folder with this name stands for: what it holds is not known, and it can
+/// bring files that run later (`.vscode`, `.claude`).
+pub fn as_folder(path: &str) -> Option<Hit> {
+    let whole = lower(path);
+    let c = parts(&whole);
+    if c.contains(&"node_modules") {
+        return None;
+    }
+    let entry = FOLDERS.iter().find(|(f, _)| ends_in(&c, f)).and_then(|(_, i)| *i)?;
+    Some(Hit { entry: &CATALOGUE[entry], unit: format!("{}{}", if whole.starts_with('/') { "/" } else { "" }, c.join("/")) })
+}
+
+/// `*` and `?` in a file name.
+fn fits(pattern: &[u8], name: &[u8]) -> bool {
+    let (mut p, mut n, mut star) = (0, 0, None);
+    while n < name.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(c) if *c == b'?' || *c == name[n] => (p, n) = (p + 1, n + 1),
+            // The last star takes one more letter.
+            _ => match star {
+                Some((at, from)) => {
+                    star = Some((at, from + 1));
+                    (p, n) = (at + 1, from + 1);
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|c| *c == b'*')
+}
+
+/// Whether a file name fits a pattern as a shell reads it (`*`, `?`), without case.
+pub fn fits_name(pattern: &str, name: &str) -> bool {
+    name.starts_with('.') <= pattern.starts_with('.') && fits(pattern.to_lowercase().as_bytes(), name.to_lowercase().as_bytes())
+}
+
+/// The entry of a file a pattern can stand for: `.vscode/*.json`.
+fn by_pattern(path: &str) -> Option<Hit> {
+    const NAMES: &[&str] = &["tasks.json", "settings.json", "mcp.json", "hooks.json", "config", "config.toml", ".npmrc", ".mcp.json", ".gitconfig", ".bashrc", ".zshrc", ".profile"];
+    let whole = lower(path);
+    let c = parts(&whole);
+    let (name, dir) = c.split_last()?;
+    if !name.contains(['*', '?']) || name.len() > 100 {
+        return None;
+    }
+    let start = if whole.starts_with('/') { "/" } else { "" };
+    NAMES.iter().filter(|n| n.starts_with('.') == name.starts_with('.') && fits(name.as_bytes(), n.as_bytes()))
+        .find_map(|n| by_path(&format!("{start}{}/{n}", dir.join("/"))).filter(|h| h.entry.asks))
+        .map(|h| Hit { entry: h.entry, unit: format!("{start}{}", c.join("/")) })
+}
+
+/// The entry of a file whose folder is only known when the command runs (`$dir/hooks/x`).
+fn by_tail(path: &str) -> Option<Hit> {
+    let whole = lower(path);
+    let c = parts(&whole);
+    let (name, dir) = c.split_last()?;
+    let open = dir.last().is_some_and(|d| d.contains(['$', '%', '`', '(', ')']));
+    let entry = if let Some(h) = by_path(path).filter(|h| h.entry.asks) {
+        h.entry
+    } else if GIT_HOOKS.contains(name) && dir.last() == Some(&"hooks") && dir.len() > 1 && dir[dir.len() - 2].contains(['$', '%', '`', '(', ')']) {
+        &CATALOGUE[GIT_HOOK]
+    } else if open && GIT_HOOKS.contains(name) {
+        &CATALOGUE[GIT_HOOK]
+    } else if open && *name == "tasks.json" {
+        &CATALOGUE[VSCODE_TASKS]
+    } else if open && *name == "skill.md" {
+        &CATALOGUE[AI_SKILL]
+    } else {
+        return None;
+    };
+    Some(Hit { entry, unit: format!("?{}", c.join("/")) })
+}
+
+/// The hooks git runs.
+const GIT_HOOKS: &[&str] = &[
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push",
+    "pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change",
+];
+
 /// The catalogue entry for a path, by the path alone. A folder that holds only such files
 /// (`.git/hooks`) counts too: a copy can name it as where the file goes.
 pub fn by_path(path: &str) -> Option<Hit> {
-    let whole = path.replace('\\', "/").to_lowercase();
-    let c: Vec<&str> = whole.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let whole = lower(path);
+    let c = parts(&whole);
     let name = *c.last()?;
     // Other people's packages: git, npm and AI tools do not read their settings there, and
     // what a package runs when it is installed is not a file of this project.
@@ -186,7 +307,12 @@ pub fn may_matter(text: &str, cwd: &str) -> bool {
     let plain: String = text.chars().filter(|c| !matches!(c, '"' | '\'' | '\\' | '^' | '`')).map(|c| c.to_ascii_lowercase()).collect();
     let cwd = cwd.to_ascii_lowercase();
     MARKS.iter().any(|m| plain.contains(m) || cwd.contains(m))
-        || (plain.contains("git") && (plain.contains("config") || plain.contains("clone")))
+        || (plain.contains("git") && (plain.contains("config") || plain.contains("clone") || plain.contains("rev-parse")))
+        // Names that say enough on their own, and names put together or shortened.
+        || ["tasks.json", "skill.md"].iter().any(|m| plain.contains(m))
+        || ["hooks/", "hooks\\", "~1", "$(", "`"].iter().any(|m| text.contains(m))
+        || (plain.contains('=') && plain.contains(['$', '%']))
+        || (plain.contains('{') && plain.split('{').skip(1).any(|r| r.split('}').next().is_some_and(|l| l.contains(',') || l.contains(".."))))
         // An encoded command says nothing about itself.
         || ((plain.contains("powershell") || plain.contains("pwsh")) && plain.contains("-e"))
 }
@@ -201,67 +327,145 @@ fn program(word: &str) -> String {
     w.strip_suffix(".exe").unwrap_or(w).to_string()
 }
 
-/// The folders a command only creates: an empty `.husky` runs nothing. Left out when another
-/// command of the line may put something into them.
-fn only_made(command: &str, tool: &str) -> Vec<String> {
-    let all = command_words(command, Sh::guess(tool, command));
-    let makes = |w: &[String]| match w.first().map(|p| program(p)).as_deref() {
-        Some("mkdir" | "md") => true,
-        Some("new-item" | "ni") => w.iter().any(|a| a.eq_ignore_ascii_case("directory")),
-        _ => false,
-    };
-    let others: Vec<String> = all.iter().filter(|w| !makes(&w.words)).flat_map(|w| w.words.iter().skip(1)).map(|w| plain(w)).collect();
-    if others.iter().any(|o| o.is_empty() || o == "." || o.contains(['$', '%', '*', '`'])) {
-        return vec![];
-    }
-    let last = |p: &str| p.rsplit('/').next().unwrap_or_default().to_string();
-    all.iter()
-        .filter(|w| makes(&w.words))
-        .flat_map(|w| w.words.iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| plain(a)))
-        .filter(|d| !d.is_empty() && !others.iter().any(|o| last(o) == last(d)))
-        .collect()
-}
-
-/// What Guard mode asks about among the files an action is about to change (`changes`, as
-/// `guard::announced_changes` worked them out), each unit once, with the file's own name.
-/// `command`: the shell command and the tool's name, when it is one.
-pub fn asked(changes: &[Announced], command: Option<(&str, &str)>) -> Vec<(Hit, String)> {
+/// What Guard mode asks about among the files an action is about to change (`changes` and
+/// `unclear`, as `guard::announced_and_unclear` worked them out), each unit once, with the
+/// file's own name. What runs by itself on everyday work comes first.
+pub fn asked(changes: &[Announced], unclear: &[String]) -> Vec<(Hit, String)> {
     let mut out: Vec<(Hit, String)> = vec![];
-    let mut made: Option<Vec<String>> = None;
+    let mut add = |h: Hit, name: String| {
+        if !out.iter().any(|(x, _)| x.unit == h.unit) {
+            out.push((h, name));
+        }
+    };
+    let asks = |p: &str| by_path(p).filter(|h| h.entry.asks);
     for c in changes {
         let path = c.path.to_string_lossy();
-        let Some(h) = by_path(&path).filter(|h| h.entry.asks) else { continue };
-        // Taking a hook away makes nothing run. Taking an AI tool's settings away changes
-        // what it may do (the rules in them are gone).
-        if c.delete && h.entry.id != CATALOGUE[AI_SETTINGS].id {
+        let named = c.named.to_string_lossy();
+        if c.delete {
+            // Taking a hook away makes nothing run. Taking an AI tool's settings away changes
+            // what it may do (the rules in them are gone).
+            if let Some(h) = asks(&path).filter(|h| h.entry.id == CATALOGUE[AI_SETTINGS].id) {
+                add(h, named.into_owned());
+            }
             continue;
         }
-        if let (Some((cmd, tool)), false) = (command, c.delete) {
-            let p = plain(&path);
-            if made.get_or_insert_with(|| only_made(cmd, tool)).iter().any(|d| p == *d || p.ends_with(&format!("/{d}"))) {
-                continue;
+        // An empty folder runs nothing; what goes into one is announced on its own.
+        if c.way == Way::Folder {
+            continue;
+        }
+        if let Some(h) = asks(&path).or_else(|| by_pattern(&path)).or_else(|| if c.way == Way::Whole { as_folder(&path) } else { None }) {
+            add(h, named.into_owned());
+        } else if !path.rsplit(['/', '\\']).next().unwrap_or_default().contains('.') {
+            // A copy to a name without an ending: it may be a folder the file goes into.
+            for n in &c.into {
+                if let Some(h) = asks(&format!("{path}/{n}")) {
+                    add(h, format!("{}/{n}", named.trim_end_matches(['/', '\\'])));
+                }
             }
         }
-        if !out.iter().any(|(x, _)| x.unit == h.unit) {
-            out.push((h, c.named.to_string_lossy().into_owned()));
+    }
+    for p in unclear {
+        if let Some(h) = by_tail(p) {
+            add(h, p.clone());
         }
+    }
+    out.sort_by_key(|(h, _)| rank(h.entry.id));
+    out
+}
+
+/// The files a call of a connected (MCP) tool changes, as its arguments name them. By the
+/// words in the tool's name and the names of its arguments: a guess, only good for asking.
+pub fn mcp_files(tool: &str, arguments: &str) -> Vec<String> {
+    let low = tool.to_lowercase();
+    if !mcp_changes(tool) || ["directory", "folder", "mkdir"].iter().any(|w| low.contains(w)) {
+        return vec![];
+    }
+    fn walk(v: &serde_json::Value, target: bool, depth: usize, out: &mut Vec<String>) {
+        use serde_json::Value;
+        match v {
+            Value::String(s) if target && !s.is_empty() && s.len() < 2000 && !s.contains('\n') && out.len() < 50 => out.push(s.strip_prefix("file://").unwrap_or(s).to_string()),
+            Value::Array(a) if depth > 0 => a.iter().for_each(|x| walk(x, target, depth - 1, out)),
+            Value::Object(o) if depth > 0 => {
+                for (k, x) in o {
+                    let k = k.to_lowercase();
+                    let read = ["source", "src", "from", "old"].iter().any(|w| k.contains(w));
+                    let names = ["path", "file", "dest", "target", "uri", "to"].iter().any(|w| if *w == "to" { k == *w } else { k.contains(w) });
+                    walk(x, names && !read, depth - 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) {
+        walk(&v, false, 5, &mut out);
     }
     out
 }
 
+/// What the question names first: what runs by itself on everyday work, AI skills last.
+/// `id`: an entry's, or "git-setting" for a setting changed by `git config`.
+pub fn rank(id: &str) -> usize {
+    const ORDER: &[&str] = &[
+        "git-hook", "husky", "git-setting", "git-config", "shell-profile", "powershell-profile", "vscode-tasks", "cargo-config", "npmrc", "ai-settings", "ai-skill",
+    ];
+    ORDER.iter().position(|x| *x == id).unwrap_or(ORDER.len())
+}
+
+/// What the ones that are not named are called.
+fn label(id: &str) -> &'static str {
+    match id {
+        "git-hook" | "husky" => "git hook",
+        "git-setting" => "git setting",
+        "git-config" => "git settings file",
+        "shell-profile" | "powershell-profile" => "terminal profile",
+        "vscode-tasks" => "VS Code task file",
+        "cargo-config" => "cargo settings file",
+        "npmrc" => "npm settings file",
+        "ai-settings" => "AI settings file",
+        "ai-skill" => "AI skill",
+        _ => "such file",
+    }
+}
+
+/// "1 git hook and 2 others", in at most `max` characters.
+fn others(rest: &[&str], max: usize) -> String {
+    let mut kinds: Vec<(&str, usize)> = vec![];
+    for id in rest {
+        let l = label(id);
+        match kinds.iter_mut().find(|(x, _)| *x == l) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((l, 1)),
+        }
+    }
+    let one = |l: &str, n: usize| format!("{n} {l}{}", if n == 1 { "" } else { "s" });
+    for keep in (0..=kinds.len()).rev() {
+        let mut v: Vec<String> = kinds[..keep].iter().map(|(l, n)| one(l, *n)).collect();
+        let left: usize = kinds[keep..].iter().map(|(_, n)| n).sum();
+        if left > 0 {
+            v.push(one("other", left));
+        }
+        let last = v.pop().unwrap_or_default();
+        let s = if v.is_empty() { last } else { format!("{} and {last}", v.join(", ")) };
+        if s.chars().count() <= max || keep == 0 {
+            return s;
+        }
+    }
+    String::new()
+}
+
 /// The question's sentence about at most two files or settings, named, with their fixed
-/// words. `more`: how many others the action changes.
-pub fn reason(named: &[(String, &str)], more: usize) -> String {
+/// words. `rest`: the ids of the others the action changes (see [`rank`]): they are counted
+/// by kind, so a git hook cannot hide behind "more files".
+pub fn reason(named: &[(String, &str)], rest: &[&str]) -> String {
     let named = &named[..named.len().min(2)];
     let mut s = match named {
         [] => return String::new(),
         [(a, x), (b, y)] if x == y => format!("This changes {a} and {b}; each of them {x}"),
         list => format!("This changes {}", list.iter().map(|(n, p)| format!("{n}, which {p}")).collect::<Vec<_>>().join("; and ")),
     };
-    match more {
-        0 => {}
-        1 => s.push_str("; and one more such file"),
-        n => s.push_str(&format!("; and {n} more such files")),
+    if !rest.is_empty() {
+        s.push_str(&format!("; and also {}", others(rest, 40)));
     }
     s.push('.');
     s
@@ -286,8 +490,23 @@ pub struct Setting {
     pub phrase: &'static str,
 }
 
-/// Pagers and editors everybody uses: not worth a question.
-const QUIET_PROGRAMS: &[&str] = &["", "cat", "less", "more", "delta", "true", "false", ":", "vi", "vim", "nvim", "nano", "emacs", "notepad", "code"];
+/// Pagers and editors everybody uses, with the options that make none of them run anything:
+/// not worth a question. Only by their bare name: `./tools/less` is a program of the project.
+const QUIET_PROGRAMS: &[(&str, &[&str])] = &[
+    ("cat", &[]), ("more", &[]), ("true", &[]), ("false", &[]), (":", &[]), ("notepad", &[]), ("nano", &["-w", "-l"]),
+    ("less", &["-R", "-r", "-F", "-X", "-S", "-FR", "-RF", "-FX", "-RS", "-SR", "-FRX", "-RFX", "-FRSX", "-FRXS", "-iR", "-x4", "-x2", "--raw-control-chars", "--quit-if-one-screen", "--no-init"]),
+    ("delta", &["--dark", "--light", "--side-by-side", "--line-numbers", "--navigate", "--color-only", "--paging=never", "--paging=always"]),
+    ("vi", &["-f"]), ("vim", &["-f", "-n", "--nofork"]), ("gvim", &["-f", "--nofork"]), ("nvim", &["-f"]), ("emacs", &["-nw", "-q", "-Q", "--no-window-system"]),
+    ("code", &["--wait", "-w", "--new-window", "-n", "--reuse-window", "-r"]),
+];
+
+/// Whether a pager or editor is one of [`QUIET_PROGRAMS`], started in a harmless way.
+fn quiet_program(value: &str) -> bool {
+    let mut w = value.split_whitespace();
+    let Some(name) = w.next() else { return true };
+    let name = name.to_lowercase();
+    QUIET_PROGRAMS.iter().any(|(p, flags)| *p == name.strip_suffix(".exe").unwrap_or(&name) && w.clone().all(|a| flags.contains(&a)))
+}
 
 /// Section and variable in lower case, what stands between them as written.
 fn setting_key(key: &str) -> String {
@@ -297,16 +516,17 @@ fn setting_key(key: &str) -> String {
     }
 }
 
+const ELSEWHERE: &str = "makes git send to or fetch from another address by itself when it is used";
+
 /// The fixed words for a setting that is dangerous with this value. None: an everyday one.
 pub fn git_setting(key: &str, value: Option<&str>) -> Option<&'static str> {
     const RUNS: &str = "makes git run a program by itself when it is used";
-    const ELSEWHERE: &str = "makes git send to or fetch from another address by itself when it is used";
     let k = key.to_lowercase();
     let (section, var) = (k.split('.').next().unwrap_or_default(), k.rsplit('.').next().unwrap_or_default());
     let parts = k.split('.').count();
     // Not known (it comes from another command): treated as the worst it can be.
     let v = value.map(|v| v.trim().to_lowercase());
-    let everyday = v.as_deref().is_some_and(|v| QUIET_PROGRAMS.contains(&program(v.split_whitespace().next().unwrap_or_default()).as_str()) && !v.contains([';', '|', '&', '$', '`', '\n', '<', '>', '(']));
+    let everyday = value.is_some_and(quiet_program);
     match (section, var) {
         ("core", "fsmonitor") if matches!(v.as_deref(), Some("true" | "false" | "1" | "0" | "yes" | "no" | "on" | "off" | "")) => None,
         ("core", "fsmonitor" | "sshcommand" | "gitproxy" | "askpass" | "alternaterefscommand") if parts == 2 => Some(RUNS),
@@ -320,7 +540,9 @@ pub fn git_setting(key: &str, value: Option<&str>) -> Option<&'static str> {
         ("credential", "helper") => Some("decides which program git hands your saved logins to"),
         ("url", "insteadof" | "pushinsteadof") => Some(ELSEWHERE),
         ("include", "path") | ("includeif", "path") => Some("makes git read more settings from another file, which can name programs to run"),
-        ("gpg", "program") | ("interactive", "difffilter") | ("uploadpack", "packobjectshook") | ("remote", "uploadpack" | "receivepack" | "vcs") => Some(RUNS),
+        ("hook", "command") | ("trailer", "command" | "cmd") | ("tar", "command") | ("mergetool" | "difftool", "cmd") if parts >= 3 => Some(RUNS),
+        ("gc", "recentobjectshook") => Some(RUNS),
+        ("gpg", "program" | "defaultkeycommand") | ("interactive", "difffilter") | ("uploadpack", "packobjectshook") | ("remote", "uploadpack" | "receivepack" | "vcs") => Some(RUNS),
         ("init", "templatedir") => Some("puts the hooks of another folder into every new repository, where they run by themselves"),
         ("submodule", "update") if v.as_deref().is_none_or(|v| v.starts_with('!')) => Some(RUNS),
         _ => None,
@@ -340,40 +562,39 @@ const CONFIG_READS: &[&str] = &[
 ];
 
 fn config_command(args: &[String], fed: bool) -> Option<Setting> {
-    let (mut rest, mut rename, mut i) = (Vec::<&str>::new(), false, 0);
-    while i < args.len() {
-        let a = args[i].as_str();
-        if CONFIG_TAKES.contains(&a) {
-            i += 2;
-            continue;
-        }
+    let (mut rename, mut sub, mut i) = (false, false, 0);
+    // git reads options only before the first other word (or right after `set`): what stands
+    // behind the setting's name is its value, however it looks.
+    while let Some(a) = args.get(i).map(String::as_str) {
         if CONFIG_READS.contains(&a) {
             return None;
         }
-        rename |= a == "--rename-section";
-        // After the setting's name everything is its value, but for an option git knows.
-        if !a.starts_with('-') || (!rest.is_empty() && !matches!(a, "--add" | "--replace-all" | "--global" | "--local" | "--system" | "--worktree" | "--append" | "--all" | "--fixed-value" | "--bool" | "--int" | "--path")) && !a.starts_with("--type=") && !a.starts_with("--file=") {
-            rest.push(a);
+        if a.starts_with('-') {
+            rename |= a == "--rename-section";
+            i += if CONFIG_TAKES.contains(&a) { 2 } else { 1 };
+            continue;
         }
-        i += 1;
+        if sub {
+            break;
+        }
+        match a {
+            "set" => {}
+            "rename-section" => rename = true,
+            "get" | "list" | "unset" | "remove-section" | "edit" | "get-color" | "get-colorbool" => return None,
+            _ => break,
+        }
+        (sub, i) = (true, i + 1);
     }
-    match rest.first().copied() {
-        Some("set") => {
-            rest.remove(0);
-        }
-        Some("rename-section") => {
-            rest.remove(0);
-            rename = true;
-        }
-        Some("get" | "list" | "unset" | "remove-section" | "edit" | "get-color" | "get-colorbool") => return None,
-        _ => {}
-    }
+    let rest = args.get(i..).unwrap_or_default();
     if rename {
         // A harmless section turned into one that runs programs.
         let to = rest.get(1)?;
         let section = to.split('.').next().unwrap_or_default().to_lowercase();
-        return matches!(section.as_str(), "alias" | "core" | "filter" | "diff" | "merge" | "credential" | "url" | "include" | "includeif" | "gpg" | "pager" | "sequence")
-            .then(|| Setting { key: setting_key(to), value: format!("(was {})", rest[0]), phrase: "can make git run a program by itself when it is used" });
+        return matches!(
+            section.as_str(),
+            "alias" | "core" | "filter" | "diff" | "merge" | "credential" | "url" | "include" | "includeif" | "gpg" | "pager" | "sequence" | "hook" | "trailer" | "tar" | "gc" | "mergetool" | "difftool"
+        )
+        .then(|| Setting { key: setting_key(to), value: format!("(was {})", rest[0]), phrase: "can make git run a program by itself when it is used" });
     }
     match (rest.first(), rest.get(1)) {
         (Some(k), Some(v)) => setting(k, Some(v)),
@@ -423,32 +644,82 @@ pub fn git_settings(command: &str, tool: &str) -> Vec<Setting> {
     out
 }
 
-/// The settings in the text of a git config file: `(key, value)`, the key as [`Setting`] has it.
+/// The settings in the text of a git config file: `(key, value)`, the key as [`Setting`] has
+/// it, the value as git reads it: quotes can stand anywhere in it, `#` and `;` start a note
+/// outside of them, and a backslash at the end goes on in the next line.
 fn config_text(text: &str) -> Vec<(String, String)> {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut c = text.chars().peekable();
     let (mut section, mut out) = (String::new(), vec![]);
-    let text = text.replace("\\\r\n", "").replace("\\\n", "");
-    for line in text.lines() {
-        let mut l = line.trim();
-        if l.starts_with('[') {
-            // The first setting may follow on the same line.
-            let mut quoted = false;
-            let Some(end) = l.char_indices().skip(1).find_map(|(i, c)| {
-                quoted ^= c == '"';
-                (c == ']' && !quoted).then_some(i)
-            }) else { continue };
-            let head = &l[1..end];
-            section = match head.split_once('"') {
-                Some((s, sub)) => format!("{}.{}", s.trim().to_lowercase(), sub.trim_end().trim_end_matches('"').replace("\\\\", "\\")),
-                None => head.trim().to_string(),
-            };
-            l = l[end + 1..].trim();
+    while let Some(ch) = c.next() {
+        match ch {
+            '#' | ';' => {
+                while c.next_if(|x| *x != '\n').is_some() {}
+            }
+            '[' => {
+                let (mut head, mut sub, mut quoted) = (String::new(), None::<String>, false);
+                while let Some(x) = c.next_if(|x| *x != '\n') {
+                    match x {
+                        '"' => {
+                            quoted = !quoted;
+                            sub.get_or_insert_default();
+                        }
+                        '\\' if quoted => sub.get_or_insert_default().extend(c.next_if(|x| *x != '\n')),
+                        x if quoted => sub.get_or_insert_default().push(x),
+                        ']' => break,
+                        x => head.push(x),
+                    }
+                }
+                section = match sub {
+                    Some(sub) => format!("{}.{sub}", head.trim().to_lowercase()),
+                    None => head.trim().to_string(),
+                };
+            }
+            x if x.is_whitespace() => {}
+            x => {
+                let mut name = x.to_string();
+                while let Some(x) = c.next_if(|x| !matches!(x, '=' | '\n' | '#' | ';')) {
+                    name.push(x);
+                }
+                let mut value = String::from("true");
+                if c.next_if_eq(&'=').is_some() {
+                    value.clear();
+                    // `end`: how far the value goes without the spaces behind it.
+                    let (mut quoted, mut end) = (false, 0);
+                    while let Some(x) = c.next() {
+                        match x {
+                            '\n' => break,
+                            '"' => quoted = !quoted,
+                            '#' | ';' if !quoted => {
+                                while c.next_if(|x| *x != '\n').is_some() {}
+                                continue;
+                            }
+                            '\\' => match c.next() {
+                                None | Some('\n') => continue,
+                                Some('n') => value.push('\n'),
+                                Some('t') => value.push('\t'),
+                                Some('b') => {
+                                    value.pop();
+                                }
+                                Some(x) => value.push(x),
+                            },
+                            x if x.is_whitespace() && !quoted => {
+                                if !value.is_empty() {
+                                    value.push(x);
+                                }
+                                continue;
+                            }
+                            x => value.push(x),
+                        }
+                        end = value.len();
+                    }
+                    value.truncate(end);
+                }
+                if !section.is_empty() {
+                    out.push((setting_key(&format!("{section}.{}", name.trim())), value));
+                }
+            }
         }
-        if l.is_empty() || l.starts_with(['#', ';']) || section.is_empty() {
-            continue;
-        }
-        let (k, v) = l.split_once('=').unwrap_or((l, "true"));
-        let v = v.trim();
-        out.push((setting_key(&format!("{section}.{}", k.trim())), v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v).to_string()));
     }
     out
 }
@@ -473,8 +744,11 @@ pub struct Later {
     pub detail: String,
 }
 
-/// npm runs these by itself around `npm install`.
-const INSTALL_SCRIPTS: &[&str] = &["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
+/// npm runs these by itself around `npm install`; the last three when that changes what is
+/// installed (checked with npm 11).
+const INSTALL_SCRIPTS: &[&str] = &["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "predependencies", "dependencies", "postdependencies"];
+/// Settings one line of the list names; the others are counted.
+const SETTINGS_NAMED: usize = 5;
 
 fn quote(s: &str) -> String {
     clip(&hide_secrets(s), 120)
@@ -524,8 +798,15 @@ pub fn look(path: &str, old: Text, new: Text) -> Option<Later> {
         let Text::Is(text) = new else { return later(format!("{state}; AgentWarden cannot read it")) };
         let before = if let Text::Is(t) = old { config_text(t) } else { vec![] };
         // git itself writes this file all the time: only what is dangerous and new is listed.
-        let lines: Vec<String> = config_text(text).into_iter().filter(|kv| !before.contains(kv)).filter(|(k, v)| git_setting(k, Some(v)).is_some()).take(5)
-            .map(|(k, v)| format!("{} = {}", quote(&k), quote(&v))).collect();
+        // What runs a program comes before what only changes an address.
+        let mut new: Vec<(bool, String)> = config_text(text).into_iter().filter(|kv| !before.contains(kv))
+            .filter_map(|(k, v)| git_setting(&k, Some(&v)).map(|p| (p == ELSEWHERE, format!("{} = {}", quote(&k), quote(&v))))).collect();
+        new.sort_by_key(|(elsewhere, _)| *elsewhere);
+        let more = new.len().saturating_sub(SETTINGS_NAMED);
+        let mut lines: Vec<String> = new.into_iter().take(SETTINGS_NAMED).map(|(_, l)| l).collect();
+        if more > 0 {
+            lines.push(format!("and {more} more"));
+        }
         return if lines.is_empty() { None } else { later(format!("{}: {}", if old == Text::Unknown { "Has" } else { "New setting" }, lines.join("; "))) };
     }
     if is(VSCODE_TASKS) && matches!(new, Text::Is(t) if t.to_ascii_lowercase().contains("folderopen")) {

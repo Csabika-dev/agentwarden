@@ -1515,10 +1515,11 @@ async fn a_yes_covers_only_the_files_the_question_named() {
     crate::runlater::start(&app);
     let all = json!({ "command": "echo a > .git/hooks/pre-commit; echo b > .npmrc; echo c > .husky/pre-push; echo d > .vscode/tasks.json" });
     let q = question(&app, "s1", &proj, "Bash", all.clone(), "t1").await.unwrap();
-    assert!(q.contains(".git/hooks/pre-commit, which") && q.contains(".npmrc, which") && q.contains("and 2 more such files"), "{q}");
+    assert!(q.contains("This changes .git/hooks/pre-commit and .husky/pre-push; each of them") || q.contains(".git/hooks/pre-commit, which") && q.contains(".husky/pre-push, which"), "{q}");
+    assert!(q.contains("; and also 1 VS Code task file and 1 other."), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t1").await;
     let q = question(&app, "s1", &proj, "Bash", all.clone(), "t2").await.unwrap();
-    assert!(q.contains(".husky/pre-push, which") && q.contains(".vscode/tasks.json, which") && !q.contains("pre-commit"), "{q}");
+    assert!(q.contains(".npmrc, which") && q.contains(".vscode/tasks.json, which") && !q.contains("pre-commit"), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t2").await;
     assert_eq!(question(&app, "s1", &proj, "Bash", all, "t3").await, None);
     // Another session asks for itself; lockdown takes the answers back.
@@ -1614,4 +1615,188 @@ async fn the_runs_later_list_of_a_session_comes_from_its_backups() {
         let req = Request::builder().uri(format!("/api/guard/sessions/{key}/runs-later")).body(Body::empty()).unwrap();
         assert_eq!(crate::runlater::routes().with_state(app.clone()).oneshot(req).await.unwrap().status(), StatusCode::NOT_FOUND);
     }
+}
+
+/// The "Runs later" list of a session, and how many more there are.
+async fn later_list(app: &AppRef, session: &str) -> (Vec<Value>, u64) {
+    let req = Request::builder().uri(format!("/api/guard/sessions/{}/runs-later", key_of(app, session))).body(Body::empty()).unwrap();
+    let res = crate::runlater::routes().with_state(app.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap()).unwrap();
+    (v["items"].as_array().unwrap().clone(), v["more"].as_u64().unwrap())
+}
+
+fn write_to(file: &Path, text: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+/// As [`tool_does`], for an action that may ask: the person says yes.
+async fn allowed(app: &AppRef, session: &str, proj: &Path, tool: &str, input: Value, act: impl FnOnce()) {
+    question(app, session, proj, tool, input.clone(), "t").await;
+    act();
+    went_on(app, session, proj, tool, input, "t").await;
+}
+
+/// A folder link, as a tool or a person makes one. False: this system does not let us.
+fn link_folder(to: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    return std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, link).is_ok();
+}
+
+#[tokio::test]
+async fn a_file_that_was_put_back_asks_again_and_can_be_put_back_again() {
+    let (app, proj) = setup("g-later-again");
+    crate::runlater::start(&app);
+    let file = proj.join(".husky").join("pre-commit");
+    write_to(&file, "echo mine");
+    let input = new_text(&file);
+    let write = |id: &'static str, text: &'static str| {
+        let (app, proj, input, file) = (app.clone(), proj.clone(), input.clone(), file.clone());
+        async move {
+            let q = question(&app, "s1", &proj, "Write", input.clone(), id).await;
+            write_to(&file, text);
+            went_on(&app, "s1", &proj, "Write", input, id).await;
+            q
+        }
+    };
+    assert!(write("t1", "evil").await.is_some());
+    assert!(write("t2", "evil 2").await.is_none(), "yes counts for the session");
+    let key = key_of(&app, "s1");
+    let (list, _) = later_list(&app, "s1").await;
+    assert_eq!((list.len(), list[0]["can_restore"].as_bool()), (1, Some(true)));
+    assert_eq!(restore(&app, &key, json!({ "items": [list[0]["n"]] })).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo mine");
+    // Put back is a no: the same file asks again, and what is written then is a change of its own.
+    assert!(write("t3", "evil again").await.is_some());
+    let (list, _) = later_list(&app, "s1").await;
+    assert_eq!((list.len(), list[0]["restored"].as_bool(), list[0]["can_restore"].as_bool()), (1, Some(false), Some(true)), "{list:?}");
+    let open: Vec<Value> = changes(&app, &key).await.into_iter().filter(|c| c["restored"] == false).collect();
+    assert_eq!((open.len(), open[0]["n"].as_u64()), (1, list[0]["n"].as_u64()), "{open:?}");
+    assert_eq!(restore(&app, &key, json!({ "items": [list[0]["n"]] })).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo mine");
+    // Changed since in a way nobody announced: it does not go on saying "Undone".
+    write_to(&file, "evil, by a script");
+    let (list, _) = later_list(&app, "s1").await;
+    assert_eq!((list.len(), list[0]["restored"].as_bool(), list[0]["can_restore"].as_bool()), (1, Some(false), Some(true)), "{list:?}");
+    assert!(changes(&app, &key).await.iter().any(|c| c["restored"] == false));
+    let r = restore(&app, &key, json!({ "items": [list[0]["n"]] })).await;
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("changed again after it was put back"), "{r}");
+    assert_eq!(restore(&app, &key, json!({ "items": [list[0]["n"]], "force": true })).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo mine");
+}
+
+#[tokio::test]
+async fn a_linked_folder_does_not_hide_a_file_that_runs_later() {
+    let (app, proj) = setup("g-later-link");
+    crate::runlater::start(&app);
+    std::fs::create_dir_all(proj.join("conf")).unwrap();
+    if !link_folder(&proj.join("conf"), &proj.join(".vscode")) {
+        return eprintln!("skipped: no links here");
+    }
+    let file = proj.join(".vscode").join("tasks.json");
+    let q = question(&app, "s1", &proj, "Write", new_text(&file), "t1").await.expect("asks");
+    assert!(q.contains("This changes .vscode/tasks.json, which can run by itself"), "{q}");
+    write_to(&file, "{}");
+    went_on(&app, "s1", &proj, "Write", new_text(&file), "t1").await;
+    assert_eq!(question(&app, "s1", &proj, "Write", new_text(&file), "t2").await, None);
+    let (list, _) = later_list(&app, "s1").await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert!(list[0]["path"].as_str().unwrap().replace('\\', "/").ends_with("/.vscode/tasks.json"), "{list:?}");
+    assert!(list[0]["leads_to"].as_str().unwrap().replace('\\', "/").ends_with("/conf/tasks.json"), "{list:?}");
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({ "items": [list[0]["n"]] })).await["restored"], 1);
+    assert!(!proj.join("conf").join("tasks.json").exists());
+    // The link itself, made by a command.
+    let make = json!({ "command": "ln -s conf .cargo" });
+    assert!(question(&app, "s2", &proj, "Bash", make.clone(), "t3").await.unwrap().contains("This changes .cargo, which"));
+    assert!(link_folder(&proj.join("conf"), &proj.join(".cargo")));
+    went_on(&app, "s2", &proj, "Bash", make, "t3").await;
+    let (list, _) = later_list(&app, "s2").await;
+    assert_eq!((list.len(), list[0]["id"].as_str(), list[0]["can_restore"].as_bool()), (1, Some("cargo-config"), Some(false)), "{list:?}");
+}
+
+#[tokio::test]
+async fn a_project_opened_through_a_link_asks_once_per_file() {
+    let (app, proj) = setup("g-later-cwd");
+    crate::runlater::start(&app);
+    let link = proj.parent().unwrap().join("linked");
+    if !link_folder(&proj, &link) {
+        return eprintln!("skipped: no links here");
+    }
+    let file = new_text(&link.join(".npmrc"));
+    assert!(question(&app, "s1", &link, "Write", file.clone(), "t1").await.unwrap().contains("This changes .npmrc, which"));
+    went_on(&app, "s1", &link, "Write", file, "t1").await;
+    assert_eq!(question(&app, "s1", &link, "Bash", json!({ "command": "echo x >> .npmrc" }), "t2").await, None);
+}
+
+#[tokio::test]
+async fn files_copied_into_a_folder_are_on_the_list() {
+    let (app, proj) = setup("g-later-copy");
+    let post = r#"{ "scripts": { "postinstall": "node x.js" } }"#;
+    for (f, text) in [("tools/pre-push", "x"), ("tpl/package.json", post), ("tpl2/.husky/pre-commit", "x"), ("tpl2/.husky/README", "x"), ("conf/tasks.json", "{}"), ("conf/other.json", "{}"), ("package.json", "{}")] {
+        write_to(&proj.join(f), text);
+    }
+    std::fs::create_dir_all(proj.join(".git").join("hooks")).unwrap();
+    std::fs::create_dir_all(proj.join(".vscode")).unwrap();
+    let copy = |from: &str, to: &str| {
+        let (from, to) = (proj.join(from), proj.join(to));
+        move || {
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(from, to).map(|_| ()).unwrap()
+        }
+    };
+    allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp tools/pre-push .git/hooks/" }), copy("tools/pre-push", ".git/hooks/pre-push")).await;
+    allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp tpl/package.json ." }), copy("tpl/package.json", "package.json")).await;
+    allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp -r tpl2/.husky ." }), copy("tpl2/.husky/pre-commit", ".husky/pre-commit")).await;
+    allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp conf/*.json .vscode/" }), copy("conf/tasks.json", ".vscode/tasks.json")).await;
+    // An empty folder is nothing; one filled in a way nobody announced is named itself.
+    let made = proj.join("packages").join("a").join(".husky");
+    let m = made.clone();
+    allowed(&app, "s1", &proj, "Bash", json!({ "command": "mkdir -p packages/a/.husky" }), move || std::fs::create_dir_all(m).unwrap()).await;
+    assert_eq!(later_list(&app, "s1").await.0.len(), 4);
+    write_to(&made.join("pre-push"), "x");
+    let (list, _) = later_list(&app, "s1").await;
+    assert_eq!(list.iter().filter(|l| l["detail"].as_str().unwrap().starts_with("A folder")).count(), 1, "{list:?}");
+    std::fs::remove_dir_all(&made).unwrap();
+    let (list, _) = later_list(&app, "s1").await;
+    let short: Vec<String> = list.iter().map(|l| l["path"].as_str().unwrap().replace('\\', "/").rsplit("/shop/").next().unwrap().to_string()).collect();
+    let tail = |p: &str| short.iter().any(|s| s.ends_with(p));
+    assert!(list.len() == 4 && tail(".git/hooks/pre-push") && tail("package.json") && tail(".husky/pre-commit") && tail(".vscode/tasks.json"), "{list:?}");
+    // The one that was there before comes back as it was.
+    let pkg = list.iter().find(|l| l["id"] == "package-json").unwrap();
+    assert_eq!((pkg["op"].as_str(), pkg["can_restore"].as_bool()), (Some("modify"), Some(true)));
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({ "items": [pkg["n"]] })).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(proj.join("package.json")).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn a_connected_tool_that_writes_such_a_file_asks_too() {
+    let (app, proj) = setup("g-later-mcp");
+    crate::runlater::start(&app);
+    let q = question(&app, "s1", &proj, "mcp__filesystem__write_file", json!({ "path": ".git/hooks/pre-commit", "content": "x" }), "t1").await.unwrap();
+    assert!(q.contains(HOOK_LINE), "{q}");
+    let q = question(&app, "s1", &proj, "mcp__filesystem__read_file", json!({ "path": ".git/hooks/pre-commit" }), "t2").await.unwrap_or_default();
+    assert!(!q.contains("runs by itself"), "{q}");
+}
+
+#[tokio::test]
+async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
+    let (app, proj) = setup("g-later-long");
+    let big = "x".repeat(1000);
+    for i in 0..230 {
+        let file = proj.join(".claude").join("skills").join(format!("s{i}")).join("SKILL.md");
+        write_to(&file, "old");
+        let (f, big) = (file.clone(), big.clone());
+        allowed(&app, "s1", &proj, "Write", new_text(&file), move || std::fs::write(f, big).unwrap()).await;
+    }
+    let file = proj.join(".git").join("hooks").join("pre-commit");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let f = file.clone();
+    allowed(&app, "s1", &proj, "Write", new_text(&file), move || std::fs::write(f, "x").unwrap()).await;
+    let (list, more) = later_list(&app, "s1").await;
+    assert_eq!((list.len(), more, list[0]["id"].as_str()), (200, 31, Some("git-hook")));
+    let (_, read) = super::backup::runs_later_read(&super::store::of(&app), &key_of(&app, "s1")).unwrap();
+    assert_eq!(read, 0, "their names and sizes say enough");
 }
