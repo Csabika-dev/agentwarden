@@ -99,10 +99,19 @@ mod imp {
             return Probe { seatbelt: Err(format!("{SANDBOX_EXEC} is missing on this Mac")), membership: false };
         }
         let base = std::env::temp_dir().join(format!("agentwarden-probe-{}-{}", std::process::id(), random_hex(4)));
-        let (r, w) = (base.join("r"), base.join("w"));
-        if std::fs::create_dir_all(&r).and_then(|_| std::fs::create_dir_all(&w)).is_err() {
+        let Some((spec, nonce)) = probe_spec(&base) else {
             return Probe { seatbelt: Err("could not create a temporary folder for the Seatbelt check".into()), membership: false };
-        }
+        };
+        let res = probe_with(&spec, &nonce);
+        let _ = std::fs::remove_dir_all(&base);
+        res
+    }
+
+    /// The profile the start-up check runs under, with its folders made below `base`, and
+    /// the marker it carries. None: the folders could not be made.
+    pub(crate) fn probe_spec(base: &Path) -> Option<(ProfileSpec, String)> {
+        let (r, w) = (base.join("r"), base.join("w"));
+        std::fs::create_dir_all(&r).and_then(|_| std::fs::create_dir_all(&w)).ok()?;
         let (r, w) = (std::fs::canonicalize(&r).unwrap_or(r), std::fs::canonicalize(&w).unwrap_or(w));
         let nonce = random_hex(12);
         // Every part of the grammar a real launch can use, so a launch never meets a
@@ -117,9 +126,17 @@ mod imp {
             home: real_home(),
             system: system_paths(),
         };
-        let res = probe_with(&spec, &nonce);
-        let _ = std::fs::remove_dir_all(&base);
-        res
+        Some((spec, nonce))
+    }
+
+    /// How a process ended, in words: its exit code or the signal that ended it.
+    pub(crate) fn ended(status: std::process::ExitStatus) -> String {
+        use std::os::unix::process::ExitStatusExt;
+        match (status.code(), status.signal()) {
+            (Some(c), _) => format!("it ended with exit code {c}"),
+            (None, Some(s)) => format!("it was ended by signal {s}{}", if s == libc::SIGKILL || s == libc::SIGABRT { " (the system stops a program this way when it cannot load it, for example when the profile hides a system file it needs)" } else { "" }),
+            _ => "it ended".to_string(),
+        }
     }
 
     fn probe_with(spec: &ProfileSpec, nonce: &str) -> Probe {
@@ -127,28 +144,38 @@ mod imp {
             Ok(p) => p,
             Err(e) => return Probe { seatbelt: Err(format!("building the profile: {e:#}")), membership: false },
         };
-        let mut child = match Command::new(SANDBOX_EXEC).args(prof.args()).arg("/bin/sleep").arg("5").env_clear().env("PATH", super::launchspec::DEFAULT_PATH).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+        let mut child = match Command::new(SANDBOX_EXEC).args(prof.args()).arg("/bin/sleep").arg("30").env_clear().env("PATH", super::launchspec::DEFAULT_PATH).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => return Probe { seatbelt: Err(format!("could not run {SANDBOX_EXEC}: {e}")), membership: false },
         };
         let pid = child.id();
         // Running "sleep" means sandbox-exec compiled and applied the profile and exec'd.
+        // A busy machine (a CI runner) may take a few seconds for the first start.
         let mut running = false;
-        for _ in 0..200 {
-            if let Ok(Some(_)) = child.try_wait() {
+        let mut status = None;
+        let mut last_name = None;
+        for _ in 0..1000 {
+            if let Ok(Some(s)) = child.try_wait() {
+                status = Some(s);
                 break;
             }
-            if sys::name(pid).as_deref() == Some("sleep") {
+            last_name = sys::name(pid).or(last_name);
+            if last_name.as_deref() == Some("sleep") {
                 running = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         if !running {
+            let how = match status {
+                Some(s) => ended(s),
+                None => format!("it was still running as \"{}\" after 10 seconds", last_name.as_deref().unwrap_or("?")),
+            };
             let _ = child.kill();
             let out = child.wait_with_output().ok();
             let err = out.map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string()).unwrap_or_default();
-            return Probe { seatbelt: Err(format!("Seatbelt refused the profile or could not confine a process here: {}", if err.is_empty() { "no message" } else { &err })), membership: false };
+            let said = if err.is_empty() { "sandbox-exec said nothing".to_string() } else { format!("sandbox-exec said: {err}") };
+            return Probe { seatbelt: Err(format!("Seatbelt refused the profile or could not confine a process here: {how}; {said}")), membership: false };
         }
         let (yes, no) = profile::marker_paths(nonce);
         let me = std::process::id();

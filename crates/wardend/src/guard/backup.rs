@@ -224,16 +224,18 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let mut files: Vec<PathBuf> = vec![];
     let mut partly: Vec<PathBuf> = vec![];
     for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
-        if rebuilt(&c.path) || !on_local_disk(&c.path) {
+        // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
+        let path = c.named;
+        if rebuilt(&path) || !on_local_disk(&path) {
             continue;
         }
-        match std::fs::symlink_metadata(&c.path) {
+        match std::fs::symlink_metadata(&path) {
             Ok(md) if md.is_dir() && !is_link(&md) => {
-                if c.delete && !walk(&c.path, &rebuilt, &mut files) {
-                    partly.push(c.path);
+                if c.delete && !walk(&path, &rebuilt, &mut files) {
+                    partly.push(path);
                 }
             }
-            _ => files.push(c.path),
+            _ => files.push(path),
         }
     }
     if files.is_empty() && partly.is_empty() {
