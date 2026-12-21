@@ -24,6 +24,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Publish guard](features/publish-guard.md): one question before code goes to a new address, a push is forced, or something is published. (Dec 21)
 - [Deletes](features/deletes.md): counts and saves the files a delete command names, and says so when it cannot save them all. (Dec 21)
 - [Files that run later](features/runs-later.md): asks before a tool changes a file that a program runs by itself later, such as a git hook, and lists such files afterwards. (Dec 21)
+- [Keys and passwords](features/credentials.md): finds keys lying in plain text in a project when you ask, lists which AI tool got which key back, and in Claude Code hides the ones it is sure about before the AI reads them. It knows the usual formats only. (Dec 21)
 
 **Finding trouble**
 - [Unusual behaviour](features/behaviour.md): learns what a tool normally does in a project and asks about the rest. (Dec 20)

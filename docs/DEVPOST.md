@@ -32,6 +32,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Automatic permissions.** Your request decides which kinds of steps the task needs. A step AgentWarden recognises as outside that plan asks first.
 - **Publish guard and deletes.** One question before code goes to a new address or something is published. The files a delete command names are counted and saved first.
 - **Files that run later.** A question before a tool changes a file that a program runs by itself later, such as a git hook.
+- **Keys and passwords.** Finds keys lying in plain text in a project and lists which AI tool got which one, so you know what to replace. In Claude Code, keys in a format AgentWarden is sure about are hidden before the AI reads them.
 
 **Finding trouble (December 20 and 21)**
 - **Unusual behaviour**, **security memory** (warns the next AI tool where hidden instructions were found), a **supply chain check** of the add-ons your AI tools load, a **network view**, and **decoy keys** that pause a sandbox when one shows up.
