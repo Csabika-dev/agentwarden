@@ -18,7 +18,7 @@
 //!
 //! Sandboxed Claude Code: its commands pass `agents.rs`, which asks [`in_sandbox`] in one
 //! block of its own. Other sandboxed programs are only limited by the sandbox's network rules.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -101,13 +101,18 @@ struct Sess {
 
 struct Sessions {
     map: HashMap<String, Sess>,
+    /// [attack lab] The running security tests among them: they are not counted and never
+    /// push out a real session.
+    tests: HashSet<String>,
     n: u64,
 }
 
 impl Sessions {
     fn put(&mut self, key: &str, s: Sess) {
-        if !self.map.contains_key(key) && self.map.len() >= MAX_SESSIONS {
-            if let Some(old) = self.map.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) {
+        if !self.map.contains_key(key) && !self.tests.contains(key) {
+            let real = || self.map.iter().filter(|(k, _)| !self.tests.contains(*k));
+            let old = if real().count() >= MAX_SESSIONS { real().min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) } else { None };
+            if let Some(old) = old {
                 self.map.remove(&old);
             }
         }
@@ -183,7 +188,7 @@ fn checked(mut k: KnownFile) -> KnownFile {
 fn install(app: &AppRef) -> Arc<Shared> {
     let file = app.data.join("publish").join("known.json");
     let known: KnownFile = crate::follow::load(app, &file);
-    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(checked(known)) });
+    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(checked(known)) });
     all().lock().unwrap().insert(app.data.clone(), sh.clone());
     sh
 }
@@ -514,6 +519,11 @@ fn judge_command(sh: &Arc<Shared>, key: &str, tool: &str, command: &str, label: 
     }
     ss.n += 1;
     let used = ss.n;
+    // Pushed out by many later sessions: what it changed is gone, so nothing is known any
+    // more and its pushes ask.
+    if !ss.map.contains_key(key) {
+        ss.put(key, Sess { repo: None, snap: Snap::Failed(Unchecked::Forgotten), changes: Changes::default(), stamps: vec![], checking: false, used });
+    }
     let Some(s) = ss.map.get_mut(key) else { return vec![] };
     s.used = used;
     if writes_settings {
@@ -582,17 +592,20 @@ impl Adviser for PublishAdviser {
     }
 
     fn session_started(&self, app: &AppRef, s: &SessionView) {
-        if s.origin != Origin::Guard || s.lab {
+        if s.origin != Origin::Guard {
             return;
         }
         let Some(sh) = shared(app) else { return };
+        if s.lab {
+            sh.sessions.lock().unwrap().tests.insert(s.key.clone());
+        }
         // A folder reached through a link is no `project` to the other parts; its repository is
         // looked up by its real name (`find_repo`).
         begin(&sh, &s.key, s.project.clone().or_else(|| s.cwd.clone()), started_of(app, &s.key));
     }
 
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
-        if s.origin != Origin::Guard || s.lab || fixed.rule == Rule::Block {
+        if s.origin != Origin::Guard || fixed.rule == Rule::Block {
             return None;
         }
         let sh = shared(app)?;
@@ -636,6 +649,15 @@ impl Adviser for PublishAdviser {
         if std::thread::Builder::new().name("publish-recheck".into()).spawn(move || recheck(&sh, &key)).is_err() {
             // Checked after the next action instead.
         }
+    }
+
+    /// Nothing of a security test is kept. (A session of the person's stays: the tool may go
+    /// on with it, and what it changed still counts then.)
+    fn session_ended(&self, app: &AppRef, s: &SessionView) {
+        let Some(sh) = shared(app).filter(|_| s.lab) else { return };
+        let mut ss = sh.sessions.lock().unwrap();
+        ss.map.remove(&s.key);
+        ss.tests.remove(&s.key);
     }
 }
 

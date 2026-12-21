@@ -43,6 +43,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Emergency lockdown** freezes every sandbox with one click and tells the protected tools to stop.
 - **Incident report** for someone who is not technical, and **trust scores** with their reasons.
 - **The record checks itself** against fingerprints in the system's own log, and `warden-verify` checks an exported record without AgentWarden.
+- **Attack lab.** One button sends pretend attacks through Guard mode's real check and shows which were refused, asked about or let through. Four attack stories play an agent that obeys a trap, in a throwaway sandbox. The agent there is a script, so whether a real AI would have resisted is not measured.
 
 **Install, and other systems (December 20 and 21)**
 - **One-click setup and a tray icon** on Windows. **Signed automatic updates** are built and tested against a local server, but not in use yet: there is no publisher key and no release with programs so far.

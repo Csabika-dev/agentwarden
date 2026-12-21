@@ -77,6 +77,10 @@ refused; the publish guard never lets through what another rule stops.
    covers that same command in that session only: the same words, run in the same folder. Another
    database, stack, folder or branch asks again.
 
+This is kept in memory for the 500 sessions that sent something last. In a session that is no longer among
+them, AgentWarden no longer knows where the project went before, so every push asks. Sessions of the
+[test lab](testlab.md#check-guard-mode) do not count.
+
 Each session starts with the file as it is then. A remote that an earlier session added counts from the next
 session on, like one you added yourself.
 

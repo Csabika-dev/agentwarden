@@ -339,6 +339,17 @@ fn listed(kinds: &[Kind]) -> String {
     n.iter().map(|(l, c)| if *c == 1 { (*l).to_string() } else { format!("{l} ({c} different ones)") }).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether keys are hidden from Claude Code (the person's setting), for the test lab.
+pub fn hides(app: &AppRef) -> bool {
+    part(app).settings.read().unwrap().hide
+}
+
+/// How many keys are on the list.
+#[cfg(test)]
+pub fn seen_for_test(app: &AppRef) -> usize {
+    part(app).book.lock().unwrap().seen.len()
+}
+
 /// What Guard mode does with a tool's result, once its keys are noted.
 #[derive(Debug, Default)]
 pub struct Saw {
@@ -458,9 +469,15 @@ fn look_through(app: &AppRef, s: &SessionView, r: &Returned, first: &AtomicU8) -
         ActionKind::Mcp { .. } => ("mcp", String::new()),
         _ => ("tool", String::new()),
     };
-    let news = note_keys(app, &p, &Whence { origin: "guard", session: &s.key, tool_id: &s.tool_id, name: "", run: 0, place, file }, &keys);
-    let app2 = app.clone();
-    off_path(move || p.flush(&app2));
+    // [attack lab] the key of a security test is made up: it goes on no list and in no record
+    let news = if s.lab {
+        keys.iter().filter(|k| !k.2).map(|k| k.0).collect()
+    } else {
+        let news = note_keys(app, &p, &Whence { origin: "guard", session: &s.key, tool_id: &s.tool_id, name: "", run: 0, place, file }, &keys);
+        let app2 = app.clone();
+        off_path(move || p.flush(&app2));
+        news
+    };
     let mut notice = vec![];
     if replaced.is_some() {
         let kinds: Vec<Kind> = hidden.iter().map(|(k, _)| *k).collect();

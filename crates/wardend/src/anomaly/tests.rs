@@ -385,7 +385,7 @@ fn keys_passwords_and_system_actions_are_never_learned() {
 fn a_session_that_was_not_clean_teaches_nothing() {
     let l = lab("unclean");
     type Spoil = fn(&Lab, &str, i64);
-    let cases: [(&str, &str, Spoil); 17] = [
+    let cases: [(&str, &str, Spoil); 15] = [
         ("hidden instructions found", "tainted", |l, k, at| l.feed(at, "guard.injection", json!({ "session": k, "tool_id": TOOL, "severity": "high" }))),
         ("tainted", "tainted", |l, k, at| l.check(k, at, json!({ "tainted": true }))),
         ("blocked by a rule", "blocked", |l, k, at| l.check(k, at, json!({ "kind": "web", "categories": ["upload"], "rule": "block" }))),
@@ -402,15 +402,9 @@ fn a_session_that_was_not_clean_teaches_nothing() {
         ("allowed only because of a pause", "paused", |l, k, at| l.check(k, at, json!({ "categories": ["upload"], "decided_by": "paused" }))),
         ("lockdown", "lockdown", |l, _, at| l.feed(at, "lockdown.started", json!({}))),
         ("refused because of a lockdown", "lockdown", |l, k, at| l.check(k, at, json!({ "rule": "block", "decided_by": "lockdown" }))),
-        ("a security test", "test", |l, k, at| l.check(k, at, json!({ "lab": true }))),
         ("tainted, as the adviser sees it", "tainted", |l, k, _| {
             let mut s = l.view(k, &l.proj);
             s.tainted = true;
-            l.ask_as(&s, l.appdata(), &Assessment::default());
-        }),
-        ("a test, as the adviser sees it", "test", |l, k, _| {
-            let mut s = l.view(k, &l.proj);
-            s.lab = true;
             l.ask_as(&s, l.appdata(), &Assessment::default());
         }),
         ("blocked, as the adviser sees it", "blocked", |l, k, _| {
@@ -455,8 +449,28 @@ fn a_session_that_was_not_clean_teaches_nothing() {
     let o = l.part.overview(&l.app);
     assert_eq!(o["sessions"]["counted"], 2);
     let listed: Vec<(&str, u64)> = o["sessions"]["not_learned"].as_array().unwrap().iter().map(|n| (n["why"].as_str().unwrap(), n["count"].as_u64().unwrap())).collect();
-    assert_eq!(listed, [("short", 1), ("answer", 4), ("blocked", 4), ("refused", 4), ("tainted", 6), ("paused", 6), ("lockdown", 4), ("test", 4), ("gap", 2)]);
+    assert_eq!(listed, [("short", 1), ("answer", 4), ("blocked", 4), ("refused", 4), ("tainted", 6), ("paused", 6), ("lockdown", 4), ("gap", 2)]);
     assert_eq!(o["sessions"]["not_learned"][1]["plain"], "a question was asked and AgentWarden never learned the answer");
+}
+
+#[test]
+fn a_security_test_leaves_no_trace() {
+    let l = lab("labtest");
+    let before = serde_json::to_value(&l.part.lock().store).unwrap();
+    for day in 0..2 {
+        let key = format!("t{day}");
+        let at = (DAY + day) * 86_400;
+        let mut s = l.view(&key, &l.proj);
+        s.lab = true;
+        l.feed(at, "guard.session", json!({ "session": key, "tool_id": TOOL, "cwd": *l.cwd.borrow(), "state": "started", "lab": true }));
+        l.ask_as(&s, l.appdata(), &Assessment::default());
+        l.check(&key, at, json!({ "lab": true }));
+        l.feed(at, "guard.injection", json!({ "session": key, "tool_id": TOOL, "lab": true }));
+        l.feed(at + 3 * 86_400, "guard.session", json!({ "session": key, "tool_id": TOOL, "state": "ended", "lab": true }));
+    }
+    let mut after = serde_json::to_value(&l.part.lock().store).unwrap();
+    after["last_seq"] = before["last_seq"].clone();
+    assert_eq!(after, before, "no profile, no open session, nothing counted");
 }
 
 #[test]

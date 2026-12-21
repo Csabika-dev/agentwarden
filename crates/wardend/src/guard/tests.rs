@@ -1922,3 +1922,19 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
     let (_, read) = super::backup::runs_later_read(&super::store::of(&app), &key_of(&app, "s1")).unwrap();
     assert_eq!(read, 0, "their names and sizes say enough");
 }
+
+/// Several parts name the hook program at the same time (the list of AI tools, the test lab):
+/// each writes its small file again, and none of them may fail over another's.
+#[test]
+fn the_hook_programs_file_can_be_written_by_several_at_once() {
+    let dir = testutil::temp_dir("guard-hook-file");
+    let exe = dir.join("warden-guard.exe");
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..8).map(|_| s.spawn(|| (0..10).try_for_each(|_| super::write_hook_file(&exe, &dir, 7999)))).collect();
+        for t in all {
+            t.join().unwrap().unwrap();
+        }
+    });
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("warden-guard.json")).unwrap()).unwrap();
+    assert_eq!(v["port"], 7999);
+}

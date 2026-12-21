@@ -395,7 +395,9 @@ impl Adviser for Reviewer {
         if st.mode() == Mode::Off || s.origin != Origin::Guard {
             return None;
         }
-        st.remember(&s.key, a);
+        if !s.lab {
+            st.remember(&s.key, a);
+        }
         addresses_reviewer(a).then(|| Advice { source: "review", floor: Rule::Ask, reason: ADDRESSED.into(), key: addressed_key(a), evidence_seq: vec![] })
     }
 

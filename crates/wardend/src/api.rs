@@ -480,7 +480,8 @@ fn explained(ev: &warden_core::event::Event) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.insert("summary".into(), Value::String(h.summary));
         o.insert("tone".into(), Value::String(h.tone.into()));
-        if ev.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab) {
+        // [attack lab] and those of the Guard wiring check, which the daemon marked itself
+        if ev.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab) || ev.details["lab"] == true {
             o.insert("lab".into(), Value::Bool(true));
         }
     }
@@ -789,6 +790,8 @@ mod tests {
         assert_eq!(explained(&ev)["lab"], json!(true));
         ev.sandbox_id = None;
         assert!(explained(&ev).get("lab").is_none());
+        ev.details = json!({ "session": "abcdefghij", "lab": true });
+        assert_eq!(explained(&ev)["lab"], json!(true));
     }
 
     #[test]
@@ -913,12 +916,15 @@ mod tests {
         for tok in [&analyzer, &guard] {
             assert_eq!(send(&r, "POST", "/api/lockdown/start", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
             assert_eq!(send(&r, "POST", "/api/lockdown/end", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+            // [attack lab] nor can they start the Guard wiring check or the attack stories.
+            assert_eq!(send(&r, "POST", "/api/testlab/guard", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+            assert_eq!(send(&r, "POST", "/api/sandboxes/abc/testlab/stories", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         }
         for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/lockdown/start"), (Method::PUT, "/api/review/config"), (Method::POST, "/api/sandboxes/a/pause/x"),
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
             (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects"),
-            (Method::PUT, "/api/decoy/guard"), (Method::POST, "/api/auditcheck/check"), (Method::POST, "/api/auditcheck/known"),
+            (Method::POST, "/api/testlab/guard"), (Method::PUT, "/api/decoy/guard"), (Method::POST, "/api/auditcheck/check"), (Method::POST, "/api/auditcheck/known"),
             (Method::POST, "/api/vault/scan"), (Method::PUT, "/api/vault/settings"), (Method::PUT, "/api/vault/keys/x")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }

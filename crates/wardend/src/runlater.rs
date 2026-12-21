@@ -180,7 +180,7 @@ impl Adviser for RunLater {
 
     /// "Ask" or nothing, by the paths alone: the files are not opened. Memory only.
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
-        if s.origin != Origin::Guard || s.lab || fixed.rule == Rule::Block {
+        if s.origin != Origin::Guard || fixed.rule == Rule::Block {
             return None;
         }
         let mut found = REPORTED.with(|r| found(app, s, a, r.borrow().as_ref()));

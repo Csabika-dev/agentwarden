@@ -450,6 +450,10 @@ fn work(app: &AppRef, sh: &Shared, rx: Receiver<(Instant, Job)>) {
 
 /// Every audit record, once. Runs on the daemon's event loop: memory only, then the queue.
 fn on_event(sh: &Shared, ev: &Event) {
+    // [attack lab] what a security test planted is not something that was found
+    if ev.details["lab"] == true {
+        return;
+    }
     let text = |k: &str| ev.details.get(k).and_then(Value::as_str).filter(|s| s.len() <= 2048);
     match (ev.category.as_str(), ev.action.as_str()) {
         ("guard", "guard.injection") | ("tool", "tool.injection") | ("mcp", "mcp.injection") if ev.severity >= Severity::High => {
@@ -816,9 +820,6 @@ impl Adviser for Memory {
     /// action is bad.
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let sh = shared(app)?;
-        if s.lab {
-            return None;
-        }
         let (hit, pending) = sh.session(&s.key);
         if let Some(cat) = fixed.findings.iter().map(|f| f.category).find(|c| RISKY.contains(c)) {
             let cat = serde_json::to_value(cat).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
@@ -849,7 +850,7 @@ impl Adviser for Memory {
     }
 
     fn observed(&self, app: &AppRef, s: &SessionView, a: &Action, _output: &str, _scan: Option<&Scan>) {
-        let Some(sh) = shared(app) else { return };
+        let Some(sh) = shared(app).filter(|_| !s.lab) else { return };
         Self::track(&sh, s, a);
         let ActionKind::Web { url } = &a.kind else { return };
         let Some(key) = mem::site_key(url) else { return };

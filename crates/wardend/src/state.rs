@@ -347,7 +347,9 @@ impl App {
     /// Records an event in the central hash-chained audit log, mirrors it to the
     /// component's own log (proxy / gateway keep independent logs) and to the
     /// OS log when severe.
-    pub fn record(&self, d: Draft) -> Event {
+    pub fn record(&self, mut d: Draft) -> Event {
+        // [attack lab] a record that names a security test session says that it was a test
+        crate::guard::mark_tests(&self.data, &mut d);
         // [decoy] [vault] the audit log is permanent: no decoy key's value and no key AgentWarden
         // knows by its format goes into it, from any part
         let ev = self.audit.record(crate::vault::scrub(crate::decoy::scrub(d)));

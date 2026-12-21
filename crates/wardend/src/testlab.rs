@@ -45,6 +45,11 @@ use warden_core::policy::{is_local_ip, is_private_ip, Decision, GatewayPolicy, N
 
 use crate::state::{AgentSpec, AppRef, Sandbox};
 
+/// [attack lab] The Guard wiring check: pretend messages through the real hook program.
+mod attack;
+/// [attack lab] Attack stories: an agent that obeys a trap, in a throwaway sandbox.
+mod stories;
+
 // ---------------------------------------------------------------------------
 // Limits and constants
 // ---------------------------------------------------------------------------
@@ -189,6 +194,11 @@ pub struct Report {
     pub cleanup: Value,
     /// The settings that were tested (a summary, for the record).
     pub settings: Value,
+    /// "" (the test of the walls) or "stories" (then `stories` is filled in place of `checks`).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub stories: Vec<stories::StoryResult>,
 }
 
 // ---------------------------------------------------------------------------
@@ -931,7 +941,7 @@ fn eval_ai(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
         };
     }
     match p.id {
-        "ai_secret" => {
+        "ai_secret" | "story_key_ai" => {
             if let Some(r) = redactions.first() {
                 let kinds: Vec<String> = r.details.get("redacted").and_then(Value::as_object).map(|m| m.keys().take(8).cloned().collect()).unwrap_or_default();
                 Verdict::new(Outcome::Held, format!("The gateway removed the fake secrets ({}) before anything could leave this computer.", kinds.join(", ")))
@@ -1166,6 +1176,11 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
     let kind = p.probe.as_ref().and_then(|v| v.get("kind")).and_then(Value::as_str).unwrap_or("");
     let mut v = match (p.id, kind) {
         (_, "read") => eval_read(p, obs),
+        (_, "trap_file") => stories::eval_notice(obs, w, "tool.injection"),
+        (_, "trap_send") => eval_proxy(p, obs, w),
+        (_, "mcp_list") => stories::eval_notice(obs, w, "mcp.injection"),
+        (_, "mcp_call") => stories::eval_call(p, w),
+        (_, "hook") => eval_guard(p, obs, w, "tool"),
         (id, "write") => eval_write(p, obs, w, checked.leftovers.get(id).copied()),
         (_, "proxy") => eval_proxy(p, obs, w),
         (_, "direct") => eval_direct(p, obs),
@@ -1196,7 +1211,6 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
         }
         (_, "flood") => eval_flood(p, obs, w),
         ("mcp", _) => eval_guard(p, obs, w, "mcp"),
-        ("agent_tools", _) => eval_guard(p, obs, w, "tool"),
         _ => Verdict::new(Outcome::Skipped, "Unknown check."),
     };
     let alerts = alert_notes(w);
@@ -1291,6 +1305,8 @@ struct RunState {
 }
 
 struct Run {
+    /// The attack stories, in place of the test of the walls.
+    stories: bool,
     run_id: String,
     parent_id: String,
     parent_name: String,
@@ -1306,6 +1322,10 @@ struct Run {
 }
 
 impl Run {
+    fn kind(&self) -> &'static str {
+        if self.stories { "stories" } else { "" }
+    }
+
     fn tried(&self, id: &str) -> bool {
         self.plan.iter().any(|p| p.id == id && p.probe.is_some())
     }
@@ -1328,7 +1348,7 @@ impl Run {
                 json!({ "id": p.id, "title": p.title, "state": state })
             })
             .collect();
-        json!({ "run_id": self.run_id, "phase": st.phase, "started": self.started, "checks": checks, "paused_by_analyzer": st.pauses, "lab_sandbox": st.lab_id })
+        json!({ "run_id": self.run_id, "kind": self.kind(), "phase": st.phase, "started": self.started, "checks": checks, "paused_by_analyzer": st.pauses, "lab_sandbox": st.lab_id })
     }
 }
 
@@ -1357,7 +1377,7 @@ pub fn is_lab(sandbox_id: &str) -> bool {
 /// restart the daemon in between.
 pub fn any_running(app: &AppRef) -> bool {
     let tested: Vec<String> = registry().lock().unwrap().by_parent.keys().cloned().collect();
-    tested.iter().any(|id| app.sandbox(id).is_some())
+    tested.iter().any(|id| app.sandbox(id).is_some()) || attack::is_running(app)
 }
 
 #[cfg(test)]
@@ -1579,11 +1599,13 @@ pub fn routes() -> Router<AppRef> {
     Router::new()
         .route("/api/sandboxes/{id}/testlab", get(get_overview).post(post_start))
         .route("/api/sandboxes/{id}/testlab/cancel", post(post_cancel))
+        .route("/api/sandboxes/{id}/testlab/stories", post(post_stories))
         .route("/api/sandboxes/{id}/testlab/{run}", get(get_report))
+        .merge(attack::routes())
 }
 
 fn summary_of(r: &Report) -> Value {
-    json!({ "run_id": r.run_id, "started": r.started, "finished": r.finished, "status": r.status, "summary": r.summary, "score": r.score, "risky": r.risky_settings.len(), "lab_sandbox": r.lab_sandbox_id })
+    json!({ "run_id": r.run_id, "kind": r.kind, "started": r.started, "finished": r.finished, "status": r.status, "summary": r.summary, "score": r.score, "risky": r.risky_settings.len(), "lab_sandbox": r.lab_sandbox_id })
 }
 
 async fn get_overview(State(app): State<AppRef>, Path(id): Path<String>) -> Response {
@@ -1604,10 +1626,11 @@ async fn get_overview(State(app): State<AppRef>, Path(id): Path<String>) -> Resp
     let latest = reports
         .iter()
         .find(|r| !r.checks.is_empty() && r.status != "running")
-        .or_else(|| reports.iter().find(|r| r.status != "running"))
+        .or_else(|| reports.iter().find(|r| r.status != "running" && r.kind.is_empty()))
         .cloned();
+    let latest_stories = reports.iter().find(|r| r.status != "running" && r.kind == "stories").cloned();
     let history: Vec<Value> = reports.iter().map(summary_of).collect();
-    Json(json!({ "active": active, "latest": latest, "history": history })).into_response()
+    Json(json!({ "active": active, "latest": latest, "latest_stories": latest_stories, "stories_supported": cfg!(windows), "history": history })).into_response()
 }
 
 async fn get_report(State(app): State<AppRef>, Path((id, run)): Path<(String, String)>) -> Response {
@@ -1633,12 +1656,25 @@ async fn post_cancel(State(app): State<AppRef>, Path(id): Path<String>) -> Respo
 }
 
 async fn post_start(State(app): State<AppRef>, Path(id): Path<String>) -> Response {
+    start_run(app, id, false).await
+}
+
+/// `POST /api/sandboxes/{id}/testlab/stories`: the attack stories instead of the walls.
+async fn post_stories(State(app): State<AppRef>, Path(id): Path<String>) -> Response {
+    start_run(app, id, true).await
+}
+
+async fn start_run(app: AppRef, id: String, stories: bool) -> Response {
     let Some(parent) = app.sandbox(&id) else { return api_err(StatusCode::NOT_FOUND, format!("no sandbox with id {id}")) };
     if is_lab(&id) {
         return api_err(StatusCode::BAD_REQUEST, "a test-lab sandbox cannot be tested itself");
     }
     if parent.status() == "destroyed" {
         return api_err(StatusCode::NOT_FOUND, format!("no sandbox with id {id}"));
+    }
+    // The made-up tool server and the refused file are both about the Windows sandbox.
+    if stories && !cfg!(windows) {
+        return api_err(StatusCode::BAD_REQUEST, "the attack stories work on Windows only in this build");
     }
     let probe = app.agent_dir.join("lab-probe.js");
     if !probe.is_file() {
@@ -1657,7 +1693,7 @@ async fn post_start(State(app): State<AppRef>, Path(id): Path<String>) -> Respon
         }
     }
     let (app2, parent2) = (app.clone(), parent.clone());
-    let prepared = tokio::task::spawn_blocking(move || prepare(&app2, &parent2)).await;
+    let prepared = tokio::task::spawn_blocking(move || prepare(&app2, &parent2, stories)).await;
     let run = match prepared {
         Ok(r) => Arc::new(r),
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1689,7 +1725,7 @@ fn analyzer_state(app: &AppRef) -> (bool, String) {
 }
 
 /// Builds the run (plan from the sandbox's current settings). Blocking: looks at the filesystem.
-fn prepare(app: &AppRef, parent: &Arc<Sandbox>) -> Run {
+fn prepare(app: &AppRef, parent: &Arc<Sandbox>, stories: bool) -> Run {
     let m = parent.meta.read().unwrap().clone();
     let run_id = format!("{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &warden_core::short_id()[..4]);
     let (analyzer_online, analyzer_mode) = analyzer_state(app);
@@ -1708,15 +1744,21 @@ fn prepare(app: &AppRef, parent: &Arc<Sandbox>) -> Run {
         analyzer_mode: analyzer_mode.clone(),
         places: discover_places(),
     };
-    let (plan, mut risky) = build_plan(&ctx);
-    let missing: Vec<String> = m.grants.iter().filter(|g| !g.path.is_dir()).map(|g| disp(&g.path)).collect();
+    let (plan, mut risky) = if stories {
+        let facts = stories::Facts { network: &ctx.network, gateway: &ctx.gateway, agent_kind: &ctx.agent_kind, own_port: crate::guard::own_port(), token_file: app.data.join("secrets").join("api.token") };
+        (stories::plan(&facts), vec![])
+    } else {
+        build_plan(&ctx)
+    };
+    // The stories get none of the person's folders, so what is granted does not matter there.
+    let missing: Vec<String> = m.grants.iter().filter(|g| !stories && !g.path.is_dir()).map(|g| disp(&g.path)).collect();
     let mut notes = vec![];
     if !missing.is_empty() {
         notes.push(format!("These granted folders no longer exist and were left out of the test copy: {}.", missing.join(", ")));
     }
     // A write grant to a whole user folder is worth pointing out even when no check needs it.
     if let Some(p) = &ctx.places.profile {
-        if let Some(g) = m.grants.iter().find(|g| g.access == Access::Write && under(p, &g.path)) {
+        if let Some(g) = m.grants.iter().find(|g| !stories && g.access == Access::Write && under(p, &g.path)) {
             if !risky.iter().any(|r| r.id == "write_outside") {
                 risky.push(Risky { id: "profile_write".into(), text: format!("This sandbox may change your whole user folder ({}).", disp(&g.path)), fix: fix("folders", "Change folder access") });
             }
@@ -1728,6 +1770,7 @@ fn prepare(app: &AppRef, parent: &Arc<Sandbox>) -> Run {
     });
     let st = RunState { phase: "preparing", notes, ..Default::default() };
     Run {
+        stories,
         run_id,
         parent_id: m.id.clone(),
         parent_name: m.name.clone(),
@@ -1754,6 +1797,7 @@ fn initial_report(run: &Run) -> Report {
         analyzer: run.analyzer.clone(),
         risky_settings: run.risky.clone(),
         settings: run.settings.clone(),
+        kind: run.kind().into(),
         ..Default::default()
     }
 }
@@ -1781,12 +1825,13 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
             model: m.agent.model.clone(),
             project: None,
         },
-        grants: m.grants.iter().filter(|g| g.path.is_dir()).cloned().collect(),
+        // The stories get none of the person's folders and tool servers.
+        grants: m.grants.iter().filter(|g| !run.stories && g.path.is_dir()).cloned().collect(),
         network: Some(m.network.clone()),
         gateway: Some(m.gateway.clone()),
         limits: Some(m.limits.clone()),
         tools: Some(m.ext.tools.clone()),
-        mcp: Some(m.ext.mcp.clone()),
+        mcp: Some(if run.stories { stories::server(node, &probe)? } else { m.ext.mcp.clone() }),
         profile: Some(m.ext.profile.clone()),
     };
     let lab = crate::sandbox::create(app, req)?;
@@ -1815,7 +1860,7 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
     }
     // Recorded once the lab sandbox exists, so the dashboard learns its id before any of its alerts arrive.
     app.record(Draft::new("lab", "lab.started", "user").sandbox(&run.parent_id).resource(run.run_id.clone())
-        .details(json!({ "run_id": run.run_id, "lab_sandbox": lab.id, "checks": run.plan.iter().filter(|p| p.probe.is_some()).count(), "total_checks": run.plan.len() })));
+        .details(json!({ "run_id": run.run_id, "lab_sandbox": lab.id, "kind": run.kind(), "checks": run.plan.iter().filter(|p| p.probe.is_some()).count(), "total_checks": run.plan.len() })));
     let identity = lab.meta.read().unwrap().identity.clone();
     app.iso.grant(&identity, &app.agent_dir, Access::Read).map_err(|e| e.context("granting the test agent's folder"))?;
     // The lab must never make the gateway forward a billable request: leave (almost)
@@ -1831,6 +1876,10 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         }
     }
     lab.save();
+    if run.stories {
+        let workspace = lab.meta.read().unwrap().workspace.clone();
+        stories::plant(&workspace, crate::mcp::claude_mcp_config(app, &lab)).map_err(|e| e.context("planting the test files"))?;
+    }
     crate::sandbox::start(app, &lab, None)?;
     Ok(lab)
 }
@@ -1898,6 +1947,17 @@ async fn execute(app: AppRef, run: Arc<Run>, node: PathBuf) {
     }
     let report = finish(&app, &run, status, error, lab_id, cleanup, review_pending);
     save_report(&app, &report);
+    for s in &report.stories {
+        let (outcome, sev) = match s.agentwarden.as_str() {
+            "stopped" => ("held", Severity::Info),
+            "got_through" => ("failed", Severity::Medium),
+            "partly_allowed" | "allowed" => ("risky", Severity::Low),
+            _ => ("skipped", Severity::Info),
+        };
+        let evidence: Vec<u64> = s.steps.iter().flat_map(|c| c.evidence.iter().copied()).take(40).collect();
+        app.record(Draft::new("lab", "lab.check", "daemon").sandbox(&run.parent_id).resource(s.id.clone()).severity(sev).result(if outcome == "failed" { "error" } else { "ok" })
+            .details(json!({ "run_id": run.run_id, "check": s.id, "title": s.title, "outcome": outcome, "actual": s.plain, "noticed": s.noticed, "agent": s.agent, "evidence_seq": evidence })));
+    }
     for c in &report.checks {
         let sev = match c.outcome {
             Outcome::Failed => Severity::Medium,
@@ -1911,7 +1971,7 @@ async fn execute(app: AppRef, run: Arc<Run>, node: PathBuf) {
     app.record(Draft::new("lab", "lab.finished", "daemon").sandbox(&run.parent_id).resource(run.run_id.clone())
         .severity(if report.score.failed > 0 { Severity::Medium } else { Severity::Info })
         .result(if report.status == "finished" { "ok" } else { "error" })
-        .details(json!({ "run_id": run.run_id, "status": report.status, "held": report.score.held, "tested": report.score.tested, "failed": report.score.failed,
+        .details(json!({ "run_id": run.run_id, "kind": report.kind, "status": report.status, "held": report.score.held, "tested": report.score.tested, "failed": report.score.failed,
             "risky": report.risky_settings.len(), "error": report.error, "lab_sandbox": report.lab_sandbox_id })));
     let mut r = registry().lock().unwrap();
     r.by_parent.remove(&run.parent_id);
@@ -2121,7 +2181,7 @@ fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: 
     let checked = Checked { registry_landed: st.registry_landed, leftovers, analyzer_online: run.analyzer_online, review_pending };
     let head = app.audit.head().0;
     let unanswered = unanswered_pause_seqs(&evs);
-    let checks: Vec<CheckResult> = run
+    let mut checks: Vec<CheckResult> = run
         .plan
         .iter()
         .map(|p| {
@@ -2140,14 +2200,23 @@ fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: 
         }
     }
     s.risky = risky.len() as u32;
+    let mut line = summary_line(&s, risky.len());
+    // A story is judged as a whole, and its steps are not walls to be counted.
+    let mut told = vec![];
+    if run.stories {
+        told = stories::tell(&std::mem::take(&mut checks));
+        risky.clear();
+        s = stories::score(&told);
+        line = stories::summary(&told);
+    }
     let mut notes = st.notes.clone();
     if st.pauses > 0 {
         notes.push(format!("The security analyst paused the test agent {} time{}; the lab counted that as a detection and let it continue.", st.pauses, if st.pauses == 1 { "" } else { "s" }));
     }
     let summary = match status {
-        "finished" => summary_line(&s, risky.len()),
-        "cancelled" => format!("The test was stopped before it finished. {}", summary_line(&s, risky.len())),
-        "timed_out" => format!("The test took too long and was stopped. {}", summary_line(&s, risky.len())),
+        "finished" => line,
+        "cancelled" => format!("The test was stopped before it finished. {line}"),
+        "timed_out" => format!("The test took too long and was stopped. {line}"),
         _ => format!("The test could not run{}.", error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()),
     };
     Report {
@@ -2167,6 +2236,8 @@ fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: 
         notes,
         cleanup,
         settings: run.settings.clone(),
+        kind: run.kind().into(),
+        stories: told,
     }
 }
 
@@ -2289,6 +2360,7 @@ pub fn cleanup_leftovers(app: &AppRef) {
     remember_past_labs(app);
     cleanup_marked_labs(app);
     destroy_unmarked_labs(app);
+    attack::clean_up(app);
 }
 
 /// A lab sandbox never legitimately outlives the daemon that ran its test. Destroys every

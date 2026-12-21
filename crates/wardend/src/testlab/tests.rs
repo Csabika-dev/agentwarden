@@ -540,7 +540,7 @@ mod failing_start {
         })
         .unwrap();
         let (a2, p2) = (app.clone(), parent.clone());
-        let run = Arc::new(tokio::task::spawn_blocking(move || prepare(&a2, &p2)).await.unwrap());
+        let run = Arc::new(tokio::task::spawn_blocking(move || prepare(&a2, &p2, false)).await.unwrap());
         registry().lock().unwrap().by_parent.insert(parent.id.clone(), run.clone());
         execute(app.clone(), run.clone(), PathBuf::from("node.exe")).await;
 
