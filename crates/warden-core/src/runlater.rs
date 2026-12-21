@@ -175,6 +175,22 @@ pub fn by_path(path: &str) -> Option<Hit> {
 
 // ---- what an action writes ----
 
+/// Part of the name of every file Guard mode asks about.
+const MARKS: &[&str] = &[".git", ".husky", ".vscode", ".npmrc", ".cargo", ".claude", ".mcp.json", ".cursor", ".codex", ".gemini", ".agents", ".grok", ".copilot", "profile", ".bash", ".zsh", ".zlogin", ".config"];
+
+/// A quick look before the exact one, for the many actions that have nothing to do with these
+/// files: false only when the text of a command, a path and the folder they start in cannot
+/// name one, nor a git setting.
+pub fn may_matter(text: &str, cwd: &str) -> bool {
+    // Quoting inside a name (`.g"i"t`) is taken away by the shell.
+    let plain: String = text.chars().filter(|c| !matches!(c, '"' | '\'' | '\\' | '^' | '`')).map(|c| c.to_ascii_lowercase()).collect();
+    let cwd = cwd.to_ascii_lowercase();
+    MARKS.iter().any(|m| plain.contains(m) || cwd.contains(m))
+        || (plain.contains("git") && (plain.contains("config") || plain.contains("clone")))
+        // An encoded command says nothing about itself.
+        || ((plain.contains("powershell") || plain.contains("pwsh")) && plain.contains("-e"))
+}
+
 fn plain(word: &str) -> String {
     word.replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_lowercase()
 }

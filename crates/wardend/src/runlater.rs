@@ -56,13 +56,18 @@ fn part(id: &str, what: &str) -> String {
 /// Everything in an action that this part asks about: (what a yes covers, its name, the
 /// fixed words).
 fn found(app: &AppRef, s: &SessionView, a: &Action) -> Vec<(String, String, &'static str)> {
-    let command = match &a.kind {
-        ActionKind::Shell { command } => Some((command.as_str(), a.tool.as_str())),
-        ActionKind::Write { .. } | ActionKind::Delete { .. } => None,
+    let (command, matters): (_, &dyn Fn(&str) -> bool) = match &a.kind {
+        ActionKind::Shell { command } => (Some((command.as_str(), a.tool.as_str())), &|cwd| core::may_matter(command, cwd)),
+        ActionKind::Write { paths } | ActionKind::Delete { paths } => (None, &|cwd| paths.iter().any(|p| core::may_matter(p, cwd))),
         _ => return vec![],
     };
+    if !matters(&a.cwd.as_deref().or(s.project.as_deref()).map(|c| c.to_string_lossy()).unwrap_or_default()) {
+        return vec![];
+    }
     let cfg = crate::guard::settings(app).unwrap_or_default();
-    let ctx = crate::guard::context(app, false, vec![]);
+    // Only `~` needs to be known here. `guard::context` also looks folders up on disk, which
+    // an adviser must not do.
+    let ctx = warden_core::guard::Context { home: crate::guard::home(), ..Default::default() };
     let mut at = a.clone();
     if at.cwd.is_none() {
         at.cwd = s.project.clone();
