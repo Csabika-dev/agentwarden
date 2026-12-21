@@ -231,7 +231,7 @@ mod tests {
         ]);
         let c = channels(&e, true);
         assert_eq!(c.sockets, vec![PathBuf::from("/run/aw/sb1-proxy.sock"), PathBuf::from("/run/aw/mcp.sock")]);
-        assert_eq!(c.connect_ports, vec![50200, 50201, 50111, 50112]);
+        assert_eq!(c.connect_ports, vec![50111, 50112, 50200, 50201]);
         let c = channels(&e, false);
         assert_eq!(c.connect_ports, vec![50200, 50201], "the ports the daemon named for a bridged agent, nothing from the URLs");
     }
