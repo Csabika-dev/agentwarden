@@ -21,9 +21,6 @@ use std::sync::OnceLock;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-/// Keys reported for one text (replacing has no such limit).
-pub const MAX_FOUND: usize = 200;
-
 /// One kind of key: what it is called and where the person replaces it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Kind {
@@ -368,93 +365,318 @@ fn named(text: &str, out: &mut Vec<Found>) {
 
 // ------------------------------------------------------------------ private key blocks
 
-const MAX_BLOCK: usize = 32 * 1024;
+/// More than any private key block needs (a PGP one can hold several keys and a picture).
+const MAX_BLOCK: usize = 256 * 1024;
+const BEGIN: &str = "-----BEGIN ";
+const END: &str = "-----END ";
+/// A run of base64 at least this long is part of a key; a shorter one may be a word.
+const LONG: usize = 16;
 
+/// Every private key block. A marker alone means nothing: programs that read keys have it in
+/// their code, and manuals show it. Only the lines after it that look like a key belong to
+/// it, up to its end or the next beginning, and where they do not make a key the search goes
+/// on right after the marker. So no marker hides the key after it, and nothing but a key is
+/// taken for one. Each part of the text is looked at a fixed number of times.
 fn private_keys(text: &str, out: &mut Vec<Found>) {
-    const BEGIN: &str = "-----BEGIN ";
     let k = kind("private_key").expect("listed");
     let mut from = 0;
     while let Some(i) = text[from..].find(BEGIN) {
         let start = from + i;
         from = start + BEGIN.len();
-        let rest = &text[from..];
+        let rest = cut(&text[from..], 50);
         let Some(j) = rest.find("-----").filter(|j| *j <= 40) else { continue };
         let label = &rest[..j];
         // A key that is itself protected by a password is not lying around in plain text.
         if !(label.ends_with("PRIVATE KEY") || label.ends_with("PRIVATE KEY BLOCK")) || label.contains("ENCRYPTED") {
             continue;
         }
-        let body_at = from + j + 5;
-        let window = cut(&text[body_at..], MAX_BLOCK);
-        let (body, end) = match window.find("-----END ") {
-            Some(e) => {
-                let after = &window[e + 9..];
-                let tail = after.find("-----").filter(|t| *t <= 40).map_or(0, |t| t + 5);
-                (&window[..e], body_at + e + 9 + tail)
-            }
-            // Cut off (a shortened output): as far as its lines look like the key.
-            None => {
-                let n = unfinished(window);
-                (&window[..n], body_at + n)
-            }
-        };
-        from = end.max(from);
-        let protected = body.contains("ENCRYPTED") || (body.contains("b3BlbnNzaC1rZXktdjEAAAAA") && !body.contains("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"));
-        let letters: String = body.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/')).collect();
-        // The start of an OpenSSH key is its public part: cut off before the secret one begins,
-        // nothing secret is in it.
-        let least = if label.contains("OPENSSH") && !window.contains("-----END ") { 215 } else { 64 };
-        if protected || letters.len() < least || body.contains("...") || digits(&letters) < 2 || entropy(&letters) < 4.0 {
+        from += j;
+        let after = past_dashes(text, from);
+        if text[after..].starts_with(BEGIN) {
             continue;
         }
-        out.push(Found { kind: k, start, end });
+        from = after;
+        let b = Block::read(text, start, from);
+        let protected = b.protected || (b.letters.contains("b3BlbnNzaC1rZXktdjEAAAAA") && !b.letters.contains("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"));
+        // The start of an OpenSSH key is its public part: cut off before the secret one begins,
+        // nothing secret is in it.
+        let least = if label.contains("OPENSSH") && !b.whole { 215 } else { 64 };
+        if protected || b.letters.len() < least || digits(&b.letters) < 2 || entropy(&b.letters) < 4.0 {
+            continue;
+        }
+        out.push(Found { kind: k, start, end: b.end });
+        from = b.end;
     }
+}
+
+/// Where a marker that closes with the dashes at `at` ends. Dashes that already belong to the
+/// next marker stay with that one.
+fn past_dashes(text: &str, at: usize) -> usize {
+    let n = text[at..].bytes().take_while(|c| *c == b'-').count();
+    let next = at + n.saturating_sub(5);
+    if text[next..].starts_with(BEGIN) { next } else { at + n.min(5) }
+}
+
+fn base64(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')
+}
+
+/// What stands after a marker, as far as it is a key: lines of base64, however the text shows
+/// them. Allowed around the base64: spaces, quotes and other marks of strings, comments,
+/// mails and differences, line numbers, the file's name (as `grep` prints it), line breaks
+/// written as `\n`, and the headers such a block may have. A line of a program that holds a
+/// long piece of the key (`echo "MII…" >> key.pem`) counts too.
+#[derive(Default)]
+struct Block {
+    end: usize,
+    /// Its end marker was found: not cut off.
+    whole: bool,
+    protected: bool,
+    letters: String,
+}
+
+impl Block {
+    fn read(text: &str, start: usize, body: usize) -> Block {
+        let b = text.as_bytes();
+        let stop = body + cut(&text[body..], MAX_BLOCK).len();
+        let name = printed_name(text, start);
+        let mut block = Block { end: body, ..Block::default() };
+        let mut at = body;
+        let mut line = body;
+        // One short word: the last piece of the key, or the first of something else. With
+        // where it ends and the line it is on.
+        let mut short: Option<(String, usize, usize)> = None;
+        while at < stop {
+            let c = b[at];
+            let mut next_line = false;
+            let known = match c {
+                b'\n' => {
+                    next_line = true;
+                    at += 1;
+                    true
+                }
+                b'\r' | b' ' | b'\t' | b'"' | b'\'' | b'`' | b',' | b';' | b'|' | b'>' | b'#' | b'*' | b'$' | b')' | b']' => {
+                    at += 1;
+                    true
+                }
+                b'\\' if !slash(b, at) => {
+                    let after = at + b[at..stop].iter().take_while(|c| **c == b'\\').count();
+                    match b.get(after) {
+                        Some(b'n' | b'r' | b't' | b'"' | b'\'' | b'`') if after < stop => {
+                            next_line = b[after] == b'n';
+                            at = after + 1;
+                            true
+                        }
+                        Some(b'\r' | b'\n') | None => {
+                            at = after;
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                // A terminal's colour code.
+                0x1b => {
+                    let n = 1 + b[at + 1..stop].iter().take(12).take_while(|c| c.is_ascii_digit() || matches!(c, b'[' | b';')).count();
+                    let ends = b[at..stop].get(n).is_some_and(u8::is_ascii_alphabetic);
+                    at += if ends { n + 1 } else { 0 };
+                    ends
+                }
+                // Between a line number and its line.
+                0xe2 if text[at..].starts_with(['→', '│']) => {
+                    at += 3;
+                    true
+                }
+                b'-' if text[at..].starts_with(END) => {
+                    let after = at + END.len();
+                    block.whole = true;
+                    let label = cut(&text[after..], 50).find("-----").filter(|t| *t <= 40 && b[after..after + t].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b' '));
+                    at = label.map_or(after, |t| past_dashes(text, after + t));
+                    break;
+                }
+                b'-' if text[at..].starts_with(BEGIN) => break,
+                // The checksum of a PGP block.
+                b'=' if !block.letters.is_empty() && at + 5 <= stop && b[at + 1..at + 5].iter().all(|c| base64(*c)) && !b.get(at + 5).is_some_and(|c| base64(*c) || *c == b'=') => {
+                    at += 5;
+                    block.end = at;
+                    true
+                }
+                c if base64(c) || c == b'\\' => {
+                    if block.letters.is_empty() {
+                        if let Some(h) = HEADERS.iter().find(|h| text[at..].starts_with(**h)) {
+                            let e = line_end(b, at, stop);
+                            block.protected |= *h == HEADERS[0] && text[at..e].contains("ENCRYPTED");
+                            at = e;
+                            continue;
+                        }
+                    }
+                    let (run, mut e) = run(b, at, stop);
+                    let pad = b[e..stop].iter().take(2).take_while(|c| **c == b'=').count();
+                    e += pad;
+                    let glued = pad > 0 && b.get(e).is_some_and(|c| base64(*c));
+                    let sign = run.len() <= 3 && run.bytes().all(|c| matches!(c, b'+' | b'/'));
+                    let number = run.len() <= 7 && pad == 0 && run.bytes().all(|c| c.is_ascii_digit());
+                    if glued {
+                        false
+                    } else if sign || number {
+                        at = e;
+                        true
+                    } else if run.len() >= LONG || (pad > 0 && !block.letters.is_empty()) {
+                        block.take(&mut short);
+                        block.letters.push_str(&run);
+                        (at, block.end) = (e, e);
+                        true
+                    } else if short.is_none() {
+                        short = Some((run, e, line));
+                        at = e;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if next_line {
+                line = at;
+                let named = !name.is_empty() && !name.starts_with('-') && text[at..stop].starts_with(name);
+                at = after_line_number(b, if named { at + name.len() } else { at }, stop, text);
+            }
+            if known {
+                continue;
+            }
+            // Not part of a key as such. A line of a program may still hold a piece of it.
+            let e = line_end(b, line, stop);
+            let marker = b[e..].starts_with(b"-----");
+            let piece = longest_run(b, line, e);
+            if !marker && piece.len() >= 40 && e - line - piece.len() <= 60 && !piece.bytes().all(|c| c.is_ascii_hexdigit()) {
+                block.take(&mut short);
+                block.letters.push_str(&piece);
+                (at, block.end) = (e, e);
+            } else if !marker && line == body && e - body <= 60 {
+                // The rest of the marker's own line (`" >> key.pem`).
+                short = None;
+                at = e;
+            } else {
+                // A short word alone on its line was the end of the key.
+                if short.as_ref().is_some_and(|(_, _, l)| *l != line) {
+                    block.take(&mut short);
+                }
+                return block;
+            }
+        }
+        block.take(&mut short);
+        if block.whole {
+            block.end = at;
+        }
+        block
+    }
+
+    fn take(&mut self, short: &mut Option<(String, usize, usize)>) {
+        if let Some((s, e, _)) = short.take() {
+            self.letters.push_str(&s);
+            self.end = e;
+        }
+    }
+}
+
+/// The lines a key block may have before the key. The first one says that it is protected.
+const HEADERS: &[&str] = &["Proc-Type: ", "DEK-Info: ", "Version: ", "Comment: ", "Hash: ", "MessageID: ", "Charset: ", "X-"];
+
+/// Whether a `/` stands here as `\/`, as some programs write it in JSON.
+fn slash(b: &[u8], at: usize) -> bool {
+    b.get(at) == Some(&b'\\') && b.get(at + 1) == Some(&b'/')
+}
+
+/// The base64 from `at` on, and where it ends.
+fn run(b: &[u8], mut at: usize, stop: usize) -> (String, usize) {
+    let mut s = String::new();
+    while at < stop {
+        if slash(b, at) && at + 1 < stop {
+            at += 1;
+        } else if !base64(b[at]) {
+            break;
+        }
+        s.push(b[at] as char);
+        at += 1;
+    }
+    (s, at)
+}
+
+fn longest_run(b: &[u8], mut at: usize, stop: usize) -> String {
+    let mut best = String::new();
+    while at < stop {
+        let (s, e) = run(b, at, stop);
+        if s.len() > best.len() {
+            best = s;
+        }
+        at = e + 1;
+    }
+    best
+}
+
+/// Where the line ends (also at a line break written as `\n`), or the next marker begins.
+fn line_end(b: &[u8], from: usize, stop: usize) -> usize {
+    (from..stop).find(|i| b[*i] == b'\n' || (b[*i] == b'\\' && b.get(i + 1) == Some(&b'n')) || b[*i..].starts_with(b"-----")).unwrap_or(stop)
+}
+
+/// The file's name that `grep` puts in front of each line, when there is one in front of the
+/// marker: `keys/id_rsa:12:-----BEGIN …`.
+fn printed_name(text: &str, marker: usize) -> &str {
+    let from = (marker.saturating_sub(300)..=marker).find(|i| text.is_char_boundary(*i)).unwrap_or(marker);
+    let before = &text[from..marker];
+    let before = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    let name = before.trim_end_matches([':', '-']);
+    if name.len() == before.len() {
+        return "";
+    }
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if bare.is_empty() || bare.ends_with([':', '-']) { bare.trim_end_matches([':', '-']) } else { name }
+}
+
+/// Past the number in front of a line (`12:`, `12-`, `   12 `), and the `-` of a difference.
+fn after_line_number(b: &[u8], from: usize, stop: usize, text: &str) -> usize {
+    let mark = |at: usize| at + usize::from(at < stop && (b[at] == b':' || (b[at] == b'-' && !text[at..].starts_with(BEGIN) && !text[at..].starts_with(END))));
+    let at = mark(from);
+    let at = at + b[at..stop].iter().take(12).take_while(|c| matches!(c, b' ' | b'\t')).count();
+    let n = b[at..stop].iter().take(8).take_while(|c| c.is_ascii_digit()).count();
+    if n == 0 || n == 8 || b.get(at + n).is_some_and(|c| base64(*c)) { at } else { mark(at + n) }
 }
 
 fn cut(s: &str, max: usize) -> &str {
     if s.len() <= max { s } else { &s[..(0..=max).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0)] }
 }
 
-/// How far a key block without an end goes: whole lines of base64 (also with line numbers in
-/// front, or with the line breaks written as `\n`).
-fn unfinished(s: &str) -> usize {
-    let mut at = 0;
-    while at < s.len() {
-        let rest = &s[at..];
-        let (line, step) = match (rest.find('\n'), rest.find("\\n")) {
-            (Some(a), Some(b)) if b < a => (&rest[..b], b + 2),
-            (Some(a), _) => (&rest[..a], a + 1),
-            (None, Some(b)) => (&rest[..b], b + 2),
-            (None, None) => (rest, rest.len()),
-        };
-        let t = line.trim().trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['→', '|', ':', '\t', ' ']);
-        let key = t.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')).count();
-        let header = t.split_once(": ").is_some_and(|(n, _)| n.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'));
-        if key < t.chars().count() && !header {
-            // The end of the text in quotes: the key part of this line still counts.
-            return if key >= 16 { at + line.find(&t[..key]).unwrap_or(0) + key } else { at };
-        }
-        at += step;
-    }
-    s.len()
-}
-
 // ------------------------------------------------------------------ the scan
 
-/// A picture or another file written as text: one unbroken run of base64.
-fn encoded_file(s: &str) -> bool {
-    s.len() > 8192 && s.bytes().take(8192).all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\r' | b'\n')) && !s.contains("-----BEGIN ")
+/// Unbroken runs of base64 of at least this length are pictures and other files written as
+/// text. In one, the few letters of a short format turn up by chance, and replacing them
+/// would break the picture; a key of its own is never part of one.
+const ENCODED: usize = 8192;
+
+fn encoded(text: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    if text.len() < ENCODED {
+        return out;
+    }
+    let mut from = 0;
+    for (i, b) in text.bytes().chain([b' ']).enumerate() {
+        if !base64(b) {
+            if i - from >= ENCODED {
+                out.push((from, i));
+            }
+            from = i + 1;
+        }
+    }
+    out
 }
 
-/// Every key found in `text`, in order, none overlapping (at most [`MAX_FOUND`]).
+/// Every key found in `text`, in order, none overlapping. The same key counts each time it
+/// stands there; a caller that keeps a list limits the different ones, the sure ones first.
 pub fn scan(text: &str) -> Vec<Found> {
-    let mut v = find(text, true);
-    v.truncate(MAX_FOUND);
-    v
+    find(text, true)
 }
 
 fn find(text: &str, also_likely: bool) -> Vec<Found> {
-    if text.len() < 12 || encoded_file(text) {
+    if text.len() < 12 {
         return vec![];
     }
     let mut all = vec![];
@@ -474,6 +696,11 @@ fn find(text: &str, also_likely: bool) -> Vec<Found> {
     if also_likely {
         named(text, &mut all);
     }
+    let encoded = encoded(text);
+    all.retain(|f| {
+        let run = encoded[..encoded.partition_point(|r| r.0 <= f.start)].last();
+        f.kind.id == "private_key" || run.is_none_or(|r| r.1 < f.end)
+    });
     // Where two overlap the surer one stays, then the longer one.
     all.sort_by_key(|f| (!f.kind.sure, std::cmp::Reverse(f.end - f.start), f.start));
     let mut kept: std::collections::BTreeMap<usize, Found> = std::collections::BTreeMap::new();
