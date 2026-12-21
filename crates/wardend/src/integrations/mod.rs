@@ -70,6 +70,8 @@ pub(crate) struct Env {
     pub home: PathBuf,
     pub appdata: PathBuf,
     pub local_appdata: PathBuf,
+    /// Folders outside the home folder where npm puts programs for every user (Linux, macOS).
+    pub npm_global: Vec<PathBuf>,
     /// AgentWarden's own data folder: what it remembers about the changes it made.
     pub data: PathBuf,
     /// The Strict profile: tell each tool to refuse an action when the check itself fails.
@@ -79,8 +81,17 @@ pub(crate) struct Env {
 
 impl Env {
     fn current(data: &Path) -> Env {
-        Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), data: data.to_path_buf(), strict: strict_profile(data) }
+        Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), npm_global: npm_global(), data: data.to_path_buf(), strict: strict_profile(data) }
     }
+}
+
+/// npm's usual global folders on Linux (its own, Debian's and Homebrew's) and macOS. Looked up
+/// by name: npm itself is never started.
+fn npm_global() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return vec![];
+    }
+    ["/usr/local/lib/node_modules", "/usr/lib/node_modules", "/opt/homebrew/lib/node_modules", "/home/linuxbrew/.linuxbrew/lib/node_modules"].map(PathBuf::from).to_vec()
 }
 
 /// Whether the person chose the Strict profile (`<data>\guard.json`).
@@ -280,7 +291,7 @@ pub fn managed_paths() -> Vec<PathBuf> {
             return paths.clone();
         }
     }
-    let paths = managed_in(&Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), data: PathBuf::new(), strict: false });
+    let paths = managed_in(&Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), npm_global: vec![], data: PathBuf::new(), strict: false });
     *cache = Some((Instant::now(), paths.clone()));
     paths
 }
