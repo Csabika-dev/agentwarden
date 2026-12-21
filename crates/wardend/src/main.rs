@@ -36,6 +36,7 @@ mod gateway;
 mod proxy;
 mod sandbox;
 mod services;
+mod taskplan;
 mod state;
 
 use std::path::PathBuf;
@@ -188,6 +189,7 @@ async fn main() -> anyhow::Result<()> {
     decoy::start(&app);
     runlater::start(&app);
     publish::start(&app);
+    taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request
     auditcheck::start(&app);
     trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
