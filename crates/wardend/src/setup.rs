@@ -2158,7 +2158,9 @@ mod tests {
         assert!(bad(json!({ "allow": ["pastebin.com"] })).contains("leak"));
         assert!(bad(json!({ "allow": ["*"] })).contains("every website"));
         assert!(bad(json!({ "folders": [{ "path": data.display().to_string(), "access": "read" }] })).contains("AgentWarden"));
-        assert!(bad(json!({ "folders": [{ "path": "C:\\", "access": "read" }] })).contains("drive"));
+        // The top of the disk: `C:\` on Windows, `/` on Linux and macOS.
+        let top = if cfg!(windows) { "C:\\" } else { "/" };
+        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains("drive"));
         assert!(bad(json!({ "folders": [{ "known": "secrets", "access": "read" }] })).contains("Unknown folder"));
         assert!(bad(json!({ "budget_usd": -1.0 })).contains("spending"));
         assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));
