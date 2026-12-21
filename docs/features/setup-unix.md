@@ -98,4 +98,7 @@ be cleaned up, nothing is removed unless you add `--force`.
 | `node tests/setup-unix-check.mjs` | `setup.sh` with stand-ins for cargo and the programs: install, second run, update, another port, start at login, uninstall, folders with spaces, missing cargo, packages or sandbox helper, a tool that cannot be cleaned up, a daemon that cannot start, folders that hold your own files, two copies, an AgentWarden started by hand | CI (Linux, macOS), and Git Bash on Windows |
 | `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, stopping ends a running agent and an AgentWarden started by hand, uninstall leaves only the data. Needs `curl` and Node.js | CI (Ubuntu 24.04, macOS) |
 
+CI has steps for both tests, but no CI run that includes them has finished yet, so CI has not shown that they pass.
+<!-- check after merge: remove this sentence once a run with these steps is green -->
+
 Start at login itself is not tried by these tests; its files are tested in `crates/wardend/src/autostart.rs`.
