@@ -190,7 +190,8 @@ pub fn runs_again(app: &AppRef, sb: &Sandbox) -> bool {
 /// Whether a request of the signed-in person is refused because lockdown is on. Looking is
 /// always fine (every GET). Changing something is fine only where it makes things safer or
 /// ends the lockdown: the lockdown routes, pausing or stopping a sandbox, answering a
-/// question (the answer is "no" whatever was clicked), marking alerts as seen, opening the
+/// question (the answer is "no" whatever was clicked), marking alerts as seen, the test lab's
+/// pretend messages (nothing is run, and its report says that lockdown is on), opening the
 /// dashboard in a browser, undoing what
 /// an AI tool changed (Guard mode's restore puts files back and saves the present version
 /// first; while lockdown is on it refuses to undo an undo, which would bring back the AI
@@ -203,7 +204,7 @@ pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
     let one = |part: &str| !part.is_empty() && !part.contains('/');
     let verb_of = |prefix: &str| path.strip_prefix(prefix).and_then(|rest| rest.split_once('/')).filter(|(id, _)| one(id)).map(|(_, verb)| verb);
     let fine = method == Method::POST
-        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen" | "/api/dashboard/link" | "/api/auditcheck/check")
+        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/testlab/guard" | "/api/guard/seen" | "/api/dashboard/link" | "/api/auditcheck/check")
             || path.strip_prefix("/api/approvals/").is_some_and(one)
             || matches!(verb_of("/api/sandboxes/"), Some("pause" | "terminate"))
             || verb_of("/api/integrations/") == Some("unprotect")
@@ -222,12 +223,14 @@ impl Adviser for Stop {
         "lockdown"
     }
 
-    fn advise(&self, app: &AppRef, _s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let sw = find(&app.data).filter(|s| s.on.load(Ordering::SeqCst))?;
         if file::allows(&a.kind, fixed.rule) {
             return None;
         }
-        sw.refused_actions.fetch_add(1, Ordering::Relaxed);
+        if !s.lab {
+            sw.refused_actions.fetch_add(1, Ordering::Relaxed);
+        }
         let seq = sw.started_seq.load(Ordering::Relaxed);
         let reason = "Lockdown is on: you pressed the emergency stop, so AgentWarden refuses everything except reading until you end lockdown.";
         Some(Advice { source: "lockdown", floor: Rule::Block, reason: reason.into(), key: "lockdown".into(), evidence_seq: if seq > 0 { vec![seq] } else { vec![] } })
@@ -645,6 +648,12 @@ async fn post_end(State(app): State<AppRef>, Extension(c): Extension<Caller>, bo
 
 pub fn routes() -> Router<AppRef> {
     Router::new().route("/api/lockdown", get(get_state)).route("/api/lockdown/start", post(post_start)).route("/api/lockdown/end", post(post_end))
+}
+
+/// How many actions of AI tools were refused since lockdown began.
+#[cfg(test)]
+pub fn refused_for_test(app: &AppRef) -> u64 {
+    switch(app).refused_actions.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

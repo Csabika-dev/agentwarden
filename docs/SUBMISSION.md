@@ -40,6 +40,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Incident report](features/incident.md): what happened, what got through and what to do now, for someone who is not technical. (Dec 20)
 - [Trust scores](features/trust.md): 0 to 100, with the reasons. (Dec 20)
 - [The record checks itself](features/record-check.md): compares the activity record with fingerprints in the system's own log at every start, and `warden-verify` checks an exported record without AgentWarden. (Dec 21)
+- [Attack lab](features/testlab.md), added to the older security test lab: pretend attack messages go through the real hook program and the page shows which were refused, asked about or let through; and four attack stories with a scripted agent that obeys the trap, in a throwaway sandbox. Whether a real AI would have resisted is not measured. (Dec 21)
 
 **Install, and other systems**
 - [Tray icon and one-click setup](features/tray-and-setup.md) on Windows. (Dec 20 and 21)

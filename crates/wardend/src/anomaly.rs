@@ -56,7 +56,7 @@ const BEHIND: u64 = 1000;
 
 /// Why a session that is over taught nothing (`Open::spoiled`, `Part::learn_from`), with
 /// the words the card uses, in the order it lists them.
-const NOT_LEARNED: [(&str, &str); 17] = [
+const NOT_LEARNED: [(&str, &str); 16] = [
     ("short", "it was too short to say anything (fewer than 10 checked actions)"),
     ("answer", "a question was asked and AgentWarden never learned the answer"),
     ("blocked", "something was blocked"),
@@ -64,7 +64,6 @@ const NOT_LEARNED: [(&str, &str); 17] = [
     ("tainted", "the AI tool read something with hidden instructions in it"),
     ("paused", "protection was paused or switched off"),
     ("lockdown", "a lockdown was on"),
-    ("test", "it was a security test"),
     ("risky", "its trust score ended low"),
     ("restart", "AgentWarden was restarted in the middle of it"),
     ("gap", "AgentWarden missed some of its own records"),
@@ -120,9 +119,6 @@ impl Open {
             self.cwd = d["cwd"].as_str().filter(|c| c.len() <= 1024).map(str::to_string);
         }
         self.last = now.unwrap_or(self.last);
-        if d["lab"] == true {
-            self.spoil("test");
-        }
         if d["tainted"] == true || ev.action == "guard.injection" {
             self.spoil("tainted");
         }
@@ -387,9 +383,6 @@ impl St {
         if s.tainted {
             o.spoil("tainted");
         }
-        if s.lab {
-            o.spoil("test");
-        }
         if fixed.rule == Rule::Block {
             o.spoil("blocked");
         }
@@ -419,6 +412,11 @@ impl St {
         self.store.last_seq = ev.seq;
         let now = core::secs_of(&ev.ts);
         let d = &ev.details;
+        // [attack lab] a security test is no session of the tool: it teaches nothing, and is
+        // not counted as one that taught nothing either.
+        if d["lab"] == true {
+            return vec![];
+        }
         let mut ended = Vec::new();
         match ev.action.as_str() {
             "guard.session" | "guard.check" | "guard.injection" => match d["session"].as_str().filter(|k| valid_session(k)) {
@@ -767,7 +765,9 @@ impl Adviser for Unusual {
         let root = part.root_for(s)?;
         let found = core::features_of(a, fixed, &root.place);
         let mut st = part.lock();
-        st.note(s, fixed, &found);
+        if !s.lab {
+            st.note(s, fixed, &found);
+        }
         let p = st.store.profiles.get(&root.id)?;
         let wide = st.store.tools.get(&s.tool_id);
         // Every unusual kind of thing the action does goes into the one question, so that a

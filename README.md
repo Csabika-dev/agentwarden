@@ -164,7 +164,7 @@ Each feature has its own page, with a list of what it does not cover.
 | **AI gateway and budget** | The agent never gets your AI key. Secrets it recognises are removed from AI requests. The highest estimated cost of each request is set aside before it is sent, so your spending limit holds; a very unusual prompt can go over it once. | [gateway.md](docs/features/gateway.md) |
 | **Injection warnings** | When a file, page or output that Claude Code reads looks like orders to the AI, it is told to treat the text as data, and the analyst can pause the sandbox. It works by patterns, so a clever text can get past it. | [injection.md](docs/features/injection.md) |
 | **Changes and Undo** | Saves the folders the agent may change before each run, lists every file it created, changed or deleted, and puts back one file or everything. | [changes.md](docs/features/changes.md) |
-| **Security test lab** | Runs up to 17 harmless imitation attacks in a hidden copy of your sandbox and reports which protections held. Written for Windows. | [testlab.md](docs/features/testlab.md) |
+| **Security test lab** | Runs up to 17 harmless imitation attacks in a hidden copy of your sandbox and reports which protections held. Sends pretend attack messages through Guard mode's real hook program and shows which were refused, asked about or let through. Four attack stories show what happens when an agent obeys a trap; the agent there is a script, so whether a real AI would have resisted is not measured. Windows only. | [testlab.md](docs/features/testlab.md) |
 | **Linux sandbox** | Namespaces, a private file tree, seccomp and Landlock, without root. | [linux.md](docs/features/linux.md) |
 | **macOS sandbox** | A Seatbelt profile for each sandbox, without administrator rights. | [macos.md](docs/features/macos.md) |
 
@@ -315,6 +315,7 @@ the AI provider and Ollama. How to start each one is at its top and on its featu
 | `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool): rules, approvals, redaction, secrets never in the agent's reach, fail closed |
 | `tests/changes-e2e.mjs`, `tests/setup-e2e.mjs` | Undo with link tricks; task proposals, including a malicious AI answer |
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
+| `tests/guard-check-e2e.mjs`, `tests/stories-e2e.mjs` | The test lab's check of Guard mode through the real hook program; the attack stories in a real throwaway sandbox |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
 

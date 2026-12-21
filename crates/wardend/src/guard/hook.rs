@@ -19,6 +19,7 @@ use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category,
 use warden_core::review::Opinion;
 
 use super::dialect::{Dialect, HookEvent, HookReply, Outcome};
+use super::lab;
 use super::store::{clip, of, Counted, Guard, Waiting, MAX_WAITING};
 use super::Expectation;
 use crate::advise::{self, Advice, Origin, SessionView};
@@ -85,8 +86,10 @@ fn name(v: &Value, key: &str, max: usize) -> Option<String> {
 }
 
 /// What the advisers may know about a session (see `crate::advise`).
-fn view_of(g: &Guard, key: &str) -> SessionView {
-    let blank = || SessionView { origin: Origin::Guard, key: key.to_string(), tool_id: String::new(), cwd: None, project: None, task: None, tainted: false, lab: false };
+pub(super) fn view_of(g: &Guard, key: &str) -> SessionView {
+    // A tool's own word never makes a session a test: see `lab`.
+    let lab = g.is_test();
+    let blank = || SessionView { origin: Origin::Guard, key: key.to_string(), tool_id: String::new(), cwd: None, project: None, task: None, tainted: false, lab };
     g.session(key, |s| SessionView {
         origin: Origin::Guard,
         key: key.to_string(),
@@ -95,8 +98,7 @@ fn view_of(g: &Guard, key: &str) -> SessionView {
         project: s.project.clone(),
         task: (!s.task.is_empty()).then(|| s.task.clone()),
         tainted: s.tainted,
-        // No security test drives Guard mode yet; a tool's own word never makes one.
-        lab: false,
+        lab,
     })
     .unwrap_or_else(blank)
 }
@@ -132,7 +134,8 @@ fn from_part<T>(app: &AppRef, part: &'static str, f: impl FnOnce() -> T) -> Opti
 /// is asked about as if it had read them itself, until the person clears it. Memory looks
 /// that up in the background, so this is tried on each message until it has answered.
 fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
-    if g.session(key, |s| s.memory_seen).unwrap_or(true) {
+    // The lab's folder is new for each test: there is nothing to look up.
+    if g.is_test() || g.session(key, |s| s.memory_seen).unwrap_or(true) {
         return;
     }
     // "Checked" first: once it is true the hit is final. Read the other way round, a look-up
@@ -156,7 +159,7 @@ fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
 /// session, waits a little for that answer, so a project known to hold hidden instructions
 /// is not missed by being quick. Once per session, and never long.
 async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig) {
-    let waits = g.session(key, |s| !s.memory_seen && !s.tainted && !std::mem::replace(&mut s.memory_waited, true)).unwrap_or(false);
+    let waits = !g.is_test() && g.session(key, |s| !s.memory_seen && !s.tainted && !std::mem::replace(&mut s.memory_waited, true)).unwrap_or(false);
     if !waits || from_part(app, "memory", || crate::memory::is_running(app)) != Some(true) {
         return;
     }
@@ -204,7 +207,11 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
     let Some(d) = super::dialect(&tool) else { return nothing() };
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
     let Some(parsed) = d.parse(&event, &payload) else { return nothing() };
-    let g = of(app);
+    let session = match &parsed {
+        HookEvent::SessionStart { session, .. } | HookEvent::SessionEnd { session } | HookEvent::Prompt { session, .. } => session,
+        HookEvent::Before(action) | HookEvent::After { action, .. } => &action.session,
+    };
+    let g = lab::test_of(app, &tool, session).unwrap_or_else(|| of(app));
     match parsed {
         HookEvent::SessionStart { session, cwd } => {
             open(app, &g, &tool, &session, cwd.as_deref()).await;
@@ -231,18 +238,21 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
             let line = planned.map(|p| p.line);
-            // The local AI (if it is on) works out what this task normally needs.
-            crate::localai::expect_in_background(app, &key, &text);
+            // The local AI (if it is on) works out what this task normally needs. No model is
+            // asked for a security test.
+            if !g.is_test() {
+                crate::localai::expect_in_background(app, &key, &text);
+            }
             // The plan is shown once, where the tool shows hook messages to the person.
             answer(d.reply(&event, &payload, &Outcome { for_user: line.unwrap_or_default(), ..Outcome::default() }))
         }
         HookEvent::Before(mut action) => {
             action.app = tool;
-            before(app, d, event, payload, action).await
+            before(app, g, d, event, payload, action).await
         }
         HookEvent::After { mut action, output, failed } => {
             action.app = tool;
-            after(app, d, &event, &payload, action, output, failed).await
+            after(app, g, d, &event, &payload, action, output, failed).await
         }
     }
 }
@@ -571,6 +581,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
     let because_of = match by {
         "you" => "The user was asked and said no.",
         "no_answer" => "The user was asked and did not answer in time.",
+        "test" => "This is a security test, so nobody was asked.",
         "self_protect" => "AgentWarden protects itself: this is always blocked.",
         "copy_slow" => "AgentWarden copies the files an action changes first, and that took longer than the tool can wait.",
         _ => "The user's safety settings block this.",
@@ -604,11 +615,12 @@ enum Plan {
     AskInTool,
     /// AgentWarden asks.
     AskHere,
+    /// A security test: AgentWarden would ask. The action is refused without asking.
+    AskNobody,
 }
 
-async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: Value, action: Action) -> Value {
+async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action) -> Value {
     let arrived = Instant::now();
-    let g = of(app);
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     let seen = on_disk(&action);
@@ -646,14 +658,17 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
         _ if g.paused(app, Some(&action.app)).is_some() => Plan::Allow("paused"),
         Rule::Block => Plan::Block("rule"),
         Rule::Ask if d.asks_natively(&event, &payload) => Plan::AskInTool,
+        // A security test never puts a question to the person, and never waits for one.
+        Rule::Ask if g.is_test() => Plan::AskNobody,
         Rule::Ask => Plan::AskHere,
     };
     // The answer must reach the tool before its own time limit, after which most tools go on.
     // That holds for copies as much as for a question.
     let hold = d.ask_seconds().min(crate::integrations::hold_seconds(&action.app)).clamp(10, 600);
     let c = Check { key, view, call: call_of(&payload, &action), seen, fixed, mine, advice: combined.advice, shown: vec![], why, memory_note, action, deadline: arrived + Duration::from_secs(hold), found };
-    let copies = cfg.backups && !matches!(plan, Plan::Block(_)) && matches!(c.action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. });
-    let review = matches!(plan, Plan::AskInTool | Plan::AskHere) && crate::review::is_on(&app.data);
+    // Nothing a security test names is ever changed, so there is nothing to copy first.
+    let copies = cfg.backups && !g.is_test() && !matches!(plan, Plan::Block(_)) && matches!(c.action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. });
+    let review = matches!(plan, Plan::AskInTool | Plan::AskHere) && !g.is_test() && crate::review::is_on(&app.data);
     let work = finish(app.clone(), g.clone(), d, event, payload, c, cfg, plan, copies);
     if !copies && !review && plan != Plan::AskHere {
         return work.await;
@@ -742,7 +757,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     // a line to the question, or refuse.
     let mut note = None;
     let mut refused = None;
-    if matches!(plan, Plan::AskInTool | Plan::AskHere) {
+    if matches!(plan, Plan::AskInTool | Plan::AskHere) && !g.is_test() {
         let left = c.deadline.saturating_duration_since(Instant::now());
         match crate::review::second_opinion(&app, &c.view, &c.seen, Rule::Ask, &c.mine, &c.advice, left).await {
             Opinion::Refuse(sentence) => {
@@ -772,11 +787,15 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             record_check(&app, &g, &c, Rule::Block, by, false);
             blocked(&c, &cfg, by)
         }
+        Plan::AskNobody => {
+            record_check(&app, &g, &c, Rule::Ask, "test", true);
+            blocked(&c, &cfg, "test")
+        }
         // If the person says yes the action runs at once, so the copies are taken now.
         Plan::AskInTool => match ready(&c).await {
             Some(stop) => stopped(&c, stop, false),
             None => {
-                let ev = record_check(&app, &g, &c, Rule::Ask, "tool", true);
+                let ev = record_check(&app, &g, &c, Rule::Ask, if g.is_test() { "test" } else { "tool" }, true);
                 g.session(&c.key, |s| {
                     if s.waiting.len() >= MAX_WAITING {
                         s.waiting.pop_front();
@@ -880,6 +899,9 @@ fn sign(kind: &str) -> String {
 /// the answer to that question, with what the question carried, and remembered for the
 /// session so the advisers do not ask the same again.
 fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
+    if g.is_test() {
+        return; // nobody was asked, so nobody said yes
+    }
     let Some(w) = g.session(key, |s| s.waiting.iter().position(|w| w.call == call).and_then(|i| s.waiting.remove(i))).flatten() else { return };
     g.session(key, |s| s.yes.extend(w.advice.iter().cloned()));
     crate::taskplan::said_yes(app, key, &w.advice);
@@ -895,9 +917,9 @@ fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
     g.note(&app.record(draft.details(details)), key, &[]);
 }
 
-async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Value, action: Action, output: String, failed: bool) -> Value {
+#[allow(clippy::too_many_arguments)]
+async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: &str, payload: &Value, action: Action, output: String, failed: bool) -> Value {
     let arrived = Instant::now();
-    let g = of(app);
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     answered_in_tool(app, &g, &key, &call_of(payload, &action));

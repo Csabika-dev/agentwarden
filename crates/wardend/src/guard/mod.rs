@@ -13,6 +13,7 @@
 //! - `backup.rs`: copies of files before they change, and putting them back.
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
+//! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
 //! - `api.rs`: the dashboard's routes.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -29,6 +30,7 @@ mod claude;
 mod deletes;
 mod dialect;
 mod hook;
+mod lab;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -63,8 +65,36 @@ pub fn dialect(id: &str) -> Option<&'static dyn Dialect> {
     crate::integrations::dialect(id)
 }
 
+pub use lab::{mark_tests, TestSession};
+
+/// The answer to one hook message, for the test lab's own tests (the daemon's real messages
+/// all come in through the hook program).
+#[cfg(test)]
+pub async fn answer_for_test(app: &AppRef, tool: &str, event: &str, payload: serde_json::Value) -> serde_json::Value {
+    hook::handle(app, json!({ "tool": tool, "event": event, "payload": payload })).await
+}
+
+/// Whether this is the key of a security test session that is running (see `lab`).
+pub fn is_test_session(app: &AppRef, key: &str) -> bool {
+    lab::guard_of(app, key).is_some()
+}
+
+/// Whether Guard mode is paused for this tool right now.
+pub fn is_paused(app: &AppRef, tool: &str) -> bool {
+    store::of(app).paused(app, Some(tool)).is_some()
+}
+
+/// Which AI tool a pause that is on now is for: "every AI tool", or the tool's name.
+pub fn paused_for(app: &AppRef) -> Option<String> {
+    store::of(app).paused(app, None).map(|p| p.tool.as_deref().map_or("every AI tool", warden_core::guard::tool_name).to_string())
+}
+
 /// The port this daemon listens on (0 until [`start`] ran, as in unit tests).
 static PORT: AtomicU16 = AtomicU16::new(0);
+
+pub fn own_port() -> u16 {
+    PORT.load(Ordering::Relaxed)
+}
 
 /// The name of the small file next to warden-guard.exe.
 const HOOK_FILE: &str = "warden-guard.json";
@@ -91,7 +121,11 @@ pub fn hook_program() -> anyhow::Result<PathBuf> {
 /// What the hook program needs to find this daemon, and to decide the same way when the
 /// daemon is not running: the data folder (token and settings), the port, this process
 /// (so it need not wait for a daemon that is gone) and the files AgentWarden protects.
+/// One at a time: several parts ask for the program at once, and two writes of the same file
+/// would take each other's temporary file away.
 fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let own: Vec<PathBuf> = own_paths(data);
     let body = json!({ "data": data, "port": port, "pid": std::process::id(), "own": own });
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
@@ -110,13 +144,20 @@ fn own_paths(data: &Path) -> Vec<PathBuf> {
     own
 }
 
+/// The home folder whose AI tools this daemon protects: [`home`]. Each test daemon has one of
+/// its own, without changing the environment.
+pub fn home_of(app: &AppRef) -> PathBuf {
+    #[cfg(test)]
+    if let Some(h) = tests::home_of(&app.data) {
+        return h;
+    }
+    let _ = app;
+    home()
+}
+
 /// The facts about this PC that `assess` cannot look up itself.
 pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
-    // Each test daemon has a home folder of its own, without changing the environment.
-    #[cfg(test)]
-    let home = tests::home_of(&app.data).unwrap_or_else(home);
-    #[cfg(not(test))]
-    let home = home();
+    let home = home_of(app);
     let real = backup::real_path(&home);
     Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![] }.also_named(&home, real)
 }
@@ -179,14 +220,14 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
 /// When a Guard session started (RFC 3339), for the parts that must tell what was there
 /// before it from what it changed (the publish guard).
 pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
-    store::of(app).session(key, |s| s.started.clone())
+    store::of_session(app, key).session(key, |s| s.started.clone())
 }
 
 /// What the person already said yes to in this session, of one adviser's questions: for an
 /// adviser whose question can name several things (files that run later). Nothing for a tool
 /// that names no session, as no yes is kept there.
 pub fn yes_keys(app: &AppRef, key: &str, source: &str) -> Vec<String> {
-    store::of(app).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
+    store::of_session(app, key).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
 }
 
 /// The session's changes to files that run later (see `runlater`), from its backups. Reads
@@ -199,6 +240,25 @@ pub fn runs_later(app: &AppRef, key: &str) -> Option<serde_json::Value> {
 /// Each was checked with `fsafe::plain_dir` when its session started.
 pub fn projects(app: &AppRef) -> Vec<PathBuf> {
     store::of(app).projects()
+}
+
+/// What the light, today's numbers and the list of sessions are made from.
+#[cfg(test)]
+pub fn state_for_test(app: &AppRef) -> serde_json::Value {
+    let g = store::of(app);
+    let s = g.state(app);
+    json!({ "light": s["light"], "today": s["today"], "last": s["last"], "pending": s["pending"], "sessions": g.sessions_json(app), "projects": g.projects() })
+}
+
+#[cfg(test)]
+pub fn pause_for_test(app: &AppRef, tool: Option<&str>) {
+    store::of(app).pause(app, 15, tool.map(str::to_string));
+}
+
+/// Guard core's own adviser (what a delete hits), as the daemon's start registers it.
+#[cfg(test)]
+pub fn register_for_test() {
+    deletes::register();
 }
 
 #[cfg(test)]
@@ -216,7 +276,7 @@ pub fn failed(app: &AppRef, part: &'static str) {
 /// decoy key). From now on it is asked about like a session that read hidden instructions,
 /// with `note` on its questions, until the person clears it. False for an unknown session.
 pub fn taint(app: &AppRef, key: &str, by: &str, note: &str) -> bool {
-    store::of(app)
+    store::of_session(app, key)
         .session(key, |s| {
             s.tainted = true;
             if !s.tainted_by.iter().any(|b| b == by) {

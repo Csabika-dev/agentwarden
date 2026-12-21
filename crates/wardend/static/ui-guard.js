@@ -788,7 +788,10 @@ function drawAdjust(box) {
 function honestNote() {
   return h('div', { class: 'callout' }, h('strong', {}, 'What this can and cannot do. '),
     'Your AI tools ask AgentWarden before they act. That stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, run the agent in a sandbox, where Windows itself sets the limits.',
-    h('div', { style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: () => AW.openNewSandbox() }, icon('plus'), 'Create a sandbox')));
+    h('div', { style: 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap' },
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: () => AW.openNewSandbox() }, icon('plus'), 'Create a sandbox'),
+      // [attack lab] the card is on the Test lab page
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: () => AW.goTab('testlab') }, icon('shield'), 'Test it with pretend attacks')));
 }
 
 // ------------------------------------------------------------------ the page
