@@ -137,12 +137,24 @@ impl Dialect for Claude {
             // The task's permission plan, shown to the person once (not to the model). A request
             // is never refused.
             ("UserPromptSubmit", Rule::Allow) if !outcome.for_user.is_empty() => HookReply { stdout: Some(json!({ "systemMessage": clip(&outcome.for_user) }).to_string()), stderr: None, exit: 0 },
-            ("PostToolUse" | "PostToolUseFailure", _) => match &outcome.warning {
-                Some(w) => specific(event, json!({ "additionalContext": clip(w) })),
-                None => HookReply::default(),
-            },
+            ("PostToolUse" | "PostToolUseFailure", _) => {
+                let mut fields = json!({});
+                if let Some(w) = &outcome.warning {
+                    fields["additionalContext"] = json!(clip(w));
+                }
+                // [vault] The same shape as `tool_response`, or Claude Code keeps the original.
+                if let (Some(v), "PostToolUse") = (&outcome.output, event) {
+                    fields["updatedToolOutput"] = v.clone();
+                }
+                if fields.as_object().is_some_and(|f| f.is_empty()) { HookReply::default() } else { specific(event, fields) }
+            }
             _ => HookReply::default(),
         }
+    }
+
+    /// A failed call (`PostToolUseFailure`) cannot be replaced, only commented on.
+    fn replaceable<'a>(&self, event: &str, payload: &'a Value) -> Option<&'a Value> {
+        payload.get("tool_response").filter(|v| event == "PostToolUse" && !v.is_null())
     }
 }
 
@@ -220,7 +232,7 @@ mod tests {
     }
 
     fn out(rule: Rule) -> Outcome {
-        Outcome { rule, for_model: "why, for the AI".into(), for_user: "why, for you".into(), warning: None }
+        Outcome { rule, for_model: "why, for the AI".into(), for_user: "why, for you".into(), warning: None, output: None }
     }
 
     fn json_of(r: &HookReply) -> Value {
@@ -255,6 +267,14 @@ mod tests {
             assert_eq!(json_of(&Claude.reply(event, &p, &warn)), json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": "careful" } }));
             assert_eq!(Claude.reply(event, &p, &Outcome::default()), HookReply::default());
         }
+        // A result with its keys hidden goes back whole, next to the notice; a failed call's cannot.
+        let done = json!({ "tool_response": { "stdout": "k", "stderr": "", "interrupted": false } });
+        assert_eq!(Claude.replaceable("PostToolUse", &done), Some(&done["tool_response"]));
+        assert_eq!(Claude.replaceable("PostToolUseFailure", &done), None);
+        assert_eq!(Claude.replaceable("PostToolUse", &json!({})), None);
+        let hidden = Outcome { warning: Some("hid it".into()), output: Some(json!({ "stdout": "[x]", "stderr": "", "interrupted": false })), ..Default::default() };
+        assert_eq!(json_of(&Claude.reply("PostToolUse", &p, &hidden)), json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": "hid it", "updatedToolOutput": { "stdout": "[x]", "stderr": "", "interrupted": false } } }));
+        assert!(json_of(&Claude.reply("PostToolUseFailure", &p, &hidden))["hookSpecificOutput"].get("updatedToolOutput").is_none());
         assert_eq!(Claude.reply("UserPromptSubmit", &p, &out(Rule::Block)), HookReply::default());
         // The task's permission plan: shown to the person, nothing for the model, never a refusal.
         let plan = Outcome { for_user: "For this task: edit files in this project.".into(), ..Default::default() };

@@ -1471,6 +1471,10 @@ fn post_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, event: &str, 
     app.record(Draft::new("tool", "tool.result", "hook").sandbox(&sb.id).agent("claude-code").resource(resource.clone()).result(if failed { "error" } else { "ok" })
         .details(json!({ "tool": tool, "target": target, "ok": !failed, "excerpt": excerpt, "bytes": size, "redacted": redacted,
             "tool_use_id": tool_use_id, "reported_by": "Claude Code hook inside the sandbox" })));
+    // [vault] which keys the agent got back, for the list of keys to replace (not what it wrote itself)
+    if group(tool) != Group::Edit {
+        crate::vault::sandbox_saw(app, sb, tool, &target, &all);
+    }
     if !scanned_tool(tool) {
         return None;
     }

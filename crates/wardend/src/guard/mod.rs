@@ -32,6 +32,8 @@ mod hook;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
@@ -170,6 +172,12 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
 /// before it from what it changed (the publish guard).
 pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
     store::of(app).session(key, |s| s.started.clone())
+}
+
+/// The project folders of Guard mode's sessions, the latest first, for a list to choose from.
+/// Each was checked with `fsafe::plain_dir` when its session started.
+pub fn projects(app: &AppRef) -> Vec<PathBuf> {
+    store::of(app).projects()
 }
 
 #[cfg(test)]

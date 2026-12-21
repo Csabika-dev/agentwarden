@@ -462,7 +462,9 @@ pub fn hide_secrets(s: &str) -> String {
         .map(|(re, to)| (Regex::new(re).expect("a fixed pattern"), to))
         .collect()
     });
-    let start: String = s.chars().take(4000).collect();
+    // First the formats part C knows (Stripe, npm, a private key block and more), so what the
+    // shorter patterns below do not match is not kept either.
+    let start = crate::secretscan::mask(&s.chars().take(4000).collect::<String>());
     rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned())
 }
 

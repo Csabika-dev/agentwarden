@@ -191,7 +191,7 @@ pub mod testing {
     }
 
     pub fn block(why: &str) -> Outcome {
-        Outcome { rule: Rule::Block, for_model: why.into(), for_user: "Blocked.".into(), warning: None }
+        Outcome { rule: Rule::Block, for_model: why.into(), for_user: "Blocked.".into(), warning: None, output: None }
     }
 
     /// Guard mode's question to the person that came back without a yes.
