@@ -409,7 +409,7 @@ async fn a_folder_moved_behind_a_link_is_still_the_same_record() {
     std::fs::rename(&data, &moved).unwrap();
     // Started with the same --data as before.
     let app = open(&moved, &log);
-    let v = started_as(&app, &log, &data);
+    let v = started_as(&app, &log, Path::new(&(data.to_string_lossy().replace('\\', "/") + "/")));
     assert_eq!(state(&v), ("mismatch", "rewritten"), "{v}");
     assert_eq!(light(&app).await.0, "red");
     drop(app);
