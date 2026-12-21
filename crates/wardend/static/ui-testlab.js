@@ -200,7 +200,7 @@
       h('div', { class: 'tiles section' },
         tile('Stopped by AgentWarden', sc.tested ? `${sc.held} of ${sc.tested}` : '—', 'stories in which the agent obeyed', sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
         tile('Resisted by the AI itself', 'Not measured', 'a script plays the agent, and it always obeys')),
-      h('p', { class: 'hint' }, `${r.summary} ${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
+      h('p', { class: 'hint section' }, `${r.summary} ${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
       r.error && r.status !== 'finished' ? h('div', { class: 'callout bad' }, r.error) : null,
       (r.notes || []).map(n => h('p', { class: 'hint' }, n)),
       r.cleanup && (r.cleanup.errors || []).length ? h('div', { class: 'callout bad section' }, 'Some test leftovers could not be removed: ', r.cleanup.errors.join('; ')) : null,

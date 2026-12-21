@@ -916,8 +916,9 @@ mod tests {
         for tok in [&analyzer, &guard] {
             assert_eq!(send(&r, "POST", "/api/lockdown/start", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
             assert_eq!(send(&r, "POST", "/api/lockdown/end", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
-            // [attack lab] nor can they start the Guard wiring check.
+            // [attack lab] nor can they start the Guard wiring check or the attack stories.
             assert_eq!(send(&r, "POST", "/api/testlab/guard", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
+            assert_eq!(send(&r, "POST", "/api/sandboxes/abc/testlab/stories", &[("authorization", tok), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         }
         for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/lockdown/start"), (Method::PUT, "/api/review/config"), (Method::POST, "/api/sandboxes/a/pause/x"),
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
