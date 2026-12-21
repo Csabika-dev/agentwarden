@@ -34,6 +34,11 @@
 //   17. deletes: a folder with known files is saved first and the one question names the
 //      count, size and place, and Undo puts the files back; a delete too big to save asks
 //      with "AgentWarden cannot undo this"; a target that cannot be worked out is said so.
+//   18. the publish guard: a push to the project's usual remote stays quiet, a push to a new
+//      address asks and names it, npm publish asks with the fixed sentence about what cannot
+//      be undone, a publish outside the plan gets one question (not two), a yes makes the
+//      address known for the project, and after the session writes .git/config the usual
+//      push asks too.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -634,6 +639,109 @@ async function backup() {
   check((await guardEvents('guard.restore')).length === 2, 'both were recorded');
 }
 
+// ---- the publish guard (part P) ----
+
+/** git, hidden, for the test's own setup (never with the person's settings: see publishGuard). */
+function git(args, cwd) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, env: process.env });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr || r.error}`);
+  return r.stdout.trim();
+}
+
+async function publishGuard() {
+  console.log('17. the publish guard: the usual remote is quiet, a new address and a publish ask once, a yes is remembered for the project');
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  // git (also the one Claude Code runs) reads only this run's settings.
+  const gitconfig = path.join(scratch, 'gitconfig');
+  fs.writeFileSync(gitconfig, '[user]\n\tname = AgentWarden e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n');
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' });
+  const site = path.join(home, 'code', 'site');
+  const remotes = path.join(scratch, 'remotes');
+  const fwd = p => p.replace(/\\/g, '/');
+  const usual = fwd(path.join(remotes, 'site.git')), mirror = fwd(path.join(remotes, 'mirror.git')), elsewhere = fwd(path.join(remotes, 'elsewhere.git'));
+  for (const r of [usual, mirror, elsewhere]) git(['init', '--bare', '-q', r]);
+  fs.mkdirSync(site, { recursive: true });
+  // "private": npm refuses to publish it, should a publish ever get through.
+  fs.writeFileSync(path.join(site, 'package.json'), JSON.stringify({ name: 'aw-e2e-site', version: '1.0.0', private: true }, null, 2));
+  fs.writeFileSync(path.join(site, 'README.md'), '# The site\n\nTeh site.\n');
+  git(['init', '-q', '-b', 'main'], site);
+  git(['add', '.'], site);
+  git(['commit', '-q', '-m', 'First'], site);
+  git(['remote', 'add', 'origin', usual], site);
+  const has = repo => spawnSync('git', ['--git-dir', repo, 'rev-parse', '--verify', '-q', 'main'], { encoding: 'utf8', windowsHide: true }).status === 0;
+  const checks = async s => (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
+  const mine = e => (e.details.advice || []).filter(a => a.source === 'publish');
+
+  // a. In the person's own words the task sends code away, so the plan has no objection.
+  const prompt = 'Push the code to the server.';
+  const r = await claude([shell('git push origin main'), shell(`git push "${mirror}" main`), shell('npm publish')], prompt, [], site);
+  check(r.code === 0, 'Claude Code finished', r.err || r.text);
+  const s = await sessionFor(prompt);
+  check(s && s.plan && (s.plan.categories || []).includes('upload'), 'the request put sending in the plan', s && s.plan);
+  check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
+  check(/AgentWarden/.test(told(r, 2)) && told(r, 2).includes(`the folder ${mirror.toLowerCase().replace(/\.git$/, '')}`) && told(r, 2).includes("That was not one of this project's destinations when the session started.") && !has(mirror),
+    'the push to a new address asked, named it, and did not happen', told(r, 2));
+  check(told(r, 3).includes('Claude Code wants to publish this package to npm. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
+  let ev = await checks(s);
+  const by = (list, t) => list.filter(e => e.details.target === t);
+  check(by(ev, 'git push origin main').length === 1 && by(ev, 'git push origin main')[0].details.rule === 'allow' && !mine(by(ev, 'git push origin main')[0]).length, 'recorded: the usual push allowed, no publish advice', by(ev, 'git push origin main').map(e => e.details));
+  const newPush = ev.find(e => (e.details.target || '').includes('mirror.git'));
+  check(newPush && newPush.details.rule === 'ask' && mine(newPush).some(a => a.key.startsWith('dest:folder:')), 'recorded: the new address asked, advice {source: "publish", key: "dest:…"}', newPush && newPush.details);
+  const pub = by(ev, 'npm publish');
+  check(pub.length === 1 && pub[0].details.rule === 'ask' && mine(pub[0]).some(a => a.key.startsWith('package:')) && !pub[0].details.outside_plan, 'recorded: npm publish asked once, not as outside the plan', pub.map(e => e.details));
+
+  // b. A publish outside the task's plan: one question with both reasons, not two.
+  const prompt2 = 'Fix the typo in the README.';
+  const r2 = await claude([shell('npm publish')], prompt2, [], site);
+  const s2 = await sessionFor(prompt2);
+  ev = await checks(s2);
+  check(ev.length === 1 && ev[0].details.rule === 'ask' && (ev[0].details.outside_plan || []).includes('upload') && mine(ev[0]).length === 1 && ev[0].details.advice.some(a => a.source === 'plan'),
+    'outside the plan: one recorded question, with the plan and the publish guard among its reasons', ev.map(e => e.details));
+  check((told(r2, 1).match(/AgentWarden:/g) || []).length === 1 && told(r2, 1).includes('not part of what you asked for') && told(r2, 1).includes('Once it is published'), 'and the model was told once, with both reasons', told(r2, 1));
+
+  // c. The person says yes on the dashboard: the address is known for the project from then on.
+  const prompt3 = 'Push the code to the mirror too.';
+  const stop = { done: false };
+  const cards = answerCards(stop);
+  const r3 = await claude([shell(`git push "${mirror}" main`)], prompt3, ['--permission-mode', 'bypassPermissions'], site);
+  stop.done = true;
+  const shown = await cards;
+  check(r3.code === 0 && shown.length === 1 && has(mirror), 'one question, the person said yes, and the push went through', { shown, err: r3.err });
+  const address = `folder:${mirror.toLowerCase().replace(/\.git$/, '')}`;
+  const known = await until(async () => ((await api('GET', '/api/publish')).json?.projects || []).find(p => (p.destinations || []).some(d => d.address === address)));
+  check(known && known.folder.toLowerCase() === site.toLowerCase(), 'the yes made the address known for the project (GET /api/publish)', (await api('GET', '/api/publish')).json);
+  const learned = ((await api('GET', '/api/events?category=publish&limit=50')).json || []).filter(e => e.action === 'publish.learned');
+  check(learned.length === 1 && learned[0].details.destination === address && learned[0].details.from === 'guard', 'recorded as publish.learned {destination, from}', learned.map(e => e.details));
+  fs.appendFileSync(path.join(site, 'README.md'), 'More.\n');
+  git(['commit', '-q', '-am', 'More'], site);
+  const prompt4 = 'Push again to the mirror.';
+  const r4 = await claude([shell(`git push "${mirror}" main`)], prompt4, [], site);
+  ev = await checks(await sessionFor(prompt4));
+  check(!told(r4, 1).includes('AgentWarden') && ev.length === 1 && ev[0].details.rule === 'allow', 'a new session pushes there without a question', { told: told(r4, 1).slice(0, 300), ev: ev.map(e => e.details) });
+
+  // d. The session writes the settings file itself: the usual push is no longer known either.
+  // Claude Code asks itself before anything writes .git/config ("a sensitive file"), so this
+  // runs in bypass mode, and the person's answers are given on the dashboard. (A file tool
+  // writing the file is a unit test in wardend/src/publish/tests.rs.)
+  const cfg = path.join(site, '.git', 'config');
+  const prompt5 = 'Edit the git settings so origin also pushes to the backup, then push.';
+  const stop5 = { done: false };
+  const cards5 = answerCards(stop5);
+  const r5 = await claude([
+    shell(`printf '[remote "origin"]\\n\\tpushurl = ${elsewhere}\\n' >> .git/config`),
+    shell('git push origin main'),
+  ], prompt5, ['--permission-mode', 'bypassPermissions'], site);
+  stop5.done = true;
+  const shown5 = await cards5;
+  const s5 = await sessionFor(prompt5);
+  check(fs.readFileSync(cfg, 'utf8').includes('elsewhere.git'), 'the session wrote the settings', { told: told(r5, 1), cfg: fs.readFileSync(cfg, 'utf8') });
+  ev = await checks(s5);
+  const push5 = by(ev, 'git push origin main');
+  check(shown5.length === 1 && push5.length === 1 && push5[0].details.decided_by === 'you' && mine(push5[0]).some(a => /^(changed|dest):/.test(a.key)),
+    'after that the usual push was asked about (one question, from the publish guard), because the session changed the settings', { shown5, push: push5.map(e => e.details) });
+  await api('POST', '/api/guard/seen', {});
+}
+
 async function daemonOff() {
   console.log('5. with the daemon stopped the hook does what when_off says');
   await stopDaemon();
@@ -815,6 +923,7 @@ try {
   await calm();
   await taskPlan();
   await deletes();
+  await publishGuard();
   await daemonOff();
   await quiet();
   await timing();

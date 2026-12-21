@@ -149,6 +149,12 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
     Ok(g.config())
 }
 
+/// When a Guard session started (RFC 3339), for the parts that must tell what was there
+/// before it from what it changed (the publish guard).
+pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
+    store::of(app).session(key, |s| s.started.clone())
+}
+
 #[cfg(test)]
 pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
     store::of(app).set_config(app, cfg).unwrap();
