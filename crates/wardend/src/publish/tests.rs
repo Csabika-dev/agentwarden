@@ -72,7 +72,7 @@ fn a_worktree_finds_its_shared_settings() {
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
     let r = find_repo(&wt).expect("the worktree is a repository");
-    assert_eq!(r.configs[0], main.join(".git").join("config"));
+    assert_eq!(r.configs[0], crate::guard::real_path(&main.join(".git").join("config")), "named as it is on disk");
     let v = view("s1", &wt);
     started(&sh, &v);
     assert_eq!(ask(&app, &v, "git push origin feature"), None);
@@ -317,4 +317,51 @@ fn a_command_run_outside_the_repository_is_another_folders_push() {
     let a = run("cd ../y && git push -q origin main", &p).expect("asks");
     assert!(a.key.starts_with("other:"), "{}", a.key);
     assert_eq!(run("cd src && git push origin main", &p), None);
+}
+
+/// The session's folder as the tool named it, through a link; the action's as the hook names
+/// it, resolved. The project's own push is quiet either way, and another folder's is not.
+#[test]
+fn a_project_reached_through_a_link_is_the_same_project() {
+    let (app, sh) = app("linked");
+    let p = project(&app, "shop", CONFIG);
+    let other = project(&app, "other", CONFIG);
+    // Written well before the sessions start: a newer file counts as changed by the session.
+    let config = std::fs::File::options().write(true).open(p.join(".git").join("config")).unwrap();
+    config.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+    drop(config);
+    let way = app.data.join("way");
+    #[cfg(windows)]
+    let made = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", way.display(), app.data.join("work").display())).output().is_ok_and(|o| o.status.success())
+    };
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(app.data.join("work"), &way).is_ok();
+    if !made {
+        eprintln!("skipped: no link could be made here");
+        return;
+    }
+    let real = crate::guard::real_path;
+    for (key, said) in [("k1", p.clone()), ("k2", way.join("shop")), ("k3", real(&p))] {
+        // As Guard mode tells it: a folder behind a link is the session's `cwd` only.
+        let v = SessionView { project: fsafe::plain_dir(said.to_str().unwrap()), ..view(key, &said) };
+        PublishAdviser.session_started(&app, &v);
+        // A busy PC may need longer than the adviser waits for the first read.
+        for _ in 0..3000 {
+            if !matches!(sh.sessions.lock().unwrap().map.get(key).unwrap().snap, Snap::Pending) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let run = |cmd: &str, cwd: &Path| PublishAdviser.advise(&app, &v, &Action { cwd: Some(real(cwd)), ..shell(cmd) }, &Assessment::default());
+        assert_eq!(run("git push origin main", &said), None, "{key}");
+        assert_eq!(run(&format!("git -C '{}' push origin main", said.display()), &said), None, "{key}: named in full");
+        assert!(run("git push origin main", &other).expect("asks").key.starts_with("other:"), "{key}");
+        assert!(run(&format!("git -C '{}' push origin main", way.join("other").display()), &said).expect("asks").key.starts_with("other:"), "{key}");
+    }
+    // The settings of a worktree, written by the name through the link.
+    let r = find_repo(&way.join("shop")).unwrap();
+    assert_eq!(r.key, mem::path_key(&real(&p).to_string_lossy()));
+    let _ = std::fs::remove_dir(&way);
 }

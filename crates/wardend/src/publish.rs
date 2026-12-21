@@ -201,8 +201,11 @@ pub fn start(app: &AppRef) {
 /// Documents, Desktop, Downloads, OneDrive.
 fn is_broad(dir: &Path) -> bool {
     let d = mem::path_key(&dir.to_string_lossy());
-    let home = mem::path_key(&crate::guard::home().to_string_lossy());
-    dir.parent().is_none() || d.len() <= 3 || (home.len() > 3 && (mem::inside(&home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}"))))
+    // Also by its name on disk, which is how `dir` is written.
+    let home = crate::guard::home();
+    let homes = [mem::path_key(&crate::guard::real_path(&home).to_string_lossy()), mem::path_key(&home.to_string_lossy())];
+    let of_home = |home: &String| home.len() > 3 && (mem::inside(home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}")));
+    dir.parent().is_none() || d.len() <= 3 || homes.iter().any(of_home)
 }
 
 /// `base` joined with `rel` (or `rel` itself when it is absolute), `.` and `..` resolved by name.
@@ -230,8 +233,10 @@ fn plain(p: &Path) -> Option<PathBuf> {
 
 /// The repository a folder is in (at most 8 folders up, never a broad folder), and its
 /// settings files. A worktree's `.git` file is read (never followed as a link) to find them.
+/// Everything in it is named as it is on disk: the folder a tool reports may be a short name
+/// or lead through a link, while the actions Guard mode judges have the real one.
 fn find_repo(dir: &Path) -> Option<Repo> {
-    let dir = plain(dir)?;
+    let dir = plain(&crate::guard::real_path(dir))?;
     if is_broad(&dir) {
         return None;
     }
@@ -244,7 +249,7 @@ fn find_repo(dir: &Path) -> Option<Repo> {
         let Some(text) = fsafe::read_file(&dot, 4096) else { continue };
         let text = String::from_utf8_lossy(&text);
         let gitdir = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")).map(|g| joined(top, g))?;
-        let gitdir = plain(&gitdir)?;
+        let gitdir = plain(&crate::guard::real_path(&gitdir))?;
         let common = match fsafe::read_file(&gitdir.join("commondir"), 4096) {
             Some(c) => plain(&joined(&gitdir, String::from_utf8_lossy(&c).lines().next().unwrap_or("")))?,
             None => gitdir.clone(),
@@ -440,7 +445,7 @@ fn same_repo(dir: &str, base: Option<&Path>, repo: Option<&Repo>) -> bool {
         return true;
     }
     let (Some(base), Some(repo)) = (base, repo) else { return false };
-    let p = joined(base, dir);
+    let p = crate::guard::real_path(&joined(base, dir));
     mem::inside(&mem::path_key(&p.to_string_lossy()), &repo.key)
 }
 
@@ -528,7 +533,7 @@ fn judge_command(sh: &Arc<Shared>, key: &str, tool: &str, command: &str, label: 
     // The command runs outside the repository (the AI tool's shell went elsewhere): its git
     // steps are another folder's.
     if let (Some(b), Some(r)) = (base, &repo) {
-        let at = plain(b).unwrap_or_else(|| b.to_path_buf());
+        let at = crate::guard::real_path(b);
         if !mem::inside(&mem::path_key(&at.to_string_lossy()), &r.key) {
             for st in steps.iter_mut().filter(|st| matches!(st.kind, core::Kind::Push | core::Kind::ForcePush | core::Kind::DeleteRemoteBranch | core::Kind::Retarget | core::Kind::Rules | core::Kind::Alias)) {
                 let here = b.to_string_lossy().into_owned();
@@ -563,12 +568,12 @@ fn command_writes_settings(app: &AppRef, s: &SessionView, a: &Action, repo: Opti
         return false;
     }
     let cfg = crate::guard::settings(app).unwrap_or_default();
-    let ctx = crate::guard::context(app, false, vec![]);
+    let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     if a.cwd.is_none() {
         a.cwd = s.project.clone();
     }
-    warden_core::guard::announced_changes(&a, &cfg, &ctx).iter().any(|c| is_settings_file(&c.path.to_string_lossy(), repo))
+    warden_core::guard::announced_changes(&a, &cfg, &ctx).iter().any(|c| is_settings_file(&c.path.to_string_lossy(), repo) || is_settings_file(&crate::guard::real_path(&c.named).to_string_lossy(), repo))
 }
 
 impl Adviser for PublishAdviser {
@@ -581,7 +586,9 @@ impl Adviser for PublishAdviser {
             return;
         }
         let Some(sh) = shared(app) else { return };
-        begin(&sh, &s.key, s.project.clone(), started_of(app, &s.key));
+        // A folder reached through a link is no `project` to the other parts; its repository is
+        // looked up by its real name (`find_repo`).
+        begin(&sh, &s.key, s.project.clone().or_else(|| s.cwd.clone()), started_of(app, &s.key));
     }
 
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
