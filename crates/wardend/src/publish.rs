@@ -51,6 +51,8 @@ const GIT_CONFIG_BYTES: u64 = 256 * 1024;
 const WAIT_FOR_READ: Duration = Duration::from_millis(1500);
 /// Concerns put in one question; the rest are counted.
 const SHOWN: usize = 3;
+/// The longest sentence one question gets (Guard mode shows up to 400 characters of a reason).
+const MAX_REASON: usize = 390;
 /// Concerns whose keys a question carries (a yes covers those).
 const KEYED: usize = 6;
 
@@ -367,6 +369,7 @@ fn recheck(sh: &Arc<Shared>, key: &str) {
         let Some(s) = ss.map.get_mut(key) else { return };
         let (Some(repo), Snap::Ready(start)) = (&s.repo, &s.snap) else {
             s.checking = false;
+            sh.read.notify_all();
             return;
         };
         (repo.clone(), start.clone(), s.stamps.clone())
@@ -377,6 +380,7 @@ fn recheck(sh: &Arc<Shared>, key: &str) {
     let known_list = sh.approved(Some(&repo));
     let known = |a: &str| known_list.iter().any(|k| k == a) || start.remotes.iter().any(|(_, u)| u.iter().any(|x| x == a));
     let mut ss = sh.sessions.lock().unwrap();
+    sh.read.notify_all();
     let Some(s) = ss.map.get_mut(key) else { return };
     s.checking = false;
     if !changed {
@@ -417,13 +421,10 @@ fn same_repo(dir: &str, base: Option<&Path>, repo: Option<&Repo>) -> bool {
     mem::inside(&mem::path_key(&p.to_string_lossy()), &repo.key)
 }
 
-/// One question's sentence and key from the concerns of one action.
-fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
-    if cs.is_empty() {
-        return None;
-    }
-    // Each fixed sentence about what cannot be undone is said once, after the last step it is about.
-    let mut shown: Vec<String> = cs.iter().take(SHOWN).map(|c| c.reason.clone()).collect();
+/// The first `n` reasons in one text, each fixed sentence about what cannot be undone said
+/// once, after the last step it is about.
+fn joined_reasons(cs: &[Concern], n: usize) -> String {
+    let mut shown: Vec<String> = cs.iter().take(n).map(|c| c.reason.clone()).collect();
     for end in [core::CANNOT_UNSEND, core::CANNOT_UNPUBLISH, core::CANNOT_UNDO_OUTSIDE, core::CANNOT_UNDO_DATABASE] {
         let last = shown.iter().rposition(|r| r.ends_with(end));
         for (i, r) in shown.iter_mut().enumerate() {
@@ -432,10 +433,26 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
             }
         }
     }
-    let mut reason = shown.join(" ");
-    if cs.len() > SHOWN {
-        let n = cs.len() - SHOWN;
-        reason.push_str(&format!(" The command has {n} more step{} like {}.", if n == 1 { "" } else { "s" }, if n == 1 { "this" } else { "these" }));
+    let mut text = shown.join(" ");
+    if cs.len() > n {
+        let more = cs.len() - n;
+        text.push_str(&format!(" The command has {more} more step{} like {}.", if more == 1 { "" } else { "s" }, if more == 1 { "this" } else { "these" }));
+    }
+    text
+}
+
+/// One question's sentence and key from the concerns of one action. The sentence stays
+/// within what a question shows of one reason (Guard mode cuts it at 400 characters), so the
+/// fixed sentence at its end is never cut off.
+fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
+    if cs.is_empty() {
+        return None;
+    }
+    let mut n = cs.len().min(SHOWN);
+    let mut reason = joined_reasons(cs, n);
+    while n > 1 && reason.chars().count() > MAX_REASON {
+        n -= 1;
+        reason = joined_reasons(cs, n);
     }
     let key = cs.iter().take(KEYED).map(|c| c.key.as_str()).collect::<Vec<_>>().join("+");
     Some((reason, key))
@@ -449,9 +466,10 @@ fn judge_command(sh: &Arc<Shared>, key: &str, tool: &str, command: &str, label: 
         return vec![];
     }
     let mut ss = sh.sessions.lock().unwrap();
-    // The start read takes milliseconds; the first command can come sooner.
+    // The start read takes milliseconds; the first command can come sooner. So can the next
+    // command after one that changed the settings, while they are looked at again.
     let deadline = std::time::Instant::now() + WAIT_FOR_READ;
-    while ss.map.get(key).is_some_and(|s| matches!(s.snap, Snap::Pending)) {
+    while ss.map.get(key).is_some_and(|s| matches!(s.snap, Snap::Pending) || s.checking) {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             break;
