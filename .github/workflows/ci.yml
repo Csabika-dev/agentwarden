@@ -73,12 +73,14 @@ jobs:
           # macOS: the sandbox's end-to-end tests run in their own step below, one at a time.
           skip=()
           if [ "$RUNNER_OS" = "macOS" ]; then skip=(-- --skip macos::tests::); fi
-          cargo test --workspace "${skip[@]}" 2>&1 | tee test.log
+          # --no-fail-fast: every package's tests run even when an earlier one fails, so one
+          # run shows every failure on every system.
+          cargo test --workspace --no-fail-fast "${skip[@]}" 2>&1 | tee test.log
 
       # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
-      # failure is easy to read in the log.
+      # failure is easy to read in the log. It runs even when a test above failed.
       - name: Linux sandbox end to end
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         env:
           AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
@@ -89,9 +91,10 @@ jobs:
       # The macOS sandbox's end-to-end tests (crates/warden-platform/src/macos/tests.rs: real
       # Seatbelt sandboxes in temporary folders) on their own, one at a time and with their
       # output, as docs/features/macos.md asks. The Keychain test stays off: it would write
-      # to the runner's login Keychain (WARDEN_TEST_KEYCHAIN=1 turns it on).
+      # to the runner's login Keychain (WARDEN_TEST_KEYCHAIN=1 turns it on). It runs even
+      # when a test above failed.
       - name: macOS sandbox end to end
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
         run: |
           set -o pipefail

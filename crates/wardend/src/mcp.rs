@@ -1581,6 +1581,10 @@ mod tests {
         }
     }
 
+    // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,
+    // linux.md): a server's program must be one Windows can start (`cmd.exe` here), and the
+    // folder rules are the Windows ones. On Linux and macOS no server is ever started.
+    #[cfg(windows)]
     #[test]
     fn validate_resolves_and_refuses() {
         let a = app("mcp-validate");
@@ -1987,6 +1991,10 @@ mod tests {
         assert!(v["tools"][0]["description"].as_str().unwrap().starts_with(POISON_NOTICE), "{}", v["tools"][0]);
     }
 
+    // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,
+    // linux.md): a server's program must be one Windows can start (`cmd.exe` here), and the
+    // folder rules are the Windows ones. On Linux and macOS no server is ever started.
+    #[cfg(windows)]
     #[test]
     fn server_folders_are_validated() {
         let a = app("mcp-folders");
