@@ -50,6 +50,15 @@ thread_local! {
     static MINE: Mine = Mine::default();
 }
 
+/// Written in the message of a panic that a test makes on purpose: it is not a failed check.
+/// (A broken adviser that one test registers is asked in other tests' threads too.)
+pub const ON_PURPOSE: &str = "part of the test";
+
+/// For a planned panic that comes from the daemon's own code: called after it was caught.
+pub fn that_panic_was_planned() {
+    MINE.with(|m| m.failed.set(false));
+}
+
 /// Removes `dir` when this test ends, unless a check in it failed.
 pub fn remove_after_test(dir: &Path) {
     static HOOK: Once = Once::new();
@@ -58,7 +67,9 @@ pub fn remove_after_test(dir: &Path) {
         unsafe { atexit(at_exit) };
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let _ = MINE.try_with(|m| m.failed.set(true));
+            if !info.payload_as_str().is_some_and(|s| s.contains(ON_PURPOSE)) {
+                let _ = MINE.try_with(|m| m.failed.set(true));
+            }
             before(info);
         }));
     });
@@ -67,22 +78,23 @@ pub fn remove_after_test(dir: &Path) {
 
 #[test]
 fn folders_go_when_a_test_passes_and_stay_when_it_fails() {
-    let make = |name: &'static str, fails: bool| {
+    let make = |name: &'static str, message: Option<&'static str>| {
         let t = std::thread::Builder::new().name(name.into()).spawn(move || {
             let dir = std::env::temp_dir().join(format!("wardend-testdir-{name}-{}", std::process::id()));
             std::fs::create_dir_all(dir.join("sub")).unwrap();
             std::fs::write(dir.join("sub").join("f"), "x").unwrap();
             remove_after_test(&dir);
-            if fails {
+            if let Some(message) = message {
                 // What a failed check does, seen by the hook.
-                let _ = std::panic::catch_unwind(|| panic!("this message is part of a test that passes"));
+                let _ = std::panic::catch_unwind(|| panic!("{message}"));
             }
             dir
         });
         t.unwrap().join().unwrap()
     };
-    assert!(!make("passes", false).exists());
-    let kept = make("fails", true);
+    assert!(!make("passes", None).exists());
+    assert!(!make("planned", Some("planned (part of the test)")).exists());
+    let kept = make("fails", Some("shown by a test that passes"));
     assert!(kept.join("sub").join("f").is_file());
     std::fs::remove_dir_all(&kept).unwrap();
 }

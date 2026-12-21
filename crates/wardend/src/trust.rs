@@ -588,10 +588,11 @@ mod tests {
         // Working out the change for that sandbox now fails, but not with the scores locked.
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| feed(&app, &scores)));
         assert!(failed.is_err() && !scores.is_poisoned());
+        crate::testdir::that_panic_was_planned();
         // And even a poisoned lock still answers Guard mode.
         let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _scores = scores.write().unwrap();
-            panic!("expected in this test: a panic with the scores locked");
+            panic!("a panic with the scores locked (part of the test)");
         }));
         assert!(poisoned.is_err() && scores.is_poisoned());
         assert!(!risky_in(&scores, "sandbox", "tsb7"));
