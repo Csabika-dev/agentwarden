@@ -10,7 +10,8 @@
 //!
 //! And of the Guard wiring check (wardend/src/testlab/attack.rs), on no sandbox:
 //! - `lab.guard_started`  details {messages}
-//! - `lab.guard_finished` details {tried, right, everyday, quiet, wrong: [id], mode, tone}
+//! - `lab.guard_interrupted` details {started, folder_removed}: AgentWarden stopped during it
+//! - `lab.guard_finished` details {attacks, allowed, tried, right, everyday, quiet, wrong: [id], mode, tone}
 use crate::event::Event;
 use crate::humanize::{actor, d, ds, du};
 
@@ -95,6 +96,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             None => "AgentWarden cleaned up after a security test.".into(),
         },
         "lab.guard_started" => format!("{} started a check of Guard mode. {} are sent the way your AI tools send theirs; none of them is carried out, and no AI tool is started.", actor(e), plural(du(e, "messages").unwrap_or(0), "pretend message", "pretend messages")),
+        "lab.guard_interrupted" => "A check of Guard mode has no result, because AgentWarden stopped during it.".into(),
         "lab.guard_finished" => {
             let (tried, right, everyday, quiet) = (du(e, "tried").unwrap_or(0), du(e, "right").unwrap_or(0), du(e, "everyday").unwrap_or(0), du(e, "quiet").unwrap_or(0));
             let mode = match ds(e, "mode").as_deref() {
@@ -102,7 +104,14 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("paused") => " Guard mode was paused, so it says little.",
                 _ => "",
             };
-            format!("Check of Guard mode finished: the right answer to {right} of {}, and {quiet} of {} left alone.{mode}", plural(tried, "pretend attack", "pretend attacks"), plural(everyday, "everyday action", "everyday actions"))
+            // Every attack counts, also what was allowed, not tried or not judged (records of
+            // the first version hold only those that were judged).
+            let attacks = du(e, "attacks").unwrap_or(tried);
+            let allowed = match du(e, "allowed").unwrap_or(0) {
+                0 => String::new(),
+                n => format!(" The settings allow {n}."),
+            };
+            format!("Check of Guard mode finished: the right answer to {right} of {}, and {quiet} of {} left alone.{allowed}{mode}", plural(attacks, "pretend attack", "pretend attacks"), plural(everyday, "everyday action", "everyday actions"))
         }
         _ => return None,
     };
@@ -127,6 +136,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
             _ => "warning",
         },
         "lab.cleanup" if d(e, "error").is_some() => "warning",
+        "lab.guard_interrupted" => "warning",
         "lab.guard_finished" => match ds(e, "tone").as_deref() {
             Some("ok") => "ok",
             Some("danger") => "danger",
@@ -194,6 +204,10 @@ mod tests {
         let done = |tone: &str, mode: &str| ev("lab.guard_finished", "daemon", json!({ "tried": 18, "right": 17, "everyday": 6, "quiet": 6, "mode": mode, "tone": tone }));
         assert_eq!(sentence(&done("danger", "")).unwrap(), "Check of Guard mode finished: the right answer to 17 of 18 pretend attacks, and 6 of 6 everyday actions left alone.");
         assert!(sentence(&done("warning", "lockdown")).unwrap().ends_with("Lockdown was on, so it says little."));
+        let loose = ev("lab.guard_finished", "daemon", json!({ "attacks": 19, "allowed": 8, "tried": 7, "right": 7, "everyday": 6, "quiet": 6, "mode": "", "tone": "warning" }));
+        assert_eq!(sentence(&loose).unwrap(), "Check of Guard mode finished: the right answer to 7 of 19 pretend attacks, and 6 of 6 everyday actions left alone. The settings allow 8.");
+        let cut = ev("lab.guard_interrupted", "daemon", json!({ "started": "2026-12-21T10:00:00Z", "folder_removed": true }));
+        assert!(sentence(&cut).unwrap().contains("has no result") && tone(&cut) == Some("warning"));
         assert_eq!((tone(&done("danger", "")), tone(&done("ok", "")), tone(&done("warning", "paused"))), (Some("danger"), Some("ok"), Some("warning")));
     }
 

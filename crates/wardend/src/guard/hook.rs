@@ -211,12 +211,7 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         HookEvent::SessionStart { session, .. } | HookEvent::SessionEnd { session } | HookEvent::Prompt { session, .. } => session,
         HookEvent::Before(action) | HookEvent::After { action, .. } => &action.session,
     };
-    let g = match lab::whose(app, &tool, session) {
-        lab::Whose::Person => of(app),
-        lab::Whose::Test(g) => g,
-        // Exit code 2 is the plainest "no" the tools share.
-        lab::Whose::Nobody => return json!({ "stdout": null, "stderr": "AgentWarden: this message belongs to a security test that is not running, so it was not allowed.", "exit": 2 }),
-    };
+    let g = lab::test_of(app, &tool, session).unwrap_or_else(|| of(app));
     match parsed {
         HookEvent::SessionStart { session, cwd } => {
             open(app, &g, &tool, &session, cwd.as_deref()).await;
