@@ -45,7 +45,8 @@ has nothing to say is not shown, so when everything is fine the page is short.
 - **Cards of other parts that only appear when there is something to look at**, in this order:
   AI add-ons that changed (`AW.chain.card()`), connections that stand out (`AW.netwatch.card()`:
   a connection the watcher saw, or the cloud metadata, a link-local address or AgentWarden's own
-  port named by a protected tool before it acted, in the last 24 hours),
+  port named by a protected tool before it acted, in the last 24 hours; "AgentWarden flagged it
+  N times" counts the flags, not questions shown),
   memory that needs a look (`AW.memory.card()`), Second opinion when it is on but not working
   (`AW.review.card()`), and an update that is available, running or failed, or a release that
   was refused in the last 7 days (`AW.update.notice()`; the full updates card, with every

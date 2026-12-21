@@ -78,7 +78,9 @@ function toolCard(a) {
     h('td', {}, when(x.last))));
   const saidRows = said.map(x => h('tr', {},
     firstCell((x.host || x.ip || 'An address written in an unusual way') + (x.host && x.ip && x.host !== x.ip ? ` (${x.ip})` : ''),
-      x.asked ? note(h('span', { class: 'badge sev sev-medium' }, icon('approval'), `Wanted your yes first (${num(x.asked)}×)`)) : null,
+      // x.asked counts the times AgentWarden flagged it, before the rules chose: a pause,
+      // lockdown or an earlier yes decides without a question, so it is not "you were asked".
+      x.asked ? note(h('span', { class: 'badge sev sev-medium' }, icon('approval'), `Flagged before it acted (${num(x.asked)}×)`)) : null,
       flagNote(x.flag)),
     h('td', { class: 'num' }, num(x.count)),
     h('td', {}, when(x.last))));
@@ -153,7 +155,7 @@ AW.netwatch = {
     const shown = rows.slice(0, 4), more = rows.length - shown.length;
     const line = ({ a, x }) => x.seen === 'watched'
       ? h('li', {}, `${a.name} ${noAnswer(x) ? 'tried to connect to' : 'connected to'} ${x.ip}${x.program ? ' through ' + x.program : ''}. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '. Seen afterwards, not stopped.'))
-      : h('li', {}, `${a.name} named ${x.host || x.ip || 'an address written in an unusual way'} before acting. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '.' + (x.asked ? ` You were asked first (${num(x.asked)}×).` : '')));
+      : h('li', {}, `${a.name} named ${x.host || x.ip || 'an address written in an unusual way'} before acting. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '.' + (x.asked ? ` AgentWarden flagged it ${plural(x.asked, 'time', 'times')} before it acted.` : '')));
     return card('Connections that stand out', 'globe', h('button', { type: 'button', class: 'btn', onclick: () => AW.goPage(PAGE) }, 'Open Connections'),
       h('ul', { style: 'margin:0;padding-left:18px;line-height:1.6;overflow-wrap:anywhere' }, shown.map(line)),
       more > 0 ? h('p', { class: 'muted' }, `And ${num(more)} more on the Connections page.`) : null);
