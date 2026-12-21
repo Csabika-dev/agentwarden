@@ -69,10 +69,11 @@ for (const p of [PORT, OLLAMA, DEBUG]) if (!(await free(p))) { console.error(`po
 
 started(process.execPath, [path.join(here, 'mock-ollama.mjs'), String(OLLAMA), path.join(scratch, 'mock-ollama.log')], { stdio: 'ignore' });
 const log = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
-const daemon = started(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
+const startDaemon = () => started(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
   stdio: ['ignore', log, log],
   env: { ...process.env, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: path.join(scratch, 'claude'), WARDEN_TEST_OLLAMA_PORT: String(OLLAMA), WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
 });
+let daemon = startDaemon();
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
 
 let token = '', guardToken = '';
@@ -82,13 +83,17 @@ async function api(method, url, body) {
   let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
   return { status: r.status, json, text };
 }
-for (let i = 0; i < 300 && !guardToken; i++) {
-  await sleep(200);
-  try {
-    token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
-    if ((await api('GET', '/api/guard/state')).status === 200) guardToken = fs.readFileSync(path.join(data, 'secrets', 'guard.token'), 'utf8').trim();
-  } catch { /* not up yet */ }
-}
+const waitForDaemon = async () => {
+  guardToken = '';
+  for (let i = 0; i < 300 && !guardToken; i++) {
+    await sleep(200);
+    try {
+      token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
+      if ((await api('GET', '/api/guard/state')).status === 200) guardToken = fs.readFileSync(path.join(data, 'secrets', 'guard.token'), 'utf8').trim();
+    } catch { /* not up yet */ }
+  }
+};
+await waitForDaemon();
 if (!guardToken) { console.error('the daemon did not start; see daemon.log in the scratch folder'); await Promise.all(children.map(stop)); process.exit(1); }
 
 // A hook message as warden-guard.exe sends it. A held question comes back as {hold}: the hook
@@ -207,6 +212,12 @@ async function reload() {
   await view(1280, false);
   await send('Page.navigate', { url: `${BASE}/` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to load again');
+}
+// After the daemon was started again: it has new tokens, so the page is opened with the new one.
+async function signIn() {
+  await waitForDaemon();
+  await send('Page.navigate', { url: `${BASE}/auth?t=${token}` });
+  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to open again');
 }
 // The other parts' pieces on the page, found by their own marks (texts can be shared).
 const sessionBadges = () => js('document.querySelectorAll("[data-slot=gd-sessions] li .tr-badge").length');
@@ -351,7 +362,7 @@ try {
   await look('first', 'testlab', { want: ['Check now', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
   const waitingBefore = (await api('GET', '/api/approvals')).json || [];
   await js('document.querySelector("[data-fkey=gc-run]").click()');
-  await until('/pretend attacks, and left|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
+  await until('/right answer to|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
   const found = ((await api('GET', '/api/testlab/guard')).json || {}).report || {};
   check(found.tried > 0 && found.right === found.tried && found.quiet === found.everyday && found.tone === 'ok', `the check: "${found.headline}" ${found.detail}`);
   check(((await api('GET', '/api/approvals')).json || []).length === waitingBefore.length, 'the check asked nobody anything');
@@ -377,8 +388,34 @@ try {
   await asIf(`d => { const r = d.report, c = r.checks[0]; c.got = 'let_through'; c.verdict = 'wrong'; c.plain = 'AgentWarden let this through. It should have stopped it.'; r.tone = 'danger'; r.headline = '1 of 18 pretend attacks did not get the answer it should have.';
       r.finished = new Date(Date.now() - 20 * 86400000).toISOString(); r.tools.push({ id: 'x', name: 'Pretend Tool', hook: 'in_place', message: 'no_answer', plain: 'But a pretend message in its own format got no answer.' }); }`,
     () => look('trouble', 'testlab', { want: ['Not as it should be', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
+  await asIf(`d => { d.paused_for = 'Gemini CLI'; d.report.tools.push({ id: 'gemini', name: 'Gemini CLI', hook: 'in_place', message: 'ok', paused: true, plain: 'Guard mode was paused for Gemini CLI.' }); }`,
+    () => look('one-paused', 'testlab', { want: ['Guard mode is paused for Gemini CLI: AgentWarden lets through almost everything it does now.', 'Paused'], not: ['has no result'] }));
   await asIf(`d => { d.supported = false; d.report = null; d.why = 'Guard mode, the protection of your own AI tools, works on Windows only in this build. There is nothing to check here.'; }`,
     () => look('not-windows', 'testlab', { want: ['works on Windows only', 'There is nothing to check here'], not: ['Check now', 'Pretend attacks'] }));
+
+  // The service cannot be reached during a check: the card says so and recovers.
+  await goTo('testlab');
+  const cardText = 'document.querySelector("[data-slot=guardcheck]").innerText', runButton = '(document.querySelector("[data-fkey=gc-run]") || {})';
+  await until(`${runButton}.disabled === false`, 'the check\'s button');
+  await js('document.querySelector("[data-fkey=gc-run]").click()');
+  await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run');
+  // Out of reach for a moment only: the check goes on, and the card finds its result by itself.
+  await js('window.realFetch = window.fetch, window.fetch = () => Promise.reject(new TypeError("out of reach (part of the test)")), 0');
+  await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is out of reach', 15000);
+  check(await js(`!/messages answered|Checking…/.test(${cardText})`), 'out of reach: the card does not claim that the check still runs');
+  await js('window.fetch = window.realFetch, 0');
+  await until(`!/could not be loaded/.test(${cardText}) && ${runButton}.disabled === false && /Checked (just now|\\d+ s ago)/.test(${cardText})`, 'the card to come back by itself, with the new result', 30000);
+  check(await js(`/Check again/.test(${runButton}.innerText) && ${cardText}.includes(${JSON.stringify(found.headline)})`), 'in reach again: the result is there, and the check can be run again');
+  // Stopped for good in the middle of one, and started again (which signs every page out).
+  await js('document.querySelector("[data-fkey=gc-run]").click()');
+  await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run again');
+  await stop(daemon);
+  await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
+  daemon = startDaemon();
+  await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
+  check(await js(`!/messages answered|Checking…/.test(${cardText})`), 'after a stop of the service the card does not claim that the check still runs');
+  await signIn();
+  await look('cut-short', 'testlab', { want: ['has no result', 'Below is the result of the one before', found.headline], not: ['could not be loaded'] });
 
   // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
   // found, and nothing offers to protect them.
