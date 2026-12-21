@@ -2,7 +2,8 @@
 
 Status: **works on CI's Ubuntu 24.04.** The logic (mount plan, seccomp program, parsers, journald
 encoding, quoting) is tested on every system, and the end-to-end test of the sandbox passes in
-`.github/workflows/ci.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels.
+`.github/workflows/ci.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels,
+and no CI test runs Claude Code or the reference agent in it. See [Tests](#tests) for what CI leaves out.
 Install it with [`setup.sh`](setup-unix.md).
 
 No root is needed and nothing system-wide is changed. Everything is per user.
@@ -207,3 +208,7 @@ The end-to-end test in `linux_sandbox.rs` proves that the sandboxed shell:
 
 On CI it fails instead of skipping when the sandbox cannot be built
 (`AGENTWARDEN_CI_REQUIRE_SANDBOX`).
+
+Not proven on CI: the one-time Ubuntu fix (CI's machine has the restriction switched off, so the AppArmor
+profile is only checked as text), that the memory, CPU and process limits hold, the journal entries and
+start at login.

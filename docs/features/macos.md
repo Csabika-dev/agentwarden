@@ -2,7 +2,9 @@
 
 > Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
 > pass on GitHub's `macos-latest` machine (`.github/workflows/ci.yml`). It has not been tried on
-> other Macs or macOS versions, and the test that writes to the login Keychain is not run on CI.
+> other Macs or macOS versions, and no CI test runs Claude Code or the reference agent in it. Two tests do
+> not count there: the one that writes to the login Keychain is not run, and the one that finds a process
+> which detached itself completely is skipped, because CI's Mac cannot be asked which sandbox a process is in.
 > Install it with [`setup.sh`](setup-unix.md).
 >
 > This page describes the **sandbox backend** (`warden-platform`), the Keychain storage
