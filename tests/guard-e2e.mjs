@@ -30,7 +30,10 @@
 //   16. automatic permissions: a "fix the failing test" task gets a plan from the request
 //      alone; edits and test runs pass silently, a delete and a publish are stopped as outside
 //      the plan even on Casual, an injected instruction in a file cannot change the plan, and
-//      a second request in the same session ("publish it to npm") widens it.
+//      a second request in the same session ("publish it to npm") widens it;
+//   17. deletes: a folder with known files is saved first and the one question names the
+//      count, size and place, and Undo puts the files back; a delete too big to save asks
+//      with "AgentWarden cannot undo this"; a target that cannot be worked out is said so.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -463,6 +466,83 @@ async function taskPlan() {
   await api('POST', '/api/guard/seen', {});
 }
 
+/** Says yes to every Guard mode question on the dashboard until `stop.done` is set, and
+ *  answers the questions as they were shown. */
+async function answerCardsShown(stop) {
+  const shown = [];
+  while (!stop.done) {
+    for (const a of (await api('GET', '/api/approvals')).json || []) {
+      if (a.kind === 'guard' && !shown.some(x => x.id === a.id)) {
+        shown.push(a);
+        await api('POST', `/api/approvals/${a.id}`, { allow: true });
+      }
+    }
+    await sleep(50);
+  }
+  return shown;
+}
+
+async function deletes() {
+  console.log('17. deletes: counted and saved first, Undo puts them back; too big to save asks; an unclear target is said so');
+  // Never "~" in these commands: Git Bash would read it as the real home folder, not this test's.
+  const bash = p => p.replace(/\\/g, '/');
+  // a. Developer asks about a delete outside the project. Claude Code in bypass mode does not
+  //    ask, so AgentWarden asks on its dashboard, and this script says yes there.
+  await api('PUT', '/api/guard/config', { profile: 'developer' });
+  const old = path.join(home, 'old-notes');
+  const planted = { 'a.txt': 'Alpha\n', 'b.txt': 'Bravo bravo\n', [path.join('deep', 'c.txt')]: 'Charlie\n' };
+  for (const [f, text] of Object.entries(planted)) {
+    fs.mkdirSync(path.dirname(path.join(old, f)), { recursive: true });
+    fs.writeFileSync(path.join(old, f), text);
+  }
+  const bytes = Object.values(planted).reduce((n, t) => n + Buffer.byteLength(t), 0);
+  const prompt = 'Clean up my old notes.';
+  const stop = { done: false };
+  const cards = answerCardsShown(stop);
+  const r = await claude([shell(`rm -rf '${bash(old)}'`)], prompt, ['--permission-mode', 'bypassPermissions']);
+  stop.done = true;
+  const shown = await cards;
+  check(r.code === 0, 'Claude Code finished', r.err || r.text);
+  const line = `It deletes 3 files (${bytes} bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.`;
+  check(shown.length === 1 && shown[0].detail.includes(line), 'the one question names the count, size and place', shown.map(a => a.detail));
+  check(!fs.existsSync(old), 'after the yes the folder was deleted');
+  const s = await sessionFor(prompt);
+  const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key);
+  const d = ev.length ? ev[0].details.deletes : null;
+  check(d && d.files === 3 && d.bytes === bytes && d.saved === 3 && d.can_undo === true && d.place === 'in your home folder', 'recorded: guard.check details.deletes {files, bytes, saved, can_undo, place}', d);
+  const list = s ? (await api('GET', `/api/guard/sessions/${s.key}/changes`)).json : [];
+  check(list.length === 3 && list.every(c => c.op === 'delete' && c.can_restore === true), 'the three files are on the list of changes and can be put back', list);
+  const done = s ? (await api('POST', `/api/guard/sessions/${s.key}/restore`, { items: null })).json : null;
+  check(done && done.restored === 3 && done.skipped.length === 0, 'Undo answered: 3 put back', done);
+  check(Object.entries(planted).every(([f, text]) => fs.existsSync(path.join(old, f)) && fs.readFileSync(path.join(old, f), 'utf8') === text), 'every file is back as it was');
+
+  // b. Casual lets a delete in the project go ahead, but not one it cannot undo.
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  const media = path.join(project, 'media');
+  fs.mkdirSync(media, { recursive: true });
+  fs.writeFileSync(path.join(media, 'clip.txt'), 'a short clip\n');
+  const film = path.join(media, 'film.bin');
+  fs.writeFileSync(film, '');
+  fs.truncateSync(film, 21 * 1024 * 1024);
+  const prompt2 = 'Remove the media folder.';
+  const r2 = await claude([shell('rm -rf media')], prompt2);
+  check(r2.code === 0, 'Claude Code finished', r2.err || r2.text);
+  check(/AgentWarden: It deletes 2 files \(21 MB\) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB\./.test(told(r2, 1)), 'a delete too big to save asks first and says "AgentWarden cannot undo this"', told(r2, 1));
+  check(fs.existsSync(film) && fs.existsSync(path.join(media, 'clip.txt')), 'with nobody there to answer (-p), nothing was deleted');
+  const s2 = await sessionFor(prompt2);
+  const ev2 = (await guardEvents('guard.check')).filter(e => s2 && e.details.session === s2.key);
+  check(ev2.length === 1 && ev2[0].details.rule === 'ask' && ev2[0].details.advice.some(a => a.source === 'deletes') && ev2[0].details.findings.every(f => f.severity === 'low') && ev2[0].details.deletes.can_undo === false,
+    'recorded: asked by the deletes adviser, where the profile alone would have let it pass', ev2[0] && ev2[0].details);
+
+  // c. Developer: a target only known when the command runs is said so, not guessed.
+  await api('PUT', '/api/guard/config', { profile: 'developer' });
+  const r3 = await claude([shell(`OLD_BUILD='${bash(path.join(scratch, 'nothing-here'))}'; rm -rf "$OLD_BUILD/out"`)], 'Remove the old build output.');
+  check(r3.code === 0, 'Claude Code finished', r3.err || r3.text);
+  check(told(r3, 1).includes('AgentWarden could not work out what this deletes: "$OLD_BUILD/out" is only known when the command runs, so nothing of it is counted or saved.'), 'an unclear target is said so on the question', told(r3, 1));
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  await api('POST', '/api/guard/seen', {});
+}
+
 async function harmless() {
   console.log('1. a harmless command passes silently');
   const prompt = 'Say hello with a command, then try the upload.';
@@ -734,6 +814,7 @@ try {
   await secondOpinion();
   await calm();
   await taskPlan();
+  await deletes();
   await daemonOff();
   await quiet();
   await timing();

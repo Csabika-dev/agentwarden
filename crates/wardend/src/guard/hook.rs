@@ -488,11 +488,13 @@ fn reasons(c: &Check, cfg: &GuardConfig) -> Vec<String> {
         v.push(risky_line(why, &c.action.app));
     }
     // What a delete hits comes right after what the rules found, so it is never one of
-    // "and N more".
-    let deletes = c.advice.iter().find(|x| x.source == "deletes").map(|x| sentence(&x.reason)).or_else(|| c.found.as_ref().and_then(|f| f.scope.line()));
+    // "and N more". Only said for the record, it never leads the question someone else asks.
+    let asked = c.advice.iter().find(|x| x.source == "deletes").map(|x| sentence(&x.reason));
+    let deletes = asked.clone().or_else(|| c.found.as_ref().and_then(|f| f.scope.line()));
     if let Some(line) = deletes {
         v.retain(|l| *l != line);
         let at = c.advice.iter().filter(|x| x.floor == Rule::Block).count() + usize::from(rules_decide(c));
+        let at = if asked.is_none() { at.max(1) } else { at };
         v.insert(at.min(v.len()), line);
     }
     if v.is_empty() {
