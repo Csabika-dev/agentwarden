@@ -41,6 +41,8 @@ mod sandbox;
 mod services;
 mod taskplan;
 mod state;
+#[cfg(test)]
+mod testdir;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,7 +80,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         }
         std::fs::create_dir_all(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
-        let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
+        let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
         let port = a.port;
         let busy = |stopped: bool| {
             // A daemon that launchd was just asked to stop may take a moment to let go.
@@ -109,7 +111,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         }
         std::fs::create_dir_all(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
-        let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
+        let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
         Ok(match autostart::install(&t, &l, &autostart::real_systemctl)? {
             autostart::Installed::Systemd(p) => format!("AgentWarden starts at login as a systemd user service ({}). Start it now with: systemctl --user start {}", p.display(), autostart::UNIT),
             autostart::Installed::Xdg(p) => format!("AgentWarden starts when your desktop session starts ({}).", p.display()),
@@ -169,6 +171,28 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
         .stdin(std::process::Stdio::piped())
         .spawn()
         .ok()
+}
+
+/// Ctrl+C or, on Linux and macOS, SIGTERM: what setup.sh, systemd and launchd stop it with.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => return,
+                _ = term.recv() => {}
+            }
+            // An open dashboard page holds its connection, and nobody watches this process:
+            // it ends by itself soon after what a clean stop writes is written.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                std::process::exit(0);
+            });
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[tokio::main]
@@ -286,7 +310,7 @@ async fn main() -> anyhow::Result<()> {
     let app2 = app.clone();
     axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            asked_to_stop().await;
             app2.record(Draft::new("control", "daemon.stop", "daemon"));
             netwatch::save_now();
             crate::agents::unmap_all_drives();
