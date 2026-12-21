@@ -559,6 +559,10 @@ impl Reader {
         if !self.in_time() {
             return Err(None);
         }
+        // [decoy] AgentWarden's own decoy keys are not the person's files: passed over.
+        if crate::decoy::is_decoy_path(path) {
+            return Err(None);
+        }
         if self.files >= self.caps.files {
             self.stop(format!("The check stopped after reading {} files: there are more here than it reads. What it found until then is shown.", self.caps.files), true, true);
             return Err(None);
@@ -788,6 +792,8 @@ fn kind_word(k: ItemKind) -> &'static str {
 
 /// Text from a file, with anything that looks like a key or password replaced.
 fn redacted(s: String) -> String {
+    // [decoy] a decoy key's value is never shown as if it were the person's
+    let s = if crate::decoy::contains_decoy(&s) { crate::decoy::hide_decoys(&s) } else { s };
     let mut v = Value::String(s);
     crate::gateway::redact(&mut v, &mut BTreeMap::new());
     v.as_str().unwrap_or_default().to_string()

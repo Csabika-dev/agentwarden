@@ -1457,9 +1457,11 @@ fn post_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, event: &str, 
         || resp.get("is_error").and_then(Value::as_bool).unwrap_or(false)
         || resp.get("success").and_then(Value::as_bool) == Some(false)
         || resp.get("interrupted").and_then(Value::as_bool).unwrap_or(false);
-    let (excerpt, _) = safe_copy(&Value::String(one_line(&text, 600)), 600, 800);
     let mut all = String::new();
     answer_text(&resp, &mut all);
+    // [decoy] a decoy key in what the tool returned: the agent opened one. Its value is not kept.
+    let decoy = crate::decoy::sandbox_saw(app, sb, all.as_bytes(), crate::decoy::Seen::ToolResult);
+    let (excerpt, _) = safe_copy(&Value::String(one_line(&if decoy { crate::decoy::hide_decoys(&text) } else { text.clone() }, 600)), 600, 800);
     // The secrets anywhere in the result, not only in the excerpt: Claude saw all of them,
     // and the incident report lists them as keys to replace.
     let mut redacted = BTreeMap::new();

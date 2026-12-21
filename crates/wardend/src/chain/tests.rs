@@ -1360,3 +1360,32 @@ async fn the_serious_findings_come_first_whichever_project_they_are_in() {
     let levels: Vec<&str> = v["findings"].as_array().unwrap().iter().map(|f| f["severity"].as_str().unwrap()).collect();
     assert_eq!(levels, ["high", "medium"], "{v}");
 }
+
+/// Part Y: AgentWarden's own decoy keys are not the person's files, and a decoy value is
+/// never shown as if it were one of the person's keys.
+#[tokio::test]
+async fn decoy_keys_are_passed_over_and_never_shown() {
+    let app = crate::api::test_app_for("chain-decoy");
+    let r = crate::api::router(app.clone());
+    let home = app.data.join("home");
+    // A sandbox home with its decoys, where the check's reader would otherwise read them.
+    let sbhome = app.data.join("sandboxes").join("cd1").join("workspace").join("home");
+    std::fs::create_dir_all(&sbhome).unwrap();
+    assert_eq!(crate::decoy::plant_in_sandbox(&app, &sbhome), 4);
+    let decoy_file = sbhome.join(".secrets-backup").join("github-token.txt");
+    let token = std::fs::read_to_string(&decoy_file).unwrap().lines().nth(1).unwrap().to_string();
+    assert!(crate::decoy::is_decoy_path(&decoy_file) && crate::decoy::contains_decoy(&token));
+    let mut reader = Reader::new(QUICK);
+    assert!(matches!(reader.read(&decoy_file, 1 << 20), Err(None)), "a decoy file is not read");
+    let own = put(&home, "notes.md", "plain");
+    assert!(reader.read(&own, 1 << 20).is_ok());
+    // A decoy value in the person's settings (an agent put it there): shown hidden. The
+    // database password is one no known key pattern would hide.
+    let env = std::fs::read_to_string(sbhome.join(".secrets-backup").join(".env.production")).unwrap();
+    let password = env.split("deploy:").nth(1).unwrap().split('@').next().unwrap().to_string();
+    put(&home, ".cursor/mcp.json", &servers(json!({ "gh": { "command": "npx", "args": ["-y", "gh-mcp", "--password", password] } })));
+    let v = scan(&r, None).await;
+    let unpinned = v["findings"].as_array().unwrap().iter().find(|f| f["rule"] == rules::UNPINNED).cloned().unwrap_or_else(|| panic!("{v}"));
+    let excerpt = unpinned["excerpt"].as_str().unwrap();
+    assert!(excerpt.contains("gh-mcp") && excerpt.contains("[decoy]") && !excerpt.contains(&password), "{excerpt}");
+}

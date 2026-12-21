@@ -76,7 +76,8 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
 pub fn redact(v: &mut Value, found: &mut std::collections::BTreeMap<&'static str, u32>) {
     match v {
         Value::String(s) => {
-            let mut out = s.clone();
+            // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
+            let mut out = crate::decoy::hide_decoys(s);
             for (name, re) in secret_patterns() {
                 let n = re.find_iter(&out).count() as u32;
                 if n > 0 {
@@ -978,6 +979,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Ok(b) => b.to_bytes(),
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "request body too large"),
     };
+    // [decoy] a decoy key in the request, looked for before redaction could hide it
+    crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
     let mut model = String::new();
     let mut out_body = body.clone();
     let mut settlement: Option<Settlement> = None;
