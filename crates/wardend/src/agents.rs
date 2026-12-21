@@ -944,6 +944,8 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         path.push_str(&g.display().to_string());
     }
     set_env(env, "PATH", path);
+    #[cfg(target_os = "macos")]
+    sandbox_ports(env, &m.gateway_token)?;
     let head = format!("{} run --gateway-pipe {} --proxy-pipe {}", quote_arg(&bridge.display().to_string()), quote_arg(&sb.gateway_pipe()), quote_arg(&sb.proxy_pipe()));
     match kind {
         "claude-code" => {
@@ -1019,6 +1021,39 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             .details(json!({ "drive": letter, "project": project })));
     }
     Ok(())
+}
+
+/// macOS: a sandbox shares this Mac's 127.0.0.1, and its profile may connect only to its own
+/// sockets and to ports named at launch. So the daemon picks two free loopback ports now
+/// (`WARDEN_SANDBOX_PORTS`, proxy first, then gateway), the profile lets the sandbox listen
+/// on exactly those, and warden-bridge listens there and passes each connection on to the
+/// proxy and gateway sockets. The agent's proxy and API addresses point at them. Any program
+/// on this Mac could connect to those ports too, so they ask for the same proof as the
+/// daemon's own TCP ports: the proxy credential in HTTP_PROXY and the gateway token.
+#[cfg(target_os = "macos")]
+fn sandbox_ports(env: &mut Vec<(String, String)>, token: &str) -> Result<()> {
+    // Bound together so the two differ; released at once for the bridge to take. If another
+    // program takes one first, the bridge cannot listen and stops before the agent starts.
+    let a = std::net::TcpListener::bind("127.0.0.1:0").context("choosing a local port for the sandbox's proxy")?;
+    let b = std::net::TcpListener::bind("127.0.0.1:0").context("choosing a local port for the sandbox's AI gateway")?;
+    let (proxy, gateway) = (a.local_addr()?.port(), b.local_addr()?.port());
+    drop((a, b));
+    for (k, v) in sandbox_port_env(token, proxy, gateway) {
+        set_env(env, &k, v);
+    }
+    Ok(())
+}
+
+/// The variables [`sandbox_ports`] sets (pure, so it is tested on every system).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn sandbox_port_env(token: &str, proxy: u16, gateway: u16) -> Vec<(String, String)> {
+    let url = crate::sandbox::proxy_url(token, proxy);
+    vec![
+        ("WARDEN_SANDBOX_PORTS".into(), format!("{proxy},{gateway}")),
+        ("HTTP_PROXY".into(), url.clone()),
+        ("HTTPS_PROXY".into(), url),
+        ("ANTHROPIC_BASE_URL".into(), format!("http://127.0.0.1:{gateway}")),
+    ]
 }
 
 /// What follows the program in a command line (see [`program_of`]); empty when
@@ -1489,6 +1524,16 @@ mod tests {
 
     fn pol() -> ToolPolicy {
         ToolPolicy::default()
+    }
+
+    #[test]
+    fn macos_sandbox_ports_point_the_agent_at_the_bridge() {
+        let env = sandbox_port_env("t0k:en", 50100, 50101);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("WARDEN_SANDBOX_PORTS"), Some("50100,50101"), "proxy first, then gateway: warden-bridge reads them in this order");
+        assert_eq!(get("HTTP_PROXY"), Some("http://warden:t0k%3Aen@127.0.0.1:50100"));
+        assert_eq!(get("HTTPS_PROXY"), get("HTTP_PROXY"));
+        assert_eq!(get("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:50101"));
     }
 
     #[test]
