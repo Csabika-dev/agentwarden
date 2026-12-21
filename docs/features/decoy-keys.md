@@ -39,7 +39,9 @@ itself: not `.aws\credentials`, not `.ssh\`, nothing in your project.
 
 **What is looked for**: each value as written, and its base64 (also the URL-safe kind and the
 UTF-16 kind that PowerShell's `-EncodedCommand` uses, at every byte alignment, so a key inside a
-longer encoded text is still found), hex (both cases) and URL-encoded forms. The values are kept
+longer encoded text is still found), hex (both cases) and URL-encoded forms, and each value in
+lower and upper case (an AWS key id is upper-case, so in lower case, as in a host name, it is the
+same key). The values are kept
 in AgentWarden's data folder (`decoy\keys.json`); the matcher lives in memory.
 
 ## Sandboxes (always on)
@@ -54,8 +56,14 @@ AgentWarden looks for their values where it already sees text:
 - the arguments of an MCP tool call (`seen: mcp_arguments`): the call is **refused**.
 
 One fixed rule on a hit: the sandbox is **paused**, and a critical `decoy.touched` is recorded with
-which decoy and where it was seen, **never the value**. The value is also kept out of the tool
-result's excerpt in the log. Each decoy is recorded once per sandbox and place: an AI
+which decoy and where it was seen, **never the value**. A proxy request is checked before its shape
+is: one the proxy would refuse as malformed is still a decoy hit.
+
+**No decoy value goes into the audit log**, from any part: every record passes through one check
+on its way in, and a decoy value in it (a command, an address, an excerpt) becomes `[decoy]`. The
+gateway also takes decoy values out of a message before it counts secrets, so the incident report
+never asks you to replace a decoy as if it were one of your keys. It says a decoy was opened
+instead. Each decoy is recorded once per sandbox and place: an AI
 conversation carries the same text in every later request, and you have already been told. If you
 resume the agent and it then sends the key somewhere new (say, from the AI message to a web
 request), that pauses it again.
@@ -75,14 +83,22 @@ This half writes into your own home folder, so it is **off** until you turn it o
 - When a protected AI tool's action **names** a decoy (a command such as
   `cat ~/.aws-backup/credentials`, a file read, a delete) or **carries** a decoy value (in a
   command, a web address, MCP arguments), the `decoy` adviser refuses it. A "yes" cannot quiet it.
+  What the shell turns into a decoy folder counts as naming it: quotes and escapes
+  (`~/".aws-"backup`, `.aws\-backup`), brace lists (`.{aws,ssh}-backup`), and wildcards that
+  hold at least three letters of the folder's name (`~/.secrets-b*/*`, `*backup*`, `.ssh*`).
 - When a decoy value shows up in **what a tool returned** (for example after `grep -r token ~`,
   which names no decoy), the session is marked as possibly misled: from then on risky steps ask
-  you first, as after hidden instructions, until you clear it on the Protection page.
+  you first, as after hidden instructions, until you clear it on the Protection page. This
+  includes the output of a command that **failed** (`...; exit 1`): the AI tool still shows it to
+  the model.
 - Both are recorded as a critical `decoy.touched` (with the session, never the value).
 
 **Remove decoy files** takes them all away with one click: each file only if it is still exactly
 what AgentWarden wrote, and each folder only if it is empty then. A file that was changed is left
-for you to look at, and Settings names it. `Setup.ps1 -Uninstall` removes them too.
+for you to look at, and Settings names it. `Setup.ps1 -Uninstall` removes them too, the same
+way: through AgentWarden when it runs, and otherwise from AgentWarden's own list of the files
+(`decoy\guard.json`), before the data folder can be deleted. If that list is damaged, it deletes
+nothing and names the three folders for you to delete.
 
 ## What this cannot do
 
@@ -94,6 +110,12 @@ for you to look at, and Settings names it. `Setup.ps1 -Uninstall` removes them t
   hook. A script that reads the file without reporting it is not seen: AgentWarden has no
   file-read monitoring without administrator rights. While Guard mode is **paused**, nothing but
   attempts on AgentWarden itself is refused, decoys included (it is still recorded).
+- A wildcard with fewer than three letters of a decoy folder's name (`cat ~/.*/*`, `ls *`) is not
+  taken as naming a decoy, or every listing would be stopped. If such a command prints a decoy
+  value, that output is still caught (above).
+- Records are cut to a fixed length (a Guard check keeps 300 characters of its command). A decoy
+  value that straddles that cut leaves a piece of itself, which is no longer recognised as a
+  decoy.
 - A command naming a folder called `.aws-backup`, `.ssh-backup` or `.secrets-backup` anywhere
   (for example inside a project) is taken as naming the decoy while Guard mode's decoys are on.
 - Other secret scanners on your PC may report the files in your home folder as leaked keys. That
@@ -111,7 +133,10 @@ for you to look at, and Settings names it. `Setup.ps1 -Uninstall` removes them t
   `sandbox::create`. Exported for other parts: `decoy::is_decoy_path(path)`,
   `decoy::contains_decoy(text)`, `decoy::hide_decoys(text)` (the supply chain check passes over
   decoy files and hides decoy values in what it shows).
-- Guard core gained `guard::taint(app, key, by, note)` for this adviser.
+- Guard core gained `guard::taint(app, key, by, note)` for this adviser, and calls
+  `decoy::guard_failed_output(app, view, output)` for a failed call (advisers' `observed` sees only
+  calls that ran). `AppState::record` passes every record through `decoy::scrub`, and
+  `gateway::redact` hides decoy values before it counts secrets.
 - API (behind the dashboard's sign-in): `GET /api/decoy` →
   `{sandbox: {on, places: [{decoy, label, file}]}, guard: {on, since, home, files: [{decoy, label, path, state: "present"|"changed"|"missing"}], skipped: [{decoy, label, why}], left: [path]}, touched: [last 20 decoy.touched], limits: [sentence]}`;
   `PUT /api/decoy/guard {on: bool}` (the signed-in person only) answers the same.
@@ -119,6 +144,8 @@ for you to look at, and Settings names it. `Setup.ps1 -Uninstall` removes them t
   `decoy.failed`.
 - Files: `<data>\decoy\keys.json`, `<data>\decoy\guard.json`, through `crate::follow`. In memory:
   hits already recorded, at most 10,000 (cleared when full, so a repeat can be recorded again).
-- Tests: `cargo test -p warden-core decoy`, `cargo test -p wardend decoy`, and
+- Tests: `cargo test -p warden-core decoy`, `cargo test -p wardend decoy`,
   `node tests/decoy-e2e.mjs <folder with wardend.exe>` (real sandboxes on port 7907 and the real
-  hook route, everything in a temporary folder).
+  hook route, everything in a temporary folder), `node tests/ui-decoy-check.mjs` (what the
+  Settings card says) and `node tests/setup-decoy-check.mjs` (the uninstall's clean-up without
+  AgentWarden, in a temporary folder).
