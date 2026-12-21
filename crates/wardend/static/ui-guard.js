@@ -381,6 +381,7 @@ function toolsSection() {
 
 /** Cards of other parts that only appear when there is something to look at or decide. */
 const NOTICES = [
+  ['auditcheck', () => AW.auditcheck && AW.auditcheck.card()],
   ['chain', () => AW.chain && AW.chain.card()],
   ['netwatch', () => AW.netwatch && AW.netwatch.card()],
   ['memory', () => AW.memory && AW.memory.card()],
