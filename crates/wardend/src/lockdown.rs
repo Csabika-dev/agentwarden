@@ -190,8 +190,10 @@ pub fn runs_again(app: &AppRef, sb: &Sandbox) -> bool {
 /// Whether a request of the signed-in person is refused because lockdown is on. Looking is
 /// always fine (every GET). Changing something is fine only where it makes things safer or
 /// ends the lockdown: the lockdown routes, pausing or stopping a sandbox, answering a
-/// question (the answer is "no" whatever was clicked), marking alerts as seen, and removing
-/// protection from a tool, so that a tool the person needs is never held hostage.
+/// question (the answer is "no" whatever was clicked), marking alerts as seen, undoing what
+/// an AI tool changed (Guard mode's restore puts files back and saves the present version
+/// first), and removing protection from a tool, so that a tool the person needs is never
+/// held hostage.
 pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD || !is_on(app) {
         return false;
@@ -202,7 +204,8 @@ pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
         && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen")
             || path.strip_prefix("/api/approvals/").is_some_and(one)
             || matches!(verb_of("/api/sandboxes/"), Some("pause" | "terminate"))
-            || verb_of("/api/integrations/") == Some("unprotect"));
+            || verb_of("/api/integrations/") == Some("unprotect")
+            || verb_of("/api/guard/sessions/") == Some("restore"));
     if !fine {
         switch(app).refused_requests.fetch_add(1, Ordering::Relaxed);
     }
@@ -293,9 +296,15 @@ fn read_patiently(data: &Path, limit: Duration) -> Lock {
     }
 }
 
-/// Where a lockdown was started or ended, as one of the two words the records use.
+/// Where a lockdown was started or ended, as one of the words the records use: the tray
+/// icon, AgentWarden's setup (it ends a lockdown before it updates or removes AgentWarden),
+/// or the dashboard.
 fn by_word(by: &str) -> &'static str {
-    if by == "tray" { "tray" } else { "dashboard" }
+    match by {
+        "tray" => "tray",
+        "setup" => "setup",
+        _ => "dashboard",
+    }
 }
 
 /// Starts lockdown, or, if it is already on, freezes whatever is not frozen yet. Returns
@@ -580,8 +589,9 @@ fn view(app: &AppRef) -> Value {
     })
 }
 
-/// Where a request says it comes from: `{"by":"tray"}` from the tray icon, anything else
-/// counts as the dashboard. The body is only this label, so whatever arrives (nothing,
+/// Where a request says it comes from: `{"by":"tray"}` from the tray icon, `{"by":"setup"}`
+/// from AgentWarden's setup (ending only: setup never starts a lockdown, so a start that says
+/// so counts as the dashboard), anything else counts as the dashboard. The body is only this label, so whatever arrives (nothing,
 /// something that is not JSON) must never make the emergency stop fail.
 fn origin(body: &[u8]) -> &'static str {
     serde_json::from_slice::<Value>(body).map_or("dashboard", |v| by_word(v["by"].as_str().unwrap_or("")))
@@ -616,7 +626,10 @@ async fn post_start(State(app): State<AppRef>, Extension(c): Extension<Caller>, 
     if let Err(no) = person_only(&c) {
         return no;
     }
-    let by = origin(&body);
+    let by = match origin(&body) {
+        "setup" => "dashboard",
+        by => by,
+    };
     on_its_own_thread(app, move |app| begin(app, by)).await
 }
 
@@ -1249,12 +1262,30 @@ mod tests {
             (None, "", "dashboard"),
             (None, r#"{"by":"tray"}"#, "tray"),
             (Some("application/json"), r#"{"by":"tray","more":1}"#, "tray"),
+            // Setup only ends a lockdown: a start that names it is the dashboard's.
+            (Some("application/json"), r#"{"by":"setup"}"#, "dashboard"),
         ] {
             let (st, v) = send_body(&r, "/api/lockdown/start", &user, content_type, body).await;
             assert_eq!((st, v["on"].clone(), v["by"].clone()), (StatusCode::OK, json!(true), json!(by)), "start with {content_type:?} {body:?}");
             let (st, v) = send_body(&r, "/api/lockdown/end", &user, content_type, body).await;
             assert_eq!((st, v["on"].clone()), (StatusCode::OK, json!(false)), "end with {content_type:?} {body:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn setup_ending_a_lockdown_is_recorded_as_setup() {
+        let app = testutil::app("lockdown-setup");
+        let r = crate::api::router(app.clone());
+        let user = app.tokens.user.clone();
+        let (st, v) = send_body(&r, "/api/lockdown/start", &user, Some("application/json"), r#"{"by":"dashboard"}"#).await;
+        assert_eq!((st, v["on"].clone()), (StatusCode::OK, json!(true)));
+        let (st, v) = send_body(&r, "/api/lockdown/end", &user, Some("application/json"), r#"{"by":"setup"}"#).await;
+        assert_eq!((st, v["on"].clone()), (StatusCode::OK, json!(false)));
+        let ended = lockdown_events(&app, "lockdown.ended");
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].details["by"], "setup");
+        let said = warden_core::humanize::describe(&ended[0]).summary;
+        assert!(said.contains("AgentWarden's setup") && !said.contains("in the dashboard"), "{said}");
     }
 
     /// One worker serves every request here, as on a PC with a single free core.
@@ -1332,6 +1363,12 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/approvals/nothing", &user, r#"{"allow":true}"#).await.0, StatusCode::NOT_FOUND);
         assert_ne!(send(&r, "POST", "/api/integrations/claude-code/unprotect", &user, "{}").await.0, StatusCode::LOCKED);
         assert_ne!(send(&r, "POST", "/api/guard/seen", &user, "{}").await.0, StatusCode::LOCKED);
+        // Undo puts back what an AI tool changed: that makes things safer, so it stays allowed.
+        assert_ne!(send(&r, "POST", "/api/guard/sessions/abcdefghij/restore", &user, r#"{"items":null}"#).await.0, StatusCode::LOCKED);
+        // But only Undo: the other session routes that change something are refused.
+        for p in ["/api/guard/sessions/abcdefghij/trust", "/api/guard/sessions/abcdefghij/restore/x", "/api/guard/sessions/a/b/restore"] {
+            assert_eq!(send(&r, "POST", p, &user, "{}").await.0, StatusCode::LOCKED, "{p}");
+        }
         // The hook program and the analyst keep working: refusals are answered, alerts arrive.
         assert_eq!(send(&r, "POST", "/guard/hook", &hook, "{}").await.0, StatusCode::OK);
         assert_eq!(send(&r, "POST", "/api/alerts", &analyst, alert).await.0, StatusCode::OK);

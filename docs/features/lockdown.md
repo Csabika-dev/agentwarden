@@ -23,7 +23,8 @@ sandbox is protected by AgentWarden, the banner and the switch say that lockdown
 only.
 
 **While it is on** you can still look at everything (audit log, files, changes, alerts), stop a
-sandbox for good, and remove AgentWarden's protection from an AI tool. Everything else in the
+sandbox for good, undo what a protected AI tool changed (Undo on the Protection page puts files
+back and saves the present version first), and remove AgentWarden's protection from an AI tool. Everything else in the
 dashboard answers "Lockdown is on, so this is switched off. End lockdown first." and points to
 the banner.
 
@@ -93,7 +94,8 @@ While lockdown is on:
 - **The dashboard** can only do what makes things safer. Allowed: every `GET`,
   `POST /api/lockdown/start`, `POST /api/lockdown/end`, pausing or stopping a sandbox, answering
   a question (the sandbox is cut off, so the answer is "no" whatever is clicked), marking alerts
-  as seen, and removing protection from a tool. Everything else gets HTTP 423. The hook program
+  as seen, undoing a Guard mode session's changes (`POST /api/guard/sessions/{key}/restore`),
+  and removing protection from a tool. Everything else gets HTTP 423. The hook program
   and the security analyst keep working; the analyst can still only pause or stop.
 - **No sandbox can be started or resumed**, also not by a schedule or another part of the daemon.
 
@@ -132,10 +134,11 @@ anything inside a sandbox can start or end lockdown.
 |---|---|---|
 | `GET /api/lockdown` | | the state (below) |
 | `POST /api/lockdown/start` | `{"by":"tray"}` from the tray, nothing or `{"by":"dashboard"}` otherwise | the state, after at most 2 s. Calling it again while on is harmless: it freezes whatever is not frozen |
-| `POST /api/lockdown/end` | the same | the state. Calling it while off is harmless: it tries again to delete a file that was left |
+| `POST /api/lockdown/end` | the same, or `{"by":"setup"}` from `Setup.ps1` (it ends a lockdown before it updates or removes AgentWarden) | the state. Calling it while off is harmless: it tries again to delete a file that was left |
 
 The body is only a label for the record. Neither route ever fails because of its body: nothing,
-an empty body with a JSON content type, or text that is not JSON all count as "dashboard".
+an empty body with a JSON content type, or text that is not JSON all count as "dashboard". A start
+that says `"setup"` counts as "dashboard" too: setup only ends a lockdown.
 
 ```json
 { "on": true, "id": "k3v9x0a1bq", "since": "2026-12-20T14:02:11Z", "by": "tray",
