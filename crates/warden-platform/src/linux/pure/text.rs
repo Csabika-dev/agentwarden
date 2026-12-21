@@ -68,7 +68,9 @@ pub fn userns_fix(k: &UsernsKnobs, helper: &Path) -> Option<String> {
              echo 'kernel.unprivileged_userns_clone = 1' | sudo tee /etc/sysctl.d/60-agentwarden-userns.conf && sudo sysctl --system".into());
     }
     if k.apparmor_restrict == Some(true) {
-        let h = helper.display();
+        // AppArmor takes a path with a space only in double quotes.
+        let h = helper.display().to_string();
+        let h = if h.contains(char::is_whitespace) { format!("\"{h}\"") } else { h };
         return Some(format!(
             "Ubuntu restricts unprivileged user namespaces through AppArmor (kernel.apparmor_restrict_unprivileged_userns = 1). \
              One-time fix, as administrator, that allows them for AgentWarden's sandbox helper only:\n\
@@ -99,6 +101,8 @@ mod tests {
         assert_eq!(userns_fix(&UsernsKnobs::default(), h), None);
         let a = userns_fix(&UsernsKnobs { apparmor_restrict: Some(true), ..Default::default() }, h).unwrap();
         assert!(a.contains("apparmor_restrict_unprivileged_userns") && a.contains("/opt/agentwarden/warden-sandbox-init flags=(unconfined)") && a.contains("userns,"), "{a}");
+        let spaced = userns_fix(&UsernsKnobs { apparmor_restrict: Some(true), ..Default::default() }, Path::new("/home/me/my apps/warden-sandbox-init")).unwrap();
+        assert!(spaced.contains("profile agentwarden-sandbox \"/home/me/my apps/warden-sandbox-init\" flags=(unconfined)"), "{spaced}");
         let d = userns_fix(&UsernsKnobs { unprivileged_clone: Some(false), apparmor_restrict: Some(true), ..Default::default() }, h).unwrap();
         assert!(d.contains("unprivileged_userns_clone = 1"), "the kernel switch comes first: {d}");
         assert!(userns_fix(&UsernsKnobs { max_user_namespaces: Some(0), ..Default::default() }, h).unwrap().contains("max_user_namespaces"));
