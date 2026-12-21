@@ -18,6 +18,9 @@ pub(crate) struct Places {
     /// The same two in the letter case they were given (see [`Places::named`]).
     home_named: String,
     cwd_named: Option<String>,
+    /// Other names of folders (as given, as on disk), each in lower case and as written; the
+    /// longest first (see [`Context::other_names`]).
+    other_names: Vec<(String, String, String)>,
     own: Vec<String>,
     pub own_port: u16,
     pub own_pid: u32,
@@ -166,6 +169,7 @@ impl Places {
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
             home_named: named(&ctx.home),
             cwd_named: cwd.map(named).filter(|c| is_absolute(c)),
+            other_names: vec![],
             own: ctx.own_paths.iter().map(|p| t(p)).filter(|p| !p.is_empty()).collect(),
             own_port: ctx.own_port,
             own_pid: ctx.own_pid,
@@ -176,6 +180,8 @@ impl Places {
             held: RefCell::new(vec![]),
             stack: RefCell::new(vec![]),
         };
+        pl.other_names = ctx.other_names.iter().map(|(given, real)| (t(given), t(real), named(real))).filter(|(g, r, _)| g != r && g.len() > 1 && is_absolute(g) && is_absolute(r)).collect();
+        pl.other_names.sort_by_key(|(g, ..)| std::cmp::Reverse(g.len()));
         pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
     }
@@ -255,7 +261,7 @@ impl Places {
             return None;
         }
         if is_absolute(&p) {
-            return Some(p);
+            return Some(self.real_name(p));
         }
         Some(match (&*self.base.borrow(), &self.cwd) {
             (Base::At(dir), _) | (Base::Project, Some(dir)) => tidy(&format!("{dir}/{p}")),
@@ -264,10 +270,25 @@ impl Places {
         })
     }
 
+    /// An absolute path (normal form) that starts with another name of a known folder, with
+    /// that folder's own name.
+    fn real_name(&self, p: String) -> String {
+        match self.other_names.iter().find(|(given, ..)| inside(&p, given)) {
+            Some((given, real, _)) => format!("{real}{}", &p[given.len()..]),
+            None => p,
+        }
+    }
+
     /// The file that `normed` (the normal form of `raw`) names, in the letter case `raw` gives
     /// it, for opening it on a disk that tells case apart. The normal form itself when the
     /// two do not name the same place by text (a variable was put in, a `cd` came first).
     pub fn named(&self, raw: &str, normed: &str) -> String {
+        self.named_if_known(raw, normed).unwrap_or_else(|| normed.to_string())
+    }
+
+    /// As [`Places::named`]; None when the letter case cannot be said. (A name written in
+    /// lower case is known, though it is the same text as the normal form.)
+    pub fn named_if_known(&self, raw: &str, normed: &str) -> Option<String> {
         let s = raw.trim().trim_matches(|c| c == '"' || c == '\'');
         let s = match s.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
             Some(rest) => format!("{}{rest}", self.home_named),
@@ -275,14 +296,18 @@ impl Places {
         };
         let p = tidy_as(&s, false);
         let candidate = if is_absolute(&p) {
-            p
+            let other = self.other_names.iter().find_map(|(given, _, real)| {
+                let (start, rest) = (p.get(..given.len())?, p.get(given.len()..)?);
+                (start.to_lowercase() == *given && (rest.is_empty() || rest.starts_with('/'))).then(|| format!("{real}{rest}"))
+            });
+            other.unwrap_or(p)
         } else {
             match (&*self.base.borrow(), &self.cwd_named) {
                 (Base::Project, Some(dir)) => tidy_as(&format!("{dir}/{p}"), false),
-                _ => return normed.to_string(),
+                _ => return None,
             }
         };
-        if candidate.to_lowercase() == normed { candidate } else { normed.to_string() }
+        (candidate.to_lowercase() == normed).then_some(candidate)
     }
 
     /// A path whose folder is only known when the command runs, as far as it is written:

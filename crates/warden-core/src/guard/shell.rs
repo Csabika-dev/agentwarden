@@ -982,7 +982,7 @@ impl Look<'_> {
         let from = self.found.deletes.targets.len();
         match self.norm(raw) {
             Some(full) => {
-                self.found.deletes.target(&full, &self.pl.named(raw, &full), recursive, raw);
+                self.found.deletes.target(&full, self.pl.named_if_known(raw, &full), recursive, raw);
                 self.judge_delete(&full, raw, recursive);
             }
             None => self.unknown_delete(recursive, raw),
@@ -990,7 +990,7 @@ impl Look<'_> {
         for other in &elsewhere {
             match other {
                 Some(full) => {
-                    self.found.deletes.target(full, "", recursive, raw);
+                    self.found.deletes.target(full, None, recursive, raw);
                     self.judge_delete(full, raw, recursive);
                 }
                 None => self.unknown_delete(recursive, raw),

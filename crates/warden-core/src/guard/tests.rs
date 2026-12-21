@@ -16,6 +16,7 @@ fn ctx() -> Context {
         own_pid: 0,
         tainted: false,
         session_files: vec![],
+        other_names: vec![],
     }
 }
 
@@ -828,4 +829,20 @@ fn a_home_inside_a_system_temp_folder_is_still_the_persons_own() {
     let pl = paths::Places::new(Some(std::path::Path::new(PROJECT)), &cfg("casual"), &ctx());
     assert!(pl.temp("c:/users/me/appdata/local/temp/x.txt"));
     assert!(pl.temp("c:/windows/temp/x.txt"));
+}
+
+#[test]
+fn a_folder_named_through_a_link_or_a_short_name_is_the_same_folder() {
+    let ctx = ctx().also_named(std::path::Path::new(r"D:\Work"), PROJECT.into()).also_named(std::path::Path::new(r"C:\Users\ME~1"), HOME.into()).also_named(std::path::Path::new(PROJECT), PROJECT.into());
+    assert_eq!(ctx.other_names.len(), 2, "the same name twice is no other name");
+    let of = |c: &str| announced_changes(&shell("Bash", c), &cfg("casual"), &ctx).into_iter().map(|c| c.named.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!(of("rm D:/Work/Src/Old.rs"), ["C:/Users/me/code/shop/Src/Old.rs"]);
+    assert_eq!(of("rm /d/work/Src/Old.rs"), ["C:/Users/me/code/shop/Src/Old.rs"]);
+    assert_eq!(of("rm 'C:\\Users\\ME~1\\code\\shop\\a.txt'"), ["C:/Users/me/code/shop/a.txt"]);
+    assert_eq!(of("rm D:/Workshop/x"), ["D:/Workshop/x"], "a name that only starts the same is another folder");
+    // Judged as the place it is: in the project, a secret, AgentWarden's own.
+    let a = |c: &str| assess(&shell("PowerShell", c), &cfg("developer"), &ctx);
+    assert_eq!(a(r"Set-Content D:\Work\notes.txt hi").rule, Rule::Allow);
+    assert!(a(r"Set-Content D:\Other\notes.txt hi").findings.iter().any(|f| f.category == Category::OutsideProject));
+    assert!(a(r"Remove-Item C:\Users\ME~1\AppData\Local\AgentWarden\guard.json").findings.iter().any(|f| f.category == Category::SelfProtect));
 }

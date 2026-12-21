@@ -363,3 +363,15 @@ fn a_link_that_a_delete_may_go_through_is_said() {
     assert!(line.contains("1 link in this project") && line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
     assert!(s.asks() && !s.can_undo());
 }
+
+#[test]
+fn a_name_in_lower_case_is_known_to_be_that_name() {
+    // On Linux `reports/q1.txt` is not `Reports/Q1.txt`: only an unknown case may match either.
+    let named = |c: &str| {
+        let a = Action { cwd: Some("/home/me/shop".into()), tool: "Bash".into(), kind: ActionKind::Shell { command: c.into() }, ..Default::default() };
+        plan(&a, &GuardConfig::default(), &ctx()).targets.iter().map(|t| t.named.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(named("rm reports/q1.txt"), ["/home/me/shop/reports/q1.txt"]);
+    assert_eq!(named("rm Reports/q1.txt"), ["/home/me/shop/Reports/q1.txt"]);
+    assert_eq!(named("cd sub && rm q1.txt"), [""], "after a cd the case is not known");
+}

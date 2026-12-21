@@ -109,7 +109,24 @@ pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) 
     let home = tests::home_of(&app.data).unwrap_or_else(home);
     #[cfg(not(test))]
     let home = home();
-    Context { home: backup::real_path(&home), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files }
+    let real = backup::real_path(&home);
+    Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![] }.also_named(&home, real)
+}
+
+/// As [`context`], for a tool that works in `cwd` as it said so: a command may name its own
+/// folder by that name, also when it leads there through a link or a short name.
+pub(crate) fn context_in(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>, cwd: Option<&Path>) -> Context {
+    let ctx = context(app, tainted, session_files);
+    match cwd {
+        Some(c) => ctx.also_named(c, backup::real_path(c)),
+        None => ctx,
+    }
+}
+
+/// The path with its folders named as they are on disk (links and short names resolved),
+/// for parts that compare a folder a tool reported with one found on disk.
+pub(crate) fn real_path(p: &Path) -> PathBuf {
+    backup::real_path(p)
 }
 
 /// Called once when the daemon starts: remembers the port, writes the hook program's
