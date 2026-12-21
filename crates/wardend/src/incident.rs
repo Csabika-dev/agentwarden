@@ -401,7 +401,7 @@ fn importance(e: &Event) -> Option<u8> {
     }
     let control = [
         "sandbox.create", "sandbox.start", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
-        "network.disconnect", "network.reconnect", "changes.undo", "changes.restore_file", "guard.session", "guard.paused", "guard.resumed",
+        "vault.key_seen", "network.disconnect", "network.reconnect", "changes.undo", "changes.restore_file", "guard.session", "guard.paused", "guard.resumed",
         "guard.trust", "guard.restore", "guard.plan",
     ];
     if control.contains(&a) {
@@ -491,6 +491,8 @@ fn key_kind(kind: &str) -> (&'static str, &'static str) {
         "jwt" => ("sign-in token", "Sign out of the service it belongs to on every device (or change the password), so the token stops working."),
         "connection_string_password" => ("database password", "Change the password on the database server, then update the programs that use it."),
         "private_key" => ("private key (for example an SSH key)", "Make a new key pair, put the new public key where the old one was used (servers, GitHub and similar), and remove the old public key there."),
+        // [vault] the kinds only part C's detector knows
+        other if warden_core::secretscan::kind(other).is_some() => warden_core::secretscan::kind(other).map(|k| (k.label, k.how)).unwrap_or_default(),
         _ => ("secret", "Replace it where it was issued, then update the programs that use it."),
     }
 }
@@ -504,8 +506,41 @@ fn redacted_kinds(e: &Event) -> Vec<String> {
     }
 }
 
+/// [vault] The different keys of one kind that tools returned (`vault.key_seen`), by fingerprint.
+#[derive(Default)]
+struct SeenKeys {
+    /// Fingerprint, and whether AgentWarden hid it from the AI every time.
+    keys: BTreeMap<String, bool>,
+    files: Vec<String>,
+}
+
+fn seen_keys(evs: &[Event]) -> BTreeMap<String, SeenKeys> {
+    let mut by_kind: BTreeMap<String, SeenKeys> = BTreeMap::new();
+    for e in evs.iter().filter(|e| e.action == "vault.key_seen") {
+        let k = by_kind.entry(s(&e.details, "kind")).or_default();
+        let hidden = e.details.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+        let all = k.keys.entry(s(&e.details, "key")).or_insert(true);
+        *all = *all && hidden;
+        if let Some(f) = e.resource.as_ref().filter(|f| !k.files.contains(f)) {
+            k.files.push(f.clone());
+        }
+    }
+    by_kind
+}
+
 fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
     let mut by_kind: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+    // [vault]
+    let seen = seen_keys(evs);
+    for (kind, k) in &seen {
+        let list = by_kind.entry(kind.clone()).or_default();
+        if k.keys.values().any(|hidden| !hidden) {
+            list.push(if guard { "A tool returned it, so the AI read it." } else { "One of the agent's tools returned it, so the agent had it." });
+        }
+        if k.keys.values().any(|hidden| *hidden) {
+            list.push("A tool returned it and AgentWarden hid it before the AI read it. The AI tool itself still received it and may have kept it in its own files, so replacing it is the safe choice.");
+        }
+    }
     for e in evs {
         let why: &'static str = match e.action.as_str() {
             "api.redaction" => "The agent put it in a request to the AI service. AgentWarden removed it from that request, but the agent had the key and could have used it in other ways it was allowed to, for example through sites it could reach.",
@@ -514,6 +549,11 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
             _ => continue,
         };
         for k in redacted_kinds(e) {
+            // [vault] the same result, already listed above
+            let same = |kind: &str| kind == k || (k == "connection_string_password" && matches!(kind, "connection_password" | "named_secret"));
+            if e.action == "tool.result" && seen.keys().any(|kind| same(kind)) {
+                continue;
+            }
             let list = by_kind.entry(k).or_default();
             if !list.contains(&why) {
                 list.push(why);
@@ -524,7 +564,17 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
         .into_iter()
         .map(|(k, whys)| {
             let (what, how) = key_kind(&k);
-            Key { what: what.into(), why: whys.join(" "), how: how.into() }
+            // [vault] how many different ones, and where they were
+            let (mut what, mut why) = (what.to_string(), whys.join(" "));
+            if let Some(x) = seen.get(&k) {
+                if x.keys.len() > 1 {
+                    what = format!("{what} ({} different ones)", x.keys.len());
+                }
+                if !x.files.is_empty() {
+                    why = format!("{why} Seen in {}{}.", x.files[..x.files.len().min(5)].join(", "), if x.files.len() > 5 { " and other places" } else { "" });
+                }
+            }
+            Key { what, why, how: how.into() }
         })
         .collect();
     // [decoy] a decoy key is fake: nothing to replace, but it says the agent went looking for keys

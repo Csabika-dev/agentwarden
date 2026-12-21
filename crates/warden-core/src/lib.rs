@@ -16,6 +16,7 @@
 //! - `review`: the question to a local model about an action, and the check of its answer
 //! - `taskplan`: the permission plan of a task, made from the person's own request
 //! - `publish`: commands that send a project somewhere or cannot be taken back outside this PC
+//! - `secretscan`: finds keys and passwords in a text by their format
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -54,6 +55,7 @@ pub mod memory;
 pub mod platform;
 pub mod policy;
 pub mod publish;
+pub mod secretscan;
 pub mod review;
 pub mod taskplan;
 pub mod pricing;

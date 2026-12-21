@@ -910,13 +910,18 @@ mod tests {
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
             (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects"),
-            (Method::PUT, "/api/decoy/guard")] {
+            (Method::PUT, "/api/decoy/guard"), (Method::POST, "/api/vault/scan"), (Method::PUT, "/api/vault/settings"), (Method::PUT, "/api/vault/keys/x")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
         assert!([(Method::POST, "/api/memory/import"), (Method::POST, "/api/memory/abc/dismiss"), (Method::DELETE, "/api/memory/abc"), (Method::DELETE, "/api/memory")].iter().all(|(m, p)| !analyzer_may(m, p)), "security memory is changed only by the signed-in person");
         assert!(!analyzer_may(&Method::POST, "/api/publish/forget"), "the publish guard's destinations are forgotten only by the signed-in person");
         for tok in [&analyzer, &guard] {
             assert_eq!(send(&r, "POST", "/api/publish/forget", &[("authorization", tok), ("x-warden", "1")], "{\"project\":\"x\"}").await.0, StatusCode::FORBIDDEN);
+        }
+
+        for tok in [&analyzer, &guard] {
+            assert_eq!(send(&r, "POST", "/api/vault/scan", &[("authorization", tok), ("x-warden", "1")], "{\"folder\":\"x\"}").await.0, StatusCode::FORBIDDEN);
+            assert_eq!(send(&r, "PUT", "/api/vault/settings", &[("authorization", tok), ("x-warden", "1")], "{\"hide\":false}").await.0, StatusCode::FORBIDDEN);
         }
 
         // Dashboard bootstrap: / needs the cookie, /auth sets it.
