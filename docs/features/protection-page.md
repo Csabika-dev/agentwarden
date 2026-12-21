@@ -16,7 +16,8 @@ has nothing to say is not shown, so when everything is fine the page is short.
   checked, asked and blocked today, and the latest event with a link to its session.
   Buttons: *Answer the question* (moves the focus to the waiting question in the bar at the
   top), *Mark as seen* (red light, and a yellow light that reports a problem rather than a
-  question, a pause or a tool to repair, such as actions that went unchecked), *Pause* and *Turn protection back on*. During lockdown the
+  question, a pause or a tool to repair, such as actions that went unchecked; not for a problem
+  only a restart mends, which `/api/guard/state` marks with `problem_stays`), *Pause* and *Turn protection back on*. During lockdown the
   light shows lockdown, not what *Mark as seen* would clear, and the service refuses pausing and
   resuming, so these buttons and the latest event are not shown then.
   The lockdown sentence says that sandboxes are frozen and stay paused after lockdown ends,
@@ -218,8 +219,9 @@ hook answered). Then it stops what it started, by its own handles, and deletes t
   longer than the tool can wait, cannot be caused from outside: the yellow "failed" light is
   checked with the daemon's real state and only its light changed, and the `copy_slow` wording
   only in unit tests.
-- *Mark as seen* on the yellow "failed" light records that it was seen, but the light stays
-  until AgentWarden is restarted (the service keeps that problem on purpose).
+- The yellow "failed" and "hook_file" lights (part of the checking failed; the program the AI
+  tools call could not be set up) stay until AgentWarden is restarted: the service keeps them
+  on purpose, so the page offers no *Mark as seen* for them.
 - The file list shows what the AI tool announced. A program it started can change other files
   without AgentWarden knowing; the page says so.
 - Grouping changes per file uses the path without regard to case (Windows). Undo of a file goes

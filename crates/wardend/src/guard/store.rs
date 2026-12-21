@@ -227,6 +227,12 @@ fn problem_text(kind: &str) -> &'static str {
     }
 }
 
+/// A problem that stays on the light after the person has looked ("Mark as seen"): only a
+/// restart mends it.
+fn stays(kind: &str) -> bool {
+    matches!(kind, "hook_file" | "failed")
+}
+
 static STARTED: OnceLock<PathBuf> = OnceLock::new();
 
 /// The data folder of the daemon that called `guard::start` (none in unit tests).
@@ -375,7 +381,7 @@ impl Guard {
     /// problem until a restart mends it.)
     pub fn seen(&self, app: &AppRef) {
         self.saved.lock().unwrap().seen_seq = app.audit.head().0;
-        self.problems.lock().unwrap().retain(|k| matches!(*k, "hook_file" | "failed"));
+        self.problems.lock().unwrap().retain(|k| stays(k));
         self.save_state();
     }
 
@@ -467,13 +473,17 @@ impl Guard {
         let s = self.saved.lock().unwrap().clone();
         let fresh = |ts: &str| parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES));
         let lockdown = crate::lockdown::is_on(app);
+        // The problem the light shows, if any: the page offers "Mark as seen" only where
+        // looking changes the light.
+        let mut problem: Option<&'static str> = None;
         let (light, reason) = if lockdown {
             ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
         } else if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
             ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
         } else if pending > 0 {
             ("yellow", "An AI tool is waiting for your answer.".to_string())
-        } else if let Some(kind) = self.problems.lock().unwrap().first() {
+        } else if let Some(kind) = self.problems.lock().unwrap().first().copied() {
+            problem = Some(kind);
             ("yellow", problem_text(kind).to_string())
         } else if let Some(p) = &paused {
             let whom = p.tool.as_deref().map(core::tool_name).unwrap_or("every AI tool");
@@ -490,6 +500,7 @@ impl Guard {
         json!({
             "light": light, "light_reason": reason, "paused": paused, "profile": self.config().profile, "protected": protected,
             "pending": pending, "today": today, "last": s.last, "lockdown": lockdown,
+            "problem": problem, "problem_stays": problem.is_some_and(stays),
         })
     }
 
