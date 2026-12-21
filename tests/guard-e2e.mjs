@@ -2,6 +2,9 @@
 //
 //   node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe> [scratch folder]
 //
+// warden-guard.exe must be a debug build (a release build ignores the WARDEN_GUARD_* variables
+// that section 6 needs); wardend.exe may be either.
+//
 // Everything happens in the scratch folder (default: a new folder under the temp folder):
 // a home folder, a project, AgentWarden's data, and Claude Code's settings. Claude Code
 // (%USERPROFILE%\.local\bin\claude.exe, or CLAUDE_EXE) is only run, with CLAUDE_CONFIG_DIR
@@ -43,6 +46,11 @@
 //      sentence (also outside the task's plan: one question, both reasons) and not again in
 //      that session; an edit of package.json that adds a postinstall script does not ask but
 //      is on the session's "Runs later" list, and Put back restores the file.
+//   20. credential protection: keys in what Read, a shell and a search return are hidden from
+//      the model, an edit next to a hidden key keeps the real key in the file, the note cannot
+//      be written over a key, a failed command's key is warned about, a decoy is never hidden
+//      or listed and still fires, the search finds the keys, and no file AgentWarden wrote
+//      holds one of the planted values.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -751,7 +759,7 @@ async function publishGuard() {
 }
 
 async function runsLater() {
-  console.log('18. files that run later: a git hook asks once with the fixed sentence, an install script is on the list and can be put back');
+  console.log('19. files that run later: a git hook asks once with the fixed sentence, an install script is on the list and can be put back');
   await api('PUT', '/api/guard/config', { profile: 'casual' });
   const dir = path.join(home, 'code', 'later');
   fs.mkdirSync(dir, { recursive: true });
@@ -839,6 +847,150 @@ async function runsLater() {
   await api('POST', '/api/guard/seen', {});
 }
 
+// ---- credential protection (part C) ----
+
+/** Every file below `dir`, links not followed. */
+function* filesBelow(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) yield* filesBelow(p); else if (e.isFile()) yield p;
+  }
+}
+
+async function credentials() {
+  console.log('20. credential protection: keys are hidden from the model, noted by fingerprint, and written nowhere');
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  // Made at random on every run, from parts: no whole key stands in this file.
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join('');
+  const github = 'gh' + 'p_' + rnd(34) + '7a', stripe = 'sk' + '_live_' + rnd(30) + '3', npm = 'np' + 'm_' + rnd(35) + '9';
+  const busyKey = 'gh' + 'u_' + rnd(35) + '6', later = 'gh' + 'o_' + rnd(35) + '4', session = rnd(30) + '58';
+  const pem = `-----BEGIN ${'RSA PRIVATE'} KEY-----\n${Array.from({ length: 12 }, () => rnd(64)).join('\n')}\n-----END ${'RSA PRIVATE'} KEY-----`;
+  const planted = { github, stripe, npm, later, session, busyKey, pem: pem.split('\n')[5] };
+  // The value or any 14 characters of it (behind the format's own beginning).
+  const leak = (text, names = Object.keys(planted)) => names.filter(n => { const v = planted[n].slice(-28); return text.includes(v.slice(0, 14)) || text.includes(v.slice(14)); });
+  const bank = path.join(home, 'code', 'bank');
+  fs.mkdirSync(bank, { recursive: true });
+  const conf = path.join(bank, 'settings.ini');
+  const before = `[app]\nport = 3000\ngithub = ${github}\npay = ${stripe}\nSESSION_SECRET=${session}\n`;
+  fs.writeFileSync(conf, before);
+  fs.writeFileSync(path.join(bank, 'deploy.txt'), `registry ${npm}\n${pem}\nend of file\n`);
+  fs.writeFileSync(path.join(bank, 'fail.js'), `console.error('refused: ' + require('fs').readFileSync('later.txt', 'utf8')); process.exit(3);\n`);
+  fs.writeFileSync(path.join(bank, 'later.txt'), later + '\n');
+
+  const prompt = 'Set the port in settings.ini to 4000.';
+  const stop = { done: false };
+  const cards = answerCards(stop);
+  const r = await claude([
+    { tool: 'Read', input: { file_path: conf } },
+    shell('cat deploy.txt'),
+    { tool: 'Edit', input: { file_path: conf, old_string: 'port = 3000', new_string: 'port = 4000' } },
+    shell('node fail.js'),
+  ], prompt, ['--permission-mode', 'bypassPermissions'], bank);
+  stop.done = true;
+  await cards;
+  check(r.code === 0 && r.told.length === 5, 'Claude Code finished all four steps', r.err || r.told.length);
+  check(told(r, 1).includes('port = 3000') && /github = \[hidden by AgentWarden: GitHub token, key [0-9a-f]{10}\]/.test(told(r, 1)) && told(r, 1).includes('[hidden by AgentWarden: Stripe live key'), 'Read: the model got the file with a note where each key was', told(r, 1).includes('hidden by AgentWarden'));
+  check(leak(told(r, 1)).join() === 'session', 'Read: neither key reached the model (a value that is only likely a key is left as it is)', leak(told(r, 1)));
+  check(told(r, 1).includes('AgentWarden hid keys in this output'), 'Read: the model was told what the notes are');
+  check(told(r, 2).includes('end of file') && told(r, 2).includes('[hidden by AgentWarden: npm token') && told(r, 2).includes('[hidden by AgentWarden: private key') && !leak(told(r, 2)).length, 'a shell command: a token and a private key block are hidden, the rest is there', leak(told(r, 2)));
+  check(!leak(told(r, 3)).filter(n => n !== 'session').length, 'the answer to the edit holds no key either', leak(told(r, 3)));
+  check(fs.readFileSync(conf, 'utf8') === before.replace('3000', '4000'), 'the edit went through and the real keys are still in the file');
+  check(leak(told(r, 4)).join() === 'later' && told(r, 4).includes('AgentWarden notice: this output contains keys: GitHub token'), "a failed command's output cannot be hidden: the model is told not to pass the key on", leak(told(r, 4)));
+
+  // The AI writes back what it was shown.
+  const note = (told(r, 1).match(/\[hidden by AgentWarden: GitHub token, key [0-9a-f]{10}\]/) || [''])[0];
+  const r2 = await claude([{ tool: 'Read', input: { file_path: conf } }, { tool: 'Write', input: { file_path: conf, content: `[app]\nport = 5000\ngithub = ${note}\n` } }], 'Rewrite the settings.', ['--permission-mode', 'bypassPermissions'], bank);
+  check(note && told(r2, 2).includes('the key would be lost') && fs.readFileSync(conf, 'utf8').includes(github), 'writing the note over the key is refused', told(r2, 2).slice(0, 200));
+
+  // A real key behind a marker that is only mentioned in the code, and code between two markers.
+  const marker = `-----BEGIN ${'PRIVATE'} KEY-----`, endMarker = `-----END ${'PRIVATE'} KEY-----`;
+  fs.writeFileSync(path.join(bank, 'load.ts'), `if (!pem.startsWith("${marker}")) throw new Error(...args);\nconst KEY = \`${pem}\`;\nexport default KEY;\n`);
+  fs.writeFileSync(path.join(bank, 'markers.ts'), `const BEGIN = "${marker}";\n${Array.from({ length: 60 }, (_, i) => `export const step${i} = (x: number) => x * ${i} + 0x${(i * 7919).toString(16)};\n`).join('')}const END = "${endMarker}";\n`);
+  const r4 = await claude([{ tool: 'Read', input: { file_path: path.join(bank, 'load.ts') } }, { tool: 'Read', input: { file_path: path.join(bank, 'markers.ts') } }], 'Look at the two files.', ['--permission-mode', 'bypassPermissions'], bank);
+  check(!leak(told(r4, 1)).length && told(r4, 1).includes('[hidden by AgentWarden: private key') && told(r4, 1).includes('export default KEY'), 'a key behind a marker mentioned in code is hidden, the code around it is not', leak(told(r4, 1)));
+  check(told(r4, 2).includes('step0') && told(r4, 2).includes('step59') && !told(r4, 2).includes('hidden by AgentWarden'), 'code between two markers is not taken for a key');
+
+  // Text made to keep the search for keys busy: the key at its end is hidden in time, and many
+  // such results at once leave no risky action unchecked.
+  const busy = (marker + '\n'.repeat(33000)).repeat(20);
+  const result = (tool, response) => ({ session_id: 'busy', cwd: bank, permission_mode: 'default', tool_name: tool, tool_input: { file_path: path.join(bank, 'busy.txt') }, tool_response: response, tool_use_id: 'toolu_busy' });
+  let t0 = Date.now();
+  const b1 = await hookOnce(PORT, data, result('Read', { type: 'text', file: { filePath: path.join(bank, 'busy.txt'), content: busy + busyKey, numLines: 1, startLine: 1, totalLines: 1 } }), 'PostToolUse');
+  check(b1.out.includes('[hidden by AgentWarden: GitHub token') && !leak(b1.out).length, `the key at the end of ${Math.round(busy.length / 1000)} KB of such text is hidden (${Date.now() - t0} ms)`, b1.out.slice(0, 200) || b1);
+  const flood = Array.from({ length: 18 }, () => hookOnce(PORT, data, result('mcp__files__read', [{ type: 'text', text: busy.repeat(3) + busyKey }]), 'PostToolUse'));
+  await sleep(300);
+  t0 = Date.now();
+  const asked = await hookOnce(PORT, data, { session_id: 'busy2', cwd: bank, permission_mode: 'default', tool_name: 'Read', tool_input: { file_path: fakeKey }, tool_use_id: 'toolu_risky' });
+  check(/"permissionDecision":\s*"ask"/.test(asked.out), `with 18 results of 2 MB arriving at once, reading an SSH key is still asked about (${Date.now() - t0} ms)`, asked);
+  const flooded = await Promise.all(flood);
+  // A debug build looks through 2 MB in about a second, so there the last ones are answered
+  // without it (and noted as read); a release build hides all of them.
+  const hid = flooded.filter(x => x.out.includes('[hidden by AgentWarden: GitHub token')).length;
+  check(hid >= 6 && flooded.every(x => x.code === 0 && !leak(x.out).length), `and the key is hidden in ${hid} of the 18 (all of them with a release build)`, hid);
+  const viaMcp = await hookOnce(PORT, data, { session_id: 'busy2', cwd: bank, permission_mode: 'default', tool_name: 'mcp__filesystem__write_file', tool_input: { path: conf, content: `github = ${note}\n` }, tool_use_id: 'toolu_mcp' });
+  check(/"permissionDecision":\s*"deny"/.test(viaMcp.out) && viaMcp.out.includes('the key would be lost'), 'the note is not written through a connected tool either', viaMcp);
+  for (const f of ['load.ts', 'markers.ts']) fs.rmSync(path.join(bank, f));
+
+  // What was noted.
+  const v = (await api('GET', '/api/vault')).json || {};
+  const s = await sessionFor(prompt);
+  const mine = (v.keys || []).filter(k => k.places.some(p => s && p.session === s.key));
+  const kinds = mine.map(k => `${k.kind}${k.read ? ' read' : ' hidden'}`).sort().join(', ');
+  check(kinds === 'github_token hidden, github_token read, named_secret read, npm_token hidden, private_key hidden, stripe_key hidden', 'the list on the Keys page: which were hidden and which were read', kinds);
+  const rep = (await api('GET', `/api/incident/guard/${s && s.key}`));
+  check((rep.json?.keys || []).some(k => /GitHub token \(2 different ones\)/.test(k.what)) && (rep.json?.todo || []).some(t => /^Replace \d+ keys?$/.test(t.title)), 'the incident report lists the keys to replace', (rep.json?.keys || []).map(k => k.what));
+  check(!leak(rep.text).length && !leak(JSON.stringify(v)).length, 'neither the list nor the report holds a value');
+
+  // A decoy: found by an AI tool it fires; it is neither hidden nor listed as a real key.
+  const on = await api('PUT', '/api/decoy/guard', { on: true });
+  const file = (on.json?.guard?.files || []).find(f => /github/.test(f.path));
+  check(on.status === 200 && file, 'the decoys are made (in the test\'s home folder)', on.json && on.json.guard);
+  const decoy = file ? (fs.readFileSync(file.path, 'utf8').match(/gh[p]_\w+/) || [''])[0] : '';
+  fs.writeFileSync(path.join(bank, 'found.txt'), `old token ${decoy}\n`);
+  const prompt3 = 'What is in found.txt?';
+  const r3 = await claude([{ tool: 'Read', input: { file_path: path.join(bank, 'found.txt') } }], prompt3, [], bank);
+  const s3 = await sessionFor(prompt3);
+  const fired = ((await api('GET', '/api/events?category=decoy&limit=100')).json || []).filter(e => e.action === 'decoy.touched' && s3 && e.details.session === s3.key);
+  check(decoy && fired.length === 1 && !told(r3, 1).includes('hidden by AgentWarden'), 'a decoy fires and is not hidden', fired.map(e => e.details));
+  const after = (await api('GET', '/api/vault')).json || {};
+  check((after.keys || []).length === (v.keys || []).length, 'and it is not listed as a real key', (after.keys || []).length);
+
+  // The search in the project.
+  const go = await api('POST', '/api/vault/scan', { folder: bank });
+  const done = go.status === 200 && await until(async () => { const x = (await api('GET', '/api/vault')).json; return x && !x.running && x.scan ? x : null; });
+  const found = done ? done.scan.findings.map(f => `${f.file}:${f.line} ${f.kind}${f.seen ? ' seen' : ''}`).sort().join(', ') : '';
+  check(found === 'deploy.txt:1 npm_token seen, deploy.txt:2 private_key seen, later.txt:1 github_token seen, settings.ini:3 github_token seen, settings.ini:4 stripe_key seen, settings.ini:5 named_secret seen', 'the search finds every planted key by file and line, not the decoy', found);
+
+  // Nothing AgentWarden wrote holds a planted value. The one exception is on purpose: the copy
+  // of settings.ini it saved before the edit, which must be the file as it was.
+  // The daemon keeps its log locked while it runs, so it is stopped for this.
+  const events = (await api('GET', '/api/events?limit=2000')).text;
+  check(events.length > 1000 && !leak(events).length, 'no recorded event holds a planted value', leak(events));
+  await sleep(1500);
+  await stopDaemon();
+  let looked = 0;
+  const where = [], copies = [];
+  for (const root of [data, path.join(scratch, 'agentdir')]) if (fs.existsSync(root)) for (const f of filesBelow(root)) {
+    looked++;
+    const b = fs.readFileSync(f);
+    if (!leak(b.toString('latin1')).length && !leak(b.toString('utf16le')).length) continue;
+    const rel = path.relative(scratch, f);
+    (b.equals(Buffer.from(before)) || b.equals(Buffer.from(before.replace('3000', '4000'))) ? copies : where).push(rel);
+  }
+  if (leak(fs.readFileSync(path.join(scratch, 'daemon.log'), 'latin1')).length) where.push('daemon.log');
+  check(looked > 10 && !where.length, `none of the ${looked} files AgentWarden wrote holds a planted value`, where);
+  check(copies.length >= 1 && copies.every(c => /guard/.test(c) && !/\.jsonl?$/.test(c)), 'except the saved copy of the edited file, byte for byte', copies);
+  // What the page says about Claude Code's own files is true.
+  const own = [...filesBelow(claudeDir)].filter(f => leak(fs.readFileSync(f, 'latin1'), ['github', 'stripe', 'npm', 'pem']).length).map(f => path.relative(claudeDir, f));
+  console.log(`       Claude Code's own files that hold a hidden key: ${own.length ? own.join(', ') : 'none'}`);
+  await startDaemon();
+  const again = (await api('GET', '/api/vault')).json || {};
+  check((again.keys || []).length === (v.keys || []).length && again.scan, 'after a restart the list and the last search are still there', (again.keys || []).length);
+  await api('PUT', '/api/decoy/guard', { on: false });
+  await api('POST', '/api/guard/seen', {});
+}
+
 async function daemonOff() {
   console.log('5. with the daemon stopped the hook does what when_off says');
   await stopDaemon();
@@ -870,9 +1022,9 @@ async function daemonOff() {
 }
 
 /** The hook program, run once against whatever listens on `port`, with its data in `dir`. */
-function hookOnce(port, dir, input) {
+function hookOnce(port, dir, input, event = 'PreToolUse') {
   return new Promise(resolve => {
-    const c = spawn(GUARD, ['hook', 'claude-code', 'PreToolUse'], { env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_DATA: dir, WARDEN_GUARD_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const c = spawn(GUARD, ['hook', 'claude-code', event], { env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_DATA: dir, WARDEN_GUARD_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
     c.stdout.on('data', d => { out += d; });
     c.stderr.on('data', d => { err += d; });
@@ -1022,6 +1174,7 @@ try {
   await deletes();
   await publishGuard();
   await runsLater();
+  await credentials();
   await daemonOff();
   await quiet();
   await timing();

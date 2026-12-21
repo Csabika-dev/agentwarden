@@ -33,6 +33,9 @@ pub struct Outcome {
     pub for_user: String,
     /// After an action: a notice to put in front of what the AI reads (possible prompt injection).
     pub warning: Option<String>,
+    /// [vault] After an action: what the AI should get instead of the tool's result (keys hidden),
+    /// in the shape [`Dialect::replaceable`] gave. Only set for a dialect that gave one.
+    pub output: Option<Value>,
 }
 
 /// What the hook program prints and how it exits.
@@ -52,6 +55,11 @@ pub trait Dialect: Send + Sync {
     /// Whether the tool can put a question to the person itself when a hook says "ask".
     fn asks_natively(&self, event: &str, payload: &Value) -> bool;
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply;
+    /// [vault] The part of the message that holds the tool's result, when this tool lets a hook
+    /// put another text in its place before the AI reads it. None: it does not.
+    fn replaceable<'a>(&self, _event: &str, _payload: &'a Value) -> Option<&'a Value> {
+        None
+    }
     /// How long Guard mode may hold one of this tool's hooks while it asks the person in
     /// AgentWarden (seconds). The time limit written into the tool's settings must be longer.
     fn ask_seconds(&self) -> u64 {

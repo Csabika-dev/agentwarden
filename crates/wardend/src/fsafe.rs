@@ -232,8 +232,20 @@ fn kind_of(md: &std::fs::Metadata) -> Kind {
 /// Everything directly inside `dir` with its [`Kind`], at most `limit` entries; nothing is
 /// followed or opened. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
 pub fn entries(dir: &Path, limit: usize) -> Vec<(PathBuf, Kind)> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    rd.flatten().take(limit).filter_map(|e| Some((e.path(), kind_of(&e.metadata().ok()?)))).collect()
+    list(dir, limit).map(|(v, _)| v).unwrap_or_default()
+}
+
+/// [`entries`] for a caller that must say what it could not see: the entries, and how many
+/// more could not be looked at. Err: the folder itself could not be listed.
+pub fn list(dir: &Path, limit: usize) -> std::io::Result<(Vec<(PathBuf, Kind)>, usize)> {
+    let (mut found, mut failed) = (vec![], 0);
+    for e in std::fs::read_dir(dir)?.take(limit) {
+        match e.and_then(|e| Ok((e.path(), kind_of(&e.metadata()?)))) {
+            Ok(x) => found.push(x),
+            Err(_) => failed += 1,
+        }
+    }
+    Ok((found, failed))
 }
 
 /// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`entries`]. None: not there.
