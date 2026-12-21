@@ -46,6 +46,17 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
+/// The daemon's arguments at login. The agent folder is named when it is next to the program:
+/// at login the current folder is the home folder, and an `agent` folder there is not ours.
+pub fn daemon_args(data: &Path, port: u16, exe: &Path) -> Vec<String> {
+    let mut args = vec!["--data".into(), data.display().to_string(), "--port".into(), port.to_string()];
+    let agent = exe.with_file_name("agent");
+    if agent.is_dir() {
+        args.extend(["--agent-dir".into(), agent.display().to_string()]);
+    }
+    args
+}
+
 /// One argument for a systemd unit's ExecStart (systemd.service(5), "Command lines"):
 /// double quotes, backslash escapes, `%` and `$` doubled so they are not specifiers or
 /// variables.
@@ -367,6 +378,19 @@ mod tests {
 
     fn launch() -> Launch {
         Launch { exe: PathBuf::from("/opt/Agent Warden/wardend"), args: vec!["--data".into(), "/home/me/aw 100%$HOME".into()] }
+    }
+
+    #[test]
+    fn the_agent_folder_is_named_only_when_it_is_next_to_the_program() {
+        let t = tmp("args");
+        let bin = t.xdg_dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("wardend");
+        let without = daemon_args(Path::new("/d"), 7912, &exe);
+        assert_eq!(without, ["--data", "/d", "--port", "7912"]);
+        std::fs::create_dir(bin.join("agent")).unwrap();
+        assert_eq!(daemon_args(Path::new("/d"), 7912, &exe)[4..], ["--agent-dir".to_string(), bin.join("agent").display().to_string()]);
+        let _ = std::fs::remove_dir_all(t.xdg_dir.parent().unwrap());
     }
 
     #[test]
