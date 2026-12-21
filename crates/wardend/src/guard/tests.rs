@@ -397,8 +397,11 @@ async fn changed_files_are_copied_first_and_can_be_put_back() {
     assert_eq!(events(&app, "guard.backup").len(), 2, "one copy per file that was there");
     // A file the session made itself may be deleted again without a question, also in strict.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
-    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm New.txt" }))).await));
-    assert_eq!(printed(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm other.txt" }))).await)["hookSpecificOutput"]["permissionDecision"], "ask");
+    // A command may be copied for first; on a busy machine that takes longer than the hook's
+    // quick answer, and the hook comes back for the result.
+    let r = hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm New.txt" }))).await;
+    assert!(silent(&r), "{r}");
+    assert_eq!(printed(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm other.txt" }))).await)["hookSpecificOutput"]["permissionDecision"], "ask");
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
     // Put everything back.
     let r = restore(&app, &key, json!({})).await;
