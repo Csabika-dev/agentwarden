@@ -648,9 +648,10 @@ fn the_preview_shows_every_file_and_hides_secrets() {
     assert_eq!(removal["files"][1]["after"], Value::Null, "the skill file goes");
     assert!(!removal["files"][0]["after"].as_str().unwrap().contains("warden-guard"));
 
-    // Without the check program nothing can be written, and the preview says so.
+    // Without the check program nothing can be written, and the preview says so (on Linux and
+    // macOS: that Guard mode does not work there, which is why there is no such program).
     let Err(Fail(_, why)) = preview(&s.env, None, "claude-code", true, false) else { panic!() };
-    assert!(why.contains("warden-guard.exe"));
+    assert!(why.contains(if cfg!(windows) { "warden-guard.exe" } else { "Windows only" }), "{why}");
     assert_eq!(hide_secrets("{ \"password\": \"a\\\"b\", \"tokens\": 5, \"name\": \"x\" }"), "{ \"password\": \"[hidden]\", \"tokens\": 5, \"name\": \"x\" }");
     // A password inside an address, under a name that says nothing.
     assert_eq!(hide_secrets("{ \"DATABASE_URL\": \"postgres://admin:hunter2secret@db.example.com:5432/app\" }"), "{ \"DATABASE_URL\": \"postgres://admin:[hidden]@db.example.com:5432/app\" }");
