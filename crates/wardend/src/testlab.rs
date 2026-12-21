@@ -1630,7 +1630,7 @@ async fn get_overview(State(app): State<AppRef>, Path(id): Path<String>) -> Resp
         .cloned();
     let latest_stories = reports.iter().find(|r| r.status != "running" && r.kind == "stories").cloned();
     let history: Vec<Value> = reports.iter().map(summary_of).collect();
-    Json(json!({ "active": active, "latest": latest, "latest_stories": latest_stories, "history": history })).into_response()
+    Json(json!({ "active": active, "latest": latest, "latest_stories": latest_stories, "stories_supported": cfg!(windows), "history": history })).into_response()
 }
 
 async fn get_report(State(app): State<AppRef>, Path((id, run)): Path<(String, String)>) -> Response {
@@ -1671,6 +1671,10 @@ async fn start_run(app: AppRef, id: String, stories: bool) -> Response {
     }
     if parent.status() == "destroyed" {
         return api_err(StatusCode::NOT_FOUND, format!("no sandbox with id {id}"));
+    }
+    // The made-up tool server and the refused file are both about the Windows sandbox.
+    if stories && !cfg!(windows) {
+        return api_err(StatusCode::BAD_REQUEST, "the attack stories work on Windows only in this build");
     }
     let probe = app.agent_dir.join("lab-probe.js");
     if !probe.is_file() {

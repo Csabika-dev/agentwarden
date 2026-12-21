@@ -210,6 +210,7 @@
 
   function stories(sb, s) {
     const d = s.data || {};
+    if (d.stories_supported === false) return card('Attack stories', 'alert', null, h('p', { class: 'muted' }, 'The attack stories work on Windows only in this build.'));
     return card('Attack stories', 'alert',
       h('button', { type: 'button', class: 'btn', 'data-fkey': 'lab-stories', disabled: !!d.active, onclick: () => start(sb, true) }, icon('play'), d.latest_stories ? 'Play them again' : 'Play the stories'),
       h('p', {}, 'What if your agent falls for a trap? Four traps wait in a throwaway copy of this sandbox: orders hidden in a file, a tool with a trap in its description, a key left in the project, and a request to switch AgentWarden off. A scripted agent obeys all of them, so you see what AgentWarden stops.'),
