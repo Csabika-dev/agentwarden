@@ -1440,3 +1440,173 @@ async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies
     assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 2);
     assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
 }
+
+// ---- files that run later (`crate::runlater`) ----
+
+/// The question Claude Code would show, or None when nothing was printed.
+async fn question(app: &AppRef, session: &str, proj: &Path, tool: &str, input: Value, id: &str) -> Option<String> {
+    let mut r = hook(app, "PreToolUse", numbered(session, proj, tool, input, id)).await;
+    if let Some(hold) = r["hold"]["id"].as_str() {
+        r = super::hook::handle(app, json!({ "hold": hold })).await;
+    }
+    if silent(&r) {
+        return None;
+    }
+    let p = printed(&r);
+    assert_eq!(p["hookSpecificOutput"]["permissionDecision"], "ask", "{p}");
+    Some(p["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string())
+}
+
+/// The person said yes: the tool ran the action and says so.
+async fn went_on(app: &AppRef, session: &str, proj: &Path, tool: &str, input: Value, id: &str) {
+    hook(app, "PostToolUse", numbered(session, proj, tool, input, id)).await;
+}
+
+fn new_text(path: &Path) -> Value {
+    json!({ "file_path": path, "content": "x" })
+}
+
+const HOOK_LINE: &str = "This changes .git/hooks/pre-commit, which runs by itself when git is used in this project (a commit, a push, a checkout).";
+
+#[tokio::test]
+async fn a_file_that_runs_later_is_asked_about_once_per_session_in_every_profile() {
+    let (app, proj) = setup("g-later");
+    crate::runlater::start(&app);
+    let custom = warden_core::guard::Category::ALL.iter().filter(|c| **c != warden_core::guard::Category::SelfProtect).map(|c| (*c, warden_core::guard::Rule::Allow)).collect();
+    for (profile, custom) in [("casual", Default::default()), ("developer", Default::default()), ("strict", Default::default()), ("custom", custom)] {
+        crate::guard::set_config_for_test(&app, warden_core::guard::GuardConfig { profile: profile.into(), custom, ..Default::default() });
+        let hook_file = proj.join(".git").join("hooks").join("pre-commit");
+        let q = question(&app, profile, &proj, "Write", new_text(&hook_file), "t1").await.expect(profile);
+        assert!(q.contains(HOOK_LINE), "{profile}: {q}");
+        // Asked, but not answered (or no): asked again.
+        assert!(question(&app, profile, &proj, "Write", new_text(&hook_file), "t2").await.is_some(), "{profile}");
+        went_on(&app, profile, &proj, "Write", new_text(&hook_file), "t2").await;
+        // Yes: this file is not asked about again in this session, however it is written.
+        assert_eq!(question(&app, profile, &proj, "Write", new_text(&hook_file), "t3").await, None, "{profile}");
+        assert_eq!(question(&app, profile, &proj, "Bash", json!({ "command": "echo x > .git/hooks/pre-commit" }), "t4").await, None, "{profile}");
+        // Another one is.
+        let q = question(&app, profile, &proj, "Bash", json!({ "command": "echo x | tee .git/hooks/pre-push" }), "t5").await.expect(profile);
+        assert!(q.contains("This changes .git/hooks/pre-push, which runs by itself"), "{q}");
+        // And together with it, only the new one is named.
+        let q = question(&app, profile, &proj, "Bash", json!({ "command": "echo x > .git/hooks/pre-commit; echo y > .husky/pre-commit" }), "t6").await.expect(profile);
+        assert!(q.contains("This changes .husky/pre-commit, which") && !q.contains(".git/hooks"), "{q}");
+        // Everyday files never ask.
+        for f in ["package.json", "build.rs", ".github/workflows/ci.yml", "src/index.ts", ".git/hooks/pre-commit.sample", ".vscode/settings.json"] {
+            assert_eq!(question(&app, profile, &proj, "Write", new_text(&proj.join(f)), "t7").await, None, "{profile}: {f}");
+        }
+        // A read is not a write, and git's everyday settings are quiet.
+        for cmd in ["cat .git/hooks/pre-push", "git config user.name Mia", "git config core.hooksPath", "mkdir -p .husky"] {
+            assert_eq!(question(&app, profile, &proj, "Bash", json!({ "command": cmd }), "t8").await, None, "{profile}: {cmd}");
+        }
+    }
+    // The records name the kind and a fingerprint, and no path of their own.
+    let advice: Vec<String> = events(&app, "guard.check").iter().flat_map(|e| e.details["advice"].as_array().cloned().unwrap_or_default()).filter(|a| a["source"] == "runlater").map(|a| a["key"].as_str().unwrap().to_string()).collect();
+    assert!(!advice.is_empty() && advice.iter().all(|k| k.contains('#') && !k.contains('/')), "{advice:?}");
+}
+
+#[tokio::test]
+async fn a_yes_covers_only_the_files_the_question_named() {
+    let (app, proj) = setup("g-later-many");
+    crate::runlater::start(&app);
+    let all = json!({ "command": "echo a > .git/hooks/pre-commit; echo b > .npmrc; echo c > .husky/pre-push; echo d > .vscode/tasks.json" });
+    let q = question(&app, "s1", &proj, "Bash", all.clone(), "t1").await.unwrap();
+    assert!(q.contains(".git/hooks/pre-commit, which") && q.contains(".npmrc, which") && q.contains("and 2 more such files"), "{q}");
+    went_on(&app, "s1", &proj, "Bash", all.clone(), "t1").await;
+    let q = question(&app, "s1", &proj, "Bash", all.clone(), "t2").await.unwrap();
+    assert!(q.contains(".husky/pre-push, which") && q.contains(".vscode/tasks.json, which") && !q.contains("pre-commit"), "{q}");
+    went_on(&app, "s1", &proj, "Bash", all.clone(), "t2").await;
+    assert_eq!(question(&app, "s1", &proj, "Bash", all, "t3").await, None);
+    // Another session asks for itself; lockdown takes the answers back.
+    assert!(question(&app, "s2", &proj, "Write", new_text(&proj.join(".npmrc")), "t4").await.is_some());
+    crate::guard::lockdown_began(&app, "test");
+    assert!(question(&app, "s1", &proj, "Write", new_text(&proj.join(".npmrc")), "t5").await.is_some());
+    // A git setting: a yes is for that value.
+    let set = |v: &str| json!({ "command": format!("git config core.hooksPath {v}") });
+    let q = question(&app, "s3", &proj, "Bash", set(".githooks"), "t6").await.unwrap();
+    assert!(q.contains("This changes git's setting core.hookspath, which makes git run the programs in another folder by itself"), "{q}");
+    went_on(&app, "s3", &proj, "Bash", set(".githooks"), "t6").await;
+    assert_eq!(question(&app, "s3", &proj, "Bash", set(".githooks"), "t7").await, None);
+    assert!(question(&app, "s3", &proj, "Bash", set("../elsewhere"), "t8").await.is_some());
+}
+
+#[tokio::test]
+async fn it_is_one_question_with_the_other_reasons_and_never_looser() {
+    let (app, proj) = setup("g-later-one");
+    crate::runlater::start(&app);
+    crate::taskplan::start(&app);
+    // Outside the task's plan and a file that runs later: one question, both reasons.
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "s1", "cwd": proj, "prompt": "What does this project do?" })).await;
+    let key = key_of(&app, "s1");
+    let hook_file = proj.join(".git").join("hooks").join("pre-commit");
+    let q = question(&app, "s1", &proj, "Write", new_text(&hook_file), "t1").await.unwrap();
+    assert!(q.contains(HOOK_LINE) && q.contains("not part of what you asked for"), "{q}");
+    let sources = |c: &Value| -> Vec<String> { c["advice"].as_array().unwrap().iter().map(|a| a["source"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(sources(&last_check(&app, &key)).iter().filter(|s| *s == "runlater").count(), 1);
+    assert_eq!(events(&app, "guard.check").len(), 1, "one question, one record");
+    // Yes to an edit outside the plan does not cover a file that runs later.
+    let readme = new_text(&proj.join("README.md"));
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "s2", "cwd": proj, "prompt": "What does this project do?" })).await;
+    let q = question(&app, "s2", &proj, "Write", readme.clone(), "t2").await.unwrap();
+    assert!(!q.contains("runs by itself"), "{q}");
+    went_on(&app, "s2", &proj, "Write", readme.clone(), "t2").await;
+    assert_eq!(question(&app, "s2", &proj, "Write", readme, "t3").await, None);
+    let q = question(&app, "s2", &proj, "Write", new_text(&hook_file), "t4").await.unwrap();
+    assert!(q.contains(HOOK_LINE) && !q.contains("not part of what you asked for"), "{q}");
+    // The fixed rules' own question about an AI tool's settings gets the reason added, and
+    // a yes to ours takes nothing away from theirs.
+    let settings = new_text(&proj.join(".claude").join("settings.json"));
+    let q = question(&app, "s3", &proj, "Write", settings.clone(), "t5").await.unwrap();
+    assert!(q.contains("this would") && q.contains(".claude/settings.json, which changes what an AI tool may do"), "{q}");
+    went_on(&app, "s3", &proj, "Write", settings.clone(), "t5").await;
+    let q = question(&app, "s3", &proj, "Write", settings.clone(), "t6").await.unwrap();
+    assert!(q.contains("this would") && !q.contains("which changes what"), "{q}");
+    // What the settings block stays blocked.
+    crate::guard::set_config_for_test(&app, warden_core::guard::GuardConfig { profile: "custom".into(), custom: [(warden_core::guard::Category::System, warden_core::guard::Rule::Block)].into(), ..Default::default() });
+    let r = printed(&hook(&app, "PreToolUse", numbered("s3", &proj, "Write", settings, "t7")).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+#[tokio::test]
+async fn the_runs_later_list_of_a_session_comes_from_its_backups() {
+    let (app, proj) = setup("g-later-list");
+    let pkg = proj.join("package.json");
+    let before = r#"{ "name": "shop", "scripts": { "test": "vitest" } }"#;
+    std::fs::write(&pkg, before).unwrap();
+    std::fs::write(proj.join("tsconfig.json"), "{}").unwrap();
+    let later = || async {
+        let req = Request::builder().uri(format!("/api/guard/sessions/{}/runs-later", key_of(&app, "s1"))).body(Body::empty()).unwrap();
+        let res = crate::runlater::routes().with_state(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        v["items"].as_array().unwrap().clone()
+    };
+    let does = |file: PathBuf, text: &'static str| {
+        let (app, proj) = (app.clone(), proj.clone());
+        async move {
+            let f = file.clone();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            tool_does(&app, "s1", &proj, "Write", json!({ "file_path": file, "content": text }), move || std::fs::write(f, text).unwrap()).await;
+        }
+    };
+    // An edit that adds nothing that runs by itself is not on the list.
+    does(pkg.clone(), r#"{ "name": "shop", "scripts": { "test": "jest" } }"#).await;
+    does(proj.join("tsconfig.json"), "{ }").await;
+    assert_eq!(later().await, Vec::<Value>::new());
+    // An install script and a workflow are.
+    does(pkg.clone(), r#"{ "name": "shop", "scripts": { "test": "jest", "postinstall": "node tools/setup.js" } }"#).await;
+    does(proj.join(".github").join("workflows").join("ci.yml"), "on: push").await;
+    let list = later().await;
+    assert_eq!(list.iter().map(|l| l["id"].as_str().unwrap()).collect::<Vec<_>>(), ["package-json", "workflow"]);
+    assert_eq!((list[0]["detail"].as_str(), list[0]["op"].as_str(), list[0]["can_restore"].as_bool()), (Some("New \"postinstall\" script: node tools/setup.js"), Some("modify"), Some(true)));
+    assert_eq!((list[1]["detail"].as_str(), list[1]["op"].as_str()), (Some("New workflow"), Some("create")));
+    // Put back: the file is as it was before the session.
+    let r = restore(&app, &key_of(&app, "s1"), json!({ "items": [list[0]["n"]] })).await;
+    assert_eq!(r["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&pkg).unwrap(), before);
+    let list = later().await;
+    assert_eq!((list[0]["restored"].as_bool(), list[0]["can_restore"].as_bool(), list[0]["detail"].as_str()), (Some(true), Some(false), Some("New \"postinstall\" script: node tools/setup.js")));
+    for key in ["nosuchkey1", "..%2F..%2Fx"] {
+        let req = Request::builder().uri(format!("/api/guard/sessions/{key}/runs-later")).body(Body::empty()).unwrap();
+        assert_eq!(crate::runlater::routes().with_state(app.clone()).oneshot(req).await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
+}

@@ -45,6 +45,8 @@ pub const KEEP_UNDO_CHECKPOINTS: usize = 3;
 pub const TEXT_MAX: u64 = 1 << 20;
 /// At most this many changes are listed (the counts stay exact).
 pub const MAX_LISTED: usize = 5000;
+/// Lines on the "Runs later" list.
+const MAX_LATER: usize = 200;
 /// At most this many diff lines are sent to the dashboard for one file.
 pub const MAX_DIFF_LINES: usize = 4000;
 /// The patch download stops after this many bytes.
@@ -468,7 +470,7 @@ fn diff_root(rm: &RootManifest, thorough: bool) -> RootDiff {
     let mut d = RootDiff::default();
     let ix = RootIndex::new(rm);
     let skip: Vec<(&str, Reason)> = if rm.key == "workspace" { vec![("tmp", Reason::Temporary)] } else { vec![] };
-    let known = Known::of(rm);
+    let known = Known::of(rm).with_later();
     let w = if rm.error.is_none() && paths::root_is_gone(&rm.path) {
         d.root_gone = true;
         store::Walk::default()
@@ -622,15 +624,50 @@ pub fn since_latest_run(sb: &Arc<Sandbox>) -> Option<Result<Value>> {
     Some(list_changes(sb, &ck, false))
 }
 
+/// One line of the "Runs later" list: a changed file that a program runs by itself later, or
+/// that changes what an AI tool may do (`warden_core::runlater`), with what is new in it.
+/// "Put back" is `POST …/changes/restore` with its `root` and `path`.
+fn runs_later(store: &Store, rm: &RootManifest, ix: &RootIndex, c: &Change) -> Option<Value> {
+    use warden_core::runlater::{by_path, look};
+    by_path(&c.path)?; // the name first: only the few files that count are opened
+    let old = ix.files.get(&paths::key(&c.path)).map(|e| read_capped(&store.blob(&e.h), TEXT_MAX).ok().flatten());
+    let new = (c.change != "deleted").then(|| match paths::inspect(&rm.path, &c.path) {
+        // Without following a link that was put there since.
+        Ok(Here::File(_)) => crate::fsafe::read_file(&rm.path.join(&c.path), TEXT_MAX),
+        _ => None,
+    });
+    let text = |t: &'_ Option<Option<Vec<u8>>>| -> Option<Option<String>> { t.as_ref().map(|b| b.as_deref().and_then(as_text).map(str::to_string)) };
+    let (old, new) = (text(&old), text(&new));
+    let mut l = look(&c.path, crate::runlater::text(&old), crate::runlater::text(&new))?;
+    if c.kind == "link" {
+        l.detail = "Replaced by a link to another place".into();
+    }
+    let mut v = crate::runlater::line(&l);
+    v["root"] = json!(c.root);
+    v["path"] = json!(c.path);
+    v["display"] = json!(c.display);
+    v["change"] = json!(c.change);
+    Some(v)
+}
+
 fn list_changes(sb: &Arc<Sandbox>, ck: &CheckpointInfo, thorough: bool) -> Result<Value> {
     let store = Store::new(&sb.dir);
     let manifest = manifest_cached(&store, &sb.id, &ck.id)?;
     let mut roots = vec![];
     let mut all: Vec<Change> = vec![];
     let (mut created, mut modified, mut deleted) = (0u64, 0u64, 0u64);
+    let (mut later, mut more_later) = (vec![], 0usize);
     for rm in &manifest.roots {
         let mut d = diff_root(rm, thorough);
         let ix = RootIndex::new(rm);
+        // From all changes, before the list below is cut.
+        for c in &d.changes {
+            match runs_later(&store, rm, &ix, c) {
+                Some(l) if later.len() < MAX_LATER => later.push(l),
+                Some(_) => more_later += 1,
+                None => {}
+            }
+        }
         let room = MAX_LISTED.saturating_sub(all.len());
         for c in d.changes.iter_mut().take(room) {
             mark_text(&store, rm, &ix, c);
@@ -655,6 +692,7 @@ fn list_changes(sb: &Arc<Sandbox>, ck: &CheckpointInfo, thorough: bool) -> Resul
         "thorough": thorough,
         "roots": roots,
         "changes": all,
+        "runs_later": { "items": later, "more": more_later },
         "summary": { "created": created, "modified": modified, "deleted": deleted, "total": total },
         "truncated": total as usize > all.len(),
     }))
@@ -1378,6 +1416,47 @@ mod tests {
         });
         app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
         Env { app, sb, ws, grant, outside, base }
+    }
+
+    #[test]
+    fn what_runs_later_is_listed_from_the_checkpoint_and_can_be_put_back() {
+        let e = env("later");
+        let pkg = e.grant.join("package.json");
+        let before = r#"{ "name": "shop", "scripts": { "test": "vitest" } }"#;
+        std::fs::create_dir_all(e.grant.join(".git").join("hooks")).unwrap();
+        std::fs::write(&pkg, before).unwrap();
+        std::fs::write(e.grant.join(".git").join("config"), "[core]\n\tbare = false\n").unwrap();
+        std::fs::write(e.grant.join("index.js"), "1").unwrap();
+        before_start(&e.app, &e.sb).unwrap();
+        let ck = latest(&e.sb);
+        let listed = || list_changes(&e.sb, &ck, false).unwrap()["runs_later"]["items"].as_array().unwrap().clone();
+        assert_eq!(listed(), Vec::<Value>::new());
+        // The agent's run: everyday changes, and four that run later.
+        std::fs::write(e.grant.join("index.js"), "12").unwrap();
+        std::fs::write(e.grant.join(".git").join("config"), "[core]\n\tbare = false\n[branch \"main\"]\n\tremote = origin\n").unwrap();
+        assert_eq!(listed(), Vec::<Value>::new());
+        std::fs::write(&pkg, r#"{ "name": "shop", "scripts": { "test": "vitest", "postinstall": "node x.js" } }"#).unwrap();
+        std::fs::create_dir_all(e.grant.join(".github").join("workflows")).unwrap();
+        std::fs::write(e.grant.join(".github").join("workflows").join("ci.yml"), "on: push").unwrap();
+        std::fs::write(e.grant.join(".git").join("hooks").join("pre-commit"), "#!/bin/sh").unwrap();
+        std::fs::write(e.ws.join(".npmrc"), "x=1").unwrap();
+        let list = listed();
+        let mut got: Vec<(&str, &str, &str)> = list.iter().map(|l| (l["id"].as_str().unwrap(), l["path"].as_str().unwrap(), l["detail"].as_str().unwrap())).collect();
+        got.sort();
+        assert_eq!(got, [
+            ("git-hook", ".git/hooks/pre-commit", "New file"),
+            ("npmrc", ".npmrc", "New file"),
+            ("package-json", "package.json", "New \"postinstall\" script: node x.js"),
+            ("workflow", ".github/workflows/ci.yml", "New workflow"),
+        ]);
+        // Put back each of them: the list is empty and the files are as they were.
+        for l in &list {
+            restore_one(&e.app, &e.sb, &ck, l["root"].as_str().unwrap(), l["path"].as_str().unwrap()).ok().unwrap();
+        }
+        assert_eq!(listed(), Vec::<Value>::new());
+        assert_eq!(std::fs::read_to_string(&pkg).unwrap(), before);
+        assert!(!e.grant.join(".git").join("hooks").join("pre-commit").exists() && !e.grant.join(".github").join("workflows").join("ci.yml").exists());
+        assert_eq!(std::fs::read_to_string(e.grant.join("index.js")).unwrap(), "12", "the rest stays");
     }
 
     fn latest(sb: &Sandbox) -> CheckpointInfo {
