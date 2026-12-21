@@ -158,9 +158,13 @@ matching `sysctl.d` fix.
   the system parts of `/var` (`/var/lib`, `/var/log`, `/var/cache`, ...), and everything in them;
   `/opt`, `/var`, `/tmp`, `/var/tmp`, `/home`, `/mnt`, `/media`, `/srv` themselves (a folder inside
   them is fine); your home folder and every folder above it; `~/.ssh`, `~/.gnupg`, shell start
-  files (`.bashrc`, `.profile`, `.zshrc`, ...), `~/.config/autostart`, `~/.config/systemd`; and
-  AgentWarden's own data and install folders; also any folder that contains one of these. The
-  setup wizard's folder check uses the same list. The sandbox's own grant check still refuses `/`,
+  files (`.bashrc`, `.profile`, `.zshrc`, ...), `~/.config/autostart`, `~/.config/systemd`;
+  folders with programs that run outside the sandbox later (`/home/linuxbrew`, `/opt/homebrew`,
+  `/opt/local`, `/usr/local`, `~/.local/bin`, `~/.cargo/bin`, `~/bin`, `~/go/bin`,
+  `~/.config/git`, `~/.oh-my-zsh`, and every folder on the daemon's `PATH`); and AgentWarden's
+  own data and install folders; also any folder that contains one of these. A folder whose name
+  cannot be checked (control characters, too long, not UTF-8) is refused too. The setup wizard's
+  folder check uses the same list. The sandbox's own grant check still refuses `/`,
   `/tmp`, `/var/tmp`, `/dev`, `/proc` and `/sys`.
 - **Paths a tool reported** (`crates/wardend/src/fsafe.rs`): only absolute paths, never `..`, never
   `/dev`, `/proc` or `/sys`; a link is never followed, except the system's own links at the top of
