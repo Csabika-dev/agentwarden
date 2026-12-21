@@ -1658,18 +1658,31 @@ mod tests {
         acc.TotalUserTime + acc.TotalKernelTime
     }
 
-    /// A CPU-bound child (cmd busy loop) in a fresh job, wrapped in a WinAgent.
+    /// A CPU-bound child (cmd busy loop) in a fresh job, wrapped in a WinAgent. The child ends
+    /// with the job's last handle, which `agent` holds: also when a test fails or the test
+    /// program is ended, no busy loop is left running on the machine.
     fn busy_agent(limit: u32) -> (WinAgent, std::process::Child) {
         use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
         let job = H(unsafe { CreateJobObjectW(null(), null()) });
+        let mut ext: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert_ne!(unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &ext as *const _ as _, std::mem::size_of_val(&ext) as u32) }, 0);
         set_process_limit(job.0, limit).unwrap();
         let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let child = std::process::Command::new(format!(r"{sysroot}\System32\cmd.exe"))
             .args(["/d", "/c", "for /l %i in (0,0,1) do @rem"])
             .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW) // runs only once it is in the job
             .spawn()
             .unwrap();
-        assert_ne!(unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) }, 0);
+        let process = child.as_raw_handle() as HANDLE;
+        let in_job = unsafe { AssignProcessToJobObject(job.0, process) } != 0;
+        if !in_job {
+            unsafe { TerminateProcess(process, 1) };
+        }
+        assert!(in_job, "the busy child could not be put in its job");
+        unsafe { NtResumeProcess(process) };
         let port = H(unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) });
         let agent = WinAgent { pid: child.id(), job, port, alive: AtomicBool::new(true), procs: Mutex::new(HashMap::new()), max_processes: limit, paused: Mutex::new(None), limit_lowered: AtomicBool::new(false) };
         (agent, child)
@@ -1680,6 +1693,28 @@ mod tests {
         let a = job_cpu_100ns(job);
         std::thread::sleep(Duration::from_millis(ms));
         job_cpu_100ns(job) - a
+    }
+
+    #[test]
+    fn a_failing_test_leaves_no_busy_child_running() {
+        for frozen in [false, true] {
+            let seen = Mutex::new(None);
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (agent, child) = busy_agent(8);
+                *seen.lock().unwrap() = Some(child);
+                if frozen {
+                    agent.pause().unwrap();
+                }
+                std::panic::resume_unwind(Box::new("a failed check")); // no message in the test's output
+            }));
+            assert!(failed.is_err());
+            let mut child = seen.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap();
+            let t = std::time::Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                assert!(t.elapsed() < Duration::from_secs(5), "the child must end with its job (frozen: {frozen})");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]
