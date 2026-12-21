@@ -1289,6 +1289,17 @@ async fn pre_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, shortene
         return pre_output(false, "Blocked by AgentWarden: this command (or the request around it) was too large to check in full, so it did not run. Use a shorter command, for example by putting long content in a file first.");
     }
     let (rule, why) = decide(&policy, profile.as_deref(), tool, input);
+    // ---- [publish guard, part P] A command that sends the project somewhere new, publishes
+    // it or deletes something outside this PC asks through the approval below, even where the
+    // sandbox's rules allow the command. It never loosens a block.
+    let publish = (group(tool) == Group::Shell && rule != Rule::Block)
+        .then(|| {
+            let created = sb.meta.read().unwrap().created.clone();
+            crate::publish::in_sandbox(app, &sb.id, &created, tool, input.get("command").and_then(Value::as_str).unwrap_or(""))
+        })
+        .flatten();
+    let rule = if publish.is_some() { Rule::Ask } else { rule };
+    // ---- [end publish guard]
     match rule {
         Rule::Allow => {
             record(true, why.code(), why.text(tool), Severity::Info);
@@ -1308,8 +1319,15 @@ async fn pre_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, shortene
                 Some(_) => (false, "This command combines several commands, so the answer applies to this one only".to_string()),
                 None => (true, format!("\"Always\" applies to the {tool} tool")),
             };
+            let (can_remember, scope) = match &publish {
+                Some(_) => (false, "This step cannot be taken back, so the answer applies to this command only".to_string()),
+                None => (can_remember, scope),
+            };
             let detail = match ask_detail(tool, input, &logged_input, !redacted.is_empty()) {
-                Ok(d) => d,
+                Ok(d) => match &publish {
+                    Some(p) => format!("{}\n\n{d}", p.line),
+                    None => d,
+                },
                 Err(Unshowable::TooLong(len)) => {
                     record(false, "too_long", format!("the command is too long to show for approval ({len} characters)"), Severity::Low);
                     return pre_output(false, &format!("Blocked by AgentWarden: this command is too long ({len} characters) to show the user in full for approval, so it did not run. Use a shorter command (at most {ASK_SHOW_MAX} characters), for example by putting long content in a file first."));
@@ -1330,6 +1348,9 @@ async fn pre_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, shortene
                 resource: resource.clone(),
             })
             .await;
+            if let (Some(p), true, true) = (&publish, ans.allow, ans.by_user) {
+                crate::publish::sandbox_said_yes(app, p);
+            }
             if ans.remember && ans.by_user && can_remember {
                 remember(app, sb, tool, sc.as_ref().and_then(|s| s.words.first().cloned()), if ans.allow { Rule::Allow } else { Rule::Block });
             }

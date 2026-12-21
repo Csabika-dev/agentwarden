@@ -913,6 +913,10 @@ mod tests {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
         assert!([(Method::POST, "/api/memory/import"), (Method::POST, "/api/memory/abc/dismiss"), (Method::DELETE, "/api/memory/abc"), (Method::DELETE, "/api/memory")].iter().all(|(m, p)| !analyzer_may(m, p)), "security memory is changed only by the signed-in person");
+        assert!(!analyzer_may(&Method::POST, "/api/publish/forget"), "the publish guard's destinations are forgotten only by the signed-in person");
+        for tok in [&analyzer, &guard] {
+            assert_eq!(send(&r, "POST", "/api/publish/forget", &[("authorization", tok), ("x-warden", "1")], "{\"project\":\"x\"}").await.0, StatusCode::FORBIDDEN);
+        }
 
         // Dashboard bootstrap: / needs the cookie, /auth sets it.
         assert_eq!(send(&r, "GET", "/", &[], "").await.0, StatusCode::UNAUTHORIZED);
