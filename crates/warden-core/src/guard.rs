@@ -381,6 +381,14 @@ pub fn announced_changes(action: &Action, cfg: &GuardConfig, ctx: &Context) -> V
     v
 }
 
+/// Whether the action changes a file inside its project folder (`action.cwd`), as far as it
+/// says so itself: a file tool's write, or a command's redirection, copy or in-place edit.
+/// The folder and the paths are compared the way `assess` compares them (task plans).
+pub fn changes_in_project(action: &Action, cfg: &GuardConfig, ctx: &Context) -> bool {
+    let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
+    inspect(action, cfg, ctx).changes.iter().any(|c| !c.delete && places.in_project(&c.path.to_string_lossy()))
+}
+
 /// Whether a file counts as a secret (it is then never copied into a backup).
 pub fn is_secret_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
     let places = paths::Places::new(cwd, cfg, ctx);

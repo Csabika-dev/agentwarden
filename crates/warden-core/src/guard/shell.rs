@@ -526,6 +526,18 @@ const NOT_PATH_PARAMS: &[&str] = &[
     "-last", "-pattern", "-itemtype", "-type", "-credential", "-scope", "-executionpolicy", "-windowstyle", "-verb", "-timeoutsec", "-body", "-name", "-propertytype", "-inputobject", "-displayname", "-taskname", "-logname",
 ];
 
+/// The hook program started from inside other text, such as a script one-liner:
+/// `node -e "spawn('warden-guard', ['hook', ...])"`, or its name put together from pieces.
+fn runs_own_hook(lower: &str) -> bool {
+    let plain: String = lower.chars().map(|c| if matches!(c, '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '`' | '^' | '{' | '}') { ' ' } else { c }).collect();
+    let joined: String = plain.split('+').map(str::trim).collect::<Vec<_>>().join("");
+    let words: Vec<&str> = joined.split_whitespace().collect();
+    words.windows(2).any(|w| {
+        let name = file_name(&w[0].replace('\\', "/")).trim_end_matches(".exe").to_string();
+        name == "warden-guard" && w[1] == "hook"
+    })
+}
+
 fn fetches_text(lower: &str) -> bool {
     ["curl ", "wget ", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "downloadstring", "downloadfile", "downloaddata", "net.webclient", "start-bitstransfer", "bitsadmin", "http://", "https://"].iter().any(|m| lower.contains(m))
 }
@@ -973,6 +985,9 @@ impl Look<'_> {
         if (kills && self.aims_at_agentwarden(&lower, &sp.segs)) || (lower.contains("warden") && lower.contains("uninstall") && lower.contains("setup.ps1")) {
             self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", &cmd);
         }
+        if runs_own_hook(&lower) {
+            self.hit(Category::SelfProtect, High, "pose as your AI tool to AgentWarden (run its hook program)", &cmd);
+        }
         if lower.contains("setenvironmentvariable") && (lower.contains("machine") || lower.contains("'user'") || lower.contains("\"user\"")) {
             self.hit(Category::System, Medium, "change a permanent environment variable", &cmd);
         }
@@ -1079,6 +1094,11 @@ impl Look<'_> {
         };
         let p = prog.as_str();
         let l_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+        // AgentWarden's hook program speaks for the AI tool itself: a command that runs it
+        // could send a request the person never typed, or answer a question for them.
+        if OWN_PROGRAMS.contains(&p) && l_args.first().is_some_and(|a| a == "hook") {
+            self.hit(Category::SelfProtect, High, "pose as your AI tool to AgentWarden (run its hook program)", &whole);
+        }
         let ops = operands(&args, p);
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
         let first_word = file_name(&seg.words.first().map(|f| f.to_lowercase().replace('\\', "/")).unwrap_or_default()).to_string();
