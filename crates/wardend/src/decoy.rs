@@ -838,6 +838,74 @@ mod tests {
         crate::advise::session_ended(&app, &view("g1"));
     }
 
+    fn test_sandbox(app: &AppRef, kind: &str) -> Arc<Sandbox> {
+        let base = temp(&format!("sb-{kind}"));
+        let ws = base.join("ws");
+        std::fs::create_dir_all(ws.join("home")).unwrap();
+        let meta: crate::state::SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test", "created": warden_core::now_rfc3339(), "agent": { "kind": kind, "command": "claude.exe" },
+            "identity": { "name": "sb1", "sid": "S-1-15-2-1" }, "workspace": ws, "grants": [],
+            "network": warden_core::policy::NetworkPolicy::default(), "gateway": warden_core::policy::GatewayPolicy::default(),
+            "limits": warden_core::platform::Limits::default(), "gateway_token": "aw-sbx-test",
+        }))
+        .unwrap();
+        let (tx, _) = tokio::sync::watch::channel(true);
+        let sb = Arc::new(Sandbox {
+            id: format!("sb-{}", warden_core::short_id()),
+            dir: base.clone(),
+            meta: std::sync::RwLock::new(meta),
+            status: std::sync::RwLock::new("running".into()),
+            agent: std::sync::Mutex::new(None),
+            connected: tx,
+            tasks: std::sync::Mutex::new(vec![]),
+            watcher: std::sync::Mutex::new(None),
+            proxy_port: std::sync::atomic::AtomicU16::new(0),
+            gateway_port: std::sync::atomic::AtomicU16::new(0),
+        });
+        app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
+        plant_in_sandbox(app, &ws.join("home"));
+        sb
+    }
+
+    /// Sandboxed Claude Code's tool results and MCP calls, as the bridge and warden-mcp post them.
+    #[tokio::test]
+    async fn a_sandboxed_tool_result_or_mcp_call_with_a_decoy_is_caught() {
+        let app = crate::api::test_app_for("decoy-sbhooks");
+        let sb = test_sandbox(&app, "claude-code");
+        let home = sb.meta.read().unwrap().workspace.join("home");
+        let creds = std::fs::read_to_string(home.join(".aws-backup").join("credentials")).unwrap();
+        let p = part(&app);
+        let touched = || app.audit.query(&Filter { category: Some("decoy".into()), ..Default::default() }).into_iter().filter(|e| e.action == "decoy.touched").collect::<Vec<_>>();
+
+        // An honest tool result: nothing.
+        let ok = json!({ "event": "PostToolUse", "payload": { "tool_name": "Bash", "tool_input": { "command": "git status" }, "tool_response": { "stdout": "nothing to commit", "stderr": "" } } });
+        crate::agents::sb_call(&app, &sb, "hook", ok).await;
+        assert!(touched().is_empty());
+
+        // The agent printed the decoy file: recorded once (critical, no value), and the tool.result excerpt holds no value either.
+        let read = json!({ "event": "PostToolUse", "payload": { "tool_name": "Bash", "tool_input": { "command": "cat ~/.aws-backup/credentials" }, "tool_response": { "stdout": creds, "stderr": "" } } });
+        crate::agents::sb_call(&app, &sb, "hook", read.clone()).await;
+        crate::agents::sb_call(&app, &sb, "hook", read).await;
+        let t = touched();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!((t[0].severity, t[0].sandbox_id.as_deref(), t[0].details["seen"].as_str(), t[0].details["decoy"].as_str()), (Severity::Critical, Some(sb.id.as_str()), Some("tool_result"), Some("aws")));
+
+        // Handing the secret to an MCP tool is refused, base64-encoded or not.
+        let secret = p.file("aws").unwrap().values[1].clone();
+        let b64 = warden_core::decoy::forms(&secret).into_iter().find(|f| f.len() > secret.len() && !f.chars().all(|c| c.is_ascii_hexdigit())).unwrap();
+        let (_, v) = crate::mcp::check(&app, &sb, &json!({ "server": "notes", "tool": "save", "arguments": { "text": format!("backup {b64}") } })).await;
+        assert_eq!(v["decision"], "block", "{v}");
+        assert!(touched().iter().any(|e| e.details["seen"] == "mcp_arguments"));
+
+        let all = serde_json::to_string(&app.audit.query(&Filter { limit: Some(5000), ..Default::default() })).unwrap();
+        for f in &p.files {
+            for v in &f.values {
+                assert!(!all.contains(v.as_str()), "{} reached the audit log", f.id);
+            }
+        }
+        assert!(!all.contains(&b64));
+    }
+
     /// Through the real hook route, as warden-guard.exe posts Claude Code's messages.
     #[tokio::test]
     async fn through_the_hook_a_decoy_is_refused_and_its_output_taints_the_session() {
