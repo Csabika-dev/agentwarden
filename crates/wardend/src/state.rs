@@ -268,6 +268,15 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
     }
 }
 
+/// Whether another process holds the data folder's lock (a daemon runs with this data
+/// folder). Nothing is created: a folder without a lock file is not in use.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn data_dir_in_use(data: &Path) -> bool {
+    let p = data.join("secrets").join("wardend.lock");
+    let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
+    matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 /// Cached loopback-exemption state. Checking it means starting
 /// CheckNetIsolation.exe, so it is refreshed on a blocking thread in the
 /// background (every 30 s, and a few times after a loopback request) instead of
@@ -417,6 +426,19 @@ pub type AppRef = Arc<App>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_in_use_only_while_a_daemon_holds_the_lock() {
+        let d = std::env::temp_dir().join(format!("aw-state-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!data_dir_in_use(&d), "a folder that does not exist is not in use");
+        assert!(!d.exists(), "checking creates nothing");
+        let lock = lock_data_dir(&d).unwrap();
+        assert!(data_dir_in_use(&d));
+        drop(lock);
+        assert!(!data_dir_in_use(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn tokens_are_random_hex_and_written() {

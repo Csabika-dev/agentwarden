@@ -138,33 +138,64 @@ pub fn uninstall(dir: &Path, label: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Loads the LaunchAgent into the user's GUI session now (`launchctl bootstrap gui/<uid>`).
+/// Whether launchd has `label` loaded in the user's GUI session (`launchctl print`).
 /// Never called by tests.
+#[cfg(target_os = "macos")]
+pub fn loaded(label: &str) -> bool {
+    let uid = unsafe { libc::getuid() };
+    valid_label(label)
+        && std::process::Command::new("/bin/launchctl")
+            .arg("print")
+            .arg(format!("gui/{uid}/{label}"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+/// Loads the LaunchAgent into the user's GUI session now (`launchctl bootstrap gui/<uid>`).
+/// The caller unloads an earlier copy first. launchctl's error texts differ between macOS
+/// versions ("5: Input/output error", "17: File exists", "37: Operation already in
+/// progress"), so a failure counts as loaded only when `launchctl print` finds the label;
+/// a job that is still stopping is waited for briefly. Never called by tests.
 #[cfg(target_os = "macos")]
 pub fn load(path: &Path) -> Result<()> {
     let uid = unsafe { libc::getuid() };
-    let out = std::process::Command::new("/bin/launchctl").arg("bootstrap").arg(format!("gui/{uid}")).arg(path).output().context("running launchctl")?;
-    // 17 / 37: already loaded.
-    if !out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("already") {
-        bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let mut last = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let out = std::process::Command::new("/bin/launchctl").arg("bootstrap").arg(format!("gui/{uid}")).arg(path).output().context("running launchctl")?;
+        if out.status.success() {
+            return Ok(());
+        }
+        last = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if loaded(&label) {
+            return Ok(());
+        }
     }
-    Ok(())
+    bail!("launchctl bootstrap failed: {last}")
 }
 
-/// Stops and unloads the LaunchAgent (`launchctl bootout gui/<uid>/<label>`). Not loaded
-/// is fine. Never called by tests.
+/// Stops and unloads the LaunchAgent (`launchctl bootout gui/<uid>/<label>`). `Ok(true)`:
+/// it was loaded and is now stopped; `Ok(false)`: it was not loaded. Never called by tests.
 #[cfg(target_os = "macos")]
-pub fn unload(label: &str) -> Result<()> {
+pub fn unload(label: &str) -> Result<bool> {
     if !valid_label(label) {
         bail!("invalid launchd label {label:?}");
+    }
+    if !loaded(label) {
+        return Ok(false);
     }
     let uid = unsafe { libc::getuid() };
     let out = std::process::Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}/{label}")).output().context("running launchctl")?;
     let err = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() && !(err.contains("No such process") || err.contains("Could not find")) {
+    if !out.status.success() && !(err.contains("No such process") || err.contains("Could not find")) && loaded(label) {
         bail!("launchctl bootout failed: {}", err.trim());
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -204,28 +204,68 @@ pub mod mac {
         launchd::Agent { label: LABEL.into(), program, log, keep_alive_on_crash: true }
     }
 
-    /// Writes the LaunchAgent into `dir` and loads it. A file that cannot be loaded is
-    /// removed again, so "starts at login" is never claimed for a file launchd refused.
-    pub fn install(dir: &Path, l: &Launch, log: Option<PathBuf>, load: &dyn Fn(&Path) -> Result<()>) -> Result<PathBuf> {
+    /// What launchd is asked to do. Passed in, so tests use stand-ins and never the real
+    /// launchd.
+    pub struct Launchd<'a> {
+        /// `launchctl bootstrap` of a LaunchAgent file (starts it now: RunAtLoad).
+        pub load: &'a dyn Fn(&Path) -> Result<()>,
+        /// `launchctl bootout` of a label. `Ok(true)`: a job was loaded and has been stopped;
+        /// `Ok(false)`: none was loaded.
+        pub unload: &'a dyn Fn(&str) -> Result<bool>,
+        /// Whether a daemon is running already (it holds the data folder or answers on the
+        /// port). `true` argument: an earlier copy of the login item was just stopped, so
+        /// give it a moment to let go.
+        pub busy: &'a dyn Fn(bool) -> bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Installed {
+        /// Written and started now.
+        Started(PathBuf),
+        /// Written; another daemon is running now, so launchd starts it at the next login
+        /// (starting a second copy now would fail and be restarted by launchd over and over).
+        AtNextLogin(PathBuf),
+    }
+
+    /// Writes the LaunchAgent into `dir` and loads it. An earlier copy of the login item is
+    /// stopped first, so installing twice (for example with another --port) replaces it
+    /// instead of failing on a label that is still loaded. A file launchd refuses is removed
+    /// again, so "starts at login" is never claimed for a file launchd will not run.
+    pub fn install(dir: &Path, l: &Launch, log: Option<PathBuf>, ld: &Launchd) -> Result<Installed> {
         let path = launchd::install(dir, &agent(l, log))?;
-        if let Err(e) = load(&path) {
+        let stopped = (ld.unload)(LABEL).context("could not stop the earlier login item (the new file is in place and is used from the next login)")?;
+        if (ld.busy)(stopped) {
+            return Ok(Installed::AtNextLogin(path));
+        }
+        if let Err(e) = (ld.load)(&path) {
+            // Not loaded (it was unloaded just above), so nothing runs from this file.
             let _ = launchd::uninstall(dir, LABEL);
             return Err(e).context("launchd did not accept the login item");
         }
-        Ok(path)
+        Ok(Installed::Started(path))
     }
 
-    /// Unloads and removes the LaunchAgent. A file with that name that AgentWarden did not
-    /// write is left alone (an error). Returns the file it removed.
-    pub fn uninstall(dir: &Path, unload: &dyn Fn(&str) -> Result<()>) -> Result<Option<PathBuf>> {
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Removed {
+        /// The file removed, if there was one.
+        pub file: Option<PathBuf>,
+        /// Whether a loaded login item was stopped.
+        pub stopped: bool,
+    }
+
+    /// Unloads and removes the LaunchAgent. The label is unloaded even when the file is
+    /// gone already, so a job still loaded in launchd can always be removed. A file with
+    /// that name that AgentWarden did not write is left alone (an error), and so is the job.
+    pub fn uninstall(dir: &Path, unload: &dyn Fn(&str) -> Result<bool>) -> Result<Removed> {
         let path = launchd::plist_path(dir, LABEL);
-        if !launchd::installed(dir, LABEL) && std::fs::symlink_metadata(&path).is_err() {
-            return Ok(None);
+        let present = std::fs::symlink_metadata(&path).is_ok();
+        let is_link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+        if present && !is_link && !launchd::installed(dir, LABEL) {
+            anyhow::bail!("{} was not written by AgentWarden; left unchanged", path.display());
         }
-        if launchd::installed(dir, LABEL) {
-            unload(LABEL)?;
-        }
-        Ok(launchd::uninstall(dir, LABEL)?.then_some(path))
+        let stopped = unload(LABEL)?;
+        let file = launchd::uninstall(dir, LABEL)?.then_some(path);
+        Ok(Removed { file, stopped })
     }
 }
 
@@ -239,35 +279,83 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aw-autostart-mac-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let calls = RefCell::new(vec![]);
+        // A stand-in launchd: which labels are loaded.
+        let loaded = RefCell::new(false);
         let load = |p: &Path| {
             calls.borrow_mut().push(format!("load {}", p.display()));
+            anyhow::ensure!(!*loaded.borrow(), "Bootstrap failed: 5: Input/output error");
+            *loaded.borrow_mut() = true;
             Ok(())
         };
         let unload = |l: &str| {
             calls.borrow_mut().push(format!("unload {l}"));
-            Ok(())
+            Ok(std::mem::replace(&mut *loaded.borrow_mut(), false))
         };
+        let idle = |_: bool| false;
+        let ld = mac::Launchd { load: &load, unload: &unload, busy: &idle };
         let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--data".into(), "/Users/me/Library/Application Support/AgentWarden".into(), "--port".into(), "7878".into()] };
-        let p = mac::install(&dir, &l, Some(PathBuf::from("/Users/me/aw.log")), &load).unwrap();
-        assert_eq!(p, dir.join("dev.agentwarden.daemon.plist"));
+        let r = mac::install(&dir, &l, Some(PathBuf::from("/Users/me/aw.log")), &ld).unwrap();
+        let p = dir.join("dev.agentwarden.daemon.plist");
+        assert_eq!(r, mac::Installed::Started(p.clone()));
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("<string>/Applications/AgentWarden/wardend</string>\n    <string>--data</string>\n    <string>/Users/me/Library/Application Support/AgentWarden</string>"), "{text}");
         assert!(text.contains("<key>RunAtLoad</key>"));
-        assert_eq!(calls.borrow().as_slice(), [format!("load {}", p.display())]);
-        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), Some(p.clone()));
-        assert!(!p.exists());
-        assert_eq!(calls.borrow().last().map(String::as_str), Some("unload dev.agentwarden.daemon"));
-        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), None, "nothing left to remove");
+        assert!(*loaded.borrow());
+
+        // Installing again (another port): the loaded job is stopped and the new one started;
+        // the file stays.
+        let l2 = Launch { exe: l.exe.clone(), args: vec!["--data".into(), "/d".into(), "--port".into(), "7979".into()] };
+        assert_eq!(mac::install(&dir, &l2, None, &ld).unwrap(), mac::Installed::Started(p.clone()));
+        assert!(std::fs::read_to_string(&p).unwrap().contains("<string>7979</string>"));
+        assert!(*loaded.borrow());
+        assert_eq!(calls.borrow().iter().rev().take(2).cloned().collect::<Vec<_>>(), [format!("load {}", p.display()), "unload dev.agentwarden.daemon".to_string()]);
+
+        let removed = mac::uninstall(&dir, &unload).unwrap();
+        assert_eq!(removed, mac::Removed { file: Some(p.clone()), stopped: true });
+        assert!(!p.exists() && !*loaded.borrow());
+        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), mac::Removed { file: None, stopped: false }, "nothing left to remove");
+
+        // The file is gone but launchd still has the job: uninstall still stops it.
+        *loaded.borrow_mut() = true;
+        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), mac::Removed { file: None, stopped: true });
+        assert!(!*loaded.borrow());
 
         // launchd refusing the file: nothing is left behind.
         let refuse = |_: &Path| Err(anyhow::anyhow!("bootstrap failed"));
-        assert!(mac::install(&dir, &l, None, &refuse).is_err());
+        let ld_refuse = mac::Launchd { load: &refuse, unload: &unload, busy: &idle };
+        assert!(mac::install(&dir, &l, None, &ld_refuse).is_err());
         assert!(!p.exists());
 
-        // A file of the same name that AgentWarden did not write stays.
+        // A file of the same name that AgentWarden did not write stays, and so does the job.
         std::fs::write(&p, "<plist><dict><key>Label</key><string>com.someone.else</string></dict></plist>").unwrap();
+        *loaded.borrow_mut() = true;
         assert!(mac::uninstall(&dir, &unload).is_err());
-        assert!(p.exists());
+        assert!(p.exists() && *loaded.borrow());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_login_item_is_not_started_twice_while_a_daemon_runs() {
+        let dir = std::env::temp_dir().join(format!("aw-autostart-mac-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let loads = RefCell::new(0);
+        let load = |_: &Path| {
+            *loads.borrow_mut() += 1;
+            Ok(())
+        };
+        let unload = |_: &str| Ok(false);
+        let asked = RefCell::new(vec![]);
+        let busy = |stopped: bool| {
+            asked.borrow_mut().push(stopped);
+            true
+        };
+        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--port".into(), "7878".into()] };
+        let r = mac::install(&dir, &l, None, &mac::Launchd { load: &load, unload: &unload, busy: &busy }).unwrap();
+        let p = dir.join("dev.agentwarden.daemon.plist");
+        assert_eq!(r, mac::Installed::AtNextLogin(p.clone()));
+        assert!(p.exists(), "the login item is in place for the next login");
+        assert_eq!(*loads.borrow(), 0, "no second daemon is started now");
+        assert_eq!(asked.borrow().as_slice(), [false]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

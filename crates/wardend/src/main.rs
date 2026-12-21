@@ -68,16 +68,36 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         anyhow::ensure!(home.is_absolute(), "HOME is not set");
         let dir = launchd::default_dir(&home);
         if arg == "--uninstall-autostart" {
-            return Ok(match autostart::mac::uninstall(&dir, &launchd::unload)? {
-                Some(p) => format!("Removed: {}", p.display()),
-                None => "AgentWarden was not set to start at login.".into(),
+            let r = autostart::mac::uninstall(&dir, &launchd::unload)?;
+            return Ok(match (r.file, r.stopped) {
+                (Some(p), _) => format!("Removed: {}", p.display()),
+                (None, true) => "The login item was still loaded in launchd; it has been stopped and removed.".into(),
+                (None, false) => "AgentWarden was not set to start at login.".into(),
             });
         }
         std::fs::create_dir_all(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
         let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
-        let p = autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &launchd::load)?;
-        Ok(format!("AgentWarden starts when you log in ({}); launchd has been asked to start it now too.", p.display()))
+        let port = a.port;
+        let busy = |stopped: bool| {
+            // A daemon that launchd was just asked to stop may take a moment to let go.
+            let tries = if stopped { 20 } else { 1 };
+            (0..tries).all(|i| {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                state::data_dir_in_use(&data) || std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_millis(300)).is_ok()
+            })
+        };
+        let ld = autostart::mac::Launchd { load: &launchd::load, unload: &launchd::unload, busy: &busy };
+        Ok(match autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &ld)? {
+            autostart::mac::Installed::Started(p) => format!("AgentWarden starts when you log in ({}); launchd has started it now too.", p.display()),
+            autostart::mac::Installed::AtNextLogin(p) => format!(
+                "AgentWarden starts when you log in ({}). A daemon is already running (data folder {} or port {port}), so launchd was not asked to start a second one now.",
+                p.display(),
+                data.display()
+            ),
+        })
     };
     #[cfg(not(target_os = "macos"))]
     let run = || -> anyhow::Result<String> {
