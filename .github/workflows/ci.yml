@@ -134,7 +134,7 @@ jobs:
           for f in test.log e2e.log; do
             [ -f "$f" ] || continue
             line=$(grep -E '^test result:' "$f" | awk '{p+=$4; f+=$6; i+=$8} END {printf "%d passed, %d failed, %d ignored", p, f, i}')
-            failed=$(grep -E '^test .* FAILED$|^    [a-z_:]+$' "$f" | sed -n '1,40p')
+            failed=$(grep -E '^test .* FAILED$|^    [a-z_:]+$' "$f" | sed -n '1,40p' || true)
             echo "${{ matrix.os }} $f: $line"
             {
               echo "### ${{ matrix.os }}: $f"

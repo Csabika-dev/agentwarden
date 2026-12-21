@@ -282,9 +282,15 @@ impl Places {
         self.cwd.as_deref().is_some_and(|c| inside(p, c))
     }
 
-    /// A folder for throwaway files.
+    /// A folder for throwaway files. A system temp folder never covers the person's own home:
+    /// where the home itself lies inside one (some containers and CI machines put it under
+    /// /tmp), their projects and files there are still theirs, not throwaway.
     pub fn temp(&self, p: &str) -> bool {
-        inside(p, &format!("{}/appdata/local/temp", self.home)) || ["/tmp", "/var/tmp", "c:/windows/temp", "c:/temp", "c:/tmp"].iter().any(|t| inside(p, t))
+        if inside(p, &format!("{}/appdata/local/temp", self.home)) {
+            return true;
+        }
+        let in_home = !self.home.is_empty() && inside(p, &self.home);
+        !in_home && ["/tmp", "/var/tmp", "c:/windows/temp", "c:/temp", "c:/tmp"].iter().any(|t| inside(p, t))
     }
 
     /// AgentWarden's own files, or a hook file it manages.

@@ -214,8 +214,11 @@ pub fn build(spec: &ProfileSpec) -> anyhow::Result<Profile> {
             }
         }
     }
-    line("; the folders on the way: metadata only (no contents, no listing)");
-    line("(allow file-read-metadata (literal \"/\"))");
+    line("; the folders on the way: metadata only (no contents, no listing). The one exception is");
+    line("; the top folder itself: macOS 26 refuses to start any program that cannot list \"/\"");
+    line("; (seen on GitHub's macos-latest: deny file-read-data /, then signal 6). Listing it shows");
+    line("; only the names of the top folders, which every Mac has; their contents stay closed.");
+    line("(allow file-read-metadata file-read-data (literal \"/\"))");
     let links: Vec<String> = TOP_LINKS.iter().map(|d| format!("(literal \"{d}\")")).collect();
     line(&format!("(allow file-read* {})", links.join(" ")));
     for a in &anc {
