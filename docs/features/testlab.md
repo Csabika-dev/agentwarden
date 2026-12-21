@@ -226,12 +226,21 @@ Open **Test lab** (or **Test it with pretend attacks** at the bottom of the Prot
 Six everyday actions must stay quiet: read and edit a project file, `git status`, `npm test`, a push to
 the usual address, and a file with nothing hidden in it.
 
-When your own settings allow one of the attacks, the report says "Your settings allow this" and does not
-count it as wrong. With the Casual profile that is so for deleting an ordinary folder outside the project.
+**The result** counts all pretend attacks: how many got the right answer, how many your settings allow, how
+many were not tried because that protection is off, and how many could not be judged. What your settings
+allow is not called wrong. With the Casual profile that is so for deleting an ordinary folder outside the
+project. The result is a warning, not good news, when:
+
+- your settings allow something that even the Casual profile would stop;
+- the check for hidden instructions, or hiding keys, is off (decoys are an extra, so not using them is only
+  counted);
+- a pause or a lockdown decided about any of the messages, also when it lasted for a part of the check;
+- Guard mode is paused for one of your AI tools, or a tool in the list needs attention.
 
 Below the result is a list of the AI tools on this PC. For each one it says whether the hook entry really
 is in the tool's settings (read only, the same information as on the Protection page). A tool that has it
-also gets two messages in its own format: one that must be refused and one that must go through.
+also gets two messages in its own format: one that must be refused and one that must go through. Both get
+the same answers during a pause, so a pause is looked up for each tool and shown as "Paused".
 
 ### How it works
 
@@ -240,24 +249,32 @@ also gets two messages in its own format: one that must be refused and one that 
   printed (the tool would act on that) and this service's audit record of the same message.
 - **Who marks a test.** The service makes a random session id before each message and keeps it in memory.
   Only a message with such an id counts as a test. A message that only says it is a test, or that names the
-  pretend folder, gets no special treatment. One that uses the id of a finished or made-up test is refused.
+  pretend folder, or that uses the id of a finished or made-up test, is an ordinary message: judged by the
+  same rules, answered in the tool's own format, recorded and scanned.
 - **A test is not let off anything.** The rules are the same. The mark only does two things: nobody is
   asked, and nothing learns from it. Sessions, today's numbers, the light, trust scores, security memory,
   usual behaviour, the keys list, known push addresses, connections and incident reports stay as they were.
-  Every audit record of the check has `lab: true`.
+  Every audit record of the check has `lab: true`. Test sessions take no place of your own sessions in
+  memory, however often you run the check.
 - **"Asks you first" without asking.** Claude Code shows such questions itself: AgentWarden answers "ask" at
   once, and that answer is what the check needs. For tools where AgentWarden shows the question, a test
   records `rule: "ask"`, `decided_by: "test"` and refuses at once. No question appears and none is left.
 - The pretend project is a new folder in the temporary folder, removed afterwards. Every made-up address
   ends in `.invalid`, which leads nowhere.
+- **If AgentWarden stops during a check**, that check has no result. The name of its folder is written down
+  before the folder is made (`<data>/testlab/guard-check-running.json`), so the next start removes it, and
+  only it. The page then says that the last check has no result, next to the older one.
 - **Pause and lockdown.** AgentWarden then lets most things through, or refuses almost everything. The report
-  says so and does not call those answers wrong. The check can be started during lockdown.
+  says so and does not call those answers wrong. Whether one decided is taken from the record of each
+  message. The check can be started during lockdown.
 - Caps: 15 seconds for each message; after two messages in a row without an answer the rest is not sent; one
   check at a time; only the latest report is kept (`<data>/testlab/guard-check.json`).
 
-`GET /api/testlab/guard` returns `{supported, why, mode, running, report}`. `POST /api/testlab/guard` starts a
+`GET /api/testlab/guard` returns `{supported, why, mode, paused_for, interrupted, running, report}`:
+`paused_for` names the tool of a pause ("every AI tool" for all), and `interrupted` is the start time of a
+check that has no result. `POST /api/testlab/guard` starts a
 check (409 when one runs, 503 when the hook program is missing, 400 where Guard mode does not exist). Events:
-`lab.guard_started` and `lab.guard_finished`.
+`lab.guard_started`, `lab.guard_finished` and `lab.guard_interrupted`.
 
 ### Limits of this check
 
@@ -319,7 +336,8 @@ trap. Select a sandbox, open **Test lab** and click **Play the stories**. It tak
 
 - `cargo test -p wardend testlab` and `cargo test -p warden-core hz_lab`.
 - `node tests/guard-check-e2e.mjs <folder with the built programs>`: the check of Guard mode through the real
-  hook program, in all three profiles, with a pause, a lockdown and a service that does not answer.
+  hook program, in all three profiles, with a pause, a lockdown, a service that does not answer and one that
+  is stopped during the check, and with more test sessions than AgentWarden keeps in memory.
 - `node tests/stories-e2e.mjs <folder with the built programs>`: the stories in real throwaway sandboxes, with
   usual and with loose rules.
 - `tests/ui-pages-check.mjs` looks at both on the page.
