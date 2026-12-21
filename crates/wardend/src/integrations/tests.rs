@@ -21,7 +21,7 @@ pub fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("aw-int-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let home = dir.join("home");
-    let env = Env { appdata: home.join("AppData").join("Roaming"), local_appdata: home.join("AppData").join("Local"), home, data: dir.join("data"), strict: false };
+    let env = Env { appdata: home.join("AppData").join("Roaming"), local_appdata: home.join("AppData").join("Local"), npm_global: vec![dir.join("usr-lib").join("node_modules")], home, data: dir.join("data"), strict: false };
     for folder in [&env.appdata, &env.local_appdata] {
         std::fs::create_dir_all(folder).unwrap();
     }
