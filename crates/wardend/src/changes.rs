@@ -47,6 +47,8 @@ pub const TEXT_MAX: u64 = 1 << 20;
 pub const MAX_LISTED: usize = 5000;
 /// Lines on the "Runs later" list.
 const MAX_LATER: usize = 200;
+/// Bytes read for them.
+const MAX_LATER_READ: u64 = 64 * 1024 * 1024;
 /// At most this many diff lines are sent to the dashboard for one file.
 pub const MAX_DIFF_LINES: usize = 4000;
 /// The patch download stops after this many bytes.
@@ -624,24 +626,37 @@ pub fn since_latest_run(sb: &Arc<Sandbox>) -> Option<Result<Value>> {
     Some(list_changes(sb, &ck, false))
 }
 
-/// One line of the "Runs later" list: a changed file that a program runs by itself later, or
-/// that changes what an AI tool may do (`warden_core::runlater`), with what is new in it.
-/// "Put back" is `POST …/changes/restore` with its `root` and `path`.
-fn runs_later(store: &Store, rm: &RootManifest, ix: &RootIndex, c: &Change) -> Option<Value> {
-    use warden_core::runlater::{by_path, look};
-    by_path(&c.path)?; // the name first: only the few files that count are opened
-    let old = ix.files.get(&paths::key(&c.path)).map(|e| read_capped(&store.blob(&e.h), TEXT_MAX).ok().flatten());
-    let new = (c.change != "deleted").then(|| match paths::inspect(&rm.path, &c.path) {
+/// The entry of a changed file that a program runs by itself later, or that changes what an
+/// AI tool may do (`warden_core::runlater`): by its name alone. A link that takes the place
+/// of a folder such files lie in counts too: they are not in this list then.
+fn later_entry(c: &Change) -> Option<&'static warden_core::runlater::Entry> {
+    use warden_core::runlater::{as_folder, by_path};
+    by_path(&c.path).or_else(|| as_folder(&c.path).filter(|_| c.kind == "link")).map(|h| h.entry)
+}
+
+/// One line of the "Runs later" list, with what is new in the file. "Put back" is
+/// `POST …/changes/restore` with its `root` and `path`. `read`: bytes read so far.
+fn runs_later(store: &Store, rm: &RootManifest, ix: &RootIndex, c: &Change, entry: &'static warden_core::runlater::Entry, read: &mut u64) -> Option<Value> {
+    use warden_core::runlater::{look, Later};
+    let l = if c.kind == "link" && c.change != "deleted" {
+        let detail = if c.change == "created" { "A link to another place: what is there counts" } else { "Replaced by a link to another place" };
+        Later { entry, detail: detail.into() }
+    } else {
+        // What is in it matters for some files; for the others only whether it is another
+        // file at all, which their sizes can already tell.
+        let wanted = entry.reads || (c.old_size.is_some() && c.old_size == c.new_size);
+        let mut open = |size: Option<u64>, f: &dyn Fn() -> Option<Vec<u8>>| -> Option<String> {
+            if !wanted {
+                return None;
+            }
+            *read += size.unwrap_or(0).min(TEXT_MAX);
+            f().as_deref().and_then(as_text).map(str::to_string)
+        };
+        let old = ix.files.get(&paths::key(&c.path)).map(|e| open(Some(e.s), &|| read_capped(&store.blob(&e.h), TEXT_MAX).ok().flatten()));
         // Without following a link that was put there since.
-        Ok(Here::File(_)) => crate::fsafe::read_file(&rm.path.join(&c.path), TEXT_MAX),
-        _ => None,
-    });
-    let text = |t: &'_ Option<Option<Vec<u8>>>| -> Option<Option<String>> { t.as_ref().map(|b| b.as_deref().and_then(as_text).map(str::to_string)) };
-    let (old, new) = (text(&old), text(&new));
-    let mut l = look(&c.path, crate::runlater::text(&old), crate::runlater::text(&new))?;
-    if c.kind == "link" {
-        l.detail = "Replaced by a link to another place".into();
-    }
+        let new = (c.change != "deleted").then(|| open(c.new_size, &|| matches!(paths::inspect(&rm.path, &c.path), Ok(Here::File(_))).then(|| crate::fsafe::read_file(&rm.path.join(&c.path), TEXT_MAX)).flatten()));
+        look(&c.path, crate::runlater::text(&old), crate::runlater::text(&new))?
+    };
     let mut v = crate::runlater::line(&l);
     v["root"] = json!(c.root);
     v["path"] = json!(c.path);
@@ -651,24 +666,40 @@ fn runs_later(store: &Store, rm: &RootManifest, ix: &RootIndex, c: &Change) -> O
     Some(v)
 }
 
+/// The "Runs later" list: what runs by itself on everyday work first, so it is never what is
+/// cut. Past [`MAX_LATER`] lines or [`MAX_LATER_READ`] bytes read, files are only counted, by
+/// their names. Answers the lines, how many more there can be, and the bytes read.
+fn all_that_runs_later(store: &Store, mut changed: Vec<(&RootManifest, Change, &'static warden_core::runlater::Entry)>) -> (Vec<Value>, usize, u64) {
+    changed.sort_by_key(|(_, _, e)| warden_core::runlater::rank(e.id));
+    let mut ixs: Vec<(&str, RootIndex)> = vec![];
+    let (mut items, mut more, mut read) = (vec![], 0usize, 0u64);
+    for (rm, c, entry) in changed {
+        if items.len() >= MAX_LATER || (entry.reads && read >= MAX_LATER_READ) {
+            more += 1;
+            continue;
+        }
+        if !ixs.iter().any(|(k, _)| *k == rm.key) {
+            ixs.push((&rm.key, RootIndex::new(rm)));
+        }
+        if let Some((_, ix)) = ixs.iter().find(|(k, _)| *k == rm.key) {
+            items.extend(runs_later(store, rm, ix, &c, entry, &mut read));
+        }
+    }
+    (items, more, read)
+}
+
 fn list_changes(sb: &Arc<Sandbox>, ck: &CheckpointInfo, thorough: bool) -> Result<Value> {
     let store = Store::new(&sb.dir);
     let manifest = manifest_cached(&store, &sb.id, &ck.id)?;
     let mut roots = vec![];
     let mut all: Vec<Change> = vec![];
     let (mut created, mut modified, mut deleted) = (0u64, 0u64, 0u64);
-    let (mut later, mut more_later) = (vec![], 0usize);
+    let mut may_run: Vec<(&RootManifest, Change, &'static warden_core::runlater::Entry)> = vec![];
     for rm in &manifest.roots {
         let mut d = diff_root(rm, thorough);
         let ix = RootIndex::new(rm);
         // From all changes, before the list below is cut.
-        for c in &d.changes {
-            match runs_later(&store, rm, &ix, c) {
-                Some(l) if later.len() < MAX_LATER => later.push(l),
-                Some(_) => more_later += 1,
-                None => {}
-            }
-        }
+        may_run.extend(d.changes.iter().filter_map(|c| Some((rm, c.clone(), later_entry(c)?))));
         let room = MAX_LISTED.saturating_sub(all.len());
         for c in d.changes.iter_mut().take(room) {
             mark_text(&store, rm, &ix, c);
@@ -688,6 +719,7 @@ fn list_changes(sb: &Arc<Sandbox>, ck: &CheckpointInfo, thorough: bool) -> Resul
         all.extend(d.changes.into_iter().take(room));
     }
     let total = created + modified + deleted;
+    let (later, more_later, _) = all_that_runs_later(&store, may_run);
     Ok(json!({
         "checkpoint": ck,
         "thorough": thorough,
@@ -1417,6 +1449,37 @@ mod tests {
         });
         app.sandboxes.write().unwrap().insert(sb.id.clone(), sb.clone());
         Env { app, sb, ws, grant, outside, base }
+    }
+
+    #[test]
+    fn a_long_later_list_starts_with_the_git_hook_and_reads_only_what_it_needs() {
+        let e = env("laterlong");
+        std::fs::create_dir_all(e.grant.join("conf")).unwrap();
+        before_start(&e.app, &e.sb).unwrap();
+        let ck = latest(&e.sb);
+        for i in 0..230 {
+            let dir = e.grant.join(".claude").join("skills").join(format!("s{i:03}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "x".repeat(1000)).unwrap();
+        }
+        let hooks = e.grant.join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-commit"), "x").unwrap();
+        // A folder of settings that is a link: the files are listed under their other name.
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(e.grant.join(".vscode")).arg(e.grant.join("conf")).output().is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(e.grant.join("conf"), e.grant.join(".vscode")).is_ok();
+        let l = list_changes(&e.sb, &ck, false).unwrap()["runs_later"].clone();
+        let ids: Vec<&str> = l["items"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!((ids.len(), ids[0], l["more"].as_u64()), (200, "git-hook", Some(31 + u64::from(linked))));
+        if linked {
+            assert_eq!((ids[1], l["items"][1]["detail"].as_str()), ("vscode-tasks", Some("A link to another place: what is there counts")));
+        }
+        let store = Store::new(&e.sb.dir);
+        let manifest = manifest_cached(&store, &e.sb.id, &ck.id).unwrap();
+        let changed = manifest.roots.iter().flat_map(|rm| diff_root(rm, false).changes.into_iter().filter_map(move |c| later_entry(&c).map(|x| (rm, c, x)))).collect();
+        assert_eq!(all_that_runs_later(&store, changed).2, 0, "names and sizes say enough for these");
     }
 
     #[test]
