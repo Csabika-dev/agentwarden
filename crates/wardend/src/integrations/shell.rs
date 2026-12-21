@@ -94,7 +94,8 @@ pub fn program_of(command: &str, id: &str) -> Option<PathBuf> {
 pub fn handler_program(handler: &Value, id: &str) -> Option<PathBuf> {
     if let Some(args) = handler.get("args").and_then(Value::as_array) {
         let program = PathBuf::from(handler.get("command").or_else(|| handler.get("exec"))?.as_str()?);
-        let named = program.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(PROGRAM));
+        // The last part after either separator: a hook file can name a Windows path on any system.
+        let named = program.to_string_lossy().rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case(PROGRAM));
         return (named && args.first()? == "hook" && args.get(1)? == id).then_some(program);
     }
     ["command", "powershell", "windows", "bash"].iter().filter_map(|k| handler.get(*k)?.as_str()).find(|c| is_ours(c, id)).and_then(|c| program_of(c, id))
