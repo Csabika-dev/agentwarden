@@ -384,6 +384,19 @@ impl Guard {
         self.saved.lock().unwrap().seen_seq = app.audit.head().0;
         self.problems.lock().unwrap().retain(|k| stays(k));
         self.save_state();
+        crate::auditcheck::seen(app); // [auditcheck] by what was found, not by its number
+    }
+
+    /// At a start: "seen up to #200" says nothing about a record that ends at #50 now, because
+    /// it was cut, replaced or begun again. Its next numbers have not been seen.
+    pub fn seen_within(&self, head: u64) {
+        let mut s = self.saved.lock().unwrap();
+        if s.seen_seq > head {
+            if s.alarm.as_ref().is_some_and(|(seq, _)| *seq <= s.seen_seq) {
+                s.alarm = None;
+            }
+            s.seen_seq = head;
+        }
     }
 
     /// Something keeps Guard mode from working as it is set: recorded, and on the light.
@@ -477,12 +490,18 @@ impl Guard {
         // The problem the light shows, if any: the page offers "Mark as seen" only where
         // looking changes the light.
         let mut problem: Option<&'static str> = None;
+        let record = crate::auditcheck::light(app); // [auditcheck] the record and its fingerprints
+        let is = |tone: &str| record.as_ref().filter(|(t, _)| *t == tone).map(|(_, why)| why.clone());
         let (light, reason) = if lockdown {
             ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
+        } else if let Some(why) = is("red") {
+            ("red", why)
         } else if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
             ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
         } else if pending > 0 {
             ("yellow", "An AI tool is waiting for your answer.".to_string())
+        } else if let Some(why) = is("yellow") {
+            ("yellow", why)
         } else if let Some(kind) = self.problems.lock().unwrap().first().copied() {
             problem = Some(kind);
             ("yellow", problem_text(kind).to_string())

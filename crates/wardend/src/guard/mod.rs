@@ -143,6 +143,7 @@ pub fn start(app: &AppRef, port: u16) {
     store::set_started(&app.data);
     deletes::register();
     let g = store::of(app);
+    g.seen_within(app.audit.head().0);
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
     // not work at all, that is no problem to repair: the list of AI tools says it.
@@ -177,6 +178,19 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
 /// before it from what it changed (the publish guard).
 pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
     store::of(app).session(key, |s| s.started.clone())
+}
+
+/// What the person already said yes to in this session, of one adviser's questions: for an
+/// adviser whose question can name several things (files that run later). Nothing for a tool
+/// that names no session, as no yes is kept there.
+pub fn yes_keys(app: &AppRef, key: &str, source: &str) -> Vec<String> {
+    store::of(app).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
+}
+
+/// The session's changes to files that run later (see `runlater`), from its backups. Reads
+/// files; None for an unknown session.
+pub fn runs_later(app: &AppRef, key: &str) -> Option<serde_json::Value> {
+    store::valid_key(key).then(|| backup::runs_later(&store::of(app), key)).flatten()
 }
 
 #[cfg(test)]

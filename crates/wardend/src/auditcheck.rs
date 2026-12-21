@@ -1,11 +1,335 @@
-//! The activity record checks itself against the fingerprints AgentWarden wrote into the Windows Event Log, at every start and on request.
-use axum::Router;
+//! The activity record checks itself against the fingerprints AgentWarden wrote into the
+//! system's own log (Windows event log, systemd journal, macOS log), at every start and on
+//! request.
+//!
+//! The comparison is `warden_core::auditcheck`; reading the system's log back is
+//! `warden_platform::oslog`. This module runs both in the background, so a start never waits
+//! for them, and turns what they find into:
+//! - `GET /api/auditcheck`: "checking", then the last result in plain sentences;
+//! - a critical `auditcheck.mismatch` record and a red light, once per finding and start,
+//!   until the person says "I know about this" (which is recorded, and hides nothing: the
+//!   page keeps saying what is wrong);
+//! - a medium `auditcheck.unclear` record and a yellow light where a harmless explanation
+//!   cannot be told from the other one;
+//! - `GET /api/auditcheck/try`: one changed character in a copy in memory, caught.
+//!
+//! That the person knows about a finding is kept in no file of this part, because whoever can
+//! change the record can change such a file too. It counts when the record holds their answer
+//! and the system's log the fingerprint that was written together with it.
+//!
+//! What it holds against: someone who edits, cuts or replaces the files while AgentWarden is
+//! stopped. What it does not: a program running as the user can also stop AgentWarden, or write
+//! lines of its own into the system's log. That can cause a false alarm. It can also push old
+//! fingerprints out, because the log drops its oldest lines when it is full, and it can imitate
+//! the fingerprint of an "I know about this".
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use warden_core::auditcheck::{self as core, Anchor, Verdict};
+use warden_core::event::{Draft, Severity};
+
+use crate::api::Caller;
 use crate::state::AppRef;
 
-/// Starts this part's background work and registers its adviser (see `crate::advise`).
-pub fn start(_app: &AppRef) {}
+/// Fingerprints read back from somewhere, and a sentence when that was not all of them.
+pub struct Found {
+    pub anchors: Vec<Anchor>,
+    pub limit: Option<String>,
+    /// See `warden_platform::oslog::Read::crowded`.
+    pub crowded: bool,
+}
+
+/// Where fingerprints are read from. Tests use a list in memory.
+pub trait Source: Send + Sync {
+    fn read(&self) -> Result<Found, String>;
+}
+
+struct SystemLog;
+
+impl Source for SystemLog {
+    fn read(&self) -> Result<Found, String> {
+        // Unit tests never depend on, or look into, the log of the PC they run on.
+        if cfg!(test) {
+            return Err("tests do not read it".into());
+        }
+        let r = warden_platform::oslog::read(core::ANCHOR_PREFIX, &|l| core::parse_anchor(l, Utc::now()).is_some())?;
+        let anchors = r.lines.iter().filter_map(|l| core::parse_anchor(&l.text, DateTime::from_timestamp_micros(l.at_us)?)).collect();
+        Ok(Found { anchors, limit: r.limit, crowded: r.crowded })
+    }
+}
+
+#[derive(Default)]
+struct Now {
+    started: Option<String>,
+    finished: Option<String>,
+    ms: u64,
+    verdict: Option<Verdict>,
+    error: Option<String>,
+    /// The finding recorded last in this run (see `name_of`).
+    recorded: Option<String>,
+    /// The finding that was on the light when the person clicked "Mark as seen". In this run
+    /// only, and by what was found, not by a record's number: a record that became shorter
+    /// uses the same numbers again.
+    seen: Option<String>,
+    /// The finding the person said they know about in this run.
+    known: Option<String>,
+}
+
+/// Which finding a result is, or `None` when nothing was found.
+fn name_of(v: &Verdict) -> Option<String> {
+    matches!(v.state, core::State::Mismatch | core::State::Unclear).then(|| v.key.clone().or(v.kind.map(str::to_string)).unwrap_or_default())
+}
+
+impl Now {
+    /// What the last check found, unless the person said that they know about it.
+    fn open(&self) -> Option<(&Verdict, String)> {
+        let v = self.verdict.as_ref()?;
+        name_of(v).filter(|n| v.known.is_none() && self.known.as_ref() != Some(n)).map(|n| (v, n))
+    }
+}
+
+struct Part {
+    /// This record's names in the system's log.
+    names: Mutex<Vec<String>>,
+    /// When the daemon started, as far as this part is concerned.
+    since: DateTime<Utc>,
+    source: RwLock<Arc<dyn Source>>,
+    busy: AtomicBool,
+    now: Mutex<Now>,
+}
+
+fn all() -> &'static Mutex<HashMap<PathBuf, Arc<Part>>> {
+    static ALL: OnceLock<Mutex<HashMap<PathBuf, Arc<Part>>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+
+/// One per data folder: exactly one in a daemon, several in a test run.
+fn part(app: &AppRef) -> Arc<Part> {
+    all().lock().unwrap().entry(app.data.clone()).or_insert_with(|| Arc::new(Part {
+        names: Mutex::new(vec![core::log_id(&app.data)]), since: Utc::now(), source: RwLock::new(Arc::new(SystemLog)), busy: AtomicBool::new(false), now: Mutex::default(),
+    })).clone()
+}
+
+/// Starts this part's background work: the check of this start. `given` is the data folder as
+/// it was named on the command line: with a link on the way, `app.data` is another path, and
+/// fingerprints under either name are this record's.
+pub fn start(app: &AppRef, given: &Path) {
+    if let Some(name) = std::path::absolute(given).ok().map(|g| core::log_id(&g)) {
+        let p = part(app);
+        let mut names = p.names.lock().unwrap();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    begin(app, true);
+}
+
+/// Begins a check on a thread of its own, unless one is running.
+fn begin(app: &AppRef, at_start: bool) {
+    let p = part(app);
+    if p.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    p.now.lock().unwrap().started = Some(warden_core::now_rfc3339());
+    let (app, q) = (app.clone(), p.clone());
+    let spawned = std::thread::Builder::new().name("record-check".into()).spawn(move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&app, &q, at_start)));
+        {
+            let mut n = q.now.lock().unwrap_or_else(|e| e.into_inner());
+            if r.is_err() {
+                n.verdict = None;
+                n.error = Some("The check broke off because of a fault in AgentWarden, so the record was not checked.".into());
+            }
+            n.finished = Some(warden_core::now_rfc3339());
+        }
+        q.busy.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        p.now.lock().unwrap().error = Some("The check could not be started.".into());
+        p.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run(app: &AppRef, p: &Part, at_start: bool) {
+    let t = std::time::Instant::now();
+    let source = p.source.read().unwrap().clone();
+    // The fingerprints first and the record's length after them: a fingerprint is never newer
+    // than the part of the record that is compared.
+    let (found, unreadable) = match source.read() {
+        Ok(f) => (f, None),
+        Err(why) => (Found { anchors: vec![], limit: None, crowded: false }, Some(why)),
+    };
+    let snap = app.audit.snapshot();
+    let path = app.audit.path();
+    let names = p.names.lock().unwrap().clone();
+    let v = core::check(&core::Input {
+        path,
+        len: snap.len,
+        head: Some((snap.seq, snap.hash.clone())),
+        pending: snap.pending,
+        anchors: &found.anchors,
+        logs: &names,
+        source: warden_platform::oslog::name(),
+        unreadable: unreadable.as_deref(),
+        limit: found.limit.as_deref(),
+        crowded: found.crowded,
+        empty_hint: warden_platform::oslog::empty_hint(),
+        older_files: older_files(&app.data, path),
+        started: Some(p.since),
+        startup_problem: snap.startup_problem.as_deref(),
+        now: Utc::now(),
+    });
+    let ms = t.elapsed().as_millis() as u64;
+    let name = name_of(&v);
+    let (known, already) = {
+        let n = p.now.lock().unwrap();
+        (name.is_some() && (v.known.is_some() || n.known == name), n.recorded == name)
+    };
+    let details = json!({
+        "sentence": v.sentence, "state": v.state, "kind": v.kind, "from_seq": v.from_seq, "to_seq": v.to_seq, "records": v.records,
+        "fingerprints_matched": v.matched, "fingerprints_mismatched": v.mismatched, "back_to": v.back_to, "known": known, "known_at": v.known,
+        "at": if at_start { "start" } else { "request" }, "ms": ms,
+    });
+    let found = name.is_some() && !known && !already;
+    if found {
+        let (action, severity) = if v.state == core::State::Mismatch { ("auditcheck.mismatch", Severity::Critical) } else { ("auditcheck.unclear", Severity::Medium) };
+        app.record(Draft::new("auditcheck", action, "daemon").severity(severity).result("error").details(details));
+    } else if at_start {
+        // A finding the person knows about is still said at every start, and not in passing.
+        app.record(Draft::new("auditcheck", "auditcheck.checked", "daemon").severity(if known { Severity::Medium } else { Severity::Info }).details(details));
+    }
+    let mut n = p.now.lock().unwrap();
+    if found {
+        n.recorded = name;
+    }
+    n.ms = ms;
+    n.error = None;
+    n.verdict = Some(v);
+}
+
+/// The folders of `<data>` that hold the parts' own small files. (Not the sandboxes, whose
+/// copies of other people's files keep their old times.)
+const OWN: [&str; 15] = ["anomaly", "audit", "chain", "decoy", "guard", "jobs", "logs", "memory", "netwatch", "publish", "review", "secrets", "taskplan", "trust", "vault"];
+
+/// Whether AgentWarden's own files say that this folder was in use well before the record
+/// begins: then the record alone was deleted, not the whole folder.
+fn older_files(data: &Path, log: &Path) -> bool {
+    use std::io::{BufRead, Read};
+    let first = std::fs::File::open(log).ok().and_then(|f| {
+        let mut l = String::new();
+        std::io::BufReader::new(f.take(1 << 20)).read_line(&mut l).ok()?;
+        let v: Value = serde_json::from_str(&l).ok()?;
+        DateTime::parse_from_rfc3339(v["ts"].as_str()?).ok()
+    });
+    // Nothing can be older than a record that does not say when it begins: assume the worse.
+    let Some(begins) = first else { return true };
+    let limit = std::time::SystemTime::from(begins) - std::time::Duration::from_secs(600);
+    let old = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().take(500).any(|e| e.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t < limit)));
+    old(data.to_path_buf()) || OWN.iter().any(|d| old(data.join(d)))
+}
+
+/// What turns the light red (a mismatch) or yellow (unclear), until the person knows about it
+/// or has marked it as seen. The next start says it again.
+pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
+    let p = all().lock().unwrap().get(&app.data)?.clone();
+    let n = p.now.lock().unwrap();
+    let (v, _) = n.open().filter(|(_, name)| n.seen.as_ref() != Some(name))?;
+    Some(if v.state == core::State::Mismatch {
+        ("red", format!("The activity record is not what AgentWarden wrote. {}", v.sentence))
+    } else {
+        ("yellow", format!("The activity record needs a look. {}", v.sentence))
+    })
+}
+
+/// "Mark as seen": what was found so far is off the light until the next start.
+pub fn seen(app: &AppRef) {
+    let Some(p) = all().lock().unwrap().get(&app.data).cloned() else { return };
+    let mut n = p.now.lock().unwrap();
+    n.seen = n.verdict.as_ref().and_then(name_of);
+}
+
+fn view(app: &AppRef) -> Value {
+    let p = part(app);
+    // Read before the result: "done" is never said about an older one.
+    let checking = p.busy.load(Ordering::SeqCst);
+    let program = std::env::current_exe().ok().map(|e| e.with_file_name(format!("warden-verify{}", std::env::consts::EXE_SUFFIX))).filter(|f| f.is_file());
+    let n = p.now.lock().unwrap();
+    let open = n.open().map(|(_, name)| name);
+    let known = open.is_none() && n.verdict.as_ref().and_then(name_of).is_some();
+    json!({
+        "phase": if checking { "checking" } else if n.finished.is_some() || n.error.is_some() { "done" } else { "not_started" },
+        "started": n.started, "finished": n.finished, "ms": n.ms, "error": n.error, "verdict": n.verdict,
+        "known": known, "seen": open.is_some() && n.seen == open, "source": warden_platform::oslog::name(), "program": program,
+    })
+}
+
+async fn show(State(app): State<AppRef>) -> Json<Value> {
+    Json(view(&app))
+}
+
+async fn check_now(State(app): State<AppRef>) -> Json<Value> {
+    begin(&app, false);
+    Json(view(&app))
+}
+
+fn refuse(st: StatusCode, why: String) -> Response {
+    (st, Json(json!({ "error": why }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct KnownReq {
+    key: String,
+}
+
+/// "I know about this": the same finding raises no alarm any more. Another change does.
+async fn known(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(q): Json<KnownReq>) -> Response {
+    let p = part(&app);
+    let sentence = {
+        let mut n = p.now.lock().unwrap();
+        // Only what was found, and only what can be known once and for all (it has a key).
+        let found = n.verdict.as_ref().filter(|v| name_of(v).is_some() && v.key.as_deref() == Some(q.key.as_str())).map(|v| v.sentence.clone());
+        let Some(sentence) = found else {
+            drop(n);
+            return refuse(StatusCode::CONFLICT, "The result has changed since this page was loaded. Have a look at it again.".into());
+        };
+        let new = n.open().is_some();
+        n.known = Some(q.key.clone());
+        new.then_some(sentence)
+    };
+    if let Some(sentence) = sentence {
+        // The answer and its fingerprint outside the data folder: later starts need both.
+        let d = Draft::new("auditcheck", core::KNOWN_ACTION, c.actor).severity(Severity::Medium).details(json!({ "sentence": sentence, "key": q.key }));
+        app.audit.record_anchored(crate::decoy::scrub(d), core::KNOWN);
+    }
+    Json(view(&app)).into_response()
+}
+
+async fn try_it(State(app): State<AppRef>) -> Response {
+    match tokio::task::spawn_blocking(move || core::try_change(app.audit.path(), app.audit.snapshot().len)).await {
+        Ok(Ok(Some(t))) => Json(json!(t)).into_response(),
+        Ok(Ok(None)) => refuse(StatusCode::CONFLICT, "The end of the record cannot be read, so there is nothing to try this on.".into()),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("The record could not be read: {e}")),
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "The trial broke off because of a fault in AgentWarden.".into()),
+    }
+}
 
 pub fn routes() -> Router<AppRef> {
     Router::new()
+        .route("/api/auditcheck", get(show))
+        .route("/api/auditcheck/try", get(try_it))
+        .route("/api/auditcheck/check", post(check_now))
+        .route("/api/auditcheck/known", post(known))
 }
+
+#[cfg(test)]
+mod tests;

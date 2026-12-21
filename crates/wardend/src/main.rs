@@ -240,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
 
     let iso = warden_platform::native();
     let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), iso.os())?;
-    audit.set_notifier(Arc::new(state::OsLogNotifier));
+    audit.set_notifier(Arc::new(state::OsLogNotifier { log: warden_core::auditcheck::log_id(&data) }));
     #[cfg(windows)]
     let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
         .or_else(|| Some(PathBuf::from(r"C:\Program Files\nodejs\node.exe")).filter(|p| p.exists()));
@@ -277,7 +277,7 @@ async fn main() -> anyhow::Result<()> {
     runlater::start(&app);
     publish::start(&app);
     taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request
-    auditcheck::start(&app);
+    auditcheck::start(&app, &args.data); // in the background: the record against its fingerprints in the system's log
     trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
 
