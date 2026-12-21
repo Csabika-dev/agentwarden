@@ -412,6 +412,125 @@ fn split(cmd: &str, sh: Sh) -> Split {
     out
 }
 
+// ---------------------------------------------------------------- [publish guard, part P]
+// The commands of a line as plain words, for a classifier that judges programs and their
+// arguments (`crate::publish`). It reads a line the way `Look::commands` does, without judging.
+
+/// Commands of one line at most, and how deep wrapped commands are followed.
+const MAX_WORDS_COMMANDS: usize = 200;
+
+/// Every command a line runs, each as its words with the quoting taken away and what only
+/// starts it (`sudo`, `env`, `VAR=x`, `&`, `then`) left out: chains, pipes, sub-expressions,
+/// `cmd /c`, `powershell -Command` and `-EncodedCommand`, `bash -c`, `eval`, `iex`,
+/// `Start-Process`, and here-documents fed to a shell. With the shell each was read for.
+pub(crate) fn command_words(cmd: &str, sh: Sh) -> Vec<(Sh, Vec<String>)> {
+    let mut out = vec![];
+    words_of(cmd, sh, 0, &mut out);
+    out
+}
+
+fn words_of(cmd: &str, sh: Sh, depth: usize, out: &mut Vec<(Sh, Vec<String>)>) {
+    if depth > 6 || out.len() >= MAX_WORDS_COMMANDS {
+        return;
+    }
+    let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
+    let sp = split(&cmd, sh);
+    for seg in &sp.segs {
+        let mut w = seg.words.clone();
+        loop {
+            while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
+                w.remove(0);
+            }
+            if w.len() >= 2 && w[0].starts_with('$') && w[1] == "=" {
+                w.drain(..2);
+            }
+            let Some(first) = w.first() else { break };
+            let flags = |from: usize| w[from..].iter().take_while(|a| a.starts_with('-')).count();
+            let skip = match program(first).as_str() {
+                "sudo" | "doas" | "gsudo" | "runas" => 1 + w[1..].iter().take_while(|a| a.starts_with('-') || a.starts_with('/')).count(),
+                "env" => 1 + w[1..].iter().take_while(|a| a.starts_with('-') || a.contains('=')).count(),
+                "nohup" | "time" | "command" | "exec" | "builtin" | "nice" | "stdbuf" | "call" | "winpty" | "busybox" | "xargs" | "watch" => 1 + flags(1),
+                "timeout" if sh == Sh::Bash => 2 + flags(1),
+                "wsl" => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
+                "start" if sh != Sh::Ps => 1 + w[1..].iter().take_while(|a| a.starts_with('/') || a.is_empty()).count(),
+                "then" | "else" | "elif" | "do" | "until" => 1,
+                "if" | "while" if sh == Sh::Cmd => {
+                    let l: Vec<String> = w.iter().map(|a| a.to_ascii_lowercase()).collect();
+                    match (l.iter().position(|a| a == "exist"), l.iter().position(|a| a.contains("=="))) {
+                        (Some(k), _) => k + 2,
+                        (None, Some(k)) => k + 1,
+                        _ if l.get(2).is_some_and(|a| matches!(a.as_str(), "equ" | "neq" | "lss" | "leq" | "gtr" | "geq")) => 4,
+                        _ => w.len(),
+                    }
+                }
+                "if" | "while" => 1,
+                _ => 0,
+            };
+            if skip == 0 {
+                break;
+            }
+            w.drain(..skip.min(w.len()));
+        }
+        if w.is_empty() {
+            continue;
+        }
+        let p = program(&w[0]);
+        let l: Vec<String> = w[1..].iter().map(|a| a.to_ascii_lowercase()).collect();
+        let inner: Option<(String, Sh)> = match p.as_str() {
+            "cmd" => l.iter().position(|a| matches!(a.as_str(), "/c" | "/k" | "/r")).map(|k| (w[k + 2..].join(" "), Sh::Cmd)),
+            "powershell" | "pwsh" => powershell_code(&w[1..]).map(|c| (c, Sh::Ps)),
+            "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => l.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| w.get(k + 2)).map(|c| (c.clone(), Sh::Bash)),
+            "eval" => Some((w[1..].join(" "), sh)),
+            "iex" | "invoke-expression" => Some((w[1..].join(" "), Sh::Ps)),
+            "start-process" | "saps" | "start" => {
+                let file = value_of(&w[1..], &["-filepath"]).map(str::to_string).or_else(|| operands(&w[1..], "start-process").first().map(|s| s.to_string())).unwrap_or_default();
+                let list = value_of(&w[1..], &["-argumentlist", "-args"]).unwrap_or("");
+                (!file.is_empty()).then(|| (format!("{file} {list}"), Sh::Ps))
+            }
+            _ => None,
+        };
+        match inner {
+            Some((code, inner_sh)) => words_of(&code, inner_sh, depth + 1, out),
+            None if out.len() < MAX_WORDS_COMMANDS => out.push((sh, w)),
+            None => return,
+        }
+    }
+    for inner in &sp.inner {
+        words_of(inner, sh, depth + 1, out);
+    }
+    for (owner, body) in &sp.docs {
+        let prog = sp.segs.get(*owner).and_then(|s| s.words.first()).map(|w| program(w)).unwrap_or_default();
+        if SHELLS.contains(&prog.as_str()) {
+            words_of(body, Sh::Bash, depth + 1, out);
+        }
+    }
+}
+
+/// The command `powershell ...` runs: after `-Command`, decoded from `-EncodedCommand`, or
+/// what follows the options. None: a script file, or input from the pipe.
+fn powershell_code(args: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].to_ascii_lowercase();
+        let is = |full: &str| a.len() > 1 && a.starts_with('-') && full.starts_with(&a[1..]);
+        if is("encodedcommand") || a == "-ec" {
+            return args.get(i + 1).and_then(|b| decoded_text(b, true));
+        } else if is("command") {
+            return Some(args[i + 1..].join(" "));
+        } else if is("file") {
+            return None;
+        } else if ["-executionpolicy", "-ex", "-ep", "-windowstyle", "-w", "-version", "-workingdirectory", "-wd", "-configurationname", "-inputformat", "-outputformat"].contains(&a.as_str()) {
+            i += 2;
+        } else if a.starts_with('-') {
+            i += 1;
+        } else {
+            return Some(args[i..].join(" "));
+        }
+    }
+    None
+}
+// ---------------------------------------------------------------- [end publish guard]
+
 /// Decodes base64 (standard or URL alphabet, padding optional). None: not base64.
 pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let mut out = vec![];
