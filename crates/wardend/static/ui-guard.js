@@ -850,19 +850,25 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
   // The question carries the supply chain part's opinion: the person marked this project as
   // not trusted. Taking the mark off is offered next to the answer, never instead of it.
   const fromChain = Array.isArray(a.advice) && a.advice.some(x => x && x.source === 'chain');
-  const folder = (s && s.cwd) || '';
+  // The title is what the tool wants to do ("send a file to …"), or, when one of AgentWarden's
+  // parts is why it asks, that part's sentence ("You marked this project …"): that one is not
+  // put after "wants to", and not repeated in the details.
+  const reasonTitle = /^[A-Z]/.test(String(a.title || ''));
+  const detail = reasonTitle ? String(a.detail || '').split('\n').filter(l => l.replace(/\.$/, '') !== String(a.title).replace(/\.$/, '')).join('\n') : a.detail;
+  // The bar can be drawn before the sessions are loaded: the folder is then looked up on click.
+  const folder = async () => (s && s.cwd) || (await api('GET', sessionUrl(key)).catch(() => null) || {}).cwd || '';
   return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
     icon('approval'),
     h('div', { class: 'what' },
-      h('div', {}, h('span', { class: 'muted' }, `${who}${s && folderName(s) ? ` in ${folderName(s)}` : ''} wants to `), h('strong', {}, clean(a.title) || 'do something that needs your approval')),
-      a.detail ? h('pre', { class: 'ap-detail', tabindex: '0' }, unbidi(a.detail)) : null,
+      h('div', {}, h('span', { class: 'muted' }, `${who}${s && folderName(s) ? ` in ${folderName(s)}` : ''} ${reasonTitle ? 'waits for your answer: ' : 'wants to '}`), h('strong', {}, clean(a.title) || 'do something that needs your approval')),
+      detail ? h('pre', { class: 'ap-detail', tabindex: '0' }, unbidi(detail)) : null,
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
       btn('once', '', 'Allow once', true, false, 'check'),
       a.can_remember ? btn('always', 'btn-primary', 'Always allow', true, true) : null,
       btn('block', 'btn-danger-outline', 'Block', false, false, 'x'),
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
-      fromChain && folder && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: () => trustProject(folder) }, 'Trust this project again') : null));
+      fromChain && key && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: async () => trustProject(await folder()) }, 'Trust this project again') : null));
 };
 
 AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge, main: true });
