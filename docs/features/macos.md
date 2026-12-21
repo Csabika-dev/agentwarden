@@ -1,19 +1,15 @@
 # The macOS sandbox
 
-> Status: **built, proven on CI only once CI runs.** The code was written and cross-checked on
-> Windows (it compiles and passes clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin`).
-> No Mac was available while it was built, so nothing here has run on macOS yet. The end-to-end
-> tests in `crates/warden-platform/src/macos/tests.rs` prove it the first time CI runs them on
-> `macos-latest`. Until then, treat every "works" on this page as "designed to, and tested only
-> by CI".
+> Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
+> pass on GitHub's `macos-latest` machine (`.github/workflows/ci.yml`). It has not been tried on
+> other Macs or macOS versions, and the test that writes to the login Keychain is not run on CI.
+> Install it with [`setup.sh`](setup-unix.md).
 >
 > This page describes the **sandbox backend** (`warden-platform`), the Keychain storage
 > (`warden-secrets`) and the macOS parts of the daemon `wardend`: the proxy and AI gateway on Unix
-> sockets and on its own per-sandbox ports, and start at login. The daemon
-> builds for macOS (checked with `cargo check --target aarch64-apple-darwin`), but it has not run
-> on a Mac either. Not built for macOS: the tray icon, the setup wizard, Guard mode (checking the
-> AI tools you already use) and MCP servers in their own sandbox. Automatic updates have no
-> macOS-specific code and have not run on a Mac.
+> sockets and on its own per-sandbox ports, and start at login. Not built for macOS: the tray icon,
+> Guard mode (checking the AI tools you already use), MCP servers in their own sandbox and
+> automatic updates.
 
 On macOS an agent runs as **your own macOS user**, inside a **Seatbelt** sandbox that
 AgentWarden generates for that sandbox alone. Seatbelt is the sandbox built into macOS (the
@@ -151,9 +147,9 @@ user of the Mac can change, and files of other users, are reported and left unch
   written but launchd is not asked to start a second copy now, and the command says so. If launchd
   refuses the file, it is removed again and the command fails. `wardend --uninstall-autostart`
   unloads the login item, even when its file is already gone, and removes the file. It
-  never removes a file of that name that AgentWarden did not write
-  (`crates/wardend/src/autostart.rs`, `crates/warden-platform/src/macos/launchd.rs`). Setup does
-  not offer it yet; there is no tray on macOS.
+  never removes a file of that name that AgentWarden did not write, or one that starts another copy of it
+  (`crates/wardend/src/autostart.rs`, `crates/warden-platform/src/macos/launchd.rs`). `./setup.sh
+  --autostart` does this for you; there is no tray on macOS.
 - **Folders that can never be granted** (and so never be a Claude Code project): `/`, `/System`,
   `/Library`, `/usr`, `/bin`, `/sbin`, `/private/etc` and the other system folders, the folders
   that hold far more than a project (`/Users`, `/Applications`, `/Volumes`, `/private`, `/var`,
@@ -175,13 +171,21 @@ user of the Mac can change, and files of other users, are reported and left unch
 - **File changes**: the daemon's file watcher uses FSEvents on macOS. FSEvents may report several
   quick changes to one file as one.
 
+## When AgentWarden ends
+
+macOS has no counterpart to a Windows job or a Linux process namespace: nothing in the system ends a sandbox's
+processes together with `wardend`. So `wardend` ends every running agent itself, with a record, when it is asked
+to stop (Ctrl+C, `setup.sh`, launchd). If it crashes or is killed, an agent can go on running. Seatbelt still
+holds it to its profile, but nothing watches, pauses or limits it any more, and AgentWarden does not find it again
+after a restart.
+
 ## Not on macOS in this build
 
 - **MCP servers in their own sandbox**: an agent gets no MCP servers, and the log says why ("MCP
   servers can only be protected on Windows in this build"). The Windows host relays each server over its own named pipe
   with an AppContainer access list; the Unix version of that relay is not built.
 - **Guard mode**: the check program and the AI tools' hook commands are written for Windows.
-- **The tray icon and the setup wizard**: use the dashboard in a browser.
+- **The tray icon**: use the dashboard in a browser.
 - **File read monitoring**: needs Endpoint Security (an Apple entitlement and administrator
   approval).
 - **A separate user account or a virtual machine per sandbox**: needs administrator rights or a

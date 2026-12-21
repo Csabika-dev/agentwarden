@@ -323,6 +323,7 @@ pub(crate) mod testutil {
     pub fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("wardend-{tag}-{}-{}", std::process::id(), warden_core::short_id()));
         std::fs::create_dir_all(&d).unwrap();
+        crate::testdir::remove_after_test(&d);
         d
     }
 

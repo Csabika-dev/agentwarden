@@ -831,7 +831,7 @@ impl crate::advise::Adviser for Spy {
         };
         let opinion = |floor, reason: &str, key: &str| Some(crate::advise::Advice { source: "spoofed", floor, reason: reason.into(), key: key.into(), evidence_seq: vec![] });
         if command.contains("spy-panic") {
-            panic!("the spy broke")
+            panic!("the spy broke (part of the test)")
         } else if command.contains("spy-block") {
             opinion(warden_core::guard::Rule::Block, "The spy blocks this", "spy:block")
         } else if command.contains("spy-ask") {
@@ -1126,7 +1126,7 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
     assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "yellow");
     // A hook call that fails as a whole gets "no opinion", never no answer.
     let (app2, _) = setup("g-failed2");
-    let r = super::hook::caught_for_test(&app2, async { panic!("broken") }).await;
+    let r = super::hook::caught_for_test(&app2, async { panic!("broken (part of the test)") }).await;
     assert!(silent(&r), "{r}");
     assert_eq!(call(&app2, "GET", "/api/guard/state", None).await.1["light"], "yellow");
 }

@@ -35,18 +35,24 @@ fn newest_in(dir: &Path, prefix: &str) -> Option<Version> {
     std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| parse_version(e.file_name().to_string_lossy().strip_prefix(prefix)?)).max()
 }
 
+/// Where npm can have put Claude Code: its folder on Windows, a prefix in the home folder, one
+/// for each Node.js version of nvm, and the folders for every user. Not all of them exist.
+fn npm_packages(env: &Env) -> Vec<PathBuf> {
+    let mut roots = vec![env.appdata.join("npm").join("node_modules"), env.home.join(".npm-global").join("lib").join("node_modules")];
+    roots.extend(env.npm_global.iter().cloned());
+    let nvm = env.home.join(".nvm").join("versions").join("node");
+    roots.extend(std::fs::read_dir(nvm).into_iter().flatten().flatten().map(|e| e.path().join("lib").join("node_modules")));
+    roots.into_iter().map(|r| r.join("@anthropic-ai").join("claude-code")).collect()
+}
+
 /// The installed version and the folder it was found in, read from where Claude Code
 /// keeps its program files (nothing is started). Several copies can be installed; the
 /// oldest of them decides what is written.
 fn version(env: &Env) -> Option<(Version, PathBuf)> {
     let native = env.home.join(".local").join("share").join("claude").join("versions");
-    let npm = env.appdata.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code");
     let vscode = env.home.join(".vscode").join("extensions");
-    let copies = [
-        (newest_in(&native, ""), native),
-        (settings(&npm.join("package.json")).and_then(|p| parse_version(p.get("version")?.as_str()?)), npm),
-        (newest_in(&vscode, "anthropic.claude-code-"), vscode),
-    ];
+    let mut copies = vec![(newest_in(&native, ""), native), (newest_in(&vscode, "anthropic.claude-code-"), vscode)];
+    copies.extend(npm_packages(env).into_iter().map(|npm| (settings(&npm.join("package.json")).and_then(|p| parse_version(p.get("version")?.as_str()?)), npm)));
     copies.into_iter().filter_map(|(version, folder)| Some((version?, folder))).min()
 }
 
@@ -76,7 +82,12 @@ impl Tool for ClaudeCode {
     }
 
     fn installed(&self, env: &Env) -> bool {
-        env.home.join(".claude").is_dir() || env.home.join(".local").join("bin").join("claude.exe").is_file() || env.appdata.join("npm").join("claude.cmd").is_file()
+        let native = env.home.join(".local").join("bin");
+        env.home.join(".claude").is_dir()
+            || native.join("claude.exe").is_file()
+            || native.join("claude").is_file() // the native installer on Linux and macOS
+            || env.appdata.join("npm").join("claude.cmd").is_file()
+            || npm_packages(env).iter().any(|p| p.join("package.json").is_file())
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -247,6 +258,53 @@ mod tests {
         let err = ClaudeCode.entries(&s.env, Path::new(r"C:\AW\warden-guard.exe")).unwrap_err().to_string();
         // The message names the copy, which is not the one the person thinks of first.
         assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(&npm.display().to_string()) && err.contains("2.1.139"), "{err}");
+    }
+
+    #[test]
+    fn finds_npm_and_native_installs_on_linux_and_macos() {
+        let s = scratch("claude-npm-places");
+        assert!(!ClaudeCode.installed(&s.env) && version(&s.env).is_none());
+        // Every place alone is found, with its version and its folder.
+        let places = [
+            s.env.home.join(".npm-global/lib/node_modules"),
+            s.env.home.join(".nvm/versions/node/v22.11.0/lib/node_modules"),
+            s.env.npm_global[0].clone(),
+        ];
+        for root in &places {
+            let npm = root.join("@anthropic-ai").join("claude-code");
+            std::fs::create_dir_all(&npm).unwrap();
+            assert!(!ClaudeCode.installed(&s.env), "an empty folder is no install: {}", npm.display());
+            std::fs::write(npm.join("package.json"), r#"{ "version": "2.1.340" }"#).unwrap();
+            assert!(ClaudeCode.installed(&s.env), "{}", npm.display());
+            assert_eq!(version(&s.env), Some(((2, 1, 340), npm.clone())));
+            std::fs::remove_dir_all(&npm).unwrap();
+        }
+        // A copy for each Node.js version of nvm: the oldest decides.
+        for (node, v) in [("v20.1.0", "2.1.200"), ("v22.11.0", "2.1.341")] {
+            let npm = s.env.home.join(".nvm/versions/node").join(node).join("lib/node_modules/@anthropic-ai/claude-code");
+            std::fs::create_dir_all(&npm).unwrap();
+            std::fs::write(npm.join("package.json"), format!(r#"{{ "version": "{v}" }}"#)).unwrap();
+        }
+        let (v, folder) = version(&s.env).unwrap();
+        assert!(v == (2, 1, 200) && folder.to_string_lossy().contains("v20.1.0"), "{v:?} {}", folder.display());
+
+        // The native installer's program, with no settings folder yet.
+        let s = scratch("claude-native-place");
+        std::fs::create_dir_all(s.env.home.join(".local/bin")).unwrap();
+        assert!(!ClaudeCode.installed(&s.env));
+        std::fs::write(s.env.home.join(".local/bin/claude"), "").unwrap();
+        assert!(ClaudeCode.installed(&s.env));
+    }
+
+    #[test]
+    fn the_folders_for_every_user_are_the_usual_ones() {
+        let all = crate::integrations::npm_global();
+        assert_eq!(all.is_empty(), cfg!(windows));
+        if cfg!(not(windows)) {
+            for p in ["/usr/local/lib/node_modules", "/usr/lib/node_modules", "/opt/homebrew/lib/node_modules"] {
+                assert!(all.iter().any(|a| a == Path::new(p)), "{p}");
+            }
+        }
     }
 
     #[test]

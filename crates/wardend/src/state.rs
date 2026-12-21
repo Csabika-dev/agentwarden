@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -190,7 +190,7 @@ pub struct ApiTokens {
     pub guard: String,
 }
 
-fn random_hex32() -> anyhow::Result<String> {
+pub(crate) fn random_hex32() -> anyhow::Result<String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("OS random number generator failed: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -259,7 +259,13 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
     let p = data.join("secrets").join("wardend.lock");
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            // For setup.sh, which stops this daemon also when it was started by hand under
+            // another spelling of its path. Not in the lock file: Windows keeps others from
+            // reading a locked file.
+            let _ = write_atomic(&p.with_file_name("wardend.pid"), format!("{}\n", std::process::id()).as_bytes());
+            Ok(f)
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(anyhow::anyhow!(
             "another AgentWarden daemon is already running with data folder {}; open the dashboard link it printed instead",
             data.display()
@@ -297,6 +303,8 @@ pub struct App {
     pub audit: Arc<AuditLog>,
     pub iso: Arc<dyn Isolator>,
     pub sandboxes: RwLock<HashMap<String, Arc<Sandbox>>>,
+    /// The daemon is ending: no agent starts any more (`sandbox::stop_all_agents`).
+    pub stopping: AtomicBool,
     pub approvals: Mutex<HashMap<String, Pending>>,
     pub agent_dir: PathBuf,
     pub node: Option<PathBuf>,
@@ -322,6 +330,7 @@ impl App {
             audit,
             iso,
             sandboxes: RwLock::new(HashMap::new()),
+            stopping: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()),
             agent_dir,
             node,

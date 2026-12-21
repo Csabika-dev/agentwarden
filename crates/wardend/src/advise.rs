@@ -160,7 +160,7 @@ mod tests {
             "t-panics"
         }
         fn advise(&self, _: &AppRef, _: &SessionView, _: &Action, _: &Assessment) -> Option<Advice> {
-            panic!("broken adviser")
+            panic!("broken adviser (part of the test)")
         }
     }
 
