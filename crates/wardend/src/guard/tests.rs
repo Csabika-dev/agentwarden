@@ -23,6 +23,8 @@ pub fn home_of(data: &Path) -> Option<PathBuf> {
 
 /// A daemon, a home folder of its own and an empty project folder in it.
 fn setup(tag: &str) -> (AppRef, PathBuf) {
+    // Part of Guard core: registered as the daemon's start registers it.
+    super::deletes::register();
     let app = testutil::app(tag);
     let home = testutil::temp_dir(&format!("{tag}-home"));
     HOMES.lock().unwrap().push((app.data.clone(), home.clone()));
@@ -609,7 +611,7 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     assert!(list[0]["path"].as_str().unwrap().ends_with("main.rs") && list[0]["can_restore"] == true, "{list:?}");
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
     assert_eq!(std::fs::read_to_string(dir.join("src").join("main.rs")).unwrap(), "fn main() {}");
-    // More files than are copied for one folder: the list says that some are missing.
+    // A delete's own files are worked out first (part Z): all of a folder comes back.
     let big = proj.join("big");
     for i in 0..305 {
         write(big.join(format!("f{i:03}.txt")), "x");
@@ -617,12 +619,24 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     tool_does(&app, "s2", &proj, "Bash", json!({ "command": "rm -rf big" }), || std::fs::remove_dir_all(&big).unwrap()).await;
     let key = key_of(&app, "s2");
     let list = changes(&app, &key).await;
-    assert_eq!(list.len(), 301);
-    let folder = list.iter().find(|c| c["can_restore"] == false).expect("the folder itself is listed");
-    assert!(folder["path"].as_str().unwrap().ends_with("big"), "{folder}");
-    assert_eq!(folder["why_not"], "only the first 300 files in it were copied");
+    assert_eq!(list.len(), 305);
+    assert!(list.iter().all(|c| c["can_restore"] == true));
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 305);
+    // More than is saved for one command: asked first, and the list says what is missing.
+    super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { save: 300, ..super::deletes::LIMITS }));
+    let r = printed(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("AgentWarden cannot undo this: it saves at most 300 files for one command"), "{r}");
+    std::fs::remove_dir_all(&big).unwrap();
+    hook(&app, "PostToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await;
+    let key = key_of(&app, "s3");
+    let list = changes(&app, &key).await;
+    assert_eq!(list.len(), 305);
+    let missing: Vec<&Value> = list.iter().filter(|c| c["can_restore"] == false).collect();
+    assert_eq!(missing.len(), 5);
+    assert_eq!(missing[0]["why_not"], "AgentWarden saves at most 300 files for one command");
     let r = restore(&app, &key, json!({})).await;
-    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(300), Some(1)));
+    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(300), Some(5)));
 }
 
 #[tokio::test]

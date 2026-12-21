@@ -375,6 +375,8 @@ struct Check {
     call: String,
     /// When the tool's hook stops waiting.
     deadline: Instant,
+    /// What a delete would hit, and what is copied first (`deletes`).
+    found: Option<super::deletes::Found>,
 }
 
 /// The tool's id for one call, or failing that, what the call does.
@@ -418,6 +420,9 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     }
     if c.view.lab {
         details["lab"] = json!(true);
+    }
+    if let Some(f) = &c.found {
+        details["deletes"] = super::deletes::summary(f);
     }
     let ev = app.record(Draft::new("guard", "guard.check", "daemon").resource(target).result(result).severity(severity).details(details));
     let mut counted = vec![Counted::Checked];
@@ -481,6 +486,14 @@ fn reasons(c: &Check, cfg: &GuardConfig) -> Vec<String> {
     }
     if let Some(why) = c.why.risky {
         v.push(risky_line(why, &c.action.app));
+    }
+    // What a delete hits comes right after what the rules found, so it is never one of
+    // "and N more".
+    let deletes = c.advice.iter().find(|x| x.source == "deletes").map(|x| sentence(&x.reason)).or_else(|| c.found.as_ref().and_then(|f| f.scope.line()));
+    if let Some(line) = deletes {
+        v.retain(|l| *l != line);
+        let at = c.advice.iter().filter(|x| x.floor == Rule::Block).count() + usize::from(rules_decide(c));
+        v.insert(at.min(v.len()), line);
     }
     if v.is_empty() {
         v.push("this looked risky.".into());
@@ -571,7 +584,9 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let view = view_of(&g, &key);
     // A tool that names no session would share one with all its other runs: no yes is kept there.
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
-    let combined = advise::advise(app, &view, &seen, &fixed, &quiet);
+    // A delete: what it would hit is worked out on disk first, for the question and the copies.
+    let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &seen, &cfg).await } else { None };
+    let combined = super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet));
     let rule = mine.rule.max(combined.rule);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = combined.advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);
@@ -592,7 +607,7 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     // The answer must reach the tool before its own time limit, after which most tools go on.
     // That holds for copies as much as for a question.
     let hold = d.ask_seconds().min(crate::integrations::hold_seconds(&action.app)).clamp(10, 600);
-    let c = Check { key, view, call: call_of(&payload, &action), seen, fixed, mine, advice: combined.advice, shown: vec![], why, memory_note, action, deadline: arrived + Duration::from_secs(hold) };
+    let c = Check { key, view, call: call_of(&payload, &action), seen, fixed, mine, advice: combined.advice, shown: vec![], why, memory_note, action, deadline: arrived + Duration::from_secs(hold), found };
     let copies = cfg.backups && !matches!(plan, Plan::Block(_)) && matches!(c.action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. });
     let review = matches!(plan, Plan::AskInTool | Plan::AskHere) && crate::review::is_on(&app.data);
     let work = finish(app.clone(), g.clone(), d, event, payload, c, cfg, plan, copies);
@@ -622,6 +637,22 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     json!({ "hold": { "id": id, "seconds": hold } })
 }
 
+/// What a delete would hit (see `deletes`), looked up off the async threads, within its time
+/// limit. A lookup that fails has nothing to say: the fixed rules still decide.
+async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) -> Option<super::deletes::Found> {
+    let facts = super::deletes::facts(g, key, &app.data);
+    let ctx = super::context(app, false, vec![]);
+    let limits = super::deletes::limits(&app.data);
+    let (action, cfg) = (action.clone(), cfg.clone());
+    match tokio::task::spawn_blocking(move || super::deletes::look(&action, &cfg, &ctx, &facts, limits)).await {
+        Ok(found) => found,
+        Err(_) => {
+            super::failed(app, "deletes");
+            None
+        }
+    }
+}
+
 /// Files copied for a session's daemon in tests take this much longer (see `finish`).
 #[cfg(test)]
 pub static SLOW_COPIES: std::sync::Mutex<Vec<(std::path::PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());
@@ -634,7 +665,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     // the tool can still wait. What stops it then: the copy took too long, or lockdown
     // started meanwhile (and is not one of the few things lockdown lets through).
     let ready = |c: &Check| {
-        let (app, g, key, action, cfg, deadline) = (app.clone(), g.clone(), c.key.clone(), c.action.clone(), cfg.clone(), c.deadline);
+        let (app, g, key, action, cfg, deadline, found) = (app.clone(), g.clone(), c.key.clone(), c.action.clone(), cfg.clone(), c.deadline, c.found.clone());
         let reading = warden_core::lockdown::allows(&c.seen.kind, c.fixed.rule);
         async move {
             if copies {
@@ -646,7 +677,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                             let slow = SLOW_COPIES.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, t)| *t);
                             std::thread::sleep(slow.unwrap_or_default());
                         }
-                        super::backup::before_change(&app, &g, &key, &action, &cfg, &super::context(&app, false, vec![]))
+                        super::backup::before_change(&app, &g, &key, &action, &cfg, &super::context(&app, false, vec![]), found.as_ref())
                     }
                 });
                 if tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), work).await.is_err() {
@@ -973,7 +1004,7 @@ mod tests {
         let check = |findings: Vec<Finding>| {
             let a = Assessment { rule: Rule::Ask, findings };
             let view = SessionView { origin: Origin::Guard, key: "k".into(), tool_id: "claude-code".into(), cwd: None, project: None, task: None, tainted: false, lab: false };
-            Check { key: "k".into(), view, action: Action::default(), seen: Action::default(), fixed: a.clone(), mine: a, advice: vec![odd.clone()], shown: vec![], why: Stricter::default(), memory_note: String::new(), call: String::new(), deadline: Instant::now() }
+            Check { key: "k".into(), view, action: Action::default(), seen: Action::default(), fixed: a.clone(), mine: a, advice: vec![odd.clone()], shown: vec![], why: Stricter::default(), memory_note: String::new(), call: String::new(), deadline: Instant::now(), found: None }
         };
         let cfg = GuardConfig::default();
         let few = check(vec![unexpected("a")]);

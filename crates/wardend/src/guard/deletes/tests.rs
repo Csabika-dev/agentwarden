@@ -1,0 +1,329 @@
+//! Working out on disk what a delete hits: paths, patterns, folders, quoting in the three
+//! shells, the folders a command rebuilds, git commands that throw work away, and the time
+//! limit, entry cap and copy caps, each hit and said. Every file is in a temporary folder.
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use warden_core::deletes::{Stop, Why};
+use warden_core::guard::{Action, ActionKind, Context, GuardConfig};
+
+use super::*;
+
+/// A home folder with a project in it, removed again at the end.
+struct World {
+    home: PathBuf,
+    project: PathBuf,
+}
+
+impl World {
+    fn new(tag: &str) -> World {
+        let home = crate::approvals::testutil::temp_dir(&format!("del-{tag}"));
+        let project = home.join("code").join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        World { home, project }
+    }
+
+    fn put(&self, rel: &str, bytes: usize) -> PathBuf {
+        let p = self.project.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, vec![b'x'; bytes]).unwrap();
+        p
+    }
+
+    fn ctx(&self) -> Context {
+        Context { home: super::backup::real_path(&self.home), ..Default::default() }
+    }
+
+    fn action(&self, shell: &str, command: &str) -> Action {
+        Action { app: "claude-code".into(), session: "s".into(), cwd: Some(super::backup::real_path(&self.project)), tool: shell.into(), kind: ActionKind::Shell { command: command.into() } }
+    }
+
+    fn look_with(&self, shell: &str, command: &str, facts: &Facts, limits: Limits) -> Found {
+        look(&self.action(shell, command), &GuardConfig::default(), &self.ctx(), facts, limits).expect("a delete")
+    }
+
+    fn look(&self, shell: &str, command: &str) -> Found {
+        self.look_with(shell, command, &Facts::default(), LIMITS)
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+fn names(f: &Found) -> Vec<String> {
+    let mut v: Vec<String> = f.save.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_folder_is_counted_and_saved_whole() {
+    let w = World::new("folder");
+    w.put("old/a.txt", 10);
+    w.put("old/b.txt", 20);
+    w.put("old/deep/c.txt", 30);
+    let f = w.look("Bash", "rm -rf old");
+    assert_eq!((f.scope.files, f.scope.bytes, f.scope.saved), (3, 60, 3));
+    assert_eq!(names(&f), vec!["a.txt", "b.txt", "c.txt"]);
+    assert!(f.scope.can_undo() && !f.scope.asks());
+    assert_eq!(f.scope.place, "in this project");
+    assert_eq!(f.scope.line().unwrap(), "It deletes 3 files (60 bytes) in this project. AgentWarden saves them first, so Undo can put them back.");
+    // Without -r a folder is not deleted at all.
+    assert_eq!(w.look("Bash", "rm old").scope.files, 0);
+    // A file that is not there loses nothing.
+    assert_eq!(w.look("Bash", "rm missing.txt").scope.line(), None);
+}
+
+#[test]
+fn patterns_and_names_found_in_every_folder_below() {
+    let w = World::new("patterns");
+    w.put("a.log", 1);
+    w.put("b.LOG", 1);
+    w.put("c.txt", 1);
+    w.put("sub/d.log", 1);
+    w.put("sub/deeper/e.log", 1);
+    assert_eq!(names(&w.look("Bash", "rm -f *.log")), vec!["a.log", "b.log"], "a pattern matches in its own folder only");
+    assert_eq!(names(&w.look("Bash", "find . -name '*.log' -delete")), vec!["a.log", "b.log", "d.log", "e.log"]);
+    assert_eq!(names(&w.look("cmd", "del /s /q *.log")), vec!["a.log", "b.log", "d.log", "e.log"]);
+    assert_eq!(names(&w.look("PowerShell", "Get-ChildItem -Recurse -Filter *.log | Remove-Item")), vec!["a.log", "b.log", "d.log", "e.log"]);
+    assert_eq!(names(&w.look("Bash", "rm sub/*/*.log")), vec!["e.log"], "a pattern in the middle of a path");
+    // `del folder` empties it; `del /s folder` takes everything below it.
+    assert_eq!(names(&w.look("cmd", "del /q sub")), vec!["d.log"]);
+    assert_eq!(names(&w.look("cmd", "del /s /q sub")), vec!["d.log", "e.log"]);
+    // Tests besides the name: at most this many.
+    let f = w.look("Bash", "find . -name '*.log' -mtime +30 -delete");
+    assert!(f.scope.at_most && f.scope.line().unwrap().starts_with("It deletes up to 4 files"), "{:?}", f.scope.line());
+}
+
+#[test]
+fn quoting_in_three_shells_leads_to_the_same_files() {
+    let w = World::new("quoting");
+    w.put("Old Stuff/one.txt", 5);
+    w.put("Old Stuff/two [1].txt", 5);
+    for (sh, cmd) in [
+        ("Bash", "rm -rf \"Old Stuff\""),
+        ("Bash", "rm -rf 'Old Stuff'"),
+        ("Bash", "rm -rf Old\\ Stuff"),
+        ("PowerShell", "Remove-Item -Recurse -Force 'Old Stuff'"),
+        ("PowerShell", "Remove-Item -LiteralPath \"Old Stuff\" -Recurse"),
+        ("cmd", "rd /s /q \"Old Stuff\""),
+        ("Bash", "cmd /c \"rd /s /q \\\"Old Stuff\\\"\""),
+    ] {
+        let f = w.look(sh, cmd);
+        assert_eq!(names(&f), vec!["one.txt", "two [1].txt"], "{sh}: {cmd}");
+    }
+    // A full path written in each shell's own way.
+    let full = super::backup::real_path(&w.project).join("Old Stuff");
+    let win = full.to_string_lossy().to_string();
+    for (sh, cmd) in [("PowerShell", format!("Remove-Item -Recurse '{win}'")), ("cmd", format!("rmdir /s /q \"{win}\"")), ("Bash", format!("rm -rf '{}'", win.replace('\\', "/")))] {
+        assert_eq!(w.look(sh, &cmd).scope.files, 2, "{sh}: {cmd}");
+    }
+}
+
+#[test]
+fn rebuilt_folders_are_left_out() {
+    let w = World::new("rebuilt");
+    for i in 0..50 {
+        w.put(&format!("app/node_modules/pkg/f{i}.js"), 100);
+    }
+    w.put("app/target/debug/big.bin", 1000);
+    w.put("app/src/main.rs", 12);
+    let f = w.look("Bash", "rm -rf app");
+    assert_eq!((f.scope.files, names(&f)), (1, vec!["main.rs".to_string()]));
+    assert_eq!(f.scope.rebuilt, vec!["node_modules".to_string(), "target".to_string()]);
+    assert!(f.scope.line().unwrap().contains("(node_modules and target are left out: a command can rebuild them)"), "{:?}", f.scope.line());
+    // Outside a project only names nobody gives a folder of their own count as rebuilt.
+    let other = w.home.join("old").join("target");
+    std::fs::create_dir_all(other.join("node_modules")).unwrap();
+    std::fs::write(other.join("notes.txt"), "mine").unwrap();
+    std::fs::write(other.join("node_modules").join("x.js"), "x").unwrap();
+    let f = w.look("Bash", &format!("rm -rf '{}'", w.home.join("old").display()));
+    assert_eq!((f.scope.files, f.scope.rebuilt.clone()), (1, vec!["node_modules".to_string()]));
+}
+
+#[test]
+fn what_cannot_be_saved_makes_it_ask() {
+    let w = World::new("lost");
+    w.put("media/clip.txt", 10);
+    let big = w.project.join("media").join("film.mp4");
+    std::fs::File::create(&big).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+    w.put("media/.env", 10);
+    let f = w.look("Bash", "rm -rf media");
+    assert!(f.scope.asks() && !f.scope.can_undo());
+    assert_eq!(names(&f), vec!["clip.txt"]);
+    let mut lost: Vec<(String, Why)> = f.lost.iter().map(|(p, w)| (p.file_name().unwrap().to_string_lossy().into_owned(), *w)).collect();
+    lost.sort();
+    assert_eq!(lost, vec![(".env".to_string(), Why::Secret), ("film.mp4".to_string(), Why::TooBig)]);
+    let line = f.scope.line().unwrap();
+    assert!(line.contains("AgentWarden cannot undo this: 1 file is larger than 20 MB and 1 file holds secrets, which are never copied. It saves the other 1 first."), "{line}");
+    // The session's room: what the copies would take on top of what it holds.
+    let full = Facts { used: super::backup::MAX_SESSION - 5, ..Default::default() };
+    let f = w.look_with("Bash", "rm -rf media/clip.txt", &full, LIMITS);
+    assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::SessionFull]);
+    assert!(f.scope.line().unwrap().contains("this session's copies would pass 500 MB"));
+    // The disk's room.
+    let f = w.look_with("Bash", "rm -rf media/clip.txt", &Facts { free: Some(1024), ..Default::default() }, LIMITS);
+    assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::DiskFull]);
+    assert!(f.save.is_empty() && f.scope.line().unwrap().contains("there is not enough free disk space for the copies"));
+    // A file the session already holds a copy of, or made itself, loses nothing.
+    let known = Facts { known: [(norm_of(&super::backup::real_path(&w.project.join("media").join("clip.txt"))), true)].into_iter().collect(), ..Default::default() };
+    let f = w.look_with("Bash", "rm media/clip.txt", &known, LIMITS);
+    assert_eq!((f.scope.files, f.scope.saved, f.save.len()), (1, 1, 0));
+    assert!(f.scope.can_undo());
+    // Copies turned off: said, not asked.
+    let off = look(&w.action("Bash", "rm -rf media"), &GuardConfig { backups: false, ..Default::default() }, &w.ctx(), &Facts::default(), LIMITS).unwrap();
+    assert!(!off.scope.asks() && off.save.is_empty() && off.scope.line().unwrap().contains("copies are turned off"));
+}
+
+#[test]
+fn the_time_limit_the_entry_cap_and_the_copy_cap_are_hit_and_said() {
+    let w = World::new("limits");
+    for i in 0..60 {
+        w.put(&format!("many/f{i:02}.txt"), 1);
+    }
+    // The entry cap.
+    let few = Limits { entries: 10, ..LIMITS };
+    let f = w.look_with("Bash", "rm -rf many", &Facts::default(), few);
+    assert_eq!(f.scope.stopped, Some(Stop::Entries));
+    assert!(f.scope.files <= 10 && f.scope.asks());
+    let line = f.scope.line().unwrap();
+    assert!(line.starts_with(&format!("It deletes at least {} files", f.scope.files)) && line.contains("AgentWarden cannot undo this: it stopped counting after 10 files and folders"), "{line}");
+    // The time limit.
+    let now = Limits { time: Duration::ZERO, ..LIMITS };
+    let f = w.look_with("Bash", "rm -rf many", &Facts::default(), now);
+    assert_eq!(f.scope.stopped, Some(Stop::Time));
+    assert!(f.scope.asks() && f.scope.line().unwrap().contains("it stopped counting after 0 ms"), "{:?}", f.scope.line());
+    // The copy cap.
+    let five = Limits { save: 5, ..LIMITS };
+    let f = w.look_with("Bash", "rm -rf many", &Facts::default(), five);
+    assert_eq!((f.scope.files, f.save.len(), f.scope.stopped), (60, 5, None));
+    assert_eq!(f.scope.lost, vec![warden_core::deletes::Lost { why: Why::TooMany, files: 55, bytes: 55 }]);
+    assert!(f.scope.line().unwrap().contains("it saves at most 5 files for one command. It saves the other 5 first."), "{:?}", f.scope.line());
+    assert_eq!(f.lost.len(), MAX_LOST_LISTED.min(55), "the first ones are listed by name");
+    // Within all limits nothing is said about them.
+    assert!(w.look("Bash", "rm -rf many").scope.can_undo());
+}
+
+#[test]
+fn the_place_is_named_the_way_a_person_knows_it() {
+    let w = World::new("place");
+    let docs = w.home.join("Documents").join("old");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("letter.txt"), "dear").unwrap();
+    let f = w.look("Bash", "rm -rf ~/Documents/old");
+    assert_eq!((f.scope.files, f.scope.place.as_str()), (1, "in Documents"));
+    let notes = w.home.join("old-notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("n.txt"), "n").unwrap();
+    assert_eq!(w.look("PowerShell", "Remove-Item -Recurse $env:USERPROFILE\\old-notes").scope.place, "in your home folder");
+    // Somewhere else: the folder as it is written on disk.
+    let other = crate::approvals::testutil::temp_dir("del-elsewhere");
+    std::fs::write(other.join("x.txt"), "x").unwrap();
+    let f = w.look("Bash", &format!("rm -rf '{}'", other.display()));
+    assert_eq!(f.scope.place, format!("in {}", super::backup::pretty(&super::backup::real_path(&other)).display()));
+    let _ = std::fs::remove_dir_all(other);
+}
+
+#[test]
+fn what_cannot_be_worked_out_is_said() {
+    let w = World::new("unclear");
+    w.put("out/a.txt", 1);
+    let f = w.look("Bash", "rm -rf $BUILD_DIR/out");
+    assert_eq!((f.scope.files, f.scope.unclear.len()), (0, 1));
+    assert!(!f.scope.asks());
+    assert_eq!(f.scope.line().unwrap(), "AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
+    // A network share is never opened.
+    let f = w.look("Bash", "rm -rf //fileserver/share/team");
+    assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::NotLocal]);
+    assert!(f.scope.asks() && f.scope.line().unwrap().contains("is not on this PC's own disk"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_never_followed() {
+    let w = World::new("link");
+    let elsewhere = w.home.join("precious");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("p.txt"), "p").unwrap();
+    w.put("dir/own.txt", 1);
+    std::os::unix::fs::symlink(&elsewhere, w.project.join("dir").join("link")).unwrap();
+    let f = w.look("Bash", "rm -rf dir");
+    assert_eq!(names(&f), vec!["own.txt"], "nothing behind the link is counted");
+    assert_eq!(f.lost.iter().map(|(_, w)| *w).collect::<Vec<_>>(), vec![Why::Link]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_is_never_followed() {
+    use std::os::windows::process::CommandExt;
+    let w = World::new("junction");
+    let elsewhere = w.home.join("precious");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("p.txt"), "p").unwrap();
+    w.put("dir/own.txt", 1);
+    let link = w.project.join("dir").join("link");
+    let made = std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), elsewhere.display())).output().is_ok_and(|o| o.status.success());
+    if !made {
+        eprintln!("skipped: no junction could be made here");
+        return;
+    }
+    let f = w.look("Bash", "rm -rf dir");
+    assert_eq!(names(&f), vec!["own.txt"], "nothing behind the junction is counted");
+    assert_eq!(f.lost.iter().map(|(_, w)| *w).collect::<Vec<_>>(), vec![Why::Link]);
+    // A target reached through the junction is not looked behind either.
+    let f = w.look("Bash", "rm -rf dir/link/p.txt");
+    assert!(f.save.is_empty() && f.lost.iter().any(|(_, w)| *w == Why::Link), "{:?}", f.lost);
+    let _ = std::fs::remove_dir(&link);
+}
+
+/// Sets a file's time of change.
+fn age(p: &Path, t: SystemTime) {
+    std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn git_commands_save_what_changed_since_the_session_started() {
+    let w = World::new("git");
+    std::fs::create_dir_all(w.project.join(".git").join("objects")).unwrap();
+    std::fs::write(w.project.join(".git").join("index"), "x").unwrap();
+    let long_ago = SystemTime::now() - Duration::from_secs(86_400);
+    for f in ["README.md", "src/old.rs", "src/lib/keep.rs"] {
+        age(&w.put(f, 10), long_ago);
+    }
+    w.put("src/changed.rs", 20);
+    w.put("src/lib/new.rs", 30);
+    w.put("node_modules/x/index.js", 5);
+    let started = Facts { started: Some(SystemTime::now() - Duration::from_secs(60)), ..Default::default() };
+    // From a folder inside the repository: reset --hard reaches all of it.
+    let f = w.look_with("Bash", "git -C src reset --hard", &started, LIMITS);
+    assert_eq!(names(&f), vec!["changed.rs", "new.rs"]);
+    assert!(f.scope.git && f.scope.can_undo() && !f.scope.asks());
+    assert_eq!(f.scope.line().unwrap(), "It throws away work git has not committed. 2 files (50 bytes) changed since this session started in this project (node_modules is left out: a command can rebuild it): AgentWarden saves them first, so Undo can put them back. Changes from before this session that were never committed cannot be saved.");
+    // `clean` and `checkout .` reach the folder they run in.
+    assert_eq!(names(&w.look_with("Bash", "cd src/lib && git clean -fd", &started, LIMITS)), vec!["new.rs"]);
+    assert_eq!(names(&w.look_with("Bash", "git checkout .", &started, LIMITS)), vec!["changed.rs", "new.rs"]);
+    // A file named on its own loses its changes whenever they were made.
+    assert_eq!(names(&w.look_with("Bash", "git checkout -- README.md", &started, LIMITS)), vec!["readme.md"]);
+    // Nothing changed since the start: said plainly.
+    let calm = Facts { started: Some(SystemTime::now() + Duration::from_secs(60)), ..Default::default() };
+    let f = w.look_with("Bash", "git reset --hard", &calm, LIMITS);
+    assert!(f.save.is_empty() && f.scope.line().unwrap().contains("No file here changed since this session started"));
+    // A big repository is not a reason to ask about every checkout.
+    let f = w.look_with("Bash", "git reset --hard", &started, Limits { entries: 3, ..LIMITS });
+    assert!(f.scope.stopped.is_some() && !f.scope.asks());
+}
+
+#[test]
+fn only_deletes_the_rules_found_are_looked_at() {
+    use warden_core::event::Severity;
+    use warden_core::guard::{Assessment, Category, Finding, Rule};
+    let shell = |c: &str| Action { kind: ActionKind::Shell { command: c.into() }, ..Default::default() };
+    let found = |rule, category| Assessment { rule, findings: vec![Finding { category, severity: Severity::Low, what: "x".into(), target: "x".into() }] };
+    assert!(wanted(&shell("rm x"), &found(Rule::Allow, Category::Delete)));
+    assert!(!wanted(&shell("rm x"), &found(Rule::Block, Category::Delete)), "what is blocked runs nowhere");
+    assert!(!wanted(&shell("curl x"), &found(Rule::Ask, Category::Upload)));
+    assert!(!wanted(&Action { kind: ActionKind::Write { paths: vec!["a".into()] }, ..Default::default() }, &found(Rule::Allow, Category::Delete)));
+}

@@ -231,9 +231,13 @@ impl Scope {
     /// One plain sentence or two for the question; None when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         let mut out = vec![];
-        let amount = {
-            let lead = if self.stopped.is_some() { "at least " } else if self.at_most { "up to " } else { "" };
-            format!("{lead}{}", count_and_size(self.files, self.bytes))
+        let amount = match self.files {
+            // Only what could not be looked at (a network share, a folder where counting stopped at once).
+            0 if !self.git => "files".to_string(),
+            _ => {
+                let lead = if self.stopped.is_some() { "at least " } else if self.at_most { "up to " } else { "" };
+                format!("{lead}{}", count_and_size(self.files, self.bytes))
+            }
         };
         let place = if self.place.is_empty() { String::new() } else { format!(" {}", self.place) };
         let left_out = match self.rebuilt.len() {
@@ -337,7 +341,7 @@ pub fn count_and_size(files: u64, bytes: u64) -> String {
 fn duration(ms: u64) -> String {
     match ms {
         1000 => "1 second".into(),
-        ms if ms % 1000 == 0 => format!("{} seconds", ms / 1000),
+        ms if ms >= 1000 && ms % 1000 == 0 => format!("{} seconds", ms / 1000),
         ms => format!("{ms} ms"),
     }
 }

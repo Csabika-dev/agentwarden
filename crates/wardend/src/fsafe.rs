@@ -189,6 +189,49 @@ pub fn children(dir: &Path, limit: usize) -> Vec<(PathBuf, bool)> {
         .collect()
 }
 
+/// What one entry on disk is, seen without following it or opening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A plain file: its size and time of change (nanoseconds since 1970).
+    File { size: u64, mtime: u64 },
+    Folder,
+    /// A link or junction: never followed.
+    Link,
+    /// A cloud placeholder: what it holds is not on this disk.
+    Elsewhere,
+    /// Anything else (a device, a pipe).
+    Other,
+}
+
+fn kind_of(md: &std::fs::Metadata) -> Kind {
+    let mtime = || md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    if attributes(md) & NOT_ON_THIS_DISK != 0 {
+        Kind::Elsewhere
+    } else if md.file_type().is_symlink() || (md.is_dir() && is_link(md)) {
+        Kind::Link
+    } else if md.is_dir() {
+        Kind::Folder
+    } else if md.is_file() {
+        // A file that is a reparse point but not a link (a synced cloud file that is on this
+        // disk): its content is here and reading it reads that.
+        Kind::File { size: md.len(), mtime: mtime() }
+    } else {
+        Kind::Other
+    }
+}
+
+/// Everything directly inside `dir` with its [`Kind`], at most `limit` entries; nothing is
+/// followed or opened. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
+pub fn entries(dir: &Path, limit: usize) -> Vec<(PathBuf, Kind)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten().take(limit).filter_map(|e| Some((e.path(), kind_of(&e.metadata().ok()?)))).collect()
+}
+
+/// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`entries`]. None: not there.
+pub fn entry(path: &Path) -> Option<Kind> {
+    std::fs::symlink_metadata(path).ok().map(|md| kind_of(&md))
+}
+
 /// Reads a plain file of at most `max` bytes without following a link. None for anything
 /// else: missing, a link, a cloud placeholder, a folder, too big. The folder the file is in
 /// must come from [`plain_dir`] or [`children`].
