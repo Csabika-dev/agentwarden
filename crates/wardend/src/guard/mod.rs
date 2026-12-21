@@ -87,6 +87,10 @@ pub fn is_paused(app: &AppRef, tool: &str) -> bool {
 /// The port this daemon listens on (0 until [`start`] ran, as in unit tests).
 static PORT: AtomicU16 = AtomicU16::new(0);
 
+pub fn own_port() -> u16 {
+    PORT.load(Ordering::Relaxed)
+}
+
 /// The name of the small file next to warden-guard.exe.
 const HOOK_FILE: &str = "warden-guard.json";
 

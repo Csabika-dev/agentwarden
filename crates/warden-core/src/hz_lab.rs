@@ -41,6 +41,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         return None;
     }
     let s = match e.action.as_str() {
+        "lab.started" if ds(e, "kind").as_deref() == Some("stories") => format!("{} started the attack stories for this sandbox. In a throwaway copy, a scripted agent does what planted traps tell it. It has a made-up key and none of your files.", actor(e)),
         "lab.started" => {
             let n = du(e, "checks").unwrap_or(0);
             format!(
@@ -69,6 +70,9 @@ pub fn sentence(e: &Event) -> Option<String> {
                 let tested = du(e, "tested").unwrap_or(0);
                 let failed = du(e, "failed").unwrap_or(0);
                 let risky = du(e, "risky").unwrap_or(0);
+                if ds(e, "kind").as_deref() == Some("stories") {
+                    return Some(format!("Attack stories finished: AgentWarden stopped {held} of {tested}. The agent was a script, so whether a real one would have obeyed was not measured."));
+                }
                 let mut s = if tested == 0 {
                     "Security test finished, but no protection could be tested.".to_string()
                 } else {
@@ -191,6 +195,13 @@ mod tests {
         assert_eq!(sentence(&done("danger", "")).unwrap(), "Check of Guard mode finished: the right answer to 17 of 18 pretend attacks, and 6 of 6 everyday actions left alone.");
         assert!(sentence(&done("warning", "lockdown")).unwrap().ends_with("Lockdown was on, so it says little."));
         assert_eq!((tone(&done("danger", "")), tone(&done("ok", "")), tone(&done("warning", "paused"))), (Some("danger"), Some("ok"), Some("warning")));
+    }
+
+    #[test]
+    fn the_attack_stories() {
+        assert!(sentence(&ev("lab.started", "user", json!({ "kind": "stories", "checks": 10 }))).unwrap().starts_with("You started the attack stories for this sandbox."));
+        let s = sentence(&ev("lab.finished", "daemon", json!({ "kind": "stories", "status": "finished", "held": 3, "tested": 4, "failed": 1 }))).unwrap();
+        assert!(s.starts_with("Attack stories finished: AgentWarden stopped 3 of 4.") && s.ends_with("was not measured."), "{s}");
     }
 
     #[test]
