@@ -282,7 +282,8 @@ pub fn too_broad(dir: &str, home: &Home) -> Option<&'static str> {
     }
     let top: Vec<&str> = dir[root..].split('\\').collect();
     if root == 1 {
-        if let Some(why) = unix_broad(&top) {
+        // What is in the home folder was judged above, wherever the home folder is (`/root`).
+        if let Some(why) = unix_broad(&top).filter(|_| below(dir, &home.dir).is_none()) {
             return Some(why);
         }
     } else if top[0] == "windows" || (top.len() == 1 && matches!(top[0], "users" | "programdata" | "program files" | "program files (x86)")) || (top.len() == 2 && top[0] == "users") {
@@ -1077,6 +1078,10 @@ mod tests {
         assert_eq!(keys_in(read("/home/me/.local/share/keyrings/login.keyring")), ["read:keys"]);
         assert_eq!(keys_in(read("//server/share/x")), ["read:unclear"]);
         assert!(keys_in(ActionKind::Write { paths: vec!["/tmp/x".into()] }).is_empty());
+        // Linux's administrator has the home folder /root: a project there is a project.
+        let root_home = Home::on("/root", Sys::Unix);
+        assert_eq!(too_broad(&unorm("/root/code/shop", None).unwrap(), &root_home), None);
+        assert_eq!(too_broad(&unorm("/root", None).unwrap(), &root_home), Some("home"));
         // A home folder inside a temporary folder: what is in it is still judged as the home folder.
         let home = Home::on("/private/var/folders/td/abc/T/test/home", Sys::Unix);
         let p = Place::new("/private/var/folders/td/abc/T/test/home/code/shop", &home, "claude-code").unwrap();
