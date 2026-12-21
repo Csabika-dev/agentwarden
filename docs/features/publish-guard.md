@@ -1,0 +1,125 @@
+# Publish guard: one question before a project leaves this PC
+
+## What it does
+
+Some steps of an AI tool cannot be taken back once they have happened outside this PC. Before a protected
+AI tool runs one of them, AgentWarden asks you once:
+
+- **Sending the project's code somewhere new**: a `git push` to an address, or to a remote, that was not
+  one of the project's destinations when the session started; pointing a remote somewhere else
+  (`git remote add`, `git remote set-url`, `git config remote.origin.url …`, `url.….insteadOf`); a push
+  with git settings written into the command itself (`git -c remote.origin.url=… push`), or from another
+  folder (`git -C ../other push`); an address with a password or key in it.
+- **A forced push, or a deleted remote branch**: `git push --force`, `git push origin +main`,
+  `git push origin --delete x`, `git push origin :x`, `--mirror`, `--prune`.
+- **Making something public**: `gh repo create --public`, `gh repo edit --visibility public`,
+  `gh gist create` (a public gist, or a secret one that anyone with its link can open).
+- **Publishing a package, image or release**: `npm publish` (also pnpm, yarn, bun), `cargo publish`,
+  `twine upload`, `uv`/`poetry`/`flit`/`hatch publish`, `gem push`, `dotnet nuget push`, `vsce publish`,
+  `docker push`, `docker buildx build --push`, `gh release create`. A `--dry-run` publishes nothing and
+  stays quiet.
+- **Copying to another machine or a bucket**: `scp` and `rsync` to `host:path`, `aws s3 cp/sync/mv` to
+  `s3://`, `gsutil` and `gcloud storage` to `gs://`, `rclone copy/sync/move` to a remote, `az storage blob
+  upload`.
+- **Deleting outside this PC**: `gh repo delete`, `gh release delete`, `npm unpublish`, `aws s3 rm`,
+  `aws s3 rb`, `aws s3 sync --delete`, `rsync --delete` to another machine, `terraform destroy` (and
+  `tofu`, `terragrunt`, `pulumi destroy`), `kubectl delete`, `helm uninstall`, `dropdb`, and `DROP`,
+  `TRUNCATE` or `FLUSHALL` given to `psql`, `mysql`, `sqlcmd`, `mongosh`, `redis-cli` or `sqlite3`.
+
+The question names the destination and ends with a fixed sentence that says what cannot be undone:
+
+> Claude Code wants to send this project's code to github.com/someone/shop. That was not one of this
+> project's destinations when the session started. Once it is sent, AgentWarden cannot take it back.
+
+> Claude Code wants to publish this package to npm. Once it is published, AgentWarden cannot take it back.
+
+Everyday work stays quiet: `git push` to the usual remote, `git pull`, `git fetch`, `npm install`,
+`npm test`, `cargo build`, `docker build`, `docker pull`, `terraform plan`, `kubectl get`, a copy *from*
+another machine, and a command that only mentions one of the steps above (`echo "git push --force"`,
+`grep "npm publish" docs`).
+
+The rule is the same in every profile: these steps ask. A step that your profile already refuses stays
+refused; the publish guard never lets through what another rule stops.
+
+## Where the known destinations come from
+
+1. **The project's remotes when the session started.** As a session starts, AgentWarden reads the
+   repository's `.git/config` (for a worktree, the shared one its `.git` file points to). It reads the file
+   itself; it never runs git, because a repository's settings can make git run programs. It reads only a
+   plain file on this PC (no link, nothing on a network drive, at most 256 KB), at most 8 folders above the
+   session's folder, and never your home folder, a drive or Documents.
+2. **Only from a file the session did not change.** If the file was changed after the session started (for
+   example when AgentWarden restarted in the middle of a session), its remotes are not used and every push
+   asks. When the session itself writes the file (with a file tool or a command such as
+   `echo … >> .git/config`), or points a remote somewhere with a command, what it changed is never a known
+   destination: the next push there asks. After each step AgentWarden also looks at whether the file
+   changed and takes in where its remotes lead now; that can only add questions.
+3. **Destinations you said yes to.** When you say yes to a question about a new address, that address is
+   known for this project from then on, also in later sessions. **Settings → Where your projects are sent**
+   lists them per project; **Ask again** forgets one. A yes to a forced push, a publish or a delete covers
+   that one action in that session only.
+
+Each session starts with the file as it is then. A remote that an earlier session added counts from the next
+session on, like one you added yourself.
+
+## How the question is asked
+
+The publish guard is one of the advisers of Guard mode: its reason is added to the one question Guard mode
+asks about the action, together with the fixed rules and the other advisers. A publish that is also outside
+the task's plan ("Fix the typo in the README", then `npm publish`) gets **one** question with both
+reasons, never two. In Claude Code the question appears in Claude Code's own permission prompt; in
+bypass mode and in the other tools it appears on the dashboard.
+
+## Claude Code in a sandbox
+
+Claude Code inside an AgentWarden sandbox sends each command to AgentWarden before it runs. The same check
+runs there: a command with one of the steps above waits for your approval, even where the sandbox's tool
+settings would allow the command, and the approval starts with the same sentence. The known destinations
+are the project folder's remotes when the sandbox was created, plus the addresses you said yes to for the
+project. "Always" is not offered for these approvals.
+
+**Other programs in a sandbox** (a command-line agent such as Codex or aider, or a script) are not checked
+this way: AgentWarden does not see their commands. They are only limited by the sandbox's network rules,
+which decide which sites they can reach at all.
+
+## Honest limits
+
+- **Only the commands an AI tool reports** before it runs them are checked. A script, a build step or a
+  program that pushes, uploads or deploys by itself (`npm run deploy`, `make release`, a Python script that
+  calls an API) is not recognised. An MCP server that publishes is the MCP guard's matter.
+- Addresses are compared by their text, in one spelling (lower case, without `https://`, user name, port
+  or `.git`). An SSH host alias from `~/.ssh/config` is compared by its name, not by where it leads.
+  A local folder written differently (relative instead of absolute) asks.
+- A remote that an earlier session added without a question (through a script, for example) is one of the
+  project's destinations in the next session: AgentWarden compares with the file as the session finds it.
+- Git settings outside the project (your own `~/.gitconfig`, `include` files) are not read. A rewrite rule
+  there (`insteadOf`) can send a push to the usual remote somewhere else without a question.
+- A yes cannot be taken back once the step has run: AgentWarden cannot unsend code, unpublish a package or
+  restore what was deleted outside this PC. "Ask again" only means the next time asks.
+- The list of commands is fixed. A deploy tool that is not on it (a cloud provider's own command line, for
+  example) is not recognised.
+- The first command of a session may come before AgentWarden has read the settings (that takes
+  milliseconds): a push then waits up to 1.5 seconds for the read, and asks if it is still not done.
+
+## What is recorded
+
+- `guard.check` (Guard mode's own record of the action) lists the publish guard among the reasons:
+  `advice: [{source: "publish", key: "dest:github.com/someone/shop"}]`.
+- `publish.learned` when a yes makes an address known: the project folder, `destination`, `from`
+  (`guard` or `sandbox`).
+- `publish.forgotten` when you choose **Ask again** on the Settings page.
+
+Only addresses in the spelling above are recorded (never a password from an address), and the names of
+the steps; no text of the AI tool's.
+
+## For developers
+
+- Rules: `warden_core::publish` (pure): `steps(command, tool)` reads a command line through Guard mode's
+  own reader (`guard::command_words`: Bash, PowerShell, cmd, chains, quoting, `cmd /c`, `powershell
+  -Command` and `-EncodedCommand`, `bash -c`, `$(…)`) and lists the steps; `concerns(steps, known, tool,
+  changes)` compares them with the known destinations and writes the sentences. The table test has more
+  quiet everyday commands than risky ones, for all three shells.
+- Adviser and storage: `wardend/src/publish.rs` (adviser `publish`, floor `Ask`), `<data>/publish/known.json`
+  (at most 200 projects with 50 destinations each; the least recently used goes first).
+- API (signed-in person only): `GET /api/publish`, `POST /api/publish/forget {project, address?}`.
+- Sandbox: one marked block in `agents.rs` (`pre_tool_use`) calls `publish::in_sandbox`.
