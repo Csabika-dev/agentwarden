@@ -1,0 +1,128 @@
+# Keys and passwords (credential protection)
+
+Keys often lie in plain text: in a `.env` file, a settings file, a script. An AI tool that works
+in the project reads them like any other text, and what it reads goes to its AI service.
+AgentWarden does three things about that. All of it happens on this PC, on the **Keys** page:
+
+1. **Looks for keys in a project**, when you ask.
+2. **Notes which AI tool or sandboxed agent got which key**, and lists the keys to replace.
+3. **Hides keys from Claude Code**: the AI gets a note where the key was.
+
+The value of a key is never kept, shown or recorded, nor a part of it. AgentWarden keeps the kind
+("GitHub token"), the file and line, and a **fingerprint**: 10 hex digits of a hash that is salted
+with a random number of this installation (`vault\salt.json`). The same key has the same
+fingerprint everywhere on this PC, so you can see that two files hold the same one.
+
+## Which keys it knows
+
+| Level | Kinds | Used for |
+|---|---|---|
+| **Sure**: a format only one provider uses | private keys (PEM, OpenSSH, PGP, age), Anthropic, OpenAI-style, AWS (id and secret), GitHub, GitLab, Slack (token, webhook), Google (API key, client secret), Stripe live, npm, PyPI, Hugging Face, SendGrid, DigitalOcean, Azure storage, signed sign-in tokens (JWT) | searching, noting, warning, hiding |
+| **Likely**: a guess from the surroundings | `API_TOKEN=…` and similar with a random-looking value, bearer tokens, a password in a connection address, Twilio | searching and noting only |
+
+Likely ones are never replaced in what an AI tool reads: a wrong guess there would break its work.
+Left out on purpose: hashes, UUIDs, lock files, public keys and certificates, test keys,
+placeholders (`your_key_here`), provider examples, private keys that are protected by a password.
+
+This list is separate from the one the AI gateway and the sandbox use to take secrets out of
+messages. What those match has not changed (`gateway::redact`).
+
+## The search
+
+Type a project folder, or choose one your AI tools used, and press **Look for keys**. It only reads.
+It never runs by itself, and it does not look in your whole home folder or a whole disk.
+
+| Limit | Value |
+|---|---|
+| Files | 20,000 |
+| One file | 2 MB (bigger ones are counted, not read) |
+| All files together | 1 GB |
+| Time | 60 seconds |
+| Entries in one folder, depth | 20,000, 40 levels |
+| Places listed | 500 (the rest are counted) |
+
+When it reaches a limit it stops and the page says that not everything was looked at. The page also
+names what it left out: links and junctions, files that a cloud service keeps elsewhere (opening
+them would download them), files that are not text, and folders with packages, build results or
+history (`node_modules`, `target`, `dist`, `.git` except its `config`, and so on). A key that is
+only in the project's Git history is therefore **not** found.
+
+## The record: keys your AI tools have seen
+
+- **Your AI tools (Guard mode):** every tool result that the tool reports to AgentWarden.
+- **Sandboxes:** what sandboxed Claude Code's tools return. The agent has the key then; the gateway
+  still takes the formats it knows out of what goes to the AI.
+
+A key is recorded once per session (`vault.key_seen`), and again if one that was hidden before is
+read after all. The incident report of the session lists it under the keys to replace, with where it
+was and how to replace it. When you have replaced a key, press **I replaced it**: AgentWarden takes
+your word for that and cannot check it.
+
+The list holds the newest 2,000 entries and at most 100 different keys per session; the longest
+unseen are dropped first, and the page says how many.
+
+**Decoy keys** ([decoy-keys.md](decoy-keys.md)) are never listed, found by the search or hidden, also
+when their text is cut, wrapped or encoded: they must still fire when an agent uses one. **Test lab**
+sandboxes hold fake keys on purpose and are left out.
+
+**The audit log** is permanent, so every record passes one more check on its way in: a key this part
+knows by its format, sure or likely, becomes `[hidden]`, whatever part wrote the record.
+
+## Hiding keys from Claude Code
+
+Claude Code lets a hook replace what a tool returned. AgentWarden puts a note where a sure key was:
+
+```
+github = [hidden by AgentWarden: GitHub token, key 3f91c0a27b]
+```
+
+- Your files are not changed, and programs that Claude Code starts still read the real key.
+- Edits next to a hidden key work as usual. If Claude Code tries to write the note itself into a file
+  or a command, AgentWarden refuses that, because the real key would be lost.
+- **Stop hiding keys** on the page turns it off; keys are then still noted.
+
+For the other AI tools AgentWarden notes the key and tells the AI once, in one sentence, not to pass
+it on. An AI may ignore that.
+
+## What this cannot do
+
+- A key in a format that is not listed, a short password, or a key that is encoded, encrypted or cut
+  into pieces is not found. Nothing found does not mean there is nothing.
+- It sees what a tool reports through its hook. It does not see what a program reads by itself, a file
+  you attach to a request yourself, or anything read before AgentWarden was set up.
+- **A failed command's output cannot be replaced** in Claude Code. The AI reads it; the key is noted as
+  read and the AI is told not to pass it on.
+- When AgentWarden is not running, answers too late or is paused, nothing is hidden.
+- Hiding keeps a key from the AI, not from Claude Code itself: the program received the output and may
+  keep it in its own files on this PC. That is why hidden keys are listed for replacement too.
+- Guard mode is a check the AI tool asks for, not a wall (see [guard.md](guard.md)).
+- The copies AgentWarden saves before an AI tool changes a file (for **Undo**) hold the file as it was,
+  keys included. They are in AgentWarden's data folder.
+- **In a sandbox** the agent never holds your AI provider key: it gets a stand-in (`aw-sbx-…`) that works
+  only through AgentWarden's gateway and ends with the sandbox. Keys inside a project folder you gave
+  the sandbox can be read by the agent.
+- Not built: handing out short-lived keys, a store for your own keys, a search of your home folder or
+  your command history.
+
+## For developers
+
+| Piece | Where |
+|---|---|
+| Detector (pure) | `crates/warden-core/src/secretscan.rs` |
+| Sentences of the `vault.*` records | `crates/warden-core/src/hz_vault.rs` |
+| Record, hiding, routes | `crates/wardend/src/vault.rs` |
+| Search | `crates/wardend/src/vault/scan.rs` |
+| Page | `crates/wardend/static/ui-vault.js` |
+
+Files in `<data>\vault\`: `salt.json`, `settings.json` (damaged: hiding is on), `seen.json`,
+`scan.json` (the last search only).
+
+| Route | |
+|---|---|
+| `GET /api/vault` | settings, known projects, last search, running search, keys, limits |
+| `POST /api/vault/scan` `{folder}` | starts a search; 400 with a sentence when the folder is refused, 409 while one runs |
+| `PUT /api/vault/settings` `{hide}` | hiding on or off |
+| `PUT /api/vault/keys/<fingerprint>` `{replaced}` | the person replaced this key, or takes that back |
+
+Tests: `cargo test -p warden-core secretscan`, `cargo test -p wardend vault`, section 19 of
+`tests/guard-e2e.mjs` (the real Claude Code), and the Keys page in `tests/ui-pages-check.mjs`.
