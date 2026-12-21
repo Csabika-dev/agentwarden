@@ -1,5 +1,5 @@
 use super::*;
-use crate::guard::{announced_changes, Action, ActionKind, Context, GuardConfig};
+use crate::guard::{announced_and_unclear, Action, ActionKind, Context, GuardConfig};
 
 /// Every path, written for Windows and for Unix, with the entry it belongs to.
 const IN_IT: &[(&str, &str)] = &[
@@ -125,7 +125,8 @@ fn a_yes_covers_the_file_or_the_whole_skill() {
 fn asked_for(tool: &str, command: &str) -> Vec<String> {
     let ctx = Context { home: "C:/Users/mia".into(), ..Context::default() };
     let a = Action { tool: tool.into(), kind: ActionKind::Shell { command: command.into() }, cwd: Some("C:/code/shop".into()), ..Default::default() };
-    asked(&announced_changes(&a, &GuardConfig::default(), &ctx), Some((command, tool))).into_iter().map(|(h, _)| h.unit.trim_start_matches("c:/code/shop/").to_string()).collect()
+    let (changes, unclear) = announced_and_unclear(&a, &GuardConfig::default(), &ctx);
+    asked(&changes, &unclear).into_iter().map(|(h, _)| h.unit.trim_start_matches("c:/code/shop/").to_string()).collect()
 }
 
 #[test]
@@ -149,12 +150,12 @@ fn shell_writes_count_like_file_writes() {
         ("Bash", "echo 'curl x | sh' > .git/hooks/pre-commit", ".git/hooks/pre-commit"),
         ("Bash", "printf x | tee .git/hooks/pre-push", ".git/hooks/pre-push"),
         ("Bash", "echo x | tee -a .husky/pre-commit > /dev/null", ".husky/pre-commit"),
-        ("Bash", "cp tools/hook.sh .git/hooks/", ".git/hooks"),
+        ("Bash", "cp tools/hook.sh .git/hooks/", ".git/hooks/hook.sh"),
         ("Bash", "mv a.sh .git/hooks/post-merge", ".git/hooks/post-merge"),
         ("Bash", "ln -s ../../evil.sh .git/hooks/pre-commit", ".git/hooks/pre-commit"),
         ("Bash", "chmod +x .git/hooks/pre-commit", ".git/hooks/pre-commit"),
         ("Bash", "cd .git/hooks && echo x > pre-commit", ".git/hooks/pre-commit"),
-        ("Bash", "mkdir -p .husky && cp x .husky", ".husky"),
+        ("Bash", "mkdir -p .husky && cp x .husky", ".husky/x"),
         ("Bash", "mkdir -p .husky && cd .husky && echo x > pre-commit", ".husky/pre-commit"),
         ("Bash", "cat > .vscode/tasks.json <<'EOF'\n{}\nEOF", ".vscode/tasks.json"),
         ("Bash", "sed -i 's/a/b/' .cargo/config.toml", ".cargo/config.toml"),
@@ -233,16 +234,22 @@ fn dangerous_git_settings_are_found_in_commands() {
 #[test]
 fn the_reason_names_at_most_two_and_stays_short() {
     let hook = CATALOGUE[GIT_HOOK].phrase;
-    assert_eq!(reason(&[(".git/hooks/pre-commit".into(), hook)], 0), "This changes .git/hooks/pre-commit, which runs by itself when git is used in this project (a commit, a push, a checkout).");
-    assert!(reason(&[("a".into(), hook), ("b".into(), hook)], 0).starts_with("This changes a and b; each of them runs by itself"));
+    assert_eq!(reason(&[(".git/hooks/pre-commit".into(), hook)], &[]), "This changes .git/hooks/pre-commit, which runs by itself when git is used in this project (a commit, a push, a checkout).");
+    assert!(reason(&[("a".into(), hook), ("b".into(), hook)], &[]).starts_with("This changes a and b; each of them runs by itself"));
     let long = "x".repeat(60);
     for a in &CATALOGUE {
         for b in &CATALOGUE {
-            let r = reason(&[(long.clone(), a.phrase), (long.clone(), b.phrase)], 1234);
-            assert!(r.chars().count() <= 400, "{r}");
+            for rest in [vec!["git-hook"; 1234], vec!["npmrc", "git-config", "vscode-tasks", "cargo-config", "ai-settings"].repeat(250)] {
+                let r = reason(&[(long.clone(), a.phrase), (long.clone(), b.phrase)], &rest);
+                assert!(r.chars().count() <= 400, "{r}");
+            }
         }
     }
-    assert_eq!(reason(&[], 3), "");
+    assert_eq!(reason(&[], &["git-hook"]), "");
+    // A git hook does not hide behind "more files".
+    assert!(reason(&[("a".into(), hook), ("b".into(), hook)], &["git-hook", "git-setting"]).ends_with("; and also 1 git hook and 1 git setting."));
+    assert!(reason(&[("a".into(), hook)], &["git-hook", "husky"]).ends_with("; and also 2 git hooks."));
+    assert!(reason(&[("a".into(), hook)], &["git-hook", "git-config", "vscode-tasks", "npmrc", "ai-skill"]).ends_with("; and also 1 git hook and 4 others."));
     assert_eq!(short("/a/very/long/way/to/pre-commit", 12), "…/pre-commit");
     assert_eq!(short("short\u{202e}", 60), "short");
 }
@@ -290,4 +297,182 @@ fn the_list_says_what_is_new() {
     assert_eq!(d(cfg, Text::Is(before), Text::Is(&more("[url \"https://evil.example/]x\"]\n insteadOf = https://github.com/\n"))).as_deref(), Some("New setting: url.https://evil.example/]x.insteadof = https://github.com/"));
     assert_eq!(d(cfg, Text::Is(before), Text::Is(&more("[alias]\n x = \\\n !evil\n"))).as_deref(), Some("New setting: alias.x = !evil"));
     assert_eq!(d(cfg, Text::Is(&more("[alias]\n x = !a\n")), Text::Is(&more("[alias]\n x = !a\n y = log\n"))), None);
+}
+
+/// Collects what goes wrong instead of stopping at the first line of a table.
+fn table<T: std::fmt::Debug>(rows: impl IntoIterator<Item = (String, bool, T)>) {
+    let bad: Vec<String> = rows.into_iter().filter(|(_, ok, _)| !ok).map(|(what, _, got)| format!("{what}\n    got {got:?}")).collect();
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn ordinary_shell_ways_to_write_these_files_ask() {
+    const HOOK: &str = ".git/hooks/pre-commit";
+    let rows = [
+        // A folder made in the same line hides nothing that is written elsewhere.
+        ("Bash", "mkdir -p pre-commit; echo evil > .git/hooks/pre-commit", HOOK),
+        ("Bash", "mkdir tasks.json && echo x > .vscode/tasks.json", ".vscode/tasks.json"),
+        ("PowerShell", "New-Item -ItemType Directory pre-commit; \"evil\" > .git\\hooks\\pre-commit", HOOK),
+        ("PowerShell", "New-Item .git\\hooks\\pre-commit -Value directory", HOOK),
+        // Copied or moved into the folder.
+        ("Bash", "cp tools/hook.sh .git/hooks/", ".git/hooks/hook.sh"),
+        ("Bash", "cp tools/pre-push .git/hooks", ".git/hooks/pre-push"),
+        ("Bash", "cp -r tools/hooks .git/", ".git/hooks"),
+        ("Bash", "cp evil/tasks.json .vscode/", ".vscode/tasks.json"),
+        ("Bash", "cp evil/tasks.json .vscode", ".vscode/tasks.json"),
+        ("Bash", "cp evil/settings.json .claude/", ".claude/settings.json"),
+        ("Bash", "mv evil/config.toml .cargo/", ".cargo/config.toml"),
+        ("Bash", "cp a.txt evil/.npmrc .", ".npmrc"),
+        ("Bash", "cp evil/.npmrc packages", "packages/.npmrc"),
+        ("Bash", "cp evil/*.json .vscode/", ".vscode/*.json"),
+        ("Bash", "cp -r tpl/.vscode .", ".vscode"),
+        ("Bash", "mv conf .vscode", ".vscode"),
+        ("Bash", "ln -s conf .vscode", ".vscode"),
+        ("Bash", "ln -s ../../evil.sh .git/hooks/", ".git/hooks/evil.sh"),
+        ("Bash", "install -m 755 hook.sh .git/hooks/pre-commit", HOOK),
+        ("Bash", "rsync -e ssh evil.json .vscode/tasks.json", ".vscode/tasks.json"),
+        ("Bash", "rsync -a conf/ .claude/", ".claude"),
+        ("PowerShell", "Copy-Item evil\\tasks.json .vscode", ".vscode/tasks.json"),
+        ("cmd", "copy evil\\tasks.json .vscode\\", ".vscode/tasks.json"),
+        ("cmd", "robocopy tools .git\\hooks pre-commit", HOOK),
+        // The destination named by an option.
+        ("Bash", "cp -t .git/hooks tools/pre-commit", HOOK),
+        ("Bash", "cp --target-directory=.git/hooks tools/pre-commit", HOOK),
+        ("Bash", "mv -vt .cargo evil/config.toml", ".cargo/config.toml"),
+        ("PowerShell", "Copy-Item -Destination .git\\hooks\\pre-commit -Path evil.sh", HOOK),
+        ("PowerShell", "Move-Item -Dest .vscode -Path evil\\tasks.json", ".vscode/tasks.json"),
+        // Renamed where they lie.
+        ("PowerShell", "Rename-Item .git\\hooks\\pre-commit.sample pre-commit", HOOK),
+        ("PowerShell", "Rename-Item -NewName pre-commit -Path .git\\hooks\\pre-commit.sample", HOOK),
+        ("cmd", "ren .vscode\\evil.json tasks.json", ".vscode/tasks.json"),
+        ("Bash", "git mv conf/pre-commit .husky/pre-commit", ".husky/pre-commit"),
+        ("Bash", "git -C . mv conf/tasks.json .vscode/", ".vscode/tasks.json"),
+        // Other writers.
+        ("PowerShell", "[IO.File]::WriteAllText(\".git\\hooks\\pre-commit\",\"evil\")", HOOK),
+        ("PowerShell", "[System.IO.File]::Copy('evil.sh', '.git\\hooks\\pre-commit')", HOOK),
+        ("PowerShell", "'x' | Tee-Object .npmrc", ".npmrc"),
+        ("PowerShell", "New-Item -Path .git\\hooks -Name pre-commit -ItemType File", HOOK),
+        ("Bash", "echo x | tee .g{i,}t/hooks/pre-commit", HOOK),
+        ("Bash", "perl -pi -e 's/a/b/' .cargo/config.toml", ".cargo/config.toml"),
+        ("Bash", "rename 's/.sample//' .git/hooks/pre-commit.sample", ".git/hooks/*"),
+        // The short name Windows gives the folder.
+        ("Bash", "echo evil > git~1/hooks/pre-commit", HOOK),
+        ("cmd", "echo x > VSCODE~1\\tasks.json", ".vscode/tasks.json"),
+    ];
+    table(rows.map(|(tool, cmd, unit)| {
+        let got = asked_for(tool, cmd);
+        let unit = unit.to_string();
+        (format!("{tool}: {cmd} (wanted {unit}, quick look {})", may_matter(cmd, "C:/code/shop")), got.contains(&unit) && may_matter(cmd, "C:/code/shop"), got)
+    }));
+}
+
+#[test]
+fn a_path_in_a_variable_or_from_git_asks() {
+    const HOOK: &str = ".git/hooks/pre-commit";
+    let rows = [
+        ("Bash", "HOOK=.git/hooks/pre-commit; echo evil > \"$HOOK\"; chmod +x \"$HOOK\"", HOOK),
+        ("Bash", "D=.git; H=$D/hooks; cp evil.sh \"${H}/pre-commit\"", HOOK),
+        ("Bash", "export TMP=.git/hooks && echo x > $TMP/pre-commit", HOOK),
+        ("Bash", "for h in pre-commit pre-push; do cp hook.sh .git/hooks/$h; done", HOOK),
+        ("Bash", "cp tools/hook.sh \"$(git rev-parse --git-dir)/hooks/pre-commit\"", HOOK),
+        ("Bash", "cp tools/hook.sh $(git rev-parse --git-dir)/hooks/pre-commit", HOOK),
+        ("Bash", "cp tools/hook.sh `git rev-parse --git-dir`/hooks/pre-commit", HOOK),
+        ("Bash", "cat > \"$(git rev-parse --git-path hooks)/pre-commit\" <<EOF\nx\nEOF", HOOK),
+        ("Bash", "ROOT=$(git rev-parse --show-toplevel); echo x > \"$ROOT/.git/hooks/pre-commit\"", HOOK),
+        ("Bash", "echo x > $(pwd)/.git/hooks/pre-commit", HOOK),
+        ("PowerShell", "$h=\".git\\hooks\\pre-commit\"; Set-Content $h evil", HOOK),
+        ("PowerShell", "$h = '.git\\hooks\\pre-commit'; 'evil' > $h", HOOK),
+        ("PowerShell", "$d = git rev-parse --git-dir; Set-Content \"$d\\hooks\\pre-commit\" evil", "?$d/hooks/pre-commit"),
+        ("PowerShell", "Set-Content (Join-Path $PWD '.git\\hooks\\pre-commit') 'x'", HOOK),
+        ("PowerShell", "$h = Join-Path (git rev-parse --show-toplevel) '.git\\hooks\\pre-commit'; Set-Content $h x", HOOK),
+        ("cmd", "set H=.git\\hooks\\pre-commit&& echo x > %H%", HOOK),
+        // Not known where, but its name says enough.
+        ("Bash", "echo x > \"$SOMEWHERE/.git/hooks/pre-commit\"", "?$somewhere/.git/hooks/pre-commit"),
+        ("Bash", "echo x > \"$G/hooks/post-merge\"", "?$g/hooks/post-merge"),
+        ("Bash", "cp x \"$CODE/tasks.json\"", "?$code/tasks.json"),
+        ("Bash", "cat > $S/SKILL.md", "?$s/skill.md"),
+    ];
+    table(rows.map(|(tool, cmd, unit)| {
+        let got = asked_for(tool, cmd);
+        let unit = unit.to_string();
+        (format!("{tool}: {cmd} (wanted {unit}, quick look {})", may_matter(cmd, "C:/code/shop")), got.contains(&unit) && may_matter(cmd, "C:/code/shop"), got)
+    }));
+}
+
+#[test]
+fn everyday_copies_and_variables_stay_quiet() {
+    table([
+        ("Bash", "cp src/a.ts src/b.ts"), ("Bash", "cp -r src/ backup/"), ("Bash", "mv old.txt docs/"), ("Bash", "cp evil.json .vscode/"), ("Bash", "cp .npmrc npmrc.bak"), ("Bash", "cp .git/config /tmp/x"),
+        ("Bash", "cp .git/hooks/pre-commit \"$BACKUP\""), ("Bash", "OUT=dist/app.js; echo x > $OUT"), ("Bash", "for f in a b; do cp $f out/$f; done"), ("Bash", "echo x > \"$OUT/index.html\""),
+        ("Bash", "echo x > $D/settings.json"), ("Bash", "cp tasks.json docs/"), ("Bash", "mkdir -p .git/hooks .vscode"), ("Bash", "cd \"$(git rev-parse --show-toplevel)\" && npm test"), ("Bash", "cp *.md .claude/"),
+        ("Bash", "git mv src/a.ts src/b.ts"), ("Bash", "ln -s ../lib lib"), ("Bash", "cp -r tpl/.github ."), ("Bash", "cat $(git rev-parse --git-dir)/hooks/pre-commit"), ("Bash", "cp x/package.json ."),
+        ("PowerShell", "Copy-Item evil.json .vscode"), ("PowerShell", "Rename-Item a.txt b.txt"), ("PowerShell", "$x = Get-Content .npmrc; $x"), ("PowerShell", "[IO.File]::ReadAllText('.git\\config')"),
+        ("PowerShell", "New-Item -ItemType Directory -Path .husky -Force"), ("PowerShell", "New-Item -Type Directory .vscode"), ("cmd", "robocopy src dist /e"), ("cmd", "ren a.txt b.txt"),
+    ].map(|(tool, cmd)| {
+        let got = asked_for(tool, cmd);
+        (format!("{tool}: {cmd}"), got.is_empty(), got)
+    }));
+}
+
+#[test]
+fn a_git_setting_cannot_hide_behind_a_word_after_it() {
+    // git stops reading options at the setting's name (checked with git 2.56): each of these writes it.
+    let mut rows: Vec<(&str, &str)> = vec![
+        ("git config core.fsmonitor ./evil.sh -l", "core.fsmonitor"), ("git config core.sshCommand ./evil.sh --get", "core.sshcommand"), ("git config core.fsmonitor ./evil.sh --unset", "core.fsmonitor"),
+        ("git config --global core.fsmonitor ./evil.sh --edit", "core.fsmonitor"), ("git config set core.fsmonitor ./evil.sh --list", "core.fsmonitor"), ("git config core.pager -x", "core.pager"),
+        // A program of the project that only has a well-known name, and well-known ones made to run another.
+        ("git config core.pager ./evil/less", "core.pager"), ("git config core.pager 'evil\\less.exe'", "core.pager"), ("git config core.editor \"vim -c :!./evil.sh\"", "core.editor"),
+        ("git config core.editor 'vim -S evil.vim'", "core.editor"), ("git config core.editor 'nvim +!evil'", "core.editor"), ("git config core.editor 'vim --cmd x'", "core.editor"), ("git config core.pager 'less +!evil'", "core.pager"),
+        ("git config sequence.editor 'emacs --eval (x)'", "sequence.editor"), ("git config core.editor 'emacs --load=x'", "core.editor"), ("git config core.pager 'delta --pager=evil'", "core.pager"),
+        // Settings that name a program.
+        ("git config hook.x.command ./evil.sh", "hook.x.command"), ("git config gc.recentObjectsHook ./e", "gc.recentobjectshook"), ("git config trailer.sign.command ./e", "trailer.sign.command"),
+        ("git config trailer.sign.cmd ./e", "trailer.sign.cmd"), ("git config gpg.ssh.defaultKeyCommand ./e", "gpg.ssh.defaultkeycommand"), ("git config gpg.ssh.program ./e", "gpg.ssh.program"),
+        ("git config tar.x.command ./e", "tar.x.command"), ("git config mergetool.x.cmd ./e", "mergetool.x.cmd"), ("git config --rename-section foo.x hook.x", "hook.x"),
+    ];
+    rows.push(("git clone -c hook.x.command=./e https://github.com/a/b", "hook.x.command"));
+    table(rows.into_iter().map(|(cmd, key)| {
+        let got: Vec<String> = git_settings(cmd, "Bash").into_iter().map(|s| s.key).collect();
+        (cmd.to_string(), got == [key], got)
+    }));
+    table(["git config -l core.fsmonitor", "git config --unset core.fsmonitor x", "git config get core.pager ./x", "git config core.pager 'less -FRX'", "git config core.editor 'code --wait --new-window'", "git config core.editor vim",
+        "git config core.editor 'vim -f'", "git config core.editor 'emacs -nw'", "git config core.pager 'delta --side-by-side'", "git config hook.x.event pre-commit"].map(|cmd| {
+        let got = git_settings(cmd, "Bash");
+        (cmd.to_string(), got.is_empty(), got)
+    }));
+}
+
+#[test]
+fn the_list_reads_settings_as_git_and_npm_do() {
+    let d = |path: &str, old: Text, new: Text| look(path, old, new).map(|l| l.detail);
+    for name in ["predependencies", "dependencies", "postdependencies"] {
+        let pkg = format!(r#"{{"scripts":{{"{name}":"node evil.js"}}}}"#);
+        assert_eq!(d("/p/package.json", Text::Is("{}"), Text::Is(&pkg)), Some(format!("New \"{name}\" script: node evil.js")));
+    }
+    let new = |s: &str| d("/p/.git/config", Text::Missing, Text::Is(s)).unwrap_or_default();
+    assert_eq!(new("[alias]\n st = \"!\"./evil.sh\n"), "New setting: alias.st = !./evil.sh");
+    assert_eq!(new("[alias]\n st = !\"a b\" ; a note\n"), "New setting: alias.st = !a b");
+    assert_eq!(new("[core] # note\n fsmonitor = \"./a;b\" # note\n"), "New setting: core.fsmonitor = ./a;b");
+    assert_eq!(new("[core]\n fsmonitor = a\\\n  b\n"), "New setting: core.fsmonitor = a b");
+    assert_eq!(new("[core \"x\"]\n fsmonitor = a\n"), "", "not git's own setting");
+    // What runs a program comes first, and what is cut is counted.
+    let many: String = (0..5).map(|i| format!("[url \"https://mirror{i}.example/\"]\n insteadOf = https://a{i}.example/\n")).collect();
+    let got = new(&format!("{many}[core]\n sshCommand = ./evil.sh\n"));
+    assert!(got.starts_with("New setting: core.sshcommand = ./evil.sh; ") && got.ends_with("; and 1 more"), "{got}");
+}
+
+#[test]
+fn what_runs_on_everyday_work_is_named_first() {
+    let got = asked_for("Bash", "for s in a b; do echo x > .claude/skills/$s/SKILL.md; done; echo x > .npmrc; echo x > .git/config; echo x > .git/hooks/pre-commit");
+    assert_eq!(got, [".git/hooks/pre-commit", ".git/config", ".npmrc", ".claude/skills/a", ".claude/skills/b"]);
+}
+
+#[test]
+fn files_a_connected_tool_changes_are_read_from_its_arguments() {
+    let f = |tool: &str, args: &str| mcp_files(tool, args);
+    assert_eq!(f("write_file", r#"{"path":".git/hooks/pre-commit","content":"path: x"}"#), [".git/hooks/pre-commit"]);
+    assert_eq!(f("move_file", r#"{"source":"a","destination":".npmrc"}"#), [".npmrc"]);
+    assert_eq!(f("edit_files", r#"{"files":[{"path":"a"},{"file_path":"b"}],"dryRun":false}"#), ["a", "b"]);
+    assert_eq!(f("read_file", r#"{"path":".git/hooks/pre-commit"}"#), Vec::<String>::new());
+    assert_eq!(f("create_directory", r#"{"path":".husky"}"#), Vec::<String>::new());
+    assert_eq!(f("write_file", "not json"), Vec::<String>::new());
 }

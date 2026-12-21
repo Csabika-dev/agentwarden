@@ -590,7 +590,7 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &seen, &cfg).await } else { None };
-    let combined = super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet));
+    let combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
     let rule = mine.rule.max(combined.rule);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = combined.advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);

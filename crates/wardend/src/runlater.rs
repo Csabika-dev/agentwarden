@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use warden_core::guard::{Action, ActionKind, Assessment, Rule};
+use warden_core::guard::{Action, ActionKind, Assessment, Context, GuardConfig, Rule};
 use warden_core::runlater as core;
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
@@ -33,8 +33,23 @@ const NAME: usize = 60;
 
 struct RunLater;
 
+thread_local! {
+    /// The action being checked right now as the tool reported it: set by Guard core around
+    /// its one call of `advise::advise`, which gets the names as they are on disk. A project
+    /// whose `.vscode` is a link to `conf` writes `conf/tasks.json` on disk.
+    static REPORTED: std::cell::RefCell<Option<Action>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (the advisers) with the action as the tool reported it.
+pub fn reported<T>(a: &Action, f: impl FnOnce() -> T) -> T {
+    REPORTED.with(|r| *r.borrow_mut() = Some(a.clone()));
+    let out = f();
+    REPORTED.with(|r| *r.borrow_mut() = None);
+    out
+}
+
 /// `path` as seen from the project, for the question.
-fn from_project(path: &str, bases: [Option<&Path>; 2]) -> String {
+fn from_project(path: &str, bases: [Option<&Path>; 3]) -> String {
     let p = path.replace('\\', "/");
     let low = p.to_lowercase();
     for b in bases.into_iter().flatten() {
@@ -53,37 +68,107 @@ fn part(id: &str, what: &str) -> String {
     format!("{id}#{print}")
 }
 
-/// Everything in an action that this part asks about: (what a yes covers, its name, the
-/// fixed words).
-fn found(app: &AppRef, s: &SessionView, a: &Action) -> Vec<(String, String, &'static str)> {
-    let (command, matters): (_, &dyn Fn(&str) -> bool) = match &a.kind {
-        ActionKind::Shell { command } => (Some((command.as_str(), a.tool.as_str())), &|cwd| core::may_matter(command, cwd)),
-        ActionKind::Write { paths } | ActionKind::Delete { paths } => (None, &|cwd| paths.iter().any(|p| core::may_matter(p, cwd))),
-        _ => return vec![],
+/// One file or setting this part asks about.
+struct Asked {
+    /// The kind (`core::rank`), and what a yes covers.
+    id: &'static str,
+    key: String,
+    name: String,
+    phrase: &'static str,
+}
+
+fn text_of(p: Option<&Path>) -> String {
+    p.map(|c| c.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()).unwrap_or_default()
+}
+
+/// Whether the action can matter here at all, by a quick look at its text.
+fn matters(a: &Action, cwd: &str) -> bool {
+    match &a.kind {
+        ActionKind::Shell { command } => core::may_matter(command, cwd),
+        ActionKind::Write { paths } | ActionKind::Delete { paths } => paths.iter().any(|p| core::may_matter(p, cwd)),
+        ActionKind::Mcp { arguments, .. } => core::may_matter(arguments, cwd),
+        _ => false,
+    }
+}
+
+/// The files of one action that ask, by their names alone.
+fn files(a: &Action, cfg: &GuardConfig, ctx: &Context) -> Vec<(core::Hit, String)> {
+    let mut a = a.clone();
+    if let ActionKind::Mcp { tool, arguments, .. } = &a.kind {
+        a.kind = ActionKind::Write { paths: core::mcp_files(tool, arguments) };
+    }
+    let (changes, unclear) = warden_core::guard::announced_and_unclear(&a, cfg, ctx);
+    core::asked(&changes, &unclear)
+}
+
+/// Everything in an action that this part asks about. `told`: the same action as the tool
+/// reported it, before links were followed: a file counts under either name.
+fn found(app: &AppRef, s: &SessionView, a: &Action, told: Option<&Action>) -> Vec<Asked> {
+    let at = |x: &Action| {
+        let mut x = x.clone();
+        if x.cwd.is_none() {
+            x.cwd = s.project.clone();
+        }
+        x
     };
-    if !matters(&a.cwd.as_deref().or(s.project.as_deref()).map(|c| c.to_string_lossy()).unwrap_or_default()) {
+    let (real, told) = (at(a), told.map(at));
+    let (now, was) = (text_of(real.cwd.as_deref()), told.as_ref().map(|t| text_of(t.cwd.as_deref())).unwrap_or_default());
+    if !matters(&real, &now) && !told.as_ref().is_some_and(|t| matters(t, &was)) {
         return vec![];
     }
     let cfg = crate::guard::settings(app).unwrap_or_default();
     // Only `~` needs to be known here. `guard::context` also looks folders up on disk, which
     // an adviser must not do.
-    let ctx = warden_core::guard::Context { home: crate::guard::home(), ..Default::default() };
-    let mut at = a.clone();
-    if at.cwd.is_none() {
-        at.cwd = s.project.clone();
+    let ctx = Context { home: crate::guard::home(), ..Default::default() };
+    // One file has one unit, whichever name its folder was given (`C:/Users/MIAWEB~1`).
+    let unit = |u: &str| match u.strip_prefix(&was).filter(|r| !was.is_empty() && r.starts_with('/')) {
+        Some(rest) => format!("{now}{rest}"),
+        None => u.to_string(),
+    };
+    let mut hits: Vec<(core::Hit, String)> = vec![];
+    let mut add = |list: Vec<(core::Hit, String)>| {
+        for (mut h, name) in list {
+            h.unit = unit(&h.unit);
+            if !hits.iter().any(|(x, _)| x.unit == h.unit) {
+                hits.push((h, name));
+            }
+        }
+    };
+    match (&real.kind, told.as_ref().map(|t| (&t.kind, t))) {
+        // The same files in the same order: the reported name only where the real one is an
+        // everyday file.
+        (ActionKind::Write { paths }, Some((ActionKind::Write { paths: names }, t))) | (ActionKind::Delete { paths }, Some((ActionKind::Delete { paths: names }, t))) if paths.len() == names.len() => {
+            let one = |x: &Action, p: &String| {
+                let kind = if matches!(x.kind, ActionKind::Write { .. }) { ActionKind::Write { paths: vec![p.clone()] } } else { ActionKind::Delete { paths: vec![p.clone()] } };
+                files(&Action { kind, ..x.clone() }, &cfg, &ctx)
+            };
+            for (p, name) in paths.iter().zip(names) {
+                let hit = one(&real, p);
+                add(if hit.is_empty() && p != name { one(t, name) } else { hit });
+            }
+        }
+        (_, t) => {
+            add(files(&real, &cfg, &ctx));
+            // What lies in the folder the command starts in, when that is a link. The rest of
+            // a command is text and says the same twice.
+            if let Some((_, t)) = t.filter(|_| was != now && !was.is_empty()) {
+                add(files(t, &cfg, &ctx).into_iter().filter(|(h, _)| h.unit.starts_with(&format!("{was}/"))).collect());
+            }
+        }
     }
-    let changes = warden_core::guard::announced_changes(&at, &cfg, &ctx);
-    let bases = [s.project.as_deref(), at.cwd.as_deref()];
-    let mut out: Vec<(String, String, &'static str)> = core::asked(&changes, command)
+    hits.sort_by_key(|(h, _)| core::rank(h.entry.id));
+    let bases = [s.project.as_deref(), real.cwd.as_deref(), told.as_ref().and_then(|t| t.cwd.as_deref())];
+    let mut out: Vec<Asked> = hits
         .into_iter()
-        .map(|(h, named)| (part(h.entry.id, &h.unit), core::short(&from_project(&named, bases), NAME), h.entry.phrase))
+        .map(|(h, named)| Asked { id: h.entry.id, key: part(h.entry.id, &h.unit), name: core::short(&from_project(&named, bases), NAME), phrase: h.entry.phrase })
         .collect();
-    if let Some((cmd, tool)) = command {
+    if let ActionKind::Shell { command } = &real.kind {
         // Another value is another setting: a yes to one does not cover it.
-        out.extend(core::git_settings(cmd, tool).into_iter().map(|x| {
+        out.extend(core::git_settings(command, &real.tool).into_iter().map(|x| {
             let name = core::short(&warden_core::guard::hide_secrets(&x.key), NAME - 14);
-            (part("git-setting", &format!("{}={}", x.key, x.value)), format!("git's setting {name}"), x.phrase)
+            Asked { id: "git-setting", key: part("git-setting", &format!("{}={}", x.key, x.value)), name: format!("git's setting {name}"), phrase: x.phrase }
         }));
+        out.sort_by_key(|x| core::rank(x.id));
     }
     out
 }
@@ -98,22 +183,22 @@ impl Adviser for RunLater {
         if s.origin != Origin::Guard || s.lab || fixed.rule == Rule::Block {
             return None;
         }
-        let mut found = found(app, s, a);
+        let mut found = REPORTED.with(|r| found(app, s, a, r.borrow().as_ref()));
         if found.is_empty() {
             return None;
         }
         // Once per file and session: what the person already said yes to is left out, also
         // when it comes together with a file they were not asked about yet.
         let said = crate::guard::yes_keys(app, &s.key, SOURCE);
-        found.retain(|(key, _, _)| !said.iter().any(|k| k.split(',').any(|p| p == key)));
+        found.retain(|x| !said.iter().any(|k| k.split(',').any(|p| p == x.key)));
         if found.is_empty() {
             return None;
         }
-        let more = found.len().saturating_sub(NAMED);
+        let rest: Vec<&str> = found.iter().skip(NAMED).map(|x| x.id).collect();
         found.truncate(NAMED);
-        let named: Vec<(String, &str)> = found.iter().map(|(_, n, p)| (n.clone(), *p)).collect();
-        let key = found.iter().map(|(k, _, _)| k.as_str()).collect::<Vec<_>>().join(",");
-        Some(Advice { source: SOURCE, floor: Rule::Ask, reason: core::reason(&named, more), key, evidence_seq: vec![] })
+        let named: Vec<(String, &str)> = found.iter().map(|x| (x.name.clone(), x.phrase)).collect();
+        let key = found.iter().map(|x| x.key.as_str()).collect::<Vec<_>>().join(",");
+        Some(Advice { source: SOURCE, floor: Rule::Ask, reason: core::reason(&named, &rest), key, evidence_seq: vec![] })
     }
 }
 
