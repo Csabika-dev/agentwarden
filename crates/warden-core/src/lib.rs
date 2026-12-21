@@ -1,6 +1,7 @@
 //! AgentWarden core: the platform-neutral pieces shared by every component.
 //! - `event`: the normalized, structured audit event schema
 //! - `audit`: append-only, hash-chained audit log with live subscription
+//! - `auditcheck`: compares that log with the fingerprints kept in the system's own log
 //! - `policy`: filesystem / network / gateway policy model and decisions
 //! - `platform`: the traits each OS backend implements (isolation + monitoring)
 //! - `pricing`: model price table for the AI API gateway
@@ -19,6 +20,7 @@
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
+pub mod auditcheck;
 pub mod chain;
 pub mod decoy;
 pub mod deletes;
