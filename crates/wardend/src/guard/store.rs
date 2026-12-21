@@ -479,6 +479,8 @@ impl Guard {
         let mut problem: Option<&'static str> = None;
         let (light, reason) = if lockdown {
             ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
+        } else if let Some((_, why)) = crate::auditcheck::alarm(app).filter(|(seq, _)| *seq > s.seen_seq) {
+            ("red", why) // [auditcheck] the activity record does not match its fingerprints
         } else if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
             ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
         } else if pending > 0 {
