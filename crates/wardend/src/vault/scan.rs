@@ -184,7 +184,10 @@ pub fn run(app: &AppRef, part: &Part, root: &Path, caps: Caps) -> Report {
     let t = Instant::now();
     let r = Report { folder: shown(&root.display().to_string()), started: warden_core::now_rfc3339(), ..Default::default() };
     let mut s = Search { part, root, caps, bytes: 0, r };
-    let own = [app.data.clone(), crate::guard::real_path(&app.data)];
+    // The folder may be written with a short name (`RUNNER~1`): what is AgentWarden's own is
+    // compared by the names on disk.
+    let real = crate::guard::real_path(root);
+    let own = crate::guard::real_path(&app.data);
     let mut folders = vec![(root.to_path_buf(), 0usize)];
     'all: while let Some((at, depth)) = folders.pop() {
         let mut list = fsafe::entries(&at, caps.entries);
@@ -199,7 +202,8 @@ pub fn run(app: &AppRef, part: &Part, root: &Path, caps: Caps) -> Report {
                 s.r.stopped = "time".into();
                 break 'all;
             }
-            if own.iter().any(|o| inside(&path, o)) || crate::decoy::is_decoy_path(&path) {
+            let by_name = path.strip_prefix(root).map_or_else(|_| path.clone(), |below| real.join(below));
+            if inside(&by_name, &own) || crate::decoy::is_decoy_path(&path) || crate::decoy::is_decoy_path(&by_name) {
                 s.r.skipped.own += 1;
                 continue;
             }

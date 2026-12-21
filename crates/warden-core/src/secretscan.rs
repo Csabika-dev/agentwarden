@@ -93,13 +93,18 @@ impl Found {
         h.update(salt);
         h.update([0]);
         if self.kind.id == "private_key" {
-            // The same key file, whatever line breaks it is shown with.
-            let plain = v.replace("\\r", "").replace("\\n", "");
-            h.update(plain.bytes().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')).collect::<Vec<u8>>());
+            h.update(self.unbroken(text));
         } else {
             h.update(v.as_bytes());
         }
         h.finalize().iter().take(5).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The key without the line breaks it is shown with (real ones, or written as `\n`): the
+    /// same private key file is the same however it is wrapped. Never store, show or log it.
+    pub fn unbroken(&self, text: &str) -> String {
+        let plain = self.value(text).replace("\\r", "").replace("\\n", "");
+        plain.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/')).collect()
     }
 
     /// The line it starts on, counted from 1.
@@ -114,10 +119,15 @@ struct Rule {
     ok: fn(&str) -> bool,
 }
 
+/// Where a word starts: see [`rules`].
+const START: &str = r"(?:\b|\\[nrt]|\x1b\[[0-9;]{0,12}[mK])";
+
 fn rules() -> &'static [Rule] {
     static R: OnceLock<Vec<Rule>> = OnceLock::new();
     R.get_or_init(|| {
-        // Group 1, when there is one, is the key; otherwise the whole match is.
+        // Group 1, when there is one, is the key; otherwise the whole match is. A pattern that
+        // starts at a word's start (`\b`) also starts after a line break or tab written as `\n`,
+        // `\r`, `\t` (text inside JSON) and after a colour code of a terminal.
         let list: &[(&'static str, &str, fn(&str) -> bool)] = &[
             ("anthropic_key", r"\bsk-ant-[A-Za-z0-9_\-]{20,300}", real),
             ("openai_key", r"\bsk-[A-Za-z0-9_\-]{32,300}", openai),
@@ -144,7 +154,17 @@ fn rules() -> &'static [Rule] {
             ("connection_password", r#"(?i);\s{0,3}(?:password|pwd)\s{0,3}=\s{0,3}([^;"'\s<>`]{4,128})"#, password),
             ("bearer_token", r"(?i)\bbearer\s{1,3}([A-Za-z0-9._~+/=\-]{20,2000})", |v| random(v, 16)),
         ];
-        list.iter().map(|(id, re, ok)| Rule { id, re: Regex::new(re).expect("a fixed pattern"), ok: *ok }).collect()
+        list.iter()
+            .map(|(id, re, ok)| {
+                let mut fixed = Regex::new(re).expect("a fixed pattern");
+                if let Some(rest) = re.strip_prefix(r"\b") {
+                    // Its own group stays group 1; without one the word itself becomes it.
+                    let word = if fixed.captures_len() > 1 { rest.to_string() } else { format!("({rest})") };
+                    fixed = Regex::new(&format!("{START}{word}")).expect("a fixed pattern");
+                }
+                Rule { id, re: fixed, ok: *ok }
+            })
+            .collect()
     })
 }
 
@@ -195,10 +215,17 @@ fn mixed(v: &str) -> bool {
     classes(v) == 3 && real(v)
 }
 
-/// `sk-…` is also how style sheets and test names begin: one long random part is needed.
+/// `sk-…` is also how style sheets and test names begin: one long random part is needed, or
+/// the beginning of a newer key (its random part may hold `-` and `_` anywhere).
 fn openai(v: &str) -> bool {
+    if v.starts_with("sk-ant-") || !real(v) {
+        return false;
+    }
+    if ["sk-proj-", "sk-svcacct-", "sk-admin-"].iter().any(|p| v.strip_prefix(p).is_some_and(|r| r.len() >= 40 && classes(r) == 3 && digits(r) >= 3)) {
+        return true;
+    }
     let long = v.split(['-', '_']).max_by_key(|p| p.len()).unwrap_or_default();
-    v[..7] != *"sk-ant-" && long.len() >= 20 && digits(long) >= 2 && real(v)
+    long.len() >= 20 && digits(long) >= 2
 }
 
 /// The key of Microsoft's own storage emulator is printed in its manual.
@@ -374,7 +401,10 @@ fn private_keys(text: &str, out: &mut Vec<Found>) {
         from = end.max(from);
         let protected = body.contains("ENCRYPTED") || (body.contains("b3BlbnNzaC1rZXktdjEAAAAA") && !body.contains("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"));
         let letters: String = body.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/')).collect();
-        if protected || letters.len() < 64 || body.contains("...") || digits(&letters) < 2 || entropy(&letters) < 4.0 {
+        // The start of an OpenSSH key is its public part: cut off before the secret one begins,
+        // nothing secret is in it.
+        let least = if label.contains("OPENSSH") && !window.contains("-----END ") { 215 } else { 64 };
+        if protected || letters.len() < least || body.contains("...") || digits(&letters) < 2 || entropy(&letters) < 4.0 {
             continue;
         }
         out.push(Found { kind: k, start, end });
@@ -456,12 +486,16 @@ fn find(text: &str, also_likely: bool) -> Vec<Found> {
     kept.into_values().collect()
 }
 
-/// `text` with every key of a sure kind (however many) replaced by what `with` says for it (None: that one
-/// stays). None when nothing was replaced.
+/// `text` with every key of a sure kind (however many) replaced by what `with` says for it
+/// (None: that one stays). None when nothing was replaced.
 pub fn replace(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {
+    replace_in(text, find(text, false), with)
+}
+
+fn replace_in(text: &str, found: Vec<Found>, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut at = 0;
-    for f in find(text, false) {
+    for f in found {
         if let Some(new) = with(&f) {
             out.push_str(&text[at..f.start]);
             out.push_str(&new);
@@ -474,9 +508,25 @@ pub fn replace(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Op
     })
 }
 
-/// `text` with every key of a sure kind replaced by `[hidden]`, for texts that are kept.
+/// `text` with every key of a sure kind replaced by `[hidden]`, for texts that are shown.
 pub fn mask(text: &str) -> String {
     replace(text, &mut |_| Some("[hidden]".into())).unwrap_or_else(|| text.to_string())
+}
+
+/// The same with the likely kinds too, for the audit log: it is permanent, and a wrong guess
+/// there costs nothing. None: there was nothing to hide.
+pub fn mask_all(text: &str) -> Option<String> {
+    replace_in(text, find(text, true), &mut |_| Some("[hidden]".into()))
+}
+
+/// The start of `text`, at most `max` characters, that does not end inside a key: a key cut
+/// in half would no longer be recognised, and half of one helps to guess the rest.
+pub fn start_without_half_a_key(text: &str, max: usize) -> &str {
+    let Some((cut, _)) = text.char_indices().nth(max) else { return text };
+    // Far enough for every kind but a private key block, which is known by its beginning.
+    let near = self::cut(text, cut + 2100);
+    let from = find(near, true).iter().find(|f| f.start < cut && f.end > cut).map_or(cut, |f| f.start);
+    &text[..from]
 }
 
 // ------------------------------------------------------------------ what an AI reads instead

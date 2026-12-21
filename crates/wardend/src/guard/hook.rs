@@ -928,7 +928,8 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
                 });
             }
             // The audit log is permanent: a key that sits next to the planted words is not kept.
-            let signals: Vec<Value> = scan.signals.iter().map(|s| json!({ "kind": s.kind, "excerpt": clip(&core::hide_secrets(&s.excerpt), 200) })).collect();
+            let kept = warden_core::inject::scan_injection(&crate::vault::without_keys(text));
+            let signals: Vec<Value> = kept.signals.iter().map(|s| json!({ "kind": s.kind, "excerpt": clip(&core::hide_secrets(&s.excerpt), 200) })).collect();
             let mut details = json!({
                 "session": key, "tool_id": action.app, "tool": clip(&action.tool, 80), "kind": kind_name(&action), "target": target, "tainted": taints, "signals": signals, "failed": failed,
                 "kinds": scan.kinds(), "written_by_session": false,

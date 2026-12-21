@@ -464,7 +464,7 @@ pub fn hide_secrets(s: &str) -> String {
     });
     // First the formats part C knows (Stripe, npm, a private key block and more), so what the
     // shorter patterns below do not match is not kept either.
-    let start = crate::secretscan::mask(&s.chars().take(4000).collect::<String>());
+    let start = crate::secretscan::mask(crate::secretscan::start_without_half_a_key(s, 4000));
     rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned())
 }
 

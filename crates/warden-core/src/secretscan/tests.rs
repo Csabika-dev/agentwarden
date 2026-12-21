@@ -5,6 +5,7 @@ use super::*;
 const B62: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const HEX: &str = "0123456789abcdef";
+const URL64: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const B64: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// `n` characters that look random and are the same on every run.
@@ -59,6 +60,14 @@ fn real_keys(seed: u64) -> Vec<(&'static str, String, String)> {
     add("openai_key", "key ", format!("sk-{}", rnd(B62, 48, s(11))), " end");
     add("openai_key", "OPENAI_API_KEY='", format!("sk-{}-{}", "proj", rnd(B62, 74, s(12))), "'");
     add("openai_key", "", format!("sk-or-v1-{}", rnd(HEX, 64, s(13))), "");
+    // The newer ones hold `-` and `_` anywhere.
+    add("openai_key", "OPENAI_API_KEY=", format!("sk-{}-{}_x", "proj", rnd(URL64, 154, s(56))), "\n");
+    add("openai_key", "k=", format!("sk-{}-{}7", "svcacct", rnd(URL64, 60, s(57))), "\n");
+    // Text inside JSON has its line breaks and tabs written out; a terminal adds colours.
+    add("github_token", "\"stdout\":\"first line\\n", format!("gh{}_{}", "p", rnd(B62, 36, s(58))), "\\nlast\"");
+    add("npm_token", "\"a\\t", format!("np{}_{}", "m", rnd(B62, 36, s(59))), "\"");
+    add("slack_webhook", "\\nhooks.slack.com/services/", format!("T{}/B{}/{}", rnd(UPPER, 8, s(60)), rnd(UPPER, 10, s(61)), rnd(B62, 24, s(62))), "");
+    add("stripe_key", "\u{1b}[01;31m\u{1b}[K", format!("sk_{}_{}", "live", rnd(B62, 24, s(63))), "\u{1b}[m");
     add("aws_access_key", "aws_access_key_id = ", format!("AK{}{}", "IA", rnd(UPPER, 16, s(14))), "\n");
     add("aws_access_key", "id: ", format!("AS{}{}", "IA", rnd(UPPER, 16, s(15))), ",");
     add("aws_secret_key", "aws_secret_access_key = ", rnd(B64, 40, s(16)), "\n");
@@ -185,6 +194,8 @@ fn quiet() -> Vec<String> {
         "accessTokenSecretRef: aws-secrets-manager-reader".into(),
         "API_KEY_FILE=/run/secrets/api_key_production_2".into(),
         "apiKeyUrl=https://example.com/keys/2024/11/a1b2c3".into(),
+        "sk-proj-settings-page-with-a-long-name-in-the-style-sheet-2".into(),
+        "C:\\new\\sk-loading-spinner-container-large-variant-of-the-page".into(),
         ".sk-loading-spinner-container-large-variant { color: red }".into(),
         "<div class=\"sk-circle-fade-dot-animation-delay-12\">".into(),
         "https://example.com:8443/a@b".into(),
@@ -259,6 +270,36 @@ fn a_key_block_that_is_cut_off_is_still_a_key() {
     // One that never ends does not take the rest of the text with it.
     let text = format!("{cut}\nThe next paragraph is about something else.");
     assert!(replace(&text, &mut |_| Some("[x]".into())).unwrap().ends_with("The next paragraph is about something else."));
+}
+
+/// An OpenSSH key begins with its public part: that alone is no key.
+#[test]
+fn the_public_start_of_a_key_is_not_a_key() {
+    let whole = pem("OPENSSH PRIVATE KEY", 85);
+    let lines = |n: usize| whole.lines().take(n).collect::<Vec<_>>().join("\n");
+    assert!(scan(&lines(2)).is_empty() && scan(&lines(3)).is_empty());
+    assert_eq!(scan(&lines(5)).len(), 1);
+    assert_eq!(scan(&pem("EC PRIVATE KEY", 86).lines().take(2).collect::<Vec<_>>().join("\n")).len(), 1, "the first line of these holds the secret part");
+}
+
+#[test]
+fn what_is_kept_holds_no_key_nor_half_of_one() {
+    for seed in [5, 6] {
+        for (i, (kind, text, key)) in real_keys(seed).into_iter().enumerate() {
+            let long = format!("before {text} after");
+            let kept = mask_all(&long).unwrap_or_else(|| panic!("row {i} ({kind}) was not hidden"));
+            assert!(!kept.contains(&key) && kept.contains("[hidden]"), "row {i} ({kind})");
+            // Cut at every place inside the key: what is left holds none of it.
+            let at = long.find(&key).unwrap();
+            for cut in (at + 1..at + key.len()).step_by(7) {
+                let start = start_without_half_a_key(&long, long[..cut].chars().count());
+                assert!(start.len() <= at, "row {i} ({kind}), cut at {} of {}", cut - at, key.len());
+            }
+            assert!(start_without_half_a_key(&long, long.chars().count()).len() == long.len());
+        }
+    }
+    assert!(mask_all("nothing to see here").is_none());
+    assert_eq!(start_without_half_a_key("é one two", 5), "é one");
 }
 
 #[test]
