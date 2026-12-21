@@ -454,7 +454,9 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
         n -= 1;
         reason = joined_reasons(cs, n);
     }
-    let key = cs.iter().take(KEYED).map(|c| c.key.as_str()).collect::<Vec<_>>().join("+");
+    // A yes makes known only the addresses the person was shown: the steps that were only
+    // counted are in the key (so the same command is not asked twice) under another name.
+    let key = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect::<Vec<_>>().join("+");
     Some((reason, key))
 }
 

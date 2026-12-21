@@ -55,6 +55,10 @@ fn the_usual_remote_is_quiet_and_a_new_address_is_named() {
     assert!(a.reason.contains("The command has ") && a.reason.chars().count() <= MAX_REASON, "{}", a.reason);
     assert!(a.reason.contains(core::CANNOT_UNDO_OUTSIDE), "{}", a.reason);
     assert_eq!(a.key.split('+').count(), 4);
+    // Only what the question showed can be learned from a yes.
+    let a = ask(&app, &v, "terraform destroy && kubectl delete ns prod && aws s3 rm s3://b --recursive && git push https://hidden.example/x").unwrap();
+    assert!(!a.reason.contains("hidden.example"), "{}", a.reason);
+    assert!(a.key.contains("more-dest:hidden.example/x") && core::approved_addresses(&a.key).is_empty(), "{}", a.key);
 }
 
 #[test]
