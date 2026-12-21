@@ -25,8 +25,17 @@ pub(crate) struct Places {
     session_files: Vec<String>,
     /// Where relative paths start, once a command has changed folder with `cd`.
     base: RefCell<Base>,
+    /// Other folders relative paths may start in: a change of folder that can fail and is
+    /// followed by a command that runs anyway (`cd x; rm *`). None: one only known when it runs.
+    alts: RefCell<Vec<Option<String>>>,
+    /// The same, after a change joined by `&&`: they become possible again at the next
+    /// command that runs whether or not the ones before it worked (`cd x && rm a; rm b`).
+    held: RefCell<Vec<Option<String>>>,
+    /// `pushd` / `Push-Location`: where `popd` goes back to.
+    stack: RefCell<Vec<(Base, Vec<Option<String>>)>>,
 }
 
+#[derive(Clone)]
 enum Base {
     /// The folder the tool works in.
     Project,
@@ -163,6 +172,9 @@ impl Places {
             protected: vec![],
             session_files: ctx.session_files.iter().map(|p| t(p)).collect(),
             base: RefCell::new(Base::Project),
+            alts: RefCell::new(vec![]),
+            held: RefCell::new(vec![]),
+            stack: RefCell::new(vec![]),
         };
         pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
@@ -225,6 +237,15 @@ impl Places {
         }
         if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
             s = format!("{}{}", self.home, &s[1..]);
+        } else if shell && s.starts_with('~') {
+            // `~+` is the folder the command is in; `~-` the one before it and `~name` another
+            // person's home folder are only known when the command runs.
+            let rest = s.get(2..).unwrap_or("");
+            match self.here() {
+                Some(here) if s.starts_with("~+") && (rest.is_empty() || rest.starts_with(['/', '\\'])) => s = format!("{here}{rest}"),
+                _ if s[1..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '+' | '-' | '_')) => return None,
+                _ => {}
+            }
         }
         if shell {
             s = self.expand(&s);
@@ -272,15 +293,93 @@ impl Places {
 
     /// A `cd` inside the command: relative paths after it start at `to` (None: a folder
     /// that is only known when the command runs).
-    pub fn change_folder(&self, to: Option<String>) {
-        *self.base.borrow_mut() = match to {
+    /// `certain`: the commands after it run only once it worked (`cd x && ...`); otherwise
+    /// they may run where the command was before, and that folder stays possible too.
+    pub fn change_folder(&self, to: Option<String>, certain: bool) {
+        let before = self.here();
+        let new = match to {
             Some(dir) if is_absolute(&dir) => Base::At(dir),
             _ => Base::Unknown,
         };
+        *self.base.borrow_mut() = new;
+        if before != self.here() || before.is_none() {
+            let into = if certain { &self.held } else { &self.alts };
+            let mut v = into.borrow_mut();
+            if !v.contains(&before) && v.len() < 4 {
+                v.push(before);
+            }
+        }
+    }
+
+    /// `pushd x`: as `cd x`, and `popd` comes back.
+    pub fn push_folder(&self, to: Option<String>, certain: bool) {
+        if self.stack.borrow().len() < 16 {
+            let saved = (self.base.borrow().clone(), self.alts.borrow().clone());
+            self.stack.borrow_mut().push(saved);
+        }
+        self.change_folder(to, certain);
+    }
+
+    pub fn pop_folder(&self) {
+        if let Some((base, alts)) = self.stack.borrow_mut().pop() {
+            *self.base.borrow_mut() = base;
+            *self.alts.borrow_mut() = alts;
+            self.held.borrow_mut().clear();
+        }
+    }
+
+    /// A command ended with `;`, `||` or a new line: what comes next runs also when a change
+    /// of folder before it failed.
+    pub fn run_anyway(&self) {
+        let held: Vec<_> = self.held.borrow_mut().drain(..).collect();
+        let mut alts = self.alts.borrow_mut();
+        for h in held {
+            if !alts.contains(&h) && alts.len() < 4 {
+                alts.push(h);
+            }
+        }
+    }
+
+    /// The folder relative paths start in now (None: only known when the command runs).
+    fn here(&self) -> Option<String> {
+        match &*self.base.borrow() {
+            Base::At(dir) => Some(dir.clone()),
+            Base::Project => self.cwd.clone(),
+            Base::Unknown => None,
+        }
+    }
+
+    /// A relative path as it would be in each other folder the command may be in (see
+    /// `alts`): None for one only known when it runs. Empty for an absolute path.
+    pub fn elsewhere(&self, raw: &str) -> Vec<Option<String>> {
+        let alts = self.alts.borrow().clone();
+        if alts.is_empty() {
+            return vec![];
+        }
+        let saved = self.base.replace(Base::Unknown);
+        let rel = self.norm(raw);
+        let out = match rel {
+            Some(p) if !is_absolute(&p) => alts
+                .iter()
+                .map(|a| {
+                    *self.base.borrow_mut() = match a {
+                        Some(dir) => Base::At(dir.clone()),
+                        None => Base::Unknown,
+                    };
+                    self.norm(raw).filter(|p| is_absolute(p))
+                })
+                .collect(),
+            _ => vec![],
+        };
+        *self.base.borrow_mut() = saved;
+        out
     }
 
     pub fn back_to_project(&self) {
         *self.base.borrow_mut() = Base::Project;
+        self.alts.borrow_mut().clear();
+        self.held.borrow_mut().clear();
+        self.stack.borrow_mut().clear();
     }
 
     pub fn in_project(&self, p: &str) -> bool {

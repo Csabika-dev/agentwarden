@@ -54,6 +54,8 @@ struct Seg {
     ins: Vec<String>,
     /// Its output goes into the next command (`|`).
     piped: bool,
+    /// The next command runs only if this one worked (`&&`).
+    and: bool,
     /// It follows an opening bracket: a sub-expression, or the arguments of a method call
     /// (`[IO.File]::ReadAllText("...")`), where the first word is not a program.
     arg: bool,
@@ -105,19 +107,53 @@ fn brace_list(c: &[char], i: usize) -> bool {
     match c[i + 1..].iter().position(|x| *x == '}') {
         Some(n) => {
             let inside = &c[i + 1..i + 1 + n];
-            n == 0 || (!inside.iter().any(|x| x.is_whitespace()) && inside.contains(&','))
+            n == 0 || (!inside.iter().any(|x| x.is_whitespace()) && (inside.contains(&',') || inside.windows(2).any(|w| w == ['.', '.'])))
         }
         None => false,
     }
 }
 
-/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`.
+/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`; and `f{1..3}`: `f1`, `f2`, `f3`.
 fn braces(w: &str) -> Vec<String> {
     let list = (!w.starts_with(['$', '@'])).then(|| w.find('{').and_then(|a| w[a..].find('}').map(|b| (a, a + b)))).flatten();
-    match list {
-        Some((a, b)) if w[a + 1..b].contains(',') => w[a + 1..b].split(',').take(32).map(|part| format!("{}{}{}", &w[..a], part, &w[b + 1..])).collect(),
+    let parts: Option<Vec<String>> = match list {
+        Some((a, b)) if w[a + 1..b].contains(',') => Some(w[a + 1..b].split(',').take(32).map(str::to_string).collect()),
+        Some((a, b)) => brace_range(&w[a + 1..b]),
+        None => None,
+    };
+    match (list, parts) {
+        (Some((a, b)), Some(parts)) => parts.iter().map(|part| format!("{}{}{}", &w[..a], part, &w[b + 1..])).collect(),
         _ => vec![w.to_string()],
     }
+}
+
+/// `1..3`, `01..10..3`, `a..e`: the words Bash makes of them, at most 32 (None otherwise).
+fn brace_range(inner: &str) -> Option<Vec<String>> {
+    let f: Vec<&str> = inner.split("..").collect();
+    if !(2..=3).contains(&f.len()) {
+        return None;
+    }
+    let step: i64 = match f.get(2) {
+        Some(s) => s.parse::<i64>().ok()?.checked_abs()?.max(1),
+        None => 1,
+    };
+    if let (Ok(x), Ok(y)) = (f[0].parse::<i64>(), f[1].parse::<i64>()) {
+        let n = (x - y).checked_abs()? / step + 1;
+        if n > 32 {
+            return None;
+        }
+        let width = if [f[0], f[1]].iter().any(|t| t.trim_start_matches('-').len() > 1 && t.trim_start_matches('-').starts_with('0')) { f[0].len().max(f[1].len()) } else { 0 };
+        let dir = if y >= x { 1 } else { -1 };
+        return Some((0..n).map(|k| format!("{:0width$}", x + dir * k * step)).collect());
+    }
+    let (a, b) = (f[0].as_bytes(), f[1].as_bytes());
+    if a.len() == 1 && b.len() == 1 && a[0].is_ascii_alphabetic() && b[0].is_ascii_alphabetic() {
+        let (x, y) = (a[0] as i64, b[0] as i64);
+        let n = (x - y).abs() / step + 1;
+        let dir = if y >= x { 1 } else { -1 };
+        return (n <= 32).then(|| (0..n).map(|k| ((x + dir * k * step) as u8 as char).to_string()).collect());
+    }
+    None
 }
 
 // The macros below reset their state for the next word even where nothing reads it again.
@@ -306,7 +342,11 @@ fn split(cmd: &str, sh: Sh) -> Split {
             }
             '&' => {
                 if next == Some('&') {
+                    let before = out.segs.len();
                     end_seg!(false);
+                    if out.segs.len() > before {
+                        out.segs.last_mut().unwrap().and = true;
+                    }
                     i += 1;
                 } else if next == Some('>') {
                     end_word!();
@@ -402,6 +442,10 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     blocks -= 1;
                 }
             }
+            // PowerShell's comma makes a list: `media,keep.txt` names two.
+            ',' if sh == Sh::Ps && !word.contains('{') => {
+                end_word!();
+            }
             _ => {
                 word.push(ch);
                 in_word = true;
@@ -411,6 +455,11 @@ fn split(cmd: &str, sh: Sh) -> Split {
     }
     end_seg!(false);
     out
+}
+
+/// A Bash word with a brace list or range left in it (one too long to expand here).
+fn unexpanded(w: &str) -> bool {
+    w.find('{').and_then(|a| w[a..].find('}').map(|b| &w[a + 1..a + b])).is_some_and(|inner| inner.contains(',') || inner.contains(".."))
 }
 
 /// Decodes base64 (standard or URL alphabet, padding optional). None: not base64.
@@ -497,7 +546,7 @@ const LEAK_SITES: &[&str] = &[
 /// Commands that only look at names, move around, or print their arguments: a path or
 /// a file name among their words is not being opened.
 const NOT_READING: &[&str] = &[
-    "ls", "dir", "gci", "get-childitem", "test-path", "stat", "test", "[", "[[", "tree", "du", "file", "touch", "mkdir", "md", "cd", "pushd", "popd", "chdir", "set-location",
+    "ls", "dir", "gci", "get-childitem", "test-path", "stat", "test", "[", "[[", "tree", "du", "file", "touch", "mkdir", "md", "cd", "pushd", "popd", "chdir", "set-location", "push-location", "pop-location",
     "sl", "which", "where", "get-item", "gi", "get-command", "echo", "printf", "write-host", "write-output", "write-error", "rem", "exit", "export", "set", "true", "false",
     "sleep", "start-sleep", "basename", "dirname", "realpath", "join-path", "split-path", "resolve-path", "ssh", "ssh-add", "ssh-keygen", "ssh-copy-id", "ssh-keyscan",
     "new-item", "ni", "for", "foreach", "function", "return", "param", "done", "fi",
@@ -683,8 +732,11 @@ pub(crate) struct Look<'a> {
 impl Look<'_> {
     fn hit(&mut self, category: Category, severity: Severity, what: impl Into<String>, target: &str) {
         let target = clip(&super::hide_secrets(target), 140);
-        if !self.found.hits.iter().any(|f| f.category == category && f.target == target) {
-            self.found.hits.push(Finding { category, severity, what: what.into(), target });
+        match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
+            // The same words judged again (in another folder the command may be in): the graver finding stands.
+            Some(f) if f.severity < severity => *f = Finding { category, severity, what: what.into(), target },
+            Some(_) => {}
+            None => self.found.hits.push(Finding { category, severity, what: what.into(), target }),
         }
     }
 
@@ -753,10 +805,38 @@ impl Look<'_> {
         if registry_path(raw) {
             return self.registry(raw);
         }
-        let Some(full) = self.norm(raw) else {
+        // A word the shell expands in a way not worked out here (`x{1..9999}`) is no name on disk.
+        if !self.literal && unexpanded(raw) {
             return self.unknown_delete(recursive, raw);
-        };
-        self.found.deletes.target(&full, &self.pl.named(raw, &full), recursive, raw);
+        }
+        // The other folders the command may be in when it runs (`cd x; rm *`).
+        let elsewhere = if self.literal { vec![] } else { self.pl.elsewhere(raw) };
+        let from = self.found.deletes.targets.len();
+        match self.norm(raw) {
+            Some(full) => {
+                self.found.deletes.target(&full, &self.pl.named(raw, &full), recursive, raw);
+                self.judge_delete(&full, raw, recursive);
+            }
+            None => self.unknown_delete(recursive, raw),
+        }
+        for other in &elsewhere {
+            match other {
+                Some(full) => {
+                    self.found.deletes.target(full, "", recursive, raw);
+                    self.judge_delete(full, raw, recursive);
+                }
+                None => self.unknown_delete(recursive, raw),
+            }
+        }
+        if !elsewhere.is_empty() {
+            // Which of the folders it is in is only known when it runs: the most it can hit.
+            self.found.deletes.mark_since(from, |t| t.at_most = true);
+        }
+    }
+
+    /// What the fixed rules say about deleting `full` (the normal form of `raw`).
+    fn judge_delete(&mut self, full: &str, raw: &str, recursive: bool) {
+        let full = full.to_string();
         let pl = self.pl;
         // `Documents\*` empties Documents: judge the folder.
         let (p, all_inside) = match pl.wildcard_parent(&full) {
@@ -955,6 +1035,9 @@ impl Look<'_> {
             let rest: String = chars[seg.at.min(chars.len())..].iter().collect();
             self.listed_deep = piped_in && listed_deep;
             let (flow, prog) = self.segment(seg, sh, depth, &rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            if !seg.and && !seg.piped {
+                self.pl.run_anyway();
+            }
             kills |= KILLERS.contains(&prog.as_str());
             // A download saved with `>` or `| tee file` is a downloaded file like any other.
             if flow.fetches || (piped_in && from_net) {
@@ -1127,10 +1210,29 @@ impl Look<'_> {
         let mut sending = Sending::Nothing;
         let mut scan = !NOT_READING.contains(&p);
         match p {
-            "cd" | "pushd" | "chdir" | "set-location" | "sl" => {
-                let to = ops.first().map(|o| self.norm(o)).unwrap_or_else(|| Some(self.pl.home.clone()));
-                self.pl.change_folder(to);
+            "cd" | "pushd" | "chdir" | "set-location" | "sl" | "push-location" => {
+                // cmd's `cd /d x` also changes the drive; without `/d` a folder on another
+                // drive is not where the next command runs.
+                let drive_switch = sh == Sh::Cmd && has(&args, &["/d"]);
+                let ops: Vec<&str> = ops.iter().copied().filter(|o| !(sh == Sh::Cmd && o.eq_ignore_ascii_case("/d"))).collect();
+                // cmd's `cd` alone only says where it is.
+                if !(sh == Sh::Cmd && ops.is_empty()) {
+                    let to = match ops.first() {
+                        // The folder before: only known when the command runs.
+                        Some(&"-") => None,
+                        Some(o) => self.norm(o),
+                        None => Some(self.pl.home.clone()),
+                    };
+                    let other_drive = sh == Sh::Cmd && !drive_switch && p != "pushd" && to.as_deref().zip(self.pl.cwd.as_deref()).is_some_and(|(t, c)| t.get(..2) != c.get(..2));
+                    let certain = seg.and && !other_drive;
+                    if matches!(p, "pushd" | "push-location") {
+                        self.pl.push_folder(to, certain);
+                    } else {
+                        self.pl.change_folder(to, certain);
+                    }
+                }
             }
+            "popd" | "pop-location" => self.pl.pop_folder(),
             "echo" | "printf" | "write-output" | "write-host" => flow.text = Some(args.join(" ")),
             "cmd" => {
                 if let Some(k) = l_args.iter().position(|a| matches!(a.as_str(), "/c" | "/k" | "/r")) {
@@ -1180,9 +1282,19 @@ impl Look<'_> {
                 }
             }
             "rm" | "rmdir" | "rd" | "del" | "erase" | "unlink" | "shred" | "remove-item" | "ri" | "clear-content" | "clc" | "sdelete" | "rimraf" | "trash" => {
-                let recursive = l_args.iter().any(|a| a == "/s" || a.starts_with("-rec") || a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('r') && p != "remove-item" && p != "ri")) || matches!(p, "rimraf" | "rd" | "rmdir");
+                // PowerShell takes any short form of a parameter: `-r`, `-re`, `-Recurse:$true`.
+                let ps_recurse = |a: &str| {
+                    let (name, value) = a.split_once(':').unwrap_or((a, ""));
+                    name.len() >= 2 && "-recurse".starts_with(name) && value != "$false"
+                };
+                // `Remove-Item x @options`: the options are only known when the command runs, and can hold -Recurse.
+                let splat = sh != Sh::Bash && ops.iter().any(|o| o.starts_with('@'));
+                let ops: Vec<&str> = ops.iter().copied().filter(|o| !(splat && o.starts_with('@'))).collect();
+                let recursive = splat
+                    || l_args.iter().any(|a| a == "/s" || ps_recurse(a) || a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('r') && p != "remove-item" && p != "ri"))
+                    || matches!(p, "rimraf" | "rd" | "rmdir");
                 // "ls x | xargs rm": what the command before the pipe lists is what goes.
-                if ops.is_empty() && listed.is_empty() {
+                if (ops.is_empty() && listed.is_empty()) || splat {
                     self.unknown_delete(recursive, &whole);
                 }
                 let from = self.found.deletes.targets.len();
@@ -1192,7 +1304,7 @@ impl Look<'_> {
                 // What exactly goes, for the count and the copies (`crate::deletes`).
                 let del = matches!(p, "del" | "erase");
                 let deep = (del && has(&args, &["/s"])) || (ops.is_empty() && self.listed_deep);
-                let picks = matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-exclude", "-filter"]);
+                let picks = (matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-exclude", "-filter"])) || splat;
                 self.found.deletes.mark_since(from, |t| {
                     t.deep |= deep;
                     t.contents |= del;

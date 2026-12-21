@@ -251,3 +251,115 @@ fn many_targets_are_capped_and_said() {
     assert_eq!(p.targets.len(), MAX_TARGETS);
     assert_eq!(p.unclear, vec!["and more files than AgentWarden looks up for one command".to_string()]);
 }
+
+fn has_target(p: &Plan, path: &str) -> bool {
+    p.targets.iter().any(|t| t.path == path)
+}
+
+#[test]
+fn a_folder_change_that_can_fail_counts_both_folders() {
+    // `;`, `||` and a new line run the delete also when the change of folder failed: then it
+    // runs where the command started. Both are counted, as the most it can hit.
+    for (sh, cmd) in [
+        ("Bash", "cd nowhere; rm -rf *"),
+        ("Bash", "cd nowhere 2>/dev/null; rm -rf *"),
+        ("Bash", "cd x || rm -rf *"),
+        ("Bash", "cd keep.txt\nrm -rf *"),
+        ("PowerShell", "Set-Location nowhere; Remove-Item * -Recurse"),
+        ("PowerShell", "sl nowhere; ri * -Recurse"),
+    ] {
+        let p = of(sh, cmd);
+        assert!(has_target(&p, &format!("{P}/*")), "{sh}: {cmd}: {p:?}");
+        assert!(p.targets.iter().all(|t| t.at_most), "{sh}: {cmd}: {p:?}");
+    }
+    let p = of("Bash", "cd nowhere; rm -rf *");
+    assert!(has_target(&p, &format!("{P}/nowhere/*")), "{p:?}");
+    // `&&`: the delete runs only once the folder was changed.
+    let p = of("Bash", "cd sub && rm -rf out");
+    assert_eq!(paths(&p), vec![(format!("{P}/sub/out").as_str(), true)]);
+    assert!(!p.targets[0].at_most);
+    // ... until a `;` that runs the next command anyway.
+    let p = of("Bash", "cd sub && rm a; rm -rf b");
+    assert!(has_target(&p, &format!("{P}/sub/a")) && !has_target(&p, &format!("{P}/a")), "{p:?}");
+    assert!(has_target(&p, &format!("{P}/sub/b")) && has_target(&p, &format!("{P}/b")), "{p:?}");
+    // `cd -` goes to a folder only known when the command runs.
+    let p = of("Bash", "cd -; rm -rf *");
+    assert!(has_target(&p, &format!("{P}/*")) && !p.unclear.is_empty(), "{p:?}");
+    assert!(!has_target(&p, &format!("{P}/-/*")), "{p:?}");
+    // The fixed rules see the delete in the project folder as well.
+    let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(PROJECT.into()), tool: "Bash".into(), kind: ActionKind::Shell { command: "cd nowhere; rm -rf *".into() } };
+    let f = crate::guard::inspect(&a, &GuardConfig::default(), &ctx());
+    assert!(f.hits.iter().any(|h| h.what == "delete the whole project folder"), "{:?}", f.hits);
+}
+
+#[test]
+fn push_location_and_pop_location_change_the_folder() {
+    let p = of("PowerShell", "Push-Location 'C:\\Users\\me\\Documents'; Remove-Item * -Recurse; Pop-Location; Remove-Item old.txt");
+    assert!(has_target(&p, &format!("{H}/documents/*")), "{p:?}");
+    assert!(has_target(&p, &format!("{P}/old.txt")) && !has_target(&p, &format!("{H}/documents/old.txt")), "{p:?}");
+    let p = of("Bash", "pushd /c/Users/me/Documents && rm -rf old && popd");
+    assert_eq!(paths(&p), vec![(format!("{H}/documents/old").as_str(), true)]);
+}
+
+#[test]
+fn cmd_cd_with_a_drive_switch() {
+    let p = of("PowerShell", "cmd /c \"cd /d C:\\Users\\me\\code\\shop & rmdir /s /q media\"");
+    assert_eq!(paths(&p), vec![(format!("{P}/media").as_str(), true)]);
+    let p = of("cmd", "cd /d C:\\Users\\me\\code\\shop\\media && del /q *");
+    assert_eq!(paths(&p), vec![(format!("{P}/media/*").as_str(), false)]);
+    assert!(!p.targets.iter().any(|t| t.path.starts_with("d:")), "{p:?}");
+}
+
+#[test]
+fn every_short_form_of_recurse_and_splatting() {
+    for cmd in ["ri media -r -fo", "Remove-Item media -Re -Fo", "Remove-Item media -Rec", "Remove-Item media -Recurse:$true", "rm media -r"] {
+        assert_eq!(paths(&of("PowerShell", cmd)), vec![(format!("{P}/media").as_str(), true)], "{cmd}");
+    }
+    // `-r` is not a short form of anything else on Remove-Item; `-ReadOnly` is not a parameter of it.
+    let p = of("PowerShell", "$p=@{Recurse=$true}; Remove-Item media @p");
+    assert!(!p.unclear.is_empty(), "splatting is only known when the command runs: {p:?}");
+    let p = of("PowerShell", "Remove-Item @('media','keep.txt') -Recurse");
+    assert!(!p.unclear.is_empty() || (has_target(&p, &format!("{P}/media")) && has_target(&p, &format!("{P}/keep.txt"))), "{p:?}");
+}
+
+#[test]
+fn words_bash_or_powershell_expand_are_expanded_or_unclear() {
+    // A brace range is expanded the way Bash does.
+    assert_eq!(paths(&of("Bash", "rm -rf me{d..d}ia")), vec![(format!("{P}/media").as_str(), true)]);
+    assert_eq!(paths(&of("Bash", "rm f{1..3}.txt")), vec![(format!("{P}/f1.txt").as_str(), false), (format!("{P}/f2.txt").as_str(), false), (format!("{P}/f3.txt").as_str(), false)]);
+    assert_eq!(paths(&of("Bash", "rm f{a..c}")), vec![(format!("{P}/fa").as_str(), false), (format!("{P}/fb").as_str(), false), (format!("{P}/fc").as_str(), false)]);
+    // `~+` is the current folder, `~-` the one before it (only known when the command runs).
+    assert_eq!(paths(&of("Bash", "rm -rf ~+/media")), vec![(format!("{P}/media").as_str(), true)]);
+    let p = of("Bash", "rm -rf ~-/media");
+    assert!(p.targets.is_empty() && !p.unclear.is_empty(), "{p:?}");
+    // A PowerShell comma list names each.
+    let p = of("PowerShell", "Remove-Item -Path media,keep.txt -Recurse");
+    assert_eq!(paths(&p), vec![(format!("{P}/media").as_str(), true), (format!("{P}/keep.txt").as_str(), true)]);
+    // A word left with braces in it is not a name on disk.
+    let p = of("Bash", "rm -rf x{1..100000}");
+    assert!(p.targets.is_empty() && !p.unclear.is_empty(), "{p:?}");
+}
+
+#[test]
+fn can_undo_is_false_whenever_something_is_not_saved() {
+    let s = scope();
+    assert!(s.can_undo());
+    assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
+    assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
+}
+
+#[test]
+fn rebuilt_names_outside_a_project_are_only_ones_nobody_keeps_settings_in() {
+    assert!(rebuilt_folder("node_modules", false) && rebuilt_folder("__pycache__", false));
+    assert!(!rebuilt_folder(".gradle", false), "~/.gradle holds gradle.properties with signing passwords");
+    assert!(rebuilt_folder(".gradle", true), "a project's .gradle is rebuilt");
+}
+
+#[test]
+fn a_link_that_a_delete_may_go_through_is_said() {
+    let s = Scope { files: 0, bytes: 0, saved: 0, place: "in this project".into(), links: 1, lost: vec![Lost { why: Why::Link, files: 1, bytes: 0 }], behind: vec!["in your home folder".into()], ..scope() };
+    let line = s.line().unwrap();
+    assert!(!line.contains("0 bytes") && !line.contains("1 file"), "{line}");
+    assert!(line.contains("1 link in this project") && line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
+    assert!(s.asks() && !s.can_undo());
+}

@@ -32,6 +32,8 @@ pub struct Target {
     /// The command picks among the matches by more than their names (`find -mtime`,
     /// `Remove-Item -Exclude`, `robocopy /mir`): what is counted is the most it can delete.
     pub at_most: bool,
+    /// Written with a slash at the end (`rm -rf link/`): a link there is gone through.
+    pub through: bool,
 }
 
 /// A git command that throws away work that was never committed.
@@ -78,7 +80,9 @@ impl Plan {
             return self.unclear("and more files than AgentWarden looks up for one command");
         }
         let named = if named != path && named.to_lowercase() == path { named.to_string() } else { String::new() };
-        let t = Target { path: path.to_string(), named, recursive, ..Default::default() };
+        let bare = raw.trim().trim_matches(['"', '\'']);
+        let through = bare.ends_with(['/', '\\']) || bare.ends_with("/.") || bare.ends_with("\\.");
+        let t = Target { path: path.to_string(), named, recursive, through, ..Default::default() };
         if !self.targets.contains(&t) {
             self.targets.push(t);
         }
@@ -116,7 +120,8 @@ pub fn part_matches(part: &str, name: &str) -> bool {
 
 /// Folder names that a command rebuilds wherever they are (outside a project too), so a
 /// copy of them is not worth the room.
-const REBUILT_ANYWHERE: &[&str] = &["node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".angular", ".nyc_output"];
+/// Not `.gradle`: in the home folder it holds `gradle.properties`, with signing passwords.
+const REBUILT_ANYWHERE: &[&str] = &["node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".nyc_output"];
 
 /// Whether a folder of this name is left out of the count and the copies: inside the project
 /// every folder Guard mode counts as rebuilt by a command (`target`, `dist`, `build`, ...),
@@ -186,12 +191,20 @@ pub struct Scope {
     pub git: bool,
     /// The person turned copies off.
     pub copies_off: bool,
+    /// Links among what it deletes (not counted as files: a link holds no data of its own).
+    pub links: u64,
+    /// Where what lies behind those links is ("in your home folder"), when the delete may go
+    /// through them (`rm -rf link/`, `Remove-Item link -Recurse`).
+    pub behind: Vec<String>,
+    /// Places the command names that are not there now (nothing of them is lost).
+    pub missing: u64,
 }
 
 impl Scope {
-    /// Everything it hits is saved first.
+    /// Everything it hits is saved first: nothing lost, counting not stopped, nothing that
+    /// could not be worked out, and no git work from before the session (never saved).
     pub fn can_undo(&self) -> bool {
-        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off
+        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && !self.git && self.behind.is_empty()
     }
 
     /// The delete loses something AgentWarden cannot put back: worth a question in every
@@ -235,12 +248,20 @@ impl Scope {
     /// One plain sentence or two for the question; None when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         let mut out = vec![];
+        let links = match self.links {
+            0 => String::new(),
+            1 => "1 link".into(),
+            n => format!("{} links", thousands(n)),
+        };
         let amount = match self.files {
+            // Only links, which hold no data of their own.
+            0 if !self.git && !links.is_empty() => links.clone(),
             // Only what could not be looked at (a network share, a folder where counting stopped at once).
             0 if !self.git => "files".to_string(),
             _ => {
                 let lead = if self.stopped.is_some() { "at least " } else if self.at_most { "up to " } else { "" };
-                format!("{lead}{}", count_and_size(self.files, self.bytes))
+                let and = if links.is_empty() || self.git { String::new() } else { format!(" and {links}") };
+                format!("{lead}{}{and}", count_and_size(self.files, self.bytes))
             }
         };
         let place = if self.place.is_empty() { String::new() } else { format!(" {}", self.place) };
@@ -276,6 +297,10 @@ impl Scope {
             }
         } else if !self.rebuilt.is_empty() && self.unclear.is_empty() {
             out.push(format!("It deletes only folders a command can rebuild ({}).", list(&self.rebuilt)));
+        }
+        if !self.behind.is_empty() {
+            let (it, places) = if self.links == 1 { ("it", self.behind[0].clone()) } else { ("them", list(&self.behind)) };
+            out.push(format!("What lies behind {it} ({places}) may be deleted too; it is not counted or saved."));
         }
         if !self.unclear.is_empty() {
             let what = self.unclear.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>();
