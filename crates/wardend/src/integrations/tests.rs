@@ -78,6 +78,40 @@ fn backups(app: &App) -> Vec<PathBuf> {
 const CLAUDE_SETTINGS: &str = "{\r\n  \"model\": \"opus\",\r\n  \"env\": { \"ANTHROPIC_API_KEY\": \"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\" },\r\n  \"hooks\": {\r\n    \"PreToolUse\": [\r\n      { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \"my-lint.exe\" } ] }\r\n    ]\r\n  }\r\n}\r\n";
 
 #[test]
+fn where_guard_mode_does_not_work_nothing_offers_to_protect() {
+    let s = scratch("not-here");
+    let (app, program) = (s.app(), s.program());
+    s.install_all();
+    let of = |id: &str| here(entry_of(&s.env, None, id), Some("Windows only."));
+    let off = of("claude-code");
+    assert_eq!((&off["status"], &off["can_protect"], &off["why"], &off["next_step"]), (&json!("not_supported"), &json!(false), &json!("Windows only."), &Value::Null), "{off}");
+    assert_eq!(of("chatgpt")["status"], "not_supported");
+    // Entries that came with settings from another PC check nothing here, and can be taken out.
+    protect(&app, &s.env, &program, "codex", false, "user").ok().unwrap();
+    let foreign = of("codex");
+    assert_eq!((&foreign["status"], &foreign["level"], &foreign["can_protect"]), (&json!("needs_attention"), &json!("none"), &json!(false)));
+    assert!(foreign["next_step"].as_str().unwrap().starts_with("Click Remove protection"), "{foreign}");
+    let same = entry_of(&s.env, None, "claude-code");
+    assert_eq!(here(same.clone(), None), same, "where it works, nothing changes");
+}
+
+/// On Windows the answer is the one about a missing program, which installing again repairs.
+#[tokio::test]
+async fn protect_says_why_it_cannot() {
+    use tower::ServiceExt;
+    let app = crate::api::test_app_for("int-why");
+    // No tool with this name, so nothing is written even where a check program is found.
+    let req = axum::http::Request::builder().method("POST").uri("/api/integrations/no-such-tool/protect").header("host", "127.0.0.1:7878")
+        .header("x-warden", "1").header("authorization", format!("Bearer {}", app.tokens.user)).body(axum::body::Body::empty()).unwrap();
+    let res = crate::api::router(app).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    let why = serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str().unwrap().to_string();
+    assert_eq!(why.contains("Install AgentWarden again"), cfg!(windows), "{why}");
+    assert_eq!(why.contains("works on Windows only"), !cfg!(windows), "{why}");
+}
+
+#[test]
 fn protect_twice_then_remove_gives_back_the_persons_file() {
     let s = scratch("roundtrip");
     let (app, program) = (s.app(), s.program());
