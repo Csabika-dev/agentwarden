@@ -300,7 +300,7 @@ fn git_commands_save_what_changed_since_the_session_started() {
     // From a folder inside the repository: reset --hard reaches all of it.
     let f = w.look_with("Bash", "git -C src reset --hard", &started, LIMITS);
     assert_eq!(names(&f), vec!["changed.rs", "new.rs"]);
-    assert!(f.scope.git && f.scope.can_undo() && !f.scope.asks());
+    assert!(f.scope.git && !f.scope.can_undo() && !f.scope.asks(), "work from before the session is not saved");
     assert_eq!(f.scope.line().unwrap(), "It throws away work git has not committed. 2 files (50 bytes) changed since this session started in this project (node_modules is left out: a command can rebuild it): AgentWarden saves them first, so Undo can put them back. Changes from before this session that were never committed cannot be saved.");
     // `clean` and `checkout .` reach the folder they run in.
     assert_eq!(names(&w.look_with("Bash", "cd src/lib && git clean -fd", &started, LIMITS)), vec!["new.rs"]);
@@ -342,4 +342,125 @@ fn the_name_is_looked_up_as_the_command_wrote_it() {
     assert_eq!(names(&w.look("Bash", "rm reports/q1.txt")), vec!["q1.txt"], "Windows and macOS do not tell case apart");
     #[cfg(target_os = "linux")]
     assert_eq!(w.look("Bash", "rm reports/q1.txt").scope.files, 0, "on Linux another case is another file");
+}
+
+#[test]
+fn a_folder_change_that_can_fail_still_counts_and_saves_the_project() {
+    let w = World::new("cd-fails");
+    w.put("media/f0.txt", 1);
+    w.put("media/sub/deep.txt", 1);
+    w.put("keep.txt", 1);
+    for (sh, cmd) in [("Bash", "cd nowhere; rm -rf *"), ("Bash", "cd nowhere 2>/dev/null; rm -rf *"), ("Bash", "cd - ; rm -rf *"), ("Bash", "cd keep.txt; rm -rf *"), ("Bash", "cd x || rm -rf *")] {
+        let f = w.look(sh, cmd);
+        assert_eq!(names(&f), vec!["deep.txt", "f0.txt", "keep.txt"], "{sh}: {cmd}");
+        assert!(f.scope.at_most && f.scope.line().unwrap().starts_with("It deletes up to 3 files"), "{cmd}: {:?}", f.scope.line());
+    }
+    assert_eq!(names(&w.look("PowerShell", "Set-Location nowhere; Remove-Item media -Recurse")), vec!["deep.txt", "f0.txt"]);
+    // `&&`: only the new folder.
+    assert_eq!(w.look("Bash", "cd nowhere && rm -rf *").scope.files, 0);
+    // Push-Location is a change of folder: the files in Documents are counted, and the place said.
+    let taxes = w.home.join("Documents").join("taxes");
+    std::fs::create_dir_all(&taxes).unwrap();
+    std::fs::write(taxes.join("2025.txt"), "owed").unwrap();
+    let docs = super::backup::real_path(&w.home.join("Documents"));
+    let f = w.look("PowerShell", &format!("Push-Location '{}'; Remove-Item * -Recurse; Pop-Location", docs.display()));
+    assert!(names(&f).contains(&"2025.txt".to_string()), "{:?}", names(&f));
+    assert!(!f.scope.line().unwrap().contains("in this project"), "{:?}", f.scope.line());
+}
+
+#[test]
+fn every_short_form_of_recurse_is_counted() {
+    let w = World::new("short-recurse");
+    w.put("media/f0.txt", 1);
+    w.put("media/f1.txt", 1);
+    w.put("media/sub/deep.txt", 1);
+    for cmd in ["ri media -r -fo", "Remove-Item media -Re -Fo", "$p=@{Recurse=$true}; Remove-Item media @p"] {
+        assert_eq!(w.look("PowerShell", cmd).scope.files, 3, "{cmd}");
+    }
+    // What the look took in full is what the backup step does not walk again; a folder it
+    // did not take in full (`rm` without `-r`) is still walked there.
+    let f = w.look("PowerShell", "ri media -r -fo");
+    assert!(f.covered.contains(&norm_of(&super::backup::real_path(&w.project.join("media")))), "{:?}", f.covered);
+    assert!(!w.look("Bash", "rm media").covered.contains(&norm_of(&super::backup::real_path(&w.project.join("media")))));
+}
+
+#[test]
+fn a_gradle_folder_outside_a_project_is_counted() {
+    let w = World::new("gradle");
+    let gradle = w.home.join(".gradle").join("init.d");
+    std::fs::create_dir_all(&gradle).unwrap();
+    std::fs::write(gradle.join("company.gradle"), "repo").unwrap();
+    let f = w.look("Bash", &format!("rm -rf '{}'", super::backup::real_path(&w.home.join(".gradle")).display()));
+    assert_eq!((f.scope.files, names(&f)), (1, vec!["company.gradle".to_string()]));
+    assert!(f.scope.rebuilt.is_empty());
+}
+
+#[test]
+fn words_the_shell_expands_are_counted() {
+    let w = World::new("expand");
+    w.put("media/f0.txt", 1);
+    w.put("media/sub/deep.txt", 1);
+    w.put("keep.txt", 1);
+    assert_eq!(w.look("Bash", "rm -rf me{d..d}ia").scope.files, 2);
+    assert_eq!(w.look("Bash", "rm -rf ~+/media").scope.files, 2);
+    assert_eq!(w.look("PowerShell", "Remove-Item -Path media,keep.txt -Recurse").scope.files, 3);
+    // A target named but not there is on the record as such.
+    let f = w.look("Bash", "rm -rf gone");
+    assert_eq!((f.scope.files, f.scope.missing), (0, 1));
+}
+
+#[test]
+fn cmd_cd_with_a_drive_switch_is_a_folder_on_this_pc() {
+    let w = World::new("cd-d");
+    w.put("media/f0.txt", 1);
+    w.put("media/f1.txt", 1);
+    let proj = super::backup::real_path(&w.project);
+    let f = w.look("PowerShell", &format!("cmd /c \"cd /d {} & rmdir /s /q media\"", proj.display()));
+    assert!(f.scope.lost.is_empty() && !f.scope.asks(), "{:?}", f.scope);
+    assert_eq!(f.scope.files, 2);
+    let f = w.look("PowerShell", &format!("cmd /c \"cd /d {}\\media & del /q *\"", proj.display()));
+    assert!(f.scope.lost.is_empty() && !f.scope.asks(), "{:?}", f.scope);
+    assert_eq!(f.scope.files, 2);
+    // A drive that is not there holds nothing: no "not on this PC's own disk".
+    #[cfg(windows)]
+    {
+        let free = (b'D'..=b'Z').rev().find(|l| !Path::new(&format!("{}:\\", *l as char)).exists()).map(|l| l as char);
+        if let Some(l) = free {
+            let f = w.look("Bash", &format!("rm -rf {l}:/old"));
+            assert!(f.scope.lost.is_empty(), "{:?}", f.scope);
+        }
+    }
+}
+
+#[test]
+fn can_undo_is_false_for_what_was_not_worked_out_and_for_git() {
+    let w = World::new("can-undo");
+    w.put("media/f0.txt", 1);
+    assert!(!w.look("Bash", "x=media; rm -rf $x").scope.can_undo());
+    assert!(!summary(&w.look("Bash", "x=media; rm -rf $x"))["can_undo"].as_bool().unwrap());
+    std::fs::create_dir_all(w.project.join(".git")).unwrap();
+    assert!(!w.look("Bash", "git clean -fdx").scope.can_undo());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_delete_through_a_junction_says_what_lies_behind_it() {
+    use std::os::windows::process::CommandExt;
+    let w = World::new("junction-behind");
+    let victim = w.home.join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("thesis.txt"), "years of work").unwrap();
+    let link = w.project.join("media");
+    let made = std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), victim.display())).output().is_ok_and(|o| o.status.success());
+    if !made {
+        eprintln!("skipped: no junction could be made here");
+        return;
+    }
+    let f = w.look("Bash", "rm -rf media/");
+    let line = f.scope.line().unwrap();
+    assert_eq!((f.scope.files, f.scope.links), (0, 1));
+    assert!(f.scope.asks() && !f.scope.can_undo());
+    assert!(!line.contains("0 bytes"), "{line}");
+    assert!(line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
+    let _ = std::fs::remove_dir(&link);
 }

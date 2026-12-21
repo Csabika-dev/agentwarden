@@ -124,6 +124,15 @@ fn is_fixed_drive(letter: u8) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
 
+/// Windows: no drive has this letter (nothing is opened to find out).
+#[cfg(windows)]
+pub fn no_such_drive(letter: u8) -> bool {
+    const DRIVE_NO_ROOT_DIR: u32 = 1;
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_NO_ROOT_DIR }
+}
+
 #[cfg(windows)]
 fn attributes(md: &std::fs::Metadata) -> u32 {
     std::os::windows::fs::MetadataExt::file_attributes(md)

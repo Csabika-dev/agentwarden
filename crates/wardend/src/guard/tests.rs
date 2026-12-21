@@ -1391,7 +1391,8 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     // Casual lets git reset --hard go ahead: what changed since the session started is saved first.
     tool_does(&app, "s1", &proj, "Bash", json!({ "command": "git reset --hard" }), || std::fs::write(&work, "fn committed() {}").unwrap()).await;
     let d = newest_check(&app).details["deletes"].clone();
-    assert_eq!((d["files"].as_u64(), d["git"].as_bool(), d["can_undo"].as_bool()), (Some(1), Some(true), Some(true)), "{d}");
+    // Work from before the session that was never committed cannot be saved: the record does not claim it can.
+    assert_eq!((d["files"].as_u64(), d["git"].as_bool(), d["can_undo"].as_bool()), (Some(1), Some(true), Some(false)), "{d}");
     let key = key_of(&app, "s1");
     let list = changes(&app, &key).await;
     assert_eq!(list.len(), 1, "{list:?}");
@@ -1403,4 +1404,39 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
     assert!(r.starts_with("AgentWarden: this would throw away every change in the project that is not committed (git checkout .). It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
     assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
+}
+
+#[tokio::test]
+async fn a_short_form_of_recurse_is_saved_and_undo_puts_it_back() {
+    let (app, proj) = setup("g-del-short");
+    let media = proj.join("media");
+    for (n, t) in [("f0.txt", "0"), ("f1.txt", "1"), ("sub/deep.txt", "deep")] {
+        write(media.join(n), t);
+    }
+    tool_does(&app, "s1", &proj, "PowerShell", json!({ "command": "ri media -r -fo" }), || std::fs::remove_dir_all(&media).unwrap()).await;
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64()), (Some(3), Some(3)), "{d}");
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 3);
+    assert_eq!(std::fs::read_to_string(media.join("sub").join("deep.txt")).unwrap(), "deep");
+}
+
+#[tokio::test]
+async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies() {
+    let (app, proj) = setup("g-del-cd");
+    write(proj.join("media").join("f0.txt"), "0");
+    write(proj.join("keep.txt"), "keep");
+    // `cd x;` before a delete: if the folder is not there, the delete runs in the project.
+    let mut r = hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "cd nowhere 2>/dev/null; rm -rf *" }))).await;
+    if let Some(id) = r["hold"]["id"].as_str() {
+        r = super::hook::handle(&app, json!({ "hold": id })).await;
+    }
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["at_most"].as_bool()), (Some(2), Some(2), Some(true)), "{d}");
+    // The fixed rules see what it would do to the project folder.
+    assert_eq!(printed(&r)["hookSpecificOutput"]["permissionDecision"], "ask", "{r}");
+    std::fs::remove_dir_all(proj.join("media")).unwrap();
+    std::fs::remove_file(proj.join("keep.txt")).unwrap();
+    hook(&app, "PostToolUse", message("s1", &proj, "Bash", json!({ "command": "cd nowhere 2>/dev/null; rm -rf *" }))).await;
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 2);
+    assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
 }
