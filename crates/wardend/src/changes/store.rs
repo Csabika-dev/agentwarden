@@ -773,17 +773,20 @@ pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &
     });
     let mut stop: Option<String> = None;
     let mut extra = 0usize;
+    // What counts against the limits: not what is saved past them, or that would push out
+    // files that were covered before.
+    let (mut count, mut bytes) = (0usize, 0u64);
     for f in files {
-        let full = rm.files.len() >= lim.max_files || st.bytes + f.size > lim.max_bytes;
+        let full = count >= lim.max_files || bytes + f.size > lim.max_bytes;
         let anyway = full && stop.is_none() && extra < MAX_LATER_FILES && runs_later(&f).is_some();
         extra += usize::from(anyway);
         let reason = if stop.is_some() {
             Some(Reason::SaveFailed)
         } else if anyway {
             None
-        } else if rm.files.len() >= lim.max_files {
+        } else if count >= lim.max_files {
             Some(Reason::TooManyFiles)
-        } else if st.bytes + f.size > lim.max_bytes {
+        } else if bytes + f.size > lim.max_bytes {
             Some(Reason::TooBig)
         } else {
             None
@@ -799,6 +802,10 @@ pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &
                     st.stored_bytes += size;
                 }
                 st.bytes += size;
+                if !anyway {
+                    count += 1;
+                    bytes += size;
+                }
                 rm.files.push(FileEntry { p: f.rel, s: size, m: f.mtime, h: sha });
             }
             Ok(Err(_)) => rm.uncovered.push(Uncovered { p: f.rel, k: UKind::File, r: Reason::Unreadable, s: Some(f.size) }),
@@ -968,6 +975,23 @@ mod tests {
         assert_eq!(&saved[..3], &["lib.rs", ".git/refs/main", ".git/HEAD"], "{saved:?}");
         assert_eq!(saved.len(), 5);
         assert!(next.uncovered.iter().any(|u| u.p == "new19.txt" && u.r == Reason::TooManyFiles));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_kept_past_the_limits_pushes_out_none_that_was_covered() {
+        let base = tmp("later-room");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for (f, n) in [("b.txt", 550), ("package.json", 560), (".git/HEAD", 30)] {
+            std::fs::write(root.join(f), vec![b'x'; n]).unwrap();
+        }
+        let known = Known { keys: ["b.txt", "package.json", ".git/head"].map(String::from).into(), children: HashMap::new() };
+        let lim = Limits { max_files: 100, max_bytes: 1000, max_scan: 1000 };
+        let (m, _) = checkpoint_root(&Store::new(&base.join("sb")), &spec(&root), &lim, &HashSet::new(), &known);
+        let mut saved: Vec<&str> = m.files.iter().map(|f| f.p.as_str()).collect();
+        saved.sort_unstable();
+        assert_eq!(saved, [".git/HEAD", "b.txt", "package.json"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
