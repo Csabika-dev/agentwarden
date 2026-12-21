@@ -969,6 +969,13 @@ pub(crate) async fn check(app: &AppRef, sb: &Arc<Sandbox>, body: &Value) -> (Sta
     let args = body.get("arguments").cloned().unwrap_or(Value::Null);
     let arg_bytes = args.to_string().len();
     let call_id = format!("mc-{}", warden_core::short_id());
+    // [decoy] a decoy key handed to a connected tool: refused (the arguments are not recorded)
+    if crate::decoy::sandbox_saw(app, sb, args.to_string().as_bytes(), crate::decoy::Seen::McpArguments) {
+        let reason = "the request carried a decoy key (a fake key AgentWarden left in the sandbox's home folder)";
+        app.record(Draft::new("mcp", "mcp.call", "mcp-guard").sandbox(&sb.id).resource(format!("{}/{}", if name_ok(&server) { server.as_str() } else { "(invalid server name)" }, if tool_name_ok(&tool) { tool.as_str() } else { "(invalid tool name)" }))
+            .result("blocked").severity(Severity::High).details(json!({ "call_id": call_id, "decision": "block", "by": "decoy", "reason": reason, "argument_bytes": arg_bytes })));
+        return (StatusCode::OK, json!({ "decision": "block", "reason": reason, "call_id": call_id }));
+    }
     let policy = sb.meta.read().unwrap().ext.mcp.clone();
     // Names that fail validation never reach a title or a stored rule.
     let rec_server = if name_ok(&server) { server.clone() } else { "(invalid server name)".to_string() };

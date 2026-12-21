@@ -122,6 +122,8 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     for d in ["home", "tmp"] {
         std::fs::create_dir_all(ws.join(d))?;
     }
+    // [decoy] fake keys in the sandbox's own home, before anything runs or watches there
+    crate::decoy::plant_in_sandbox(app, &ws.join("home"));
     let kind = req.agent.kind.as_str();
     let identity = app.iso.create_identity(&id)?;
     app.iso.grant(&identity, &ws, Access::Write).context("granting the workspace")?;

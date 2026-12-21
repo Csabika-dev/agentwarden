@@ -193,6 +193,48 @@ function Remove-Folder([string]$dir) {
     return -not (Test-Path -LiteralPath $dir)
 }
 
+# Removes the decoy key files Guard mode put in the home folder, from AgentWarden's own list
+# (<data>\decoy\guard.json), for when AgentWarden could not do it itself (it was not running).
+# Only a plain file that is still exactly what AgentWarden wrote (the same SHA-256) is deleted,
+# and a folder only if AgentWarden made it and it is empty then. The list is then written back.
+function Remove-GuardDecoys([string]$data) {
+    $file = Join-Path $data 'decoy\guard.json'
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    try { $g = [IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop }
+    catch {
+        Warn "  The list of decoy key files ($file) could not be read. If you turned decoy keys on, delete the folders .aws-backup, .ssh-backup and .secrets-backup in your home folder by hand."
+        return
+    }
+    if (-not $g.on) { return }
+    $link = [IO.FileAttributes]::ReparsePoint
+    $removed = 0
+    $left = New-Object System.Collections.ArrayList
+    foreach ($f in @($g.files)) {
+        $p = [string]$f.path
+        if (-not $p) { continue }
+        $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        if (-not $item) { continue }
+        if ($item.PSIsContainer -or ($item.Attributes -band $link) -or $item.Length -gt 65536) { [void]$left.Add($p); continue }
+        $hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+        if ($hash -and $hash.ToLowerInvariant() -eq ([string]$f.sha256).ToLowerInvariant()) {
+            Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $p) { [void]$left.Add($p) } else { $removed++ }
+        } else { [void]$left.Add($p) }
+    }
+    $dirs = @(foreach ($f in @($g.files)) { foreach ($d in @($f.made_dirs)) { if ($d) { [string]$d } } })
+    [array]::Reverse($dirs)
+    foreach ($d in $dirs) {
+        $item = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+        if (-not $item -or -not $item.PSIsContainer -or ($item.Attributes -band $link)) { continue }
+        if (-not @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
+        if ((Test-Path -LiteralPath $d) -and -not @($left | Where-Object { $_.StartsWith($d + '\') })) { [void]$left.Add($d) }
+    }
+    $state = [ordered]@{ on = $false; since = ''; home = ''; files = @(); skipped = @(); left = @($left) }
+    try { [IO.File]::WriteAllText($file, (ConvertTo-Json $state -Depth 4), (New-Object Text.UTF8Encoding $false)) } catch {}
+    if ($removed) { Say "  The decoy key files in your home folder were removed ($removed)." }
+    foreach ($l in $left) { Warn "  Left in place because it was changed: $l" }
+}
+
 # Copies a folder with robocopy (long paths, keeps going over files it can retry).
 function Copy-Folder([string]$from, [string]$to) {
     robocopy $from $to /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -301,6 +343,14 @@ if ($Uninstall) {
             if ($r.ok -and -not $r.body.on) { Say '  Lockdown was on; it is ended.'; $lockdownEnded = $true }
             else { Warn "  Lockdown could not be ended: $($r.error)" }
         }
+        # Decoy keys that Guard mode put in the home folder (only files AgentWarden made and that are unchanged).
+        $dk = Invoke-Api 'GET' '/api/decoy' $null
+        if ($dk.ok -and $dk.body.guard.on) {
+            $r = Invoke-Api 'PUT' '/api/decoy/guard' @{ on = $false }
+            if ($r.ok -and -not $r.body.guard.on) { Say '  The decoy key files in your home folder were removed.' }
+            else { Warn "  The decoy key files could not be removed: $($r.error). They are in the folders .aws-backup, .ssh-backup and .secrets-backup of your home folder; delete those folders by hand." }
+            foreach ($l in @($r.body.guard.left)) { if ($l) { Warn "  Left in place because it was changed: $l" } }
+        }
     }
 
     # 2. Optionally the data, starting with the sandboxes: their Windows sandbox identities and the
@@ -323,6 +373,9 @@ if ($Uninstall) {
     # 3. Stop it and remove the program, the Start menu entry and "start with Windows".
     Step 'Stopping AgentWarden'
     Stop-AgentWarden
+    # Guard mode's decoy files, when AgentWarden was not running to remove them (before the data
+    # folder, which holds their list, can be deleted).
+    Remove-GuardDecoys $DataDir
     # The hook program obeys this file even without AgentWarden: a kept data folder must not hold it.
     $lockFile = Join-Path $DataDir 'lockdown.json'
     if (Test-Path -LiteralPath $lockFile) {
