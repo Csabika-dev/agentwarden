@@ -52,7 +52,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         tasks.push(pipe_loop(app.clone(), sb.clone(), sb.proxy_pipe(), sec.clone(), true)?);
         tasks.push(pipe_loop(app.clone(), sb.clone(), sb.gateway_pipe(), sec, false)?);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         tasks.push(unix_loop(app.clone(), sb.clone(), sb.proxy_pipe(), true)?);
         tasks.push(unix_loop(app.clone(), sb.clone(), sb.gateway_pipe(), false)?);
@@ -71,19 +71,31 @@ where
     });
 }
 
-/// Linux: the counterpart of the named pipes. The sandbox has a network namespace of its
-/// own; its init passes connections to 127.0.0.1:<proxy port> and :<gateway port> on to
-/// these sockets, which sit in a folder only this user can open (0700) and are shown
-/// read-only inside the sandbox. Unlike a pipe with an AppContainer ACL, any program of this
-/// user could connect too, so the proxy socket asks for the sandbox's own credential just
-/// like the TCP port (HTTP_PROXY carries it) and the gateway checks its token as always.
-#[cfg(target_os = "linux")]
+/// Linux and macOS: the counterpart of the named pipes. On Linux the sandbox has a network
+/// namespace of its own and its init passes connections to 127.0.0.1:<proxy port> and
+/// :<gateway port> on to these sockets; on macOS the Seatbelt profile lets the sandbox
+/// connect to exactly these two paths, and warden-bridge forwards its ports to them. They
+/// sit in a folder only this user can open (0700). Unlike a pipe with an AppContainer ACL,
+/// any program of this user could connect too, so the proxy socket asks for the sandbox's
+/// own credential just like the TCP port (HTTP_PROXY carries it) and the gateway checks its
+/// token as always.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unix_loop(app: AppRef, sb: Arc<Sandbox>, path: String, is_proxy: bool) -> Result<tokio::task::JoinHandle<()>> {
     use std::os::unix::fs::PermissionsExt;
     let path = std::path::PathBuf::from(path);
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("bad socket path"))?;
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    // macOS: socket_dir checks every folder on the way (plain, this user's, 0700) through a
+    // handle that never follows a link, right before the bind; nothing here follows one after.
+    #[cfg(target_os = "macos")]
+    {
+        let checked = warden_platform::macos::socket_dir(&sb.id)?;
+        anyhow::ensure!(checked == dir, "socket folder changed: {} is not {}", dir.display(), checked.display());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     if std::fs::symlink_metadata(&path).is_ok() {
         std::fs::remove_file(&path)?; // a socket left behind by an earlier run
     }

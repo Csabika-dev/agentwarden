@@ -46,11 +46,20 @@ fn validate_grant(g: &PathGrant, data: &Path) -> Result<PathBuf> {
     if !p.is_dir() {
         bail!("{} is not a folder; grant a folder", g.path.display());
     }
-    let s = p.to_string_lossy().to_ascii_lowercase();
-    let s = s.trim_start_matches(r"\\?\");
-    let forbidden = [r"c:\windows", r"c:\program files", r"c:\programdata"];
-    if forbidden.iter().any(|f| s == *f || s.starts_with(&format!("{f}\\"))) || s.len() <= 3 {
-        bail!("granting {} is not allowed (system folder or drive root)", g.path.display());
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy().to_ascii_lowercase();
+        let s = s.trim_start_matches(r"\\?\");
+        let forbidden = [r"c:\windows", r"c:\program files", r"c:\programdata"];
+        if forbidden.iter().any(|f| s == *f || s.starts_with(&format!("{f}\\"))) || s.len() <= 3 {
+            bail!("granting {} is not allowed (system folder or drive root)", g.path.display());
+        }
+    }
+    // Linux and macOS: system folders, the home folder itself, keys and start-up files, and
+    // AgentWarden's own folders (fsafe::refused_folder).
+    #[cfg(not(windows))]
+    if let Some(why) = crate::fsafe::refused_folder(&p, &[data.to_path_buf()]) {
+        bail!("granting {} is not allowed: it is {why}", g.path.display());
     }
     if let Ok(d) = std::fs::canonicalize(data) {
         if p.starts_with(&d) || d.starts_with(&p) {
@@ -67,7 +76,7 @@ const NO_PROXY: &str = "127.0.0.1,localhost,::1";
 /// HTTP(S)_PROXY value for the per-sandbox loopback TCP proxy. The proxy requires
 /// `Proxy-Authorization: Basic base64(warden:<gateway_token>)`, which HTTP clients
 /// derive from the userinfo of this URL.
-fn proxy_url(gateway_token: &str, port: u16) -> String {
+pub(crate) fn proxy_url(gateway_token: &str, port: u16) -> String {
     let mut user_info = String::new();
     for b in gateway_token.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -264,7 +273,9 @@ fn refuse_links(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<()> 
 /// How the agent is isolated, as the audit log names it.
 #[cfg(windows)]
 const ISOLATION_LABEL: &str = "appcontainer:no-capabilities";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const ISOLATION_LABEL: &str = "macos:seatbelt";
+#[cfg(all(not(windows), not(target_os = "macos")))]
 const ISOLATION_LABEL: &str = "linux:namespaces+seccomp";
 
 /// The operating system's part of the agent's environment, and the Node.js to use.
@@ -299,13 +310,18 @@ fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Optio
     (env, node)
 }
 
-/// Linux: a plain POSIX environment. The sandbox's file tree has the system folders, so
-/// the usual PATH works; HOME and TMPDIR are in the workspace (the only writable place
-/// besides the sandbox's private /tmp).
+/// Linux and macOS: a plain POSIX environment. The sandbox can read the system folders, so
+/// the usual PATH works; HOME and TMPDIR are in the workspace (on Linux the only writable
+/// place besides the sandbox's private /tmp; on macOS the only writable place at all).
 #[cfg(not(windows))]
 fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Option<PathBuf>) {
     let node = app.node.clone().or_else(|| find_in_path("node"));
-    let mut path = vec!["/usr/local/bin".to_string(), "/usr/bin".into(), "/bin".into()];
+    // macOS: Homebrew's folder (Apple silicon) and the system's sbin folders, as Terminal has them.
+    let mut path: Vec<String> = if cfg!(target_os = "macos") {
+        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(String::from).to_vec()
+    } else {
+        ["/usr/local/bin", "/usr/bin", "/bin"].map(String::from).to_vec()
+    };
     if let Some(n) = node.as_ref().and_then(|n| n.parent()) {
         path.insert(0, n.display().to_string());
     }
@@ -317,7 +333,7 @@ fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Optio
         ("TMP".into(), ws.join("tmp").display().to_string()),
         // Output is read as text; programs that honour TERM keep colour codes out of it.
         ("TERM".into(), "dumb".into()),
-        ("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into())),
+        ("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }.into())),
         ("SHELL".into(), "/bin/sh".into()),
     ];
     for k in ["USER", "LOGNAME", "TZ", "LC_ALL"] {
@@ -386,7 +402,13 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
             // --preserve-symlinks*: Node otherwise realpath()s every path component,
             // and the AppContainer may not even read attributes of C:\.
-            format!("\"{}\" --preserve-symlinks --preserve-symlinks-main \"{}\"", node.display(), app.agent_dir.join("agent.mjs").display())
+            #[cfg(windows)]
+            let line = format!("\"{}\" --preserve-symlinks --preserve-symlinks-main \"{}\"", node.display(), app.agent_dir.join("agent.mjs").display());
+            // Linux and macOS run the line with /bin/sh: POSIX quoting (a data folder in
+            // "Application Support" has a space, and a name may hold $ or a quote).
+            #[cfg(not(windows))]
+            let line = format!("{} --preserve-symlinks --preserve-symlinks-main {}", crate::agents::quote_arg(&node.display().to_string()), crate::agents::quote_arg(&app.agent_dir.join("agent.mjs").display().to_string()));
+            line
         }
         _ => m.agent.command.clone(),
     };

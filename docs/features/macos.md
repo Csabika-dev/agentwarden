@@ -7,10 +7,13 @@
 > `macos-latest`. Until then, treat every "works" on this page as "designed to, and tested only
 > by CI".
 >
-> This page describes the **sandbox backend** (`warden-platform`) and the Keychain storage
-> (`warden-secrets`). The daemon `wardend` does not build for macOS yet: its Windows-only parts
-> (the named-pipe proxy and bridge, setup and autostart, the tray, updates) still need their macOS
-> versions, so AgentWarden as a whole does not run on a Mac in this build.
+> This page describes the **sandbox backend** (`warden-platform`), the Keychain storage
+> (`warden-secrets`) and the macOS parts of the daemon `wardend`: the proxy and AI gateway on Unix
+> sockets and on its own per-sandbox ports, and start at login. The daemon
+> builds for macOS (checked with `cargo check --target aarch64-apple-darwin`), but it has not run
+> on a Mac either. Not built for macOS: the tray icon, the setup wizard, Guard mode (checking the
+> AI tools you already use) and MCP servers in their own sandbox. Automatic updates have no
+> macOS-specific code and have not run on a Mac.
 
 On macOS an agent runs as **your own macOS user**, inside a **Seatbelt** sandbox that
 AgentWarden generates for that sandbox alone. Seatbelt is the sandbox built into macOS (the
@@ -43,6 +46,39 @@ than run without it.
 rule a real start can use, runs a short program under it and checks it really ran confined. If
 that fails (for example because `wardend` itself runs inside another sandbox or a container), the
 capability list says so in plain words and every start is refused.
+
+## How an agent reaches AgentWarden
+
+The sandbox cannot use the network, so the daemon gives each sandbox two **Unix sockets**, the
+counterpart of the Windows named pipes: one for the network proxy, one for the AI gateway.
+
+- **Where they are**: `$TMPDIR/aw/<sandbox>/proxy.sock` and `gateway.sock` (your per-user
+  temporary folder, `/private/var/folders/.../T/`, with its links resolved), or
+  `/private/tmp/aw-<your uid>/<sandbox>/` when that path would be too long. macOS allows at most
+  104 bytes for a socket path, and AgentWarden checks the length before it uses a folder
+  (`crates/warden-platform/src/macos/sockets.rs`). Each folder is made 0700, must belong to you
+  and must not be a link (checked through a handle opened without following links, right before
+  the daemon binds); the sockets are 0600. These folders, and every folder that contains one (so
+  also your temporary folder itself), can never be granted to a sandbox.
+- **Who may connect**: the sandbox's profile allows exactly its own two socket paths. Any program
+  running as you could open them too, so the proxy socket asks for the sandbox's own credential
+  (`HTTP_PROXY` carries it) and the gateway checks the sandbox's token, as on Linux.
+- **Agents that only speak TCP** (Claude Code, command-line agents): their `HTTP_PROXY`,
+  `HTTPS_PROXY` and `ANTHROPIC_BASE_URL` point at the daemon's own proxy and AI gateway ports
+  for this sandbox on 127.0.0.1. Those listen outside the sandbox and ask for the sandbox's
+  credential and token. The daemon names them in `WARDEN_SANDBOX_PORTS`, and the profile lets the
+  sandbox connect to exactly those two ports. A profile never lets a sandbox listen on a port
+  or accept a connection, because a listening sandbox could be reached by any program on this
+  Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
+  readable, as on Linux.
+- **The reference agent** talks to the sockets directly.
+- **A plain custom command** has no bridge: its `HTTP_PROXY` names the daemon's own two ports,
+  which the profile allows only after "allow loopback" for that sandbox (no administrator step on
+  macOS).
+
+The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
+`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
+and `TMPDIR` are in its workspace.
 
 ## Processes, pause and stop
 
@@ -106,15 +142,46 @@ user of the Mac can change, and files of other users, are reported and left unch
   Console, or with `log show --predicate 'process == "wardend"' --last 1h`.
 - **Connections view**: programs from libproc, TCP connections from `lsof` (part of macOS). No
   administrator rights; connections of other users' programs are not visible.
-- **Start at login**: a per-user LaunchAgent in `~/Library/LaunchAgents`
-  (`crates/warden-platform/src/macos/launchd.rs`): write, check and remove the file, load and
-  unload it with `launchctl`. Removing never touches a file AgentWarden did not write. Not yet
-  wired to the tray's "start with macOS" switch.
+- **Start at login**: `wardend --data DIR --port 7878 --install-autostart` writes the LaunchAgent
+  `~/Library/LaunchAgents/dev.agentwarden.daemon.plist` (it starts `wardend` with those arguments
+  when you log in, and again if it crashes; its output goes to `DIR/wardend-login.log`) and loads
+  it with `launchctl bootstrap`, which also starts it now. Running it again (for example with
+  another `--port`) first stops the login item that is loaded and then loads the new one. If a
+  daemon is already running (it holds the data folder or answers on the port), the file is
+  written but launchd is not asked to start a second copy now, and the command says so. If launchd
+  refuses the file, it is removed again and the command fails. `wardend --uninstall-autostart`
+  unloads the login item, even when its file is already gone, and removes the file. It
+  never removes a file of that name that AgentWarden did not write
+  (`crates/wardend/src/autostart.rs`, `crates/warden-platform/src/macos/launchd.rs`). Setup does
+  not offer it yet; there is no tray on macOS.
+- **Folders that can never be granted** (and so never be a Claude Code project): `/`, `/System`,
+  `/Library`, `/usr`, `/bin`, `/sbin`, `/private/etc` and the other system folders, the folders
+  that hold far more than a project (`/Users`, `/Applications`, `/Volumes`, `/private`, `/var`,
+  `/opt` themselves; folders inside them are fine), your home folder and every folder above it,
+  `~/.ssh`, `~/.gnupg`, shell start files, `~/Library/LaunchAgents`, `~/Library/Keychains`,
+  programs' settings and saved logins in `~/Library` (`Application Support`, `Preferences`,
+  `Cookies`, `HTTPStorages`, `Mail`, `Messages`, `Safari`, `Containers`, `Group Containers`,
+  `Accounts`), folders with programs that run outside the sandbox (`/opt/homebrew`,
+  `/opt/local`, `/usr/local`, `~/.local/bin`, `~/.cargo/bin`, `~/bin`, `~/go/bin`,
+  `~/.config/git`, `~/.oh-my-zsh`, and every folder on the daemon's `PATH`), AgentWarden's own
+  data and install folders and its socket folders, or a folder that contains one of them. A
+  folder whose name cannot be checked (control characters, too long, not UTF-8) is refused too. Names are compared without case, as
+  macOS disks do by default (`fsafe::refused_folder`). The setup wizard's folder check uses the
+  same list.
+- **Paths a tool reported** (`crates/wardend/src/fsafe.rs`): only absolute paths, never `..`, never
+  `/dev`; a link is never followed, except macOS's own `/var`, `/tmp` and `/etc` (links into
+  `/private` that belong to root); a file is opened so that a link or a named pipe cannot redirect
+  or hold the daemon.
 - **File changes**: the daemon's file watcher uses FSEvents on macOS. FSEvents may report several
   quick changes to one file as one.
 
 ## Not on macOS in this build
 
+- **MCP servers in their own sandbox**: an agent gets no MCP servers, and the log says why ("MCP
+  servers can only be protected on Windows in this build"). The Windows host relays each server over its own named pipe
+  with an AppContainer access list; the Unix version of that relay is not built.
+- **Guard mode**: the check program and the AI tools' hook commands are written for Windows.
+- **The tray icon and the setup wizard**: use the dashboard in a browser.
 - **File read monitoring**: needs Endpoint Security (an Apple entitlement and administrator
   approval).
 - **A separate user account or a virtual machine per sandbox**: needs administrator rights or a
@@ -144,6 +211,9 @@ user of the Mac can change, and files of other users, are reported and left unch
 - memory and process-count limits stop processes;
 - repair gives the owner back access; the macOS log and the connections view work.
 
-The pure parts (profile text, launch helpers, `lsof` parsing, the LaunchAgent file) are tested on
-every OS. The Keychain test writes to the real login Keychain and runs only with
+The pure parts (profile text, launch helpers, `lsof` parsing, the LaunchAgent file, the socket
+layout and its length check, the daemon's LaunchAgent install and removal with a stand-in for
+`launchctl`, the folder refusal list) are tested on every OS. On CI (`.github/workflows/ci.yml`)
+the end-to-end tests run in a step of their own on `macos-latest`, one at a time and with their
+output (`cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1`). The Keychain test writes to the real login Keychain and runs only with
 `WARDEN_TEST_KEYCHAIN=1`.

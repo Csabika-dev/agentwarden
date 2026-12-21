@@ -167,7 +167,8 @@ async fn connect_main(server: &str, _pipe: &str) -> i32 {
 /// Node.js resolves every path component unless told not to, and an
 /// AppContainer may not read the attributes of C:\ (see README, limitations).
 fn node_flags(program: &str, args: &mut Vec<String>) {
-    let exe = std::path::Path::new(program).file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    // The last part after either separator, so a Windows path reads the same everywhere.
+    let exe = program.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
     if exe == "node.exe" || exe == "node" {
         for f in ["--preserve-symlinks-main", "--preserve-symlinks"] {
             if !args.iter().any(|a| a == f) {

@@ -2065,6 +2065,9 @@ mod tests {
         assert_eq!(ev[0].details["mcp_servers"], "stopped and switched off");
     }
 
+    // The MCP host runs servers in their own sandbox on Windows only (named pipes); elsewhere
+    // it refuses, so there is no configuration to check.
+    #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread")]
     async fn config_holds_no_secrets_and_only_connects() {
         let a = app("mcp-config");
