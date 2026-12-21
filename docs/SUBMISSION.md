@@ -48,7 +48,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
 - Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `4095ede`) 1,112, 1,021 and 1,049 tests passed and none failed; one of the 1,049 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21)
 
-Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
+Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
 
 ### Built before the event (December 11 to 13)
 
