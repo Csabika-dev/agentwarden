@@ -40,8 +40,8 @@ and AI-gateway protection, but without per-tool checks.
 
 ## How to use it
 
-1. Add your Anthropic API key in **Settings > API key**. The key stays in AgentWarden; agents
-   never get it.
+1. Add your Anthropic API key in **Settings & capabilities > Anthropic API key**. The key stays
+   in AgentWarden; agents never get it.
 2. Choose **New sandbox** and set the agent to **Claude Code**.
    - **Project folder:** the only folder Claude Code may change. It is added under Folder
      access with "write".

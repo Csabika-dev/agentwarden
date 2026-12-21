@@ -45,8 +45,9 @@ The tray also keeps AgentWarden running: it starts it, and starts it again if it
 ## How to use it
 
 **Install**: double-click `Setup.cmd` in the AgentWarden folder. If the folder is the source code and the
-programs are not built yet, Setup builds them first (this needs Rust and MinGW-w64, as in the README; the
-first build takes a few minutes). A downloaded release with a `bin\` folder installs in seconds.
+programs are not built yet, Setup builds them first. This needs Rust, MinGW-w64 and the line
+`rustup default stable-x86_64-pc-windows-gnu`, as in the [README](../../README.md#windows): without that line
+Rust uses Visual Studio's linker, which many PCs do not have. The first build takes a few minutes. A downloaded release with a `bin\` folder installs in seconds.
 
 **Remove**: Start menu > AgentWarden > **Uninstall AgentWarden**. It asks whether to delete AgentWarden's
 data too (activity log, sandboxes, backups of changed files). Answer `yes` to delete it, or press Enter to

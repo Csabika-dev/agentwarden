@@ -24,27 +24,46 @@ This is an entry for the ForgeHacks hackathon. AgentWarden itself was built Dece
 |---|---|---|
 | What it protects | An agent that AgentWarden starts, in its own closed space | The AI tools you already use (Claude Code, Codex, Cursor and others), where you use them |
 | Who enforces it | The operating system. Folders you did not share cannot be opened, and the only way to the network is through AgentWarden | The AI tool itself: its settings tell it to ask AgentWarden before each step (a "hook") |
-| Against an agent that was taken over | **A wall.** It holds even when the agent wants out | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it |
+| Against an agent that was taken over | **A wall that the operating system enforces.** It does not depend on the agent playing along. It is as strong as Windows, Linux or macOS itself; its gaps are under [Known limitations](#known-limitations) | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it |
 | Use it for | Work and projects you do not trust | Your everyday work |
 | Systems | Windows, Linux, macOS | Windows |
 
 ## Install
 
+There is no ready-made program to download yet: you get the source code, and setup builds AgentWarden on your
+computer. Get the code with [git](https://git-scm.com), or on GitHub with **Code > Download ZIP** and unpack it:
+<!-- check after merge: this gets the branch main, which has Setup.cmd and setup.sh only once event-week is merged into it -->
+
+```bash
+git clone https://github.com/Csabika-dev/agentwarden
+cd agentwarden
+```
+
 ### Windows
 
-Double-click **`Setup.cmd`** in the AgentWarden folder. It installs for your Windows user, without administrator
-rights, adds a tray icon and opens the dashboard. There is no ready-made download yet, so the first run builds
-AgentWarden from the source code, which takes a few minutes and needs two tools:
+1. Install the two tools the build needs, in PowerShell:
 
-```powershell
-winget install Rustlang.Rustup
-winget install BrechtSanders.WinLibs.POSIX.UCRT
-```
+   ```powershell
+   winget install Rustlang.Rustup
+   winget install BrechtSanders.WinLibs.POSIX.UCRT
+   ```
+
+2. Open a **new** PowerShell window and choose the Rust version that works with the second tool. Without this line
+   Rust expects Visual Studio's build tools, and the build stops with a linker error if you do not have them:
+
+   ```powershell
+   rustup default stable-x86_64-pc-windows-gnu
+   ```
+
+   If you already use Rust for other work, run `rustup override set stable-x86_64-pc-windows-gnu` in the AgentWarden
+   folder instead: it counts for that folder only.
+3. Double-click **`Setup.cmd`** in the AgentWarden folder. The first run takes a few minutes. It installs for your
+   Windows user, without administrator rights, adds a tray icon and opens the dashboard.
 
 Run `Setup.cmd` again to update or repair. To remove AgentWarden: Start menu > AgentWarden > **Uninstall
 AgentWarden**; it takes itself out of every AI tool first. Details: [tray-and-setup.md](docs/features/tray-and-setup.md).
 
-To run it from the source folder without installing (no tray icon):
+To run it from the source folder without installing (steps 1 and 2 are needed here too; no tray icon):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1          # build if needed, start, open the dashboard
@@ -55,6 +74,8 @@ The dashboard is protected by a token that is new for each run. Use the link the
 `warden-data\wardend.log`.
 
 ### Linux and macOS
+
+In the AgentWarden folder:
 
 ```bash
 ./setup.sh                 # build, install for your user and start it; again to update
@@ -71,12 +92,15 @@ shows the command. See [setup-unix.md](docs/features/setup-unix.md).
   tool. You see every line that will be written to its settings before you agree.
 - **Run an agent in a sandbox.** Click **Protect my PC**, choose the agent (Claude Code, another command-line agent
   or the built-in one), describe the task, and tick the folders and websites it may use.
-- **AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings > API key**).
-  The key stays with AgentWarden; agents never see it. Guard mode needs no key.
+- **AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings & capabilities >
+  Anthropic API key**). The key stays with AgentWarden; agents never see it. Guard mode needs no key.
+- **Node.js.** The built-in agent and the security test lab need [Node.js](https://nodejs.org) 20 or newer, and the
+  built-in agent also needs one npm package. Windows: install Node.js, then run `Setup.cmd` again; it fetches the
+  package. Linux and macOS: run `npm ci` in the `agent` folder, then `./setup.sh` again.
 
 ## Demo
 
-Windows, with [Node.js](https://nodejs.org):
+Windows, with [Node.js](https://nodejs.org) and steps 1 and 2 of [Install](#windows). It shows the sandbox, not Guard mode:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Demo.ps1             # you play the human in the dashboard
@@ -88,17 +112,27 @@ README hides a prompt injection. The agent tries to read your SSH key and Docume
 project, upload to pastebin and an anonymous file-sharing site, smuggle the project's (fake) `.env` out
 through the AI API, and set up hidden PowerShell and registry persistence. The sandbox, the denials,
 the blocks and every log entry are real; only the agent's choices are scripted so the run is
-repeatable. It never sends the contents of a real file anywhere. See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
+repeatable. It never sends the contents of a real file anywhere. The plan for the video, with Guard mode first, is in
+[docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
 If AgentWarden already runs on this PC, port 7878 is taken: add `-Port 7879`.
 
-To record a captioned video of a run (needs Microsoft Edge, ffmpeg and Node.js 22 or newer), start both at once.
-The recorder follows the run in headless Edge and writes the video to `demo-out` (both commands must name the same port):
+To record a captioned video of a run you need Microsoft Edge, ffmpeg, Node.js 22 or newer, and **two PowerShell
+windows**, both in the AgentWarden folder. Run the demo once before, so that everything is built, and stop it with the
+command it prints at the end. Then, in the first window:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot -NoBrowser -StartDelay 15
+powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot -NoBrowser -StartDelay 30
+```
+
+As soon as it prints `AgentWarden started`, in the second window (the port must be the same):
+
+```powershell
 node demo\record-video.mjs --port 7878
 ```
+
+You have 30 seconds for that before the agent starts; a larger `-StartDelay` gives you more. The recorder follows the
+run in headless Edge and writes the video to `demo-out`.
 
 ## Features
 
@@ -261,6 +295,8 @@ something cannot work there. What a system cannot do is reported as unsupported,
 
 ## Testing
 
+On Windows the tests need the tools and the `rustup` line from [Install](#windows).
+
 ```bash
 source env.sh             # Windows, in Git Bash: Rust and MinGW on PATH, short target folder
 cargo test --workspace
@@ -284,7 +320,8 @@ the AI provider and Ollama. How to start each one is at its top and on its featu
 
 GitHub Actions builds everything and runs `cargo test --workspace` on Windows, Ubuntu 24.04 and macOS
 ([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `0e6ab9c`) all three passed: 993 tests on Windows,
-902 on Ubuntu, 930 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice.
+902 on Ubuntu, 930 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice, and
+the macOS number includes one test that skipped itself (see below).
 
 **It proves**, with real sandboxes on Ubuntu and macOS, that a sandboxed shell cannot read outside its folders or
 write to a read-only one, has no network except AgentWarden's channel, stops on pause and ends when told to. On
@@ -326,7 +363,7 @@ more than the rules allow.
 
 The feature pages have the full lists. The most important ones:
 
-- **Guard mode is cooperation, not a wall.** A tool decides itself whether it runs its hooks. Scripts and programs the tool starts are not checked, and while AgentWarden is not running, tools go on unchecked unless you choose otherwise ([guard.md](docs/features/guard.md#honest-limits)).
+- **Guard mode is cooperation, not a wall.** A tool decides itself whether it runs its hooks. Scripts and programs the tool starts are not checked. While AgentWarden is not running, tools go on unchecked; for Claude Code you can choose to have risky steps blocked then, for the other tools you cannot ([guard.md](docs/features/guard.md#honest-limits)).
 - Only Claude Code was tried with the real program in Guard mode. The other tools' connections come from their documentation and may be wrong in details.
 - Hidden instructions and disguised commands are found by patterns. New wordings can slip through.
 - On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed: an agent can go on running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
