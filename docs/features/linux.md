@@ -115,7 +115,7 @@ profile for `warden-sandbox-init` only:
 sudo tee /etc/apparmor.d/agentwarden-sandbox <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
-profile agentwarden-sandbox /path/to/warden-sandbox-init flags=(unconfined) {
+profile agentwarden-sandbox "/path/to/warden-sandbox-init" flags=(unconfined) {
   userns,
   include if exists <local/agentwarden-sandbox>
 }
@@ -150,8 +150,8 @@ matching `sysctl.d` fix.
 - **Start at login:** `./setup.sh --autostart`, or by hand: `wardend --data DIR --port 7878 --install-autostart` writes
   `~/.config/systemd/user/agentwarden.service` and enables it. Where no systemd user manager runs,
   it writes `~/.config/autostart/agentwarden.desktop` instead (never both).
-  `wardend --uninstall-autostart` removes either one.
-- **`--open`** uses `xdg-open`.
+  `wardend --uninstall-autostart` removes either one, unless it starts another copy of AgentWarden.
+- **`--open`** uses `xdg-open`, with an address that signs in once and only for 60 seconds.
 - **Folders that can never be granted** (and so never be a Claude Code project), checked by the
   daemon before the sandbox's own check (`fsafe::refused_folder`): `/`; the system folders `/usr`,
   `/bin`, `/sbin`, `/lib*`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/root`, `/snap` and
