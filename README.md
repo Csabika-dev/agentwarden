@@ -10,10 +10,12 @@ security analyst watch the activity and explain (and stop) suspicious behaviour.
 > Status: **MVP, Windows-first.** Windows 10/11 (incl. Home) is implemented and tested end to end.
 > **Linux** has a namespace sandbox in this build (no root needed; see
 > [docs/features/linux.md](docs/features/linux.md)), and **macOS** has a Seatbelt sandbox (see
-> [docs/features/macos.md](docs/features/macos.md)). Both compile, and their logic is tested on every
-> system, but their end-to-end tests run only on the CI's Ubuntu and Mac machines: they are
-> **proven only once CI has run there**. Whatever a system cannot do is reported as unsupported
-> rather than pretended.
+> [docs/features/macos.md](docs/features/macos.md)). The daemon `wardend` builds for both, with
+> its proxy and AI gateway on private Unix sockets and `wardend --install-autostart` for start at
+> login. Both compile, and their logic is tested on every system, but their end-to-end tests run
+> only on the CI's Ubuntu and Mac machines: they are **proven only once CI has run there**.
+> Guard mode (checking the AI tools you already use) is Windows only in this build. Whatever a
+> system cannot do is reported as unsupported rather than pretended.
 
 ## Quick start (Windows)
 
@@ -153,15 +155,17 @@ machine itself and reported in the dashboard with the reason and the fix when it
 | Process start/exit + command lines | **Working** (no admin) | Built, partial: cgroup.procs and /proc polled every 100 ms (very short processes can be missed; exit codes for the main program only) | Built, partial (kqueue + 100 ms scan; very short processes can be missed) |
 | Terminal output capture | **Working** | Built (pty) | Built (pty) |
 | Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Built: empty network namespace; the only way out is AgentWarden's proxy and gateway over Unix sockets | Built (Seatbelt denies all network except the sandbox's own Unix sockets) |
-| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Built, no admin: the sandbox's init passes 127.0.0.1:<proxy port> on to the proxy socket | Built, no admin (exactly its own two ports on 127.0.0.1) |
+| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Built, no admin: the sandbox's init passes 127.0.0.1:<proxy port> on to the proxy socket | Built, no admin: the daemon picks two free ports before the start, the profile lets the sandbox listen on exactly those, and `warden-bridge` passes them on to the proxy and gateway sockets (Claude Code and command-line agents). These ports are on the Mac's shared 127.0.0.1, so they ask for the sandbox's own credential and token. A plain custom command reaches the daemon's own two ports only after "allow loopback" (no admin) |
 | HTTPS inspection | Metadata only (host, port, bytes, timing); no TLS interception by design | Same | Same |
 | AI API gateway, cost tracking, redaction | **Working** (Anthropic Messages API) | Works (portable) | Works (portable) |
 | Hash-chained audit log, search, export, plain-language report | **Working** | Works (portable) | Works (portable) |
 | OS log integration | **Working** (Windows Event Log, high/critical) | Built (systemd journal, native protocol: `journalctl -t agentwarden`) | Built (Unified Logging via syslog) |
 | API key storage | **Working** (DPAPI, encrypted) | Partial: file readable only by you (0600), **not encrypted** | Built (login Keychain) |
 | Network view (connections per program) | **Working** | Built (/proc/net/tcp, tcp6) | Built (libproc + lsof) |
-| Start at login | Setup.ps1 | Built: `wardend --install-autostart` (systemd user service, or XDG autostart) | Built as a LaunchAgent file; not yet offered by setup |
-| MCP servers in their own sandbox | **Working** | Not in this build: refused with a plain message | Not in this build |
+| Start at login | Setup.ps1 | Built: `wardend --install-autostart` (systemd user service, or XDG autostart) | Built: `wardend --install-autostart` (a LaunchAgent in `~/Library/LaunchAgents`, loaded with `launchctl`); not yet offered by setup or a tray |
+| Folders that can never be granted or be a project | **Working** (Windows folders, drive roots, AgentWarden's data) | Built: `/`, system folders (`/usr`, `/etc`, `/bin`, `/lib*`, `/var`, `/opt`, ...), the home folder and the folders above it, `~/.ssh`, `~/.gnupg`, shell start files, autostart folders, AgentWarden's own folders | Built: the same, plus `/System`, `/Library`, `/private/etc`, `~/Library/LaunchAgents`, `~/Library/Keychains`; compared without case |
+| MCP servers in their own sandbox | **Working** | Not in this build: the agent gets no MCP servers, and the log says why | Not in this build: the agent gets no MCP servers, and the log says why |
+| Guard mode (hooks in the AI tools you already use) | **Working** (helps a lot, not a wall) | Not in this build (the check program and the tools' hook commands are written for Windows) | Not in this build (same) |
 | Tray icon | **Working** | Not in this build (the dashboard runs in any browser) | Not in this build (the dashboard runs in any browser) |
 | Independent AI analyst | **Working** rule engine; AI path needs an API key | Works (portable) | Works (portable) |
 | Screen snapshots, clipboard monitoring | Not in this build | Unsupported (sandboxes have no display) | |
