@@ -287,8 +287,7 @@ These exist for the test above and do nothing in a normal copy. They work only w
   untrusted programs on the account that signs releases.
 - **"The guarded AI tools are quiet" is read from the audit log** (the newest `guard` record). It
   is as good as Guard mode's records are, and an AI tool that is open but has asked nothing for
-  5 minutes counts as quiet. In this build Guard mode records nothing yet, so this wait was
-  tested with made-up records only.
+  5 minutes counts as quiet. This wait was tested with made-up records, not with an AI tool at work.
 - **The day after which a waiting update is recorded** counts from when it was checked in this
   run of the daemon. A restart starts it again.
 - **A download never continues where it stopped.** On a line that is too slow for a file, it

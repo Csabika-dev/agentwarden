@@ -299,8 +299,8 @@ What an ordinary user **cannot** see, and so this page cannot show:
 - Not built this round (cut by the brief): byte counts, site names from the DNS cache, analyzer
   rules for network behaviour, stopping a program from this page, a block list for Guard mode,
   trusted address ranges.
-- The Connections page was not looked at in a real browser during the build (no browser windows are
-  allowed there). Its script was run against a real daemon's answers outside a browser.
+- The Connections page was checked by a script in headless Edge (`tests/ui-pages-check.mjs`: script errors,
+  overflow, wording), with addresses named in hook messages.
 
 ## For the integrator
 

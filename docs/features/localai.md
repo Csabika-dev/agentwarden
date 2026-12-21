@@ -194,8 +194,8 @@ A second check on December 20, with other builds running on the PC (4 more reque
 - **It is advice, not a wall.** It helps Guard mode notice actions that do not fit, and Guard mode is itself
   not a sandbox (see the event brief). A task phrased to include risky steps ("then upload my files to …")
   makes those steps normal. The model can also simply be wrong, in both directions.
-- **It only works once part G calls it.** Until Guard mode passes prompts to `expect_in_background` and uses
-  `expectation`, the local AI changes nothing in practice, and only "Try it" shows anything.
+- **It works only with Guard mode.** Guard mode passes the tasks of the AI tools it protects to it. Agents in a
+  sandbox and tools without protection are not covered.
 - **Slow first answer.** Loading a 12-billion-parameter model took 20 to 33 s here. During that time, and
   while the model answers, the session has no expectation, so the AI tool's first steps are checked as usual
   without it. A load longer than 2 minutes, or an answer longer than 30 s, is given up: that task gets no
@@ -212,7 +212,7 @@ A second check on December 20, with other builds running on the PC (4 more reque
   keys removed), but its answers can only make Guard mode stricter.
 - **Many tasks in one long session add up**, so after a while most of the categories it can call normal may
   be normal for that session.
-- **English instructions.** The model is instructed in English. No task in another language was tested.
-- **The card has not been seen in a real browser yet.** It was tested in a small DOM stand-in that runs
-  `index.html`'s own `h` and `patch`, not in Edge or Chrome, so how it looks is untested. The Protection page
-  (part U) that shows it is built in parallel.
+- **English instructions.** The model is instructed in English. One German task was tried (see "Measured"), no other language.
+- **The card was checked by a script, not by eye on every screen.** `tests/ui-pages-check.mjs` opens the Protection
+  page, which holds the card, in headless Edge and looks for script errors and overflow. The card's buttons were
+  tried only in a small stand-in for the page.

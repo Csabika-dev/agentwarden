@@ -210,9 +210,8 @@ servers that are no longer in their sandbox's settings are not listed.
   with a good score can still do something harmful next; the checks stay on.
 - **Guard mode sees only what the tool reports**, so a tool's and a session's score
   rest on that.
-- **The Guard mode part is built from the event brief and a fixture.** Guard mode's
-  own records did not exist when this was written; sandbox scores were tested with real
-  sandboxes.
+- **How it was tested**: sandbox scores with real sandboxes, session scores with the
+  real Claude Code (`tests/guard-e2e.mjs`). No other AI tool's records were tried.
 - **Analyst alerts count**, and an alert can be wrong. A wrong alert lowers a score
   until it fades; there is no button to dismiss a reason.
 - **One act can still appear in more than one line** where the analyst's alert adds

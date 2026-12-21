@@ -40,9 +40,10 @@ all your rights, and asks AgentWarden because its settings tell it to. See
 
 ## How to use it
 
-1. Protect a tool on the **AI tools** page (that part adds AgentWarden's hook to
-   the tool's own settings).
-2. Pick a protection level on the Guard mode page:
+1. Protect a tool under **AI tools on this PC** on the **Protection** page (that
+   adds AgentWarden's hook to the tool's own settings).
+2. Pick a protection level on the same page, under **How careful should
+   AgentWarden be?**:
    - **Casual**: asks about secrets, system changes, uploads, downloading and
      running programs, disguised commands, and deleting a lot at once (your home
      folder, Documents, a whole drive). Everything else is allowed.
