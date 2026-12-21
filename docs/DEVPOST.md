@@ -79,9 +79,9 @@ The video runs a scripted "compromised coding agent" against a sample project wh
 How Windows AppContainers, file permissions and Job Objects fit together; how to build a hash-chained log that survives crashes; and how much security work goes into a tool whose job is security.
 
 ### What's next
-- Linux and macOS backends. They sit behind the same interface but aren't built yet, and the dashboard says so.
+- Guard mode, MCP server sandboxes and a tray icon on Linux and macOS. The sandbox, the dashboard and a setup script are there; these are still Windows only.
 - Logging individual file reads (this needs admin-level tracing).
-- Packaging as a one-click installer.
+- Ready-made, signed packages. Today Linux and macOS build from the source code.
 
 ### Honest limitations
-Windows is the only working platform. Per-tool checks work for Claude Code; other command-line agents get folder, network and AI-gateway protection only. MCP servers over HTTP are not supported yet. File reads outside granted folders are blocked but not logged one by one. HTTPS content isn't inspected, by design: only the host, port, bytes and timing are recorded. Third-party agents that use their own proxy settings need a one-time admin step.
+Windows is the most complete platform; the Linux and macOS sandboxes pass their tests on CI's Ubuntu and Mac but have not been tried on other machines. Per-tool checks work for Claude Code; other command-line agents get folder, network and AI-gateway protection only. MCP servers over HTTP are not supported yet. File reads outside granted folders are blocked but not logged one by one. HTTPS content isn't inspected, by design: only the host, port, bytes and timing are recorded. Third-party agents that use their own proxy settings need a one-time admin step.

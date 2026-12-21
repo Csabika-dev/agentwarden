@@ -1,9 +1,9 @@
 # Linux sandbox
 
-Status: **built in this build, proven on CI only once CI runs.** The code compiles for Linux and its
-logic (mount plan, seccomp program, parsers, journald encoding, quoting) is tested on every system.
-The parts that need a Linux kernel run only in `.github/workflows/ci.yml` on Ubuntu 24.04; until that
-job has passed, nothing below has run on a real Linux machine.
+Status: **works on CI's Ubuntu 24.04.** The logic (mount plan, seccomp program, parsers, journald
+encoding, quoting) is tested on every system, and the end-to-end test of the sandbox passes in
+`.github/workflows/ci.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels.
+Install it with [`setup.sh`](setup-unix.md).
 
 No root is needed and nothing system-wide is changed. Everything is per user.
 
@@ -115,7 +115,7 @@ profile for `warden-sandbox-init` only:
 sudo tee /etc/apparmor.d/agentwarden-sandbox <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
-profile agentwarden-sandbox /path/to/warden-sandbox-init flags=(unconfined) {
+profile agentwarden-sandbox "/path/to/warden-sandbox-init" flags=(unconfined) {
   userns,
   include if exists <local/agentwarden-sandbox>
 }
@@ -147,11 +147,11 @@ matching `sysctl.d` fix.
   written privately and made private again on load. This is **not encrypted**: any program running
   as you can read it. Sandboxed agents cannot read it, because it is not in their file tree, and
   they never receive it. The dashboard and the audit log say so.
-- **Start at login:** `wardend --data DIR --port 7878 --install-autostart` writes
+- **Start at login:** `./setup.sh --autostart`, or by hand: `wardend --data DIR --port 7878 --install-autostart` writes
   `~/.config/systemd/user/agentwarden.service` and enables it. Where no systemd user manager runs,
   it writes `~/.config/autostart/agentwarden.desktop` instead (never both).
-  `wardend --uninstall-autostart` removes either one.
-- **`--open`** uses `xdg-open`.
+  `wardend --uninstall-autostart` removes either one, unless it starts another copy of AgentWarden.
+- **`--open`** uses `xdg-open`, with an address that signs in once and only for 60 seconds.
 - **Folders that can never be granted** (and so never be a Claude Code project), checked by the
   daemon before the sandbox's own check (`fsafe::refused_folder`): `/`; the system folders `/usr`,
   `/bin`, `/sbin`, `/lib*`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/root`, `/snap` and

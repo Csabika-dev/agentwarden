@@ -195,7 +195,7 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `files`, `skill`, plus `best_level`, `built_from_docs`, `restart_hint` |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `files`, `skill`, plus `best_level`, `built_from_docs`, `restart_hint`. On Linux and macOS also `can_protect: false` and, for a tool that was found, `why` |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |

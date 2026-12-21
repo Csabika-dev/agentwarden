@@ -42,6 +42,7 @@
   // What the status means for the person, in one sentence.
   function meaning(t) {
     if (t.status === 'not_installed') return 'AgentWarden did not find this tool on this PC.';
+    if (t.why) return t.why; // Guard mode does not work on this system
     if (t.status === 'not_supported') return 'AgentWarden cannot check what this tool does.';
     if (t.status === 'needs_attention') {
       // The service says what is in effect: a check that still runs keeps its level.
@@ -81,7 +82,7 @@
   }
   // A tool whose check went missing can look as if it was not installed (its settings
   // file is gone); it can still be protected again.
-  const canProtect = t => (t.installed && t.status === 'off') || t.status === 'needs_attention';
+  const canProtect = t => t.can_protect !== false && ((t.installed && t.status === 'off') || t.status === 'needs_attention');
   const hasHooks = t => t.status === 'protected' || t.status === 'needs_attention';
 
   // ------------------------------------------------------------ the section
@@ -113,7 +114,8 @@
     const found = list.filter(shown), missing = list.filter(t => !shown(t));
     return [head,
       h('p', { class: 'muted', style: 'margin:0 0 4px;font-size:13.5px' },
-        'AgentWarden can check what these tools do on your PC before it happens. Protecting a tool adds a few lines to that tool\'s own settings; you see every line first, and "Remove protection" takes exactly those lines out again.'),
+        list.some(t => t.can_protect === false) ? 'AgentWarden looks for the AI tools you use, but cannot check them on this system in this build. To work with an agent more safely here, run it in a sandbox.'
+        : 'AgentWarden can check what these tools do on your PC before it happens. Protecting a tool adds a few lines to that tool\'s own settings; you see every line first, and "Remove protection" takes exactly those lines out again.'),
       state.err ? h('div', { class: 'callout warn' }, 'This list may be out of date: ', state.err) : null,
       found.length ? h('div', {}, found.map(row)) : h('p', { class: 'muted' }, 'AgentWarden did not find any AI tool it knows on this PC.'),
       missing.length ? h('p', { class: 'faint', style: 'margin:8px 0 0;font-size:13px' }, 'Not found on this PC: ', missing.map(t => t.name).join(', '), '.') : null];

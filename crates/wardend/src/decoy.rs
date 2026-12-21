@@ -737,6 +737,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("wardend-decoy-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        crate::testdir::remove_after_test(&d);
         d
     }
 

@@ -25,6 +25,7 @@ fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("wardend-test-memproj-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    crate::testdir::remove_after_test(&dir);
     dir
 }
 

@@ -24,7 +24,8 @@ so a client that polls for it never reads a partial token.
 Only one daemon can use a data folder: wardend holds an exclusive lock on
 `<data>/secrets/wardend.lock` and binds its port **before** it generates or writes any token or
 starts the analyzer. A second wardend with the same `--data`, or one whose port is taken, exits with
-an error without touching the running daemon's token files.
+an error without touching the running daemon's token files. The holder of the lock writes its process
+id to `<data>/secrets/wardend.pid`; the file stays after a stop, so check that the process is wardend.
 
 Every request except `GET /` and `GET /auth` (so every `/api/*` request, GET, the SSE stream and
 the export included) must carry **one** of:
@@ -36,7 +37,10 @@ Tokens are compared in constant time. A missing or wrong token gives `401 {"erro
 
 Dashboard sign-in: wardend prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>` at startup
 (`--open`, which the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
-`warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. `GET /`
+`warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. A program's
+arguments can be read by other users of a Linux or macOS computer, so there `--open` and `setup.sh`
+start the browser with `GET /auth?c=<code>` instead. `POST /api/dashboard/link` (API token only,
+also during lockdown) answers `{"code", "seconds": 60}`; a code signs in once, within that time. `GET /`
 without a valid cookie returns a short page telling the user to open AgentWarden from that link.
 
 Other checks, applied to every request:
