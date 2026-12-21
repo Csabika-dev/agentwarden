@@ -803,7 +803,8 @@ mod tests {
         assert!(fs::rename(&new, &running).is_err());
         assert!(running.exists());
         // ...with a second name it works, and the running copy keeps running.
-        replace(&new, &running, &l.previous("0.1.0").join("warden-guard.exe")).unwrap();
+        // (Tried again like in a real update: antivirus may hold the fresh copy for a moment.)
+        patiently(|| Ok(replace(&new, &running, &l.previous("0.1.0").join("warden-guard.exe"))?)).unwrap();
         assert_eq!(fs::read_to_string(&running).unwrap(), "new guard");
         assert!(holder.try_wait().unwrap().is_none());
         assert_eq!(fs::metadata(l.previous("0.1.0").join("warden-guard.exe")).unwrap().len(), fs::metadata(&me).unwrap().len());
