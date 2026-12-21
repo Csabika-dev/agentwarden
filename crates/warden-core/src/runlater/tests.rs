@@ -386,6 +386,8 @@ fn a_path_in_a_variable_or_from_git_asks() {
         ("PowerShell", "Set-Content (Join-Path $PWD '.git\\hooks\\pre-commit') 'x'", HOOK),
         ("PowerShell", "$h = Join-Path (git rev-parse --show-toplevel) '.git\\hooks\\pre-commit'; Set-Content $h x", HOOK),
         ("cmd", "set H=.git\\hooks\\pre-commit&& echo x > %H%", HOOK),
+        // What the line sets may never take effect: the name without it counts too.
+        ("Bash", "false && HOME=/tmp/x; echo x >> $HOME/.gitconfig", "c:/users/mia/.gitconfig"),
         // Not known where, but its name says enough.
         ("Bash", "echo x > \"$SOMEWHERE/.git/hooks/pre-commit\"", "?$somewhere/.git/hooks/pre-commit"),
         ("Bash", "echo x > \"$G/hooks/post-merge\"", "?$g/hooks/post-merge"),

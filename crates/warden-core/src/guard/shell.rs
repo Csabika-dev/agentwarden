@@ -1139,6 +1139,11 @@ impl Look<'_> {
                 break;
             }
         }
+        // The line may set it in a place that is never reached (`false && HOME=/x; ...`):
+        // what the word means without that is judged as before.
+        if !out.iter().any(|x| x == raw) && self.norm(raw).is_some() {
+            out.push(raw.to_string());
+        }
         out
     }
 
