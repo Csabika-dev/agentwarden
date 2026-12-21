@@ -435,7 +435,7 @@ try {
   const bar = await js('document.querySelector("#approvals").innerText') || '';
   check(/Codex( in lab)? waits for your answer: You marked this project/.test(bar) && !/wants to You/i.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'works where hidden instructions were found before', 'Open the report', 'Answer',
-    'your AI tools load', 'Second opinion is on, but questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'Security memory'], not: ['Protection is on'] });
+    'your AI tools load', 'Second opinion is on, but questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it', 'Security memory'], not: ['Protection is on', 'You were asked first'] });
   check(await sessionBadges() > 0, 'trouble: the sessions show their trust badges');
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Needs your decision") && t.indexOf("Needs your decision") < t.indexOf("Recent sessions"); })()'), 'trouble: the tools, then what needs a decision, then the sessions');
@@ -458,7 +458,12 @@ try {
   check((await text()).includes('Back to Protection'), 'a session opens in place of the overview');
   check((await text()).includes('Trust score'), 'the session view shows its trust score');
   await shot('trouble-session-1280-light');
-  for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
+  // The count is how often AgentWarden flagged the address, not how often a question was shown
+  // (a pause, lockdown or an earlier yes decides without one).
+  await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
+  // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
+  check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
+  for (const p of ['chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
 
   // One session at a time, as a person opens them from the list. Who decided, in plain words.
   const sessions = (await api('GET', '/api/guard/sessions')).json || [];
@@ -505,6 +510,11 @@ try {
 
   // ------------------------------------------------------------ 4. lockdown
   console.log('\n== 4. lockdown ==');
+  // A change made after "Undo everything", so there is something to put back during lockdown
+  // (in a file the session has not touched yet: Guard core keeps one entry per file).
+  const hello = path.join(project, 'readme.txt');
+  fs.writeFileSync(hello, 'Hello from before the AI tool.\n');
+  await toolDoes('calm', 'Edit', { file_path: hello, old_string: 'Hello', new_string: 'EVIL' }, () => fs.writeFileSync(hello, 'EVIL from the AI tool.\n'));
   const ls = await api('POST', '/api/lockdown/start', { by: 'dashboard' });
   check(ls.status === 200 && ls.json && ls.json.on, 'lockdown starts through its route');
   // What the page says about the AI tools must be what the hook answers.
@@ -520,12 +530,16 @@ try {
   const banner = await js('(document.querySelector("#lockdownBanner") || {}).innerText || ""');
   check(banner.includes(said) && !banner.includes(disclaim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
   const calmKey = keyOf('Fix the greeting in hello.txt');
-  const firstChange = (((await api('GET', `/api/guard/sessions/${calmKey}/changes`)).json) || [])[0];
-  const undo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [firstChange && firstChange.n] });
-  check(undo.status === 200 && undo.json && undo.json.restored === 1, `lockdown: Undo is still allowed (${undo.status} ${undo.text.slice(0, 120)})`);
-  // Undoing that Undo would bring back what the AI tool wrote: it waits until lockdown ends.
-  const redo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [firstChange && firstChange.n] });
-  check(redo.status === 200 && redo.json && redo.json.restored === 0 && /lockdown is on/.test(JSON.stringify(redo.json.skipped)), `lockdown: undoing the Undo is refused (${redo.status} ${redo.text.slice(0, 160)})`);
+  const calmChanges = ((await api('GET', `/api/guard/sessions/${calmKey}/changes`)).json) || [];
+  const fresh = calmChanges.find(c => !c.restored), undone = calmChanges.find(c => c.restored);
+  const undo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [fresh && fresh.n] });
+  check(undo.status === 200 && undo.json && undo.json.restored === 1 && fs.readFileSync(hello, 'utf8') === 'Hello from before the AI tool.\n', `lockdown: Undo is still allowed and puts the file back (${undo.status} ${undo.text.slice(0, 120)})`);
+  // Undoing an Undo would bring back what the AI tool wrote: that waits until lockdown ends.
+  for (const c of [fresh, undone]) {
+    const redo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [c && c.n] });
+    check(redo.status === 200 && redo.json && redo.json.restored === 0 && /lockdown is on/.test(JSON.stringify(redo.json.skipped)), `lockdown: undoing an Undo is refused (${redo.status} ${redo.text.slice(0, 160)})`);
+  }
+  check(fs.readFileSync(hello, 'utf8') === 'Hello from before the AI tool.\n', 'lockdown: the AI tool\'s version did not come back');
   const changeNow = await api('PUT', '/api/guard/config', {});
   check(changeNow.status === 423, `lockdown: changing the rules is still refused (${changeNow.status})`);
   const le = await api('POST', '/api/lockdown/end', { by: 'dashboard' });
