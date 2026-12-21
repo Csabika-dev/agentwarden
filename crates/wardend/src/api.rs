@@ -202,6 +202,7 @@ pub fn test_app_for(tag: &str) -> AppRef {
     let dir = std::env::temp_dir().join(format!("wardend-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    crate::testdir::remove_after_test(&dir);
     let iso: Arc<dyn warden_core::platform::Isolator> = Arc::new(warden_core::platform::UnsupportedIsolator("test"));
     let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
     let tokens = crate::state::ApiTokens { user: "1".repeat(64), analyzer: "2".repeat(64), guard: "9".repeat(64) };
@@ -828,6 +829,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wardend-api-test-{}-{}", std::process::id(), U.len()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::testdir::remove_after_test(&dir);
         let iso: Arc<dyn warden_core::platform::Isolator> = Arc::new(warden_core::platform::UnsupportedIsolator("test"));
         let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
         let tokens = ApiTokens { user: U.into(), analyzer: A.into(), guard: G.into() };
