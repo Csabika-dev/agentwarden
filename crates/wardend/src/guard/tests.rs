@@ -627,7 +627,8 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 305);
     // More than is saved for one command: asked first, and the list says what is missing.
     super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { save: 300, ..super::deletes::LIMITS }));
-    let r = printed(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
+    // Copying 300 files can take longer than the first answer waits: then it is fetched.
+    let r = printed(&hook_answer(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("AgentWarden cannot undo this: it saves at most 300 files for one command"), "{r}");
     std::fs::remove_dir_all(&big).unwrap();
