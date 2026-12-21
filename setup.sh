@@ -24,8 +24,8 @@
 #   --stop               stop the installed AgentWarden
 #   --no-browser         do not open the dashboard
 #   --port N             7878, or the next free port if another program uses it
-#   --install-dir DIR    where the programs go
-#   --data-dir DIR       where settings and records go
+#   --install-dir DIR    where the programs go (settings and records then go to DIR-data)
+#   --data-dir DIR       where settings and records go: a new or empty folder
 #
 # The usual places (an update keeps the places of the installation):
 #   Linux   ${XDG_DATA_HOME:-~/.local/share}/agentwarden/{bin,data}
@@ -35,7 +35,9 @@
 # starts, so replacing or deleting this file while it runs does no harm.
 #
 # Rule for this file: a delete names fixed files, inside a folder that was entered and checked to
-# be AgentWarden's just before (in_bin, in_data). No delete takes a path from a variable.
+# be AgentWarden's just before (in_bin, in_data). No delete takes a path from a variable. The
+# data folder's names are ordinary ones (logs, audit), so they are deleted only in a folder that
+# setup itself made (own_data).
 set -u
 
 RUST_MIN=1.91   # the newest rust-version among the packages in Cargo.lock
@@ -83,6 +85,30 @@ is_ours() {
 in_bin() { is_ours && cd -- "$BIN"; }
 in_data() { [ -n "$DATA" ] && [ -f "$DATA/secrets/wardend.lock" ] && cd -- "$DATA"; }
 
+# setup.conf in the data folder says that setup made that folder, or found it empty: what is in
+# it under AgentWarden's names is AgentWarden's.
+own_data() {
+  local first=''
+  [ -n "$DATA" ] && [ -f "$DATA/setup.conf" ] && IFS= read -r first < "$DATA/setup.conf"
+  [ "$first" = "$MARKER_HEAD" ]
+}
+
+# Whether AgentWarden may write to the data folder: a new one, an empty one, its own, or one that
+# an AgentWarden started by hand has used.
+usable_data() {
+  [ -e "$DATA" ] || return 0
+  [ -d "$DATA" ] || return 1
+  [ -z "$(ls -A "$DATA")" ] || own_data || [ -f "$DATA/secrets/wardend.lock" ]
+}
+
+make_data() {
+  usable_data || { warn "The data folder $DATA holds other files and no AgentWarden data."; return 1; }
+  if [ ! -d "$DATA" ] || [ -z "$(ls -A "$DATA")" ]; then
+    mkdir -p -- "$DATA" && chmod 700 "$DATA" &&
+      printf '%s\nAgentWarden'\''s settings and records. Setup made this folder and may delete them.\n' "$MARKER_HEAD" > "$DATA/setup.conf"
+  fi
+}
+
 write_marker() {   # write_marker STATE
   # A new file first, then swapped in: an interruption never leaves a half-written marker.
   printf '%s\nstate=%s\nversion=%s\ndata=%s\nport=%s\nautostart=%s\n' \
@@ -91,18 +117,12 @@ write_marker() {   # write_marker STATE
 }
 
 find_places() {
-  local root
+  local root="$HOME/.local/share/agentwarden"
+  case ${XDG_DATA_HOME:-} in /*) root="$XDG_DATA_HOME/agentwarden" ;; esac
+  [ "$OS" != Darwin ] || root="$HOME/Library/Application Support/AgentWarden"
   if [ -z "$BIN" ]; then
     BIN=$HERE   # run from the installed copy: that copy is the installation
-    if ! is_ours; then
-      case $OS in
-        Darwin) root="$HOME/Library/Application Support/AgentWarden" ;;
-        *)
-          root="$HOME/.local/share/agentwarden"
-          case ${XDG_DATA_HOME:-} in /*) root="$XDG_DATA_HOME/agentwarden" ;; esac ;;
-      esac
-      BIN="$root/bin"
-    fi
+    is_ours || BIN="$root/bin"
   fi
   BIN=$(real_dir "$(absolute "$BIN")") || die "The folder $BIN cannot be opened."
   # The places of an existing installation win over the defaults (not over what is given now).
@@ -116,7 +136,10 @@ find_places() {
     AUTOSTART=$(marker_get autostart) || AUTOSTART=no
     VERSION=$(marker_get version) || VERSION=unknown
   fi
-  [ -n "$DATA" ] || DATA="$(dirname -- "$BIN")/data"
+  if [ -z "$DATA" ]; then
+    # Next to a program folder of your choice, a folder named "data" may well be yours.
+    if [ "$BIN" = "$(real_dir "$root/bin")" ]; then DATA="$root/data"; else DATA="$BIN-data"; fi
+  fi
   DATA=$(real_dir "$(absolute "$DATA")") || die "The folder $DATA cannot be opened."
   case "$BIN$DATA" in *"
 "*) die "A folder name with a line break in it cannot be used." ;; esac
@@ -216,11 +239,25 @@ wait_running() {   # wait_running SECONDS, or until the program has ended
 port_used() { ( exec 3<> "/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; }
 
 # This installation's running programs named $1, by their full path and never by name alone.
+# One started by hand can show another spelling of the path (./wardend, a linked folder): on
+# Linux the system knows the program behind it, and wardend writes its process id down.
 own_pids() {
-  local pid args
+  local pid args uid name noted='' me
+  me=$(id -u)
+  [ "$1" = wardend ] && [ -f "$DATA/secrets/wardend.pid" ] && IFS= read -r noted < "$DATA/secrets/wardend.pid"
+  case $noted in *[!0-9]*) noted='' ;; esac
+  if [ -n "$noted" ]; then
+    # The number may belong to another program by now.
+    read -r uid name <<< "$(ps -ww -o uid= -o comm= -p "$noted" 2>/dev/null)"
+    if [ "$uid" = "$me" ] && [ "${name##*/}" = wardend ]; then printf '%s\n' "$noted"; else noted=''; fi
+  fi
   # Two -o options: macOS reads everything after the first "=" as a heading.
-  ps -ww -U "$(id -u)" -o pid= -o args= 2>/dev/null | while read -r pid args; do
-    case "$args " in "$BIN/$1 "*) printf '%s\n' "$pid" ;; esac
+  ps -ww -U "$me" -o pid= -o args= 2>/dev/null | while read -r pid args; do
+    [ "$pid" != "$noted" ] || continue
+    case "$args " in
+      "$BIN/$1 "*) printf '%s\n' "$pid" ;;
+      *) [ ! "/proc/$pid/exe" -ef "$BIN/$1" ] || printf '%s\n' "$pid" ;;
+    esac
   done
 }
 
@@ -233,6 +270,9 @@ end_programs() {   # end_programs NAME SECONDS: asks them to stop, then ends wha
         warn "Ending $1 (process $pid), which did not stop by itself."
         kill -KILL "$pid" 2>/dev/null
       done
+      if [ "$OS" = Darwin ] && [ "$1" = wardend ]; then
+        warn "An agent that it ran in a sandbox may still be running, unwatched. Restarting the Mac ends it."
+      fi
       sleep 1
       break
     fi
@@ -241,16 +281,18 @@ end_programs() {   # end_programs NAME SECONDS: asks them to stop, then ends wha
   [ -z "$(own_pids "$1")" ]
 }
 
+# True only when no AgentWarden of this installation runs any more.
 stop_daemon() {
   end_programs wardend 15 || return 1
-  end_programs warden-analyzer 5   # it ends by itself when wardend is gone
+  end_programs warden-analyzer 5 || return 1   # it ends by itself when wardend is gone
+  running || return 0
+  warn "An AgentWarden with this data folder still answers on port $PORT, but its process was not found. Stop it where you started it."
+  return 1
 }
 
 start_daemon() {
   local log="$DATA/wardend.log"
-  if [ ! -d "$DATA" ]; then
-    mkdir -p -- "$DATA" && chmod 700 "$DATA" || return 1
-  fi
+  make_data || return 1
   [ -f "$log" ] && mv -f -- "$log" "$DATA/wardend.previous.log"
   ( umask 077 && : > "$log" )   # the log holds the dashboard link, which signs in
   # The whole subshell writes to the log and becomes the daemon, so that nothing keeps setup's own
@@ -264,7 +306,7 @@ did_not_start() {
 }
 
 show_dashboard() {
-  local token='' url opener
+  local token='' url opener code
   IFS= read -r token < "$DATA/secrets/api.token"
   url="http://127.0.0.1:$PORT/auth?t=$token"
   say "Dashboard: $url"
@@ -276,8 +318,18 @@ show_dashboard() {
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 0
     opener=xdg-open
   fi
-  command -v "$opener" > /dev/null 2>&1 && ( "$opener" "$url" > /dev/null 2>&1 < /dev/null & )
-  return 0
+  command -v "$opener" > /dev/null 2>&1 || return 0
+  # Other users of this computer can read a program's arguments, so the browser is not given the
+  # token but a code that signs in once and soon ends.
+  code=''
+  if api POST /api/dashboard/link '{}'; then
+    code=$(printf '%s' "$API_BODY" | json_pairs | awk -F '\t' '$2 == "code" { print $3 }')
+  fi
+  if [ -z "$code" ]; then
+    warn "The browser was not opened: $(api_error). Open the address above."
+    return 0
+  fi
+  ( "$opener" "http://127.0.0.1:$PORT/auth?c=$code" > /dev/null 2>&1 < /dev/null & )
 }
 
 # Linux: what the daemon's own start-up probe says about sandboxes, with its one-time fix.
@@ -304,29 +356,19 @@ sandbox_note() {
 
 # ---- start at login
 
-# The files that start this installation at login. The entries are written by
-# wardend --install-autostart; another copy's entry is not this installation's.
-autostart_files() {
-  local config="$HOME/.config" f
-  case ${XDG_CONFIG_HOME:-} in /*) config=$XDG_CONFIG_HOME ;; esac
-  for f in "$config/systemd/user/agentwarden.service" "$config/autostart/agentwarden.desktop" \
-    "$HOME/Library/LaunchAgents/dev.agentwarden.daemon.plist"; do
-    [ -f "$f" ] || continue
-    # With autostart=yes the entry is this installation's, however its format writes the path.
-    if [ "$AUTOSTART" = yes ] || grep -qF -- "$BIN/wardend" "$f"; then printf '%s\n' "$f"; fi
-  done
-}
+# The file that starts this installation at login, if there is one. wardend writes the entries and
+# reads them: another copy's entry is not this installation's.
+autostart_file() { [ ! -x "$BIN/wardend" ] || "$BIN/wardend" --autostart-entry; }
 
 add_autostart() {
   "$BIN/wardend" --data "$DATA" --port "$PORT" --install-autostart || return 1
   AUTOSTART=yes
 }
 
+# Leaves another copy's entry alone, and says so.
 remove_autostart() {
-  [ -n "$(autostart_files)" ] || [ "$AUTOSTART" = yes ] || return 0
-  "$BIN/wardend" --data "$DATA" --port "$PORT" --uninstall-autostart
-  if [ -n "$(autostart_files)" ]; then
-    warn "Start at login could not be removed. Delete this file by hand: $(autostart_files)"
+  if ! "$BIN/wardend" --uninstall-autostart || [ -n "$(autostart_file)" ]; then
+    warn "Start at login could not be removed (see above). $(autostart_file)"
     return 1
   fi
   AUTOSTART=no
@@ -400,17 +442,17 @@ name_left_decoys() {
   done
 }
 
-# Only what AgentWarden itself writes there, by name. secrets goes last: it holds the file that
-# tells this folder is AgentWarden's, so an interrupted run can be repeated.
+# Only what AgentWarden itself writes there, by name, and only in a folder that setup made.
+# setup.conf, which says so, goes last, so that an interrupted run can be repeated.
 delete_data() {
   (
-    in_data || exit 1
+    own_data && cd -- "$DATA" || exit 1
     rm -rf -- audit logs sandboxes snapshots guard integrations chain memory netwatch publish review anomaly \
       taskplan decoy runlater auditcheck testlab runtime helpers jobs update
     rm -f -- guard.json guard.json.bad* analyzer.json analyzer.state update.json update-state.json update.log \
       mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
       wardend.log wardend.previous.log wardend-login.log wardend.run.json
-    rm -rf -- secrets
+    rm -rf -- secrets && rm -f -- setup.conf
   )
 }
 
@@ -504,8 +546,10 @@ uninstall() {
   fi
 
   if [ $REMOVE_DATA = yes ] && [ -d "$DATA" ]; then
-    if ! delete_data; then
-      warn "The data folder $DATA was not deleted: it does not look like AgentWarden's, or a file in it could not be deleted."
+    if ! own_data; then
+      warn "The data folder $DATA was not made by setup, so nothing in it was deleted. AgentWarden's records are still in it."
+    elif ! delete_data; then
+      warn "The data folder $DATA was not deleted: a file in it could not be deleted. Delete the folder by hand."
     elif rmdir -- "$DATA" 2>/dev/null; then
       say "Deleted the data folder $DATA."
     else
@@ -689,6 +733,7 @@ install() {
   if [ $INSTALLED = no ] && [ -d "$BIN" ] && [ -n "$(ls -A "$BIN")" ]; then
     die "$BIN already exists and was not made by AgentWarden's setup. Choose another folder with --install-dir."
   fi
+  usable_data || die "The data folder $DATA already holds other files. Choose a new or empty folder with --data-dir."
   [ "$OLD_STATE" != installing ] || say "(The last setup did not finish; it is completed now.)"
   check_tools
   build
@@ -705,6 +750,12 @@ install() {
     if [ "$PORT" != "$OLD_PORT" ] || [ "$DATA" != "$OLD_DATA" ]; then moved=yes; fi
     if [ $moved = no ] && [ "$OLD_STATE" = installed ] && up_to_date; then changed=no; fi
     [ -z "$(own_pids wardend)" ] || was_running=yes
+  fi
+  # Started by hand on another port, or stuck: only a restart brings it to where setup says it is.
+  if [ $changed = no ] && [ $was_running = yes ] && ! wait_running 20; then
+    step "Stopping the AgentWarden that runs but does not answer on port $PORT"
+    stop_daemon || die "The running AgentWarden could not be stopped."
+    was_running=no
   fi
   if { [ "$PORT" != "$OLD_PORT" ] || [ $was_running = no ]; } && port_used "$PORT"; then
     die "Port $PORT is used by another program. Stop that program, or run setup again with --port and a free port."
@@ -728,7 +779,7 @@ install() {
     swap_files || die "The programs could not be put in place in $BIN. Run setup again."
     write_marker installed || die "$BIN cannot be written to."
     # An entry for start at login names the port and the data folder.
-    if [ $moved = yes ] && [ -n "$(autostart_files)" ] && [ "$WANT_AUTOSTART" != no ]; then WANT_AUTOSTART=yes; fi
+    if [ $moved = yes ] && [ -n "$(autostart_file)" ] && [ "$WANT_AUTOSTART" != no ]; then WANT_AUTOSTART=yes; fi
   fi
 
   if [ $changed = yes ] || [ $was_running = no ]; then
@@ -743,14 +794,27 @@ install() {
 
   case $WANT_AUTOSTART in
     yes)
-      if [ $moved = no ] && [ -n "$(autostart_files)" ]; then
+      if [ $moved = no ] && [ -n "$(autostart_file)" ]; then
         say "AgentWarden already starts when you log in."
       else
         step "Setting up start at login"
         add_autostart || { warn "Start at login could not be set up (see above). AgentWarden itself is installed."; code=1; }
       fi ;;
-    no) remove_autostart || code=1 ;;
+    no)
+      # macOS ends the AgentWarden that it started at login together with its login item. It is
+      # stopped here first, so that it is really gone when it is started again below.
+      if [ "$OS" = Darwin ] && [ -n "$(autostart_file)" ]; then
+        step "Restarting AgentWarden without start at login"
+        stop_daemon || die "The running AgentWarden could not be stopped."
+      fi
+      remove_autostart || code=1 ;;
   esac
+  if ! running; then
+    start_daemon
+    wait_running 60 || { did_not_start; exit 1; }
+  fi
+  # Another copy may have taken start at login over since the last run.
+  if [ -n "$(autostart_file)" ]; then AUTOSTART=yes; else AUTOSTART=no; fi
   [ "$(marker_get autostart)" = "$AUTOSTART" ] || write_marker installed
 
   say ""
@@ -767,6 +831,13 @@ install() {
   fi
   say "Programs: $BIN"
   say "Data:     $DATA"
+  if ! own_data; then
+    say "The data folder was not made by setup, so --uninstall --remove-data will not delete anything in it."
+    case $(ls -ld -- "$DATA") in
+      d???------*) ;;
+      *) warn "Other users of this computer may be able to read it. To close it: chmod 700 '$DATA'" ;;
+    esac
+  fi
   say "Open it again:  '$BIN/setup.sh' --open"
   [ "$AUTOSTART" = yes ] || say "Start at login: run setup again with --autostart"
   say "Remove it:      '$BIN/setup.sh' --uninstall"
@@ -820,7 +891,7 @@ main() {
     *)
       [ $INSTALLED = yes ] || die "AgentWarden is not installed in $BIN."
       if [ $action = stop ]; then
-        [ -n "$(own_pids wardend)" ] || { say "AgentWarden is not running."; exit 0; }
+        if [ -z "$(own_pids wardend)" ] && ! running; then say "AgentWarden is not running."; exit 0; fi
         stop_daemon || die "AgentWarden could not be stopped."
         say "AgentWarden has stopped. It checks nothing until you start it again: '$BIN/setup.sh' --open"
       else

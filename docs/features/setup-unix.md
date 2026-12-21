@@ -38,8 +38,8 @@ which takes several minutes the first time. Only `cargo` downloads anything (the
 | `--stop` | Stop it. |
 | `--no-browser` | Do not open the dashboard. |
 | `--port N` | Default 7878, or the next free port. An update keeps the port. |
-| `--install-dir DIR`, `--data-dir DIR` | Other places. An update keeps them. |
-| `--uninstall --remove-data` | Also delete AgentWarden's own files in the data folder, by name. Any other file there stays, and setup names it. |
+| `--install-dir DIR`, `--data-dir DIR` | Other places. An update keeps them. With only `--install-dir DIR`, the data goes to `DIR-data`. |
+| `--uninstall --remove-data` | Also delete AgentWarden's own files in the data folder, by name, if setup made that folder. Any other file there stays, and setup names it. |
 | `--uninstall --force` | Remove AgentWarden even if an AI tool could not be cleaned up. |
 
 A copy of `setup.sh` is installed with the programs, so `--open`, `--stop` and `--uninstall` work without
@@ -52,14 +52,26 @@ the source folder.
 staging folder, stops a running AgentWarden, renames the new files into place and starts it. If that is
 interrupted, AgentWarden is started again, and the next run completes the setup. When nothing changed, a
 second run changes no file and restarts nothing. `install.conf` marks the program folder as AgentWarden's:
-setup refuses a folder that has other files and no such mark.
+setup refuses a folder that has other files and no such mark. The data folder must be new or empty too: setup
+closes it to other users and marks it with `setup.conf`. Only in a folder with that mark does `--remove-data`
+delete anything, because the names in it are ordinary ones (`logs`, `audit`). One exception: a data folder that
+an AgentWarden you started by hand has used is taken over as it is. Setup then says that it will not delete from it.
+
+**Stop.** Setup asks AgentWarden to stop and waits. AgentWarden first ends the agents that run in sandboxes,
+with a record. Setup also finds an AgentWarden you started by hand, through the process id it writes to
+`data/secrets/wardend.pid`. If one still answers and setup cannot find its process, setup says so and deletes nothing.
+
+**Opening the browser.** The address with the sign-in token is printed in your terminal. The browser gets another
+one, with a code that works once and only for 60 seconds, because other users of the computer can read the
+arguments of every program.
 
 **Linux sandboxes.** After the start, setup asks AgentWarden whether this system can run sandboxes. Ubuntu
 23.10 and later refuse them until an administrator allows AgentWarden's helper once; setup shows the exact
 command and does not run it ([linux.md](linux.md)).
 
 **Uninstall.** While AgentWarden still runs: its entries are taken out of every AI tool, a lockdown is ended
-and Guard mode's decoy files are removed. Then start at login, the program and its files go. If a tool cannot
+and Guard mode's decoy files are removed. Then start at login, the program and its files go. If another copy of
+AgentWarden is the one that starts at login, that stays as it is, and setup says so. If a tool cannot
 be cleaned up, nothing is removed unless you add `--force`.
 
 ## Limits
@@ -70,14 +82,20 @@ be cleaned up, nothing is removed unless you add `--force`.
 - The built-in reference agent needs an npm package. Setup prints the command and does not run npm.
 - If AgentWarden cannot start, `--uninstall --force` leaves Guard mode's decoy files and names them; delete
   them by hand. (On Windows, setup deletes unchanged ones itself.)
-- An agent that runs in a sandbox is stopped when setup updates AgentWarden.
+- An agent that runs in a sandbox is stopped when setup updates, stops or removes AgentWarden, and on macOS also
+  with `--no-autostart`, which restarts AgentWarden.
+- On macOS, only AgentWarden itself ends a sandbox's processes. If it crashes or is killed (setup does that when it
+  does not stop within 15 seconds, and says so), an agent can go on running with nothing watching it. Restarting
+  the Mac ends it. On Linux, the sandbox ends with AgentWarden.
 - The dashboard's address signs you in and is written to `data/wardend.log`, which only you can read.
+- Someone else on the computer who reads the process list in the moment before your browser uses its code could sign in
+  first. Your browser then says that it is not signed in: stop AgentWarden and open it again.
 
 ## Tests
 
 | Test | What it does | Where it runs |
 |---|---|---|
-| `node tests/setup-unix-check.mjs` | `setup.sh` with stand-ins for cargo and the programs: install, second run, update, another port, start at login, uninstall, folders with spaces, missing cargo, packages or sandbox helper, a tool that cannot be cleaned up, a daemon that cannot start | CI (Linux, macOS), and Git Bash on Windows |
-| `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, uninstall leaves only the data | CI (Ubuntu 24.04, macOS) |
+| `node tests/setup-unix-check.mjs` | `setup.sh` with stand-ins for cargo and the programs: install, second run, update, another port, start at login, uninstall, folders with spaces, missing cargo, packages or sandbox helper, a tool that cannot be cleaned up, a daemon that cannot start, folders that hold your own files, two copies, an AgentWarden started by hand | CI (Linux, macOS), and Git Bash on Windows |
+| `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, stopping ends a running agent and an AgentWarden started by hand, uninstall leaves only the data. Needs `curl` and Node.js | CI (Ubuntu 24.04, macOS) |
 
 Start at login itself is not tried by these tests; its files are tested in `crates/wardend/src/autostart.rs`.
