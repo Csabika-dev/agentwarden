@@ -15,6 +15,7 @@ impl AuditNotifier for StandIn {
 }
 
 const MINE: &str = "aaaaaaaaaaaa";
+const OTHER: &str = "bbbbbbbbbbbb";
 
 /// A record of 40 entries, one a minute from `t0`, in a folder of its own.
 struct World {
@@ -22,6 +23,7 @@ struct World {
     path: PathBuf,
     events: Vec<Event>,
     t0: DateTime<Utc>,
+    names: Vec<String>,
 }
 
 fn chain(events: &mut [Event]) {
@@ -50,7 +52,7 @@ impl World {
             .collect();
         drop(log);
         chain(&mut events);
-        let w = Self { dir, path, events, t0 };
+        let w = Self { dir, path, events, t0, names: vec![MINE.into()] };
         w.write(&w.events);
         w
     }
@@ -60,12 +62,12 @@ impl World {
     }
     /// The fingerprint written right after record `seq`.
     fn anchor(&self, seq: u64) -> Anchor {
-        Anchor { seq, hash: self.events[seq as usize - 1].hash.clone(), time: self.t0 + Duration::minutes(seq as i64) + Duration::milliseconds(200), log: Some(MINE.into()) }
+        Anchor { seq, hash: self.events[seq as usize - 1].hash.clone(), time: self.t0 + Duration::minutes(seq as i64) + Duration::milliseconds(200), log: Some(MINE.into()), known: false }
     }
     fn input<'a>(&'a self, anchors: &'a [Anchor]) -> Input<'a> {
         Input {
-            path: &self.path, len: std::fs::metadata(&self.path).unwrap().len(), head: None, pending: 0, anchors, log: MINE, source: "the Windows event log",
-            unreadable: None, limit: None, empty_hint: None, older_files: true, started: None, startup_problem: None, now: Utc::now(),
+            path: &self.path, len: std::fs::metadata(&self.path).unwrap().len(), head: None, pending: 0, anchors, logs: &self.names, source: "the Windows event log",
+            unreadable: None, limit: None, crowded: false, empty_hint: None, older_files: true, started: None, startup_problem: None, now: Utc::now(),
         }
     }
     /// How a sentence names the time of that fingerprint.
@@ -84,7 +86,7 @@ impl Drop for World {
 fn a_fingerprint_line_is_read_back_exactly() {
     let t = Utc::now();
     let h = "ab".repeat(32);
-    let a = Anchor { seq: 1234, hash: h.clone(), time: t, log: Some(MINE.into()) };
+    let a = Anchor { seq: 1234, hash: h.clone(), time: t, log: Some(MINE.into()), known: false };
     assert_eq!(parse_anchor(&anchor_text("periodic", 1234, &h, MINE), t), Some(a.clone()));
     // Written by a version before this one.
     assert_eq!(parse_anchor(&format!("AgentWarden audit anchor (start): record #1234, head hash {h}"), t), Some(Anchor { log: None, ..a }));
@@ -209,7 +211,7 @@ fn records_cut_off_and_then_continued() {
     // Past the old end: the next start of AgentWarden wrote a fingerprint of the shortened record.
     let e = continued(30);
     let start = Anchor { seq: 25, time: w.t0 + Duration::minutes(599), ..w.anchor(25) };
-    let later = Anchor { seq: 50, hash: e[49].hash.clone(), time: w.t0 + Duration::minutes(625), log: Some(MINE.into()) };
+    let later = Anchor { seq: 50, hash: e[49].hash.clone(), time: w.t0 + Duration::minutes(625), log: Some(MINE.into()), known: false };
     let v = check(&w.input(&[w.anchor(10), w.anchor(40), start, later]));
     assert_eq!((v.state, v.kind, v.from_seq, v.to_seq), (State::Mismatch, Some("cut_and_continued"), Some(26), Some(40)), "{v:?}");
     assert_eq!(v.sentence, said);
@@ -258,7 +260,7 @@ fn a_rewritten_chain_is_caught_only_by_the_fingerprint() {
     assert_eq!((v.state, v.kind, v.matched, v.mismatched), (State::Mismatch, Some("rewritten"), 2, 2));
     assert_eq!(v.sentence, format!("The record was rewritten after {}: something in records #21 to #30 was changed, added or removed.", w.at(40)));
     // A start afterwards writes a fingerprint of the forgery; the older ones still tell.
-    let forged = Anchor { seq: 40, hash: e[39].hash.clone(), time: Utc::now(), log: Some(MINE.into()) };
+    let forged = Anchor { seq: 40, hash: e[39].hash.clone(), time: Utc::now(), log: Some(MINE.into()), known: false };
     let v2 = check(&w.input(&[a.to_vec(), vec![forged]].concat()));
     assert_eq!((v2.state, &v2.sentence, &v2.key), (State::Mismatch, &v.sentence, &v.key));
     // When the older fingerprints drop out of the system's log, the key stays the same.
@@ -277,11 +279,11 @@ fn a_deleted_record() {
     let a = [w.anchor(3), w.anchor(40)];
     let v = check(&w.input(&a));
     assert_eq!((v.state, v.kind), (State::Mismatch, Some("started_over")));
-    assert!(v.sentence.starts_with(&format!("The earlier record is gone: on {} it went up to #40, the present one begins ", w.at(40))), "{}", v.sentence);
+    assert!(v.sentence.starts_with(&format!("An earlier record is gone: on {} it went up to #40, the present one begins ", w.at(40))), "{}", v.sentence);
     // Together with everything else in the folder: said, but not as an attack.
     let v = check(&Input { older_files: false, ..w.input(&a) });
-    assert!(v.state != State::Mismatch && v.earlier_gone && v.key.is_some(), "{v:?}");
-    assert!(v.notes.iter().any(|n| n.contains("The earlier record is gone") && n.contains("somebody or something deleted it")), "{:?}", v.notes);
+    assert!((v.state, v.kind) == (State::Unclear, Some("started_over")) && v.key.is_some(), "{v:?}");
+    assert!(v.sentence.contains("Either AgentWarden was removed together with its data, or somebody replaced the record."), "{}", v.sentence);
     // An empty file.
     std::fs::write(&w.path, "").unwrap();
     let v = check(&w.input(&a));
@@ -304,7 +306,7 @@ fn no_source_and_other_installations() {
     assert!(v.notes.iter().any(|n| n.contains("only to administrators")));
 
     // Another data folder's fingerprints, and some from before they had a name.
-    let other = |seq: u64, log: Option<&str>| Anchor { seq, hash: "cd".repeat(32), time: Utc::now(), log: log.map(str::to_string) };
+    let other = |seq: u64, log: Option<&str>| Anchor { seq, hash: "cd".repeat(32), time: Utc::now(), log: log.map(str::to_string), known: false };
     let v = check(&w.input(&[other(7, Some("bbbbbbbbbbbb")), other(9000, Some("bbbbbbbbbbbb"))]));
     assert_eq!((v.state, v.matched, v.mismatched), (State::Unconfirmed, 0, 0), "{v:?}");
     let v = check(&w.input(&[other(7, Some("bbbbbbbbbbbb")), other(9000, None), w.anchor(30)]));
@@ -314,6 +316,73 @@ fn no_source_and_other_installations() {
     // One without a name that matches confirms this record: no other has that hash.
     let v = check(&w.input(&[Anchor { log: None, ..w.anchor(30) }]));
     assert_eq!(v.state, State::Intact);
+}
+
+#[test]
+fn fingerprints_under_another_folders_name() {
+    let w = World::new();
+    let old = |seq: u64, log: &str| Anchor { log: Some(log.into()), ..w.anchor(seq) };
+    // A moved folder: everything written under the old name still fits.
+    let v = check(&w.input(&[old(10, OTHER), old(30, OTHER), w.anchor(40)]));
+    assert_eq!((v.state, v.matched), (State::Intact, 3), "{v:?}");
+    // One of them fits, so the name is this record's; the others count then, but a copy of a
+    // folder that went on being used looks the same.
+    let bad = |seq: u64, log: &str| Anchor { hash: "cd".repeat(32), ..old(seq, log) };
+    let v = check(&w.input(&[old(10, OTHER), bad(20, OTHER), bad(30, OTHER), w.anchor(40)]));
+    assert_eq!((v.state, v.kind, v.mismatched), (State::Unclear, Some("other_name"), 2), "{v:?}");
+    assert!(v.sentence.contains("fit only up to #10") && v.sentence.contains("a copy") && v.sentence.contains("somebody changed the record"), "{}", v.sentence);
+    // The other folder goes on: the same finding.
+    let v2 = check(&w.input(&[old(10, OTHER), bad(30, OTHER), Anchor { seq: 3000, ..bad(40, OTHER) }, w.anchor(40)]));
+    assert_eq!(v2.key, v.key);
+    // Under the name of the path it was started with, there is no such doubt.
+    let names = [MINE.to_string(), OTHER.to_string()];
+    let a = [old(10, OTHER), bad(20, OTHER), bad(30, OTHER), w.anchor(40)];
+    let v = check(&Input { logs: &names, ..w.input(&a) });
+    assert_eq!((v.state, v.kind), (State::Mismatch, Some("rewritten")), "{v:?}");
+    // The record itself names a folder it was in, and no fingerprint from there fits.
+    let mut e = w.events.clone();
+    e[4].action = "daemon.start".into();
+    e[4].details = serde_json::json!({ "data_dir": "/somewhere/else" });
+    chain(&mut e);
+    w.write(&e);
+    let there = log_id(Path::new("/somewhere/else"));
+    let v = check(&w.input(&[bad(20, &there), Anchor { hash: e[39].hash.clone(), ..w.anchor(40) }]));
+    assert_eq!((v.state, v.kind), (State::Unclear, Some("other_name")), "{v:?}");
+    assert!(v.sentence.contains("do not fit it"), "{}", v.sentence);
+}
+
+#[test]
+fn an_answer_counts_only_with_its_own_fingerprint() {
+    let w = World::new();
+    let bad = Anchor { hash: "cd".repeat(32), ..w.anchor(20) };
+    let key = check(&w.input(&[bad.clone(), w.anchor(10)])).key.unwrap();
+    let mut e = w.events.clone();
+    e[38].action = KNOWN_ACTION.into();
+    e[38].details = serde_json::json!({ "key": key });
+    chain(&mut e);
+    w.write(&e);
+    let at = |seq: usize, known: bool| Anchor { hash: e[seq - 1].hash.clone(), known, ..w.anchor(seq as u64) };
+    let known = |a: Anchor| check(&w.input(&[bad.clone(), w.anchor(10), a])).known;
+    assert_eq!(known(at(39, true)), Some(rfc(w.anchor(39).time)));
+    // An ordinary fingerprint, one of the next record, one with another content.
+    for a in [at(39, false), at(40, true), Anchor { hash: "ef".repeat(32), ..at(39, true) }] {
+        assert_eq!(known(a), None);
+    }
+    let text = anchor_text(KNOWN, 39, &e[38].hash, MINE);
+    assert!(parse_anchor(&text, Utc::now()).unwrap().known);
+}
+
+#[test]
+fn not_everything_could_be_read() {
+    let w = World::new();
+    let a = [w.anchor(40)];
+    let limit = Some("There are more than 200,000 lines.");
+    let v = check(&Input { crowded: true, limit, ..w.input(&a) });
+    assert_eq!((v.state, v.kind, v.key.as_ref()), (State::Unclear, Some("crowded"), None), "{v:?}");
+    assert_eq!(v.sentence, "There are more than 200,000 lines. Older fingerprints may be hidden. Those that were read fit the record.");
+    // A usual limit (30 days of the macOS log) is a note.
+    let v = check(&Input { limit, ..w.input(&a) });
+    assert!(v.state == State::Intact && v.notes.iter().any(|n| n.starts_with("There are more")), "{v:?}");
 }
 
 #[test]
@@ -373,7 +442,7 @@ fn an_exported_file() {
     assert_eq!(run(&format!("\u{feff}{}", full.replace('\n', "\r\n"))).0, FileResult::Fits);
     // audit.jsonl itself.
     let c = check_file(&w.path);
-    assert!(c.result == FileResult::Fits && c.text.contains("records missing at its end cannot be noticed"), "{}", c.text);
+    assert!(c.result == FileResult::FitsInPart && c.text.contains("records missing at its end cannot be noticed"), "{}", c.text);
 
     let (r, t) = run(&full.replacen("program-17\"", "program-18\"", 1));
     assert_eq!(r, FileResult::Broken);
@@ -391,9 +460,16 @@ fn an_exported_file() {
 
     let some: Vec<Event> = w.events.iter().step_by(3).cloned().collect();
     let (r, t) = run(&export(&w, Some("sb1"), &some));
-    assert!(r == FileResult::Fits && t.contains("a record missing from it cannot be noticed"), "{t}");
+    assert!(r == FileResult::FitsInPart && t.contains("a record missing from it cannot be noticed"), "{t}");
     let (r, _) = run(&export(&w, Some("sb1"), &some).replacen("program-4\"", "program-5\"", 1));
     assert_eq!(r, FileResult::Broken);
+
+    // One edit to the first line makes a shorter file fit: said, not hidden.
+    let short = export(&w, None, &w.events[..5]).replacen("\"records\":40", "\"records\":5", 1).replacen(&w.events[39].hash, &w.events[4].hash, 1);
+    let (r, t) = run(&short);
+    assert!(r == FileResult::Fits && t.starts_with("INTACT: all 5 records") && t.contains("Nothing protects the file's first line") && t.contains("compare that number and fingerprint with record #5"), "{t}");
+    let (r, t) = run(&short.replacen("\"sandbox\":null", "\"sandbox\":\"demo\"", 1));
+    assert!(r == FileResult::FitsInPart && t.starts_with("UNCHANGED: ") && t.contains("Nothing protects the file's first line"), "{t}");
 
     for junk in ["", "hello\n", "{\"a\":1}\n", "AgentWarden activity report: all sandboxes\n"] {
         let (r, t) = run(junk);

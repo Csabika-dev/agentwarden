@@ -183,6 +183,23 @@ async fn risky_actions_ask_in_claude_code_or_are_blocked() {
     assert!(r["hold"]["id"].is_string(), "asked in AgentWarden instead: {r}");
 }
 
+/// The activity record was cut or begun again: "seen up to #5000" is about records that are gone.
+#[tokio::test]
+async fn what_was_seen_in_a_longer_record_hides_nothing_in_a_shorter_one() {
+    let (app, proj) = setup("g-shorter");
+    std::fs::create_dir_all(app.data.join("guard")).unwrap();
+    let now = warden_core::now_rfc3339();
+    std::fs::write(app.data.join("guard").join("state.json"), json!({ "seen_seq": 5000, "alarm": [4990, now] }).to_string()).unwrap();
+    // As `guard::start` does it.
+    of(&app).seen_within(app.audit.head().0);
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!(state["light"], "green", "an alarm that was seen stays seen");
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
+    printed(&hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": fake_key(&app) }))).await);
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!(state["light"], "red", "a new block is on the light");
+}
+
 #[tokio::test]
 async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let (app, proj) = setup("g-hold");

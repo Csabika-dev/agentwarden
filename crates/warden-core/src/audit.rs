@@ -64,7 +64,8 @@ pub trait AuditNotifier: Send + Sync {
 
 enum Notice {
     Event(Event),
-    Anchor { seq: u64, hash: String, reason: String },
+    /// `keep`: no later anchor may take its place while it waits.
+    Anchor { seq: u64, hash: String, reason: String, keep: bool },
 }
 
 pub struct AuditLog {
@@ -455,14 +456,34 @@ impl AuditLog {
     pub fn anchor_now(&self, reason: &str) {
         {
             let mut g = self.inner.lock().unwrap();
-            Self::push_anchor(&mut g, reason);
+            Self::push_anchor(&mut g, reason, false);
         }
         self.deliver();
     }
 
-    fn push_anchor(g: &mut Inner, reason: &str) {
-        g.outbox.retain(|n| !matches!(n, Notice::Anchor { .. }));
-        g.outbox.push_back(Notice::Anchor { seq: g.seq, hash: g.last_hash.clone(), reason: reason.to_string() });
+    /// Records `d` and hands out an anchor of exactly this record, with `reason`: proof
+    /// outside the data folder that the record was written, and when.
+    pub fn record_anchored(&self, d: Draft, reason: &str) -> Event {
+        let ev = {
+            let mut g = self.inner.lock().unwrap();
+            let before = g.seq;
+            let ev = self.record_locked(&mut g, d);
+            if g.seq == before + 1 {
+                Self::push_anchor(&mut g, reason, true);
+            } else {
+                // Records about the log itself followed in the same moment: the anchor is
+                // still this record's.
+                g.outbox.push_back(Notice::Anchor { seq: ev.seq, hash: ev.hash.clone(), reason: reason.to_string(), keep: true });
+            }
+            ev
+        };
+        self.deliver();
+        ev
+    }
+
+    fn push_anchor(g: &mut Inner, reason: &str, keep: bool) {
+        g.outbox.retain(|n| !matches!(n, Notice::Anchor { keep: false, .. }));
+        g.outbox.push_back(Notice::Anchor { seq: g.seq, hash: g.last_hash.clone(), reason: reason.to_string(), keep });
         g.anchored_seq = g.seq;
         g.anchored_at = Instant::now();
     }
@@ -483,7 +504,7 @@ impl AuditLog {
                     for x in batch {
                         match x {
                             Notice::Event(ev) => n.internal_event(&ev),
-                            Notice::Anchor { seq, hash, reason } => n.anchor(seq, &hash, &reason),
+                            Notice::Anchor { seq, hash, reason, .. } => n.anchor(seq, &hash, &reason),
                         }
                     }
                 }
@@ -555,7 +576,7 @@ impl AuditLog {
         // broadcast::Sender::send never blocks.
         let _ = self.tx.send(ev.clone());
         if g.seq - g.anchored_seq >= ANCHOR_EVERY || g.anchored_at.elapsed() >= ANCHOR_INTERVAL {
-            Self::push_anchor(g, "periodic");
+            Self::push_anchor(g, "periodic", false);
         }
         for d in follow_ups {
             self.record_internal(g, d);
@@ -822,8 +843,9 @@ pub struct ScanLine<'a> {
     pub seq: u64,
     pub hash: &'a str,
     pub ts: &'a str,
-    /// The line's bytes, as they are in the file.
-    pub raw: &'a [u8],
+    /// The content matches the hash.
+    pub own: bool,
+    pub value: &'a serde_json::Value,
 }
 
 /// Where a scan starts, and what it takes for granted.
@@ -849,8 +871,34 @@ pub struct ScanReport {
     pub last: Option<(u64, String)>,
     /// The last record before the first break (the genesis hash before the first record).
     pub good_hash: String,
-    /// One hash over every break, the same for the same damage. Empty: no break.
-    pub digest: String,
+    /// The last record as the next one must name it. `None`: the file ends with a line that
+    /// could not be read.
+    pub tail: Option<(u64, String)>,
+    marks: Sha256,
+}
+
+/// Names a place where one record does not follow the other. AgentWarden's own next entry
+/// after records were removed is such a place, so it can be named before that entry is written.
+fn link_mark(last: (u64, &str), next: (u64, &str)) -> String {
+    format!("link {} {} {} {}\n", last.0, last.1, next.0, next.1)
+}
+
+impl ScanReport {
+    /// One hash over every break: the same for the same damage, whatever intact records follow.
+    /// Empty: no break. `head`: the newest record as the daemon knows it; when the file ends
+    /// elsewhere, that is a break too, and the one its next entry will show.
+    pub fn digest(&self, head: Option<(u64, &str)>) -> String {
+        let mut marks = self.marks.clone();
+        let ahead = match (&self.tail, head) {
+            (Some((seq, hash)), Some((s, h))) if *seq <= s && (*seq != s || hash != h) => Some(link_mark((*seq, hash), (s + 1, h))),
+            _ => None,
+        };
+        if self.breaks == 0 && ahead.is_none() {
+            return String::new();
+        }
+        marks.update(ahead.unwrap_or_default());
+        hex::encode(marks.finalize())
+    }
 }
 
 /// Reads records and checks every link of the chain. After a break it goes on with the next
@@ -865,7 +913,6 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
         ScanFrom::Picked => (0, None),
     };
     let mut out = ScanReport { good_hash: prev.clone().unwrap_or_else(|| GENESIS.into()), ..Default::default() };
-    let mut digest = Sha256::new();
     for (i, raw) in r.split(b'\n').enumerate() {
         let mut found: Option<Break> = None;
         let mut fail = |kind, seq, reason: String| {
@@ -884,7 +931,7 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
             Some(e) => Err(format!("line {} could not be read: {e}", i + 1)),
             None => serde_json::from_slice::<serde_json::Value>(&raw).map_err(|e| format!("line {} is not valid JSON/UTF-8: {e}", i + 1)),
         };
-        let mut line = None;
+        let (mut line, mut link) = (None, None);
         match &parsed {
             Err(why) => {
                 fail(BreakKind::Unreadable, Some(last_seq + 1), why.clone());
@@ -908,24 +955,34 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
                 if own.is_none() {
                     fail(BreakKind::Changed, seq, "record content does not match its hash (record modified)".into());
                 }
+                if let (true, Some(s), Some(p), Some(c)) = (own.is_some(), seq, &prev, claimed_prev) {
+                    link = Some(link_mark((last_seq, p), (s, c)));
+                }
+                let good = own.is_some();
                 let hash = own.or_else(|| v.get("hash").and_then(|h| h.as_str()).map(str::to_string)).unwrap_or_default();
                 last_seq = seq.unwrap_or(last_seq + 1);
                 prev = if picked { None } else { Some(hash.clone()) };
-                line = Some((last_seq, hash, v.get("ts").and_then(|t| t.as_str()).unwrap_or("")));
+                line = Some((last_seq, hash, v.get("ts").and_then(|t| t.as_str()).unwrap_or(""), good));
             }
         }
         if let Some(b) = found {
             out.breaks += 1;
-            digest.update((i as u64).to_le_bytes());
-            digest.update(Sha256::digest(trim_ws(&raw)));
+            match link {
+                // A sound record in the wrong place: named by what it does not follow.
+                Some(l) => out.marks.update(l),
+                None => {
+                    out.marks.update((i as u64).to_le_bytes());
+                    out.marks.update(Sha256::digest(trim_ws(&raw)));
+                }
+            }
             if out.first.is_none() {
                 out.good = out.records;
                 out.first = Some(b);
             }
         }
-        if let Some((seq, hash, ts)) = &line {
+        if let (Some((seq, hash, ts, own)), Ok(value)) = (&line, &parsed) {
             out.records += 1;
-            each(&ScanLine { seq: *seq, hash, ts, raw: &raw });
+            each(&ScanLine { seq: *seq, hash, ts, own: *own, value });
             out.last = Some((*seq, hash.clone()));
             if out.first.is_none() {
                 out.good_hash = hash.clone();
@@ -937,9 +994,8 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
     }
     if out.first.is_none() {
         out.good = out.records;
-    } else {
-        out.digest = hex::encode(digest.finalize());
     }
+    out.tail = prev.map(|h| (last_seq, h));
     out
 }
 
@@ -1335,6 +1391,13 @@ pub(crate) mod tests {
         assert_eq!(c.0.lock().unwrap()[2..], [format!("anchor {n} periodic"), format!("anchor {n} shutdown")]);
         // Ordinary records are not handed over (the daemon mirrors those itself).
         assert_eq!(c.0.lock().unwrap().len(), 4);
+        // One that is anchored itself is handed over at once, and none takes its place.
+        *log.notifier.lock().unwrap() = None;
+        let ev = log.record_anchored(Draft::new("auditcheck", "auditcheck.known", "user"), "known");
+        log.anchor_now("periodic");
+        log.anchor_now("periodic");
+        log.set_notifier(c.clone());
+        assert_eq!(c.0.lock().unwrap()[4..], [format!("anchor {} known", ev.seq), format!("anchor {} start", ev.seq)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

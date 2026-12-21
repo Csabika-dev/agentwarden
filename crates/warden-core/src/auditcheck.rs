@@ -7,8 +7,13 @@
 //! was then, because each hash covers every record before it. What it cannot prove: that the
 //! record was complete or true when it was written, or anything about records written after
 //! the newest fingerprint. Any program on the PC can write lines into the system's log, so a
-//! false alarm can be caused; and old lines drop out of it as it fills up.
-use std::collections::HashMap;
+//! false alarm can be caused; and old lines drop out of it as it fills up, which such a program
+//! can bring about too.
+//!
+//! What the data folder itself says (the times in the record, the times of the files, where it
+//! was kept) can be written by whoever changes the record. So it never makes a finding go away:
+//! where only that speaks for a harmless explanation, the answer is [`State::Unclear`].
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -34,7 +39,13 @@ pub struct Anchor {
     /// Which record it belongs to (see [`log_id`]). `None`: written by a version that did not
     /// say so.
     pub log: Option<String>,
+    /// Written together with the person's "I know about this" ([`KNOWN`]).
+    pub known: bool,
 }
+
+/// The reason that such a fingerprint gives, and the record's action.
+pub const KNOWN: &str = "known";
+pub const KNOWN_ACTION: &str = "auditcheck.known";
 
 /// The line the daemon writes.
 pub fn anchor_text(reason: &str, seq: u64, hash: &str, log: &str) -> String {
@@ -43,7 +54,7 @@ pub fn anchor_text(reason: &str, seq: u64, hash: &str, log: &str) -> String {
 
 /// Reads one line back. Anything that is not exactly such a line is no fingerprint.
 pub fn parse_anchor(text: &str, time: DateTime<Utc>) -> Option<Anchor> {
-    let (_, rest) = text.trim().strip_prefix(ANCHOR_PREFIX)?.split_once("): record #")?;
+    let (reason, rest) = text.trim().strip_prefix(ANCHOR_PREFIX)?.split_once("): record #")?;
     let (seq, rest) = rest.split_once(", head hash ")?;
     let (hash, log) = match rest.split_once(", log ") {
         Some((h, l)) => (h, Some(l)),
@@ -53,7 +64,7 @@ pub fn parse_anchor(text: &str, time: DateTime<Utc>) -> Option<Anchor> {
     if !hex(hash, 64) || log.is_some_and(|l| !hex(l, 12)) {
         return None;
     }
-    Some(Anchor { seq: seq.parse().ok()?, hash: hash.into(), time, log: log.map(str::to_string) })
+    Some(Anchor { seq: seq.parse().ok()?, hash: hash.into(), time, log: log.map(str::to_string), known: reason == KNOWN })
 }
 
 /// Names the record of one data folder without telling where it is: several installations and
@@ -78,6 +89,9 @@ pub enum State {
     New,
     /// The chain fits together, but there was no fingerprint to compare it with.
     Unconfirmed,
+    /// Something does not fit, and there is a harmless explanation that cannot be told from
+    /// the other one: a person has to look.
+    Unclear,
     /// The record is not what it was.
     Mismatch,
 }
@@ -88,6 +102,8 @@ pub struct Verdict {
     pub state: State,
     /// Mismatch only: changed | order | unreadable | rewritten | cut | cut_and_continued |
     /// started_over | file (the record itself could not be read).
+    /// Unclear only: started_over | other_name (fingerprints under another folder's name fit
+    /// only a part of it) | crowded (not every fingerprint could be read).
     pub kind: Option<&'static str>,
     /// One sentence for the person.
     pub sentence: String,
@@ -105,10 +121,12 @@ pub struct Verdict {
     /// The records in question, when known.
     pub from_seq: Option<u64>,
     pub to_seq: Option<u64>,
-    /// Same finding, same key: how a finding the person knows about is recognised.
+    /// Same finding, same key: how a finding the person knows about is recognised. `None`:
+    /// nothing that could be known once and for all.
     pub key: Option<String>,
-    /// An earlier record of this folder is gone, together with everything else in the folder.
-    pub earlier_gone: bool,
+    /// When the person said that they know about this finding: from their answer in the
+    /// record, with the fingerprint in the system's log that was written together with it.
+    pub known: Option<String>,
 }
 
 /// What a check needs. The record's file is read up to `len`.
@@ -120,14 +138,17 @@ pub struct Input<'a> {
     /// Records the disk does not hold yet.
     pub pending: u64,
     pub anchors: &'a [Anchor],
-    /// This record's [`log_id`].
-    pub log: &'a str,
+    /// This record's names (see [`log_id`]): of the folder's real path, and of the path that
+    /// AgentWarden was started with. They differ when there is a link on the way.
+    pub logs: &'a [String],
     /// "the Windows event log", "the system journal", "the macOS log".
     pub source: &'a str,
     /// Why the system's log could not be read.
     pub unreadable: Option<&'a str>,
     /// How far the reading got, when it did not see everything.
     pub limit: Option<&'a str>,
+    /// That limit is not a usual one: older fingerprints may be hidden (see `State::Unclear`).
+    pub crowded: bool,
     /// Why nothing may have been found although something is there (macOS).
     pub empty_hint: Option<&'a str>,
     /// The data folder holds something older than the record's first entry.
@@ -223,14 +244,14 @@ fn gone(earlier: &[&Anchor], first: Option<DateTime<Utc>>, when: &dyn Fn(DateTim
     let last = earlier.iter().map(|a| a.time).max().unwrap_or_default();
     let reached = earlier.iter().map(|a| a.seq).max().unwrap_or(0);
     let begins = first.map_or("the present one is empty".into(), |f| format!("the present one begins {}", when(f)));
-    format!("The earlier record is gone: on {} it went up to #{reached}, {begins}.", when(last))
+    format!("An earlier record is gone: on {} it went up to #{reached}, {begins}.", when(last))
 }
 
 /// Reads the record and compares it with the fingerprints.
 pub fn check(i: &Input) -> Verdict {
     let mut v = Verdict {
         state: State::Mismatch, kind: None, sentence: String::new(), notes: vec![], records: 0, matched: 0, mismatched: 0,
-        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, earlier_gone: false,
+        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None,
     };
     // Record #0 is "nothing recorded yet": it matches every record and proves nothing.
     let anchors: Vec<&Anchor> = i.anchors.iter().filter(|a| a.seq > 0).collect();
@@ -240,7 +261,10 @@ pub fn check(i: &Input) -> Verdict {
     }
     let mut hit = vec![false; anchors.len()];
     let mut time_at: HashMap<u64, Option<DateTime<Utc>>> = HashMap::new();
-    let mut first_ts = None;
+    let (mut first_ts, mut first_hash) = (None, String::new());
+    // Other names this record has or claims, and what the person said about earlier findings.
+    let mut names: HashSet<String> = HashSet::new();
+    let mut yes: HashMap<String, DateTime<Utc>> = HashMap::new();
     let file = match read_part(i.path, i.len) {
         Ok(f) => f,
         Err(e) => {
@@ -254,6 +278,21 @@ pub fn check(i: &Input) -> Verdict {
         if first_ts.is_none() {
             first_ts = ts(l.ts);
         }
+        if first_hash.is_empty() {
+            first_hash = l.hash.to_string();
+        }
+        match l.value["action"].as_str() {
+            Some("daemon.start") => names.extend(l.value["details"]["data_dir"].as_str().map(|d| log_id(Path::new(d)))),
+            // An answer counts only with the fingerprint that was written together with it.
+            // The record alone could have been given one by whoever changed it.
+            Some(KNOWN_ACTION) if l.own => {
+                let proof = at.get(&l.seq).into_iter().flatten().map(|&n| anchors[n]).find(|a| a.known && a.hash == l.hash);
+                if let (Some(a), Some(key)) = (proof, l.value["details"]["key"].as_str()) {
+                    yes.insert(key.to_string(), a.time);
+                }
+            }
+            _ => {}
+        }
         for &n in at.get(&l.seq).map(Vec::as_slice).unwrap_or_default() {
             hit[n] |= anchors[n].hash == l.hash;
             time_at.insert(l.seq, ts(l.ts));
@@ -262,16 +301,19 @@ pub fn check(i: &Input) -> Verdict {
     let (end, end_hash) = r.last.clone().unwrap_or((0, GENESIS.into()));
     v.records = r.records;
 
+    // A name whose fingerprint fits belongs to this record: no other has that hash.
+    names.extend(anchors.iter().zip(&hit).filter(|(_, h)| **h).filter_map(|(a, _)| a.log.clone()));
     // Sort the fingerprints. One counts against the record only when it says that it belongs
     // to it, and when the disk is not known to be behind.
-    let (mut good, mut ours, mut earlier): (Vec<&Anchor>, Vec<&Anchor>, Vec<&Anchor>) = (vec![], vec![], vec![]);
+    let (mut good, mut ours, mut earlier, mut elsewhere): (Vec<&Anchor>, Vec<&Anchor>, Vec<&Anchor>, Vec<&Anchor>) = (vec![], vec![], vec![], vec![]);
     let (mut other, mut unnamed) = (0u64, 0u64);
     for (&a, &h) in anchors.iter().zip(&hit) {
         match a.log.as_deref() {
             _ if h => good.push(a),
             None => unnamed += 1,
-            Some(l) if l != i.log => other += 1,
+            Some(l) if !names.contains(l) && !i.logs.iter().any(|m| m == l) => other += 1,
             _ if i.pending > 0 && a.seq > end => {}
+            Some(l) if !i.logs.iter().any(|m| m == l) => elsewhere.push(a),
             // From before the present record began.
             _ if first_ts.is_none_or(|f| a.time + SLACK < f) => earlier.push(a),
             _ => ours.push(a),
@@ -279,7 +321,7 @@ pub fn check(i: &Input) -> Verdict {
     }
     good.sort_by_key(|a| (a.seq, a.time));
     v.matched = good.len() as u64;
-    v.mismatched = (ours.len() + earlier.len()) as u64;
+    v.mismatched = (ours.len() + earlier.len() + elsewhere.len()) as u64;
     let oldest = good.iter().map(|a| a.time).min();
     let newest = good.last().copied();
     v.back_to = oldest.map(rfc);
@@ -348,27 +390,67 @@ pub fn check(i: &Input) -> Verdict {
         v.sentence = gone(&earlier, first_ts, &when);
         v.notes.push("AgentWarden's other files in the same folder are older than the present record, so the record alone was removed.".into());
     } else {
-        v.state = if let Some(t) = oldest {
-            v.sentence = format!("The record is intact back to {}.", day(local(t), now));
-            State::Intact
-        } else if end == 0 || first_ts.zip(i.started).is_some_and(|(f, s)| f + Duration::seconds(60) >= s) {
-            v.sentence = match first_ts {
-                Some(f) => format!("The record is new: it begins {}. There is no older fingerprint to compare it with yet.", day(local(f), now)),
-                None => "The record is new and still empty.".into(),
-            };
-            State::New
-        } else {
-            v.sentence = format!("The record's own chain fits together, but it could not be compared with {}: {}.", i.source, match i.unreadable {
-                Some(why) => why.trim_end_matches('.').to_string(),
-                None => "no fingerprint of this record was found there".into(),
-            });
-            State::Unconfirmed
-        };
+        // What has a harmless explanation that rests on the folder alone. The person decides,
+        // once; what they know about becomes a note.
+        let new = end == 0 || first_ts.zip(i.started).is_some_and(|(f, s)| f + Duration::seconds(60) >= s);
+        let why = i.unreadable.map(|w| w.trim_end_matches('.'));
+        let began = first_ts.map_or("now".into(), |f| day(local(f), now));
+        let mut open: Vec<(&'static str, String, String)> = vec![];
         if let Some(last) = earlier.iter().max_by_key(|a| (a.time, a.seq)) {
-            v.earlier_gone = true;
-            v.key = Some(format!("gone:{}:{}", last.seq, last.hash));
-            v.notes.push(gone(&earlier, first_ts, &when)
-                + " Everything else in AgentWarden's folder is new too, as after AgentWarden was removed together with its data. If you did not do that, somebody or something deleted it.");
+            open.push(("started_over", format!("gone:{}:{}", last.seq, last.hash), gone(&earlier, first_ts, &when)
+                + " Either AgentWarden was removed together with its data, or somebody replaced the record."));
+        }
+        if !elsewhere.is_empty() {
+            // Per name, the newest record that fits: it stays when the other folder goes on.
+            let mut fits: BTreeMap<&str, u64> = elsewhere.iter().filter_map(|a| Some((a.log.as_deref()?, 0))).collect();
+            for a in &good {
+                if let Some(n) = a.log.as_deref().and_then(|l| fits.get_mut(l)) {
+                    *n = a.seq.max(*n);
+                }
+            }
+            let last = fits.values().copied().max().unwrap_or(0);
+            let key = fits.iter().map(|(l, n)| format!("copy:{l}:{n}")).collect::<Vec<_>>().join("+");
+            open.push(("other_name", key, format!("{}: either this folder is a copy of one that went on being used, or somebody changed the record.", if last > 0 {
+                format!("This record was kept in another folder before, and its fingerprints from there fit only up to #{last}")
+            } else {
+                "This record says that it was kept in another folder before, but the fingerprints from there do not fit it".into()
+            })));
+        }
+        if let (true, true, true, Some(why)) = (new, i.older_files, earlier.is_empty(), why) {
+            open.push(("started_over", format!("older:{first_hash}"), format!("The record begins {began}, but other files in AgentWarden's folder are older than the record: an earlier one may have been deleted. It could not be compared with {}: {why}.", i.source)));
+        }
+        open.retain(|(_, key, said)| match yes.get(key) {
+            Some(t) => {
+                v.notes.push(format!("{said} You said on {} that you know about this.", when(*t)));
+                false
+            }
+            None => true,
+        });
+        let mut open = open.into_iter();
+        if let Some((kind, key, said)) = open.next() {
+            (v.state, v.kind, v.key, v.sentence) = (State::Unclear, Some(kind), Some(key), said);
+            v.notes.extend(open.map(|(_, _, said)| said));
+        } else if i.crowded {
+            (v.state, v.kind) = (State::Unclear, Some("crowded"));
+            v.sentence = format!("{} Older fingerprints may be hidden. {}", i.limit.unwrap_or("Not every fingerprint could be read."),
+                if oldest.is_some() { "Those that were read fit the record." } else { "None of those that were read belongs to this record." });
+        } else if let Some(t) = oldest {
+            v.sentence = format!("The record is intact back to {}.", day(local(t), now));
+            v.state = State::Intact;
+        } else if let (true, None) = (new, why) {
+            v.sentence = if first_ts.is_some() {
+                format!("The record is new: it begins {began}. There is no older fingerprint to compare it with yet.")
+            } else {
+                "The record is new and still empty.".into()
+            };
+            v.state = State::New;
+        } else {
+            v.sentence = format!("{}, but it could not be compared with {}: {}.", if new { format!("The record begins {began}") } else { "The record's own chain fits together".into() },
+                i.source, why.unwrap_or("no fingerprint of this record was found there"));
+            v.state = State::Unconfirmed;
+        }
+        if i.older_files && matches!(v.state, State::New | State::Unconfirmed) {
+            v.notes.push("Other files in AgentWarden's folder are older than the record, so an earlier record may have been deleted. No fingerprint of one was read.".into());
         }
     }
 
@@ -379,10 +461,14 @@ pub fn check(i: &Input) -> Verdict {
             // gets a new key.
             let bad = if ours.is_empty() { &earlier } else { &ours };
             let newest_bad = bad.iter().max_by_key(|a| (a.time, a.seq)).map(|a| format!("{}:{}", a.seq, a.hash));
-            v.key = Some(match (newest_bad, r.digest.as_str()) {
+            // AgentWarden's own next entries are no change: where they will not follow the
+            // record's end is already part of the key.
+            let digest = r.digest(i.head.as_ref().filter(|_| i.pending == 0).map(|(s, h)| (*s, h.as_str())));
+            v.key = Some(match (newest_bad, digest.as_str()) {
                 (None, "") => format!("live:{end}:{end_hash}"),
                 (a, d) => format!("{}/{d}", a.unwrap_or_default()),
             });
+            v.known = v.key.as_ref().and_then(|k| yes.get(k)).map(|t| rfc(*t));
             if may_be_a_crash {
                 v.notes.push("Records can also be lost when the PC loses power, or when the disk was full, right after they were written.".into());
             }
@@ -426,7 +512,9 @@ pub fn check(i: &Input) -> Verdict {
     if anchors.is_empty() && i.unreadable.is_none() {
         v.notes.extend(i.empty_hint.map(str::to_string));
     }
-    v.notes.extend(i.limit.map(str::to_string));
+    if v.kind != Some("crowded") {
+        v.notes.extend(i.limit.map(str::to_string));
+    }
     if i.pending > 0 {
         v.notes.push(format!("{} not on the disk yet and could not be checked.", n_of(i.pending, "record is", "records are")));
     }
@@ -496,15 +584,17 @@ pub struct FileCheck {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileResult {
-    /// Nothing wrong was found.
+    /// Nothing wrong was found, and the file says how many records it must have.
     Fits,
+    /// Nothing wrong was found in what is there. Whether something is missing cannot be told.
+    FitsInPart,
     /// Changed, cut short, or put together differently.
     Broken,
     /// Not a record, or not readable.
     NotARecord,
 }
 
-const NOT_PROOF: &str = "This compares the file only with itself. Someone who recomputes every fingerprint after a change makes a file that fits again; the check in AgentWarden's dashboard, against the fingerprints in the system's log, is there for that.";
+const NOT_PROOF: &str = "This compares the file only with itself. Someone who recomputes every fingerprint after a change makes a file that fits again; the check in AgentWarden's dashboard, against the fingerprints in the system's log, is there for that. Nothing protects the file's first line either: someone who edits it can take records out of an export without recomputing anything.";
 
 /// Checks an exported record (or `audit.jsonl` itself) on its own: no daemon, no settings.
 pub fn check_file(path: &Path) -> FileCheck {
@@ -572,7 +662,7 @@ pub fn check_file(path: &Path) -> FileCheck {
     let (b, b_ts) = begin.unwrap_or_default();
     let (e, e_hash) = s.last.clone().unwrap_or_default();
     if part {
-        return FileCheck { result: FileResult::Fits, text: format!(
+        return FileCheck { result: FileResult::FitsInPart, text: format!(
             "UNCHANGED: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
             n_of(s.records, "record", "records")) };
     }
@@ -587,13 +677,17 @@ pub fn check_file(path: &Path) -> FileCheck {
             return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added."));
         }
     }
-    let mut text = format!("INTACT: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).\nFingerprint of the last one: {e_hash}", n_of(s.records, "record", "records"));
-    if header.is_none() {
-        text += "\nThis file does not say how many records it had, so records missing at its end cannot be noticed.";
-    } else if chain.is_some_and(|c| c["ok"] != true) {
-        text += "\nWhen it was exported, AgentWarden already reported a problem with the record: see \"reason\" in the file's first line.";
+    let mut text = format!("INTACT: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).\nFingerprint of the last one: {e_hash}\nTo be sure that none is missing, compare that number and fingerprint with record #{e} in AgentWarden's own activity list, or with what the sender tells you.", n_of(s.records, "record", "records"));
+    let mut result = FileResult::Fits;
+    if chain.is_none_or(|c| c["ok"] != true) {
+        result = FileResult::FitsInPart;
+        text += if header.is_none() {
+            "\nThis file does not say how many records it had, so records missing at its end cannot be noticed."
+        } else {
+            "\nWhen it was exported, AgentWarden already reported a problem with the record: see \"reason\" in the file's first line. So how many records it must have is not known."
+        };
     }
-    FileCheck { result: FileResult::Fits, text: format!("{text}\n{NOT_PROOF}") }
+    FileCheck { result, text: format!("{text}\n{NOT_PROOF}") }
 }
 
 #[cfg(test)]
