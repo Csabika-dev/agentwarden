@@ -215,7 +215,9 @@ function guard(req, res, p, body) {
       else { f.restored = true; restored.push(nn); }
       if (f.path.includes('fail-midway')) return json(res, 500, { error: 'the service stopped while it was putting files back (mock error)' });
     }
-    return json(res, 200, { restored: restored.length, skipped });
+    // As the service: `restored` counts changes, `files` the files they belong to.
+    const files = new Set(restored.map(nn => sess.files.find(x => x.n === nn).path.toLowerCase())).size;
+    return json(res, 200, { restored: restored.length, files, skipped });
   }
   return json(res, 200, { ...listSession(sess), actions: sess.actions, expected: sess.expected });
 }
