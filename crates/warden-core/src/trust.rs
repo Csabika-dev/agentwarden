@@ -275,6 +275,8 @@ struct History {
     /// A session's AI tool.
     tool: Option<String>,
     recorded: Option<Recorded>,
+    /// The number of the audit record `recorded` is from.
+    recorded_seq: u64,
 }
 
 impl History {
@@ -576,14 +578,16 @@ impl Ledger {
         touched
     }
 
-    /// Remembers the level a `trust.changed` record gives its subject.
+    /// Remembers the level a `trust.changed` record gives its subject. The daemon notes its own
+    /// record at once and hears of it again from the log, after it may have written a newer one.
     pub fn note_recorded(&mut self, e: &Event) {
         if e.action != "trust.changed" {
             return;
         }
         let (Some(kind), Some(id), Some(to)) = (detail(e, "kind"), detail(e, "id"), detail(e, "to")) else { return };
-        if let Some(h) = self.subjects.get_mut(&Subject::new(kind, id)) {
+        if let Some(h) = self.subjects.get_mut(&Subject::new(kind, id)).filter(|h| e.seq >= h.recorded_seq) {
             h.recorded = Some(Recorded { level: to.to_string(), at: Some(e.ts.clone()) });
+            h.recorded_seq = e.seq;
         }
     }
 
@@ -1257,6 +1261,11 @@ mod tests {
         let r = ledger.recorded(&Subject::new("sandbox", "sb1")).unwrap();
         assert_eq!((r.level.as_str(), r.at.as_deref()), ("good", Some(l.events[20].ts.as_str())));
         assert_eq!(ledger.subjects().count(), 1, "a record about an unknown subject does not create one");
+        // The daemon notes a record of its own at once, then hears of the one before it again.
+        l.push("trust", "trust.changed", None, "ok", Severity::Info, "daemon", json!({ "kind": "sandbox", "id": "sb1", "from": "good", "to": "watch" }));
+        ledger.note_recorded(&l.events[22]);
+        ledger.apply(&l.events[20]);
+        assert_eq!(ledger.recorded(&Subject::new("sandbox", "sb1")).unwrap().level, "watch", "an older record changes nothing");
 
         // History from before a start has no recorded level: it is taken as it is, without a record.
         let mut old = Log::new();
