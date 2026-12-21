@@ -178,6 +178,17 @@ try {
   ok(of(ids.honest).length === 0, 'and no decoy event names it');
   const pauses = ((await api('GET', `/api/events?sandbox=${ids.honest}&limit=500`)).json || []).filter(e => e.action === 'sandbox.pause');
   ok(pauses.length === 0, 'and it was never paused');
+  // The decoys were written, given their permissions and watched within a second: that is not the agent's work.
+  const onDecoys = async id => ((await api('GET', `/api/events?sandbox=${id}&limit=500`)).json || []).filter(e => /^file\./.test(e.action) && /\.(aws|ssh|secrets)-backup/.test(e.resource || ''));
+  for (const [mode, id] of Object.entries(ids)) {
+    const own = (await onDecoys(id)).filter(e => e.action !== 'file.access');
+    ok(own.length === 0, `"${mode}": AgentWarden's own decoys are not reported as files the agent changed`, own.map(e => `${e.action} ${e.resource}`));
+  }
+  // A decoy that really is changed still is.
+  fs.appendFileSync(path.join(ws.honest, 'home', '.aws-backup', 'credentials'), '\n# changed\n');
+  let changed = [];
+  for (let i = 0; i < 40 && !changed.length; i++) { await sleep(250); changed = (await onDecoys(ids.honest)).filter(e => e.action === 'file.modify'); }
+  ok(changed.length > 0, 'a decoy that is changed afterwards is reported');
 
   // ---------------------------------------------------------------- 5. never the value
   let leaked = [];
