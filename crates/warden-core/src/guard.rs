@@ -197,7 +197,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
-pub(crate) use shell::{command_words, Sh, Words};
+pub(crate) use shell::{command_words, mcp_changes, Sh, Words};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
@@ -345,7 +345,7 @@ pub fn validate(mut c: GuardConfig) -> Result<GuardConfig, String> {
 }
 
 /// A file an action is about to change or delete, as far as the action says so itself.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Announced {
     /// In the normal form the rules compare (lower case).
     pub path: PathBuf,
@@ -353,6 +353,23 @@ pub struct Announced {
     /// disk that tells case apart (Linux). The normal form when that cannot be said.
     pub named: PathBuf,
     pub delete: bool,
+    pub way: Way,
+    /// Where a copy goes: the names of what is copied, should this be a folder on disk.
+    pub into: Vec<String>,
+    /// What is copied or linked to it (an absolute path; its last part can be a pattern).
+    pub from: Option<PathBuf>,
+}
+
+/// How a file is changed, as far as the action says so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Way {
+    /// It is written.
+    #[default]
+    Write,
+    /// Only a folder: one that is made, or one that something named on its own goes into.
+    Folder,
+    /// Something gets this name as a whole: a copied file or folder, a link, a new name.
+    Whole,
 }
 
 /// What looking at one action found.
@@ -360,6 +377,8 @@ pub struct Announced {
 pub(crate) struct Found {
     pub hits: Vec<Finding>,
     pub changes: Vec<Announced>,
+    /// Files that are written in a folder the text does not say (`$dir/x`), as written.
+    pub unclear: Vec<String>,
     /// What a delete hits, as far as the text says (see `crate::deletes`).
     pub deletes: crate::deletes::Plan,
 }
@@ -368,7 +387,7 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false };
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, vars: vec![] };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {
@@ -398,9 +417,15 @@ pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
 /// The files the action says it will change or delete (the files of a write, the targets
 /// of an `rm`), so they can be copied first. Links, sizes and secrets are the caller's to check.
 pub fn announced_changes(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Vec<Announced> {
-    let mut v = inspect(action, cfg, ctx).changes;
-    v.dedup();
-    v
+    announced_and_unclear(action, cfg, ctx).0
+}
+
+/// [`announced_changes`], and the files a command writes in a folder that is only known when
+/// it runs, as they are written (`$dir/hooks/pre-commit`).
+pub fn announced_and_unclear(action: &Action, cfg: &GuardConfig, ctx: &Context) -> (Vec<Announced>, Vec<String>) {
+    let mut found = inspect(action, cfg, ctx);
+    found.changes.dedup();
+    (found.changes, found.unclear)
 }
 
 /// Whether the action changes a file inside its project folder (`action.cwd`), as far as it

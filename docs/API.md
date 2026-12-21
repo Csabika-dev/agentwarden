@@ -135,7 +135,7 @@ token; requests that change something also need `X-Warden: 1`.
 | GET | `/api/sandboxes/:id/mcp/calls` | MCP tool call history | [mcp.md](features/mcp.md) |
 | GET | `/api/sandboxes/:id/mcp/config` | `mcpServers` config for the agent (relay entries only, no secrets) | [mcp.md](features/mcp.md) |
 | POST | `/api/sandboxes/:id/mcp/servers/:name/tools/:tool` | `{rule: allow\|ask\|block\|default}` | [mcp.md](features/mcp.md) |
-| GET | `/api/sandboxes/:id/changes` | Files the last run created, changed or deleted | [changes.md](features/changes.md) |
+| GET | `/api/sandboxes/:id/changes` | Files the last run created, changed or deleted; `runs_later`: those that run by themselves later | [changes.md](features/changes.md), [runs-later.md](features/runs-later.md) |
 | GET | `/api/sandboxes/:id/changes/diff` | Diff of one file | [changes.md](features/changes.md) |
 | POST | `/api/sandboxes/:id/changes/restore` | Put one file back | [changes.md](features/changes.md) |
 | POST | `/api/sandboxes/:id/changes/undo` | Undo everything the run changed | [changes.md](features/changes.md) |

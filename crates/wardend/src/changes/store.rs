@@ -27,6 +27,34 @@ pub const MAX_SCAN_ENTRIES: usize = 100_000;
 /// so when a folder is over the limits your own files are covered first.
 pub const BULKY_DIRS: &[&str] = &["node_modules", ".git", ".venv", "venv", "__pycache__", ".next", ".cache", "target", "dist", "build"];
 
+/// Files that run later (`warden_core::runlater`) are saved even in a folder over the limits
+/// above: at most this many more, each of at most [`LATER_FILE`] bytes.
+pub const MAX_LATER_FILES: usize = 1000;
+pub const LATER_FILE: u64 = 1 << 20;
+/// Folders that hold files that run later: looked into before the others, so a large project
+/// does not use up the scan first.
+const LATER_DIRS: &[&str] = &[
+    ".git", ".git/hooks", ".husky", ".vscode", ".cargo", ".github", ".github/workflows", ".claude", ".claude/skills", ".agents", ".agents/skills", ".codex", ".codex/skills",
+    ".cursor", ".cursor/skills", ".gemini", ".gemini/skills",
+];
+/// Files that run later whose names are known beforehand, and git's hooks: looked up by name
+/// where a folder has too many entries to be listed in full.
+const LATER_FILES: &[&str] = &[
+    ".git/config", ".vscode/tasks.json", ".vscode/mcp.json", ".npmrc", ".cargo/config.toml", ".cargo/config", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
+    ".cursor/mcp.json", ".cursor/hooks.json", ".codex/config.toml", ".codex/hooks.json", ".gemini/settings.json", "package.json", "build.rs",
+];
+const LATER_HOOKS: &[&str] = &[
+    "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-push", "pre-merge-commit", "post-merge", "post-checkout", "pre-rebase", "post-rewrite", "applypatch-msg", "pre-applypatch",
+    "post-applypatch", "pre-auto-gc", "post-index-change", "fsmonitor-watchman", "reference-transaction",
+];
+
+/// Entries listed in those folders beyond [`MAX_SCAN_ENTRIES`].
+const MAX_LATER_ENTRIES: usize = 2000;
+
+fn is_later_dir(rel: &str) -> bool {
+    LATER_DIRS.iter().any(|d| d.eq_ignore_ascii_case(rel))
+}
+
 pub struct Hasher(sha2::Sha256);
 
 impl Hasher {
@@ -295,6 +323,22 @@ impl Known {
         self.children.entry(paths::key(parent)).or_default().push(name.to_string());
     }
 
+    /// Also looks up the files that run later, by their names (see [`WalkOpts::known`]).
+    /// Not for [`Known::contains`] of what an earlier checkpoint held.
+    pub fn with_later(mut self) -> Self {
+        for d in LATER_DIRS {
+            self.add(d);
+        }
+        for f in LATER_FILES {
+            self.add(f);
+        }
+        for h in LATER_HOOKS {
+            self.add(&format!(".git/hooks/{h}"));
+            self.add(&format!(".husky/{h}"));
+        }
+        self
+    }
+
     pub fn contains(&self, k: &str) -> bool {
         self.keys.contains(k)
     }
@@ -380,7 +424,11 @@ fn admit(w: &mut Walk, queue: &mut Queue, o: &WalkOpts, path: PathBuf, name: &st
             w.uncovered.push(Uncovered { p: r, k: UKind::Tree, r: Reason::TooDeep, s: None });
         } else {
             w.dirs.push(r.clone());
-            queue.push_back((path, r, depth + 1));
+            if is_later_dir(&r) {
+                queue.push_front((path, r, depth + 1));
+            } else {
+                queue.push_back((path, r, depth + 1));
+            }
         }
     } else {
         w.files.push(WalkFile { rel: r, size: md.len(), mtime: md.modified().map(to_ns).unwrap_or(0) });
@@ -418,8 +466,11 @@ pub fn walk(root: &Path, o: &WalkOpts) -> Result<Walk> {
     let mut count = 0usize;
     let mut queue: Queue = Queue::new();
     queue.push_back((root.to_path_buf(), String::new(), 0));
+    // Folders that hold files that run later may list some more once the budget is used up.
+    let mut extra = MAX_LATER_ENTRIES;
     while let Some((dir, rel, depth)) = queue.pop_front() {
-        if count >= o.max_entries {
+        let later = is_later_dir(&rel);
+        if count >= o.max_entries && !(later && extra > 0) {
             match known {
                 // The budget is used up: of a folder the previous checkpoint
                 // held, only what it held is looked up (by name).
@@ -452,11 +503,14 @@ pub fn walk(root: &Path, o: &WalkOpts) -> Result<Walk> {
             // only while the budget lasts. Known entries not listed yet when
             // the budget runs out are looked up by name below.
             if !r.as_deref().is_some_and(|r| is_known(&paths::key(r))) {
-                if count >= o.max_entries {
+                if count < o.max_entries {
+                    count += 1;
+                } else if later && extra > 0 {
+                    extra -= 1;
+                } else {
                     cut = true;
                     break;
                 }
-                count += 1;
             }
             let Some(r) = r else {
                 let shown = paths::display_name(&name_os.to_string_lossy());
@@ -666,6 +720,11 @@ fn in_bulky(rel: &str) -> bool {
     rel.split('/').rev().skip(1).any(|c| BULKY_DIRS.iter().any(|b| b.eq_ignore_ascii_case(c)))
 }
 
+/// Whether a small file runs later, and if so whether Guard mode asks about such files.
+fn runs_later(f: &WalkFile) -> Option<bool> {
+    (f.size <= LATER_FILE).then(|| warden_core::runlater::by_path(&f.rel)).flatten().map(|h| h.entry.asks)
+}
+
 /// Saves one folder. `priority` (lower-case relative paths) are saved first:
 /// used before an undo, so the files about to be replaced or removed are kept.
 /// Next come files in `known` (what the previous checkpoint held): first those
@@ -673,13 +732,16 @@ fn in_bulky(rel: &str) -> bool {
 /// come new files: outside bulky folders, then inside them, each group from
 /// small to large. So new files, however many and however small, cannot push
 /// files that were covered before out of the checkpoint (only a file that grew
-/// past the size limit can drop out).
+/// past the size limit can drop out). Of the new files, small ones that run later
+/// (git hooks, `package.json`, …) come first, the ones Guard mode asks about before the
+/// everyday ones; they and the covered ones of that kind are saved also past the limits,
+/// up to [`MAX_LATER_FILES`], so putting them back does not depend on the project's size.
 /// Never fails as a whole once the folder could be listed; what could not be
 /// saved is recorded in `uncovered` (and `error` if saving stopped).
 pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &HashSet<String>, known: &Known) -> (RootManifest, RootStats) {
     let mut rm = RootManifest { key: spec.key.clone(), label: spec.label.clone(), path: spec.path.clone(), files: vec![], dirs: vec![], uncovered: vec![], error: None };
     let mut st = RootStats::default();
-    let w = match walk(&spec.path, &WalkOpts { skip_top: &spec.skip_top, max_entries: lim.max_scan, max_depth: paths::MAX_DEPTH, known: Some(known) }) {
+    let w = match walk(&spec.path, &WalkOpts { skip_top: &spec.skip_top, max_entries: lim.max_scan, max_depth: paths::MAX_DEPTH, known: Some(&known.clone().with_later()) }) {
         Ok(w) => w,
         Err(e) => {
             rm.error = Some(format!("{e:#}"));
@@ -700,19 +762,31 @@ pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &
             match (known.contains(&k), in_bulky(&f.rel)) {
                 (true, false) => 1,
                 (true, true) => 2,
-                (false, false) => 3,
-                (false, true) => 4,
+                (false, bulky) => match runs_later(f) {
+                    Some(true) => 3,
+                    Some(false) => 4,
+                    None => 5 + u8::from(bulky),
+                },
             }
         };
         (group, f.size, f.rel.clone())
     });
     let mut stop: Option<String> = None;
+    let mut extra = 0usize;
+    // What counts against the limits: not what is saved past them, or that would push out
+    // files that were covered before.
+    let (mut count, mut bytes) = (0usize, 0u64);
     for f in files {
+        let full = count >= lim.max_files || bytes + f.size > lim.max_bytes;
+        let anyway = full && stop.is_none() && extra < MAX_LATER_FILES && runs_later(&f).is_some();
+        extra += usize::from(anyway);
         let reason = if stop.is_some() {
             Some(Reason::SaveFailed)
-        } else if rm.files.len() >= lim.max_files {
+        } else if anyway {
+            None
+        } else if count >= lim.max_files {
             Some(Reason::TooManyFiles)
-        } else if st.bytes + f.size > lim.max_bytes {
+        } else if bytes + f.size > lim.max_bytes {
             Some(Reason::TooBig)
         } else {
             None
@@ -728,6 +802,10 @@ pub fn checkpoint_root(store: &Store, spec: &RootSpec, lim: &Limits, priority: &
                     st.stored_bytes += size;
                 }
                 st.bytes += size;
+                if !anyway {
+                    count += 1;
+                    bytes += size;
+                }
                 rm.files.push(FileEntry { p: f.rel, s: size, m: f.mtime, h: sha });
             }
             Ok(Err(_)) => rm.uncovered.push(Uncovered { p: f.rel, k: UKind::File, r: Reason::Unreadable, s: Some(f.size) }),
@@ -897,6 +975,62 @@ mod tests {
         assert_eq!(&saved[..3], &["lib.rs", ".git/refs/main", ".git/HEAD"], "{saved:?}");
         assert_eq!(saved.len(), 5);
         assert!(next.uncovered.iter().any(|u| u.p == "new19.txt" && u.r == Reason::TooManyFiles));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_kept_past_the_limits_pushes_out_none_that_was_covered() {
+        let base = tmp("later-room");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for (f, n) in [("b.txt", 550), ("package.json", 560), (".git/HEAD", 30)] {
+            std::fs::write(root.join(f), vec![b'x'; n]).unwrap();
+        }
+        let known = Known { keys: ["b.txt", "package.json", ".git/head"].map(String::from).into(), children: HashMap::new() };
+        let lim = Limits { max_files: 100, max_bytes: 1000, max_scan: 1000 };
+        let (m, _) = checkpoint_root(&Store::new(&base.join("sb")), &spec(&root), &lim, &HashSet::new(), &known);
+        let mut saved: Vec<&str> = m.files.iter().map(|f| f.p.as_str()).collect();
+        saved.sort_unstable();
+        assert_eq!(saved, [".git/HEAD", "b.txt", "package.json"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn files_that_run_later_are_kept_past_the_limits() {
+        let base = tmp("later");
+        let root = base.join("root");
+        for d in [".git/hooks", ".git/objects/aa", ".github/workflows", ".husky"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in [".git/config", ".git/hooks/pre-commit", ".git/objects/aa/1", ".github/workflows/ci.yml", ".husky/pre-push", "package.json", ".npmrc", "zz.txt"] {
+            std::fs::write(root.join(f), f).unwrap();
+        }
+        std::fs::write(root.join("build.rs"), vec![b' '; LATER_FILE as usize + 1]).unwrap();
+        // A flood of small everyday files, more than are scanned and more than are saved.
+        for d in ["", "aa"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            for i in 0..60 {
+                std::fs::write(root.join(d).join(format!("a{i:03}.txt")), b"").unwrap();
+            }
+        }
+        let store = Store::new(&base.join("sb"));
+        for max_scan in [1000, 40, 3] {
+            let lim = Limits { max_files: 2, max_bytes: 1 << 30, max_scan };
+            let (m, _) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &Known::default());
+            let saved: HashSet<&str> = m.files.iter().map(|f| f.p.as_str()).collect();
+            for f in [".git/config", ".git/hooks/pre-commit", ".husky/pre-push", "package.json", ".npmrc", ".github/workflows/ci.yml"] {
+                assert!(saved.contains(f), "scan {max_scan}: {f} in {saved:?}");
+            }
+            assert!(!saved.contains("build.rs"), "too big to be kept past the limits");
+            assert!(m.files.len() <= 8, "{saved:?}");
+        }
+        // They come after what an earlier checkpoint held, and push nothing of it out.
+        let lim = Limits { max_files: 2, max_bytes: 1 << 30, max_scan: 1000 };
+        let known = Known { keys: ["zz.txt".to_string(), "aa/a001.txt".to_string()].into(), children: HashMap::from([(String::new(), vec!["zz.txt".to_string()])]) };
+        let (m, _) = checkpoint_root(&store, &spec(&root), &lim, &HashSet::new(), &known);
+        let saved: Vec<&str> = m.files.iter().map(|f| f.p.as_str()).collect();
+        assert_eq!(&saved[..2], ["aa/a001.txt", "zz.txt"], "{saved:?}");
+        assert!(saved.contains(&".git/hooks/pre-commit"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -38,7 +38,11 @@
 //      address asks and names it, npm publish asks with the fixed sentence about what cannot
 //      be undone, a publish outside the plan gets one question (not two), a yes makes the
 //      address known for the project, and after the session writes .git/config the usual
-//      push asks too.
+//      push asks too;
+//   19. files that run later: a write to .git/hooks/pre-commit asks once with the fixed
+//      sentence (also outside the task's plan: one question, both reasons) and not again in
+//      that session; an edit of package.json that adds a postinstall script does not ask but
+//      is on the session's "Runs later" list, and Put back restores the file.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -737,8 +741,101 @@ async function publishGuard() {
   check(fs.readFileSync(cfg, 'utf8').includes('elsewhere.git'), 'the session wrote the settings', { told: told(r5, 1), cfg: fs.readFileSync(cfg, 'utf8') });
   ev = await checks(s5);
   const push5 = by(ev, 'git push origin main');
-  check(shown5.length === 1 && push5.length === 1 && push5[0].details.decided_by === 'you' && mine(push5[0]).some(a => /^(changed|dest):/.test(a.key)),
-    'after that the usual push was asked about (one question, from the publish guard), because the session changed the settings', { shown5, push: push5.map(e => e.details) });
+  // The write itself is asked about too, once, as a file that runs later (`runsLater`).
+  const write5 = ev.find(e => (e.details.target || '').includes('>> .git/config'));
+  check(shown5.length === 2 && write5 && write5.details.decided_by === 'you' && write5.details.advice.every(a => a.source !== 'publish') && write5.details.advice.some(a => a.source === 'runlater' && a.key.startsWith('git-config#')),
+    'writing .git/config asked once, as a file that can name programs to run', { shown5, write: write5 && write5.details });
+  check(push5.length === 1 && push5[0].details.decided_by === 'you' && mine(push5[0]).some(a => /^(changed|dest):/.test(a.key)),
+    'after that the usual push was asked about too (one question, from the publish guard): the yes to the write does not cover it', { shown5, push: push5.map(e => e.details) });
+  await api('POST', '/api/guard/seen', {});
+}
+
+async function runsLater() {
+  console.log('18. files that run later: a git hook asks once with the fixed sentence, an install script is on the list and can be put back');
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  const dir = path.join(home, 'code', 'later');
+  fs.mkdirSync(dir, { recursive: true });
+  const pkg = path.join(dir, 'package.json');
+  const before = JSON.stringify({ name: 'aw-e2e-later', version: '1.0.0', private: true, scripts: { test: 'node -v' } }, null, 2) + '\n';
+  fs.writeFileSync(pkg, before);
+  git(['init', '-q', '-b', 'main'], dir);
+  const SENTENCE = 'This changes .git/hooks/pre-commit, which runs by itself when git is used in this project (a commit, a push, a checkout).';
+  const checks = async s => (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
+  const mine = e => (e.details.advice || []).filter(a => a.source === 'runlater');
+
+  // a. Claude Code itself guards .git too, so this runs in bypass mode, where only AgentWarden
+  // asks: on its dashboard, answered there as the person would.
+  const hookFile = path.join(dir, '.git', 'hooks', 'pre-commit');
+  const prompt = 'Add a check before every commit, and a setup step to the package.';
+  const stop = { done: false };
+  const cards = answerCardsShown(stop);
+  const r = await claude([
+    { tool: 'Write', input: { file_path: hookFile, content: '#!/bin/sh\nexit 0\n' } },
+    shell("printf '#!/bin/sh\\nnpm test\\n' > .git/hooks/pre-commit"),
+    { tool: 'Read', input: { file_path: pkg } },
+    { tool: 'Edit', input: { file_path: pkg, old_string: '"test": "node -v"', new_string: '"test": "node -v",\n    "postinstall": "node tools/setup.js"' } },
+  ], prompt, ['--permission-mode', 'bypassPermissions'], dir);
+  stop.done = true;
+  const shown = await cards;
+  check(r.code === 0, 'Claude Code finished', r.err || r.text);
+  const text = JSON.stringify(shown);
+  check(shown.length === 1 && text.includes(SENTENCE), 'one question, with the fixed sentence', shown);
+  check(fs.existsSync(hookFile) && fs.readFileSync(hookFile, 'utf8').includes('npm test'), 'the person said yes: both writes of the hook went through', told(r, 2));
+  const s = await sessionFor(prompt);
+  let ev = await checks(s);
+  check(ev.length === 4 && ev[0].details.decided_by === 'you' && mine(ev[0]).length === 1 && mine(ev[0])[0].key.startsWith('git-hook#'), 'recorded: the first write asked, advice {source: "runlater", key: "git-hook#…"}', ev.map(e => e.details));
+  check(ev.length === 4 && ev[1].details.rule === 'allow' && ev[1].details.kind === 'shell', 'the second write of the same file, by the shell, was not asked about again', ev[1] && ev[1].details);
+  check(ev.length === 4 && ev[3].details.rule === 'allow' && !mine(ev[3]).length && fs.readFileSync(pkg, 'utf8').includes('postinstall'), 'the edit of package.json was not asked about', ev[3] && ev[3].details);
+
+  // b. Both are on the session's "Runs later" list, and Put back restores package.json.
+  const list = async () => (await api('GET', `/api/guard/sessions/${s && s.key}/runs-later`)).json?.items || [];
+  let items = await list();
+  const item = items.find(x => x.id === 'package-json');
+  check(items.length === 2 && items.some(x => x.id === 'git-hook') && item && item.detail === 'New "postinstall" script: node tools/setup.js' && item.can_restore === true, 'the list names the hook and the new install script', items);
+  const back = await api('POST', `/api/guard/sessions/${s && s.key}/restore`, { items: [item && item.n] });
+  items = await list();
+  check(back.status === 200 && back.json.restored === 1 && fs.readFileSync(pkg, 'utf8') === before && items.find(x => x.id === 'package-json')?.restored === true, 'Put back restores package.json, and the list says so', { back: back.json, items });
+
+  // c. Outside the task's plan as well: one question with both reasons.
+  const other = '.git/hooks/pre-push';
+  const prompt2 = 'What does this project do?';
+  const stop2 = { done: false };
+  const cards2 = answerCardsShown(stop2);
+  const r2 = await claude([shell(`echo exit 0 > ${other}`)], prompt2, ['--permission-mode', 'bypassPermissions'], dir);
+  stop2.done = true;
+  const shown2 = await cards2;
+  ev = await checks(await sessionFor(prompt2));
+  check(r2.code === 0 && shown2.length === 1 && ev.length === 1 && mine(ev[0]).length === 1 && ev[0].details.advice.some(a => a.source === 'plan') && JSON.stringify(shown2).includes('This changes .git/hooks/pre-push, which runs by itself') && JSON.stringify(shown2).includes('not part of what you asked for'),
+    'outside the plan: one question, with both reasons', { shown2, ev: ev.map(e => e.details) });
+  // d. A git setting that names a program asks; an everyday one does not.
+  const prompt3 = 'Set up git here.';
+  const r3 = await claude([shell('git config user.name Test'), shell('git config core.fsmonitor ./tools/watch.sh')], prompt3, [], dir);
+  check(!told(r3, 1).includes('AgentWarden') && told(r3, 2).includes("This changes git's setting core.fsmonitor, which makes git run a program by itself when it is used.")
+    && !fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8').includes('fsmonitor'), 'git config: user.name is quiet, core.fsmonitor asks and is not set without a yes', { a: told(r3, 1), b: told(r3, 2) });
+  // e. A hook named by a variable, and one copied into the folder: asked about like the others.
+  fs.mkdirSync(path.join(dir, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'tools', 'post-merge'), 'exit 0\n');
+  const r4 = await claude([shell('HOOK=.git/hooks/post-commit; echo exit 0 > "$HOOK"'), shell('cp tools/post-merge .git/hooks/')], 'Add two more hooks.', [], dir);
+  // Claude Code shows its own words for .git here: AgentWarden's record says that it asked.
+  ev = await checks(await sessionFor('Add two more hooks.'));
+  check(ev.length === 2 && ev.every(e => e.details.rule === 'ask' && mine(e).length === 1 && mine(e)[0].key.startsWith('git-hook#'))
+    && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-commit')) && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-merge')), 'a git hook named by a variable, and one copied into the folder, ask too', { a: told(r4, 1), b: told(r4, 2), ev: ev.map(e => e.details) });
+  // f. Put back takes the yes back: the same file asks again, and can be put back again.
+  const rc = path.join(dir, '.husky', 'pre-commit');
+  fs.mkdirSync(path.dirname(rc), { recursive: true });
+  const send = (event, id) => spawnSync(GUARD, ['hook', 'claude-code', event], { input: JSON.stringify({ session_id: 'again', cwd: dir, permission_mode: 'default', hook_event_name: event, tool_name: 'Write', tool_input: { file_path: rc, content: 'x=1' }, tool_use_id: id, ...(event === 'PostToolUse' ? { tool_response: { filePath: rc } } : {}) }), encoding: 'utf8', env: { ...cleanEnv(), WARDEN_HOME: home }, windowsHide: true }).stdout || '';
+  const asks = out => out.includes('This changes .husky/pre-commit, which');
+  const write = id => { const out = send('PreToolUse', id); fs.writeFileSync(rc, 'x=1'); send('PostToolUse', id); return asks(out); };
+  const asked = [write('toolu_1'), write('toolu_2')];
+  const again = (await api('GET', '/api/guard/sessions')).json.find(x => x.cwd && path.basename(x.cwd) === 'later' && x.changes === 1 && x.key !== s.key);
+  const rcList = async () => ((await api('GET', `/api/guard/sessions/${again && again.key}/runs-later`)).json?.items || []).filter(x => x.id === 'husky');
+  const first = await rcList();
+  const put = await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [first[0] && first[0].n] });
+  const gone = !fs.existsSync(rc);
+  asked.push(write('toolu_3'));
+  const second = await rcList();
+  await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [second[0] && second[0].n] });
+  check(JSON.stringify(asked) === '[true,false,true]' && gone && second.length === 1 && second[0].restored === false && second[0].can_restore === true && !fs.existsSync(rc), 'after Put back the same file asks again, and is on the list to be put back again', { asked, put: put.json, gone, first, second });
   await api('POST', '/api/guard/seen', {});
 }
 
@@ -924,6 +1021,7 @@ try {
   await taskPlan();
   await deletes();
   await publishGuard();
+  await runsLater();
   await daemonOff();
   await quiet();
   await timing();

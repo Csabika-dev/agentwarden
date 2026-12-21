@@ -328,7 +328,7 @@
     mount(el, sb) {
       if (!sb) return AW.needSandbox(el, 'changes');
       el.append(h('div', { class: 'stack' },
-        slotDiv('chg-run'),
+        slotDiv('chg-run'), slotDiv('chg-later'),
         h('div', { class: 'grid-2' },
           card('What the agent changed', 'file', null, h('p', { class: 'muted', style: 'margin-top:0;font-size:13px' }, 'Before every run AgentWarden saves the agent\'s workspace and every folder it may change. Here you see what is different now, and you can put it back.'), slotDiv('chg-tools'), slotDiv('chg-list')),
           h('div', { class: 'stack' },
@@ -340,6 +340,8 @@
       if (!sb) return;
       const s = st(sb.id);
       slot(el, 'chg-run', runningNote(sb));
+      // Files that something runs by itself later (ui-runlater.js).
+      slot(el, 'chg-later', AW.runlater && s.data ? AW.runlater.sandboxCard(s.data, (x, i) => restoreBtn(sb, x, s, 'chg-later-' + i)) : null);
       if (!s.data) {
         slot(el, 'chg-tools', null);
         slot(el, 'chg-list', s.error ? h('div', { class: 'callout bad' }, `Couldn't load the changes: ${s.error}`) : h('p', { class: 'muted' }, 'Comparing the folders with the checkpoint…'));

@@ -173,6 +173,19 @@ pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
     store::of(app).session(key, |s| s.started.clone())
 }
 
+/// What the person already said yes to in this session, of one adviser's questions: for an
+/// adviser whose question can name several things (files that run later). Nothing for a tool
+/// that names no session, as no yes is kept there.
+pub fn yes_keys(app: &AppRef, key: &str, source: &str) -> Vec<String> {
+    store::of(app).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
+}
+
+/// The session's changes to files that run later (see `runlater`), from its backups. Reads
+/// files; None for an unknown session.
+pub fn runs_later(app: &AppRef, key: &str) -> Option<serde_json::Value> {
+    store::valid_key(key).then(|| backup::runs_later(&store::of(app), key)).flatten()
+}
+
 #[cfg(test)]
 pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
     store::of(app).set_config(app, cfg).unwrap();
