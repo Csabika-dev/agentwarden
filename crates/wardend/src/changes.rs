@@ -1520,7 +1520,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(g.join("del.txt")).unwrap(), "to be deleted\n");
         assert_eq!(std::fs::read_to_string(g.join("same.txt")).unwrap(), "AAAA");
         assert!(!g.join("newdir").exists(), "created folders are removed");
-        assert_eq!(std::fs::read_to_string(g.join("readme.md")).unwrap(), "# readme\n");
+        // A change of letter case only is not undone; the file is still there by its new name.
+        // (By that name: on Linux `readme.md` would be another file.)
+        assert_eq!(std::fs::read_to_string(g.join("README.md")).unwrap(), "# readme\n");
         // the temporary folder was not touched
         assert_eq!(std::fs::read_to_string(e.ws.join("tmp").join("scratch.txt")).unwrap(), "changed temp");
         let v = list_changes(&e.sb, &ck, true).unwrap();

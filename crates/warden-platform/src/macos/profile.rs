@@ -37,6 +37,10 @@ pub const SYSTEM_READ: &[&str] = &[
     "/private/var/db/dyld",
     // /bin/sh reads this link to choose the shell it runs.
     "/private/var/select",
+    // Since macOS 13 the system libraries (the dyld shared cache) are in a cryptex on the
+    // Preboot volume. Its usual name is below /System (allowed above); Apple's own profiles
+    // also allow this name of it.
+    "/private/preboot/Cryptexes/OS",
 ];
 
 /// Single files a sandbox may read (and, for the devices, write).

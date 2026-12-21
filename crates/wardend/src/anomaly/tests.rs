@@ -351,6 +351,10 @@ fn keys_passwords_and_system_actions_are_never_learned() {
 
     // The same sessions with ordinary files do teach: the checks above are real ones.
     let l = lab("secrets-control");
+    // This lab's own key and browser logins. (The first lab's are in a temporary folder as seen
+    // from here, which on Linux and macOS is scratch space, where nothing is asked.)
+    let id_rsa = read(&l.home.join(".ssh").join("id_rsa"));
+    let chrome = read(&l.home.join("AppData").join("Local").join("Google").join("Chrome").join("User Data").join("Default").join("Login Data"));
     for i in 0..6 {
         let key = format!("c{i}");
         l.session(&key, DAY + i / 3, |l, _| {

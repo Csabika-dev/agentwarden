@@ -812,12 +812,18 @@ mod tests {
         // 3 folders + 3 files seen; the rest is recorded as not scanned
         assert_eq!(w.files.len() + w.dirs.len(), 6);
         assert!(w.uncovered.iter().any(|u| u.k == UKind::Tree && u.r == Reason::NotScanned));
-        // the partly listed folder "a": its listed files stay known, the rest is hidden
-        assert!(w.uncovered.iter().any(|u| u.k == UKind::Partial && u.p == "a"), "{:?}", w.uncovered);
+        // The partly listed folder (the first one listed: the order is the file system's, on
+        // Linux not by name): its listed files stay known, the rest is hidden.
+        let partial = w.uncovered.iter().find(|u| u.k == UKind::Partial).map(|u| u.p.clone());
+        let partial = partial.filter(|p| ["a", "b", "c"].contains(&p.as_str())).unwrap_or_else(|| panic!("{:?}", w.uncovered));
         let part = PartLists::from_walk(&w);
         let listed = w.files.iter().map(|f| paths::key(&f.rel)).next().unwrap();
+        assert!(listed.starts_with(&format!("{partial}/")), "{listed}");
         assert!(!part.hides(&listed));
-        assert!(part.hides("a/4.txt") || w.files.iter().any(|f| f.rel == "a/4.txt"));
+        for i in 0..5 {
+            let f = format!("{partial}/{i}.txt");
+            assert!(part.hides(&f) != w.files.iter().any(|x| x.rel == f), "{f}: listed or hidden, never both");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

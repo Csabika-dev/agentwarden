@@ -18,7 +18,11 @@ impl Tmp {
         let p = std::env::temp_dir().join(format!("aw-chain-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
-        Tmp(p)
+        // The folder's true name. The temporary folder may be given as a short name
+        // (`C:\Users\RUNNER~1`) or through a link (`/var` on macOS), and these tests ask the
+        // adviser without a session start, which is where a session's true folder is looked up.
+        let real = std::fs::canonicalize(&p).unwrap();
+        Tmp(PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\")))
     }
 
     fn dir(&self, name: &str) -> PathBuf {
