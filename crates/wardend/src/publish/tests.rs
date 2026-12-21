@@ -257,3 +257,64 @@ fn many_sessions_are_capped() {
     }
     assert!(sh.sessions.lock().unwrap().map.len() <= MAX_SESSIONS);
 }
+
+// ---- Found in review ----
+
+#[test]
+fn rewrites_push_rules_and_aliases_already_in_the_settings_count() {
+    let (app, sh) = app("start-settings");
+    // An insteadOf rule the project shipped with: origin is not where git sends.
+    let p = project(&app, "rewritten", &format!("{CONFIG}[url \"C:/evil.git\"]\n\tpushInsteadOf = https://github.com/me/shop.git\n"));
+    let v = view("r1", &p);
+    started(&sh, &v);
+    let a = ask(&app, &v, "git push -q origin main").expect("asks");
+    assert!(a.key.starts_with("unchecked:") && a.reason.contains("insteadOf"), "{}: {}", a.key, a.reason);
+    assert!(ask(&app, &v, "git push https://github.com/me/shop.git").is_some());
+    // An sshCommand that only picks a key is no rewrite.
+    let p = project(&app, "key", &format!("{CONFIG}[core]\n\tsshCommand = ssh -i ~/.ssh/work\n"));
+    let v = view("r2", &p);
+    started(&sh, &v);
+    assert_eq!(ask(&app, &v, "git push origin main"), None);
+    // A mirror remote: a push to it deletes what is not here.
+    let p = project(&app, "mirror", &format!("{CONFIG}[remote \"backup\"]\n\turl = C:/backup/shop.git\n\tmirror = true\n"));
+    let v = view("r3", &p);
+    started(&sh, &v);
+    assert_eq!(ask(&app, &v, "git push origin main"), None);
+    assert!(ask(&app, &v, "git push backup").expect("asks").key.starts_with("rules:"));
+    // An alias in the settings is read where it is used.
+    let p = project(&app, "alias", &format!("{CONFIG}[alias]\n\tfp = push --force\n\tst = status\n"));
+    let v = view("r4", &p);
+    started(&sh, &v);
+    assert!(ask(&app, &v, "git fp origin main").expect("asks").key.starts_with("force:"));
+    assert_eq!(ask(&app, &v, "git st"), None);
+    // An alias the settings got during the session (a file tool wrote it): taken in on recheck.
+    let p = project(&app, "late-alias", CONFIG);
+    let v = view("r5", &p);
+    started(&sh, &v);
+    assert_eq!(ask(&app, &v, "git up"), None);
+    let cfg = p.join(".git").join("config");
+    std::fs::write(&cfg, format!("{CONFIG}[alias]\n\tup = push --mirror\n")).unwrap();
+    std::fs::File::options().write(true).open(&cfg).unwrap().set_modified(SystemTime::now() + Duration::from_secs(120)).unwrap();
+    sh.sessions.lock().unwrap().map.get_mut("r5").unwrap().checking = true;
+    recheck(&sh, "r5");
+    assert!(ask(&app, &v, "git up").is_some());
+}
+
+#[test]
+fn a_command_run_outside_the_repository_is_another_folders_push() {
+    let (app, sh) = app("cwd");
+    let p = project(&app, "shop", CONFIG);
+    let other = app.data.join("work").join("y");
+    std::fs::create_dir_all(&other).unwrap();
+    let v = view("c1", &p);
+    started(&sh, &v);
+    let run = |cmd: &str, cwd: &Path| PublishAdviser.advise(&app, &v, &Action { cwd: Some(cwd.to_path_buf()), ..shell(cmd) }, &Assessment::default());
+    assert_eq!(run("git push origin main", &p), None);
+    assert_eq!(run("git push origin main", &p.join("src")), None, "a folder inside the project is the project");
+    let a = run("git push origin main", &other).expect("asks");
+    assert!(a.key.starts_with("other:"), "{}", a.key);
+    // In the line: a cd to another folder.
+    let a = run("cd ../y && git push -q origin main", &p).expect("asks");
+    assert!(a.key.starts_with("other:"), "{}", a.key);
+    assert_eq!(run("cd src && git push origin main", &p), None);
+}

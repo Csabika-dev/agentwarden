@@ -60,10 +60,18 @@ const KEYED: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Settings {
     remotes: Vec<(String, Vec<String>)>,
-    /// Lines that rewrite addresses or read other files (`insteadOf`, `include`, `receivepack`).
+    /// Lines that rewrite addresses, read other files, or change which program reaches the
+    /// server (`insteadOf`, `include`, `receivepack`, `vcs`, `sshCommand`).
     other: Vec<String>,
     /// What decides where a plain push goes (`remote.pushDefault`, `branch.x.remote`).
     usual: Vec<String>,
+    /// Some of those lines can send an address elsewhere (`insteadOf`, `pushInsteadOf`,
+    /// `include`, an `sshCommand` that picks the host): no remote is known by its address.
+    rewrites: bool,
+    /// Remotes whose push replaces or deletes what is there.
+    rules: Vec<String>,
+    /// Git aliases (what `git <name>` runs).
+    aliases: Vec<(String, String)>,
 }
 
 /// A repository: its top folder, AgentWarden's key for it, and its settings files.
@@ -248,7 +256,7 @@ fn find_repo(dir: &Path) -> Option<Repo> {
 
 fn settings_of(text: &str) -> Settings {
     let remotes = core::remotes_from_git_config(text);
-    let (mut other, mut usual) = (vec![], vec![]);
+    let (mut other, mut usual, mut rewrites) = (vec![], vec![], false);
     let mut section = String::new();
     for line in text.lines().take(5000) {
         let t = line.trim();
@@ -256,13 +264,18 @@ fn settings_of(text: &str) -> Settings {
             section = h.split(']').next().unwrap_or("").trim().to_lowercase();
             if section.starts_with("include") {
                 other.push(format!("[{}]", core::shown(&section)));
+                rewrites = true;
             }
             continue;
         }
         let Some((k, v)) = t.split_once('=') else { continue };
         let k = k.trim().to_ascii_lowercase();
         let v = core::shown(v.trim().trim_matches('"'));
-        if section.starts_with("include") || (section.starts_with("url") && (k == "insteadof" || k == "pushinsteadof")) || (section.starts_with("remote") && k == "receivepack") {
+        let rewrite = section.starts_with("include") || (section.starts_with("url") && (k == "insteadof" || k == "pushinsteadof"));
+        // An ssh program that picks the host or goes through another computer.
+        let ssh_elsewhere = section == "core" && (k == "sshcommand" || k == "gitproxy") && (k == "gitproxy" || ["hostname", "proxy", "-j "].iter().any(|w| v.to_ascii_lowercase().contains(w)));
+        rewrites |= rewrite || ssh_elsewhere;
+        if rewrite || (section.starts_with("remote") && matches!(k.as_str(), "receivepack" | "vcs")) || (section == "core" && (k == "sshcommand" || k == "gitproxy")) {
             other.push(format!("{}.{k}={v}", core::shown(&section)));
         }
         if (section == "remote" && k == "pushdefault") || (section.starts_with("branch") && (k == "remote" || k == "pushremote")) {
@@ -276,7 +289,7 @@ fn settings_of(text: &str) -> Settings {
     other.dedup();
     usual.sort();
     usual.dedup();
-    Settings { remotes, other, usual }
+    Settings { remotes, other, usual, rewrites, rules: core::push_rules_from_git_config(text), aliases: core::aliases_from_git_config(text) }
 }
 
 fn stamps_of(repo: &Repo) -> Vec<Option<SystemTime>> {
@@ -345,6 +358,16 @@ fn begin(sh: &Arc<Shared>, key: &str, project: Option<PathBuf>, started: SystemT
 fn merge_changed(start: &Settings, now: &Settings, known: &dyn Fn(&str) -> bool, c: &mut Changes) {
     if start.other != now.other {
         c.rewritten = true;
+    }
+    for r in &now.rules {
+        if !start.rules.contains(r) && !c.rules.contains(r) && c.rules.len() < 100 {
+            c.rules.push(r.clone());
+        }
+    }
+    for a in &now.aliases {
+        if !start.aliases.contains(a) && !c.aliases.contains(a) && c.aliases.len() < 200 {
+            c.aliases.push(a.clone());
+        }
     }
     for (name, urls) in &now.remotes {
         let before = start.remotes.iter().find(|(n, _)| n == name).map(|(_, u)| u);
@@ -460,11 +483,17 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
     Some((reason, key))
 }
 
+/// Whether a command may hold steps: it has some without the project's aliases, or runs git.
+fn may_have_steps(command: &str, tool: &str) -> bool {
+    !core::steps(command, tool).is_empty() || command.to_ascii_lowercase().contains("git")
+}
+
 /// The concerns of one command in one session (Guard mode or a sandbox), with what the
 /// session changed taken in. `writes_settings`: the command writes a settings file itself.
+/// `base`: the folder the command runs in (a push from a folder outside the repository is
+/// another folder's push).
 fn judge_command(sh: &Arc<Shared>, key: &str, tool: &str, command: &str, label: &str, writes_settings: bool, base: Option<&Path>) -> Vec<Concern> {
-    let steps = core::steps(command, tool);
-    if steps.is_empty() && !writes_settings {
+    if !may_have_steps(command, tool) && !writes_settings {
         return vec![];
     }
     let mut ss = sh.sessions.lock().unwrap();
@@ -485,18 +514,40 @@ fn judge_command(sh: &Arc<Shared>, key: &str, tool: &str, command: &str, label: 
     if writes_settings {
         s.changes.rewritten = true;
     }
+    let mut aliases = match &s.snap {
+        Snap::Ready(st) => st.aliases.clone(),
+        _ => vec![],
+    };
+    aliases.extend(s.changes.aliases.iter().cloned());
+    let cwd = base.map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut steps = core::steps_with(command, tool, &aliases, &cwd);
     if steps.is_empty() {
         return vec![];
     }
     let repo = s.repo.clone();
+    // The command runs outside the repository (the AI tool's shell went elsewhere): its git
+    // steps are another folder's.
+    if let (Some(b), Some(r)) = (base, &repo) {
+        let at = plain(b).unwrap_or_else(|| b.to_path_buf());
+        if !mem::inside(&mem::path_key(&at.to_string_lossy()), &r.key) {
+            for st in steps.iter_mut().filter(|st| matches!(st.kind, core::Kind::Push | core::Kind::ForcePush | core::Kind::DeleteRemoteBranch | core::Kind::Retarget | core::Kind::Rules | core::Kind::Alias)) {
+                let here = b.to_string_lossy().into_owned();
+                st.other_repo = Some(match st.other_repo.take() {
+                    Some(o) => joined(b, &o).to_string_lossy().into_owned(),
+                    None => here,
+                });
+            }
+        }
+    }
     let approved = sh.approved(repo.as_ref());
-    let remotes = match &s.snap {
-        Snap::Ready(st) => Ok(st.remotes.as_slice()),
-        Snap::Pending => Err(Unchecked::Pending),
-        Snap::Failed(u) => Err(*u),
+    let (remotes, rules) = match &s.snap {
+        Snap::Ready(st) if st.rewrites => (Err(Unchecked::Rewritten), st.rules.clone()),
+        Snap::Ready(st) => (Ok(st.remotes.as_slice()), st.rules.clone()),
+        Snap::Pending => (Err(Unchecked::Pending), vec![]),
+        Snap::Failed(u) => (Err(*u), vec![]),
     };
     let same = |d: &str| same_repo(d, base, repo.as_ref());
-    let k = Known { remotes, approved: &approved, changes: &s.changes, same_project: &same };
+    let k = Known { remotes, approved: &approved, rules: &rules, changes: &s.changes, same_project: &same };
     let mut next = Changes::default();
     let cs = core::concerns(&steps, &k, label, &mut next);
     // Recorded before the command runs, also when the person then says no: a remote that
@@ -679,7 +730,7 @@ pub fn in_sandbox(app: &AppRef, sandbox_id: &str, created: &str, tool: &str, com
 
 fn sandbox_check(app: &AppRef, sandbox_id: &str, created: &str, project: Option<PathBuf>, tool: &str, command: &str) -> Option<SandboxNote> {
     let sh = shared(app)?;
-    if core::steps(command, tool).is_empty() {
+    if !may_have_steps(command, tool) {
         return None;
     }
     let key = format!("sandbox:{sandbox_id}");
