@@ -7,7 +7,7 @@ AgentWarden
 See everything an AI agent does on your PC, control where it can go, and stop it the moment it misbehaves.
 
 ## Built with
-rust, tokio, axum, hyper, windows-appcontainer, win32, javascript, node.js, html, css, anthropic-claude-api, claude-opus, claude-code, model-context-protocol, ffmpeg
+rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp, landlock, macos-seatbelt, github-actions, powershell, bash, ollama, javascript, node.js, html, css, anthropic-claude-api, claude-opus, claude-code, model-context-protocol, ffmpeg
 
 ## Links
 - GitHub: https://github.com/Csabika-dev/agentwarden
@@ -21,12 +21,34 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, javascript, node.js, html
 **My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I used AI coding assistance (Claude Code), which the rules allow.
 
 ### Built during the event (December 20 to 27)
-- (feature 1: what it does, and the dates or commits)
-- (feature 2, if there is one)
+Before the event AgentWarden could only protect an agent that it started itself, in a Windows sandbox. The largest new part is **Guard mode**, which checks the AI tools you already use.
 
-Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+**Guard mode (Windows, December 20 and 21)**
+- **Asks before each step.** A protected AI tool asks AgentWarden before it runs a command, changes a file or opens a website. AgentWarden allows it, asks you or blocks it, and keeps copies of files so you can undo. It helps a lot, but it is not a wall: the tool asks because its settings tell it to.
+- **Seven tools.** Claude Code, tried with the real program. Codex, GitHub Copilot, Gemini CLI, Cursor, Antigravity and Grok Build are built from their documentation and not yet tried with the real programs.
+- **Protection page.** One light, one sentence, what needs your decision, and every session with Undo.
+- **Automatic permissions.** Your request decides which kinds of steps the task needs. A step AgentWarden recognises as outside that plan asks first.
+- **Publish guard and deletes.** One question before code goes to a new address or something is published. The files a delete command names are counted and saved first.
+- **Files that run later.** A question before a tool changes a file that a program runs by itself later, such as a git hook. <!-- check after merge -->
 
-Everything below describes AgentWarden as it was before the event, unless it says otherwise.
+**Finding trouble (December 20 and 21)**
+- **Unusual behaviour**, **security memory** (warns the next AI tool where hidden instructions were found), a **supply chain check** of the add-ons your AI tools load, a **network view**, and **decoy keys** that pause a sandbox when one shows up.
+- **Injection warnings** for Claude Code in a sandbox.
+- **Local AI and second opinion.** Optional, with a model on your own PC. They can only make the checks stricter.
+
+**Reacting (December 20 and 21)**
+- **Emergency lockdown** freezes every sandbox with one click and tells the protected tools to stop.
+- **Incident report** for someone who is not technical, and **trust scores** with their reasons.
+- **The record checks itself** against fingerprints in the system's own log, and `warden-verify` checks an exported record without AgentWarden. <!-- check after merge -->
+
+**Install, and other systems (December 20 and 21)**
+- **One-click setup and a tray icon** on Windows. **Signed automatic updates** are built and tested against a local server, but not in use yet: there is no publisher key and no release with programs so far.
+- **Sandboxes for Linux** (namespaces, seccomp, Landlock) **and macOS** (Seatbelt), without administrator rights, tested on Ubuntu 24.04 and macOS with GitHub Actions.
+- **`setup.sh`** for Linux and macOS. <!-- check after merge -->
+
+Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+
+The sections from "Inspiration" to "What I learned" describe AgentWarden as it was before the event. "What's next" and "Honest limitations" describe it now.
 
 ### Inspiration
 AI agents like Claude Code, Codex and Cursor now run commands, edit files and browse the web on people's own computers, with all of their permissions. They can read your SSH keys, your browser data and your documents, and they can reach any website.
@@ -40,7 +62,7 @@ AgentWarden runs each agent in a real Windows sandbox, sends all of its traffic 
 - **Everything the AI does, live.** Every program it starts, with the full command line and exit code. Every file it creates, changes or deletes, with sensitive files highlighted. Its terminal output, and charts of its CPU and memory use.
 - **A network checkpoint it cannot get around.** The sandbox has no network at all. Its only way out is AgentWarden's proxy, through a pipe only that sandbox can open. You set an allowlist, a blocklist or **"ask me"** for websites: "ask me" holds the connection until you click Allow or Block. DNS lookups and byte counts are logged, local and private addresses are blocked, and an emergency disconnect cuts live connections.
 - **A separate AI API gateway.** The agent never sees your real Anthropic key, which is encrypted with Windows DPAPI. Instead it gets a throwaway token. The gateway enforces a model allowlist and a dollar budget, tracks tokens and cost, and **removes secrets from prompts** (API keys, AWS keys, private keys) before anything leaves your machine.
-- **An independent AI security analyst.** A separate process the agent can't touch watches the event stream. Fixed rules catch credential access, encoded PowerShell, persistence and known data-leak sites. Then Claude explains each alert in plain language: what happened, why it matters, what to do. It can **pause or terminate the agent on its own**. The AI can raise a severity but never lower one, so a prompt-injected agent can't talk its way out.
+- **An independent AI security analyst.** A separate process the agent can't touch watches the event stream. Fixed rules catch credential access, encoded PowerShell, persistence and known data-leak sites. Then Claude explains each alert in plain language: what happened, why it matters, what to do. It can **pause or terminate the agent on its own**. The AI can raise a severity but never lower a high or critical one, so a prompt-injected agent can't talk its way out of a pause.
 - **Tamper-evident history.** Every event goes into a hash-chained log, so editing or deleting a line breaks the chain, and a "Verify integrity" button checks it. Checkpoints are also written to the Windows Event Log.
 - **Logs a person can read.** Every entry gets a plain-English sentence, for example *"The agent started Command Prompt to read the file …\.ssh\id_rsa (an SSH private key, used to log in to servers)."* Hidden PowerShell is decoded. One click downloads a readable report of everything an agent did.
 - **Emergency controls.** Pause, resume, terminate, disconnect, revoke permissions, snapshot and restore, export the forensic log, and **STOP ALL AGENTS**.
@@ -79,9 +101,10 @@ The video runs a scripted "compromised coding agent" against a sample project wh
 How Windows AppContainers, file permissions and Job Objects fit together; how to build a hash-chained log that survives crashes; and how much security work goes into a tool whose job is security.
 
 ### What's next
+- Trying Guard mode with the real Codex, Copilot, Gemini CLI, Cursor, Antigravity and Grok Build.
 - Guard mode, MCP server sandboxes and a tray icon on Linux and macOS. The sandbox, the dashboard and a setup script are there; these are still Windows only.
 - Logging individual file reads (this needs admin-level tracing).
-- Ready-made, signed packages. Today Linux and macOS build from the source code.
+- A first signed release to download. Today every system builds from the source code, and automatic updates wait for that release.
 
 ### Honest limitations
-Windows is the most complete platform; the Linux and macOS sandboxes pass their tests on CI's Ubuntu and Mac but have not been tried on other machines. Per-tool checks work for Claude Code; other command-line agents get folder, network and AI-gateway protection only. MCP servers over HTTP are not supported yet. File reads outside granted folders are blocked but not logged one by one. HTTPS content isn't inspected, by design: only the host, port, bytes and timing are recorded. Third-party agents that use their own proxy settings need a one-time admin step.
+Guard mode is not a wall: a script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Only Claude Code was tried with the real program. Windows is the most complete platform; the Linux and macOS sandboxes pass their tests on CI's Ubuntu and Mac but have not been tried on other machines or with a real AI agent. In a sandbox, per-tool checks work for Claude Code; other command-line agents get folder, network and AI-gateway protection only. MCP servers over HTTP are not supported yet. File reads outside granted folders are blocked but not logged one by one. HTTPS content isn't inspected, by design: only the host, port, bytes and timing are recorded. Third-party agents that use their own proxy settings need a one-time admin step.

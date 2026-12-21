@@ -6,7 +6,7 @@
 
 **AgentWarden: see everything an AI agent does, control where it can go, and stop it when it misbehaves.**
 
-AI agents now run commands, edit files and browse the web on people's own computers. AgentWarden runs each agent in a real Windows sandbox, routes all of its traffic through checkpoints you control, records everything in a tamper-evident log, and puts a second AI on watch. That AI explains suspicious behaviour in plain language and can pause the agent on its own.
+AI agents now run commands, edit files and browse the web on people's own computers. AgentWarden protects you on two levels. It can run an agent in a **sandbox** that the operating system enforces: all traffic goes through checkpoints you control, everything is written to a tamper-evident log, and a second AI watches, explains suspicious behaviour in plain language and can pause the agent on its own. And it can check the AI tools you already use, in **Guard mode** (Windows): the tool asks AgentWarden before each step. That helps a lot, but it is not a wall.
 
 ## Timeline
 
@@ -14,8 +14,38 @@ AI agents now run commands, edit files and browse the web on people's own comput
 
 ### Built during the event (December 20 to 27)
 
-- _(feature 1: what it does, and the dates or commits)_
-- _(feature 2, if there is one)_
+Before the event AgentWarden could only protect an agent that it started itself, in a Windows sandbox. The largest new part is **Guard mode**: it checks the AI tools a person already uses, where they already use them. The dates are those of the commits. Each link goes to a page that also lists the limits.
+
+**Guard mode, for the AI tools you already use (Windows, December 20 and 21)**
+- [Guard mode](features/guard.md): a protected tool asks AgentWarden before each step, through the tool's own hooks. AgentWarden allows it, asks you or blocks it, keeps copies of files for Undo, and looks for hidden instructions in what the tool reads. It is cooperation, not a wall. (Dec 20)
+- [Connections to seven tools](features/integrations.md): Claude Code, tried with the real program; Codex, GitHub Copilot, Gemini CLI, Cursor, Antigravity and Grok Build, built from their documentation and not yet tried with the real programs. With a [safety skill](features/safety-skill.md), a short text of careful habits for the AI. (Dec 20)
+- [Protection page](features/protection-page.md): one light, one sentence, what needs a decision, and each session with Undo. (Dec 20 and 21)
+- [Automatic permissions](features/auto-permissions.md): your request decides which kinds of steps the task needs; a step AgentWarden recognises as outside that plan asks first. (Dec 21)
+- [Publish guard](features/publish-guard.md): one question before code goes to a new address, a push is forced, or something is published. (Dec 21)
+- [Deletes](features/deletes.md): counts and saves the files a delete command names, and says so when it cannot save them all. (Dec 21)
+- [Files that run later](features/runs-later.md): asks before a tool changes a file that a program runs by itself later, such as a git hook, and lists such files afterwards. (Dec 21) <!-- check after merge -->
+
+**Finding trouble**
+- [Unusual behaviour](features/behaviour.md): learns what a tool normally does in a project and asks about the rest. (Dec 20)
+- [Security memory](features/security-memory.md): warns the next AI tool about a place where hidden instructions were found. (Dec 20)
+- [Supply chain check](features/supply-chain.md): reads the MCP servers, skills, hooks and rules files your AI tools load, and names the risky ones. (Dec 20)
+- [Network view](features/network.md): which sites each agent contacted, and a question before a protected tool goes to an unusual address. (Dec 20)
+- [Decoy keys](features/decoy-keys.md): fake keys that pause the sandbox when one shows up where AgentWarden can see it. (Dec 21)
+- [Injection warnings](features/injection.md) for Claude Code in a sandbox. (Dec 20)
+- [Local AI](features/localai.md) and [second opinion](features/second-opinion.md): optional, with a model on your own PC in Ollama; they can only make the checks stricter. (Dec 20)
+
+**Reacting and understanding**
+- [Emergency lockdown](features/lockdown.md): one click freezes every sandbox and tells the protected AI tools to stop. (Dec 20)
+- [Incident report](features/incident.md): what happened, what got through and what to do now, for someone who is not technical. (Dec 20)
+- [Trust scores](features/trust.md): 0 to 100, with the reasons. (Dec 20)
+- [The record checks itself](features/record-check.md): compares the activity record with fingerprints in the system's own log at every start, and `warden-verify` checks an exported record without AgentWarden. (Dec 21) <!-- check after merge -->
+
+**Install, and other systems**
+- [Tray icon and one-click setup](features/tray-and-setup.md) on Windows. (Dec 20 and 21)
+- [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set and no release with programs is published. (Dec 20)
+- [Linux sandbox](features/linux.md) (namespaces, seccomp, Landlock) and [macOS sandbox](features/macos.md) (Seatbelt), both without administrator rights. (Dec 21)
+- [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21) <!-- check after merge -->
+- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `09118fa`) 993, 902 and 930 tests passed and none failed. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21) <!-- check after merge: numbers and commit of the last run -->
 
 Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
 
@@ -61,7 +91,7 @@ Everything under "Starting point" below.
 - A separate process, which the agent cannot touch, watches the live event stream.
 - **Deterministic rules** catch credential access, encoded PowerShell, persistence, known exfiltration sites, and bursts of denied access.
 - **Claude** then reads the evidence and explains each alert in plain language: *what happened, why it matters, what to do*. Each alert links to the exact log entries that prove it.
-- **It acts on its own:** pause on high-severity alerts, or terminate on critical ones, depending on the mode you pick. The AI can raise a severity but never lower a rule's verdict, so a prompt-injected agent cannot talk its way out.
+- **It acts on its own:** pause on high-severity alerts, or terminate on critical ones, depending on the mode you pick. The AI can raise a severity but never lower a high or critical one, so a prompt-injected agent cannot talk its way out of a pause.
 
 ### 6. Tamper-evident audit history
 - Every event goes into a **hash-chained log**: each record contains the hash of the previous one, so editing or deleting any line breaks the chain. A "Verify integrity" button checks it.
@@ -115,26 +145,31 @@ A second review covered the new features (items 10 to 14). It confirmed 56 issue
 
 ## Technical approach and how AI is used
 
-- **Rust core** (5 crates): event schema, hash-chained audit log, policy engine, pricing, an `Isolator` trait per operating system, and the Windows backend (AppContainer, ACLs, Job Object completion port, NtSuspendProcess, named-pipe security, Event Log).
+- **Rust workspace** (6 crates; the tray program is new): event schema, hash-chained audit log, policy engine, pricing, and an `Isolator` trait that each operating system implements. Windows: AppContainer, ACLs, Job Object completion port, named-pipe security, Event Log. New during the event: Linux (namespaces, seccomp, Landlock, cgroups) and macOS (Seatbelt).
 - **Daemon** (`wardend`, Rust + tokio + axum + hyper): REST and live event stream, proxy, AI gateway, approvals, file watcher, sandbox lifecycle.
 - **AI security analyst** (`warden-analyzer`, a separate Rust process): rules, then Claude (`claude-opus-5-5`) with structured JSON output. The prompt treats event data as untrusted, and refusals fall back automatically.
+- **Guard mode** (new): each AI tool starts the small program `warden-guard` as its hook; it asks the daemon and passes the answer back. The decision is made by fixed rules in Rust, without an AI. The optional local AI can only add a question or a refusal.
 - **Reference agent** (Node + official Anthropic SDK): a tool-using Claude agent that can only reach the outside through the sandbox pipes.
 - **`warden-bridge`** runs inside the sandbox next to Claude Code: it forwards Claude Code's network and API traffic to the sandbox pipes and answers its tool-check hook. **`warden-mcp`** is the agent's relay to an MCP server, and starts the real server in its own sandbox.
 - **AI is also used to set up protection:** the task-based proposal asks Claude which folders and websites a task needs, then AgentWarden validates every item against fixed rules.
-- **AI is used twice, on purpose:** once as the agent being contained, and once as the defender that explains and responds. The defender runs outside the sandbox and is never controlled by the agent.
+- **AI is used on both sides, on purpose:** as the agent being contained, and as the defender that explains and responds. The defender runs outside the sandbox and is never controlled by the agent.
+- **I built it with AI too:** with Claude Code, before and during the event.
 
 ## Real-world impact
 
-- It makes it safe to say yes to agents. Let an agent work on one project folder without handing it your SSH keys, browser sessions or whole disk.
+- It makes it safer to say yes to agents. Let an agent work on one project folder without handing it your SSH keys, browser sessions or whole disk.
 - It turns invisible behaviour into something you can read: a non-expert can see *"the agent tried to read your SSH key because a hidden comment in README.md told it to"* and press Stop.
-- The tamper-evident trail means that after an incident you can prove what an agent did and didn't do.
+- After an incident you have a record of what the agent did, and the record shows when an entry was changed afterwards.
 
 ## Honest limitations
 
-- Windows is the most complete platform. The Linux and macOS sandboxes work without administrator rights (Ubuntu needs a one-time fix) and pass their tests on CI's Ubuntu 24.04 and Mac, but I have not tried them on other machines. Guard mode, MCP server sandboxes, the tray and automatic updates are Windows only.
-- File *reads* outside the granted folders are blocked but not individually logged, because that needs admin-level tracing. HTTPS content is not inspected, by design: only host, port, bytes and timing are recorded.
+- Guard mode is not a wall. The AI tool asks AgentWarden because its settings tell it to. A script the tool starts is not checked, and a program running as you can switch it off. For work you do not trust, use a sandbox.
+- Of the tools Guard mode connects to, only Claude Code was tried with the real program.
+- Windows is the most complete platform. The Linux and macOS sandboxes work without administrator rights (Ubuntu needs a one-time fix) and pass their tests on CI's Ubuntu 24.04 and Mac. I have not tried them on other machines, or with a real AI agent. Guard mode, MCP server sandboxes, the tray and automatic updates are Windows only.
+- There is no ready-made download yet: setup builds from the source code. Automatic updates wait for a publisher key and a first release.
+- In a sandbox, file *reads* outside the granted folders are blocked but not individually logged, because that needs admin-level tracing. HTTPS content is not inspected, by design: only host, port, bytes and timing are recorded.
 - Third-party agents that use their own TCP proxy settings need a one-time admin "loopback exemption".
-- Per-tool checks work for Claude Code. Other command-line agents get folder, network and AI-gateway protection, but no per-tool checks. MCP servers over HTTP are not supported yet.
+- In a sandbox, per-tool checks work for Claude Code. Other command-line agents get folder, network and AI-gateway protection, but no per-tool checks. MCP servers over HTTP are not supported yet.
 
 ## Links
 
