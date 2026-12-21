@@ -23,7 +23,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Automatic permissions](features/auto-permissions.md): your request decides which kinds of steps the task needs; a step AgentWarden recognises as outside that plan asks first. (Dec 21)
 - [Publish guard](features/publish-guard.md): one question before code goes to a new address, a push is forced, or something is published. (Dec 21)
 - [Deletes](features/deletes.md): counts and saves the files a delete command names, and says so when it cannot save them all. (Dec 21)
-- [Files that run later](features/runs-later.md): asks before a tool changes a file that a program runs by itself later, such as a git hook, and lists such files afterwards. (Dec 21) <!-- check after merge -->
+- [Files that run later](features/runs-later.md): asks before a tool changes a file that a program runs by itself later, such as a git hook, and lists such files afterwards. (Dec 21)
 
 **Finding trouble**
 - [Unusual behaviour](features/behaviour.md): learns what a tool normally does in a project and asks about the rest. (Dec 20)
@@ -38,14 +38,14 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Emergency lockdown](features/lockdown.md): one click freezes every sandbox and tells the protected AI tools to stop. (Dec 20)
 - [Incident report](features/incident.md): what happened, what got through and what to do now, for someone who is not technical. (Dec 20)
 - [Trust scores](features/trust.md): 0 to 100, with the reasons. (Dec 20)
-- [The record checks itself](features/record-check.md): compares the activity record with fingerprints in the system's own log at every start, and `warden-verify` checks an exported record without AgentWarden. (Dec 21) <!-- check after merge -->
+- [The record checks itself](features/record-check.md): compares the activity record with fingerprints in the system's own log at every start, and `warden-verify` checks an exported record without AgentWarden. (Dec 21)
 
 **Install, and other systems**
 - [Tray icon and one-click setup](features/tray-and-setup.md) on Windows. (Dec 20 and 21)
 - [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set and no release with programs is published. (Dec 20)
 - [Linux sandbox](features/linux.md) (namespaces, seccomp, Landlock) and [macOS sandbox](features/macos.md) (Seatbelt), both without administrator rights. (Dec 21)
-- [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21) <!-- check after merge -->
-- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `09118fa`) 993, 902 and 930 tests passed and none failed; one of the 930 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21) <!-- check after merge: numbers and commit of the last run -->
+- [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
+- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `810c9c6`) 1,071, 980 and 1,008 tests passed and none failed; one of the 1,008 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21)
 
 Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
 
