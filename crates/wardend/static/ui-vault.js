@@ -96,7 +96,7 @@ function leftOut(r) {
   if (s.cloud) parts.push(plural(s.cloud, 'file or folder kept only in a cloud service', 'files or folders kept only in a cloud service'));
   if (s.too_big) parts.push(plural(s.too_big, 'file that is too big', 'files that are too big'));
   if (s.binary) parts.push(plural(s.binary, 'file that is not text', 'files that are not text'));
-  if (s.unreadable) parts.push(plural(s.unreadable, 'file that could not be opened', 'files that could not be opened'));
+  if (s.unreadable) parts.push(plural(s.unreadable, 'file or folder that could not be opened', 'files or folders that could not be opened'));
   if (s.own) parts.push(plural(s.own, "file or folder of AgentWarden's own (decoy keys, data)", "files or folders of AgentWarden's own (decoy keys, data)"));
   return parts;
 }
@@ -124,7 +124,7 @@ function resultCard() {
   return card('What the last search found', 'list', null,
     h('p', { class: 'muted', title: fmtDateTime(r.started) }, `${r.folder}, ${fmtAgo(r.started)}: `, plural(r.files, 'file', 'files'), ' looked at.'),
     r.stopped ? h('div', { class: 'callout warn' }, `Not everything was looked at. ${(STOPPED[r.stopped] || (() => 'It stopped at a limit.'))(c)} Choose a smaller folder to see the rest.`) : null,
-    !all.length ? h('p', {}, icon('check'), ' No key in a format AgentWarden knows.') : null,
+    !all.length ? h('p', {}, icon('check'), ' No key in a format AgentWarden knows, in what it looked at.') : null,
     sure.length ? h('div', { class: 'stack' },
       h('p', {}, `${plural(sure.length, 'key lies', 'keys lie')} in plain text. Move ${sure.length === 1 ? 'it' : 'them'} out of the project (for example into a password manager or your system's environment variables), and replace ${sure.length === 1 ? 'it' : 'each one'} if the project was ever shared or an AI tool read it.`),
       sure.map(foundBlock)) : null,

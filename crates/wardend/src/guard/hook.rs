@@ -29,6 +29,8 @@ const CLAIM_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10
 /// How long the hook's first call waits for files to be copied, or for a second opinion,
 /// before it is told to come back (the hook program gives up on a call after 5 seconds).
 const QUICK: Duration = Duration::from_secs(2);
+/// When a tool's result must be answered (the hook program gives up after 5 seconds).
+const ANSWER_WITHIN: Duration = Duration::from_secs(4);
 /// Text of a tool's output that is scanned (the scanner has its own, smaller limit).
 const MAX_OUTPUT: usize = 2_000_000;
 /// Blocks made while the daemon was off that are recorded one by one; the rest are counted.
@@ -615,7 +617,10 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
     let mut combined = super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet));
     // [vault] The note that stands for a hidden key must not end up in the file instead of the key.
-    if let Some(a) = from_part(app, "vault", || crate::vault::writes_a_note(&seen, &payload["tool_input"])).flatten() {
+    // Also during a pause: AgentWarden put the note there, and only it knows what it stands for.
+    let writes_note = from_part(app, "vault", || crate::vault::writes_a_note(&seen, &payload["tool_input"])).flatten();
+    let note = writes_note.is_some();
+    if let Some(a) = writes_note {
         combined.rule = Rule::Block;
         combined.advice.insert(0, a);
     }
@@ -630,7 +635,9 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
         // The person's emergency stop holds through a pause.
         Rule::Block if lockdown && blocked_anyway => Plan::Block("rule"),
         Rule::Block if lockdown => Plan::Block("lockdown"),
-        // A pause stops nothing but attempts on AgentWarden itself; everything is still recorded.
+        Rule::Block if note => Plan::Block("rule"),
+        // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is
+        // still recorded.
         _ if g.paused(app, Some(&action.app)).is_some() => Plan::Allow("paused"),
         Rule::Block => Plan::Block("rule"),
         Rule::Ask if d.asks_natively(&event, &payload) => Plan::AskInTool,
@@ -884,6 +891,7 @@ fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
 }
 
 async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Value, action: Action, output: String, failed: bool) -> Value {
+    let arrived = Instant::now();
     let g = of(app);
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
@@ -967,11 +975,11 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
     }
     // [vault] Keys in it are noted, and hidden from the AI where the tool allows that.
     let paused = g.paused(app, Some(&action.app)).is_some();
-    if let Some(saw) = from_part(app, "vault", || crate::vault::guard_saw(app, &view_of(&g, &key), &seen, &output, d.replaceable(event, payload), paused)) {
-        outcome.output = saw.replaced;
-        if let Some(n) = saw.notice {
-            outcome.warning = Some(outcome.warning.take().map_or_else(|| n.clone(), |w| format!("{w} {n}")));
-        }
+    let returned = crate::vault::Returned { action: seen, output, replaceable: d.replaceable(event, payload).cloned(), paused };
+    let saw = crate::vault::guard_saw(app, view_of(&g, &key), returned, arrived + ANSWER_WITHIN).await;
+    outcome.output = saw.replaced;
+    if let Some(n) = saw.notice {
+        outcome.warning = Some(outcome.warning.take().map_or_else(|| n.clone(), |w| format!("{w} {n}")));
     }
     answer(d.reply(event, payload, &outcome))
 }
