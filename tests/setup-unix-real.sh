@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # setup.sh for real on Linux or macOS: builds AgentWarden, installs it into a temporary home,
-# checks that the dashboard answers, that a second run changes nothing, and that uninstall
-# leaves only the kept data. CI runs it; nothing in your own home folder is used, and nothing
-# starts at login.
+# checks that the dashboard answers, that a second run changes nothing, that stopping ends a
+# running agent too, and that uninstall leaves only the kept data. CI runs it; nothing in your
+# own home folder is used, and nothing starts at login. Needs curl and Node.js.
 #
-#   bash tests/setup-unix-real.sh NEW_FOLDER PORT
+#   bash tests/setup-unix-real.sh NEW_FOLDER PORT     (also uses the port after PORT)
 #
 # NEW_FOLDER must not exist yet; it is left behind for a look.
 set -u
@@ -70,11 +70,48 @@ diff "$top/daemon-before.txt" "$top/daemon-after.txt" || bad "the second run res
 [ -s "$top/daemon-after.txt" ] || bad "no running wardend was found"
 ok "the second run changed no file and restarted nothing"
 
-echo "=== 3. uninstall"
+echo "=== 3. stopping while an agent runs and a dashboard page is open"
+# The agent ignores the hang-up of its terminal and the polite request to end. On macOS only
+# wardend itself ends a sandbox's processes; the open page keeps its connection for longer than
+# a stop takes.
+base="http://127.0.0.1:$port" token=$(cat "$root/data/secrets/api.token")
+call() { curl -sS -m 60 -X "$1" -H "Authorization: Bearer $token" -H 'X-Warden: 1' -H 'Content-Type: application/json' -d "${3-}" "$base$2"; }
+made=$(call POST /api/sandboxes '{"name":"stop test","agent":{"kind":"command","task":"run on","command":"trap \"\" HUP TERM; while :; do echo x >> \"$WARDEN_WORKSPACE/beat\"; sleep 0.2; done"}}')
+id=$(printf '%s' "$made" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).id') || bad "no sandbox was made: $made"
+curl -sN -H "Authorization: Bearer $token" "$base/api/events/stream" > /dev/null 2>&1 &
+started=$(call POST "/api/sandboxes/$id/start" '{}')
+beats() { find "$root/data" -name beat -type f -exec cat {} + 2>/dev/null | wc -l | tr -d ' '; }
+for _ in $(seq 1 100); do [ "$(beats)" -gt 3 ] && break; sleep 0.2; done
+[ "$(beats)" -gt 3 ] || bad "the agent did not run: $started"
+"$BASH" "$root/bin/setup.sh" --stop || bad "--stop failed"
+[ -z "$(daemons)" ] || bad "wardend still runs: $(daemons)"
+before=$(beats)
+sleep 2
+[ "$(beats)" = "$before" ] || bad "the agent still runs after AgentWarden has stopped"
+grep -q '"sandbox.terminate"' "$root/data/audit/audit.jsonl" || bad "the end of the agent is not in the activity log"
+ok "the agent ended with AgentWarden, and that is recorded"
+
+echo "=== 4. stopping one that was started by hand, under another spelling of its path"
+by_hand() {   # by_hand DATA
+  ( cd "$root/bin" && exec nohup ./wardend --data "$1" --port $((port + 1)) ) > "$top/by-hand.log" 2>&1 < /dev/null &
+  hand=$!
+  for _ in $(seq 1 100); do grep -q '^Dashboard: ' "$top/by-hand.log" && break; sleep 0.2; done
+  "$BASH" "$root/bin/setup.sh" --stop || bad "--stop failed"
+  if kill -0 "$hand" 2>/dev/null; then kill -KILL "$hand"; bad "the one started with --data $1 still runs"; fi
+}
+by_hand ../data
+ok "it was stopped"
+if [ "$(uname -s)" = Linux ]; then
+  by_hand "$top/other data"
+  ok "also with a data folder of its own"
+fi
+
+echo "=== 5. uninstall"
+stops=$(grep -c '"daemon.stop"' "$root/data/audit/audit.jsonl")
 "$BASH" "$root/bin/setup.sh" --uninstall || bad "the uninstall failed"
 [ -z "$(daemons)" ] || bad "wardend still runs: $(daemons)"
 ok "AgentWarden has stopped"
-grep -q '"daemon.stop"' "$root/data/audit/audit.jsonl" || bad "the stop is not in the activity log"
+[ "$(grep -c '"daemon.stop"' "$root/data/audit/audit.jsonl")" -gt "$stops" ] || bad "the stop is not in the activity log"
 ok "it stopped cleanly and recorded it; the activity log is kept"
 # macOS itself may keep caches in a home folder.
 left=$(find "$HOME" \( -path "$root/data" -o -path "$HOME/Library/Caches" \) -prune -o ! -type d -print)

@@ -2,7 +2,8 @@
 // packages, so every path of it can be tried in Git Bash on Windows as well as on Linux and
 // macOS: install, second run, update, another port, uninstall, a path with a space, missing
 // cargo, a missing sandbox helper, a tool that cannot be cleaned up, an uninstall without a
-// running AgentWarden. The real programs are tried by the "setup.sh for real" step of CI.
+// running AgentWarden, folders that hold the person's own files, two copies, an AgentWarden
+// started by hand. The real programs are tried by the "setup.sh for real" step of CI.
 //
 //   node tests/setup-unix-check.mjs [bash program]     (default: bash; port 7912 and 7913)
 //
@@ -41,8 +42,16 @@ script(join(bin, 'xcode-select'), '#!/bin/sh\n');
 script(join(bin, 'pkg-config'), '#!/bin/sh\n[ -z "$AW_T_NO_OPENSSL" ]\n');
 script(join(bin, 'apt-get'), '#!/bin/sh\nexit 1\n');
 script(join(bin, 'sudo'), `#!/bin/sh\necho used > "${unix(join(state, 'sudo'))}"\n`);
-// The programs this test started and that still run: "PID ARGUMENTS", as ps prints them.
+script(join(bin, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${unix(join(state, 'opened'))}"\n`);
+// The programs this test started and that still run: "PID ARGUMENTS", as ps prints them, or
+// "USER PROGRAM" for one process (-p).
 script(join(bin, 'ps'), `#!/bin/sh
+case "$*" in
+  *"-p "*)
+    all="$*"; pid=\${all##*-p }
+    [ -f "${unix(join(state, 'ps'))}/$pid" ] && kill -0 "$pid" 2>/dev/null && printf '%s wardend\\n' "$(id -u)"
+    exit ;;
+esac
 for f in "${unix(join(state, 'ps'))}"/*; do
   [ -f "$f" ] || continue
   pid=\${f##*/}
@@ -63,15 +72,22 @@ done
 // Every program. wardend: the start-at-login commands, or the daemon's API in node.
 script(join(root, 'program.sh'), `#!/bin/sh
 case $0 in */wardend) ;; *) exit 0 ;; esac
+entry="$HOME/.config/autostart/agentwarden.desktop"
 case "$*" in
+  *--autostart-entry*) grep -sqF "\\"$0\\"" "$entry" && echo "$entry"; exit 0 ;;
   *--install-autostart*)
-    mkdir -p "$HOME/.config/autostart" && echo "Exec=\\"$0\\" $*" > "$HOME/.config/autostart/agentwarden.desktop"
+    mkdir -p "$HOME/.config/autostart" && echo "Exec=\\"$0\\" $*" > "$entry"
     echo "AgentWarden starts when your desktop session starts."; exit 0 ;;
-  *--uninstall-autostart*) rm -f "$HOME/.config/autostart/agentwarden.desktop"; echo "Removed."; exit 0 ;;
+  *--uninstall-autostart*)
+    # As the real one: only this copy's entry. On macOS, launchd ends what it had started.
+    if [ -f "$entry" ] && ! grep -qF "\\"$0\\"" "$entry"; then echo "Left as it is: it starts another copy."; exit 0; fi
+    rm -f "$entry"; echo "Removed."
+    if [ "$AW_T_OS" = Darwin ]; then for f in "${unix(join(state, 'ps'))}"/*; do kill -TERM "\${f##*/}" 2>/dev/null; done; sleep 1; fi
+    exit 0 ;;
 esac
 [ -z "$AW_T_NO_START" ] || { echo "stand-in: cannot start"; exit 1; }
 echo "$0 $*" > "${unix(join(state, 'ps'))}/$$"
-exec "${unix(process.execPath)}" "${win ? join(root, 'daemon.mjs').replace(/\\/g, '/') : join(root, 'daemon.mjs')}" "$@"
+AW_T_PID=$$ exec "${unix(process.execPath)}" "${win ? join(root, 'daemon.mjs').replace(/\\/g, '/') : join(root, 'daemon.mjs')}" "$@"
 `);
 writeFileSync(join(root, 'daemon.mjs'), `
 import { createServer } from 'node:http';
@@ -94,6 +110,7 @@ const server = createServer((q, r) => {
     if (q.method !== 'GET' && !q.headers['x-warden']) return send(403, { error: 'missing X-Warden header' });
     const m = q.url.match(/^\\/api\\/integrations\\/([^/]+)\\/unprotect$/);
     if (q.url === '/api/status') return send(200, { version: '0.1.0', os: 'test', capabilities: caps, data_dir: data });
+    if (q.url === '/api/dashboard/link') return send(200, { code: 'onetimecode' + process.pid, seconds: 60 });
     if (q.url === '/api/integrations') return send(200, tools);
     if (m) {
       const t = tools.find(t => t.id === m[1]);
@@ -113,6 +130,7 @@ server.on('error', e => { console.log('cannot listen: ' + e.code); process.exit(
 server.listen(Number(arg('--port')), '127.0.0.1', () => {
   mkdirSync(join(data, 'secrets'), { recursive: true });
   writeFileSync(join(data, 'secrets', 'wardend.lock'), '');
+  writeFileSync(join(data, 'secrets', 'wardend.pid'), process.env.AW_T_PID + '\\n');
   writeFileSync(join(data, 'guard.json'), '{}');
   mkdirSync(join(data, 'audit'), { recursive: true });
   writeFileSync(join(data, 'audit', 'audit.jsonl'), 'a record');
@@ -146,6 +164,15 @@ const reaches = async (port, data) => {
   } catch { return false; }
 };
 const P = ['--port', '7912', '--no-browser'];
+// AgentWarden started by the person: `cd DIR && ./wardend ...`, which ps shows just like that.
+const byHand = async (dir, args, port, dataDir) => {
+  spawnSync(bash, ['-c', 'cd "$0" && { nohup ./wardend "$@" > /dev/null 2>&1 < /dev/null & }', unix(dir), ...args], { env: { ...process.env, AW_T_OS: 'Linux', HOME: unix(home) }, windowsHide: true, stdio: 'ignore' });
+  for (let i = 0; i < 100 && !(await reaches(port, dataDir)); i++) await new Promise(r => setTimeout(r, 100));
+  return reaches(port, dataDir);
+};
+const mine = { 'logs/app.log': 'my log', 'jobs/nightly.sql': 'my job', 'audit/2025.xlsx': 'my audit', 'update.log': 'my notes', 'photos/a.jpg': 'my photo' };
+const putMine = dir => { for (const [f, text] of Object.entries(mine)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); } };
+const mineLeft = dir => Object.entries(mine).every(([f, text]) => existsSync(join(dir, f)) && readFileSync(join(dir, f), 'utf8') === text);
 
 try {
   // ---- refusals, before anything is written
@@ -194,6 +221,8 @@ try {
   check(link && link[1] === readFileSync(join(data, 'secrets', 'api.token'), 'utf8'), 'the printed address signs in', r.out);
   check(/Sandboxes: this system can run them/.test(r.out), 'the sandbox probe is reported', r.out);
   check(/--release --locked -p wardend -p warden-analyzer -p warden-platform/.test(readFileSync(join(state, 'cargo.log'), 'utf8')), 'cargo builds what is needed, locked');
+
+  if (r.code !== 0) throw new Error('nothing was installed');   // later runs without --port would take 7878
 
   // ---- second run
   const before = stamp(join(home, '.local'));
@@ -278,6 +307,83 @@ try {
   r = setup(['--uninstall', '--force'], { AW_T_NO_START: '1' });
   check(r.code === 0 && !existsSync(join(d, 'bin')) && !existsSync(join(d, 'data', 'lockdown.json')), '--force removes it, and the lockdown file', r.out);
   check(existsSync(decoy) && r.out.includes(`delete it by hand: ${unix(decoy)}`), 'decoy files it could not remove are named and left', r.out);
+
+  // ---- the person's own folder named "data", next to the program folder of their choice
+  newHome('home e');
+  daemon({});
+  putMine(join(home, 'data'));
+  const own = join(home, 'agentwarden'), ownData = join(home, 'agentwarden-data');
+  r = setup([...P, '--install-dir', unix(own), '--data-dir', unix(join(home, 'data'))]);
+  check(r.code === 1 && /already holds other files/.test(r.out) && !existsSync(own) && tree(join(home, 'data')).length === 9, 'a data folder with other files is refused, before anything is written', r.out);
+  r = setup([...P, '--install-dir', unix(own)]);
+  check(r.code === 0 && await reaches(7912, ownData) && tree(join(home, 'data')).length === 9, 'another program folder: its data folder is named after it, never a "data" next to it', r.out + tree(home).join('\n'));
+  r = setup(['--uninstall', '--remove-data', '--install-dir', unix(own)]);
+  check(r.code === 0 && !existsSync(ownData) && !existsSync(own) && mineLeft(join(home, 'data')), 'and the uninstall with its data leaves the person\'s files', r.out + tree(home).join('\n'));
+
+  // A data folder that AgentWarden used but setup did not make: used, never deleted from.
+  mkdirSync(join(home, 'data', 'secrets'));
+  writeFileSync(join(home, 'data', 'secrets', 'wardend.lock'), '');
+  r = setup([...P, '--install-dir', unix(own), '--data-dir', unix(join(home, 'data'))]);
+  check(r.code === 0 && /not made by setup/.test(r.out) && await reaches(7912, join(home, 'data')), 'a data folder of an AgentWarden started by hand is taken over, and setup says what that means', r.out);
+  r = setup(['--uninstall', '--remove-data', '--install-dir', unix(own)]);
+  check(r.code === 0 && mineLeft(join(home, 'data')) && existsSync(join(home, 'data', 'audit', 'audit.jsonl')) && /nothing in it was deleted/.test(r.out), 'nothing in it is deleted, and setup says so', r.out + tree(join(home, 'data')).join('\n'));
+
+  // An empty folder is as good as a new one. Records in it are for this user only.
+  mkdirSync(join(home, 'empty'), { mode: 0o755 });
+  r = setup([...P, '--install-dir', unix(own), '--data-dir', unix(join(home, 'empty'))]);
+  check(r.code === 0 && (win || (statSync(join(home, 'empty')).mode & 0o777) === 0o700), 'an empty folder is taken and closed to other users', r.out);
+  r = setup(['--uninstall', '--remove-data', '--install-dir', unix(own)]);
+  check(r.code === 0 && !existsSync(join(home, 'empty')), 'and goes with the data', r.out);
+
+  // ---- an AgentWarden the person started by hand, under another spelling of its path
+  newHome('home f');
+  const f = join(home, '.local', 'share', 'agentwarden');
+  r = setup(P);
+  r = setup(['--stop']);
+  check(await byHand(join(f, 'bin'), ['--data', '../data', '--port', '7913'], 7913, join(f, 'data')), 'started by hand');
+  r = setup(['--stop']);
+  check(r.code === 0 && /has stopped/.test(r.out) && !(await reaches(7913, join(f, 'data'))), '--stop finds it, on another port too', r.out);
+  await byHand(join(f, 'bin'), ['--data', '../data', '--port', '7912'], 7912, join(f, 'data'));
+  const hidden = join(f, 'data', 'secrets', 'wardend.pid');
+  const pid = readFileSync(hidden, 'utf8');
+  rmSync(hidden);
+  r = setup(['--stop']);
+  check(r.code === 1 && /still answers on port 7912/.test(r.out), '--stop does not claim to have stopped one it cannot find', r.out);
+  r = setup(['--uninstall', '--remove-data']);
+  check(r.code === 1 && existsSync(join(f, 'bin', 'wardend')) && existsSync(join(f, 'data', 'audit', 'audit.jsonl')) && await reaches(7912, join(f, 'data')), 'and the uninstall deletes nothing under it', r.out);
+  writeFileSync(hidden, pid);
+  r = setup(['--uninstall', '--remove-data']);
+  check(r.code === 0 && !existsSync(f) && !(await reaches(7912, join(f, 'data'))) && await fetch('http://127.0.0.1:7912/').then(() => false, () => true), 'the uninstall stops it before anything is deleted', r.out + tree(home).join('\n'));
+
+  // ---- macOS: taking start at login away ends the AgentWarden that launchd started
+  newHome('home g');
+  const g = join(home, 'Library', 'Application Support', 'AgentWarden');
+  r = setup([...P, '--autostart'], { AW_T_OS: 'Darwin' });
+  r = setup([...P, '--no-autostart'], { AW_T_OS: 'Darwin' });
+  check(r.code === 0 && /is up to date and running/.test(r.out) && await reaches(7912, join(g, 'data')) && /autostart=no/.test(readFileSync(join(g, 'bin', 'install.conf'), 'utf8')), 'macOS: after --no-autostart AgentWarden runs, as setup says', r.out);
+  r = setup(['--uninstall', '--remove-data'], { AW_T_OS: 'Darwin' });
+
+  // ---- two copies: each one's start at login is its own
+  newHome('home h');
+  const at = c => ['--install-dir', unix(join(home, c, 'bin'))], entry = join(home, '.config', 'autostart', 'agentwarden.desktop');
+  r = setup([...P, ...at('a'), '--autostart']);
+  r = setup(['--stop', ...at('a')]);
+  r = setup(['--port', '7913', '--no-browser', ...at('b'), '--autostart']);
+  check(r.code === 0 && /b\/bin\/wardend/.test(readFileSync(entry, 'utf8')), 'the second copy starts at login instead of the first', r.out);
+  r = setup(['--uninstall', ...at('a')]);
+  check(r.code === 0 && existsSync(entry) && !existsSync(join(home, 'a', 'bin')) && /another copy/.test(r.out), 'uninstalling the first copy leaves the second one\'s start at login, and says so', r.out);
+  r = setup(['--uninstall', '--remove-data', ...at('b')]);
+  check(r.code === 0 && !existsSync(entry), 'uninstalling the second one takes it away', r.out);
+
+  // ---- the browser is given a code that works once, never the token
+  newHome('home i');
+  r = setup(['--port', '7912'], { DISPLAY: ':0' });
+  const i = join(home, '.local', 'share', 'agentwarden', 'data');
+  const openedFile = join(state, 'opened');
+  for (let n = 0; n < 50 && !existsSync(openedFile); n++) await new Promise(r => setTimeout(r, 100));
+  const opened = existsSync(openedFile) ? readFileSync(openedFile, 'utf8') : '';
+  check(r.code === 0 && /^http:\/\/127\.0\.0\.1:7912\/auth\?c=onetimecode\d+$/m.test(opened) && !opened.includes(readFileSync(join(i, 'secrets', 'api.token'), 'utf8')), 'the token is not on the browser\'s command line', opened + r.out);
+  r = setup(['--uninstall', '--remove-data']);
 
   check(!existsSync(join(state, 'sudo')), 'sudo was never run');
 } catch (e) {

@@ -202,7 +202,7 @@ Anthropic upstream (`WARDEN_UPSTREAM`, `tests/mock-anthropic.mjs`):
 | `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool approvals allowed and denied, no key, a command-line agent, and a hostile agent that turns its workspace into a junction |
 | `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool) through the relay: rules, approvals, redaction, injection flags, secrets never in the agent's config or the log, revoke, fail closed; `--claude` runs real Claude Code with it |
 | `tests/changes-e2e.mjs` | Checkpoints, diffs, per-file restore, undo everything, undoing the undo, junction tricks |
-| `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real on CI's Ubuntu and Mac: install, second run, uninstall |
+| `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real on CI's Ubuntu and Mac: install, second run, stopping while an agent runs, uninstall |
 | `tests/setup-e2e.mjs` | Profiles, task-based proposals (rules and AI, including a malicious AI answer), review and apply, low-impact mode on real processes |
 
 How to start each one is in its header and in the feature docs.
