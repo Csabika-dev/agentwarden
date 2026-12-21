@@ -1,5 +1,10 @@
-//! Linux (and other systemd systems): starting AgentWarden at login, per user, without
-//! root. Preferred: a systemd user service (`~/.config/systemd/user/agentwarden.service`,
+//! Starting AgentWarden at login, per user, without administrator rights.
+//!
+//! macOS: a LaunchAgent in `~/Library/LaunchAgents` ([`mac`], through
+//! `warden_platform::macos::launchd`), loaded into the person's login session with
+//! `launchctl bootstrap`.
+//!
+//! Linux (and other systemd systems): Preferred: a systemd user service (`~/.config/systemd/user/agentwarden.service`,
 //! enabled for `default.target`), which also restarts the daemon if it fails. Where no
 //! systemd user manager runs, an XDG autostart entry (`~/.config/autostart/
 //! agentwarden.desktop`) starts it when the desktop session starts. Never both, so the
@@ -181,10 +186,90 @@ pub fn uninstall(t: &Target, systemctl: Systemctl) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// macOS: a per-user LaunchAgent that starts the daemon when the person logs in and starts
+/// it again if it crashes. The file functions take the folder, so tests use a temporary one;
+/// loading into launchd is passed in, so no test calls `launchctl`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod mac {
+    use super::Launch;
+    use anyhow::{Context, Result};
+    use std::path::{Path, PathBuf};
+    use warden_platform::macos::launchd;
+
+    /// The daemon's own label (the tray's is `launchd::LABEL`).
+    pub const LABEL: &str = "dev.agentwarden.daemon";
+
+    pub fn agent(l: &Launch, log: Option<PathBuf>) -> launchd::Agent {
+        let program = std::iter::once(l.exe.display().to_string()).chain(l.args.iter().cloned()).collect();
+        launchd::Agent { label: LABEL.into(), program, log, keep_alive_on_crash: true }
+    }
+
+    /// Writes the LaunchAgent into `dir` and loads it. A file that cannot be loaded is
+    /// removed again, so "starts at login" is never claimed for a file launchd refused.
+    pub fn install(dir: &Path, l: &Launch, log: Option<PathBuf>, load: &dyn Fn(&Path) -> Result<()>) -> Result<PathBuf> {
+        let path = launchd::install(dir, &agent(l, log))?;
+        if let Err(e) = load(&path) {
+            let _ = launchd::uninstall(dir, LABEL);
+            return Err(e).context("launchd did not accept the login item");
+        }
+        Ok(path)
+    }
+
+    /// Unloads and removes the LaunchAgent. A file with that name that AgentWarden did not
+    /// write is left alone (an error). Returns the file it removed.
+    pub fn uninstall(dir: &Path, unload: &dyn Fn(&str) -> Result<()>) -> Result<Option<PathBuf>> {
+        let path = launchd::plist_path(dir, LABEL);
+        if !launchd::installed(dir, LABEL) && std::fs::symlink_metadata(&path).is_err() {
+            return Ok(None);
+        }
+        if launchd::installed(dir, LABEL) {
+            unload(LABEL)?;
+        }
+        Ok(launchd::uninstall(dir, LABEL)?.then_some(path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn macos_login_item_is_written_loaded_and_removed() {
+        let dir = std::env::temp_dir().join(format!("aw-autostart-mac-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let calls = RefCell::new(vec![]);
+        let load = |p: &Path| {
+            calls.borrow_mut().push(format!("load {}", p.display()));
+            Ok(())
+        };
+        let unload = |l: &str| {
+            calls.borrow_mut().push(format!("unload {l}"));
+            Ok(())
+        };
+        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--data".into(), "/Users/me/Library/Application Support/AgentWarden".into(), "--port".into(), "7878".into()] };
+        let p = mac::install(&dir, &l, Some(PathBuf::from("/Users/me/aw.log")), &load).unwrap();
+        assert_eq!(p, dir.join("dev.agentwarden.daemon.plist"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("<string>/Applications/AgentWarden/wardend</string>\n    <string>--data</string>\n    <string>/Users/me/Library/Application Support/AgentWarden</string>"), "{text}");
+        assert!(text.contains("<key>RunAtLoad</key>"));
+        assert_eq!(calls.borrow().as_slice(), [format!("load {}", p.display())]);
+        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), Some(p.clone()));
+        assert!(!p.exists());
+        assert_eq!(calls.borrow().last().map(String::as_str), Some("unload dev.agentwarden.daemon"));
+        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), None, "nothing left to remove");
+
+        // launchd refusing the file: nothing is left behind.
+        let refuse = |_: &Path| Err(anyhow::anyhow!("bootstrap failed"));
+        assert!(mac::install(&dir, &l, None, &refuse).is_err());
+        assert!(!p.exists());
+
+        // A file of the same name that AgentWarden did not write stays.
+        std::fs::write(&p, "<plist><dict><key>Label</key><string>com.someone.else</string></dict></plist>").unwrap();
+        assert!(mac::uninstall(&dir, &unload).is_err());
+        assert!(p.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tmp(name: &str) -> Target {
         let base = std::env::temp_dir().join(format!("aw-autostart-{name}-{}", std::process::id()));

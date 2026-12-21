@@ -5,9 +5,9 @@
 use std::sync::Arc;
 use warden_core::platform::Isolator;
 
-// The macOS module's pure parts (profile text, LaunchAgent file, lsof parsing) also
-// build in test builds elsewhere, so their tests run on every OS.
-#[cfg(any(target_os = "macos", test))]
+// The macOS module's pure parts (profile text, LaunchAgent file, lsof parsing, socket
+// layout) build on every OS, so their tests run everywhere and the daemon's LaunchAgent
+// code is tested on every OS too; the backend itself is macOS only.
 pub mod macos;
 pub mod netstat;
 #[cfg(windows)]

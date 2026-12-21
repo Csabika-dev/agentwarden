@@ -2,7 +2,9 @@
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
 mod agents;
 mod api;
-#[cfg(not(windows))]
+// Windows: Setup.ps1 handles start at login; the module's tests still run there.
+#[cfg(any(not(windows), test))]
+#[cfg_attr(windows, allow(dead_code))]
 mod autostart;
 mod approvals;
 mod asks;
@@ -54,9 +56,29 @@ struct Args {
 }
 
 /// `--install-autostart` (with the --data and --port given before it) and
-/// `--uninstall-autostart`: a systemd user service, or an XDG autostart entry.
+/// `--uninstall-autostart`: on macOS a LaunchAgent; elsewhere a systemd user service, or an
+/// XDG autostart entry.
 #[cfg(not(windows))]
 fn autostart_cli(arg: &str, a: &Args) -> i32 {
+    #[cfg(target_os = "macos")]
+    let run = || -> anyhow::Result<String> {
+        use warden_platform::macos::launchd;
+        let home = guard::home();
+        anyhow::ensure!(home.is_absolute(), "HOME is not set");
+        let dir = launchd::default_dir(&home);
+        if arg == "--uninstall-autostart" {
+            return Ok(match autostart::mac::uninstall(&dir, &launchd::unload)? {
+                Some(p) => format!("Removed: {}", p.display()),
+                None => "AgentWarden was not set to start at login.".into(),
+            });
+        }
+        std::fs::create_dir_all(&a.data)?;
+        let data = std::fs::canonicalize(&a.data)?;
+        let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
+        let p = autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &launchd::load)?;
+        Ok(format!("AgentWarden starts when you log in ({}); launchd has been asked to start it now too.", p.display()))
+    };
+    #[cfg(not(target_os = "macos"))]
     let run = || -> anyhow::Result<String> {
         let t = autostart::Target::for_user()?;
         if arg == "--uninstall-autostart" {
