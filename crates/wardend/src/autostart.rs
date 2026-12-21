@@ -179,22 +179,97 @@ pub fn install(t: &Target, l: &Launch, systemctl: Systemctl) -> Result<Installed
     Ok(Installed::Xdg(desktop))
 }
 
-/// Removes both kinds (and disables the unit). Returns what was removed.
-pub fn uninstall(t: &Target, systemctl: Systemctl) -> Result<Vec<PathBuf>> {
-    let mut removed = vec![];
-    let unit = t.systemd_dir.join(UNIT);
-    if unit.exists() {
-        let _ = systemctl(&["disable", UNIT]);
-        std::fs::remove_file(&unit).with_context(|| format!("removing {}", unit.display()))?;
-        let _ = systemctl(&["daemon-reload"]);
-        removed.push(unit);
+/// The text between the double quotes that open `s`, where a backslash keeps the next
+/// character as it is; an unquoted word otherwise. `%%` and `$$` are one character each.
+fn first_word(s: &str) -> String {
+    let (quoted, s) = s.strip_prefix('"').map_or((false, s), |rest| (true, rest));
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '"' if quoted => break,
+            c if !quoted && c.is_whitespace() => break,
+            '\\' => out.extend(it.next()),
+            '%' | '$' => {
+                it.next_if_eq(&c);
+                out.push(c);
+            }
+            c => out.push(c),
+        }
     }
-    let desktop = t.xdg_dir.join(DESKTOP);
-    if desktop.exists() {
-        std::fs::remove_file(&desktop).with_context(|| format!("removing {}", desktop.display()))?;
-        removed.push(desktop);
+    out
+}
+
+/// The program an entry starts: a unit's ExecStart, a desktop entry's Exec, or the first of a
+/// LaunchAgent's ProgramArguments.
+fn program_of(entry: &str) -> Option<PathBuf> {
+    let line = |key: &str| entry.lines().find_map(|l| l.trim_start().strip_prefix(key));
+    let program = if let Some(l) = line("ExecStart=") {
+        first_word(l)
+    } else if let Some(l) = line("Exec=") {
+        // A desktop entry escapes twice: its own string escapes come off first.
+        first_word(&l.replace("\\\\", "\\"))
+    } else {
+        let args = entry.split_once("<key>ProgramArguments</key>")?.1;
+        let first = args.split_once("<string>")?.1.split_once("</string>")?.0;
+        first.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    };
+    (!program.is_empty()).then(|| program.into())
+}
+
+fn starts(entry: &Path) -> Option<PathBuf> {
+    program_of(&std::fs::read_to_string(entry).ok()?)
+}
+
+fn same_program(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The other copy of AgentWarden that `entry` starts. None: it starts `me`, or a program that
+/// is gone, or cannot be read, and is then this copy's to remove.
+pub fn other_copy(entry: &Path, me: &Path) -> Option<PathBuf> {
+    starts(entry).filter(|p| !same_program(p, me) && p.is_file())
+}
+
+/// The first of `entries` that starts `me` at login.
+pub fn entry_of(entries: &[PathBuf], me: &Path) -> Option<PathBuf> {
+    entries.iter().find(|e| starts(e).is_some_and(|p| same_program(&p, me))).cloned()
+}
+
+impl Target {
+    pub fn entries(&self) -> Vec<PathBuf> {
+        vec![self.systemd_dir.join(UNIT), self.xdg_dir.join(DESKTOP)]
     }
-    Ok(removed)
+}
+
+/// What `uninstall` did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    pub files: Vec<PathBuf>,
+    /// The other copies of AgentWarden whose entry was left alone.
+    pub others: Vec<PathBuf>,
+}
+
+/// Removes both kinds (and disables the unit), except an entry that starts another copy of
+/// AgentWarden than `me`.
+pub fn uninstall(t: &Target, me: &Path, systemctl: Systemctl) -> Result<Removed> {
+    let mut done = Removed::default();
+    for entry in t.entries().into_iter().filter(|e| e.exists()) {
+        if let Some(other) = other_copy(&entry, me) {
+            done.others.push(other);
+            continue;
+        }
+        let unit = entry.ends_with(UNIT);
+        if unit {
+            let _ = systemctl(&["disable", UNIT]);
+        }
+        std::fs::remove_file(&entry).with_context(|| format!("removing {}", entry.display()))?;
+        if unit {
+            let _ = systemctl(&["daemon-reload"]);
+        }
+        done.files.push(entry);
+    }
+    Ok(done)
 }
 
 /// macOS: a per-user LaunchAgent that starts the daemon when the person logs in and starts
@@ -262,21 +337,27 @@ pub mod mac {
         pub file: Option<PathBuf>,
         /// Whether a loaded login item was stopped.
         pub stopped: bool,
+        /// The other copy of AgentWarden the login item starts: nothing was done.
+        pub other: Option<PathBuf>,
     }
 
     /// Unloads and removes the LaunchAgent. The label is unloaded even when the file is
     /// gone already, so a job still loaded in launchd can always be removed. A file with
     /// that name that AgentWarden did not write is left alone (an error), and so is the job.
-    pub fn uninstall(dir: &Path, unload: &dyn Fn(&str) -> Result<bool>) -> Result<Removed> {
+    /// One that starts another copy of AgentWarden than `me` is left alone too.
+    pub fn uninstall(dir: &Path, me: &Path, unload: &dyn Fn(&str) -> Result<bool>) -> Result<Removed> {
         let path = launchd::plist_path(dir, LABEL);
         let present = std::fs::symlink_metadata(&path).is_ok();
         let is_link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
         if present && !is_link && !launchd::installed(dir, LABEL) {
             anyhow::bail!("{} was not written by AgentWarden; left unchanged", path.display());
         }
+        if let Some(other) = super::other_copy(&path, me).filter(|_| !is_link) {
+            return Ok(Removed { file: None, stopped: false, other: Some(other) });
+        }
         let stopped = unload(LABEL)?;
         let file = launchd::uninstall(dir, LABEL)?.then_some(path);
-        Ok(Removed { file, stopped })
+        Ok(Removed { file, stopped, other: None })
     }
 }
 
@@ -321,14 +402,14 @@ mod tests {
         assert!(*loaded.borrow());
         assert_eq!(calls.borrow().iter().rev().take(2).cloned().collect::<Vec<_>>(), [format!("load {}", p.display()), "unload dev.agentwarden.daemon".to_string()]);
 
-        let removed = mac::uninstall(&dir, &unload).unwrap();
-        assert_eq!(removed, mac::Removed { file: Some(p.clone()), stopped: true });
+        let removed = mac::uninstall(&dir, &l.exe, &unload).unwrap();
+        assert_eq!(removed, mac::Removed { file: Some(p.clone()), stopped: true, other: None });
         assert!(!p.exists() && !*loaded.borrow());
-        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), mac::Removed { file: None, stopped: false }, "nothing left to remove");
+        assert_eq!(mac::uninstall(&dir, &l.exe, &unload).unwrap(), mac::Removed { file: None, stopped: false, other: None }, "nothing left to remove");
 
         // The file is gone but launchd still has the job: uninstall still stops it.
         *loaded.borrow_mut() = true;
-        assert_eq!(mac::uninstall(&dir, &unload).unwrap(), mac::Removed { file: None, stopped: true });
+        assert_eq!(mac::uninstall(&dir, &l.exe, &unload).unwrap(), mac::Removed { file: None, stopped: true, other: None });
         assert!(!*loaded.borrow());
 
         // launchd refusing the file: nothing is left behind.
@@ -340,7 +421,7 @@ mod tests {
         // A file of the same name that AgentWarden did not write stays, and so does the job.
         std::fs::write(&p, "<plist><dict><key>Label</key><string>com.someone.else</string></dict></plist>").unwrap();
         *loaded.borrow_mut() = true;
-        assert!(mac::uninstall(&dir, &unload).is_err());
+        assert!(mac::uninstall(&dir, &l.exe, &unload).is_err());
         assert!(p.exists() && *loaded.borrow());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -405,6 +486,55 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_says_which_program_it_starts() {
+        for exe in ["/opt/a b/wardend", "/home/me/100% $HOME `x` \"q\" \\ & <i> 'j'/wardend"] {
+            let l = Launch { exe: PathBuf::from(exe), args: vec!["--data".into(), "/d".into()] };
+            for text in [unit_text(&l), desktop_text(&l), warden_platform::macos::launchd::plist(&mac::agent(&l, None)).unwrap()] {
+                assert_eq!(program_of(&text), Some(PathBuf::from(exe)), "{text}");
+            }
+        }
+        assert_eq!(program_of("[Service]\nExecStart=/usr/bin/wardend --data /d\n"), Some(PathBuf::from("/usr/bin/wardend")), "written by hand");
+        assert_eq!(program_of("[Desktop Entry]\nName=x\n"), None);
+    }
+
+    #[test]
+    fn another_copys_start_at_login_is_left_alone() {
+        let t = tmp("two");
+        let base = t.xdg_dir.parent().unwrap().to_path_buf();
+        let copy = |c: &str| {
+            std::fs::create_dir_all(base.join(c)).unwrap();
+            let exe = base.join(c).join("wardend");
+            std::fs::write(&exe, "").unwrap();
+            exe
+        };
+        let (a, b) = (copy("a"), copy("b"));
+        let run = |_: &[&str]| true;
+        let none = |_: &[&str]| false;
+        let of = |exe: &Path| Launch { exe: exe.to_path_buf(), args: vec![] };
+        for systemctl in [&run as Systemctl, &none] {
+            install(&t, &of(&b), systemctl).unwrap();
+            assert_eq!((entry_of(&t.entries(), &a), entry_of(&t.entries(), &b).is_some()), (None, true));
+            assert_eq!(uninstall(&t, &a, systemctl).unwrap(), Removed { files: vec![], others: vec![b.clone()] });
+            assert_eq!(uninstall(&t, &b, systemctl).unwrap().files.len(), 1);
+        }
+        // A copy that is gone starts nothing: its entry goes.
+        install(&t, &of(&base.join("gone").join("wardend")), &none).unwrap();
+        assert_eq!(uninstall(&t, &a, &none).unwrap().files.len(), 1);
+
+        // macOS (launchd takes only absolute paths that start with /): the job of the other copy
+        // is not stopped either.
+        let dir = base.join("agents");
+        let plist = mac::agent(&of(Path::new("/other")), None);
+        let p = warden_platform::macos::launchd::install(&dir, &plist).unwrap();
+        std::fs::write(&p, std::fs::read_to_string(&p).unwrap().replace("/other", &b.display().to_string())).unwrap();
+        let unload = |_: &str| -> Result<bool> { panic!("the other copy's job was stopped") };
+        assert_eq!(mac::uninstall(&dir, &a, &unload).unwrap(), mac::Removed { file: None, stopped: false, other: Some(b.clone()) });
+        assert!(p.exists());
+        assert!(mac::uninstall(&dir, &b, &|_| Ok(true)).unwrap().file.is_some() && !p.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn systemd_when_it_answers_and_only_one_kind_at_a_time() {
         let t = tmp("sd");
         let calls = RefCell::new(vec![]);
@@ -419,8 +549,8 @@ mod tests {
         assert_eq!(r, Installed::Systemd(t.systemd_dir.join(UNIT)));
         assert!(!t.xdg_dir.join(DESKTOP).exists());
         assert!(calls.borrow().iter().any(|c| c == "enable agentwarden.service"));
-        let removed = uninstall(&t, &ok).unwrap();
-        assert_eq!(removed, vec![t.systemd_dir.join(UNIT)]);
+        let removed = uninstall(&t, &launch().exe, &ok).unwrap();
+        assert_eq!(removed.files, [t.systemd_dir.join(UNIT)]);
         assert!(calls.borrow().iter().any(|c| c == "disable agentwarden.service"));
         let _ = std::fs::remove_dir_all(t.systemd_dir.parent().unwrap().parent().unwrap());
     }
@@ -432,8 +562,8 @@ mod tests {
         let r = install(&t, &launch(), &no).unwrap();
         assert_eq!(r, Installed::Xdg(t.xdg_dir.join(DESKTOP)));
         assert!(!t.systemd_dir.join(UNIT).exists());
-        assert_eq!(uninstall(&t, &no).unwrap(), vec![t.xdg_dir.join(DESKTOP)]);
-        assert!(uninstall(&t, &no).unwrap().is_empty(), "nothing left to remove");
+        assert_eq!(uninstall(&t, &launch().exe, &no).unwrap().files, [t.xdg_dir.join(DESKTOP)]);
+        assert_eq!(uninstall(&t, &launch().exe, &no).unwrap(), Removed::default(), "nothing left to remove");
         let _ = std::fs::remove_dir_all(t.xdg_dir.parent().unwrap());
     }
 }
