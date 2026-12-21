@@ -93,7 +93,7 @@ While lockdown is on:
 - **Every decision a sandbox asks for is "no"**: the agent's own tool calls (its hook) and the
   calls of its MCP tools, also in a sandbox that a security test started.
 - **The dashboard** can only do what makes things safer. Allowed: every `GET`,
-  `POST /api/lockdown/start`, `POST /api/lockdown/end`, pausing or stopping a sandbox, answering
+  `POST /api/lockdown/start`, `POST /api/lockdown/end`, `POST /api/dashboard/link` (signs a browser in), pausing or stopping a sandbox, answering
   a question (the sandbox is cut off, so the answer is "no" whatever is clicked), marking alerts
   as seen, undoing a Guard mode session's changes (`POST /api/guard/sessions/{key}/restore`;
   a change already put back is skipped with "lockdown is on", since undoing it would bring

@@ -147,7 +147,7 @@ user of the Mac can change, and files of other users, are reported and left unch
   written but launchd is not asked to start a second copy now, and the command says so. If launchd
   refuses the file, it is removed again and the command fails. `wardend --uninstall-autostart`
   unloads the login item, even when its file is already gone, and removes the file. It
-  never removes a file of that name that AgentWarden did not write
+  never removes a file of that name that AgentWarden did not write, or one that starts another copy of it
   (`crates/wardend/src/autostart.rs`, `crates/warden-platform/src/macos/launchd.rs`). `./setup.sh
   --autostart` does this for you; there is no tray on macOS.
 - **Folders that can never be granted** (and so never be a Claude Code project): `/`, `/System`,
@@ -170,6 +170,14 @@ user of the Mac can change, and files of other users, are reported and left unch
   or hold the daemon.
 - **File changes**: the daemon's file watcher uses FSEvents on macOS. FSEvents may report several
   quick changes to one file as one.
+
+## When AgentWarden ends
+
+macOS has no counterpart to a Windows job or a Linux process namespace: nothing in the system ends a sandbox's
+processes together with `wardend`. So `wardend` ends every running agent itself, with a record, when it is asked
+to stop (Ctrl+C, `setup.sh`, launchd). If it crashes or is killed, an agent can go on running. Seatbelt still
+holds it to its profile, but nothing watches, pauses or limits it any more, and AgentWarden does not find it again
+after a restart.
 
 ## Not on macOS in this build
 

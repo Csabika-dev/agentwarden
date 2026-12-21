@@ -190,7 +190,8 @@ pub fn runs_again(app: &AppRef, sb: &Sandbox) -> bool {
 /// Whether a request of the signed-in person is refused because lockdown is on. Looking is
 /// always fine (every GET). Changing something is fine only where it makes things safer or
 /// ends the lockdown: the lockdown routes, pausing or stopping a sandbox, answering a
-/// question (the answer is "no" whatever was clicked), marking alerts as seen, undoing what
+/// question (the answer is "no" whatever was clicked), marking alerts as seen, opening the
+/// dashboard in a browser, undoing what
 /// an AI tool changed (Guard mode's restore puts files back and saves the present version
 /// first; while lockdown is on it refuses to undo an undo, which would bring back the AI
 /// tool's version), and removing protection from a tool, so that a tool the person needs is never
@@ -202,7 +203,7 @@ pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
     let one = |part: &str| !part.is_empty() && !part.contains('/');
     let verb_of = |prefix: &str| path.strip_prefix(prefix).and_then(|rest| rest.split_once('/')).filter(|(id, _)| one(id)).map(|(_, verb)| verb);
     let fine = method == Method::POST
-        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen")
+        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen" | "/api/dashboard/link")
             || path.strip_prefix("/api/approvals/").is_some_and(one)
             || matches!(verb_of("/api/sandboxes/"), Some("pause" | "terminate"))
             || verb_of("/api/integrations/") == Some("unprotect")

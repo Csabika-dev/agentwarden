@@ -39,6 +39,7 @@ mod gateway;
 mod proxy;
 mod sandbox;
 mod services;
+mod signin;
 mod taskplan;
 mod state;
 #[cfg(test)]
@@ -59,19 +60,30 @@ struct Args {
     open: bool,
 }
 
-/// `--install-autostart` (with the --data and --port given before it) and
-/// `--uninstall-autostart`: on macOS a LaunchAgent; elsewhere a systemd user service, or an
+/// `--install-autostart` (with the --data and --port given before it), `--uninstall-autostart`
+/// and `--autostart-entry` (prints the file that starts this copy at login, if any): on macOS a LaunchAgent; elsewhere a systemd user service, or an
 /// XDG autostart entry.
 #[cfg(not(windows))]
 fn autostart_cli(arg: &str, a: &Args) -> i32 {
+    let left = |others: &[PathBuf]| others.iter().map(|p| format!("Start at login was left as it is: it starts another copy of AgentWarden ({}).", p.display())).collect::<Vec<_>>();
+    // Before an install: the copy that this one replaces at login.
+    let replaced = |entries: &[PathBuf], me: &std::path::Path| entries.iter().find_map(|e| autostart::other_copy(e, me)).map(|p| format!("\nIt started another copy of AgentWarden before ({}), which now starts only by hand.", p.display())).unwrap_or_default();
     #[cfg(target_os = "macos")]
     let run = || -> anyhow::Result<String> {
         use warden_platform::macos::launchd;
         let home = guard::home();
         anyhow::ensure!(home.is_absolute(), "HOME is not set");
         let dir = launchd::default_dir(&home);
+        let me = std::env::current_exe()?;
+        let entries = [launchd::plist_path(&dir, autostart::mac::LABEL)];
+        if arg == "--autostart-entry" {
+            return Ok(autostart::entry_of(&entries, &me).map(|p| p.display().to_string()).unwrap_or_default());
+        }
         if arg == "--uninstall-autostart" {
-            let r = autostart::mac::uninstall(&dir, &launchd::unload)?;
+            let r = autostart::mac::uninstall(&dir, &me, &launchd::unload)?;
+            if let Some(other) = r.other {
+                return Ok(left(&[other]).concat());
+            }
             return Ok(match (r.file, r.stopped) {
                 (Some(p), _) => format!("Removed: {}", p.display()),
                 (None, true) => "The login item was still loaded in launchd; it has been stopped and removed.".into(),
@@ -93,33 +105,45 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
             })
         };
         let ld = autostart::mac::Launchd { load: &launchd::load, unload: &launchd::unload, busy: &busy };
-        Ok(match autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &ld)? {
+        let before = replaced(&entries, &me);
+        let done = match autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &ld)? {
             autostart::mac::Installed::Started(p) => format!("AgentWarden starts when you log in ({}); launchd has started it now too.", p.display()),
             autostart::mac::Installed::AtNextLogin(p) => format!(
                 "AgentWarden starts when you log in ({}). A daemon is already running (data folder {} or port {port}), so launchd was not asked to start a second one now.",
                 p.display(),
                 data.display()
             ),
-        })
+        };
+        Ok(done + &before)
     };
     #[cfg(not(target_os = "macos"))]
     let run = || -> anyhow::Result<String> {
         let t = autostart::Target::for_user()?;
+        let me = std::env::current_exe()?;
+        if arg == "--autostart-entry" {
+            return Ok(autostart::entry_of(&t.entries(), &me).map(|p| p.display().to_string()).unwrap_or_default());
+        }
         if arg == "--uninstall-autostart" {
-            let removed = autostart::uninstall(&t, &autostart::real_systemctl)?;
-            return Ok(if removed.is_empty() { "AgentWarden was not set to start at login.".into() } else { format!("Removed: {}", removed.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")) });
+            let done = autostart::uninstall(&t, &me, &autostart::real_systemctl)?;
+            let mut lines: Vec<String> = done.files.iter().map(|p| format!("Removed: {}", p.display())).collect();
+            lines.extend(left(&done.others));
+            return Ok(if lines.is_empty() { "AgentWarden was not set to start at login.".into() } else { lines.join("\n") });
         }
         std::fs::create_dir_all(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
         let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
-        Ok(match autostart::install(&t, &l, &autostart::real_systemctl)? {
+        let before = replaced(&t.entries(), &me);
+        let done = match autostart::install(&t, &l, &autostart::real_systemctl)? {
             autostart::Installed::Systemd(p) => format!("AgentWarden starts at login as a systemd user service ({}). Start it now with: systemctl --user start {}", p.display(), autostart::UNIT),
             autostart::Installed::Xdg(p) => format!("AgentWarden starts when your desktop session starts ({}).", p.display()),
-        })
+        };
+        Ok(done + &before)
     };
     match run() {
         Ok(m) => {
-            println!("{m}");
+            if !m.is_empty() {
+                println!("{m}");
+            }
             0
         }
         Err(e) => {
@@ -141,11 +165,12 @@ fn parse_args() -> Args {
             "--no-analyzer" => a.analyzer = false,
             "--open" => a.open = true,
             #[cfg(not(windows))]
-            "--install-autostart" | "--uninstall-autostart" => std::process::exit(autostart_cli(&arg, &a)),
+            "--install-autostart" | "--uninstall-autostart" | "--autostart-entry" => std::process::exit(autostart_cli(&arg, &a)),
             "-h" | "--help" => {
                 println!("wardend [--data DIR] [--port 7878] [--agent-dir DIR] [--no-analyzer] [--open]");
                 #[cfg(not(windows))]
                 println!("wardend [--data DIR] [--port 7878] --install-autostart | --uninstall-autostart   (start at login, this user only)");
+                println!("wardend --autostart-entry   (prints the file that starts this copy at login, if there is one)");
                 std::process::exit(0);
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -174,25 +199,20 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
 }
 
 /// Ctrl+C or, on Linux and macOS, SIGTERM: what setup.sh, systemd and launchd stop it with.
-async fn asked_to_stop() {
+/// True for SIGTERM: nobody watches this process then, so it has to end by itself.
+async fn asked_to_stop() -> bool {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
         if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => return,
-                _ = term.recv() => {}
-            }
-            // An open dashboard page holds its connection, and nobody watches this process:
-            // it ends by itself soon after what a clean stop writes is written.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(5));
-                std::process::exit(0);
-            });
-            return;
+            return tokio::select! {
+                _ = tokio::signal::ctrl_c() => false,
+                _ = term.recv() => true,
+            };
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+    false
 }
 
 #[tokio::main]
@@ -302,6 +322,9 @@ async fn main() -> anyhow::Result<()> {
     if args.open {
         #[cfg(windows)]
         let _ = std::process::Command::new("cmd").args(["/c", "start", "", &dash]).spawn();
+        // Other users can read a program's arguments: a code that signs in once, not the token.
+        #[cfg(not(windows))]
+        let dash = signin::new_code(&app).map(|c| format!("{url}/auth?c={c}"))?;
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(&dash).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         #[cfg(target_os = "macos")]
@@ -310,11 +333,23 @@ async fn main() -> anyhow::Result<()> {
     let app2 = app.clone();
     axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {
-            asked_to_stop().await;
+            let ends_alone = asked_to_stop().await;
+            // The agents first: on macOS nothing else ends them, and launchd gives this process
+            // only a few seconds.
+            let app3 = app2.clone();
+            let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app3, "AgentWarden stopped"));
+            let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
             app2.record(Draft::new("control", "daemon.stop", "daemon"));
             netwatch::save_now();
             crate::agents::unmap_all_drives();
             app2.audit.anchor_now("shutdown");
+            if ends_alone {
+                // An open dashboard page holds its connection for as long as it is open.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(5));
+                    std::process::exit(0);
+                });
+            }
         })
         .await?;
     if let Some(c) = analyzer.as_mut() {

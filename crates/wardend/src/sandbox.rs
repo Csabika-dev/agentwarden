@@ -351,6 +351,9 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     if crate::lockdown::is_on(app) {
         bail!("Lockdown is on: no agent can be started until you end it");
     }
+    if app.stopping.load(Ordering::SeqCst) {
+        bail!("AgentWarden is stopping: no agent can be started");
+    }
     if sb.running_agent().map(|a| a.alive()).unwrap_or(false) {
         bail!("the agent is already running");
     }
@@ -459,6 +462,11 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         }
         bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
     }
+    // The same for a daemon that began to stop meanwhile (see `stop_all_agents`).
+    if app.stopping.load(Ordering::SeqCst) {
+        let _ = terminate(app, sb, "AgentWarden was stopping while this agent was starting", "daemon");
+        bail!("AgentWarden is stopping: the agent was stopped again");
+    }
     // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
     let mut logged = serde_json::Value::String(cmdline);
     crate::gateway::redact(&mut logged, &mut Default::default());
@@ -552,6 +560,25 @@ pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Res
     sb.set_status("stopped");
     app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).severity(if by == "analyzer" { Severity::Critical } else { Severity::Info }).details(json!({ "reason": reason })));
     Ok(())
+}
+
+/// Stops every running agent, each with a record, because the daemon is about to end. On macOS
+/// nothing else would: the system keeps no list of a sandbox's processes that ends with the
+/// daemon, as a Windows job or the Linux helper does, so an agent would go on unwatched. From
+/// here on no agent starts. Returns how many could not be stopped.
+pub fn stop_all_agents(app: &AppRef, reason: &str) -> usize {
+    app.stopping.store(true, Ordering::SeqCst);
+    let running: Vec<Arc<Sandbox>> = app.sandboxes.read().unwrap().values().filter(|sb| sb.running_agent().is_some_and(|a| a.alive())).cloned().collect();
+    // All at once: whoever stops the daemon does not wait long for it.
+    let failed = std::thread::scope(|s| {
+        let each: Vec<_> = running.iter().map(|sb| s.spawn(move || terminate(app, sb, reason, "daemon").map_err(|e| (sb, e)))).collect();
+        each.into_iter().filter_map(|t| t.join().ok()?.err()).collect::<Vec<_>>()
+    });
+    for (sb, e) in &failed {
+        app.record(Draft::new("control", "sandbox.terminate", "daemon").sandbox(&sb.id).result("error").severity(Severity::Critical)
+            .details(json!({ "reason": format!("{reason}, but the agent could not be stopped; it may still be running"), "error": format!("{e:#}") })));
+    }
+    failed.len()
 }
 
 pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
@@ -1589,6 +1616,58 @@ mod tests {
         assert!(leftovers(&ws).is_empty(), "{:?}", leftovers(&ws));
         *sb.agent.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An agent that runs until it is terminated.
+    struct Busy(std::sync::atomic::AtomicBool);
+    impl RunningAgent for Busy {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn pause(&self) -> Result<()> {
+            Ok(())
+        }
+        fn resume(&self) -> Result<()> {
+            Ok(())
+        }
+        fn terminate(&self) -> Result<()> {
+            self.0.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn stats(&self) -> warden_core::platform::Stats {
+            Default::default()
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_ends_stops_its_agents_first_and_starts_no_more() {
+        use crate::approvals::testutil;
+        let app = testutil::app("stop-all");
+        let ended = |app: &AppRef| app.audit.query(&warden_core::audit::Filter { category: Some("control".into()), ..Default::default() }).into_iter().filter(|e| e.action == "sandbox.terminate").collect::<Vec<_>>();
+        let agents: Vec<_> = ["stopall001", "stopall002"].into_iter().map(|id| {
+            let sb = testutil::sandbox(&app, id, Default::default());
+            let agent = Arc::new(Busy(std::sync::atomic::AtomicBool::new(true)));
+            *sb.agent.lock().unwrap() = Some(agent.clone());
+            sb.set_status("running");
+            (sb, agent)
+        }).collect();
+        let stuck = testutil::sandbox(&app, "stopall003", Default::default());
+        *stuck.agent.lock().unwrap() = Some(Arc::new(StuckAgent));
+        testutil::sandbox(&app, "stopall004", Default::default()); // nothing runs in this one
+
+        assert_eq!(stop_all_agents(&app, "AgentWarden stopped"), 1);
+        for (sb, agent) in &agents {
+            assert!(!agent.alive() && sb.status() == "stopped", "{}", sb.id);
+        }
+        let mut log: Vec<_> = ended(&app).into_iter().map(|e| (e.sandbox_id.unwrap(), e.result)).collect();
+        log.sort();
+        assert_eq!(log, [("stopall001", "ok"), ("stopall002", "ok"), ("stopall003", "error")].map(|(a, b)| (a.to_string(), b.to_string())));
+        let err = start(&app, &agents[0].0, None).unwrap_err();
+        assert!(format!("{err:#}").contains("AgentWarden is stopping"), "{err:#}");
+        *stuck.agent.lock().unwrap() = None;
     }
 
     #[cfg(windows)]

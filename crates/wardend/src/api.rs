@@ -64,7 +64,7 @@ pub struct Caller {
 const SESSION_COOKIE: &str = "warden_session";
 
 /// Constant-time comparison (the length of our tokens is public: 64 hex chars).
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -262,6 +262,7 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::runlater::routes())
         .merge(crate::publish::routes())
         .merge(crate::auditcheck::routes())
+        .merge(crate::signin::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -290,13 +291,19 @@ async fn index(State(app): State<AppRef>, h: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct AuthQ {
     t: Option<String>,
+    c: Option<String>,
 }
 
 /// `GET /auth?t=<api token>`: exchanges the token from the startup link for an
 /// HttpOnly, SameSite=Strict session cookie, then redirects to the dashboard.
+/// `GET /auth?c=<code>` does the same once for a code of `crate::signin`.
 async fn auth(State(app): State<AppRef>, Query(q): Query<AuthQ>) -> Response {
-    let tok = q.t.unwrap_or_default();
-    if !ct_eq(tok.as_bytes(), app.tokens.user.as_bytes()) {
+    let signed_in = match (q.t, q.c) {
+        (Some(tok), _) => ct_eq(tok.as_bytes(), app.tokens.user.as_bytes()),
+        (None, Some(code)) => crate::signin::take(&app, &code),
+        (None, None) => false,
+    };
+    if !signed_in {
         return no_session_page();
     }
     (
