@@ -203,7 +203,7 @@ pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
     let one = |part: &str| !part.is_empty() && !part.contains('/');
     let verb_of = |prefix: &str| path.strip_prefix(prefix).and_then(|rest| rest.split_once('/')).filter(|(id, _)| one(id)).map(|(_, verb)| verb);
     let fine = method == Method::POST
-        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen" | "/api/dashboard/link")
+        && (matches!(path, "/api/lockdown/start" | "/api/lockdown/end" | "/api/guard/seen" | "/api/dashboard/link" | "/api/auditcheck/check")
             || path.strip_prefix("/api/approvals/").is_some_and(one)
             || matches!(verb_of("/api/sandboxes/"), Some("pause" | "terminate"))
             || verb_of("/api/integrations/") == Some("unprotect")

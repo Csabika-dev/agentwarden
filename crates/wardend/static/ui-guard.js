@@ -382,6 +382,7 @@ function toolsSection() {
 
 /** Cards of other parts that only appear when there is something to look at or decide. */
 const NOTICES = [
+  ['auditcheck', () => AW.auditcheck && AW.auditcheck.card()],
   ['chain', () => AW.chain && AW.chain.card()],
   ['netwatch', () => AW.netwatch && AW.netwatch.card()],
   ['memory', () => AW.memory && AW.memory.card()],
@@ -476,6 +477,7 @@ async function loadOpen() {
   const get = async (rest, ok, failed) => { try { ok(await api('GET', sessionUrl(o.key, rest))); } catch (err) { failed(err.status === 404 ? 'AgentWarden no longer has this session.' : err.message); } };
   await Promise.all([
     get('', d => { o.data = d; o.error = null; }, e => { o.error = e; }),
+    get('/runs-later', d => { o.later = d; }, () => { o.later = null; }),
     get('/changes', d => { o.changes = Array.isArray(d) ? d : []; o.filesError = null; }, e => { o.filesError = e; }),
   ]);
 }
@@ -794,7 +796,7 @@ const view = {
       el.append(h('div', { class: 'gd' },
         h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost gd-back', onclick: closeSession }, icon('chevron'), 'Back to Protection')),
         h('h1', { id: 'gd-h', tabindex: '-1' }),
-        slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-files'), slotDiv('gd-o-actions')));
+        slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-later'), slotDiv('gd-o-files'), slotDiv('gd-o-actions')));
       return;
     }
     toolsEl = null;
@@ -814,6 +816,8 @@ const view = {
       const s = o.data || (G.sessions.data || []).find(x => x.key === o.key);
       $('#gd-h', el).textContent = s && s.tool ? sessionName(s) : 'Session';
       slot(el, 'gd-o-head', sessionHead(o));
+      // Files that something runs by itself later (ui-runlater.js).
+      slot(el, 'gd-o-later', AW.runlater && o.later ? AW.runlater.sessionCard(o.later, s && s.cwd, x => undoButton(o, x, 'gd-later-' + x.n)) : null);
       slot(el, 'gd-o-files', o.data || o.changes ? filesCard(o) : null);
       slot(el, 'gd-o-actions', o.data ? actionsCard(o) : o.error ? null : h('p', { class: 'muted' }, 'Loading…'));
       return;

@@ -316,21 +316,26 @@ fn on_disk(action: &Action) -> Action {
 
 /// The same action for looking at and copying what it changes: its folder and files named as
 /// they are on disk like in [`on_disk`], but a link the action names stays that link (a
-/// deleted link is not a deleted file).
+/// deleted link is not a deleted file). A file that is written keeps the name the tool gave:
+/// what runs later goes by that name too, and the copy finds the file's name on disk itself.
 pub(super) fn in_place(action: &Action) -> Action {
-    let real = |paths: &[String]| -> Vec<String> {
+    let full = |paths: &[String], real: bool| -> Vec<String> {
         paths.iter().map(|p| {
             let path = match &action.cwd {
                 Some(cwd) if !p.starts_with('~') => cwd.join(p),
                 _ => std::path::PathBuf::from(p),
             };
-            if path.is_absolute() { super::backup::pretty(&path).to_string_lossy().into_owned() } else { p.clone() }
+            match path.is_absolute() {
+                true if real => super::backup::pretty(&path).to_string_lossy().into_owned(),
+                true => path.to_string_lossy().into_owned(),
+                false => p.clone(),
+            }
         })
         .collect()
     };
     let kind = match &action.kind {
-        ActionKind::Write { paths } => ActionKind::Write { paths: real(paths) },
-        ActionKind::Delete { paths } => ActionKind::Delete { paths: real(paths) },
+        ActionKind::Write { paths } => ActionKind::Write { paths: full(paths, false) },
+        ActionKind::Delete { paths } => ActionKind::Delete { paths: full(paths, true) },
         other => other.clone(),
     };
     Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
@@ -612,7 +617,7 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
-    let combined = super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet));
+    let combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
     let rule = mine.rule.max(combined.rule);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = combined.advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);
