@@ -245,6 +245,12 @@ async fn answer(app: AppRef, number: u64, key: String, model: String, task: Stri
     let result = ai.ask(&key, number, &model, &task).await;
     let had_error = ai.shared.lock().unwrap().last_error.clone();
     let changed = ai.finish(&key, number, &result);
+    // The answer may narrow this request's permission plan (never widen it).
+    if let Ok(Some(plan)) = &result {
+        if let Some(kind) = plan.kind() {
+            crate::taskplan::local_ai_answered(&app, &key, &task, kind, &plan.needs());
+        }
+    }
     let base = json!({ "session": key, "model": model, "ms": started.elapsed().as_millis() as u64 });
     match (&result, changed) {
         (Ok(_), Some(e)) => {

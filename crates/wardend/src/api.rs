@@ -629,6 +629,7 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "runlater.js" => include_str!("../static/ui-runlater.js"),
         "publish.js" => include_str!("../static/ui-publish.js"),
         "auditcheck.js" => include_str!("../static/ui-auditcheck.js"),
+        "plan.js" => include_str!("../static/ui-plan.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()

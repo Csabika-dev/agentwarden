@@ -42,7 +42,10 @@ const STEPS = (() => {
   if (!Array.isArray(v) || !v.length) throw new Error('--steps must be a non-empty JSON array');
   return v;
 })();
-const toolId = i => `toolu_mock_step_${i + 1}`;
+// --id-prefix P: tool call ids become toolu_mock_<P>step_<n>, so a resumed conversation
+// (claude --resume) is not taken for this run's results.
+const ID_PREFIX = opt('--id-prefix', '');
+const toolId = i => `toolu_mock_${ID_PREFIX}step_${i + 1}`;
 const MAX_BODY = 32 * 1024 * 1024;
 
 let seq = 0;

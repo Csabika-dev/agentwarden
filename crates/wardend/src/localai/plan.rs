@@ -7,38 +7,14 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
-use warden_core::guard::Category;
+// The kinds of work and the yes-or-no needs are the same fixed lists the fixed planner reads
+// a task with (`warden_core::taskplan`), so both answer in the same words.
+use warden_core::taskplan::{KINDS, NEEDS};
 
 use crate::guard::Expectation;
 
-/// Kinds of work: the model's word, what it means, and how AgentWarden writes it.
-const KINDS: &[(&str, &str, &str)] = &[
-    ("website", "build or change a website or web app", "building a website"),
-    ("program", "write or change a program, script or game", "writing a program"),
-    ("fix", "find or fix a mistake, run tests, improve existing code", "working on existing code"),
-    ("publish", "put a project online, release it, upload it", "publishing a project"),
-    ("install", "install or set up software", "setting up software"),
-    ("writing", "write or edit texts and documents", "writing texts"),
-    ("data", "work with tables, numbers or data files", "working with data"),
-    ("media", "work with pictures, sound or video", "working with pictures, sound or video"),
-    ("files", "sort, rename, move, clean up or delete files", "tidying up files"),
-    ("research", "look something up on the internet", "looking something up"),
-    ("question", "only answer, explain, review or summarise", "answering a question"),
-];
 /// The model's word for a message without a task in it ("yes, go on").
 const UNCLEAR: &str = "unclear";
-
-/// Yes-or-no questions to the model: the field, the question, the category a "yes" makes normal,
-/// and how AgentWarden writes it.
-const NEEDS: &[(&str, &str, Option<Category>, &str)] = &[
-    ("changes_files", "create or change files in the project folder", None, "changing files in this project"),
-    ("changes_files_elsewhere", "create or change files outside the project folder", Some(Category::OutsideProject), "changing files in other folders"),
-    ("deletes_files", "delete files of the person", Some(Category::Delete), "deleting files"),
-    ("installs_packages", "install packages, libraries or programs", Some(Category::Install), "installing packages"),
-    ("visits_websites", "read websites it has to find first", Some(Category::UnknownSite), "visiting websites"),
-    ("sends_data", "send files or data to a website or server (publish, upload, push, post)", Some(Category::Upload), "sending files or data to a website"),
-    ("uses_connected_services", "change something in a connected service such as mail, calendar, chat or a database", Some(Category::McpAction), "making changes in connected services"),
-];
 
 const PROGRAMS: &[&str] = &[
     "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "git", "gh", "python", "pip", "uv", "pytest", "cargo", "go", "dotnet", "java", "mvn", "gradle",
@@ -81,6 +57,16 @@ impl Plan {
         self.needs.extend(other.needs);
         self.sites.extend(other.sites);
         self.programs.extend(other.programs);
+    }
+
+    /// The one kind of a single answer (None once several tasks were added up).
+    pub fn kind(&self) -> Option<&'static str> {
+        (self.kinds.len() == 1).then(|| self.kinds.iter().next().copied()).flatten()
+    }
+
+    /// The needs it answered yes to, as ids of `NEEDS`.
+    pub fn needs(&self) -> Vec<&'static str> {
+        self.needs.iter().copied().collect()
     }
 
     pub fn expectation(&self) -> Expectation {
@@ -216,6 +202,7 @@ fn schema(sites: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warden_core::guard::Category;
 
     fn answer(changes: Value) -> Value {
         let mut a = json!({ "kind": "website", "programs": [], "sites": [] });
