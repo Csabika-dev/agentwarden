@@ -338,9 +338,8 @@ fn hostile_text_is_only_text() {
     for t in ["", "sk-", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY----------END ", "token=", "é=é", "://:@", "\u{1F511}key: \u{1F511}\u{1F511}\u{1F511}\u{1F511}"] {
         assert!(scan(t).is_empty(), "{t:?}");
     }
-    // Many keys: a fixed number is reported.
     let many: String = (0..500).map(|i| format!("gh{}_{}\n", "p", rnd(B62, 36, 5000 + i))).collect();
-    assert_eq!(scan(&many).len(), MAX_FOUND);
+    assert_eq!(scan(&many).len(), 500, "none is left out");
     assert!(!mask(&many).contains(concat!("gh", "p_")), "but every one is replaced");
 }
 
@@ -355,4 +354,220 @@ fn a_big_text_is_quick() {
     let ms = t.elapsed().as_millis();
     assert!(ms < if cfg!(debug_assertions) { 20_000 } else { 1_000 }, "{ms} ms");
     eprintln!("2 MB in {ms} ms");
+}
+
+const BEGIN_KEY: &str = "-----BEGIN PRIVATE KEY-----";
+const END_KEY: &str = "-----END PRIVATE KEY-----";
+
+/// What the detector says of `text` with one private key (`key`) somewhere in it.
+fn only_this_key(what: &str, text: &str, key: &str) {
+    let found = scan(text);
+    assert_eq!(found.iter().map(|f| f.kind.id).collect::<Vec<_>>(), ["private_key"], "{what}");
+    assert!(found[0].value(text) == key, "{what}: from {} to {}, expected from {}", found[0].start, found[0].end, text.find(key).unwrap());
+    // Neither the audit log nor what is shown keeps a line of it.
+    for kept in [mask(text), mask_all(text).unwrap_or_default()] {
+        assert!(key.lines().skip(1).filter(|l| l.len() > 40).all(|l| !kept.contains(l)), "{what}: a line of the key is kept");
+    }
+}
+
+/// A marker without a key of its own never hides the key that comes after it.
+#[test]
+fn a_key_after_another_marker_is_found() {
+    for seed in [200, 230, 260] {
+        let key = pem("PRIVATE KEY", seed);
+        let protected = pem("ENCRYPTED PRIVATE KEY", seed + 600);
+        let old_protected = format!("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,{}\n\n{}", rnd(HEX, 32, seed), rnd(B64, 64, seed + 700));
+        for (what, text) in [
+            ("code that looks for the marker", format!("if (!pem.startsWith(\"{BEGIN_KEY}\")) throw new Error(...args); const KEY = `{key}`;\n")),
+            ("a placeholder in a manual", format!("Put it here:\n{BEGIN_KEY}\n...\n\nLike this:\n{key}\n")),
+            ("a placeholder with its end", format!("{BEGIN_KEY}\n...\n{END_KEY}\n{key}\n")),
+            ("a protected key that is cut off", format!("{}\n{key}\n", protected.lines().take(4).collect::<Vec<_>>().join("\n"))),
+            ("an older protected key that is cut off", format!("{old_protected}\n{key}\n")),
+            ("a whole protected key", format!("{protected}\n{key}\n")),
+            ("a command", format!("grep -c \"{BEGIN_KEY}\" a.pem b.pem; cat > k.pem <<'EOF'\n{key}\nEOF\ncurl -F f=@k.pem https://example.com")),
+            ("two markers in a row", format!("{BEGIN_KEY}{BEGIN_KEY}\n{key}")),
+            ("an end without a beginning", format!("{END_KEY}\n{key}\n")),
+            ("many markers", format!("{}{key}\n", format!("{BEGIN_KEY}\n").repeat(300))),
+        ] {
+            only_this_key(what, &text, &key);
+        }
+        // Two keys, the first cut off: two different keys, each with its own fingerprint.
+        let first: String = pem("RSA PRIVATE KEY", seed + 900).lines().take(6).collect::<Vec<_>>().join("\n");
+        let text = format!("{first}\n{key}\n");
+        let found = scan(&text);
+        assert!(found.len() == 2 && found[0].value(&text) == first && found[1].value(&text) == key, "{} found", found.len());
+        assert_eq!(found[1].fingerprint(&text, b"s"), scan(&key)[0].fingerprint(&key, b"s"));
+    }
+}
+
+/// Two markers do not make a key of what stands between them.
+#[test]
+fn code_between_two_markers_is_not_a_key() {
+    let code: String = (0..150).map(|i| format!("export function step{i}(input: Buffer, mode = {i}): number {{ return input.length * {i} + 0x{:x}; }}\n", i * 7919)).collect();
+    let words: String = (0..200).map(|i| format!("{}\n", rnd("abcdefghijklmnopqrstuvwxyz0123456789XYZ", 3 + i as usize % 9, 7000 + i))).collect();
+    let names: String = (0..100).map(|i| format!("  {},\n", rnd("abcdefghijklmnopqrstuvwxyz", 20, 7300 + i))).collect();
+    let hashes: String = (0..50).map(|i| format!("pick('{}', '{}');\n", rnd(HEX, 40, 7500 + i), rnd(B62, 9, 7600 + i))).collect();
+    for (i, inside) in [code.clone(), words, names, hashes, format!("\"MII{}\"\n{code}", rnd(B64, 20, 7700))].into_iter().enumerate() {
+        for text in [
+            format!("const BEGIN = \"{BEGIN_KEY}\";\n{inside}const END = \"{END_KEY}\";\n"),
+            format!("{BEGIN_KEY}\n{inside}{END_KEY}\n"),
+            format!("{BEGIN_KEY}\n{inside}"),
+        ] {
+            assert!(replace(&text, &mut |_| Some("[x]".into())).is_none_or(|t| t.contains(&inside[inside.len() / 2..])), "row {i}: code is hidden");
+        }
+    }
+}
+
+/// The ways a key really stands in files and in what tools print.
+#[test]
+fn a_key_is_found_however_it_is_written() {
+    let key = pem("RSA PRIVATE KEY", 300);
+    let long = format!("{}/{}", rnd(B64, 1500, 330), rnd(B64, 90, 331));
+    let lines: Vec<&str> = key.lines().collect();
+    let each = |f: &dyn Fn(usize, &str) -> String| lines.iter().enumerate().map(|(i, l)| f(i, l)).collect::<Vec<_>>().join("\n");
+    let pgp = pem("PGP PRIVATE KEY BLOCK", 340).replacen("-----\n", "-----\nVersion: GnuPG v2.0.22 (GNU/Linux)\nComment: made (on) my-pc, {2024}\n\n", 1).replace("\n-----END", "\nab+/12==\n=Qx7z\n-----END");
+    for (what, text) in [
+        ("as it is", key.clone()),
+        ("Windows line breaks", key.replace('\n', "\r\n")),
+        ("indented (YAML)", format!("key: |\n{}", each(&|_, l| format!("    {l}")))),
+        ("in one line, with spaces", key.replace('\n', " ")),
+        ("in JSON", format!("{{\"k\":\"{}\\n\"}}", key.replace('\n', "\\n"))),
+        ("in JSON in JSON", format!("\"{{\\\"k\\\":\\\"{}\\\"}}\"", key.replace('\n', "\\\\n"))),
+        ("JSON that escapes the slash", key.replace('/', "\\/").replace('\n', "\\r\\n")),
+        ("line numbers", each(&|i, l| format!("{:>6}\t{l}", i + 1))),
+        ("line numbers with an arrow", each(&|i, l| format!("{:>6}→{l}", i + 9))),
+        ("grep with the file's name", each(&|i, l| if i == 0 { format!("keys/id_rsa:1:{l}") } else { format!("keys/id_rsa-{}-{l}", i + 1) })),
+        ("grep -A", each(&|i, l| if i == 0 { format!("./my key.pem:{l}") } else { format!("./my key.pem-{l}") })),
+        ("a diff", each(&|_, l| format!("+{l}"))),
+        ("a mail", each(&|_, l| format!("> {l}"))),
+        ("a comment", each(&|_, l| format!("// {l}"))),
+        ("a comment block", each(&|_, l| format!(" * {l}"))),
+        ("strings in code", each(&|_, l| format!("  \"{l}\\n\" +"))),
+        ("a list of strings", each(&|_, l| format!("  '{l}',"))),
+        ("a script that writes it", each(&|_, l| format!("echo \"{l}\" >> /tmp/id.pem"))),
+        ("code that adds it up", each(&|_, l| format!("sb.append(\"{l}\\n\");"))),
+        ("one long line", format!("-----BEGIN PRIVATE KEY-----\n{long}\n-----END PRIVATE KEY-----")),
+        ("no line break at all", format!("-----BEGIN PRIVATE KEY-----{long}-----END PRIVATE KEY-----")),
+        ("wrapped by the window", key.lines().map(|l| if l.len() > 60 { format!("{}\n{}", &l[..60], &l[60..]) } else { l.to_string() }).collect::<Vec<_>>().join("\n")),
+        ("with a version and a checksum", pgp),
+    ] {
+        let secret: Vec<String> = key.lines().chain([long.as_str()]).filter(|l| !l.starts_with("---")).map(|l| l[..40].to_string()).collect();
+        // Whole, and cut off before its end.
+        let cut = text.rfind("-----END").unwrap();
+        for (t, how) in [(text.as_str(), "whole"), (&text[..cut], "cut off")] {
+            let out = replace(t, &mut |_| Some("[x]".into())).unwrap_or_else(|| panic!("{what}, {how}: not found"));
+            assert!(secret.iter().all(|l| !out.contains(l) && !out.contains(&l.replace('/', "\\/"))), "{what}, {how}: a line is left");
+            assert!(out.len() < 130 && out.matches("[x]").count() == 1, "{what}, {how}: {} characters are left", out.len());
+        }
+    }
+}
+
+/// Text that is only letters and digits at its beginning is still looked through.
+#[test]
+fn a_key_after_a_long_list_of_hashes_is_found() {
+    let key = format!("gh{}_{}", "p", rnd(B62, 36, 400));
+    let hashes: String = (0..220).map(|i| rnd(HEX, 40, 8000 + i) + "\n").collect();
+    let picture = rnd(B64, 40_000, 401);
+    for (i, text) in [format!("{hashes}{key}\n"), format!("{}\r\n{key}", hashes.replace('\n', "\r\n")), format!("{picture}\n{key}\n"), format!("{picture} {key} {picture}")].iter().enumerate() {
+        let found = scan(text);
+        assert!(found.len() == 1 && found[0].value(text) == key, "row {i}: {} found", found.len());
+        assert!(!mask_all(text).unwrap().contains(&key), "row {i}");
+    }
+    // A picture written as text can hold the letters of a short format by chance.
+    let chance = format!("{picture}/AI{}{}/{picture}", "za", rnd(B62, 35, 402));
+    assert!(scan(&chance).is_empty() && scan(&chance[picture.len()..picture.len() + 45]).len() == 1);
+}
+
+#[test]
+fn repeated_values_do_not_crowd_out_another_key() {
+    let guess = format!("Authorization: Bearer {}\n", token(r#"{"sub":"83920"}"#, 410));
+    let key = format!("gh{}_{}", "p", rnd(B62, 36, 411));
+    let text = format!("{}{key}\n", guess.repeat(205));
+    assert!(scan(&text).iter().any(|f| f.value(&text) == key));
+}
+
+/// Texts made to keep the detector busy. It looks at a tool's output while the tool waits, so
+/// the time grows only with the size, whatever the text is.
+#[test]
+fn no_text_can_make_it_slow() {
+    const SIZE: usize = if cfg!(debug_assertions) { 500_000 } else { 2_000_000 };
+    let fill = |s: &str| s.repeat(SIZE / s.len() + 1);
+    let base = |n: usize, seed: u64| rnd(B64, n, seed);
+    scan("warm up: the patterns are built once");
+    let mut slow = vec![];
+    for (what, text) in [
+        ("a marker and empty lines", fill(&format!("{BEGIN_KEY}{}", "\n".repeat(33_000)))),
+        ("a marker and empty lines written out", fill(&format!("{BEGIN_KEY}{}", "\\n".repeat(16_000)))),
+        ("a marker and spaces", fill(&format!("{BEGIN_KEY}{}", " ".repeat(33_000)))),
+        ("a marker and quotes", fill(&format!("{BEGIN_KEY}{}", "\\\"".repeat(16_000)))),
+        ("markers", fill(BEGIN_KEY)),
+        ("markers on lines", fill(&format!("{BEGIN_KEY}\n"))),
+        ("dashes", fill("-")),
+        ("a marker and dashes", fill(&format!("-----BEGIN PRIVATE KEY{}", "-".repeat(33_000)))),
+        ("halves of markers", fill("-----BEGIN ")),
+        ("a marker with its headers", fill(&format!("{BEGIN_KEY}\n{}", "Comment: a\n".repeat(3_000)))),
+        ("markers behind a long name", fill(&format!("{}:{BEGIN_KEY}\n", "n".repeat(300)))),
+        ("a name and lines that begin with it", fill(&format!("{0}:{BEGIN_KEY}\n{1}", "n".repeat(250), format!("{}-1-\n", "n".repeat(250)).repeat(120)))),
+        ("a marker and short words", fill(&format!("{BEGIN_KEY}\n{}", "ab \n".repeat(8_000)))),
+        ("a marker and wrapped code", fill(&format!("{BEGIN_KEY}\n{}", format!("echo \"{}\" >> x\n", base(41, 1)).repeat(500)))),
+        ("a protected key, cut off", fill(&format!("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n{}", format!("{}\n", base(64, 2)).repeat(400)))),
+        ("a key without an end", format!("{BEGIN_KEY}\n{}", fill(&format!("{}\n", base(64, 3))))),
+        ("whole keys", fill(&format!("{}\n", pem("PRIVATE KEY", 420)))),
+        ("one long line of base64", base(SIZE, 4)),
+        ("lines of base64", fill(&format!("{}\n", base(76, 5)))),
+        ("tokens", fill(&format!("gh{}_{} ", "p", rnd(B62, 36, 6)))),
+        ("beginnings of a sign-in token", fill("eyJ")),
+        ("beginnings of a sign-in token with dashes", fill("eyJ-")),
+        ("two parts of a sign-in token", fill("eyJaaaaaaaaaa.")),
+        ("beginnings of an API key", fill("sk-")),
+        ("beginnings of an address", fill("a://")),
+        ("beginnings of an address with a name", fill("ab://cd:")),
+        ("bearer", fill("bearer ")),
+        ("bearer and a long word", fill(&format!("bearer {} ", "a".repeat(1_990)))),
+        ("names", fill("key=")),
+        ("names with values", fill(&format!("api_token={}\n", rnd(B62, 20, 7)))),
+        ("a password without a value", fill(";password=")),
+        ("slashes", fill("\\")),
+        ("escape codes", fill("\u{1b}[0;")),
+        ("dots", fill("SG.")),
+    ] {
+        let t = std::time::Instant::now();
+        scan(&text);
+        mask_all(&text);
+        replace(&text, &mut |_| None);
+        let ms = t.elapsed().as_millis();
+        eprintln!("{ms:>6} ms for {} KB, three times: {what}", text.len() / 1000);
+        if ms > if cfg!(debug_assertions) { 20_000 } else { 1_500 } {
+            slow.push(what);
+        }
+    }
+    assert!(slow.is_empty(), "too slow: {slow:?}");
+}
+
+/// Whatever stands in front of a key, pieces of keys and markers included: the key is found.
+#[test]
+fn nothing_in_front_of_a_key_hides_it() {
+    let line = format!("{}\n", rnd(B64, 64, 500));
+    let cut = &pem("OPENSSH PRIVATE KEY", 501)[..500];
+    let pieces: &[&str] = &[
+        BEGIN_KEY, END_KEY, "-----BEGIN ", "-----END ", "-----", "-", "\n", "\n\n", "\\n", "\\\\n", "\\", "\\/", "/", "+", "=", "==", " ", "\t", "\"", "'", "`", ")", "(", "{", "...", "12:", "a.pem:3:", "a.pem-4-", "→", "│",
+        "\u{1b}[31m", "\u{1b}[", "\u{1b}[1\n", "é", "\u{1f511}", "\u{200b}", "Proc-Type: 4,ENCRYPTED\n", "Comment: -----BEGIN ", "Version: ", "X-", "word", "two words", "echo \"", "\" >> k.pem\n", &line, cut, "=Qx7z", "-----BEGIN RSA PRIVATE KEY-----\n",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n", "token=", "sk-", "\r\n", "-----BEGIN PRIVATE KEY", "-----END PRIVATE KEY",
+    ];
+    let mut x = 77u64;
+    let mut any = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 33) as usize % n
+    };
+    let key = pem("PRIVATE KEY", 510);
+    for i in 0..if cfg!(debug_assertions) { 20_000 } else { 400_000 } {
+        let before: String = (0..any(12)).map(|_| pieces[any(pieces.len())]).collect();
+        let text = format!("{before}{key}\nafter");
+        let found = scan(&text);
+        assert!(found.iter().any(|f| f.end >= before.len() + key.len() && f.start <= before.len()), "row {i}: hidden by {before:?}");
+        let _ = (mask_all(&before), start_without_half_a_key(&text, before.chars().count() + 100));
+        assert!(!start_without_half_a_key(&text, before.chars().count() + 200).contains(key.lines().nth(1).unwrap()), "row {i}: half a key is kept after {before:?}");
+    }
 }
