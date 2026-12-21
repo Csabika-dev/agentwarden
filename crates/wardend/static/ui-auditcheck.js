@@ -37,7 +37,8 @@ async function iKnow(v) {
   const yes = await confirmDialog({
     title: 'You know about this change?',
     confirm: 'I know about this',
-    body: [String(v.sentence || ''), 'AgentWarden stops raising an alarm about it, but goes on saying here what is wrong. If the record changes again, it raises a new alarm.'],
+    body: [String(v.sentence || ''), 'AgentWarden stops raising an alarm about it, but goes on saying here what is wrong. If the record changes again, it raises a new alarm.',
+      `Your answer is written into the record, and its fingerprint into ${(data && data.source) || "the system's own log"}. Where that log cannot be read back, the answer holds until the next start.`],
   });
   if (!yes) return;
   const r = await act('save this', () => api('POST', '/api/auditcheck/known', { key: v.key }), 'Noted. Another change raises a new alarm');
@@ -59,6 +60,7 @@ const LOOK = {
   intact: ['', 'verify-ok', 'Intact'],
   new: ['', '', 'New'],
   unconfirmed: ['warn', 'tone-warning', 'Not confirmed'],
+  unclear: ['warn', 'tone-warning', 'Have a look'],
   mismatch: ['bad', 'verify-bad', 'Changed'],
 };
 
@@ -66,7 +68,7 @@ function result(v, known) {
   const [box, cls, word] = LOOK[v.state] || LOOK.unconfirmed;
   return h('div', { class: ('callout ' + box).trim(), role: 'status', style: 'overflow-wrap:anywhere' },
     h('span', { class: cls, style: 'font-weight:600' }, word + ': '), String(v.sentence || ''),
-    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, 'You said that you know about this.') : null);
+    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, `You said ${v.known ? `on ${fmtDateTime(v.known)} ` : ''}that you know about this. If that was not you, export the record and keep the file.`) : null);
 }
 
 const quote = s => '"' + String(s).replace(/"/g, '') + '"';
@@ -100,7 +102,9 @@ function byHand() {
 function cardEl(opts) {
   const v = data && data.verdict;
   const always = !!(opts && opts.always);
-  const alarming = v && v.state === 'mismatch' && !data.known;
+  // What cannot be known once and for all (no key) goes away with "Mark as seen".
+  const found = v && (v.state === 'mismatch' || v.state === 'unclear') && !data.known;
+  const alarming = found && (v.key || !data.seen);
   if (!always && !alarming) return null;
   const checking = data && data.phase === 'checking';
   const source = (data && data.source) || "the system's own log";
@@ -117,8 +121,8 @@ function cardEl(opts) {
     if (v && data.finished && !checking) body.push(h('p', { class: 'faint', style: 'font-size:12px;margin:6px 0 0', title: fmtDateTime(data.finished) }, `Checked ${fmtAgo(data.finished)}: ${count(v.records, 'record', 'records')}, ${count(v.matched, 'matching fingerprint', 'matching fingerprints')}.`));
   }
   body.push(h('div', { class: 'row', style: 'margin-top:10px;gap:8px;flex-wrap:wrap' },
-    alarming ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'ac-known', onclick: () => iKnow(v) }, 'I know about this') : null,
-    alarming ? h('a', { class: 'btn', href: '/api/audit/export', download: 'agentwarden-forensic.ndjson', 'data-fkey': 'ac-keep' }, icon('download'), 'Export the record') : null,
+    found && v.key ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'ac-known', onclick: () => iKnow(v) }, 'I know about this') : null,
+    found ? h('a', { class: 'btn', href: '/api/audit/export', download: 'agentwarden-forensic.ndjson', 'data-fkey': 'ac-keep' }, icon('download'), 'Export the record') : null,
     h('button', { type: 'button', class: 'btn', 'data-fkey': 'ac-check', disabled: !data || checking, onclick: checkNow }, icon('refresh'), 'Check now')));
   if (v && Array.isArray(v.notes) && v.notes.length) {
     const list = h('ul', { style: 'margin:0;padding-left:20px;font-size:13px;display:grid;gap:4px;overflow-wrap:anywhere' }, v.notes.map(n => h('li', {}, String(n))));
@@ -130,7 +134,7 @@ function cardEl(opts) {
       h('div', {}, h('button', { type: 'button', class: 'btn', 'data-fkey': 'ac-try', disabled: !data, onclick: tryIt }, 'Show me')),
       trialResult(), byHand()));
     body.push(h('p', { class: 'faint', style: 'font-size:12px;margin-top:12px' },
-      `What this shows: the record still matches the fingerprints AgentWarden wrote. What it does not show: that the record is complete, or anything from before the oldest fingerprint, because ${source} drops old entries when it is full. Any program on this PC can write entries there too, so a false alarm is possible.`));
+      `What this shows: the record still matches the fingerprints AgentWarden wrote. What it does not show: that the record is complete, or anything from before the oldest fingerprint, because ${source} drops old entries when it is full. Any program on this PC can write entries there too, so a false alarm is possible, and so many entries that the older fingerprints are dropped.`));
   }
   return card('The record checks itself', 'shield', null, ...body);
 }

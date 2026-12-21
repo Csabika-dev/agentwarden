@@ -403,6 +403,23 @@ try {
     check(/goes on saying here what is wrong/.test(await js('document.querySelector("#dlg").innerText') || ''), 'a known change: the question says what it does');
     await key('Escape');
   }, '*/api/auditcheck');
+  // Where a harmless explanation cannot be told from the other one.
+  const doubt = 'An earlier record is gone: on 5 December 14:02 it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
+  await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
+    await reload();
+    await look('record-unclear', 'protection', { want: ['The record checks itself', 'Have a look: ', doubt, 'I know about this'], not: ['Changed: '] });
+  }, '*/api/auditcheck');
+  // Nothing to know once and for all: no such button, and the card goes when it was seen.
+  const crowded = { ...ac.verdict, state: 'unclear', kind: 'crowded', sentence: 'There are more than 200,000 lines. Older fingerprints may be hidden.', key: null };
+  await withState({ phase: 'done', known: false, seen: false, verdict: crowded }, async () => {
+    await reload();
+    await look('record-crowded', 'protection', { want: ['The record checks itself', 'Older fingerprints may be hidden'], not: ['I know about this'] });
+  }, '*/api/auditcheck');
+  await withState({ phase: 'done', known: false, seen: true, verdict: crowded }, async () => {
+    await reload();
+    await goTo('protection');
+    check(!(await text()).includes('The record checks itself'), 'record: a crowded log that was marked as seen leaves the Protection page');
+  }, '*/api/auditcheck');
   await reload();
 
   // ------------------------------------------------------------ 3. trouble
