@@ -1,5 +1,7 @@
 # AgentWarden: Devpost fields (copy and paste)
 
+<!-- Before pasting: settle every "check ..." note in this file and remove all notes like this one. -->
+
 ## Project name
 AgentWarden
 
@@ -46,9 +48,9 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Sandboxes for Linux** (namespaces, seccomp, Landlock) **and macOS** (Seatbelt), without administrator rights, tested on Ubuntu 24.04 and macOS with GitHub Actions.
 - **`setup.sh`** for Linux and macOS. <!-- check after merge -->
 
-Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
 
-The sections from "Inspiration" to "What I learned" describe AgentWarden as it was before the event. "What's next" and "Honest limitations" describe it now.
+How to read the rest: "Inspiration", "What it does" and "Accomplishments" describe AgentWarden as it was before the event. "How I built it", "Challenges" and "What I learned" have a part for each. "The demo", "What's next" and "Honest limitations" describe it now.
 
 ### Inspiration
 AI agents like Claude Code, Codex and Cursor now run commands, edit files and browse the web on people's own computers, with all of their permissions. They can read your SSH keys, your browser data and your documents, and they can reach any website.
@@ -73,9 +75,20 @@ AgentWarden runs each agent in a real Windows sandbox, sends all of its traffic 
 - **Protect my PC, with task-based permissions.** Describe the task and AgentWarden proposes only the folders, websites and tools it needs, each with a checkbox and a reason. Claude can help write the proposal, but its answer is treated as untrusted and can never grant more than fixed rules allow. Security profiles, and a low-impact mode for gaming.
 
 ### The demo
-The video runs a scripted "compromised coding agent" against a sample project whose README hides a prompt injection. The agent tries to steal an SSH key, upload to pastebin and an anonymous file-sharing site, smuggle the project's `.env` out through the AI API, and set up hidden PowerShell. **The sandbox, the denials, the blocks and every log line are real.** Only the agent's choices are scripted, so the run can be repeated. It never sends the contents of a real file anywhere.
+<!-- check before submitting: this follows docs/DEMO_SCRIPT.md; make it match the video you recorded -->
+The video starts with the event work: Guard mode checking the real Claude Code. It asks before a delete and puts the files back, finds hidden instructions in a README, and is stopped by a lockdown.
+
+The second part shows the sandbox from before the event. It runs a scripted "compromised coding agent" against a sample project whose README hides a prompt injection. The agent tries to steal an SSH key, upload to pastebin and an anonymous file-sharing site, smuggle the project's `.env` out through the AI API, and set up hidden PowerShell. **The sandbox, the denials, the blocks and every log line are real.** Only the agent's choices are scripted, so the run can be repeated. It never sends the contents of a real file anywhere.
 
 ### How I built it
+**During the event**
+- **One rule engine, seven tools.** Every AI tool describes its steps in its own format. A small adapter for each tool turns them into one common form, and one set of fixed rules in Rust decides: allow, ask or block. The rules read a Bash, PowerShell or cmd line the way the shell would, and decode hidden commands.
+- **A small program in between.** The AI tool starts `warden-guard` before each step. It asks the AgentWarden daemon and passes the answer back in the tool's format.
+- **Extra checks can only be stricter.** Automatic permissions, security memory, unusual behaviour, the publish and delete checks and the local AI each give an opinion. None can turn a "block" into a "yes", and you get one question with all the reasons, not one from each.
+- **Linux and macOS behind the same interface.** The Windows sandbox already sat behind a common interface in the code, so each new system got its own sandbox behind it.
+- **Tested with the real Claude Code.** An end-to-end script runs it with a stand-in for the AI model, so every run gets the same answers. GitHub Actions runs the other tests on three systems.
+
+**Before the event**
 - **Rust core (5 crates).** The event format, the hash-chained audit log, the policy engine, pricing, and a Windows backend: AppContainer, file permissions, Job Objects, job freeze for pause, named-pipe security and the Event Log.
 - **Daemon (`wardend`, Rust with tokio, axum and hyper).** The REST API and live event stream, the network proxy, the AI gateway, approvals, file watching and the sandbox lifecycle.
 - **AI security analyst (`warden-analyzer`, a separate Rust process).** Rules first, then Claude (`claude-opus-5-5`) with structured JSON output. Event data is treated as untrusted input to the prompt.
@@ -85,6 +98,12 @@ The video runs a scripted "compromised coding agent" against a sample project wh
 - **AI is used on both sides, on purpose:** as the agent being contained, as the defender that explains and responds, and as a helper that proposes permissions for a task. The defender and the helper run outside the sandbox, and the helper's answer is checked against fixed rules.
 
 ### Challenges I ran into
+**During the event**
+- **A command is only text.** The same delete can be written in dozens of ways: encoded, with a variable, through a link, after a `cd` that may fail. Reviews kept finding spellings the first version missed. Each gap that was closed became a test, next to a long list of everyday commands that must *not* cause a question.
+- **What if AgentWarden itself does not answer?** Refusing everything would make the AI tool unusable; allowing everything would hide the gap. Now work goes on, every unchecked step is counted and shown afterwards, and a step you were being asked about is refused.
+- **macOS, only in the cloud.** The macOS sandbox has only run on GitHub's machines so far. There, macOS 26 ended every program that could not list the top folder of the disk; the CI log showed why.
+
+**Before the event**
 - **Windows sandboxing details.** AppContainers block the network completely, so I had to give the agent a single named-pipe exit to the proxy without opening anything else.
 - **Pausing reliably.** Suspending processes one by one lets an agent start a new process in the gap. I switched to freezing the whole Job Object at once, and terminating the agent if that fails.
 - **Making revoke really revoke.** A write grant could let an agent keep its own access, so revoke now walks the folder tree and repairs the permissions the sandbox set.
@@ -98,7 +117,9 @@ The video runs a scripted "compromised coding agent" against a sample project wh
 - Logs that a non-expert can read, while the exact records stay available for forensics.
 
 ### What I learned
-How Windows AppContainers, file permissions and Job Objects fit together; how to build a hash-chained log that survives crashes; and how much security work goes into a tool whose job is security.
+**During the event:** a check that the AI tool asks for itself is cooperation, not a wall. That is why AgentWarden has two levels and says which one you are using. And tests that pass on one system say little about the next: the first runs on Linux and macOS showed how many of my tests quietly assumed Windows.
+
+**Before the event:** how Windows AppContainers, file permissions and Job Objects fit together; how to build a hash-chained log that survives crashes; and how much security work goes into a tool whose job is security.
 
 ### What's next
 - Trying Guard mode with the real Codex, Copilot, Gemini CLI, Cursor, Antigravity and Grok Build.

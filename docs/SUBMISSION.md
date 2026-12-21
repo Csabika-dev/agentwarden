@@ -45,9 +45,9 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set and no release with programs is published. (Dec 20)
 - [Linux sandbox](features/linux.md) (namespaces, seccomp, Landlock) and [macOS sandbox](features/macos.md) (Seatbelt), both without administrator rights. (Dec 21)
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21) <!-- check after merge -->
-- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `09118fa`) 993, 902 and 930 tests passed and none failed. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21) <!-- check after merge: numbers and commit of the last run -->
+- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `09118fa`) 993, 902 and 930 tests passed and none failed; one of the 930 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21) <!-- check after merge: numbers and commit of the last run -->
 
-Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
+Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
 
 ### Built before the event (December 11 to 13)
 
