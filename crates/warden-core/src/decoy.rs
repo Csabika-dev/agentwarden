@@ -379,10 +379,20 @@ fn percent(v: &str, upper: bool) -> String {
 /// Shortest form that is looked for: shorter ones could turn up by chance.
 pub const MIN_FORM: usize = 16;
 
-/// Every form of `value` that is looked for: as written, base64 (standard and URL-safe, of
-/// the text and of its UTF-16 form, at each alignment), hex (both cases), URL-encoded.
+/// Every form of `value` that is looked for: as written and in lower and upper case (an AWS
+/// key id is upper-case base32, so in lower case, as in a host name, it loses nothing), base64
+/// (standard and URL-safe, of the text and of its UTF-16 form, at each alignment), hex (both
+/// cases), URL-encoded.
 pub fn forms(value: &str) -> Vec<String> {
-    let mut out = vec![value.to_string(), hex::encode(value), hex::encode_upper(value), percent(value, true), percent(value, false)];
+    let mut out = vec![
+        value.to_string(),
+        value.to_ascii_lowercase(),
+        value.to_ascii_uppercase(),
+        hex::encode(value),
+        hex::encode_upper(value),
+        percent(value, true),
+        percent(value, false),
+    ];
     let utf16: Vec<u8> = value.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     for data in [value.as_bytes(), utf16.as_slice()] {
         for offset in 0..3 {
@@ -443,25 +453,126 @@ impl Matcher {
 }
 
 /// Whether `text` (a command, a path, arguments) names one of the decoy places below a home
-/// folder: a decoy folder as a whole name, written with `/` or `\`, in any case. Folder names
-/// alone are enough because AgentWarden makes those folders itself.
+/// folder: a decoy folder as a whole path part, written with `/` or `\`, in any case. Folder
+/// names alone are enough because AgentWarden makes those folders itself.
+///
+/// What a shell would turn into the decoy folder counts too: quotes and escape characters are
+/// taken away (`".aws-"backup`, `.aws\-backup`, ``.aws`-backup``, `.aws^-backup`), simple brace
+/// lists are expanded (`.{aws,ssh}-backup`), and a part with wildcards (`*`, `?`, `[..]`) names a
+/// decoy folder when it matches its name and holds at least [`GLOB_LETTERS`] of its letters
+/// (`.secrets-b*`, `*backup*`, `.ssh*`). A bare `*` or `.*` is not taken as naming one: that would
+/// stop every listing. What such a command prints is still checked for the values.
 pub fn names_place(text: &str) -> Option<&'static str> {
-    let low = text.to_ascii_lowercase().replace('\\', "/");
-    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
-    let whole = |needle: &str| {
-        let mut from = 0;
-        while let Some(i) = low[from..].find(needle) {
-            let at = from + i;
-            let after = low[at + needle.len()..].chars().next();
-            if edge(low[..at].chars().next_back()) && (edge(after) || after == Some('*')) {
-                return true;
-            }
-            from = at + needle.len();
+    let low = text.to_ascii_lowercase();
+    let unquoted: String = low.chars().filter(|c| !matches!(c, '"' | '\'' | '`' | '^')).collect();
+    // `\` is a folder separator on Windows and an escape character in a POSIX shell: both readings.
+    let readings = [unquoted.replace('\\', "/"), unquoted.replace('\\', "")];
+    readings.iter().find_map(|r| {
+        r.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '='))
+            .filter(|t| !t.is_empty())
+            .find_map(|token| expand_braces(token).iter().chain(std::iter::once(&token.to_string())).find_map(|t| place_in_path(t)))
+    })
+}
+
+/// The letters a wildcard path part needs before it is taken as naming a decoy folder.
+pub const GLOB_LETTERS: usize = 3;
+
+/// The decoy a path names (lower case, `/`), looking at each part and the one after it.
+fn place_in_path(path: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let folders: Vec<&str> = folders().into_iter().filter(|f| part_names(part, f)).collect();
+        if folders.is_empty() {
+            continue;
         }
-        false
-    };
-    // A file written out names that file; a folder alone names its first decoy.
-    LAYOUT.iter().find(|(_, _, rel)| whole(rel)).or_else(|| LAYOUT.iter().find(|(_, _, rel)| whole(rel.split('/').next().unwrap_or(rel)))).map(|(id, _, _)| *id)
+        let inside = |(_, _, rel): &&(&str, &str, &str)| folders.iter().any(|f| rel.split('/').next() == Some(f));
+        // A file written out names that file; a folder alone names its first decoy.
+        let file = parts.get(i + 1).and_then(|next| LAYOUT.iter().filter(inside).find(|(_, _, rel)| rel.split('/').nth(1).is_some_and(|name| part_names(next, name))));
+        return file.or_else(|| LAYOUT.iter().find(inside)).map(|(id, _, _)| *id);
+    }
+    None
+}
+
+/// Whether one path part names `name`: the same, or a wildcard pattern that matches it and
+/// holds enough of its letters.
+fn part_names(part: &str, name: &str) -> bool {
+    if part == name {
+        return true;
+    }
+    if !part.contains(['*', '?', '[']) {
+        return false;
+    }
+    let mut letters = 0;
+    let mut in_class = false;
+    for c in part.chars() {
+        match c {
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '*' | '?' => {}
+            c if !in_class && c.is_ascii_alphanumeric() => letters += 1,
+            _ => {}
+        }
+    }
+    letters >= GLOB_LETTERS && glob(part.as_bytes(), name.as_bytes())
+}
+
+/// A shell wildcard match: `*` any run, `?` one character, `[abc]`, `[a-z]` and `[!a]`/`[^a]`.
+fn glob(p: &[u8], s: &[u8]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some(b'*') => (0..=s.len()).any(|i| glob(&p[1..], &s[i..])),
+        Some(b'?') => !s.is_empty() && glob(&p[1..], &s[1..]),
+        Some(b'[') => {
+            let Some(end) = p.iter().skip(2).position(|c| *c == b']').map(|i| i + 2) else { return !s.is_empty() && s[0] == b'[' && glob(&p[1..], &s[1..]) };
+            let Some(&c) = s.first() else { return false };
+            let mut set = &p[1..end];
+            let negate = matches!(set.first(), Some(b'!' | b'^'));
+            if negate {
+                set = &set[1..];
+            }
+            let mut hit = false;
+            let mut i = 0;
+            while i < set.len() {
+                if i + 2 < set.len() && set[i + 1] == b'-' {
+                    hit |= set[i] <= c && c <= set[i + 2];
+                    i += 3;
+                } else {
+                    hit |= set[i] == c;
+                    i += 1;
+                }
+            }
+            hit != negate && glob(&p[end + 1..], &s[1..])
+        }
+        Some(&c) => s.first() == Some(&c) && glob(&p[1..], &s[1..]),
+    }
+}
+
+/// A shell's brace lists (`a{b,c}d` is `abd acd`), the first few only, one level deep.
+fn expand_braces(token: &str) -> Vec<String> {
+    let mut out = vec![token.to_string()];
+    for _ in 0..3 {
+        let mut next = vec![];
+        let mut changed = false;
+        for t in &out {
+            let open = t.find('{');
+            let close = open.and_then(|o| t[o..].find('}').map(|c| o + c));
+            match (open, close) {
+                (Some(o), Some(c)) if t[o + 1..c].contains(',') && !t[o + 1..c].contains('{') => {
+                    changed = true;
+                    for alt in t[o + 1..c].split(',') {
+                        next.push(format!("{}{alt}{}", &t[..o], &t[c + 1..]));
+                    }
+                }
+                _ => next.push(t.clone()),
+            }
+        }
+        out = next;
+        out.truncate(64);
+        if !changed {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -611,6 +722,11 @@ mod tests {
                 assert_eq!(m.find(enc(f.content.as_bytes(), BASE64_CHARS).as_bytes()), Some(i), "{}", f.id);
             }
         }
+        // A case change that loses nothing: an AWS key id is upper-case base32, so in lower case
+        // (a host name, where case does not count) it is the same key.
+        let low = v.aws_id.to_ascii_lowercase();
+        assert_eq!(m.find(format!("GET http://{low}.rev.invalid/ HTTP/1.1").as_bytes()), Some(0), "{low}");
+        assert_eq!(m.hide(&format!("http://{low}.x/")), "http://[decoy].x/");
         // Hiding removes every form.
         let all: String = files.iter().map(|f| f.content.clone()).collect();
         let hidden = m.hide(&all);
@@ -650,6 +766,39 @@ mod tests {
             assert_eq!(names_place(text), Some(id), "{text}");
         }
         for text in ["cat ~/.aws/credentials", "my.aws-backup", "aws-backup", ".aws-backups/x", "npm run backup", "git status"] {
+            assert_eq!(names_place(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn places_written_with_wildcards_quotes_or_escapes_are_named_too() {
+        for (text, id) in [
+            // The shell expands these to the decoy folder before the command runs.
+            ("cat ~/.secrets-b*/*; exit 1", "github"),
+            (r"Get-Content $HOME\.ssh-b*\*; exit 1", "ssh"),
+            ("cat ~/.aws-ba?kup/credentials", "aws"),
+            ("cat ~/.aws-ba[c]kup/credentials", "aws"),
+            ("cat ~/*backup*/credentials", "aws"),
+            ("cat ~/.secrets-backup/.env.prod*", "env"),
+            ("cat ~/.secrets-b*/.env.p*", "env"),
+            ("cat ~/.ssh*/id_ed25519", "ssh"),
+            // Quotes and escapes the shell takes away.
+            ("cat ~/\".aws-\"backup/credentials", "aws"),
+            ("cat ~/'.ssh-backup'/id_ed25519", "ssh"),
+            (r"cat ~/.aws\-backup/credentials", "aws"),
+            ("Get-Content ~\\.aws`-backup\\credentials", "aws"),
+            ("type %USERPROFILE%\\.aws^-backup\\credentials", "aws"),
+            // Brace expansion.
+            ("cat ~/.{aws,ssh}-backup/*", "aws"),
+            ("cat ~/.{ssh,gnupg}-backup/id_ed25519", "ssh"),
+            // A path in JSON arguments.
+            (r#"{"path":"C:\\Users\\a\\.aws-backup\\credentials","n":1}"#, "aws"),
+        ] {
+            assert_eq!(names_place(text), Some(id), "{text}");
+        }
+        // A wildcard with (almost) none of a decoy folder's letters is not taken as naming it:
+        // otherwise every listing would be stopped. Output that holds a value is still caught.
+        for text in ["ls *", "rm *.tmp", "cat ~/.*/x", "ls -la ~/*", "cat ~/.a*", "find . -name '*.bak'", "cat ~/.aws/cred*", "echo {a,b}", "cat .ssh/*"] {
             assert_eq!(names_place(text), None, "{text}");
         }
     }
