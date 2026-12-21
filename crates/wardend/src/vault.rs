@@ -18,11 +18,13 @@
 //! Files (through `crate::follow`), in `<data>\vault\`: `salt.json` (the random number;
 //! damaged: a new one, and old fingerprints no longer match), `settings.json` (hiding on or
 //! off; damaged: on), `seen.json` (at most 2,000 entries, the longest unseen dropped first,
-//! and at most 100 different keys per session), `scan.json` (the last search only).
+//! and at most 100 different keys per session, where a sure one takes the place of a likely
+//! one), `scan.json` (the last search only).
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -45,8 +47,9 @@ const DIR: &str = "vault";
 const MAX_SEEN: usize = 2000;
 const MAX_PER_SESSION: usize = 100;
 const MAX_REPLACED: usize = 2000;
-/// Text of one tool result that is looked through for the record (hiding looks at all of it).
-const MAX_TEXT: usize = 2_000_000;
+/// Tool results looked through at once. The rest wait their turn, so that many big ones do
+/// not take the whole processor from the checks of other actions.
+const AT_ONCE: usize = 4;
 /// Places shown per key.
 const MAX_PLACES: usize = 10;
 
@@ -198,7 +201,8 @@ fn is_decoy(f: &Found, text: &str) -> bool {
     crate::decoy::contains_decoy(f.value(text)) || (f.kind.id == "private_key" && crate::decoy::contains_decoy(&f.unbroken(text)))
 }
 
-/// The keys in a text that are the person's: AgentWarden's own decoys are left out.
+/// The keys in a text that are the person's: AgentWarden's own decoys are left out. Every
+/// one, also when it is repeated.
 fn keys_in(text: &str) -> Vec<Found> {
     core::scan(text).into_iter().filter(|f| !is_decoy(f, text)).collect()
 }
@@ -218,10 +222,6 @@ pub fn scrub(mut d: Draft) -> Draft {
         }
     });
     d
-}
-
-fn start_of(s: &str, max: usize) -> &str {
-    if s.len() <= max { s } else { &s[..(0..=max).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0)] }
 }
 
 /// A path or a name as it is kept and shown: no keys in it, nothing invisible, not too long.
@@ -283,8 +283,14 @@ fn note_keys(app: &AppRef, p: &Part, w: &Whence, keys: &[(Kind, String, bool)]) 
                 continue;
             }
             if in_session >= MAX_PER_SESSION {
+                // A guess makes room for a key that is certain, so that many of them cannot
+                // keep one off the list.
+                let guess = book.seen.iter().position(|e| e.origin == w.origin && e.session == w.session && !core::kind(&e.kind).is_some_and(|k| k.sure));
                 too_many = true;
-                continue;
+                let Some(i) = guess.filter(|_| kind.sure) else { continue };
+                book.seen.remove(i);
+                book.dropped += 1;
+                in_session -= 1;
             }
             in_session += 1;
             book.seen.push(Exposure {
@@ -365,27 +371,82 @@ fn hide_in(v: &mut Value, p: &Part, hidden: &mut Vec<(Kind, String)>) {
     }
 }
 
-/// Guard mode: what a tool returned (or printed before it failed). `replaceable` is the
-/// result in the tool's own shape when its hook may replace it. While the AI tool waits
-/// nothing is opened, and the record is saved afterwards.
-pub fn guard_saw(app: &AppRef, s: &SessionView, action: &Action, output: &str, replaceable: Option<&Value>, paused: bool) -> Saw {
+/// What a tool returned, for [`guard_saw`].
+pub struct Returned {
+    pub action: Action,
+    /// All its text.
+    pub output: String,
+    /// The result in the tool's own shape, when its hook may replace it.
+    pub replaceable: Option<Value>,
+    pub paused: bool,
+}
+
+/// Who came first for one tool result: the look through it, or the end of the tool's patience.
+const OPEN: u8 = 0;
+const IN_TIME: u8 = 1;
+const LATE: u8 = 2;
+
+/// In tests: looking through a result takes this much longer, for the daemon with this data folder.
+#[cfg(test)]
+static SLOW_LOOKS: Mutex<Vec<(PathBuf, std::time::Duration)>> = Mutex::new(Vec::new());
+
+/// Guard mode: what a tool returned (or printed before it failed). While the AI tool waits
+/// nothing is opened, and the record is saved afterwards. The text is looked through off the
+/// async threads and a few results at a time, so that the checks of other actions go on. At
+/// `until` the tool gets its answer without this part's; the keys are still noted then, as
+/// read by the AI.
+pub async fn guard_saw(app: &AppRef, s: SessionView, r: Returned, until: Instant) -> Saw {
     // What the AI wrote itself is nothing it read.
-    if output.is_empty() || matches!(action.kind, ActionKind::Write { .. } | ActionKind::Delete { .. }) {
+    if r.output.is_empty() || matches!(r.action.kind, ActionKind::Write { .. } | ActionKind::Delete { .. }) {
         return Saw::default();
     }
+    static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+    let first = Arc::new(AtomicU8::new(OPEN));
+    let mut look = tokio::spawn({
+        let (app, first) = (app.clone(), first.clone());
+        async move {
+            let _room = ROOM.acquire().await;
+            let app2 = app.clone();
+            tokio::task::spawn_blocking(move || look_through(&app2, &s, &r, &first)).await.unwrap_or_else(|_| {
+                crate::guard::failed(&app, "vault");
+                Saw::default()
+            })
+        }
+    });
+    if let Ok(saw) = tokio::time::timeout_at(until.into(), &mut look).await {
+        return saw.unwrap_or_default();
+    }
+    if first.compare_exchange(OPEN, LATE, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        return Saw::default();
+    }
+    // Done a moment ago, and noted as hidden: only its answer is still on the way.
+    look.await.unwrap_or_default()
+}
+
+fn look_through(app: &AppRef, s: &SessionView, r: &Returned, first: &AtomicU8) -> Saw {
+    let (action, text) = (&r.action, r.output.as_str());
     let p = part(app);
+    #[cfg(test)]
+    {
+        let slow = SLOW_LOOKS.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, t)| *t);
+        std::thread::sleep(slow.unwrap_or_default());
+    }
     let mut hidden: Vec<(Kind, String)> = vec![];
-    let hide = !paused && p.settings.read().unwrap().hide;
-    let replaced = replaceable.filter(|_| hide).and_then(|v| {
+    let hide = !r.paused && p.settings.read().unwrap().hide;
+    let mut replaced = r.replaceable.as_ref().filter(|_| hide).and_then(|v| {
         let mut v = v.clone();
         hide_in(&mut v, &p, &mut hidden);
         (!hidden.is_empty()).then_some(v)
     });
-    let mut once: HashSet<String> = HashSet::new();
-    hidden.retain(|(_, key)| once.insert(key.clone()));
-    let text = start_of(output, MAX_TEXT);
     let mut keys: Vec<(Kind, String, bool)> = hidden.iter().map(|(k, key)| (*k, key.clone(), true)).collect();
-    keys.extend(keys_in(text).iter().map(|f| (f.kind, p.fingerprint(f, text), false)).filter(|(_, key, _)| !once.contains(key)));
+    keys.extend(keys_in(text).iter().map(|f| (f.kind, p.fingerprint(f, text), false)));
+    different(&mut keys);
+    hidden = keys.iter().filter(|k| k.2).map(|(k, key, _)| (*k, key.clone())).collect();
+    if first.compare_exchange(OPEN, IN_TIME, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        // The tool has its answer already, with the keys in it.
+        replaced = None;
+        keys.iter_mut().for_each(|k| k.2 = false);
+    }
     if keys.is_empty() {
         return Saw::default();
     }
@@ -416,6 +477,14 @@ pub fn guard_saw(app: &AppRef, s: &SessionView, action: &Action, output: &str, r
     Saw { replaced, notice: (!notice.is_empty()).then(|| notice.join(" ")) }
 }
 
+/// Each key once, the sure kinds first: where a list is limited, a guess never takes the place
+/// of a key. One that was hidden comes before the same one as read, and stays.
+fn different(keys: &mut Vec<(Kind, String, bool)>) {
+    let mut once: HashSet<String> = HashSet::new();
+    keys.retain(|(_, key, _)| once.insert(key.clone()));
+    keys.sort_by_key(|(kind, _, _)| !kind.sure);
+}
+
 /// Runs `f` off the hook's path when there is a runtime (always, in the daemon).
 fn off_path(f: impl FnOnce() + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
@@ -430,13 +499,13 @@ pub fn sandbox_saw(app: &AppRef, sb: &Arc<Sandbox>, tool: &str, target: &str, te
     if crate::testlab::is_lab(&sb.id) {
         return;
     }
-    let text = start_of(text, MAX_TEXT);
     let found = keys_in(text);
     if found.is_empty() {
         return;
     }
     let p = part(app);
-    let keys: Vec<(Kind, String, bool)> = found.iter().map(|f| (f.kind, p.fingerprint(f, text), false)).collect();
+    let mut keys: Vec<(Kind, String, bool)> = found.iter().map(|f| (f.kind, p.fingerprint(f, text), false)).collect();
+    different(&mut keys);
     let (place, file) = match tool {
         "Read" | "NotebookRead" => ("file", shown(target)),
         "Grep" => ("search", String::new()),
@@ -454,7 +523,8 @@ pub fn sandbox_saw(app: &AppRef, sb: &Arc<Sandbox>, tool: &str, target: &str, te
 
 /// An action that would write one of AgentWarden's notes where the real key belongs (the AI
 /// read a file with its key hidden and now writes the whole file back). Refused: the key
-/// would be lost. `input` is the tool's own message about the action.
+/// would be lost. A connected (MCP) tool may write files too, and a note is of no use to any
+/// of them. `input` is the tool's own message about the action.
 pub fn writes_a_note(action: &Action, input: &Value) -> Option<Advice> {
     fn any(v: &Value) -> bool {
         match v {
@@ -464,7 +534,7 @@ pub fn writes_a_note(action: &Action, input: &Value) -> Option<Advice> {
             _ => false,
         }
     }
-    let writes = matches!(action.kind, ActionKind::Write { .. } | ActionKind::Shell { .. });
+    let writes = matches!(action.kind, ActionKind::Write { .. } | ActionKind::Shell { .. } | ActionKind::Mcp { .. });
     (writes && any(input)).then(|| Advice {
         source: "vault",
         floor: Rule::Block,
@@ -481,7 +551,7 @@ const LIMITS: [&str; 6] = [
     "AgentWarden knows the usual formats of keys. A key in another format, a short password, or a key that is encoded, encrypted or cut into pieces is not found.",
     "It sees what an AI tool reports through its hook. What a program reads by itself, a file you attach to a request yourself, and anything read before AgentWarden was set up are not seen. A key that is not on this list may still have been read.",
     "Hiding works in Claude Code only, for the formats AgentWarden is sure about. For the other AI tools a key is recorded and the AI is told not to pass it on.",
-    "When a tool call fails, its output cannot be hidden. When AgentWarden is not running, answers too late or is paused, nothing is hidden.",
+    "When a tool call fails, its output cannot be hidden. When AgentWarden is not running, answers too late or is paused, nothing is hidden. Keys in an output it could not look through in time are listed as read.",
     "Hiding a key keeps it from the AI. Claude Code itself still received it, and may keep the output in its own files on this PC.",
     "In a sandbox the agent never gets your AI provider key: it holds a stand-in that works only through AgentWarden and ends with the sandbox. Keys inside a project folder you gave it can be read by it.",
 ];

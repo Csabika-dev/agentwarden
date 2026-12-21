@@ -3,7 +3,11 @@
 //! Read-only, through `crate::fsafe`: a folder on this PC's own disk, links and junctions are
 //! never followed, cloud placeholders are never opened (that would download them). It stops
 //! at fixed limits and then says that it stopped, and what it left out.
-use std::collections::BTreeMap;
+//!
+//! An AI tool may change the project meanwhile. A folder that was swapped for a link after it
+//! was found is noticed: each folder's real place is checked before and after it is listed,
+//! and again before anything found in one of its files is reported.
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -62,6 +66,7 @@ pub struct Skipped {
     pub cloud: usize,
     pub too_big: usize,
     pub binary: usize,
+    /// Files and folders that could not be opened.
     pub unreadable: usize,
     /// AgentWarden's own decoys and data.
     pub own: usize,
@@ -171,10 +176,19 @@ fn text_of(b: &[u8]) -> Option<String> {
     }
 }
 
+/// In tests: called with each folder before it is looked at and each file before it is read
+/// (for the daemon with this data folder), to change the project meanwhile.
+#[cfg(test)]
+pub type Meanwhile = (PathBuf, Box<dyn FnMut(&Path) + Send>);
+#[cfg(test)]
+pub static MEANWHILE: std::sync::Mutex<Vec<Meanwhile>> = std::sync::Mutex::new(Vec::new());
+
 /// One search, while it runs.
 struct Search<'a> {
     part: &'a Part,
     root: &'a Path,
+    /// `root` by its name on disk when the search began.
+    real: PathBuf,
     caps: Caps,
     bytes: u64,
     r: Report,
@@ -183,15 +197,38 @@ struct Search<'a> {
 pub fn run(app: &AppRef, part: &Part, root: &Path, caps: Caps) -> Report {
     let t = Instant::now();
     let r = Report { folder: shown(&root.display().to_string()), started: warden_core::now_rfc3339(), ..Default::default() };
-    let mut s = Search { part, root, caps, bytes: 0, r };
     // The folder may be written with a short name (`RUNNER~1`): what is AgentWarden's own is
     // compared by the names on disk.
     let real = crate::guard::real_path(root);
     let own = crate::guard::real_path(&app.data);
+    let mut s = Search { part, root, real: real.clone(), caps, bytes: 0, r };
+    // Looked at once more: it was chosen a moment ago.
+    if root.to_str().and_then(fsafe::plain_dir).is_none() {
+        s.r.skipped.links += 1;
+        return s.r;
+    }
     let mut folders = vec![(root.to_path_buf(), 0usize)];
     'all: while let Some((at, depth)) = folders.pop() {
-        let mut list = fsafe::entries(&at, caps.entries);
-        if list.len() >= caps.entries {
+        s.meanwhile(&at);
+        if !s.in_place(&at) {
+            s.r.skipped.links += 1;
+            continue;
+        }
+        let (mut list, failed) = match fsafe::list(&at, caps.entries) {
+            Ok(l) => l,
+            // Deleted since it was found: there is nothing to leave out.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                s.r.skipped.unreadable += 1;
+                continue;
+            }
+        };
+        if !s.in_place(&at) {
+            s.r.skipped.links += 1;
+            continue;
+        }
+        s.r.skipped.unreadable += failed;
+        if list.len() + failed >= caps.entries {
             s.r.stopped = "entries".into();
         }
         // Listings come in no fixed order; the result must not depend on it.
@@ -254,8 +291,30 @@ pub fn run(app: &AppRef, part: &Part, root: &Path, caps: Caps) -> Report {
 }
 
 impl Search<'_> {
+    #[cfg(not(test))]
+    fn meanwhile(&self, _: &Path) {}
+    #[cfg(test)]
+    fn meanwhile(&self, at: &Path) {
+        for (data, f) in MEANWHILE.lock().unwrap().iter_mut() {
+            if *data == self.part.data {
+                f(at);
+            }
+        }
+    }
+
+    /// Whether a folder of the project is still where it was found, and no part of the way
+    /// to it has become a link.
+    fn in_place(&self, folder: &Path) -> bool {
+        let root = crate::guard::real_path(self.root);
+        folder.starts_with(self.root)
+            && inside(&root, &self.real)
+            && inside(&self.real, &root)
+            && folder.ancestors().take_while(|a| *a != self.root).all(|a| fsafe::entry(a) != Some(Kind::Link))
+    }
+
     /// Looks through one file. False: a limit is reached and the search ends.
     fn file(&mut self, path: &Path, size: u64) -> bool {
+        self.meanwhile(path);
         let (r, caps) = (&mut self.r, &self.caps);
         if size > caps.file_bytes {
             r.skipped.too_big += 1;
@@ -279,22 +338,39 @@ impl Search<'_> {
             r.skipped.binary += 1;
             return true;
         };
+        // Every different key of the file, however often one is repeated.
         let mut here: Vec<Place> = vec![];
+        let mut known: HashMap<String, usize> = HashMap::new();
+        let below = shown(&path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
+        let (mut line, mut counted) = (1, 0);
         for f in keys_in(&text) {
             let key = self.part.fingerprint(&f, &text);
-            match here.iter_mut().find(|x| x.key == key) {
-                Some(x) => x.count += 1,
-                None => {
-                    let below = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-                    here.push(Place { key, kind: f.kind.id.into(), file: shown(&below), line: f.line(&text), count: 1 });
-                }
+            if let Some(i) = known.get(&key) {
+                here[*i].count += 1;
+                continue;
             }
+            line += text.as_bytes()[counted..f.start].iter().filter(|b| **b == b'\n').count();
+            counted = f.start;
+            known.insert(key.clone(), here.len());
+            here.push(Place { key, kind: f.kind.id.into(), file: below.clone(), line, count: 1 });
         }
-        // What is certain comes first where the list is full.
-        here.sort_by_key(|x| !core::kind(&x.kind).is_some_and(|k| k.sure));
-        let room = caps.findings.saturating_sub(r.findings.len());
-        r.more += here.len().saturating_sub(room);
-        r.findings.extend(here.into_iter().take(room));
+        if !here.is_empty() && !path.parent().is_some_and(|dir| self.in_place(dir)) {
+            self.r.skipped.links += 1;
+            return true;
+        }
+        // What is certain comes first, also where the list is full: then it takes the place of
+        // the last one that is only likely.
+        let sure = |x: &Place| core::kind(&x.kind).is_some_and(|k| k.sure);
+        here.sort_by_key(|x| !sure(x));
+        let r = &mut self.r;
+        for x in here {
+            if r.findings.len() >= self.caps.findings {
+                r.more += 1;
+                let Some(i) = r.findings.iter().rposition(|y| !sure(y)).filter(|_| sure(&x)) else { continue };
+                r.findings.remove(i);
+            }
+            r.findings.push(x);
+        }
         true
     }
 }
