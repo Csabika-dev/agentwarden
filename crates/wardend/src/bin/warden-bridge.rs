@@ -426,78 +426,16 @@ async fn run(a: RunArgs) -> ExitCode {
     supervise(cmd, &a).await
 }
 
-/// Linux: the sandbox's own init already passes 127.0.0.1:<proxy port> and :<gateway port>
-/// (HTTP_PROXY and ANTHROPIC_BASE_URL, set by AgentWarden) on to its sockets, so the bridge
-/// only starts the agent and makes its output readable.
-#[cfg(all(not(windows), not(target_os = "macos")))]
+/// Linux and macOS: the agent's proxy and API addresses (HTTP_PROXY and ANTHROPIC_BASE_URL,
+/// set by AgentWarden) already lead to AgentWarden: on Linux the sandbox's own init passes
+/// them on to its sockets; on macOS they are the daemon's own per-sandbox ports, which the
+/// profile lets the sandbox connect to (never listen on). So the bridge only starts the
+/// agent and makes its output readable.
+#[cfg(not(windows))]
 async fn run(a: RunArgs) -> ExitCode {
     match unix_agent(&a) {
         Some(cmd) => supervise(cmd, &a).await,
         None => ExitCode::from(2),
-    }
-}
-
-/// macOS: the sandbox shares the Mac's 127.0.0.1, and its profile lets it listen only on
-/// the two ports AgentWarden chose before the start (`WARDEN_SANDBOX_PORTS`: proxy, then
-/// gateway; HTTP_PROXY and ANTHROPIC_BASE_URL already name them). The bridge listens there
-/// first, then starts the agent, and passes every connection on to the matching socket
-/// unchanged: the daemon checks the proxy credential and the gateway token itself.
-#[cfg(target_os = "macos")]
-async fn run(a: RunArgs) -> ExitCode {
-    let Some((proxy_port, gateway_port)) = sandbox_ports(&std::env::var("WARDEN_SANDBOX_PORTS").unwrap_or_default()) else {
-        note("cannot start: WARDEN_SANDBOX_PORTS does not name the proxy and gateway ports");
-        return ExitCode::from(1);
-    };
-    for (port, path, what) in [(proxy_port, a.proxy_pipe.clone(), "network proxy"), (gateway_port, a.gateway_pipe.clone(), "AI gateway")] {
-        // Listening before the agent starts: if another program holds the port, the agent
-        // never runs (it would otherwise send its credential there).
-        let l = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(l) => l,
-            Err(e) => {
-                note(&format!("could not open the local {what} port {port}: {e}. Start the agent again."));
-                return ExitCode::from(1);
-            }
-        };
-        tokio::spawn(serve_unix(l, path));
-    }
-    match unix_agent(&a) {
-        Some(cmd) => supervise(cmd, &a).await,
-        None => ExitCode::from(2),
-    }
-}
-
-/// `WARDEN_SANDBOX_PORTS`: "<proxy>,<gateway>".
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn sandbox_ports(v: &str) -> Option<(u16, u16)> {
-    let p: Vec<u16> = v.split(',').map(|p| p.trim().parse::<u16>().ok().filter(|p| *p != 0)).collect::<Option<Vec<_>>>()?;
-    match p[..] {
-        [proxy, gateway] if proxy != gateway => Some((proxy, gateway)),
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn serve_unix(l: tokio::net::TcpListener, path: String) {
-    loop {
-        match l.accept().await {
-            Ok((mut tcp, _)) => {
-                let _ = tcp.set_nodelay(true);
-                let path = path.clone();
-                tokio::spawn(async move {
-                    use tokio::io::AsyncWriteExt;
-                    match tokio::net::UnixStream::connect(&path).await {
-                        Ok(mut u) => {
-                            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut u).await;
-                        }
-                        Err(e) => {
-                            note(&format!("could not reach AgentWarden ({path}): {e}"));
-                            let _ = tcp.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 34\r\n\r\nAgentWarden could not be reached.\n").await;
-                        }
-                    }
-                });
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-        }
     }
 }
 
@@ -973,15 +911,6 @@ mod tests {
         let c = agent_command(r#""C:\x\node.exe" agent.js"#).unwrap();
         assert_eq!(c.get_program().to_string_lossy(), r"C:\x\node.exe");
         assert!(agent_command("   ").is_err());
-    }
-
-    #[test]
-    fn sandbox_ports_are_proxy_then_gateway() {
-        assert_eq!(sandbox_ports("50100,50101"), Some((50100, 50101)));
-        assert_eq!(sandbox_ports(" 1 , 2 "), Some((1, 2)));
-        for bad in ["", "50100", "50100,50100", "0,1", "1,2,3", "a,b", "1,"] {
-            assert_eq!(sandbox_ports(bad), None, "{bad:?}");
-        }
     }
 
     #[test]

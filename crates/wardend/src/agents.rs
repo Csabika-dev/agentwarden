@@ -945,7 +945,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
     }
     set_env(env, "PATH", path);
     #[cfg(target_os = "macos")]
-    sandbox_ports(env, &m.gateway_token)?;
+    sandbox_ports(env, sb, &m.gateway_token)?;
     let head = format!("{} run --gateway-pipe {} --proxy-pipe {}", quote_arg(&bridge.display().to_string()), quote_arg(&sb.gateway_pipe()), quote_arg(&sb.proxy_pipe()));
     match kind {
         "claude-code" => {
@@ -1024,20 +1024,19 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
 }
 
 /// macOS: a sandbox shares this Mac's 127.0.0.1, and its profile may connect only to its own
-/// sockets and to ports named at launch. So the daemon picks two free loopback ports now
-/// (`WARDEN_SANDBOX_PORTS`, proxy first, then gateway), the profile lets the sandbox listen
-/// on exactly those, and warden-bridge listens there and passes each connection on to the
-/// proxy and gateway sockets. The agent's proxy and API addresses point at them. Any program
-/// on this Mac could connect to those ports too, so they ask for the same proof as the
-/// daemon's own TCP ports: the proxy credential in HTTP_PROXY and the gateway token.
+/// sockets and to ports the daemon names. Claude Code and command-line agents speak HTTP to
+/// a proxy and an API address, so they get the daemon's own per-sandbox proxy and gateway
+/// ports (`WARDEN_SANDBOX_PORTS`, proxy first): those listen outside the sandbox and ask for
+/// the proxy credential in HTTP_PROXY and the gateway token, as on every system. The
+/// sandbox never listens on a port itself: a listening sandbox could be reached by any
+/// program on this Mac, past the proxy.
 #[cfg(target_os = "macos")]
-fn sandbox_ports(env: &mut Vec<(String, String)>, token: &str) -> Result<()> {
-    // Bound together so the two differ; released at once for the bridge to take. If another
-    // program takes one first, the bridge cannot listen and stops before the agent starts.
-    let a = std::net::TcpListener::bind("127.0.0.1:0").context("choosing a local port for the sandbox's proxy")?;
-    let b = std::net::TcpListener::bind("127.0.0.1:0").context("choosing a local port for the sandbox's AI gateway")?;
-    let (proxy, gateway) = (a.local_addr()?.port(), b.local_addr()?.port());
-    drop((a, b));
+fn sandbox_ports(env: &mut Vec<(String, String)>, sb: &Sandbox, token: &str) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let (proxy, gateway) = (sb.proxy_port.load(Ordering::Relaxed), sb.gateway_port.load(Ordering::Relaxed));
+    if proxy == 0 || gateway == 0 {
+        bail!("the sandbox's proxy and AI gateway are not running; start the sandbox again");
+    }
     for (k, v) in sandbox_port_env(token, proxy, gateway) {
         set_env(env, &k, v);
     }
@@ -1527,13 +1526,29 @@ mod tests {
     }
 
     #[test]
-    fn macos_sandbox_ports_point_the_agent_at_the_bridge() {
+    fn macos_bridged_agents_connect_to_the_daemons_ports_and_never_listen() {
         let env = sandbox_port_env("t0k:en", 50100, 50101);
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("WARDEN_SANDBOX_PORTS"), Some("50100,50101"), "proxy first, then gateway: warden-bridge reads them in this order");
+        assert_eq!(get("WARDEN_SANDBOX_PORTS"), Some("50100,50101"));
         assert_eq!(get("HTTP_PROXY"), Some("http://warden:t0k%3Aen@127.0.0.1:50100"));
         assert_eq!(get("HTTPS_PROXY"), get("HTTP_PROXY"));
         assert_eq!(get("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:50101"));
+        // The profile these give: connect to exactly the two ports, never listen or accept.
+        let ch = warden_platform::macos::launchspec::channels(&env, false);
+        assert_eq!(ch.connect_ports, vec![50100, 50101]);
+        let spec = warden_platform::macos::profile::ProfileSpec {
+            read: vec![],
+            write: vec![],
+            sockets: vec![],
+            connect_ports: ch.connect_ports,
+            tty: None,
+            marker: None,
+            home: Some("/Users/me".into()),
+            system: vec!["/usr".into()],
+        };
+        let p = warden_platform::macos::profile::build(&spec).unwrap();
+        assert!(p.text.contains("(allow network-outbound (remote ip \"localhost:50100\"))") && p.text.contains("(allow network-outbound (remote ip \"localhost:50101\"))"));
+        assert!(!p.text.contains("network-bind") && !p.text.contains("network-inbound"), "{}", p.text);
     }
 
     #[test]
