@@ -3,7 +3,7 @@
 //! - `lockdown.started`: the person pressed the emergency stop. details: id, by ("dashboard" |
 //!   "tray"), frozen, stopped, idle, failed (sandbox counts), mcp_stopped, questions_denied,
 //!   frozen_ms, head
-//! - `lockdown.ended`: details: id, by, lasted_s, still_paused, refused_actions, refused_requests, file_left
+//! - `lockdown.ended`: details: id, by ("dashboard" | "tray" | "setup"), lasted_s, still_paused, refused_actions, refused_requests, file_left
 //! - `lockdown.kept`: AgentWarden started and lockdown was still on. details: id, since,
 //!   found (true: the file says on, but AgentWarden's records do not show a lockdown)
 //! - `lockdown.lost`: AgentWarden started, lockdown had been on, but its file could not be
@@ -32,7 +32,12 @@ pub fn sentence(e: &Event) -> Option<String> {
     if e.category != "lockdown" {
         return None;
     }
-    let from = |e: &Event| if ds(e, "by").as_deref() == Some("tray") { "from the tray icon" } else { "in the dashboard" };
+    let from = |e: &Event| match ds(e, "by").as_deref() {
+        Some("tray") => "from the tray icon",
+        // Setup ends a lockdown before it updates or removes AgentWarden; the person ran it.
+        Some("setup") => "through AgentWarden's setup",
+        _ => "in the dashboard",
+    };
     Some(match e.action.as_str() {
         "lockdown.started" => {
             let (frozen, stopped, failed) = (du(e, "frozen").unwrap_or(0), du(e, "stopped").unwrap_or(0), du(e, "failed").unwrap_or(0));
@@ -133,6 +138,8 @@ mod tests {
         let h = describe(&ev("lockdown.ended", json!({ "by": "tray", "lasted_s": 1, "still_paused": 0, "refused_actions": 0, "file_left": true })));
         assert!(h.summary.starts_with("You ended lockdown from the tray icon after 1 second.") && h.summary.contains("delete lockdown.json"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
+        let s = describe(&ev("lockdown.ended", json!({ "by": "setup", "lasted_s": 30 }))).summary;
+        assert_eq!(s, "You ended lockdown through AgentWarden's setup after 30 seconds.");
 
         assert!(describe(&ev("lockdown.kept", json!({ "id": "abcdefghij", "found": false }))).summary.starts_with("Lockdown is still on"));
         let s = describe(&ev("lockdown.kept", json!({ "id": "", "found": true }))).summary;
