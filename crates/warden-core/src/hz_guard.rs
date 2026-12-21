@@ -169,6 +169,11 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "guard.backup" => {
             let path = clip(&ds(e, "path").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
+            // Copies made for one delete, after the first few that are said one by one.
+            if d(e, "more").and_then(Value::as_bool) == Some(true) && ds(e, "skipped").is_none() {
+                let n = du(e, "files").unwrap_or(0);
+                return Some(format!("AgentWarden kept copies of {} more {} ({}) in \"{path}\" before {who} deleted them, so you can put them back.", n, if n == 1 { "file" } else { "files" }, bytes(du(e, "size").unwrap_or(0))));
+            }
             match ds(e, "skipped").as_deref() {
                 None => format!("AgentWarden kept a copy of \"{path}\" ({}) before {who} changed it, so you can put it back.", bytes(du(e, "size").unwrap_or(0))),
                 Some("too_big") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the file is larger than 20 MB."),

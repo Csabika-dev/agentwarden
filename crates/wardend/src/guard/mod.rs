@@ -11,6 +11,7 @@
 //! - `dialect.rs`, `claude.rs`: one tool's hook format (the others live in `integrations`).
 //! - `store.rs`: settings, pause, the light, sessions and their counters.
 //! - `backup.rs`: copies of files before they change, and putting them back.
+//! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
 //! - `api.rs`: the dashboard's routes.
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use crate::state::AppRef;
 mod api;
 mod backup;
 mod claude;
+mod deletes;
 mod dialect;
 mod hook;
 mod store;
@@ -116,6 +118,7 @@ pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) 
 pub fn start(app: &AppRef, port: u16) {
     PORT.store(port, Ordering::Relaxed);
     store::set_started(&app.data);
+    deletes::register();
     let g = store::of(app);
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light.

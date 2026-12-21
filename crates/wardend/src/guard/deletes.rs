@@ -1,0 +1,689 @@
+//! Deletes: count it, save it first, ask when it cannot be saved.
+//!
+//! Before a command in the delete category runs, Guard core works out on disk what it would
+//! hit ([`look`]): the paths, patterns and folders it names (`warden_core::deletes::plan`),
+//! looked up through `crate::fsafe` with a time limit and an entry cap, without the folders
+//! a command rebuilds. For a git command that throws work away it takes the files changed
+//! since the session started, without running git. The backup step then copies exactly those
+//! files under its usual caps, before the command runs.
+//!
+//! The count, size and place go on the one question Guard core builds. When something cannot
+//! be saved (too big, a link, in the cloud, the session's room used up, too many files, the
+//! counting stopped early), the adviser [`Deletes`] asks in every profile and says
+//! "AgentWarden cannot undo this". It only ever adds a question.
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use warden_core::deletes::{self as core, Discard, Lost, Plan, Scope, Stop, Target, Why};
+use warden_core::guard::{self as rules, Action, ActionKind, Assessment, Category, Context, GuardConfig, Rule};
+
+use super::backup::{self, norm_of, MAX_FILE, MAX_SESSION};
+use crate::advise::{Advice, Adviser, SessionView};
+use crate::fsafe::{self, Kind};
+use crate::state::AppRef;
+
+/// How long, how many entries and how many copies one command gets.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Looking on disk stops after this; the hook is waiting.
+    pub time: Duration,
+    /// Files and folders looked at, at most.
+    pub entries: usize,
+    /// Files copied for one command, at most.
+    pub save: usize,
+}
+
+pub const LIMITS: Limits = Limits { time: Duration::from_millis(1000), entries: 20_000, save: 2_000 };
+
+/// Smaller limits for the test daemon with this data folder.
+#[cfg(test)]
+pub static TEST_LIMITS: std::sync::Mutex<Vec<(PathBuf, Limits)>> = std::sync::Mutex::new(Vec::new());
+
+/// The limits for one daemon (tests can make them smaller).
+pub fn limits(_data: &Path) -> Limits {
+    #[cfg(test)]
+    if let Some((_, l)) = TEST_LIMITS.lock().unwrap().iter().find(|(d, _)| d == _data) {
+        return *l;
+    }
+    LIMITS
+}
+
+/// Free disk space kept for the person when copies are made.
+const KEEP_FREE: u64 = 256 * 1024 * 1024;
+/// Files named on the list of changes as not saved, one by one; the rest are counted.
+const MAX_LOST_LISTED: usize = 50;
+/// A file whose time of change is this close before the session started counts as changed in it.
+const SLACK: Duration = Duration::from_secs(2);
+
+/// What a delete would hit, and what to copy first.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub scope: Scope,
+    /// Files to copy before the command runs.
+    pub save: Vec<PathBuf>,
+    /// Files that cannot be saved, by reason (the first few).
+    pub lost: Vec<(PathBuf, Why)>,
+    /// The folder they all lie in, as written on disk.
+    pub folder: Option<PathBuf>,
+    /// What a yes covers.
+    pub key: String,
+    /// Places the look took in full (`norm_of`): the backup step does not walk them again.
+    pub covered: std::collections::HashSet<String>,
+}
+
+/// What the session tells about the files it already holds.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// When the session started.
+    pub started: Option<SystemTime>,
+    /// Files on the session's list of changes, by `norm_of`: whether nothing of the
+    /// person's is lost by deleting them again (a copy was kept, or the session made them).
+    pub known: HashMap<String, bool>,
+    /// Bytes the session's copies take.
+    pub used: u64,
+    /// Free bytes where the copies go (None: not known).
+    pub free: Option<u64>,
+}
+
+/// Whether an action is worth looking at: a delete the fixed rules found and do not block.
+pub fn wanted(action: &Action, fixed: &Assessment) -> bool {
+    matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Delete { .. }) && fixed.rule != Rule::Block && fixed.findings.iter().any(|f| f.category == Category::Delete)
+}
+
+/// Works out what a delete hits and what can be saved first. Blocking file work, bounded by `limits`.
+pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, limits: Limits) -> Option<Found> {
+    let plan = core::plan(action, cfg, ctx);
+    if plan.is_empty() {
+        return None;
+    }
+    let project = action.cwd.as_deref().map(norm_of);
+    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), ..Default::default() };
+    for t in &plan.targets {
+        w.target(t);
+    }
+    for g in &plan.git {
+        w.git(g, facts.started);
+    }
+    Some(w.finish(&plan, action, cfg, ctx, facts, project.as_deref()))
+}
+
+#[derive(Default)]
+struct Walk {
+    deadline: Option<Instant>,
+    limits: Option<Limits>,
+    project: Option<String>,
+    /// The home folder, `norm_of`.
+    home: String,
+    entries: usize,
+    stopped: Option<Stop>,
+    /// Files that would go, by `norm_of`: (path, size).
+    files: HashMap<String, (PathBuf, u64)>,
+    /// What would go but cannot be copied, by `norm_of`.
+    lost: HashMap<String, (PathBuf, Why)>,
+    /// The places it hits (for where they lie).
+    hit: Vec<PathBuf>,
+    rebuilt: BTreeSet<String>,
+    git: bool,
+    /// Places taken in full (see [`Found::covered`]).
+    covered: std::collections::HashSet<String>,
+    /// Links among what goes, by `norm_of`.
+    links: BTreeSet<String>,
+    /// Where what lies behind a link the delete may go through is.
+    behind: Vec<String>,
+    /// Targets named that are not there.
+    missing: u64,
+}
+
+impl Walk {
+    fn limits(&self) -> Limits {
+        self.limits.unwrap_or(LIMITS)
+    }
+
+    /// Counts one entry looked at; false once the time limit or the entry cap is reached.
+    fn step(&mut self) -> bool {
+        if self.stopped.is_some() {
+            return false;
+        }
+        self.entries += 1;
+        if self.entries > self.limits().entries {
+            self.stopped = Some(Stop::Entries);
+        } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.stopped = Some(Stop::Time);
+        }
+        self.stopped.is_none()
+    }
+
+    fn left(&self) -> usize {
+        self.limits().entries.saturating_sub(self.entries) + 1
+    }
+
+    fn in_project(&self, p: &Path) -> bool {
+        let n = norm_of(p);
+        self.project.as_deref().is_some_and(|c| n == c || n.starts_with(&format!("{}/", c.trim_end_matches('/'))))
+    }
+
+    /// A folder a command rebuilds: noted and left out.
+    fn rebuilt(&mut self, p: &Path) -> bool {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let inside = self.in_project(p);
+        if core::rebuilt_folder(&name, inside) {
+            self.rebuilt.insert(name.to_lowercase());
+            return true;
+        }
+        false
+    }
+
+    fn lose(&mut self, p: &Path, why: Why) {
+        self.lost.entry(norm_of(p)).or_insert((p.to_path_buf(), why));
+    }
+
+    fn file(&mut self, p: &Path, size: u64) {
+        self.files.entry(norm_of(p)).or_insert((p.to_path_buf(), size));
+    }
+
+    /// The entries of a folder that match one part of a target.
+    fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>) -> Vec<(PathBuf, Kind)> {
+        if !core::is_pattern(part) {
+            // The name as the command wrote it comes first; on Linux it is the only one.
+            if let Some(n) = named {
+                let p = dir.join(n);
+                if let Some(k) = fsafe::entry(&p) {
+                    return vec![(p, k)];
+                }
+                if cfg!(target_os = "linux") {
+                    return vec![];
+                }
+            }
+            let p = dir.join(part);
+            // One look-up along the path: not what the entry cap is for.
+            if let Some(k) = fsafe::entry(&p) {
+                return vec![(p, k)];
+            }
+            // Linux keeps names as they are written; the target is in lower case.
+            if !cfg!(target_os = "linux") {
+                return vec![];
+            }
+        }
+        let mut out = vec![];
+        for (p, k) in fsafe::entries(dir, self.left()) {
+            if !self.step() {
+                break;
+            }
+            if p.file_name().is_some_and(|n| core::part_matches(part, &n.to_string_lossy())) {
+                out.push((p, k));
+            }
+        }
+        out
+    }
+
+    /// The places a target's path leads to (patterns resolved), with what they are. A link
+    /// or a cloud folder on the way is not followed: what lies behind it cannot be saved.
+    fn resolve(&mut self, path: &str) -> Vec<(PathBuf, Kind)> {
+        self.resolve_named(path, "")
+    }
+
+    /// As `resolve`, with the path also in the letter case the command wrote it ("" if unknown).
+    fn resolve_named(&mut self, path: &str, named: &str) -> Vec<(PathBuf, Kind)> {
+        let parts: Vec<&str> = path.split('/').collect();
+        let named: Vec<&str> = named.split('/').collect();
+        let named = |i: usize| (named.len() == parts.len()).then(|| named[i]);
+        let root = match root_of(parts[0]) {
+            Root::At(root) => root,
+            // No such drive: nothing there to lose.
+            Root::Missing => return vec![],
+            // A network share or another disk: only ever text.
+            Root::NotLocal => {
+                self.lose(Path::new(path), Why::NotLocal);
+                return vec![];
+            }
+        };
+        let mut here = vec![(root, Kind::Folder)];
+        for (i, part) in parts.iter().enumerate().skip(1).filter(|(_, p)| !p.is_empty()) {
+            let last = i == parts.len() - 1;
+            let mut next = vec![];
+            for (dir, kind) in std::mem::take(&mut here) {
+                match kind {
+                    Kind::Folder => next.extend(self.matching(&dir, part, named(i))),
+                    // The delete goes on behind the link.
+                    Kind::Link => self.link(&dir, true),
+                    Kind::Elsewhere => self.lose(&dir.join(part), Why::Cloud),
+                    _ => {}
+                }
+            }
+            here = next;
+            if !last {
+                here.retain(|(p, k)| *k != Kind::Folder || !self.rebuilt_on_the_way(p));
+            }
+        }
+        here
+    }
+
+    /// A rebuilt folder on the way to a target inside it (`rm -rf node_modules/x`).
+    fn rebuilt_on_the_way(&mut self, p: &Path) -> bool {
+        self.rebuilt(p)
+    }
+
+    fn target(&mut self, t: &Target) {
+        // `x/*`: the folder's contents are looked at here, not left to the backup step.
+        if let Some((dir, "*" | "*.*")) = t.path.rsplit_once('/') {
+            self.covered.insert(dir.to_string());
+        }
+        if t.deep {
+            return self.deep(t);
+        }
+        let (lost, links) = (self.lost.len(), self.links.len());
+        let found = self.resolve_named(&t.path, &t.named);
+        if found.is_empty() && self.lost.len() == lost && self.links.len() == links && self.stopped.is_none() {
+            self.missing += 1;
+        }
+        for (p, kind) in found {
+            self.hit.push(p.clone());
+            self.take_target(&p, kind, t);
+        }
+    }
+
+    fn take_target(&mut self, p: &Path, kind: Kind, t: &Target) {
+        if kind == Kind::Link {
+            // `rm -rf link/`, `Remove-Item link -Recurse`: what is behind it can go too.
+            return self.link(p, t.recursive || t.through);
+        }
+        self.take(p, kind, t.recursive, t.contents);
+    }
+
+    /// A link that goes: never followed. `through`: the delete may go on behind it, so where
+    /// it leads is said (read from the link itself, nothing behind it is opened).
+    fn link(&mut self, p: &Path, through: bool) {
+        let n = norm_of(p);
+        self.covered.insert(n.clone());
+        self.lose(p, Why::Link);
+        if self.links.insert(n) && through {
+            let to = std::fs::read_link(p).ok().map(|t| {
+                let t = PathBuf::from(t.to_string_lossy().trim_start_matches(r"\\?\").trim_start_matches(r"\??\"));
+                if t.is_absolute() { t } else { p.parent().map(|d| d.join(&t)).unwrap_or(t) }
+            });
+            let place = match to {
+                Some(t) => core::place(&norm_of(&t), &backup::pretty(&t).to_string_lossy(), &self.home, self.project.as_deref()),
+                None => "somewhere AgentWarden did not look".into(),
+            };
+            if !self.behind.contains(&place) {
+                self.behind.push(place);
+            }
+        }
+    }
+
+    /// What deleting one place takes with it.
+    fn take(&mut self, p: &Path, kind: Kind, recursive: bool, contents: bool) {
+        match kind {
+            Kind::File { size, .. } => {
+                self.covered.insert(norm_of(p));
+                self.file(p, size)
+            }
+            Kind::Folder if self.rebuilt(p) => {
+                self.covered.insert(norm_of(p));
+            }
+            Kind::Folder if recursive => {
+                self.covered.insert(norm_of(p));
+                self.all(p)
+            }
+            Kind::Folder if contents => {
+                self.covered.insert(norm_of(p));
+                for (q, k) in fsafe::entries(p, self.left()) {
+                    if !self.step() {
+                        break;
+                    }
+                    if !matches!(k, Kind::Folder) {
+                        self.take(&q, k, false, false);
+                    }
+                }
+            }
+            // `rm` of a folder without `-r` fails; `rmdir` takes only an empty one.
+            Kind::Folder => {}
+            Kind::Link => self.link(p, false),
+            Kind::Elsewhere => self.lose(p, Why::Cloud),
+            Kind::Other => {}
+        }
+    }
+
+    /// Everything in a folder, the nearest first, without rebuilt folders.
+    fn all(&mut self, dir: &Path) {
+        let mut folders = VecDeque::from([dir.to_path_buf()]);
+        while let Some(folder) = folders.pop_front() {
+            for (p, k) in fsafe::entries(&folder, self.left()) {
+                if !self.step() {
+                    return;
+                }
+                match k {
+                    Kind::Folder if !self.rebuilt(&p) => folders.push_back(p),
+                    Kind::Folder => {}
+                    k => self.take(&p, k, false, false),
+                }
+            }
+        }
+    }
+
+    /// `find . -name '*.tmp'`, `del /s *.log`: the name in every folder below.
+    fn deep(&mut self, t: &Target) {
+        let Some((root, name)) = t.path.rsplit_once('/') else { return };
+        // `del /s folder` empties that folder and everything below it.
+        if !core::is_pattern(name) {
+            let named: Vec<_> = self.resolve_named(&t.path, &t.named).into_iter().filter(|(_, k)| *k == Kind::Folder).collect();
+            if !named.is_empty() {
+                for (p, k) in named {
+                    self.hit.push(p.clone());
+                    self.take(&p, k, true, false);
+                }
+                return;
+            }
+        }
+        let root_named = t.named.rsplit_once('/').map_or("", |(r, _)| r);
+        for (dir, kind) in self.resolve_named(root, root_named) {
+            if kind != Kind::Folder {
+                continue;
+            }
+            self.hit.push(dir.clone());
+            let mut folders = VecDeque::from([dir]);
+            while let Some(folder) = folders.pop_front() {
+                for (p, k) in fsafe::entries(&folder, self.left()) {
+                    if !self.step() {
+                        return;
+                    }
+                    let matches = p.file_name().is_some_and(|n| core::part_matches(name, &n.to_string_lossy()));
+                    match k {
+                        Kind::Folder if self.rebuilt(&p) => {}
+                        Kind::Folder if matches && t.recursive => self.all(&p),
+                        Kind::Folder => folders.push_back(p),
+                        k if matches => self.take(&p, k, false, false),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// A git command that throws work away: the files changed since the session started,
+    /// found by their time of change (git is not run, and its own records are not read).
+    fn git(&mut self, g: &warden_core::deletes::GitDiscard, started: Option<SystemTime>) {
+        self.git = true;
+        let Some(folder) = g.folder.as_deref() else { return };
+        let since = started.map(|s| s.checked_sub(SLACK).unwrap_or(s));
+        let changed = |k: &Kind| matches!(k, Kind::File { mtime, .. } if since.is_none_or(|s| SystemTime::UNIX_EPOCH + Duration::from_nanos(*mtime) >= s));
+        let mut places: Vec<(PathBuf, Kind, bool)> = vec![];
+        if g.paths.is_empty() {
+            let at = match g.kind {
+                Discard::Reset => self.repository(folder),
+                _ => self.resolve(folder).into_iter().find(|(_, k)| *k == Kind::Folder).map(|(p, _)| p),
+            };
+            places.extend(at.map(|p| (p, Kind::Folder, false)));
+        } else {
+            for p in &g.paths {
+                // A file named on its own loses its changes whenever they were made.
+                places.extend(self.resolve(p).into_iter().map(|(p, k)| (p, k, g.kind == Discard::Checkout)));
+            }
+        }
+        for (p, kind, named) in places {
+            self.hit.push(p.clone());
+            match kind {
+                Kind::File { size, .. } if named || changed(&kind) => self.file(&p, size),
+                Kind::Folder => {
+                    let mut folders = VecDeque::from([p]);
+                    while let Some(folder) = folders.pop_front() {
+                        for (q, k) in fsafe::entries(&folder, self.left()) {
+                            if !self.step() {
+                                return;
+                            }
+                            let name = q.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                            match k {
+                                Kind::Folder if name == ".git" || self.rebuilt(&q) => {}
+                                Kind::Folder => folders.push_back(q),
+                                Kind::File { size, .. } if changed(&k) => self.file(&q, size),
+                                Kind::Elsewhere => self.lose(&q, Why::Cloud),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The repository a folder belongs to: the nearest folder above with a `.git` in it.
+    fn repository(&mut self, folder: &str) -> Option<PathBuf> {
+        let start = self.resolve(folder).into_iter().find(|(_, k)| *k == Kind::Folder).map(|(p, _)| p)?;
+        let mut at = Some(start.as_path());
+        while let Some(dir) = at {
+            if fsafe::entry(&dir.join(".git")).is_some() {
+                return Some(dir.to_path_buf());
+            }
+            at = dir.parent();
+        }
+        Some(start)
+    }
+
+    fn finish(self, plan: &Plan, action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, project: Option<&str>) -> Found {
+        let limits = self.limits();
+        let mut scope = Scope {
+            stopped: self.stopped,
+            limit_entries: limits.entries as u64,
+            limit_ms: limits.time.as_millis() as u64,
+            limit_saved: limits.save as u64,
+            unclear: plan.unclear.clone(),
+            rebuilt: self.rebuilt.iter().cloned().collect(),
+            at_most: plan.targets.iter().any(|t| t.at_most),
+            git: self.git,
+            copies_off: !cfg.backups,
+            ..Default::default()
+        };
+        // The nearest first, so a partial copy keeps what lies closest to the place named.
+        let mut files: Vec<(PathBuf, u64)> = self.files.into_values().collect();
+        files.sort_by(|a, b| (a.0.components().count(), &a.0).cmp(&(b.0.components().count(), &b.0)));
+        let mut lost: Vec<(PathBuf, Why, u64)> = self.lost.into_values().map(|(p, w)| (p, w, 0)).collect();
+        // Cloud files go too (what they hold is unknown); a share is not looked at; a link
+        // holds no data of its own and is counted as a link.
+        scope.files += lost.iter().filter(|(_, w, _)| !matches!(w, Why::NotLocal | Why::Link)).count() as u64;
+        scope.links = self.links.len() as u64;
+        scope.behind = self.behind.clone();
+        scope.missing = self.missing;
+        let mut save: Vec<PathBuf> = vec![];
+        let (mut planned, mut known) = (0u64, 0u64);
+        let cwd = action.cwd.as_deref();
+        for (p, size) in files {
+            scope.files += 1;
+            scope.bytes += size;
+            if facts.known.get(&norm_of(&p)) == Some(&true) {
+                known += 1;
+                continue;
+            }
+            let why = if !backup::on_local_disk(&p) {
+                Some(Why::NotLocal)
+            } else if save.len() >= limits.save {
+                Some(Why::TooMany)
+            } else if rules::is_secret_path(&p, cwd, cfg, ctx) || rules::is_secret_path(&backup::real_path(&p), cwd, cfg, ctx) {
+                Some(Why::Secret)
+            } else if size > MAX_FILE {
+                Some(Why::TooBig)
+            } else if facts.used + planned + size > MAX_SESSION {
+                Some(Why::SessionFull)
+            } else {
+                None
+            };
+            match why {
+                Some(w) => lost.push((p, w, size)),
+                None => {
+                    planned += size;
+                    save.push(p);
+                }
+            }
+        }
+        // There must be room on the disk for the copies, with some left over.
+        if !save.is_empty() && facts.free.is_some_and(|free| planned + KEEP_FREE > free) {
+            lost.extend(save.drain(..).map(|p| {
+                let size = fsafe::entry(&p).and_then(|k| if let Kind::File { size, .. } = k { Some(size) } else { None }).unwrap_or(0);
+                (p, Why::DiskFull, size)
+            }));
+        }
+        if scope.copies_off {
+            save.clear();
+            lost.clear();
+        }
+        scope.saved = known + save.len() as u64;
+        let mut by: Vec<Lost> = vec![];
+        for (_, why, size) in &lost {
+            match by.iter_mut().find(|l| l.why == *why) {
+                Some(l) => {
+                    l.files += 1;
+                    l.bytes += size;
+                }
+                None => by.push(Lost { why: *why, files: 1, bytes: *size }),
+            }
+        }
+        by.sort_by_key(|l| l.why);
+        scope.lost = by;
+        // Where they lie.
+        let mut places: Vec<&Path> = self.hit.iter().map(PathBuf::as_path).collect();
+        places.extend(lost.iter().map(|(p, ..)| p.as_path()));
+        let folder = common_folder(&places);
+        let home = norm_of(&ctx.home);
+        scope.place = match &folder {
+            Some(f) => core::place(&norm_of(f), &backup::pretty(f).to_string_lossy(), &home, project),
+            None if places.is_empty() => String::new(),
+            None => "in several places".into(),
+        };
+        lost.sort_by(|a, b| a.0.cmp(&b.0));
+        Found { key: Scope::key(plan), covered: self.covered, scope, save, lost: lost.into_iter().take(MAX_LOST_LISTED).map(|(p, w, _)| (p, w)).collect(), folder }
+    }
+}
+
+enum Root {
+    At(PathBuf),
+    /// No such drive (Windows only: on Linux and macOS every path starts at `/`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Missing,
+    /// A network share, or a drive that is not a fixed disk of this PC.
+    NotLocal,
+}
+
+/// The top of a path in normal form: `c:` → `C:\`, `` → `/`.
+fn root_of(first: &str) -> Root {
+    #[cfg(windows)]
+    {
+        let b = first.as_bytes();
+        if !(b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic()) {
+            return Root::NotLocal;
+        }
+        match fsafe::plain_dir(&format!("{}:\\", first[..1].to_ascii_uppercase())) {
+            Some(r) => Root::At(r),
+            None if fsafe::no_such_drive(b[0].to_ascii_uppercase()) => Root::Missing,
+            None => Root::NotLocal,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if first.is_empty() { Root::At(PathBuf::from("/")) } else { Root::NotLocal }
+    }
+}
+
+/// The folder all of these lie in (one file: its folder). None: they share no folder below a drive.
+fn common_folder(paths: &[&Path]) -> Option<PathBuf> {
+    let first = paths.first()?;
+    let mut common = if paths.len() == 1 && fsafe::entry(first) != Some(Kind::Folder) { first.parent()?.to_path_buf() } else { first.to_path_buf() };
+    for p in &paths[1..] {
+        while !within(p, &common) {
+            common = common.parent()?.to_path_buf();
+        }
+    }
+    common.parent().is_some().then_some(common)
+}
+
+fn within(p: &Path, dir: &Path) -> bool {
+    let (p, d) = (norm_of(p), norm_of(dir));
+    let d = d.trim_end_matches('/');
+    p == d || p.starts_with(&format!("{d}/"))
+}
+
+/// Free space on the disk that holds `dir` (AgentWarden's own folder).
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the out pointer is valid.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `c` is NUL-terminated; `st` is written by the call.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+    }
+}
+
+// ---- the adviser
+
+thread_local! {
+    /// What the delete being checked right now would hit: set by Guard core around its one
+    /// call of `advise::advise` (which runs every adviser on this thread), so `advise` stays
+    /// memory only.
+    static NOW: std::cell::RefCell<Option<(String, Scope, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (the advisers) with what this session's delete would hit.
+pub fn with<T>(key: &str, found: Option<&Found>, f: impl FnOnce() -> T) -> T {
+    NOW.with(|n| *n.borrow_mut() = found.map(|x| (key.to_string(), x.scope.clone(), x.key.clone())));
+    let out = f();
+    NOW.with(|n| *n.borrow_mut() = None);
+    out
+}
+
+/// Asks before a delete AgentWarden cannot undo.
+pub struct Deletes;
+
+impl Adviser for Deletes {
+    fn name(&self) -> &'static str {
+        "deletes"
+    }
+
+    fn advise(&self, _app: &AppRef, s: &SessionView, _a: &Action, _fixed: &Assessment) -> Option<Advice> {
+        NOW.with(|n| {
+            let n = n.borrow();
+            let (_, scope, yes) = n.as_ref().filter(|(k, ..)| *k == s.key)?;
+            scope.asks().then(|| Advice { source: "deletes", floor: Rule::Ask, reason: scope.line().unwrap_or_else(|| "AgentWarden cannot undo this delete.".into()), key: yes.clone(), evidence_seq: vec![] })
+        })
+    }
+}
+
+pub fn register() {
+    crate::advise::register(std::sync::Arc::new(Deletes));
+}
+
+/// What the session holds, for [`look`].
+pub fn facts(g: &super::store::Guard, key: &str, data: &Path) -> Facts {
+    let mut f = g
+        .session(key, |s| Facts {
+            started: chrono::DateTime::parse_from_rfc3339(&s.started).ok().map(SystemTime::from),
+            known: s.files.iter().map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
+            used: s.files.iter().filter(|f| f.copy).map(|f| f.size).sum(),
+            free: None,
+        })
+        .unwrap_or_default();
+    f.free = free_space(data);
+    f
+}
+
+/// The record of what a delete hits, for the audit log: counts and fixed words only.
+pub fn summary(found: &Found) -> serde_json::Value {
+    let s = &found.scope;
+    serde_json::json!({
+        "files": s.files, "bytes": s.bytes, "place": s.place, "saved": s.saved, "can_undo": s.can_undo(),
+        "lost": s.lost, "stopped": s.stopped, "unclear": s.unclear.len(), "rebuilt": s.rebuilt, "git": s.git, "at_most": s.at_most,
+        "links": s.links, "behind": s.behind.len(), "missing": s.missing,
+    })
+}
+
+#[cfg(test)]
+mod tests;

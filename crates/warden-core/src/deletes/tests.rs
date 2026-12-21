@@ -1,0 +1,365 @@
+//! What a delete names, worked out from its text in Bash, PowerShell and cmd, and the
+//! sentence the question shows.
+use super::*;
+use crate::guard::{ActionKind, Context, GuardConfig};
+
+const HOME: &str = r"C:\Users\me";
+const PROJECT: &str = r"C:\Users\me\code\shop";
+const P: &str = "c:/users/me/code/shop";
+const H: &str = "c:/users/me";
+
+fn ctx() -> Context {
+    Context { home: HOME.into(), own_paths: vec![r"C:\Users\me\AppData\Local\AgentWarden".into()], own_port: 7878, ..Default::default() }
+}
+
+fn of(shell: &str, command: &str) -> Plan {
+    let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(PROJECT.into()), tool: shell.into(), kind: ActionKind::Shell { command: command.into() } };
+    plan(&a, &GuardConfig::default(), &ctx())
+}
+
+fn paths(p: &Plan) -> Vec<(&str, bool)> {
+    p.targets.iter().map(|t| (t.path.as_str(), t.recursive)).collect()
+}
+
+#[test]
+fn paths_folders_and_wildcards_in_three_shells() {
+    let cases: &[(&str, &str, &[(&str, bool)])] = &[
+        ("Bash", "rm notes.txt", &[("c:/users/me/code/shop/notes.txt", false)]),
+        ("Bash", "rm -rf ~/Documents/old", &[("c:/users/me/documents/old", true)]),
+        ("Bash", "rm -r /c/Users/me/Desktop/drafts", &[("c:/users/me/desktop/drafts", true)]),
+        ("Bash", "rm -f *.log logs/*.txt", &[("c:/users/me/code/shop/*.log", false), ("c:/users/me/code/shop/logs/*.txt", false)]),
+        ("Bash", "rm -rf src/{old,legacy}", &[("c:/users/me/code/shop/src/old", true), ("c:/users/me/code/shop/src/legacy", true)]),
+        ("Bash", "rm -rf ../other", &[("c:/users/me/code/other", true)]),
+        ("PowerShell", "Remove-Item -Recurse -Force docs", &[("c:/users/me/code/shop/docs", true)]),
+        ("PowerShell", "Remove-Item C:\\Users\\me\\Downloads\\*.zip", &[("c:/users/me/downloads/*.zip", false)]),
+        ("PowerShell", "ri $env:USERPROFILE\\Desktop\\old -Recurse", &[("c:/users/me/desktop/old", true)]),
+        ("cmd", "rd /s /q build2", &[("c:/users/me/code/shop/build2", true)]),
+        ("cmd", "rmdir old", &[("c:/users/me/code/shop/old", true)]),
+        ("cmd", "del /q %USERPROFILE%\\Documents\\report.docx", &[("c:/users/me/documents/report.docx", false)]),
+        ("cmd", "erase C:\\data\\*.bak", &[("c:/data/*.bak", false)]),
+    ];
+    for (sh, cmd, want) in cases {
+        let p = of(sh, cmd);
+        assert_eq!(paths(&p), want.to_vec(), "{sh}: {cmd}");
+        assert!(p.unclear.is_empty() && p.git.is_empty(), "{sh}: {cmd}: {p:?}");
+    }
+}
+
+#[test]
+fn quoting_is_read_the_way_each_shell_reads_it() {
+    let cases: &[(&str, &str, &[(&str, bool)])] = &[
+        ("Bash", "rm -rf \"my folder\" 'other one' third\\ one", &[("c:/users/me/code/shop/my folder", true), ("c:/users/me/code/shop/other one", true), ("c:/users/me/code/shop/third one", true)]),
+        ("Bash", "rm -rf \"$HOME/Old Stuff\"", &[("c:/users/me/old stuff", true)]),
+        ("PowerShell", "Remove-Item -LiteralPath 'C:\\Users\\me\\Old Stuff' -Recurse", &[("c:/users/me/old stuff", true)]),
+        ("PowerShell", "Remove-Item -Path \"$env:USERPROFILE\\Desktop\\a b.txt\"", &[("c:/users/me/desktop/a b.txt", false)]),
+        ("PowerShell", "Remove-Item -Path:'C:\\x y\\z' -Recurse", &[("c:/x y/z", true)]),
+        ("cmd", "rd /s /q \"%USERPROFILE%\\My Files\"", &[("c:/users/me/my files", true)]),
+        ("cmd", "del /q \"C:\\x y\\z.txt\"", &[("c:/x y/z.txt", false)]),
+    ];
+    for (sh, cmd, want) in cases {
+        assert_eq!(paths(&of(sh, cmd)), want.to_vec(), "{sh}: {cmd}");
+    }
+}
+
+#[test]
+fn chains_and_commands_inside_commands() {
+    let p = of("Bash", "cd sub && rm -rf out; echo done");
+    assert_eq!(paths(&p), vec![("c:/users/me/code/shop/sub/out", true)]);
+    let p = of("Bash", "bash -c 'rm -rf /c/tmp/x ~/y'");
+    assert_eq!(paths(&p), vec![("c:/tmp/x", true), ("c:/users/me/y", true)]);
+    let p = of("PowerShell", "powershell -NoProfile -Command \"Remove-Item -Recurse C:\\data\\old\"");
+    assert_eq!(paths(&p), vec![("c:/data/old", true)]);
+    let p = of("Bash", "cmd /c \"del /s /q *.tmp\"");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, ..Default::default() }], "with the letter case it was written in");
+    let p = of("cmd", "del /q docs");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, ..Default::default() }], "del of a folder empties it");
+    // Picking by more than the name: the count is the most it can hit.
+    let p = of("PowerShell", "Remove-Item C:\\logs\\* -Recurse -Exclude keep.txt");
+    assert!(p.targets[0].at_most && p.targets[0].recursive, "{p:?}");
+    let p = of("cmd", "robocopy C:\\src C:\\mirror /MIR");
+    assert_eq!(p.targets.iter().map(|t| (t.path.as_str(), t.at_most)).collect::<Vec<_>>(), vec![("c:/mirror/*", true)]);
+}
+
+#[test]
+fn find_and_listings_look_in_every_folder_below() {
+    let p = of("Bash", "find . -name '*.tmp' -delete");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, ..Default::default() }]);
+    let p = of("Bash", "find . -type f -name '*.log' -exec rm {} \\;");
+    assert!(p.targets.iter().all(|t| t.deep && !t.at_most) && p.targets.iter().any(|t| t.path == format!("{P}/*.log")), "{p:?}");
+    let p = of("Bash", "find ~/logs -mtime +7 -delete");
+    assert_eq!((p.targets[0].path.as_str(), p.targets[0].deep, p.targets[0].at_most), ("c:/users/me/logs/*", true, true));
+    let p = of("Bash", "find . -name '*.pyc' | xargs rm -f");
+    assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.pyc") && t.deep), "{p:?}");
+    let p = of("PowerShell", "Get-ChildItem -Recurse -Filter *.log | Remove-Item");
+    assert_eq!((p.targets[0].path.as_str(), p.targets[0].deep), ("c:/users/me/code/shop/*.log", true));
+    let p = of("PowerShell", "Get-ChildItem C:\\old | Remove-Item -Recurse");
+    assert_eq!((p.targets[0].path.as_str(), p.targets[0].deep, p.targets[0].recursive), ("c:/old/*", false, true));
+}
+
+#[test]
+fn what_cannot_be_worked_out_is_said_not_guessed() {
+    for (sh, cmd) in [
+        ("Bash", "rm -rf $BUILD_DIR"),
+        ("Bash", "rm -rf \"$(cat list.txt)\""),
+        ("Bash", "cd $X && rm -rf out"),
+        ("PowerShell", "Remove-Item $path -Recurse"),
+        ("cmd", "del /q %MYFILES%\\*"),
+        ("Bash", "xargs rm < list.txt"),
+    ] {
+        let p = of(sh, cmd);
+        assert!(!p.unclear.is_empty(), "{sh}: {cmd}: {p:?}");
+        assert!(p.targets.iter().all(|t| !t.path.contains('$') && !t.path.contains('%')), "nothing guessed: {sh}: {cmd}: {p:?}");
+    }
+    // Without the tool's folder a relative path cannot be placed.
+    let a = Action { app: "claude-code".into(), session: "s".into(), cwd: None, tool: "Bash".into(), kind: ActionKind::Shell { command: "rm -rf out".into() } };
+    let p = plan(&a, &GuardConfig::default(), &ctx());
+    assert_eq!((p.targets.len(), p.unclear.len()), (0, 1), "{p:?}");
+    // Secrets in a command are not kept.
+    let p = of("Bash", "rm -rf $DIR --token=sk-ant-abcdefghijklmnopqrstuvwxyz012345");
+    assert!(p.unclear.iter().all(|u| !u.contains("sk-ant-abcdefghijklmnop")), "{p:?}");
+}
+
+#[test]
+fn git_commands_that_throw_work_away() {
+    let g = |cmd: &str| of("Bash", cmd).git;
+    let at = Some(P.to_string());
+    assert_eq!(g("git reset --hard"), vec![GitDiscard { kind: Discard::Reset, folder: at.clone(), paths: vec![] }]);
+    assert_eq!(g("git reset --hard HEAD~1"), vec![GitDiscard { kind: Discard::Reset, folder: at.clone(), paths: vec![] }]);
+    assert_eq!(g("git clean -fd"), vec![GitDiscard { kind: Discard::Clean, folder: at.clone(), paths: vec![] }]);
+    assert_eq!(g("git clean -fdx -- build tmp"), vec![GitDiscard { kind: Discard::Clean, folder: at.clone(), paths: vec![format!("{P}/build"), format!("{P}/tmp")] }]);
+    assert_eq!(g("git checkout ."), vec![GitDiscard { kind: Discard::Checkout, folder: at.clone(), paths: vec![P.to_string()] }]);
+    assert_eq!(g("git checkout -- src/a.ts README.md"), vec![GitDiscard { kind: Discard::Checkout, folder: at.clone(), paths: vec![format!("{P}/src/a.ts"), format!("{P}/readme.md")] }]);
+    assert_eq!(g("git restore src"), vec![GitDiscard { kind: Discard::Checkout, folder: at.clone(), paths: vec![format!("{P}/src")] }]);
+    assert_eq!(g("git checkout -- :/"), vec![GitDiscard { kind: Discard::Reset, folder: at.clone(), paths: vec![] }]);
+    assert_eq!(g("git -C ../api reset --hard"), vec![GitDiscard { kind: Discard::Reset, folder: Some("c:/users/me/code/api".into()), paths: vec![] }]);
+    assert_eq!(g("cd lib && git clean -f"), vec![GitDiscard { kind: Discard::Clean, folder: Some(format!("{P}/lib")), paths: vec![] }]);
+    assert_eq!(of("PowerShell", "git checkout -- a.txt; git status").git.len(), 1);
+    assert_eq!(of("cmd", "cmd /c git reset --hard").git.len(), 1);
+    // A folder only known when it runs: said, not guessed.
+    let p = of("Bash", "cd $REPO && git reset --hard");
+    assert!(p.git.is_empty() && !p.unclear.is_empty(), "{p:?}");
+    // What keeps the work: nothing to save.
+    for cmd in ["git status", "git stash", "git restore --staged a.txt", "git checkout -b x", "git checkout main", "git clean -n", "git reset HEAD a.txt", "git commit -am x", "git push"] {
+        assert!(of("Bash", cmd).is_empty(), "{cmd}");
+    }
+}
+
+#[test]
+fn everyday_commands_delete_nothing() {
+    for (sh, cmd) in [("Bash", "npm test"), ("Bash", "cargo build"), ("Bash", "ls -la"), ("PowerShell", "Get-ChildItem -Recurse"), ("cmd", "dir /s"), ("Bash", "echo rm -rf / > notes.txt"), ("Bash", "grep -r rm src")] {
+        assert!(of(sh, cmd).targets.is_empty(), "{sh}: {cmd}");
+    }
+}
+
+#[test]
+fn rebuilt_folders() {
+    for n in ["node_modules", "__pycache__", ".next", "Node_Modules"] {
+        assert!(rebuilt_folder(n, false) && rebuilt_folder(n, true), "{n}");
+    }
+    for n in ["target", "dist", "build", ".venv"] {
+        assert!(rebuilt_folder(n, true) && !rebuilt_folder(n, false), "{n} is only rebuilt inside a project");
+    }
+    for n in ["src", "photos", "Documents"] {
+        assert!(!rebuilt_folder(n, true), "{n}");
+    }
+}
+
+#[test]
+fn names_match_parts() {
+    assert!(part_matches("*.log", "Server.LOG"));
+    assert!(part_matches("notes.txt", "Notes.txt"));
+    assert!(part_matches("f?.txt", "f1.txt") && !part_matches("f?.txt", "f10.txt"));
+    assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
+    assert!(!part_matches("*.log", "a.txt"));
+}
+
+#[test]
+fn numbers_sizes_and_places() {
+    assert_eq!((thousands(0), thousands(999), thousands(1243), thousands(1_234_567)), ("0".into(), "999".into(), "1,243".into(), "1,234,567".into()));
+    assert_eq!((size(1), size(512), size(4300), size(310 * 1024 * 1024), size(3 * 1024 * 1024 * 1024 / 2)), ("1 byte".into(), "512 bytes".into(), "4.2 KB".into(), "310 MB".into(), "1.5 GB".into()));
+    assert_eq!(size(2048), "2 KB");
+    assert_eq!((count_and_size(1243, 310 * 1024 * 1024), count_and_size(1, 12), count_and_size(0, 0)), ("1,243 files (310 MB)".into(), "1 file (12 bytes)".into(), "no files".into()));
+    assert_eq!(place(&format!("{H}/documents/old"), r"C:\Users\me\Documents\old", H, Some(P)), "in Documents");
+    assert_eq!(place(&format!("{P}/src"), r"C:\Users\me\code\shop\src", H, Some(P)), "in this project");
+    assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
+    assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
+    assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("", "", H, None), "in several places");
+}
+
+fn scope() -> Scope {
+    Scope { files: 1243, bytes: 310 * 1024 * 1024, place: "in Documents".into(), saved: 1243, limit_entries: 20_000, limit_ms: 1000, limit_saved: 2000, ..Default::default() }
+}
+
+#[test]
+fn what_the_question_says() {
+    let s = scope();
+    assert!(s.can_undo() && !s.asks());
+    assert_eq!(s.line().unwrap(), "It deletes 1,243 files (310 MB) in Documents. AgentWarden saves them first, so Undo can put them back.");
+    // Too big to save: it asks, and says it cannot undo this.
+    let big = Scope { saved: 1240, lost: vec![Lost { why: Why::TooBig, files: 3, bytes: 90 << 20 }], ..scope() };
+    assert!(!big.can_undo() && big.asks());
+    assert_eq!(big.line().unwrap(), "It deletes 1,243 files (310 MB) in Documents, and AgentWarden cannot undo this: 3 files are larger than 20 MB. It saves the other 1,240 first.");
+    let room = Scope { saved: 0, lost: vec![Lost { why: Why::SessionFull, files: 1243, bytes: 0 }, Lost { why: Why::Secret, files: 1, bytes: 10 }], ..scope() };
+    assert_eq!(room.line().unwrap(), "It deletes 1,243 files (310 MB) in Documents, and AgentWarden cannot undo this: this session's copies would pass 500 MB and 1 file holds secrets, which are never copied.");
+    // Counting stopped: the time limit and the entry cap are said.
+    let many = Scope { files: 20_000, stopped: Some(Stop::Entries), saved: 2000, lost: vec![Lost { why: Why::TooMany, files: 18_000, bytes: 0 }], ..scope() };
+    assert!(many.asks());
+    assert_eq!(many.line().unwrap(), "It deletes at least 20,000 files (310 MB) in Documents, and AgentWarden cannot undo this: it saves at most 2,000 files for one command and it stopped counting after 20,000 files and folders. It saves the other 2,000 first.");
+    let slow = Scope { files: 50, bytes: 5000, saved: 50, stopped: Some(Stop::Time), ..scope() };
+    assert!(slow.asks());
+    assert!(slow.line().unwrap().starts_with("It deletes at least 50 files (4.9 KB) in Documents, and AgentWarden cannot undo this: it stopped counting after 1 second."), "{:?}", slow.line());
+    // Rebuilt folders are left out of the count.
+    let built = Scope { files: 2, bytes: 100, place: "in this project".into(), saved: 2, rebuilt: vec!["node_modules".into()], ..scope() };
+    assert_eq!(built.line().unwrap(), "It deletes 2 files (100 bytes) in this project (node_modules is left out: a command can rebuild it). AgentWarden saves them first, so Undo can put them back.");
+    let only = Scope { files: 0, bytes: 0, saved: 0, rebuilt: vec!["node_modules".into(), "dist".into()], ..scope() };
+    assert_eq!(only.line().unwrap(), "It deletes only folders a command can rebuild (node_modules and dist).");
+    // An unclear target is said so.
+    let unclear = Scope { files: 0, bytes: 0, saved: 0, unclear: vec!["rm -rf $BUILD_DIR".into()], ..scope() };
+    assert!(!unclear.asks(), "an unclear target alone does not add a question");
+    assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
+    let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
+    assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // Nothing there: nothing to say.
+    assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
+    // Copies turned off: said, but no question of its own.
+    let off = Scope { copies_off: true, saved: 0, ..scope() };
+    assert!(!off.can_undo() && !off.asks());
+    assert!(off.line().unwrap().contains("AgentWarden cannot undo this: copies are turned off in Guard mode's settings."));
+    // Git: what changed since the session started is saved; older work cannot be.
+    let git = Scope { git: true, files: 3, bytes: 40 * 1024, place: "in this project".into(), saved: 3, ..scope() };
+    assert_eq!(git.line().unwrap(), "It throws away work git has not committed. 3 files (40 KB) changed since this session started in this project: AgentWarden saves them first, so Undo can put them back. Changes from before this session that were never committed cannot be saved.");
+    let calm = Scope { git: true, files: 0, bytes: 0, saved: 0, ..scope() };
+    assert_eq!(calm.line().unwrap(), "It throws away work git has not committed. No file here changed since this session started; changes from before it that were never committed cannot be saved.");
+    let huge = Scope { git: true, stopped: Some(Stop::Entries), ..scope() };
+    assert!(!huge.asks(), "a big repository does not ask about every checkout");
+}
+
+#[test]
+fn a_yes_covers_only_the_same_delete() {
+    let a = Scope::key(&of("Bash", "rm -rf ~/Documents/old"));
+    assert_eq!(a, Scope::key(&of("PowerShell", "Remove-Item -Recurse $env:USERPROFILE\\Documents\\old")));
+    assert_ne!(a, Scope::key(&of("Bash", "rm -rf ~/Documents/new")));
+    assert_ne!(a, Scope::key(&of("Bash", "rm ~/Documents/old")));
+    assert!(a.starts_with("unsaved:") && a.len() == "unsaved:".len() + 16);
+}
+
+#[test]
+fn many_targets_are_capped_and_said() {
+    let cmd = format!("rm {}", (0..100).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
+    let p = of("Bash", &cmd);
+    assert_eq!(p.targets.len(), MAX_TARGETS);
+    assert_eq!(p.unclear, vec!["and more files than AgentWarden looks up for one command".to_string()]);
+}
+
+fn has_target(p: &Plan, path: &str) -> bool {
+    p.targets.iter().any(|t| t.path == path)
+}
+
+#[test]
+fn a_folder_change_that_can_fail_counts_both_folders() {
+    // `;`, `||` and a new line run the delete also when the change of folder failed: then it
+    // runs where the command started. Both are counted, as the most it can hit.
+    for (sh, cmd) in [
+        ("Bash", "cd nowhere; rm -rf *"),
+        ("Bash", "cd nowhere 2>/dev/null; rm -rf *"),
+        ("Bash", "cd x || rm -rf *"),
+        ("Bash", "cd keep.txt\nrm -rf *"),
+        ("PowerShell", "Set-Location nowhere; Remove-Item * -Recurse"),
+        ("PowerShell", "sl nowhere; ri * -Recurse"),
+    ] {
+        let p = of(sh, cmd);
+        assert!(has_target(&p, &format!("{P}/*")), "{sh}: {cmd}: {p:?}");
+        assert!(p.targets.iter().all(|t| t.at_most), "{sh}: {cmd}: {p:?}");
+    }
+    let p = of("Bash", "cd nowhere; rm -rf *");
+    assert!(has_target(&p, &format!("{P}/nowhere/*")), "{p:?}");
+    // `&&`: the delete runs only once the folder was changed.
+    let p = of("Bash", "cd sub && rm -rf out");
+    assert_eq!(paths(&p), vec![(format!("{P}/sub/out").as_str(), true)]);
+    assert!(!p.targets[0].at_most);
+    // ... until a `;` that runs the next command anyway.
+    let p = of("Bash", "cd sub && rm a; rm -rf b");
+    assert!(has_target(&p, &format!("{P}/sub/a")) && !has_target(&p, &format!("{P}/a")), "{p:?}");
+    assert!(has_target(&p, &format!("{P}/sub/b")) && has_target(&p, &format!("{P}/b")), "{p:?}");
+    // `cd -` goes to a folder only known when the command runs.
+    let p = of("Bash", "cd -; rm -rf *");
+    assert!(has_target(&p, &format!("{P}/*")) && !p.unclear.is_empty(), "{p:?}");
+    assert!(!has_target(&p, &format!("{P}/-/*")), "{p:?}");
+    // The fixed rules see the delete in the project folder as well.
+    let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(PROJECT.into()), tool: "Bash".into(), kind: ActionKind::Shell { command: "cd nowhere; rm -rf *".into() } };
+    let f = crate::guard::inspect(&a, &GuardConfig::default(), &ctx());
+    assert!(f.hits.iter().any(|h| h.what == "delete the whole project folder"), "{:?}", f.hits);
+}
+
+#[test]
+fn push_location_and_pop_location_change_the_folder() {
+    let p = of("PowerShell", "Push-Location 'C:\\Users\\me\\Documents'; Remove-Item * -Recurse; Pop-Location; Remove-Item old.txt");
+    assert!(has_target(&p, &format!("{H}/documents/*")), "{p:?}");
+    assert!(has_target(&p, &format!("{P}/old.txt")) && !has_target(&p, &format!("{H}/documents/old.txt")), "{p:?}");
+    let p = of("Bash", "pushd /c/Users/me/Documents && rm -rf old && popd");
+    assert_eq!(paths(&p), vec![(format!("{H}/documents/old").as_str(), true)]);
+}
+
+#[test]
+fn cmd_cd_with_a_drive_switch() {
+    let p = of("PowerShell", "cmd /c \"cd /d C:\\Users\\me\\code\\shop & rmdir /s /q media\"");
+    assert_eq!(paths(&p), vec![(format!("{P}/media").as_str(), true)]);
+    let p = of("cmd", "cd /d C:\\Users\\me\\code\\shop\\media && del /q *");
+    assert_eq!(paths(&p), vec![(format!("{P}/media/*").as_str(), false)]);
+    assert!(!p.targets.iter().any(|t| t.path.starts_with("d:")), "{p:?}");
+}
+
+#[test]
+fn every_short_form_of_recurse_and_splatting() {
+    for cmd in ["ri media -r -fo", "Remove-Item media -Re -Fo", "Remove-Item media -Rec", "Remove-Item media -Recurse:$true", "rm media -r"] {
+        assert_eq!(paths(&of("PowerShell", cmd)), vec![(format!("{P}/media").as_str(), true)], "{cmd}");
+    }
+    // `-r` is not a short form of anything else on Remove-Item; `-ReadOnly` is not a parameter of it.
+    let p = of("PowerShell", "$p=@{Recurse=$true}; Remove-Item media @p");
+    assert!(!p.unclear.is_empty(), "splatting is only known when the command runs: {p:?}");
+    let p = of("PowerShell", "Remove-Item @('media','keep.txt') -Recurse");
+    assert!(!p.unclear.is_empty() || (has_target(&p, &format!("{P}/media")) && has_target(&p, &format!("{P}/keep.txt"))), "{p:?}");
+}
+
+#[test]
+fn words_bash_or_powershell_expand_are_expanded_or_unclear() {
+    // A brace range is expanded the way Bash does.
+    assert_eq!(paths(&of("Bash", "rm -rf me{d..d}ia")), vec![(format!("{P}/media").as_str(), true)]);
+    assert_eq!(paths(&of("Bash", "rm f{1..3}.txt")), vec![(format!("{P}/f1.txt").as_str(), false), (format!("{P}/f2.txt").as_str(), false), (format!("{P}/f3.txt").as_str(), false)]);
+    assert_eq!(paths(&of("Bash", "rm f{a..c}")), vec![(format!("{P}/fa").as_str(), false), (format!("{P}/fb").as_str(), false), (format!("{P}/fc").as_str(), false)]);
+    // `~+` is the current folder, `~-` the one before it (only known when the command runs).
+    assert_eq!(paths(&of("Bash", "rm -rf ~+/media")), vec![(format!("{P}/media").as_str(), true)]);
+    let p = of("Bash", "rm -rf ~-/media");
+    assert!(p.targets.is_empty() && !p.unclear.is_empty(), "{p:?}");
+    // A PowerShell comma list names each.
+    let p = of("PowerShell", "Remove-Item -Path media,keep.txt -Recurse");
+    assert_eq!(paths(&p), vec![(format!("{P}/media").as_str(), true), (format!("{P}/keep.txt").as_str(), true)]);
+    // A word left with braces in it is not a name on disk.
+    let p = of("Bash", "rm -rf x{1..100000}");
+    assert!(p.targets.is_empty() && !p.unclear.is_empty(), "{p:?}");
+}
+
+#[test]
+fn can_undo_is_false_whenever_something_is_not_saved() {
+    let s = scope();
+    assert!(s.can_undo());
+    assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
+    assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
+}
+
+#[test]
+fn rebuilt_names_outside_a_project_are_only_ones_nobody_keeps_settings_in() {
+    assert!(rebuilt_folder("node_modules", false) && rebuilt_folder("__pycache__", false));
+    assert!(!rebuilt_folder(".gradle", false), "~/.gradle holds gradle.properties with signing passwords");
+    assert!(rebuilt_folder(".gradle", true), "a project's .gradle is rebuilt");
+}
+
+#[test]
+fn a_link_that_a_delete_may_go_through_is_said() {
+    let s = Scope { files: 0, bytes: 0, saved: 0, place: "in this project".into(), links: 1, lost: vec![Lost { why: Why::Link, files: 1, bytes: 0 }], behind: vec!["in your home folder".into()], ..scope() };
+    let line = s.line().unwrap();
+    assert!(!line.contains("0 bytes") && !line.contains("1 file"), "{line}");
+    assert!(line.contains("1 link in this project") && line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
+    assert!(s.asks() && !s.can_undo());
+}
