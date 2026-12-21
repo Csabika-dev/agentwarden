@@ -573,6 +573,8 @@ impl Guard {
             });
             ss.all.keys().cloned().collect()
         };
+        // What the person allowed outside a task's plan is a yes too.
+        crate::taskplan::take_back(app);
         for key in keys {
             crate::asks::cancel_for(app, &format!("guard:{key}"), why);
         }

@@ -218,6 +218,24 @@ pub fn said_yes(app: &AppRef, key: &str, shown: &[(String, String)]) {
     save_later(&p);
 }
 
+/// Lockdown started: every yes the person gave to a step outside a plan is taken back, like
+/// Guard core's other yeses. The plans themselves stay.
+pub fn take_back(app: &AppRef) {
+    let Some(p) = of(app) else { return };
+    let changed = {
+        let mut st = p.lock().unwrap();
+        let mut changed = false;
+        for e in st.saved.sessions.iter_mut().filter(|e| !e.plan.widened.is_empty()) {
+            e.plan.widened.clear();
+            changed = true;
+        }
+        changed
+    };
+    if changed {
+        save_later(&p);
+    }
+}
+
 /// What a check found outside the plan, for its record: `outside_plan` in `guard.check`.
 pub fn outside_plan(advice: &[Advice]) -> Vec<String> {
     advice.iter().filter(|a| a.source == SOURCE).flat_map(|a| parts(&a.key).into_iter().map(str::to_string)).collect()
@@ -409,6 +427,11 @@ mod tests {
         prompt(&app, "k1", "claude-code", "Now explain what you changed and why").unwrap();
         assert!(PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).is_some());
         assert_eq!(brief(&app, "k1")["task"], 2);
+        // Lockdown takes the yes back, as it does every other yes.
+        said_yes(&app, "k1", &[("plan".into(), "plan:install".into())]);
+        assert!(brief(&app, "k1")["widened"].as_array().is_some_and(|w| !w.is_empty()));
+        take_back(&app);
+        assert!(brief(&app, "k1")["widened"].as_array().is_some_and(Vec::is_empty));
         // A message without a task keeps the plan.
         assert!(prompt(&app, "k1", "claude-code", "ok").is_none());
         assert_eq!(brief(&app, "k1")["task"], 2);
@@ -417,7 +440,7 @@ mod tests {
         assert!(PlanAdviser.advise(&app, &v, &shell("npm publish"), &publish).is_none());
         let mut plans: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("guard".into()), limit: Some(500), ..Default::default() }).into_iter().filter(|e| e.action == "guard.plan").collect();
         plans.sort_by_key(|e| e.seq);
-        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "fixed"]);
+        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "you", "fixed"]);
         assert!(plans.iter().all(|e| !e.details.to_string().contains("failing")), "the request is never recorded");
     }
 

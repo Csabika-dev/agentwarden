@@ -26,6 +26,7 @@ From then on, until your next request, any step outside the plan is not allowed 
 Your answer widens the plan, and only yours: when you say **yes** to a step outside the plan, that kind
 of step is allowed **for the rest of this task**. A new request starts a new plan, and the yeses of the
 last task no longer count. A message with no task in it ("yes, go on", "thanks") keeps the plan you have.
+Emergency lockdown takes these yeses back, like every other yes you gave in a session.
 
 ## Where you see it
 
