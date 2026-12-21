@@ -647,6 +647,7 @@ fn runs_later(store: &Store, rm: &RootManifest, ix: &RootIndex, c: &Change) -> O
     v["path"] = json!(c.path);
     v["display"] = json!(c.display);
     v["change"] = json!(c.change);
+    v["kind"] = json!(c.kind);
     Some(v)
 }
 

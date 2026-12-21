@@ -322,6 +322,47 @@ try {
   check(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8') === 'Hello from before the AI tool.\n' && !fs.existsSync(path.join(project, 'todo.txt')), 'Undo everything put the project back as it was');
   await js('document.querySelector("#toasts").replaceChildren()');
 
+  // ------------------------------------------------------------ 2a. files that run later, in a Guard session
+  console.log('\n== 2a. files that run later ==');
+  const pkg = path.join(project, 'package.json'), pkgBefore = '{ "name": "shop", "scripts": { "test": "vitest" } }\n';
+  const pkgAfter = '{ "name": "shop", "scripts": { "test": "vitest", "postinstall": "node tools/setup.js" } }\n';
+  fs.writeFileSync(pkg, pkgBefore);
+  await hook('claude-code', 'SessionStart', { session_id: 'later', cwd: project, hook_event_name: 'SessionStart', source: 'startup' });
+  await hook('claude-code', 'UserPromptSubmit', { session_id: 'later', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Add a setup step' });
+  check(decision(await hook('claude-code', 'PreToolUse', msg('later', 'Edit', { file_path: pkg, old_string: 'x', new_string: 'y' }))) === '', 'a change of package.json is not asked about');
+  await toolDoes('later', 'Edit', { file_path: pkg, old_string: 'x', new_string: 'y' }, () => fs.writeFileSync(pkg, pkgAfter));
+  const gitHook = path.join(project, '.git', 'hooks', 'pre-commit');
+  const hookMsg = msg('later', 'Write', { file_path: gitHook, content: '#!/bin/sh\n' });
+  const hookAsk = await hook('claude-code', 'PreToolUse', hookMsg);
+  check(decision(hookAsk) === 'ask' && /This changes .git.hooks.pre-commit, which runs by itself when git is used/.test(hookAsk.stdout), `a git hook is asked about (${JSON.stringify(hookAsk).slice(0, 300)})`);
+  fs.mkdirSync(path.dirname(gitHook), { recursive: true });
+  fs.writeFileSync(gitHook, '#!/bin/sh\n');
+  await hook('claude-code', 'PostToolUse', hookMsg);
+  const laterKey = (((await api('GET', '/api/guard/sessions')).json || []).find(x => x.task === 'Add a setup step') || {}).key;
+  await view(1280, false);
+  await goTo('protection');
+  errors.length = 0;
+  await js(`AW.guard.openSession(${JSON.stringify(laterKey)})`);
+  await until('document.querySelectorAll("[data-slot=gd-o-later] li").length === 2', 'the Runs later card with two files');
+  const laterText = await js('(document.querySelector("[data-slot=gd-o-later]") || {}).innerText || ""');
+  check(/Runs later/i.test(laterText) && laterText.includes('New "postinstall" script: node tools/setup.js') && laterText.includes('This file runs by itself when npm installs') && laterText.includes('This file runs by itself when git is used'), `the session lists what runs later (${laterText.replace(/\s+/g, ' ').slice(0, 300)})`);
+  for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+    await view(w, dark); await sleep(250);
+    const o = await js(OVERFLOW(w));
+    check(!o, `runs later in a session ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+    await shot(`later-session-${w}-${dark ? 'dark' : 'light'}`);
+  }
+  await view(1280, false);
+  await js('[...document.querySelectorAll("[data-slot=gd-o-later] li")].find(l => l.innerText.includes("package.json")).querySelector("button").click()');
+  await until('document.querySelector("#dlg").open', 'the Put back question');
+  await js('[...document.querySelectorAll("#dlg button")].find(b => b.textContent.startsWith("Put back")).click()');
+  await until('[...document.querySelectorAll("[data-slot=gd-o-later] li")].some(l => l.innerText.includes("package.json") && /undone/i.test(l.innerText))', 'the file to be marked as undone');
+  check(fs.readFileSync(pkg, 'utf8') === pkgBefore, 'Put back on the Runs later card restores package.json');
+  check(!errors.length, `runs later in a session: no script errors ${errors.join(' | ')}`);
+  await js('document.querySelector("#toasts").replaceChildren()');
+  fs.rmSync(path.join(project, '.git'), { recursive: true, force: true });
+  fs.rmSync(pkg);
+
   // ------------------------------------------------------------ 2b. actions that went unchecked, a part that failed
   console.log('\n== 2b. unchecked actions, a part of the check that failed ==');
   // The hook program writes these lines while it has no answer from the daemon; the daemon
@@ -508,6 +549,40 @@ try {
   for (let i = 0; i < 40 && state === 'untrusted'; i++) { state = (((await api('GET', '/api/chain')).json?.projects || []).find(x => x.path.toLowerCase() === project.toLowerCase()) || {}).state; await sleep(150); }
   check(state !== 'untrusted', `"Trust this project again" takes the mark off (${state})`);
   check(!errors.length, `session buttons: no script errors ${errors.join(' | ')}`);
+
+  // ------------------------------------------------------------ 3b. files that run later, in a sandbox
+  if (sandbox) {
+    console.log('\n== 3b. files that run later, in a sandbox ==');
+    const wsDir = path.join(data, 'sandboxes', sandbox, 'workspace');
+    fs.mkdirSync(path.join(wsDir, 'app', '.github', 'workflows'), { recursive: true });
+    fs.mkdirSync(path.join(wsDir, 'app', '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'app', 'package.json'), pkgAfter);
+    fs.writeFileSync(path.join(wsDir, 'app', 'index.js'), '1;\n');
+    fs.writeFileSync(path.join(wsDir, 'app', '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    fs.writeFileSync(path.join(wsDir, 'app', '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+    await api('POST', `/api/sandboxes/${sandbox}/pause`, { reason: 'page check' });
+    await reload();
+    errors.length = 0;
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('changes')`);
+    await until('document.querySelectorAll("[data-slot=chg-later] li").length === 3', 'the Runs later card of the sandbox', 20000);
+    const cardText = await js('(document.querySelector("[data-slot=chg-later]") || {}).innerText || ""');
+    check(cardText.includes('New "postinstall" script: node tools/setup.js') && cardText.includes('New workflow') && cardText.includes('.git/hooks/pre-commit') && !cardText.includes('index.js'), `the sandbox lists what runs later (${cardText.replace(/\s+/g, ' ').slice(0, 300)})`);
+    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+      await view(w, dark); await sleep(250);
+      const o = await js(OVERFLOW(w));
+      check(!o, `runs later in a sandbox ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+      await shot(`later-sandbox-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    await view(1280, false);
+    await js('[...document.querySelectorAll("[data-slot=chg-later] li")].find(l => l.innerText.includes("pre-commit")).querySelector("button").click()');
+    await until('document.querySelector("#dlg").open', 'the Delete question');
+    await js('[...document.querySelectorAll("#dlg button")].find(b => b.textContent.startsWith("Delete it")).click()');
+    await until('document.querySelectorAll("[data-slot=chg-later] li").length === 2', 'the git hook to leave the list', 20000);
+    check(!fs.existsSync(path.join(wsDir, 'app', '.git', 'hooks', 'pre-commit')), 'Put back on the Runs later card removes the new git hook');
+    check(!errors.length, `runs later in a sandbox: no script errors ${errors.join(' | ')}`);
+    await api('POST', `/api/sandboxes/${sandbox}/resume`, {});
+    await reload();
+  }
 
   // ------------------------------------------------------------ 4. lockdown
   console.log('\n== 4. lockdown ==');
