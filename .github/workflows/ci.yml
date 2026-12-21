@@ -73,7 +73,9 @@ jobs:
           # macOS: the sandbox's end-to-end tests run in their own step below, one at a time.
           skip=()
           if [ "$RUNNER_OS" = "macOS" ]; then skip=(-- --skip macos::tests::); fi
-          cargo test --workspace "${skip[@]}" 2>&1 | tee test.log
+          # --no-fail-fast: every package's tests run even when an earlier one fails, so one
+          # run shows every failure on every system.
+          cargo test --workspace --no-fail-fast "${skip[@]}" 2>&1 | tee test.log
 
       # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
       # failure is easy to read in the log.

@@ -213,3 +213,21 @@ fn sandbox_end_to_end_with_cgroup_when_available() {
 fn sandbox_end_to_end_with_the_signal_fallback() {
     run(LinuxIsolator::without_cgroups(), "signals");
 }
+
+/// The probe either works or names why not in words a person can act on. On CI the
+/// namespaces must work (the workflow switches the AppArmor restriction off).
+#[test]
+fn the_probe_names_a_reason_or_works() {
+    std::env::set_var("WARDEN_SANDBOX_INIT_EXE", env!("CARGO_BIN_EXE_warden-sandbox-init"));
+    let iso = LinuxIsolator::new();
+    let p = iso.probe();
+    assert!(p.helper.as_deref().is_some_and(Path::is_file), "{:?}", p.helper);
+    if std::env::var_os("AGENTWARDEN_CI_REQUIRE_SANDBOX").is_some() {
+        assert!(p.blocker().is_none(), "{:?}", p.blocker());
+    }
+    if let Some(b) = p.blocker() {
+        assert!(b.starts_with("Linux sandboxing is not available"), "{b}");
+    }
+    let caps = iso.capabilities();
+    assert!(caps.iter().any(|c| c.name == "Linux namespace sandbox"));
+}
