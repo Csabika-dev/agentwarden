@@ -180,7 +180,7 @@ mod tests {
         spawn(&app, "t-follow", move |_, ev| {
             if ev.action.starts_with("t.") {
                 if ev.resource.as_deref() == Some("boom") {
-                    panic!("handler broke");
+                    panic!("handler broke (part of the test)");
                 }
                 s.lock().unwrap().push(format!("{}:{}", ev.action, ev.resource.clone().unwrap_or_default()));
             }
