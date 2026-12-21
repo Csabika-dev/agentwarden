@@ -2360,6 +2360,7 @@ pub fn cleanup_leftovers(app: &AppRef) {
     remember_past_labs(app);
     cleanup_marked_labs(app);
     destroy_unmarked_labs(app);
+    attack::clean_up(app);
 }
 
 /// A lab sandbox never legitimately outlives the daemon that ran its test. Destroys every

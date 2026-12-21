@@ -84,6 +84,11 @@ pub fn is_paused(app: &AppRef, tool: &str) -> bool {
     store::of(app).paused(app, Some(tool)).is_some()
 }
 
+/// Which AI tool a pause that is on now is for: "every AI tool", or the tool's name.
+pub fn paused_for(app: &AppRef) -> Option<String> {
+    store::of(app).paused(app, None).map(|p| p.tool.as_deref().map_or("every AI tool", warden_core::guard::tool_name).to_string())
+}
+
 /// The port this daemon listens on (0 until [`start`] ran, as in unit tests).
 static PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -116,7 +121,11 @@ pub fn hook_program() -> anyhow::Result<PathBuf> {
 /// What the hook program needs to find this daemon, and to decide the same way when the
 /// daemon is not running: the data folder (token and settings), the port, this process
 /// (so it need not wait for a daemon that is gone) and the files AgentWarden protects.
+/// One at a time: several parts ask for the program at once, and two writes of the same file
+/// would take each other's temporary file away.
 fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let own: Vec<PathBuf> = own_paths(data);
     let body = json!({ "data": data, "port": port, "pid": std::process::id(), "own": own });
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
@@ -242,8 +251,8 @@ pub fn state_for_test(app: &AppRef) -> serde_json::Value {
 }
 
 #[cfg(test)]
-pub fn pause_for_test(app: &AppRef) {
-    store::of(app).pause(app, 15, None);
+pub fn pause_for_test(app: &AppRef, tool: Option<&str>) {
+    store::of(app).pause(app, 15, tool.map(str::to_string));
 }
 
 /// Guard core's own adviser (what a delete hits), as the daemon's start registers it.

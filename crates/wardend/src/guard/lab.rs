@@ -4,8 +4,9 @@
 //!
 //! What makes a session a test is a secret this daemon made for it a moment ago: the hook
 //! message carries it where a tool's session id goes. Nothing else counts, no folder, no
-//! name and no field of the message. A message that shows a secret of a test that is over
-//! (or one nobody made) is refused, so knowing how such a name looks gains nothing.
+//! name and no field of the message. A message that names a test that is over, or one nobody
+//! made, is the person's own work like any other: judged by the same rules, answered in the
+//! tool's own format, recorded, and not marked. So knowing how such a name looks gains nothing.
 //!
 //! A test session gets the same answers as any other. What differs:
 //! - it is kept in a [`Guard`] of its own, in memory only, that uses the person's settings
@@ -24,7 +25,7 @@ use warden_core::event::Draft;
 use super::store::Guard;
 use crate::state::AppRef;
 
-/// How the name of every test session starts: one that is not running (any more) is refused.
+/// How the name of every test session starts (only to tell one in a file or a log).
 const PREFIX: &str = "agentwarden-test-";
 /// Keys of finished test sessions kept, for records that are written a moment later.
 const MAX_OVER: usize = 2000;
@@ -50,24 +51,10 @@ fn book() -> std::sync::MutexGuard<'static, Book> {
     BOOK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whose session a hook message belongs to.
-pub enum Whose {
-    /// The person's own work (as far as anyone can tell).
-    Person,
-    Test(Arc<Guard>),
-    /// It has the name of a test, but no such test is running for this tool.
-    Nobody,
-}
-
-pub fn whose(app: &AppRef, tool: &str, session: &str) -> Whose {
-    let session = session.trim();
-    if !session.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX)) {
-        return Whose::Person;
-    }
-    match book().running.iter().find(|r| r.data == app.data && r.tool == tool && r.secret == session) {
-        Some(r) => Whose::Test(r.guard.clone()),
-        None => Whose::Nobody,
-    }
+/// The memory a hook message's session is kept in if it is a test that is running now, for
+/// this tool. None: the person's own work.
+pub fn test_of(app: &AppRef, tool: &str, session: &str) -> Option<Arc<Guard>> {
+    book().running.iter().find(|r| r.data == app.data && r.tool == tool && r.secret == session).map(|r| r.guard.clone())
 }
 
 /// The memory a running test session is kept in, by AgentWarden's key for it.
