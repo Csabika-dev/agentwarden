@@ -1227,6 +1227,9 @@ pub enum Unchecked {
     /// The settings rewrite addresses or read another file (`insteadOf`, `include`, an
     /// `sshCommand` that picks the host): where a remote leads cannot be told from them.
     Rewritten,
+    /// The session is no longer in memory (many others came after it), and with it what the
+    /// settings were and what it changed.
+    Forgotten,
 }
 
 impl Unchecked {
@@ -1237,6 +1240,7 @@ impl Unchecked {
             Unchecked::Changed => "this project's git settings were changed after the session started",
             Unchecked::NoRepository => "AgentWarden found no git project here whose settings it could read",
             Unchecked::Rewritten => "this project's git settings rewrite addresses or read another settings file (insteadOf, include or sshCommand)",
+            Unchecked::Forgotten => "AgentWarden no longer knows which git settings this session started with",
         }
     }
 }
