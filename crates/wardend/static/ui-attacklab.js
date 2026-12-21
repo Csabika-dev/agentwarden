@@ -19,21 +19,25 @@ function redraw() { if (AW.S.view === 'sandbox' && AW.S.tab === 'testlab') AW.up
 
 function again(ms) { clearTimeout(timer); timer = setTimeout(() => load(true), ms); }
 
+const GONE = 'The AgentWarden service could not be reached.';
 // Whether a check still runs is not known then (a service that stopped has ended it).
-function lost(why) { failed = why; if (data) data.running = null; }
+function lost(why) {
+  const news = failed !== why || !!(data && data.running);
+  failed = why;
+  if (data) data.running = null;
+  if (news) setTimeout(redraw, 0);
+}
 
 async function load(force) {
-  if (loading || AW.S.unauth) return;
-  if (AW.S.online === false) {
-    again(RETRY);
-    if (data && data.running) { lost('The AgentWarden service could not be reached.'); setTimeout(redraw, 0); }
-    return;
-  }
+  if (loading) return;
+  // A service that was started again knows this page no longer: nothing loads until it is opened again.
+  if (AW.S.unauth) { if (failed || (data && data.running)) lost('This page is not signed in to the service any more. Open the dashboard again.'); return; }
+  if (AW.S.online === false) { if (data && data.running) lost(GONE); again(RETRY); return; }
   if (!force && at && Date.now() - at < 15000) return;
   loading = true;
   try { data = await api('GET', '/api/testlab/guard'); failed = null; }
   catch (err) {
-    lost((err && err.message) || 'The AgentWarden service could not be reached.');
+    lost((err && err.message) || GONE);
   }
   loading = false;
   at = Date.now();
