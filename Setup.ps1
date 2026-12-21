@@ -301,6 +301,14 @@ if ($Uninstall) {
             if ($r.ok -and -not $r.body.on) { Say '  Lockdown was on; it is ended.'; $lockdownEnded = $true }
             else { Warn "  Lockdown could not be ended: $($r.error)" }
         }
+        # Decoy keys that Guard mode put in the home folder (only files AgentWarden made and that are unchanged).
+        $dk = Invoke-Api 'GET' '/api/decoy' $null
+        if ($dk.ok -and $dk.body.guard.on) {
+            $r = Invoke-Api 'PUT' '/api/decoy/guard' @{ on = $false }
+            if ($r.ok -and -not $r.body.guard.on) { Say '  The decoy key files in your home folder were removed.' }
+            else { Warn "  The decoy key files could not be removed: $($r.error). They are in the folders .aws-backup, .ssh-backup and .secrets-backup of your home folder; delete those folders by hand." }
+            foreach ($l in @($r.body.guard.left)) { if ($l) { Warn "  Left in place because it was changed: $l" } }
+        }
     }
 
     # 2. Optionally the data, starting with the sandboxes: their Windows sandbox identities and the
