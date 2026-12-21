@@ -94,10 +94,10 @@ pub struct ProfileSpec {
     pub write: Vec<PathBuf>,
     /// Unix sockets the sandbox may connect to (the AgentWarden channels).
     pub sockets: Vec<PathBuf>,
-    /// 127.0.0.1 / ::1 ports the sandbox may connect to.
+    /// 127.0.0.1 / ::1 ports the sandbox may connect to (AgentWarden's own). There is no
+    /// way to let a sandbox listen: a listening sandbox could be reached by any program on
+    /// this Mac, past the proxy.
     pub connect_ports: Vec<u16>,
-    /// 127.0.0.1 / ::1 ports the sandbox may listen on (and be reached on).
-    pub listen_ports: Vec<u16>,
     /// The terminal the sandbox writes its output to (the pty's slave side).
     pub tty: Option<PathBuf>,
     /// A path only this launch's profile allows reading, used to tell which processes
@@ -247,13 +247,6 @@ pub fn build(spec: &ProfileSpec) -> anyhow::Result<Profile> {
         }
         line(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))"));
     }
-    for port in &spec.listen_ports {
-        if *port == 0 {
-            anyhow::bail!("port 0 is not a port");
-        }
-        line(&format!("(allow network-bind network-inbound (local ip \"localhost:{port}\"))"));
-        line(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))"));
-    }
 
     if let Some(m) = &spec.marker {
         let (yes, _no) = marker_paths(m);
@@ -291,7 +284,6 @@ mod tests {
             write: vec!["/Users/me/Library/Application Support/AgentWarden/sb1/ws".into()],
             sockets: vec!["/Users/me/Library/Application Support/AgentWarden/run/sb1-proxy.sock".into()],
             connect_ports: vec![50123],
-            listen_ports: vec![],
             tty: Some("/dev/ttys007".into()),
             marker: Some("abc123".into()),
             home: Some("/Users/me".into()),
@@ -310,7 +302,7 @@ mod tests {
         assert_eq!(lines[0], "(version 1)");
         assert_eq!(lines[1], "(deny default)");
         // Nothing allows network in general, file access in general or every mach service.
-        for bad in ["(allow network*", "(allow network-outbound)", "(allow file-read*)", "(allow file-write*)", "(allow default", "(allow mach-lookup)", "(allow user-preference", "(allow system-socket", "(allow appleevent", "(allow lsopen", "(allow job-creation"] {
+        for bad in ["(allow network*", "(allow network-outbound)", "(allow file-read*)", "(allow file-write*)", "(allow default", "(allow mach-lookup)", "(allow user-preference", "(allow system-socket", "(allow appleevent", "(allow lsopen", "(allow job-creation", "network-bind", "network-inbound"] {
             assert!(!p.text.contains(bad), "{bad} in profile:\n{}", p.text);
         }
         // The fixed denies come after every allow, so they win.
@@ -382,7 +374,7 @@ mod tests {
         s.connect_ports.clear();
         let p = build(&s).unwrap();
         assert!(rules(&p).is_empty(), "{:?}", rules(&p));
-        s.listen_ports = vec![0];
+        s.connect_ports = vec![0];
         assert!(build(&s).is_err());
     }
 

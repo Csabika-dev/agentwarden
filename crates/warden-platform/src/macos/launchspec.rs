@@ -8,9 +8,11 @@ use std::path::PathBuf;
 pub const CHANNEL_VARS: &[&str] = &["WARDEN_PROXY_PIPE", "WARDEN_GATEWAY_PIPE", "WARDEN_PROXY_SOCKET", "WARDEN_GATEWAY_SOCKET"];
 /// More channels: `WARDEN_CHANNEL_0`, `WARDEN_CHANNEL_1`, ... (for example MCP servers).
 pub const CHANNEL_PREFIX: &str = "WARDEN_CHANNEL_";
-/// Comma-separated 127.0.0.1 ports the sandbox may listen on and connect to inside
-/// itself (for a bridge that offers agents a local port). Chosen by the daemon.
-pub const LISTEN_PORTS_VAR: &str = "WARDEN_SANDBOX_PORTS";
+/// Comma-separated 127.0.0.1 ports of the daemon's own per-sandbox proxy and AI gateway
+/// (outside the sandbox; they require the sandbox's credential and token) that the sandbox
+/// may connect to. Set by the daemon for agents started through warden-bridge. Connect
+/// only: a profile never lets a sandbox listen or be connected to.
+pub const AGENTWARDEN_PORTS_VAR: &str = "WARDEN_SANDBOX_PORTS";
 /// Variables whose URL, when it points to 127.0.0.1 / localhost, names an AgentWarden
 /// port the sandbox may connect to (the daemon's per-sandbox proxy and gateway ports,
 /// which require the sandbox's own credential).
@@ -22,7 +24,6 @@ pub const DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 pub struct Channels {
     pub sockets: Vec<PathBuf>,
     pub connect_ports: Vec<u16>,
-    pub listen_ports: Vec<u16>,
 }
 
 fn push<T: PartialEq>(v: &mut Vec<T>, x: T) {
@@ -49,8 +50,9 @@ pub fn loopback_port(url: &str) -> Option<u16> {
     port.parse::<u16>().ok().filter(|p| *p != 0)
 }
 
-/// The channels named in a launch's environment. `tcp` also allows the daemon's own
-/// loopback ports named in the proxy and gateway URLs.
+/// The channels named in a launch's environment: sockets, and the daemon's own ports named
+/// in [`AGENTWARDEN_PORTS_VAR`]. `tcp` also allows the daemon's own loopback ports named in
+/// the proxy and gateway URLs. Never a port to listen on.
 pub fn channels(env: &[(String, String)], tcp: bool) -> Channels {
     let mut c = Channels::default();
     for (k, v) in env {
@@ -58,9 +60,9 @@ pub fn channels(env: &[(String, String)], tcp: bool) -> Channels {
         if is_channel && v.starts_with('/') && !v.contains('\0') {
             push(&mut c.sockets, PathBuf::from(v));
         }
-        if k == LISTEN_PORTS_VAR {
+        if k == AGENTWARDEN_PORTS_VAR {
             for p in v.split(',').filter_map(|p| p.trim().parse::<u16>().ok()).filter(|p| *p != 0) {
-                push(&mut c.listen_ports, p);
+                push(&mut c.connect_ports, p);
             }
         }
         if tcp && PORT_URL_VARS.contains(&k.as_str()) {
@@ -229,10 +231,9 @@ mod tests {
         ]);
         let c = channels(&e, true);
         assert_eq!(c.sockets, vec![PathBuf::from("/run/aw/sb1-proxy.sock"), PathBuf::from("/run/aw/mcp.sock")]);
-        assert_eq!(c.connect_ports, vec![50111, 50112]);
-        assert_eq!(c.listen_ports, vec![50200, 50201]);
+        assert_eq!(c.connect_ports, vec![50200, 50201, 50111, 50112]);
         let c = channels(&e, false);
-        assert!(c.connect_ports.is_empty());
+        assert_eq!(c.connect_ports, vec![50200, 50201], "the ports the daemon named for a bridged agent, nothing from the URLs");
     }
 
     #[test]
