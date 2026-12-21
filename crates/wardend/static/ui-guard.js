@@ -197,6 +197,8 @@ function light() {
   }
   if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'AgentWarden blocked something or found a warning.' };
   if (d.light === 'yellow') return { tone: 'yellow', icon: 'alert', title: 'Something is waiting for you', text: why || 'Look at the items below.' };
+  // Whether anything can be protected here is known only once the tools are: no advice before.
+  if (!protectedIds().length && !G.tools.data && !G.tools.error && !G.tools.missing) return { tone: 'off', icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
   if (!protectedIds().length && (G.tools.data || []).some(t => t.can_protect === false)) return { tone: 'off', icon: 'power', title: 'Guard mode works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
   if (!protectedIds().length) return { tone: 'off', icon: 'power', title: 'Nothing is protected yet', text: 'Choose the AI tools you use. AgentWarden then checks what they do and asks you before something risky happens.' };
   return { tone: 'green', icon: 'shield', title: 'Protection is on', text: why || 'Nothing needs your attention.' };
