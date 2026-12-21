@@ -321,8 +321,8 @@ the AI provider and Ollama. How to start each one is at its top and on its featu
 ### What CI proves, and what not
 
 GitHub Actions builds everything and runs `cargo test --workspace` on Windows, Ubuntu 24.04 and macOS
-([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `0e6ab9c`) all three passed: 993 tests on Windows,
-902 on Ubuntu, 930 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice, and
+([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `0aab4a3`) all three passed: 1,071 tests on Windows,
+980 on Ubuntu, 1,008 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice, and
 the macOS number includes one test that skipped itself (see below).
 
 **It proves**, with real sandboxes on Ubuntu and macOS, that a sandboxed shell cannot read outside its folders or
@@ -339,7 +339,8 @@ Windows it proves that granting and taking back real folder permissions works, a
   AppArmor profile AgentWarden suggests is not tried there. Neither are the Linux memory and processor limits.
 - **Two macOS details.** The login Keychain test is off, and finding a process that detached itself completely is
   skipped, because that machine cannot be asked which sandbox a process is in.
-- **`setup.sh`.** CI has steps for it, added after the run above. <!-- check after merge: say "passes on CI" once a run with these steps is green -->
+- **`setup.sh` on other computers.** On CI it builds, installs, runs a second time, stops and uninstalls on both systems;
+  start at login and other Linux distributions are not tried there.
 
 ## Security review
 

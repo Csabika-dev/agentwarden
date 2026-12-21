@@ -31,7 +31,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Protection page.** One light, one sentence, what needs your decision, and every session with Undo.
 - **Automatic permissions.** Your request decides which kinds of steps the task needs. A step AgentWarden recognises as outside that plan asks first.
 - **Publish guard and deletes.** One question before code goes to a new address or something is published. The files a delete command names are counted and saved first.
-- **Files that run later.** A question before a tool changes a file that a program runs by itself later, such as a git hook. <!-- check after merge -->
+- **Files that run later.** A question before a tool changes a file that a program runs by itself later, such as a git hook.
 
 **Finding trouble (December 20 and 21)**
 - **Unusual behaviour**, **security memory** (warns the next AI tool where hidden instructions were found), a **supply chain check** of the add-ons your AI tools load, a **network view**, and **decoy keys** that pause a sandbox when one shows up.
@@ -41,12 +41,12 @@ Before the event AgentWarden could only protect an agent that it started itself,
 **Reacting (December 20 and 21)**
 - **Emergency lockdown** freezes every sandbox with one click and tells the protected tools to stop.
 - **Incident report** for someone who is not technical, and **trust scores** with their reasons.
-- **The record checks itself** against fingerprints in the system's own log, and `warden-verify` checks an exported record without AgentWarden. <!-- check after merge -->
+- **The record checks itself** against fingerprints in the system's own log, and `warden-verify` checks an exported record without AgentWarden.
 
 **Install, and other systems (December 20 and 21)**
 - **One-click setup and a tray icon** on Windows. **Signed automatic updates** are built and tested against a local server, but not in use yet: there is no publisher key and no release with programs so far.
 - **Sandboxes for Linux** (namespaces, seccomp, Landlock) **and macOS** (Seatbelt), without administrator rights, tested on Ubuntu 24.04 and macOS with GitHub Actions.
-- **`setup.sh`** for Linux and macOS. <!-- check after merge -->
+- **`setup.sh`** for Linux and macOS.
 
 Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
 
