@@ -72,14 +72,15 @@ impl Plan {
     }
 
     /// A path a delete names, in normal form. One whose folder is not known is unclear.
-    pub(crate) fn target(&mut self, path: &str, named: &str, recursive: bool, raw: &str) {
+    /// `named`: the same in the letter case it was written, when that is known.
+    pub(crate) fn target(&mut self, path: &str, named: Option<String>, recursive: bool, raw: &str) {
         if !crate::guard::paths::is_absolute(path) {
             return self.unclear(raw);
         }
         if self.targets.len() >= MAX_TARGETS {
             return self.unclear("and more files than AgentWarden looks up for one command");
         }
-        let named = if named != path && named.to_lowercase() == path { named.to_string() } else { String::new() };
+        let named = named.filter(|n| n.to_lowercase() == path).unwrap_or_default();
         let bare = raw.trim().trim_matches(['"', '\'']);
         let through = bare.ends_with(['/', '\\']) || bare.ends_with("/.") || bare.ends_with("\\.");
         let t = Target { path: path.to_string(), named, recursive, through, ..Default::default() };

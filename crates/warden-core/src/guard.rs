@@ -176,6 +176,20 @@ pub struct Context {
     pub tainted: bool,
     /// Files this session created itself: deleting them again is not worth a question.
     pub session_files: Vec<PathBuf>,
+    /// Other names of folders above (as given, as on disk): the project or the home folder
+    /// reached through a link or a short name (`C:\Users\RUNNER~1`). A command writes paths
+    /// with the name the tool was given; everything they are compared with has the real one.
+    pub other_names: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Context {
+    /// `given` is another name of the folder `real` (nothing to add when they are the same).
+    pub fn also_named(mut self, given: &std::path::Path, real: PathBuf) -> Self {
+        if given != real {
+            self.other_names.push((given.to_path_buf(), real));
+        }
+        self
+    }
 }
 
 pub(crate) mod paths;
