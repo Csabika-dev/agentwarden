@@ -21,6 +21,7 @@ pub mod launchd;
 pub mod launchspec;
 pub mod lsof;
 pub mod profile;
+pub mod sockets;
 
 #[cfg(target_os = "macos")]
 mod agent;
@@ -31,6 +32,8 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 pub use imp::*;
+#[cfg(target_os = "macos")]
+pub use sockets::{socket_dir, socket_path};
 
 /// Where Apple ships the Seatbelt command-line front end.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
