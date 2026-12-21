@@ -156,8 +156,8 @@ pub fn real_path(p: &Path) -> PathBuf {
     }
 }
 
-/// The path with the names as they are on disk (`assess` compares in lowercase). A link
-/// is never followed: it keeps its own name.
+/// The path with the names as they are on disk (`assess` compares in lowercase): its folders
+/// resolved, the last part by its own name. A link named last is never followed.
 pub(super) fn pretty(p: &Path) -> PathBuf {
     if !on_local_disk(p) {
         return p.to_path_buf();
@@ -169,7 +169,7 @@ pub(super) fn pretty(p: &Path) -> PathBuf {
     }
     match (p.parent().filter(|d| !d.as_os_str().is_empty()), p.file_name()) {
         (Some(dir), Some(name)) => match std::fs::canonicalize(dir) {
-            Ok(d) => clean(d).join(name),
+            Ok(d) => crate::fsafe::as_on_disk(&clean(d).join(name)),
             Err(_) => pretty(dir).join(name),
         },
         _ => p.to_path_buf(),
@@ -251,8 +251,9 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
         // A delete that was worked out on disk first, and taken there in full, is saved from
         // that plan instead; one the plan took less of (a misread `-r`) is walked here as before.
-        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)));
-        let path = c.named;
+        // Compared by the name on disk: the command may have used a short name or a link.
+        let path = pretty(&c.named);
+        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)) || f.covered.contains(&norm_of(&path)));
         if rebuilt(&path) || !on_local_disk(&path) || covered {
             continue;
         }
@@ -277,7 +278,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     // A folder with more files than are copied is on the list itself, as not restorable,
     // so the list never looks complete when it is not.
     for dir in partly {
-        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: norm_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: key_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
         if g.session(key, |s| add(s, rec.clone())).flatten().is_some() {
             app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result("error").severity(Severity::Low)
                 .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "skipped": "too_many" })));
@@ -313,6 +314,14 @@ fn add(s: &mut Session, mut rec: FileRec) -> Option<u32> {
     Some(n)
 }
 
+/// The one name a file has on the session's list, however the tool wrote it: [`norm_of`] its
+/// name on disk. The same file by its short name or through a link is the same file there.
+fn key_of(p: &Path) -> String {
+    norm_of(&pretty(p))
+}
+
+/// A path as text for comparing: only paths named as they are on disk (see [`pretty`],
+/// [`real_path`]) may be compared with each other.
 pub(super) fn norm_of(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
@@ -340,7 +349,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
         let rec = FileRec {
             ts: warden_core::now_rfc3339(),
             path: pretty(p),
-            norm: norm_of(p),
+            norm: key_of(p),
             existed: true,
             size: md.as_ref().map_or(0, |m| m.len()),
             mtime: md.as_ref().map_or(0, mtime),
@@ -356,7 +365,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
     let unlisted = f.scope.lost.iter().map(|l| l.files).sum::<u64>().saturating_sub(f.lost.len() as u64);
     if let (Some(dir), true) = (&f.folder, unlisted > 0 || f.scope.stopped.is_some()) {
         let why = if f.scope.stopped.is_some() { "AgentWarden stopped counting the files in it, so not all of them were saved".to_string() } else { format!("{} more files in it were not saved", warden_core::deletes::thousands(unlisted)) };
-        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(dir), norm: norm_of(dir), existed: true, why_not: Some(why), ..Default::default() };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(dir), norm: key_of(dir), existed: true, why_not: Some(why), ..Default::default() };
         g.session(key, |s| add(s, rec));
     }
 }
@@ -365,12 +374,13 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
 /// Answers whether a copy was made, and the file's size; None when nothing was to be done.
 #[allow(clippy::too_many_arguments)]
 fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
-    let norm = norm_of(p);
+    let path = pretty(p);
+    let norm = norm_of(&path); // as `key_of`
     let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
     if known {
         return None;
     }
-    let mut rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(p), norm, ..Default::default() };
+    let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };
     let mut skipped = None;
     match std::fs::symlink_metadata(p) {
         Err(_) => {} // about to be created
@@ -422,7 +432,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
 /// After the action: notes what the changed files look like now, so a later change by
 /// someone else can be told apart from the tool's own.
 pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context) {
-    let changed: Vec<String> = core::announced_changes(action, cfg, ctx).iter().map(|c| norm_of(&c.path)).collect();
+    let changed: Vec<String> = core::announced_changes(action, cfg, ctx).iter().map(|c| key_of(&c.named)).collect();
     if changed.is_empty() {
         return;
     }

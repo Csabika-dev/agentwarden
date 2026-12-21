@@ -627,7 +627,8 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 305);
     // More than is saved for one command: asked first, and the list says what is missing.
     super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { save: 300, ..super::deletes::LIMITS }));
-    let r = printed(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
+    // Three hundred copies can take longer than the hook's quick answer.
+    let r = printed(&hook_answer(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("AgentWarden cannot undo this: it saves at most 300 files for one command"), "{r}");
     std::fs::remove_dir_all(&big).unwrap();
@@ -1439,4 +1440,103 @@ async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies
     hook(&app, "PostToolUse", message("s1", &proj, "Bash", json!({ "command": "cd nowhere 2>/dev/null; rm -rf *" }))).await;
     assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 2);
     assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
+}
+
+/// Another name for a folder: a link to it (a junction on Windows). False where none can be made.
+fn link_folder(link: &Path, target: &Path) -> bool {
+    #[cfg(windows)]
+    return junction(link, target);
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+}
+
+/// The project as a tool may name it: its own name, through a link to a folder above it, a
+/// link to itself, and (on Windows disks that keep them) by its short name.
+fn names_of_project(home: &Path, proj: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut v = vec![("own name", super::backup::real_path(proj)), ("as given", proj.to_path_buf())];
+    if link_folder(&home.join("way"), &home.join("code")) {
+        v.push(("linked parent", home.join("way").join("shop")));
+    }
+    if link_folder(&home.join("shortcut"), proj) {
+        v.push(("link", home.join("shortcut")));
+    }
+    #[cfg(windows)]
+    if let Some(s) = short_name(proj) {
+        v.push(("short name", s));
+    }
+    v
+}
+
+/// "Saved first" holds, once per file, however the tool names the folder it works in. (On CI
+/// the temporary folder is a short name on Windows and behind a link on macOS; here both are
+/// made on purpose, so a mistake shows on every PC.)
+#[tokio::test]
+async fn a_project_reached_by_another_name_is_saved_once_and_put_back() {
+    let (app, short) = setup("g-del-names");
+    let home = home_of(&app.data).unwrap();
+    // Longer than eight letters, so it has a short name of its own.
+    let proj = short.with_file_name("shop-with-a-long-name");
+    std::fs::create_dir_all(&proj).unwrap();
+    let mut names = names_of_project(&home, &proj);
+    names.iter_mut().filter(|(what, _)| *what == "linked parent").for_each(|(_, p)| *p = home.join("way").join("shop-with-a-long-name"));
+    for (i, (what, cwd)) in names.into_iter().enumerate() {
+        let session = format!("n{i}");
+        let s = session.as_str();
+        let full = |rel: &str| cwd.join(rel).to_string_lossy().replace('\\', "/");
+        write(proj.join("Old Drafts").join("A.txt"), "A");
+        write(proj.join("Old Drafts").join("deep").join("b.txt"), "BB");
+        write(proj.join("Second").join("c.txt"), "CCC");
+        write(proj.join("app").join("node_modules").join("x.js"), "x");
+        write(proj.join("app").join("main.rs"), "main");
+        write(proj.join("Notes.md"), "old");
+        // By a relative path and by the full one in the tool's spelling.
+        for (cmd, gone, files) in [("rm -rf 'Old Drafts'".to_string(), "Old Drafts", 2), (format!("rm -rf '{}'", full("Second")), "Second", 1), (format!("rm -rf '{}'", full("app")), "app", 1)] {
+            tool_does(&app, s, &cwd, "Bash", json!({ "command": cmd }), || std::fs::remove_dir_all(proj.join(gone)).unwrap()).await;
+            let d = newest_check(&app).details["deletes"].clone();
+            assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool(), d["place"].as_str()), (Some(files), Some(files), Some(true), Some("in this project")), "{what}: {cmd}: {d}");
+        }
+        // One file changed by its full path and then deleted by its name: one change.
+        tool_does(&app, s, &cwd, "Edit", json!({ "file_path": cwd.join("Notes.md"), "old_string": "old", "new_string": "new" }), || std::fs::write(proj.join("Notes.md"), "new").unwrap()).await;
+        tool_does(&app, s, &cwd, "Bash", json!({ "command": "rm Notes.md" }), || std::fs::remove_file(proj.join("Notes.md")).unwrap()).await;
+        let key = key_of(&app, s);
+        let list = changes(&app, &key).await;
+        assert_eq!(list.len(), 5, "{what}: {list:?}");
+        assert!(list.iter().all(|c| c["op"] == "delete" && c["can_restore"] == true), "{what}: {list:?}");
+        assert_eq!(restore(&app, &key, json!({})).await["restored"], 5, "{what}");
+        let read = |rel: &str| std::fs::read_to_string(proj.join(rel)).unwrap();
+        assert_eq!((read("Old Drafts/deep/b.txt").as_str(), read("Second/c.txt").as_str(), read("Notes.md").as_str()), ("BB", "CCC", "old"), "{what}");
+        // A file the session made itself is its own by the full path too (strict asks about others).
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
+        let made = cwd.join("Made.txt");
+        let _ = hook_answer(&app, "PreToolUse", message(s, &cwd, "Write", json!({ "file_path": made, "content": "x" }))).await;
+        write(proj.join("Made.txt"), "x");
+        hook(&app, "PostToolUse", message(s, &cwd, "Write", json!({ "file_path": made, "content": "x" }))).await;
+        let r = hook_answer(&app, "PreToolUse", message(s, &cwd, "Bash", json!({ "command": format!("rm '{}'", full("Made.txt")) }))).await;
+        assert!(silent(&r), "{what}: {r}");
+        std::fs::remove_file(proj.join("Made.txt")).unwrap();
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
+    }
+}
+
+/// A folder named by its short name in the command itself, and a link the tool deletes.
+#[cfg(windows)]
+#[tokio::test]
+async fn short_names_in_a_command_and_deleted_links() {
+    let (app, proj) = setup("g-del-short");
+    let docs = proj.join("Long Folder Name");
+    write(docs.join("a.txt"), "A");
+    if let Some(short) = short_name(&docs) {
+        tool_does(&app, "s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", short.display()) }), || std::fs::remove_dir_all(&docs).unwrap()).await;
+        let list = changes(&app, &key_of(&app, "s1")).await;
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert!(list[0]["path"].as_str().unwrap().ends_with("Long Folder Name\\a.txt"), "{list:?}");
+        assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 1);
+    }
+    // A delete tool on a link: the link goes, not what it leads to.
+    if junction(&proj.join("jn"), &docs) {
+        let a = super::hook::in_place(&warden_core::guard::Action { cwd: Some(proj.clone()), kind: warden_core::guard::ActionKind::Delete { paths: vec!["jn".into()] }, ..Default::default() });
+        let warden_core::guard::ActionKind::Delete { paths } = &a.kind else { panic!() };
+        assert!(paths[0].ends_with("\\jn"), "{paths:?}");
+        std::fs::remove_dir(proj.join("jn")).unwrap();
+    }
 }

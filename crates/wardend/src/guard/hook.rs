@@ -153,12 +153,12 @@ fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
 /// An action that a tainted session would be asked about, in the first moments of the
 /// session, waits a little for that answer, so a project known to hold hidden instructions
 /// is not missed by being quick. Once per session, and never long.
-async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig) {
+async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig) {
     let waits = g.session(key, |s| !s.memory_seen && !s.tainted && !std::mem::replace(&mut s.memory_waited, true)).unwrap_or(false);
     if !waits || from_part(app, "memory", || crate::memory::is_running(app)) != Some(true) {
         return;
     }
-    let ctx = super::context(app, true, vec![]);
+    let ctx = super::context_in(app, true, vec![], cwd);
     if core::assess(action, cfg, &ctx).rule <= core::assess(action, cfg, &core::Context { tainted: false, ..ctx }).rule {
         return;
     }
@@ -314,11 +314,33 @@ fn on_disk(action: &Action) -> Action {
     Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
 }
 
+/// The same action for looking at and copying what it changes: its folder and files named as
+/// they are on disk like in [`on_disk`], but a link the action names stays that link (a
+/// deleted link is not a deleted file).
+pub(super) fn in_place(action: &Action) -> Action {
+    let real = |paths: &[String]| -> Vec<String> {
+        paths.iter().map(|p| {
+            let path = match &action.cwd {
+                Some(cwd) if !p.starts_with('~') => cwd.join(p),
+                _ => std::path::PathBuf::from(p),
+            };
+            if path.is_absolute() { super::backup::pretty(&path).to_string_lossy().into_owned() } else { p.clone() }
+        })
+        .collect()
+    };
+    let kind = match &action.kind {
+        ActionKind::Write { paths } => ActionKind::Write { paths: real(paths) },
+        ActionKind::Delete { paths } => ActionKind::Delete { paths: real(paths) },
+        other => other.clone(),
+    };
+    Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
+}
+
 /// The fixed rules' answer (a tainted session is part of them: `assess` asks about more
 /// then), and the same made stricter, never looser, by what Guard core knows besides: the
-/// local AI's expectation and a low trust score.
-fn decide(app: &AppRef, key: &str, action: &Action, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
-    let ctx = super::context(app, tainted, made);
+/// local AI's expectation and a low trust score. `cwd`: the folder as the tool named it.
+fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
+    let ctx = super::context_in(app, tainted, made, cwd);
     let fixed = core::assess(action, cfg, &ctx);
     let mut why = Stricter::default();
     if tainted && fixed.rule != Rule::Allow {
@@ -582,14 +604,14 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     let seen = on_disk(&action);
-    wait_for_memory(app, &g, &key, &seen, &cfg).await;
+    wait_for_memory(app, &g, &key, &seen, action.cwd.as_deref(), &cfg).await;
     let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
-    let (fixed, mine, why) = decide(app, &key, &seen, &cfg, tainted, made);
+    let (fixed, mine, why) = decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made);
     let view = view_of(&g, &key);
     // A tool that names no session would share one with all its other runs: no yes is kept there.
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
-    let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &seen, &cfg).await } else { None };
+    let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
     let combined = super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet));
     let rule = mine.rule.max(combined.rule);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
@@ -645,10 +667,10 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
 /// limit. A lookup that fails has nothing to say: the fixed rules still decide.
 async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) -> Option<super::deletes::Found> {
     let facts = super::deletes::facts(g, key, &app.data);
-    let ctx = super::context(app, false, vec![]);
+    let ctx = super::context_in(app, false, vec![], action.cwd.as_deref());
     let limits = super::deletes::limits(&app.data);
     let (action, cfg) = (action.clone(), cfg.clone());
-    match tokio::task::spawn_blocking(move || super::deletes::look(&action, &cfg, &ctx, &facts, limits)).await {
+    match tokio::task::spawn_blocking(move || super::deletes::look(&in_place(&action), &cfg, &ctx, &facts, limits)).await {
         Ok(found) => found,
         Err(_) => {
             super::failed(app, "deletes");
@@ -681,7 +703,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                             let slow = SLOW_COPIES.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, t)| *t);
                             std::thread::sleep(slow.unwrap_or_default());
                         }
-                        super::backup::before_change(&app, &g, &key, &action, &cfg, &super::context(&app, false, vec![]), found.as_ref())
+                        super::backup::before_change(&app, &g, &key, &in_place(&action), &cfg, &super::context_in(&app, false, vec![], action.cwd.as_deref()), found.as_ref())
                     }
                 });
                 if tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), work).await.is_err() {
@@ -861,7 +883,7 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     answered_in_tool(app, &g, &key, &call_of(payload, &action));
     if matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. }) {
-        super::backup::after_change(&g, &key, &action, &cfg, &super::context(app, false, vec![]));
+        super::backup::after_change(&g, &key, &in_place(&action), &cfg, &super::context_in(app, false, vec![], action.cwd.as_deref()));
     }
     let seen = on_disk(&action);
     let mut outcome = Outcome::default();

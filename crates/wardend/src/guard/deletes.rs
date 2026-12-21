@@ -189,7 +189,7 @@ impl Walk {
             if let Some(n) = named {
                 let p = dir.join(n);
                 if let Some(k) = fsafe::entry(&p) {
-                    return vec![(p, k)];
+                    return vec![(fsafe::as_on_disk(&p), k)];
                 }
                 if cfg!(target_os = "linux") {
                     return vec![];
@@ -198,7 +198,7 @@ impl Walk {
             let p = dir.join(part);
             // One look-up along the path: not what the entry cap is for.
             if let Some(k) = fsafe::entry(&p) {
-                return vec![(p, k)];
+                return vec![(fsafe::as_on_disk(&p), k)];
             }
             // Linux keeps names as they are written; the target is in lower case.
             if !cfg!(target_os = "linux") {
@@ -219,6 +219,8 @@ impl Walk {
 
     /// The places a target's path leads to (patterns resolved), with what they are. A link
     /// or a cloud folder on the way is not followed: what lies behind it cannot be saved.
+    /// Only a link that is a way to the project or the home folder is followed ([`Self::known_way`]).
+    /// Every place has the names it has on disk.
     fn resolve(&mut self, path: &str) -> Vec<(PathBuf, Kind)> {
         self.resolve_named(path, "")
     }
@@ -245,8 +247,11 @@ impl Walk {
             for (dir, kind) in std::mem::take(&mut here) {
                 match kind {
                     Kind::Folder => next.extend(self.matching(&dir, part, named(i))),
-                    // The delete goes on behind the link.
-                    Kind::Link => self.link(&dir, true),
+                    Kind::Link => match self.known_way(&dir) {
+                        Some(real) => next.extend(self.matching(&real, part, named(i))),
+                        // The delete goes on behind the link.
+                        None => self.link(&dir, true),
+                    },
                     Kind::Elsewhere => self.lose(&dir.join(part), Why::Cloud),
                     _ => {}
                 }
@@ -257,6 +262,24 @@ impl Walk {
             }
         }
         here
+    }
+
+    /// Where a link on the way leads, when it is the operating system's own (`/var` on macOS)
+    /// or the folder behind it is, or holds, the project or the home folder: another way to
+    /// where the person works (`D:\work` → their projects), whose files are saved as ever.
+    fn known_way(&self, link: &Path) -> Option<PathBuf> {
+        if let Some(real) = fsafe::system_folder(link) {
+            return Some(real);
+        }
+        // Judged by its text first: a link to another computer is never followed.
+        let to = PathBuf::from(std::fs::read_link(link).ok()?.to_string_lossy().trim_start_matches(r"\\?\"));
+        let to = if to.is_absolute() { to } else { link.parent()?.join(to) };
+        if !backup::on_local_disk(&to) {
+            return None;
+        }
+        let real = backup::real_path(link);
+        let holds = |known: &str| !known.is_empty() && within(Path::new(known), &real);
+        (holds(self.project.as_deref().unwrap_or("")) || holds(&self.home)).then_some(real)
     }
 
     /// A rebuilt folder on the way to a target inside it (`rm -rf node_modules/x`).
@@ -302,8 +325,8 @@ impl Walk {
                 let t = PathBuf::from(t.to_string_lossy().trim_start_matches(r"\\?\").trim_start_matches(r"\??\"));
                 if t.is_absolute() { t } else { p.parent().map(|d| d.join(&t)).unwrap_or(t) }
             });
-            let place = match to {
-                Some(t) => core::place(&norm_of(&t), &backup::pretty(&t).to_string_lossy(), &self.home, self.project.as_deref()),
+            let place = match to.map(|t| backup::pretty(&t)) {
+                Some(t) => core::place(&norm_of(&t), &t.to_string_lossy(), &self.home, self.project.as_deref()),
                 None => "somewhere AgentWarden did not look".into(),
             };
             if !self.behind.contains(&place) {
