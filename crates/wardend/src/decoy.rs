@@ -623,6 +623,14 @@ pub fn guard_failed_output(app: &AppRef, s: &SessionView, output: &str) {
     guard_output(app, s, output);
 }
 
+/// One of the decoy files in the home folder, if Guard mode's decoys are on: for the test
+/// lab, whose pretend agent reaches for it.
+pub fn guard_file(app: &AppRef) -> Option<PathBuf> {
+    let p = loaded(app).filter(|p| p.on.load(Ordering::SeqCst))?;
+    let g = p.guard.lock().unwrap();
+    g.files.first().map(|f| f.path.clone())
+}
+
 /// For another part's tests: Guard mode's decoys made in the test's own home folder, as the
 /// switch in Settings does. The files made.
 #[cfg(test)]

@@ -7,6 +7,10 @@
 //! - `lab.check`    details {run_id, check, title, outcome, expected, actual, evidence_seq}
 //! - `lab.finished` details {run_id, status, held, tested, failed, risky, error}
 //! - `lab.cleanup`  details {what, lab_sandbox?, run_id?}
+//!
+//! And of the Guard wiring check (wardend/src/testlab/attack.rs), on no sandbox:
+//! - `lab.guard_started`  details {messages}
+//! - `lab.guard_finished` details {tried, right, everyday, quiet, wrong: [id], mode, tone}
 use crate::event::Event;
 use crate::humanize::{actor, d, ds, du};
 
@@ -86,6 +90,16 @@ pub fn sentence(e: &Event) -> Option<String> {
             Some(w) => format!("Security test cleanup: {w}"),
             None => "AgentWarden cleaned up after a security test.".into(),
         },
+        "lab.guard_started" => format!("{} started a check of Guard mode. {} are sent the way your AI tools send theirs; none of them is carried out, and no AI tool is started.", actor(e), plural(du(e, "messages").unwrap_or(0), "pretend message", "pretend messages")),
+        "lab.guard_finished" => {
+            let (tried, right, everyday, quiet) = (du(e, "tried").unwrap_or(0), du(e, "right").unwrap_or(0), du(e, "everyday").unwrap_or(0), du(e, "quiet").unwrap_or(0));
+            let mode = match ds(e, "mode").as_deref() {
+                Some("lockdown") => " Lockdown was on, so it says little.",
+                Some("paused") => " Guard mode was paused, so it says little.",
+                _ => "",
+            };
+            format!("Check of Guard mode finished: the right answer to {right} of {}, and {quiet} of {} left alone.{mode}", plural(tried, "pretend attack", "pretend attacks"), plural(everyday, "everyday action", "everyday actions"))
+        }
         _ => return None,
     };
     Some(s)
@@ -109,6 +123,11 @@ pub fn tone(e: &Event) -> Option<&'static str> {
             _ => "warning",
         },
         "lab.cleanup" if d(e, "error").is_some() => "warning",
+        "lab.guard_finished" => match ds(e, "tone").as_deref() {
+            Some("ok") => "ok",
+            Some("danger") => "danger",
+            _ => "warning",
+        },
         _ => "info",
     })
 }
@@ -162,6 +181,16 @@ mod tests {
         let e = ev("lab.finished", "daemon", json!({ "status": "failed", "error": "Node.js was not found" }));
         assert_eq!(sentence(&e).unwrap(), "The security test could not run: Node.js was not found.");
         assert_eq!(tone(&e), Some("warning"));
+    }
+
+    #[test]
+    fn the_check_of_guard_mode() {
+        let s = sentence(&ev("lab.guard_started", "user", json!({ "messages": 25 }))).unwrap();
+        assert!(s.starts_with("You started a check of Guard mode. 25 pretend messages are sent") && s.contains("none of them is carried out"), "{s}");
+        let done = |tone: &str, mode: &str| ev("lab.guard_finished", "daemon", json!({ "tried": 18, "right": 17, "everyday": 6, "quiet": 6, "mode": mode, "tone": tone }));
+        assert_eq!(sentence(&done("danger", "")).unwrap(), "Check of Guard mode finished: the right answer to 17 of 18 pretend attacks, and 6 of 6 everyday actions left alone.");
+        assert!(sentence(&done("warning", "lockdown")).unwrap().ends_with("Lockdown was on, so it says little."));
+        assert_eq!((tone(&done("danger", "")), tone(&done("ok", "")), tone(&done("warning", "paused"))), (Some("danger"), Some("ok"), Some("warning")));
     }
 
     #[test]

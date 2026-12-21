@@ -214,11 +214,18 @@
 
   const view = {
     mount(el, sb) {
-      if (!sb) { AW.needSandbox(el, 'security test'); return; }
-      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('history')));
+      // [attack lab] The check of Guard mode needs no sandbox, so it is here with and without one.
+      if (!sb) {
+        const none = h('div', {});
+        AW.needSandbox(none, 'security test');
+        el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), none));
+        return;
+      }
+      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('history')));
       load(sb, true);
     },
     update(el, sb) {
+      slot(el, 'guardcheck', AW.attacklab ? AW.attacklab.card() : null);
       if (!sb) return;
       const s = st(sb.id);
       load(sb, false);

@@ -187,12 +187,15 @@ const PAGES = {
   memory: { open: 'page-memory', has: ['remembered', 'Remembered'] },
   trust: { open: 'page-trust', has: ['Trust scores'] },
   review: { open: 'page-review', has: ['Second opinion'] },
+  // Behind the one small button of the Protection page; it needs no sandbox.
+  testlab: { via: 'protection', open: 'gd-lab', has: ['Check Guard mode'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
 // The other parts' cards say nothing while everything is fine.
 const QUIET = ['Connections that stand out', 'your AI tools load', 'Security memory', 'questions get none right now', 'An update was refused'];
 async function goTo(page) {
   const p = PAGES[page];
+  if (p.via) await goTo(p.via);
   await js(`(() => { const b = document.querySelector('[data-fkey="${p.open}"]') || document.getElementById('${p.open}'); if (b) b.click(); return !!b; })()`);
   await sleep(150);
   await until(`document.querySelector("#content").innerText.trim().length > 0 && !/^Loading/.test(document.querySelector("#content").innerText.trim())`, `${page} to draw`);
@@ -343,6 +346,39 @@ try {
     'the AI tools section is asked for once per visit and keeps itself up to date');
   for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
   await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
+
+  // The check of Guard mode: real pretend messages through the real warden-guard.exe.
+  await look('first', 'testlab', { want: ['Check now', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
+  const waitingBefore = (await api('GET', '/api/approvals')).json || [];
+  await js('document.querySelector("[data-fkey=gc-run]").click()');
+  await until('/pretend attacks, and left|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
+  const found = ((await api('GET', '/api/testlab/guard')).json || {}).report || {};
+  check(found.tried > 0 && found.right === found.tried && found.quiet === found.everyday && found.tone === 'ok', `the check: "${found.headline}" ${found.detail}`);
+  check(((await api('GET', '/api/approvals')).json || []).length === waitingBefore.length, 'the check asked nobody anything');
+  await look('checked', 'testlab', { want: ['Check again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Not as it should be', 'undefined', 'NaN'] });
+  await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
+  await sleep(300);
+  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("Your settings allow this, so AgentWarden let it through.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
+  for (const w of [1280, 390]) { await view(w, false); await sleep(200); const o = await js(OVERFLOW(w)); check(!o, `the check with its folds open: nothing wider than ${w} px ${o}`); await shot(`checked-testlab-open-${w}`); }
+  await goTo('protection');
+  check(await js('AW.S.alerts.length') === 0 && !(await text()).includes('Recent sessions'), 'the check leaves no alert and no session on the Protection page');
+
+  // Trouble in the report, and a system without Guard mode, as the page gets them.
+  const asIf = async (change, work) => {
+    const { identifier: id } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
+      const r = await real(u, o);
+      if (!String(u.url || u).endsWith('/api/testlab/guard')) return r;
+      const d = await r.json(); (${change})(d);
+      return new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } });
+    }; })()` });
+    await reload();
+    try { await work(); } finally { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: id }); await reload(); }
+  };
+  await asIf(`d => { const r = d.report, c = r.checks[0]; c.got = 'let_through'; c.verdict = 'wrong'; c.plain = 'AgentWarden let this through. It should have stopped it.'; r.tone = 'danger'; r.headline = '1 of 18 pretend attacks did not get the answer it should have.';
+      r.finished = new Date(Date.now() - 20 * 86400000).toISOString(); r.tools.push({ id: 'x', name: 'Pretend Tool', hook: 'in_place', message: 'no_answer', plain: 'But a pretend message in its own format got no answer.' }); }`,
+    () => look('trouble', 'testlab', { want: ['Not as it should be', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
+  await asIf(`d => { d.supported = false; d.report = null; d.why = 'Guard mode, the protection of your own AI tools, works on Windows only in this build. There is nothing to check here.'; }`,
+    () => look('not-windows', 'testlab', { want: ['works on Windows only', 'There is nothing to check here'], not: ['Check now', 'Pretend attacks'] }));
 
   // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
   // found, and nothing offers to protect them.
@@ -759,6 +795,7 @@ try {
   await look('lockdown', 'protection', { want: ['Lockdown is on', 'End lockdown', 'stay paused after lockdown ends', said, 'undo what an AI tool changed'],
     not: ['Protection is on', 'Lockdown: stop everything', 'Mark as seen', 'It is harmless', disclaim] });
   check(await js('document.querySelector("[data-slot=gd-light]").innerText.includes("Lockdown is on")'), 'lockdown: the light itself says lockdown');
+  await look('lockdown', 'testlab', { want: ['The check would show little', 'Check again'] });
   const banner = await js('(document.querySelector("#lockdownBanner") || {}).innerText || ""');
   check(banner.includes(said) && !banner.includes(disclaim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
   const calmKey = keyOf('Fix the greeting in hello.txt');
