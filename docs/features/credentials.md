@@ -93,8 +93,10 @@ it on. An AI may ignore that.
 - **A failed command's output cannot be replaced** in Claude Code. The AI reads it; the key is noted as
   read and the AI is told not to pass it on.
 - When AgentWarden is not running, answers too late or is paused, nothing is hidden.
-- Hiding keeps a key from the AI, not from Claude Code itself: the program received the output and may
-  keep it in its own files on this PC. That is why hidden keys are listed for replacement too.
+- Hiding keeps a key from the AI, not from Claude Code itself: the program received the output and keeps
+  it on this PC. In our check with the real Claude Code the key was in the session's transcript
+  (`projects\…\<session>.jsonl` in Claude Code's settings folder). That is why hidden keys are listed
+  for replacement too.
 - Guard mode is a check the AI tool asks for, not a wall (see [guard.md](guard.md)).
 - The copies AgentWarden saves before an AI tool changes a file (for **Undo**) hold the file as it was,
   keys included. They are in AgentWarden's data folder.
