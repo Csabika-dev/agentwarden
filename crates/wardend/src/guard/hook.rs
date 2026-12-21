@@ -220,11 +220,13 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
             let key = open(app, &g, &tool, &session, cwd.as_deref()).await;
             g.session(&key, |s| s.task = clip(&core::hide_secrets(&text), 500));
             // The person's own request makes this task's permission plan (see `taskplan`). A
-            // new plan takes back the yes given to the last task's plan questions.
-            let line = from_part(app, "taskplan", || crate::taskplan::prompt(app, &key, &tool, &text)).flatten();
-            if line.is_some() {
+            // new task takes back the yes given to the last task's plan questions; a message
+            // that goes on with the task keeps them.
+            let planned = from_part(app, "taskplan", || crate::taskplan::prompt(app, &key, &tool, &text)).flatten();
+            if planned.as_ref().is_some_and(|p| p.new_task) {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
+            let line = planned.map(|p| p.line);
             // The local AI (if it is on) works out what this task normally needs.
             crate::localai::expect_in_background(app, &key, &text);
             // The plan is shown once, where the tool shows hook messages to the person.

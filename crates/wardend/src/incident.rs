@@ -1529,7 +1529,7 @@ mod tests {
         let fact = |l: &str| r.subject.iter().find(|f| f.label == l).map(|f| f.value.clone()).unwrap_or_default();
         assert!(fact("Permission plan").contains("publishing a project") && fact("Permission plan").contains("upload or publish") && fact("Permission plan").contains("latest of 2"), "{:?}", r.subject);
         assert_eq!(fact("Outside the plan"), "2 actions: deleting files (1), sending files or data to a website (1)");
-        assert!(r.timeline.iter().any(|i| i.text.contains("AgentWarden made a plan from your request")), "{:?}", r.timeline);
+        assert!(r.timeline.iter().any(|i| i.text.contains("AgentWarden made a plan from the request")), "{:?}", r.timeline);
         let _ = std::fs::remove_dir_all(&base);
     }
 
