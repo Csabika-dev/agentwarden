@@ -29,6 +29,8 @@ const CLAIM_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10
 /// How long the hook's first call waits for files to be copied, or for a second opinion,
 /// before it is told to come back (the hook program gives up on a call after 5 seconds).
 const QUICK: Duration = Duration::from_secs(2);
+/// When a tool's result must be answered (the hook program gives up after 5 seconds).
+const ANSWER_WITHIN: Duration = Duration::from_secs(4);
 /// Text of a tool's output that is scanned (the scanner has its own, smaller limit).
 const MAX_OUTPUT: usize = 2_000_000;
 /// Blocks made while the daemon was off that are recorded one by one; the rest are counted.
@@ -588,6 +590,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         for_model: format!("{for_model} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."),
         for_user,
         warning: None,
+        output: None,
     }
 }
 
@@ -617,7 +620,15 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
-    let combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
+    let mut combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
+    // [vault] The note that stands for a hidden key must not end up in the file instead of the key.
+    // Also during a pause: AgentWarden put the note there, and only it knows what it stands for.
+    let writes_note = from_part(app, "vault", || crate::vault::writes_a_note(&seen, &payload["tool_input"])).flatten();
+    let note = writes_note.is_some();
+    if let Some(a) = writes_note {
+        combined.rule = Rule::Block;
+        combined.advice.insert(0, a);
+    }
     let rule = mine.rule.max(combined.rule);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = combined.advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);
@@ -629,7 +640,9 @@ async fn before(app: &AppRef, d: &'static dyn Dialect, event: String, payload: V
         // The person's emergency stop holds through a pause.
         Rule::Block if lockdown && blocked_anyway => Plan::Block("rule"),
         Rule::Block if lockdown => Plan::Block("lockdown"),
-        // A pause stops nothing but attempts on AgentWarden itself; everything is still recorded.
+        Rule::Block if note => Plan::Block("rule"),
+        // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is
+        // still recorded.
         _ if g.paused(app, Some(&action.app)).is_some() => Plan::Allow("paused"),
         Rule::Block => Plan::Block("rule"),
         Rule::Ask if d.asks_natively(&event, &payload) => Plan::AskInTool,
@@ -721,7 +734,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     let stopped = |c: &Check, by: &str, asked: bool| {
         record_check(&app, &g, c, Rule::Block, by, asked);
         match by {
-            "lockdown" => Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None },
+            "lockdown" => Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None, output: None },
             _ => blocked(c, &cfg, by),
         }
     };
@@ -753,7 +766,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         Plan::Block("lockdown") => stopped(&c, "lockdown", false),
         Plan::Block("review") => {
             record_check(&app, &g, &c, Rule::Block, "review", false);
-            Outcome { rule: Rule::Block, for_model: crate::review::REFUSED_FOR_MODEL.into(), for_user: refused.unwrap_or_default(), warning: None }
+            Outcome { rule: Rule::Block, for_model: crate::review::REFUSED_FOR_MODEL.into(), for_user: refused.unwrap_or_default(), warning: None, output: None }
         }
         Plan::Block(by) => {
             record_check(&app, &g, &c, Rule::Block, by, false);
@@ -777,7 +790,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 }
                 // A step only the advisers ask about (an edit outside a question's plan) has no finding.
                 let for_model = if c.mine.findings.is_empty() { format!("AgentWarden asked the user first. {}", capital(&lines[0])) } else { format!("AgentWarden asked the user first: this would {}.", what_and_where(&c.mine)) };
-                Outcome { rule: Rule::Ask, for_model, for_user: question, warning: None }
+                Outcome { rule: Rule::Ask, for_model, for_user: question, warning: None, output: None }
             }
         },
         Plan::AskHere => {
@@ -883,6 +896,7 @@ fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
 }
 
 async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Value, action: Action, output: String, failed: bool) -> Value {
+    let arrived = Instant::now();
     let g = of(app);
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
@@ -927,7 +941,8 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
                 });
             }
             // The audit log is permanent: a key that sits next to the planted words is not kept.
-            let signals: Vec<Value> = scan.signals.iter().map(|s| json!({ "kind": s.kind, "excerpt": clip(&core::hide_secrets(&s.excerpt), 200) })).collect();
+            let kept = warden_core::inject::scan_injection(&crate::vault::without_keys(text));
+            let signals: Vec<Value> = kept.signals.iter().map(|s| json!({ "kind": s.kind, "excerpt": clip(&core::hide_secrets(&s.excerpt), 200) })).collect();
             let mut details = json!({
                 "session": key, "tool_id": action.app, "tool": clip(&action.tool, 80), "kind": kind_name(&action), "target": target, "tainted": taints, "signals": signals, "failed": failed,
                 "kinds": scan.kinds(), "written_by_session": false,
@@ -962,6 +977,14 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
     } else {
         // [decoy] the AI tool still shows a failed call's output to the model: a decoy key in it was read
         crate::decoy::guard_failed_output(app, &view_of(&g, &key), &output);
+    }
+    // [vault] Keys in it are noted, and hidden from the AI where the tool allows that.
+    let paused = g.paused(app, Some(&action.app)).is_some();
+    let returned = crate::vault::Returned { action: seen, output, replaceable: d.replaceable(event, payload).cloned(), paused };
+    let saw = crate::vault::guard_saw(app, view_of(&g, &key), returned, arrived + ANSWER_WITHIN).await;
+    outcome.output = saw.replaced;
+    if let Some(n) = saw.notice {
+        outcome.warning = Some(outcome.warning.take().map_or_else(|| n.clone(), |w| format!("{w} {n}")));
     }
     answer(d.reply(event, payload, &outcome))
 }

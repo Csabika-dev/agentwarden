@@ -21,6 +21,11 @@ pub fn home_of(data: &Path) -> Option<PathBuf> {
     HOMES.lock().unwrap().iter().find(|(d, _)| d == data).map(|(_, h)| h.clone())
 }
 
+/// For another part's tests: `home` stands for the home folder of `app`'s Guard mode.
+pub fn use_home(app: &AppRef, home: &Path) {
+    HOMES.lock().unwrap().push((app.data.clone(), home.to_path_buf()));
+}
+
 /// A daemon, a home folder of its own and an empty project folder in it.
 fn setup(tag: &str) -> (AppRef, PathBuf) {
     // Part of Guard core: registered as the daemon's start registers it.

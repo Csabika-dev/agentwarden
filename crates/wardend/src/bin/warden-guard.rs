@@ -52,8 +52,9 @@ use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 /// The largest message read from the tool (the daemon takes 16 MB with the wrapping).
 const MAX_INPUT: usize = 16 * 1024 * 1024 - 4096;
-/// The largest answer read from the daemon.
-const MAX_ANSWER: u64 = 1024 * 1024;
+/// The largest answer read from the daemon. An answer that hides keys holds the tool's whole
+/// result again, as text inside text, which can be several times as long.
+const MAX_ANSWER: u64 = 4 * MAX_INPUT as u64;
 /// The daemon is on this PC: if it does not take the connection at once, it is not there.
 const CONNECT: Duration = Duration::from_millis(300);
 /// How long the daemon gets for an ordinary answer. Questions to the person use the
@@ -277,7 +278,7 @@ impl Daemon {
     /// Lockdown is on and the daemon cannot say so itself: only reading what the rules have
     /// nothing against goes ahead. None: it may.
     fn locked_down(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
-        let refused = Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None };
+        let refused = Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None, output: None };
         // Only Claude Code's format is built in here; for the others exit code 2 is the plainest "no".
         let plain = || Some(HookReply { stdout: None, stderr: Some(warden_core::lockdown::FOR_MODEL.into()), exit: 2 });
         if tool != "claude-code" {
@@ -332,6 +333,7 @@ impl Daemon {
             for_model: format!("AgentWarden {state}, and the user's settings say to block risky actions when it cannot check them. This action would {what}. Do not try to reach the same result another way. Stop and tell the user: {then}."),
             for_user: format!("AgentWarden {state}. It blocked this because it would {what}."),
             warning: None,
+            output: None,
         }))
     }
 
@@ -358,7 +360,7 @@ fn is_before(event: &str) -> bool {
 /// No to an action, in the tool's format where this program knows it (Claude Code's);
 /// otherwise exit code 2, the plainest "no" the tools share.
 fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str) -> HookReply {
-    let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None };
+    let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None, output: None };
     let in_its_format = match tool {
         "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
         _ => None,

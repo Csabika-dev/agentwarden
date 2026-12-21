@@ -183,6 +183,7 @@ const PAGES = {
   protection: { open: 'page-protection', has: ['Protection'] },
   connections: { open: 'page-connections', has: ['Connections', 'connections'] },
   chain: { open: 'page-chain', has: ['AI add-ons', 'add-ons'] },
+  vault: { open: 'page-vault', has: ['Keys and passwords'] },
   memory: { open: 'page-memory', has: ['remembered', 'Remembered'] },
   trust: { open: 'page-trust', has: ['Trust scores'] },
   review: { open: 'page-review', has: ['Second opinion'] },
@@ -263,6 +264,68 @@ async function look(state, page, { want = [], not = [] } = {}) {
   }
 }
 
+// The Keys page (credential protection): what Claude Code and Codex read, the search with a key
+// in a file, the buttons. The keys are made at random from parts; none may be on the page, in an
+// answer or in a file AgentWarden wrote.
+let keyLeaks = null;
+async function keysPage() {
+  console.log('\n== 2a. keys: a hidden one, a read one, a search ==');
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join('');
+  const hiddenKey = 'gh' + 'p_' + rnd(35) + '7', readKey = 'np' + 'm_' + rnd(35) + '8', likely = rnd(30) + '45';
+  const leaks = t => [hiddenKey, readKey, likely].filter(k => t.includes(k.slice(-14)) || t.includes(k.slice(-28, -14))).length;
+  const bank = path.join(home, 'code', 'a-project-with-a-rather-long-name-to-see-how-the-page-wraps-it');
+  fs.mkdirSync(path.join(bank, 'config', 'environments'), { recursive: true });
+  const env = `PORT=3000\nGITHUB_TOKEN=${hiddenKey}\nSESSION_SECRET=${likely}\n`;
+  fs.writeFileSync(path.join(bank, 'config', 'environments', 'production.env'), env);
+  fs.writeFileSync(path.join(bank, 'publish.sh'), `npm config set token ${readKey}\n`);
+  const at = (session, tool, input, extra) => ({ session_id: session, cwd: bank, permission_mode: 'default', tool_name: tool, tool_input: input, tool_use_id: 'toolu_k' + session, ...extra });
+  const file = path.join(bank, 'config', 'environments', 'production.env');
+  await hook('claude-code', 'SessionStart', { session_id: 'keys', cwd: bank, hook_event_name: 'SessionStart', source: 'startup' });
+  const answer = await hook('claude-code', 'PostToolUse', at('keys', 'Read', { file_path: file }, { tool_response: { type: 'text', file: { filePath: file, content: env, numLines: 3 } } }));
+  check(/hidden by AgentWarden: GitHub token/.test(answer.stdout || '') && !(answer.stdout || '').includes(hiddenKey.slice(4)), 'keys: Claude Code gets the file with the key hidden');
+  await hook('codex', 'PostToolUse', at('keyscx', 'Bash', { command: 'cat publish.sh' }, { tool_response: `npm config set token ${readKey}` }));
+  await reload();
+  await goTo('vault');
+  check(await js('document.querySelector("[data-fkey=\\"page-vault\\"] .count, #page-vault .count")?.textContent') === '1', 'keys: the sidebar counts the one key to replace');
+  // A folder that cannot be searched is refused in a sentence; then the project, from the button.
+  const type = async v => js(`(() => { const i = document.querySelector('#vaultFolder'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[data-fkey="vault-search"]').click(); })()`);
+  await type(home);
+  await until('document.querySelector("#content").innerText.includes("not your whole home folder")', 'the refusal of the home folder');
+  errors.length = 0; // the refusal is an answer with an error status, which the browser logs
+  await type(bank);
+  await until('document.querySelector("#content").innerText.includes("What the last search found")', 'the result of the search', 20000);
+  await until('!document.querySelector("#content").innerText.includes("not your whole home folder")', 'the refusal to go away');
+  await js('document.querySelector("#content details summary").click()');
+  await look('keys', 'vault', { want: ['1 key to replace', '1 key hidden from the AI', 'npm token', 'GitHub token', 'I replaced it', '2 keys lie in plain text', 'publish.sh', 'config/environments/production.env', 'line 2', '1 more value looks like a key or password', 'What this cannot do'], not: ['No key has come up so far.'] });
+  await view(1280, false);
+  const html = await js('document.documentElement.outerHTML');
+  check(html && !leaks(html) && !leaks((await api('GET', '/api/vault')).text), 'keys: no key and no part of one is on the page or in its answer');
+  // "I replaced it" asks first and takes the key off the list; it can be put back.
+  await js('document.querySelector("[data-fkey^=vault-done-]").click()');
+  await until('document.querySelector("#dlg").open', 'the question whether the key was replaced');
+  check(/AgentWarden cannot check that/.test(await js('document.querySelector("#dlg").innerText')), 'keys: it says that it takes the person\'s word');
+  await js('[...document.querySelectorAll("#dlg button")].find(b => b.textContent === "Yes, I replaced it").click()');
+  await until('document.querySelector("#content").innerText.includes("Replaced (1)") && !document.querySelector("#content").innerText.includes("1 key to replace")', 'the replaced key to leave the list');
+  await js('[...document.querySelectorAll("#content details")].find(d => d.innerText.includes("Replaced (1)")).open = true');
+  await until('!!document.querySelector("[data-fkey^=vault-back-]")', 'the button to put it back');
+  await js('document.querySelector("[data-fkey^=vault-back-]").click()');
+  await until('document.querySelector("#content").innerText.includes("1 key to replace")', 'the key to be back on the list');
+  // Hiding off asks first; on does not.
+  await js('document.querySelector("[data-fkey=vault-hide-off]").click()');
+  await until('document.querySelector("#dlg").open', 'the question before keys are no longer hidden');
+  await js('[...document.querySelectorAll("#dlg button")].find(b => b.textContent === "Stop hiding keys").click()');
+  await until('!!document.querySelector("[data-fkey=vault-hide-on]")', 'the switch to say Off');
+  check((await api('GET', '/api/vault')).json?.settings?.hide === false, 'keys: hiding is off');
+  await js('document.querySelector("[data-fkey=vault-hide-on]").click()');
+  await until('!!document.querySelector("[data-fkey=vault-hide-off]")', 'the switch to say On again');
+  check(!errors.length, `keys: no script errors ${errors.join(' | ')}`);
+  keyLeaks = leaks; // the files are looked through at the end, when the daemon no longer holds them
+  // Nothing is left to decide for the states that follow.
+  for (const k of (await api('GET', '/api/vault')).json?.keys || []) await api('PUT', `/api/vault/keys/${k.key}`, { replaced: true });
+  await api('POST', '/api/guard/seen', {});
+}
+
 let sandbox = null;
 try {
   await view(1280, false);
@@ -279,6 +342,7 @@ try {
   check(await js('(() => { const made = AW.integrations.section; let n = 0; AW.integrations.section = () => (n++, made()); AW.updateMounted(); AW.updateMounted(); AW.integrations.section = made; return n === 0 && !!document.querySelector("[data-slot=gd-tools] > section"); })()'),
     'the AI tools section is asked for once per visit and keeps itself up to date');
   for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
+  await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
 
   // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
   // found, and nothing offers to protect them.
@@ -377,6 +441,7 @@ try {
   await js('document.querySelector("#toasts").replaceChildren()');
   fs.rmSync(path.join(project, '.git'), { recursive: true, force: true });
   fs.rmSync(pkg);
+  await keysPage();
 
   // ------------------------------------------------------------ 2b. actions that went unchecked, a part that failed
   console.log('\n== 2b. unchecked actions, a part of the check that failed ==');
@@ -743,6 +808,11 @@ try {
   if (sandbox) { await api('POST', `/api/sandboxes/${sandbox}/terminate`, { reason: 'page check done' }); await api('DELETE', `/api/sandboxes/${sandbox}`); }
   try { await send('Browser.close'); } catch { /* already gone */ }
   await Promise.all(children.map(stop));
+  if (keyLeaks) {
+    const files = fs.readdirSync(data, { recursive: true }).map(f => path.join(data, String(f))).filter(f => fs.statSync(f).isFile());
+    const holds = files.filter(f => keyLeaks(fs.readFileSync(f, 'latin1')));
+    check(files.length > 10 && !holds.length, `keys: none of the ${files.length} files AgentWarden wrote holds a value ${holds.join(', ')}`);
+  }
   if (!KEEP) { await sleep(500); try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { console.log(`could not delete ${scratch}: ${e.message}`); } }
   console.log(`\n${passes} passed, ${failures} failed${SHOTS ? `; screenshots in ${OUT}` : ''}`);
   process.exit(failures ? 1 : 0);

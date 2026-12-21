@@ -648,6 +648,20 @@ impl Guard {
         Some(v)
     }
 
+    /// The sessions' project folders, the latest first, each once.
+    pub fn projects(&self) -> Vec<PathBuf> {
+        let ss = self.sessions.lock().unwrap();
+        let mut v: Vec<&Session> = ss.all.values().collect();
+        v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        let mut out: Vec<PathBuf> = vec![];
+        for p in v.into_iter().filter_map(|s| s.project.clone()) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
     /// The sessions that hold file copies, oldest first.
     pub fn sessions_with_copies(&self) -> Vec<String> {
         let ss = self.sessions.lock().unwrap();

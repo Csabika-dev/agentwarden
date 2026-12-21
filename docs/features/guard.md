@@ -61,7 +61,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    AgentWarden's dashboard and the tool waits for up to two minutes; no answer
    means no.
 4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
-   stopped except attempts on AgentWarden itself, everything is still recorded,
+   stopped except attempts on AgentWarden itself and writing its note over a key
+   it hid ([credentials.md](credentials.md)), everything is still recorded,
    and the pause ends by itself, also if the PC restarts in between. Lockdown
   ends a pause for good.
 5. **Sessions** shows each session of a tool: what it was asked to do, what it

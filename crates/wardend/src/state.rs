@@ -348,8 +348,9 @@ impl App {
     /// component's own log (proxy / gateway keep independent logs) and to the
     /// OS log when severe.
     pub fn record(&self, d: Draft) -> Event {
-        // [decoy] the audit log is permanent: no decoy key's value goes into it, from any part
-        let ev = self.audit.record(crate::decoy::scrub(d));
+        // [decoy] [vault] the audit log is permanent: no decoy key's value and no key AgentWarden
+        // knows by its format goes into it, from any part
+        let ev = self.audit.record(crate::vault::scrub(crate::decoy::scrub(d)));
         let line = || serde_json::to_string(&ev).unwrap_or_default();
         match ev.category.as_str() {
             "network" | "dns" | "approval" => {

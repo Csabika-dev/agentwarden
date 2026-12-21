@@ -32,6 +32,8 @@ mod hook;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
@@ -191,6 +193,12 @@ pub fn yes_keys(app: &AppRef, key: &str, source: &str) -> Vec<String> {
 /// files; None for an unknown session.
 pub fn runs_later(app: &AppRef, key: &str) -> Option<serde_json::Value> {
     store::valid_key(key).then(|| backup::runs_later(&store::of(app), key)).flatten()
+}
+
+/// The project folders of Guard mode's sessions, the latest first, for a list to choose from.
+/// Each was checked with `fsafe::plain_dir` when its session started.
+pub fn projects(app: &AppRef) -> Vec<PathBuf> {
+    store::of(app).projects()
 }
 
 #[cfg(test)]
