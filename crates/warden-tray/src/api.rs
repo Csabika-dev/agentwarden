@@ -166,8 +166,9 @@ mod tests {
     #[test]
     fn tells_apart_down_foreign_and_errors() {
         let data = temp_data("errors");
-        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert_eq!(Api { port: free, data: data.clone() }.get("/api/guard/state"), Err(Error::Down));
+        // Port 1: nobody listens there. A port that was free a moment ago may already belong to
+        // another of these tests.
+        assert_eq!(Api { port: 1, data: data.clone() }.get("/api/guard/state"), Err(Error::Down));
         let (port, t) = serve_once("HTTP/1.1 401 Unauthorized\r\n\r\n{\"error\":\"sign in\"}");
         assert_eq!(Api { port, data: data.clone() }.get("/api/guard/state"), Err(Error::NotOurs));
         t.join().unwrap();
