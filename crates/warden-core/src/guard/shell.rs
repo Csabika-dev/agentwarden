@@ -419,37 +419,70 @@ fn split(cmd: &str, sh: Sh) -> Split {
 /// Commands of one line at most, and how deep wrapped commands are followed.
 const MAX_WORDS_COMMANDS: usize = 200;
 
+/// One command of a line, for [`command_words`].
+#[derive(Debug, Clone)]
+pub(crate) struct Words {
+    /// Its words, the program first (empty for a line that only sets variables: `VAR=x`).
+    pub words: Vec<String>,
+    /// What was left out in front of it that sets something for it: `VAR=x`, the arguments
+    /// of `env`, a PowerShell `$x =`.
+    pub env: Vec<String>,
+    /// It was started by `xargs`: it gets more arguments from its input.
+    pub more_args: bool,
+    /// Text the line feeds it: here-documents, and the words of a command piped into it.
+    pub input: Vec<String>,
+}
+
 /// Every command a line runs, each as its words with the quoting taken away and what only
-/// starts it (`sudo`, `env`, `VAR=x`, `&`, `then`) left out: chains, pipes, sub-expressions,
-/// `cmd /c`, `powershell -Command` and `-EncodedCommand`, `bash -c`, `eval`, `iex`,
-/// `Start-Process`, and here-documents fed to a shell. With the shell each was read for.
-pub(crate) fn command_words(cmd: &str, sh: Sh) -> Vec<(Sh, Vec<String>)> {
+/// starts it (`sudo`, `env`, `VAR=x`, `xargs`, `&`, `then`) left out: chains, pipes,
+/// sub-expressions, `cmd /c`, `powershell -Command` and `-EncodedCommand`, `bash -c`, `eval`,
+/// `iex`, `Start-Process`, and here-documents fed to a shell.
+pub(crate) fn command_words(cmd: &str, sh: Sh) -> Vec<Words> {
     let mut out = vec![];
-    words_of(cmd, sh, 0, &mut out);
+    words_of(cmd, sh, 0, false, &mut out);
     out
 }
 
-fn words_of(cmd: &str, sh: Sh, depth: usize, out: &mut Vec<(Sh, Vec<String>)>) {
+/// `xargs` options followed by a value.
+const XARGS_TAKES: &[&str] = &["-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e", "-a", "--arg-file", "--delimiter", "--max-args", "--max-lines", "--max-procs", "--max-chars", "--replace", "--eof", "--process-slot-var"];
+
+fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, out: &mut Vec<Words>) {
     if depth > 6 || out.len() >= MAX_WORDS_COMMANDS {
         return;
     }
     let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
     let sp = split(&cmd, sh);
-    for seg in &sp.segs {
+    for (n, seg) in sp.segs.iter().enumerate() {
         let mut w = seg.words.clone();
+        let (mut env, mut more_args) = (vec![], more);
         loop {
             while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
-                w.remove(0);
+                let f = w.remove(0);
+                if f.contains('=') {
+                    env.push(f);
+                }
             }
             if w.len() >= 2 && w[0].starts_with('$') && w[1] == "=" {
-                w.drain(..2);
+                env.extend(w.drain(..2));
             }
             let Some(first) = w.first() else { break };
             let flags = |from: usize| w[from..].iter().take_while(|a| a.starts_with('-')).count();
             let skip = match program(first).as_str() {
                 "sudo" | "doas" | "gsudo" | "runas" => 1 + w[1..].iter().take_while(|a| a.starts_with('-') || a.starts_with('/')).count(),
-                "env" => 1 + w[1..].iter().take_while(|a| a.starts_with('-') || a.contains('=')).count(),
-                "nohup" | "time" | "command" | "exec" | "builtin" | "nice" | "stdbuf" | "call" | "winpty" | "busybox" | "xargs" | "watch" => 1 + flags(1),
+                "env" => {
+                    let k = 1 + w[1..].iter().take_while(|a| a.starts_with('-') || a.contains('=')).count();
+                    env.extend(w[1..k].iter().filter(|a| a.contains('=')).cloned());
+                    k
+                }
+                "xargs" => {
+                    more_args = true;
+                    let mut k = 1;
+                    while w.get(k).is_some_and(|a| a.starts_with('-') && a.len() > 1) {
+                        k += if XARGS_TAKES.contains(&w[k].as_str()) { 2 } else { 1 };
+                    }
+                    k
+                }
+                "nohup" | "time" | "command" | "exec" | "builtin" | "nice" | "stdbuf" | "call" | "winpty" | "busybox" | "watch" => 1 + flags(1),
                 "timeout" if sh == Sh::Bash => 2 + flags(1),
                 "wsl" => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
                 "start" if sh != Sh::Ps => 1 + w[1..].iter().take_while(|a| a.starts_with('/') || a.is_empty()).count(),
@@ -472,6 +505,9 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, out: &mut Vec<(Sh, Vec<String>)>) {
             w.drain(..skip.min(w.len()));
         }
         if w.is_empty() {
+            if !env.is_empty() && out.len() < MAX_WORDS_COMMANDS {
+                out.push(Words { words: vec![], env, more_args, input: vec![] });
+            }
             continue;
         }
         let p = program(&w[0]);
@@ -490,18 +526,31 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, out: &mut Vec<(Sh, Vec<String>)>) {
             _ => None,
         };
         match inner {
-            Some((code, inner_sh)) => words_of(&code, inner_sh, depth + 1, out),
-            None if out.len() < MAX_WORDS_COMMANDS => out.push((sh, w)),
+            Some((code, inner_sh)) => {
+                // What the line set for the wrapper holds for what it runs.
+                let at = out.len();
+                words_of(&code, inner_sh, depth + 1, more_args, out);
+                for x in &mut out[at..] {
+                    x.env.extend(env.iter().cloned());
+                }
+            }
+            None if out.len() < MAX_WORDS_COMMANDS => {
+                let mut input: Vec<String> = sp.docs.iter().filter(|(o, _)| *o == n).map(|(_, b)| b.clone()).collect();
+                if n > 0 && sp.segs[n - 1].piped {
+                    input.push(sp.segs[n - 1].words.join(" "));
+                }
+                out.push(Words { words: w, env, more_args, input });
+            }
             None => return,
         }
     }
     for inner in &sp.inner {
-        words_of(inner, sh, depth + 1, out);
+        words_of(inner, sh, depth + 1, false, out);
     }
     for (owner, body) in &sp.docs {
         let prog = sp.segs.get(*owner).and_then(|s| s.words.first()).map(|w| program(w)).unwrap_or_default();
         if SHELLS.contains(&prog.as_str()) {
-            words_of(body, Sh::Bash, depth + 1, out);
+            words_of(body, Sh::Bash, depth + 1, false, out);
         }
     }
 }
