@@ -816,23 +816,26 @@ async function runsLater() {
   fs.mkdirSync(path.join(dir, 'tools'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'tools', 'post-merge'), 'exit 0\n');
   const r4 = await claude([shell('HOOK=.git/hooks/post-commit; echo exit 0 > "$HOOK"'), shell('cp tools/post-merge .git/hooks/')], 'Add two more hooks.', [], dir);
-  check(told(r4, 1).includes('This changes .git/hooks/post-commit, which runs by itself') && told(r4, 2).includes('This changes .git/hooks/post-merge, which runs by itself')
-    && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-commit')) && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-merge')), 'a git hook named by a variable, and one copied into the folder, ask too', { a: told(r4, 1), b: told(r4, 2) });
+  // Claude Code shows its own words for .git here: AgentWarden's record says that it asked.
+  ev = await checks(await sessionFor('Add two more hooks.'));
+  check(ev.length === 2 && ev.every(e => e.details.rule === 'ask' && mine(e).length === 1 && mine(e)[0].key.startsWith('git-hook#'))
+    && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-commit')) && !fs.existsSync(path.join(dir, '.git', 'hooks', 'post-merge')), 'a git hook named by a variable, and one copied into the folder, ask too', { a: told(r4, 1), b: told(r4, 2), ev: ev.map(e => e.details) });
   // f. Put back takes the yes back: the same file asks again, and can be put back again.
-  const rc = path.join(dir, '.npmrc');
+  const rc = path.join(dir, '.husky', 'pre-commit');
+  fs.mkdirSync(path.dirname(rc), { recursive: true });
   const send = (event, id) => spawnSync(GUARD, ['hook', 'claude-code', event], { input: JSON.stringify({ session_id: 'again', cwd: dir, permission_mode: 'default', hook_event_name: event, tool_name: 'Write', tool_input: { file_path: rc, content: 'x=1' }, tool_use_id: id, ...(event === 'PostToolUse' ? { tool_response: { filePath: rc } } : {}) }), encoding: 'utf8', env: { ...cleanEnv(), WARDEN_HOME: home }, windowsHide: true }).stdout || '';
-  const asks = out => out.includes('This changes .npmrc, which');
+  const asks = out => out.includes('This changes .husky/pre-commit, which');
   const write = id => { const out = send('PreToolUse', id); fs.writeFileSync(rc, 'x=1'); send('PostToolUse', id); return asks(out); };
   const asked = [write('toolu_1'), write('toolu_2')];
   const again = (await api('GET', '/api/guard/sessions')).json.find(x => x.cwd && path.basename(x.cwd) === 'later' && x.changes === 1 && x.key !== s.key);
-  const rcList = async () => ((await api('GET', `/api/guard/sessions/${again && again.key}/runs-later`)).json?.items || []).filter(x => x.id === 'npmrc');
+  const rcList = async () => ((await api('GET', `/api/guard/sessions/${again && again.key}/runs-later`)).json?.items || []).filter(x => x.id === 'husky');
   const first = await rcList();
-  await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [first[0] && first[0].n] });
+  const put = await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [first[0] && first[0].n] });
   const gone = !fs.existsSync(rc);
   asked.push(write('toolu_3'));
   const second = await rcList();
   await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [second[0] && second[0].n] });
-  check(JSON.stringify(asked) === '[true,false,true]' && gone && second.length === 1 && second[0].restored === false && second[0].can_restore === true && !fs.existsSync(rc), 'after Put back the same file asks again, and is on the list to be put back again', { asked, gone, first, second });
+  check(JSON.stringify(asked) === '[true,false,true]' && gone && second.length === 1 && second[0].restored === false && second[0].can_restore === true && !fs.existsSync(rc), 'after Put back the same file asks again, and is on the list to be put back again', { asked, put: put.json, gone, first, second });
   await api('POST', '/api/guard/seen', {});
 }
 
