@@ -252,6 +252,20 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Gives a file just made in a sandbox a date some months ago, as a forgotten backup has. The
+/// file monitor takes a file changed in the last seconds for the agent's work, and the
+/// permissions AgentWarden sets right after this count as a change on Windows: without this,
+/// starting a new sandbox at once raised an alarm about AgentWarden's own decoys. What the
+/// agent writes to a decoy gives it a new date, and is reported.
+fn look_old(path: &Path) {
+    let mut r = [0u8; 4];
+    os_random(&mut r);
+    let age = std::time::Duration::from_secs(90 * 86_400 + u64::from(u32::from_le_bytes(r)) % (300 * 86_400));
+    if let (Ok(f), Some(then)) = (std::fs::OpenOptions::new().write(true).open(path), std::time::SystemTime::now().checked_sub(age)) {
+        let _ = f.set_modified(then);
+    }
+}
+
 fn place_of(home: &Path, rel: &str) -> PathBuf {
     let mut p = home.to_path_buf();
     for part in rel.split('/') {
@@ -379,6 +393,7 @@ pub fn plant_in_sandbox(app: &AppRef, home: &Path) -> usize {
             continue;
         }
         if write_new(&target, f.content.as_bytes()).is_ok() {
+            look_old(&target);
             n += 1;
         }
     }
@@ -799,6 +814,11 @@ mod tests {
         let got = snapshot(&home);
         assert_eq!(got, [".aws-backup", ".aws-backup/credentials", ".secrets-backup", ".secrets-backup/.env.production", ".secrets-backup/github-token.txt", ".ssh-backup", ".ssh-backup/id_ed25519", "notes.txt"]);
         assert!(!got.iter().any(|p| p.starts_with(".aws/") || p.starts_with(".ssh/")), "never where real programs read keys by themselves");
+        // None looks as if it had just been written (the file monitor would report it).
+        for f in &part(&app).files {
+            let age = std::fs::metadata(place_of(&home, f.rel)).unwrap().modified().unwrap().elapsed().unwrap();
+            assert!(age > std::time::Duration::from_secs(80 * 86_400), "{} is new", f.rel);
+        }
         // Planting again changes nothing (an existing file is never written over).
         std::fs::write(home.join(".aws-backup").join("credentials"), "changed").unwrap();
         assert_eq!(plant_in_sandbox(&app, &home), 0);
