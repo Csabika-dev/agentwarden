@@ -426,18 +426,29 @@ async fn run(a: RunArgs) -> ExitCode {
     supervise(cmd, &a).await
 }
 
-/// Linux and macOS: the sandbox's own init already passes 127.0.0.1:<proxy port> and
-/// :<gateway port> (HTTP_PROXY and ANTHROPIC_BASE_URL, set by AgentWarden) on to its
-/// sockets, so the bridge only starts the agent and makes its output readable.
+/// Linux and macOS: the agent's proxy and API addresses (HTTP_PROXY and ANTHROPIC_BASE_URL,
+/// set by AgentWarden) already lead to AgentWarden: on Linux the sandbox's own init passes
+/// them on to its sockets; on macOS they are the daemon's own per-sandbox ports, which the
+/// profile lets the sandbox connect to (never listen on). So the bridge only starts the
+/// agent and makes its output readable.
 #[cfg(not(windows))]
 async fn run(a: RunArgs) -> ExitCode {
+    match unix_agent(&a) {
+        Some(cmd) => supervise(cmd, &a).await,
+        None => ExitCode::from(2),
+    }
+}
+
+/// Linux and macOS: the agent's program and arguments as the shell split them.
+#[cfg(not(windows))]
+fn unix_agent(a: &RunArgs) -> Option<std::process::Command> {
     let Some(program) = a.argv.first() else {
         note("cannot start the agent: empty command line");
-        return ExitCode::from(2);
+        return None;
     };
     let mut cmd = std::process::Command::new(program);
     cmd.args(&a.argv[1..]).env("NODE_USE_ENV_PROXY", "1").env("WARDEN_BRIDGE", "1");
-    supervise(cmd, &a).await
+    Some(cmd)
 }
 
 /// Starts the agent with the task on its stdin and waits for it.

@@ -21,6 +21,7 @@ pub mod launchd;
 pub mod launchspec;
 pub mod lsof;
 pub mod profile;
+pub mod sockets;
 
 #[cfg(target_os = "macos")]
 mod agent;
@@ -31,6 +32,8 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 pub use imp::*;
+#[cfg(target_os = "macos")]
+pub use sockets::{socket_dir, socket_path};
 
 /// Where Apple ships the Seatbelt command-line front end.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -109,7 +112,6 @@ mod imp {
             write: vec![w.clone()],
             sockets: vec![w.join("probe.sock")],
             connect_ports: vec![9],
-            listen_ports: vec![9],
             tty: Some("/dev/ttys999".into()),
             marker: Some(nonce.clone()),
             home: real_home(),
@@ -374,9 +376,9 @@ mod imp {
                 Capability::new("process", "Process monitoring", iff(Partial), "Process starts (including a program replacing itself, exec) and exits, with path, parent and full command line, from kqueue process events and a 100 ms scan (no admin). A process that starts and ends between two scans can be missed, and exit codes are known only for the first process and for processes seen before their parent collected them. Endpoint Security would see every process but needs an Apple entitlement."),
                 Capability::new("process", "Terminal output capture", iff(Working), "The agent's terminal (a pseudo-terminal) is captured line by line; colour and cursor codes are removed."),
                 Capability::new("process", "Pause / resume / terminate", if works { if p.membership { Working } else { Partial } } else { Unsupported }, pause_detail),
-                Capability::new("network", "Network isolation", iff(Working), "The profile refuses every network operation: internet, local network, other programs on this Mac (127.0.0.1) and DNS lookups. The only exceptions are this sandbox's own AgentWarden channels."),
-                Capability::new("network", "Proxy enforcement (Unix socket)", iff(Working), "The only way out is connecting to this sandbox's own AgentWarden sockets, allowed by exact path, so the proxy cannot be bypassed."),
-                Capability::new("network", "TCP proxy for third-party agents", iff(Working), "No administrator rights needed: when turned on for a sandbox, its profile allows exactly its own two AgentWarden ports on 127.0.0.1 (proxy and AI gateway, which require the sandbox's own credential) from its next start. Nothing else on 127.0.0.1."),
+                Capability::new("network", "Network isolation", iff(Working), "The profile refuses every network operation: internet, local network, other programs on this Mac (127.0.0.1), DNS lookups, and listening for connections. The only exceptions are connections to this sandbox's own AgentWarden channels: its two sockets, and for Claude Code and command-line agents AgentWarden's own two ports for this sandbox on 127.0.0.1."),
+                Capability::new("network", "Proxy enforcement (Unix socket)", iff(Working), "The only way out is AgentWarden itself: this sandbox's own sockets, allowed by exact path, and for Claude Code and command-line agents the daemon's own proxy and AI gateway ports for this sandbox (they require the sandbox's credential and token). A sandbox can never listen on a port, so nothing can reach it past the proxy."),
+                Capability::new("network", "TCP proxy for third-party agents", iff(Working), "No administrator rights needed: Claude Code and command-line agents always get exactly this sandbox's two AgentWarden ports on 127.0.0.1 (proxy and AI gateway, which require the sandbox's own credential and token); for other agents, turning it on allows the same two ports from the next start. Connect only, nothing else on 127.0.0.1."),
                 Capability::new("logging", "Unified Logging mirror", Working, "High and critical events are written to the macOS log through syslog (Console, or: log show --predicate 'process == \"wardend\"')."),
                 Capability::new("secrets", "Keychain key storage", Working, "The AI API key is kept in your login Keychain (generic password, service \"AgentWarden\"); sandboxes cannot reach the Keychain."),
                 Capability::new("monitoring", "Screen snapshots", Unsupported, "Sandboxed agents are headless; screen capture is not in this build."),
@@ -469,7 +471,6 @@ mod imp {
                 write: write.clone(),
                 sockets,
                 connect_ports: ch.connect_ports,
-                listen_ports: ch.listen_ports,
                 tty: Some(PathBuf::from(&pty.slave_path)),
                 marker: Some(nonce),
                 home: real_home(),

@@ -32,7 +32,9 @@ use crate::api::{Caller, Cred};
 use crate::fsafe;
 use crate::state::AppRef;
 
-#[cfg(test)]
+// Windows paths, drive letters and junctions throughout: the check's folder rules
+// (too_broad, canon, inside) are written for Windows and are not built for Linux and macOS yet.
+#[cfg(all(test, windows))]
 mod tests;
 
 /// How far one check goes. Whatever stops a check early is said in its result.

@@ -152,18 +152,40 @@ matching `sysctl.d` fix.
   it writes `~/.config/autostart/agentwarden.desktop` instead (never both).
   `wardend --uninstall-autostart` removes either one.
 - **`--open`** uses `xdg-open`.
+- **Folders that can never be granted** (and so never be a Claude Code project), checked by the
+  daemon before the sandbox's own check (`fsafe::refused_folder`): `/`; the system folders `/usr`,
+  `/bin`, `/sbin`, `/lib*`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/root`, `/snap` and
+  the system parts of `/var` (`/var/lib`, `/var/log`, `/var/cache`, ...), and everything in them;
+  `/opt`, `/var`, `/tmp`, `/var/tmp`, `/home`, `/mnt`, `/media`, `/srv` themselves (a folder inside
+  them is fine); your home folder and every folder above it; `~/.ssh`, `~/.gnupg`, shell start
+  files (`.bashrc`, `.profile`, `.zshrc`, ...), `~/.config/autostart`, `~/.config/systemd`;
+  folders with programs that run outside the sandbox later (`/home/linuxbrew`, `/opt/homebrew`,
+  `/opt/local`, `/usr/local`, `~/.local/bin`, `~/.cargo/bin`, `~/bin`, `~/go/bin`,
+  `~/.config/git`, `~/.oh-my-zsh`, and every folder on the daemon's `PATH`); and AgentWarden's
+  own data and install folders; also any folder that contains one of these. A folder whose name
+  cannot be checked (control characters, too long, not UTF-8) is refused too. The setup wizard's
+  folder check uses the same list. The sandbox's own grant check still refuses `/`,
+  `/tmp`, `/var/tmp`, `/dev`, `/proc` and `/sys`.
+- **Paths a tool reported** (`crates/wardend/src/fsafe.rs`): only absolute paths, never `..`, never
+  `/dev`, `/proc` or `/sys`; a link is never followed, except the system's own links at the top of
+  the disk (`/bin`, `/lib`, ... into `/usr`, owned by root); a file is opened with `O_NOFOLLOW` and
+  `O_NONBLOCK`, so a link or a named pipe cannot redirect or hold the daemon.
+- **The reference agent** sends the sandbox's proxy credential on the proxy socket (it takes it from
+  `HTTP_PROXY`), which the socket asks for.
 - **Updates** tell processes apart by their `/proc` start time.
 
 ## Not in this build on Linux
 
-- MCP servers in their own sandbox: refused with a plain message; on Windows they work.
+- MCP servers in their own sandbox: an agent gets no MCP servers, and the log says why ("MCP servers
+  can only be protected on Windows in this build"); on Windows they work. The Windows host relays
+  each server over its own named pipe with an AppContainer access list; the Unix version of that
+  relay is not built.
+- Guard mode (checking the AI tools you already use): the check program and the tools' hook
+  commands are written for Windows.
 - A Secret Service (D-Bus) keyring.
 - File read monitoring: it would need fanotify with root.
 - Screen and clipboard monitoring: sandboxes have no display.
 - The tray icon. Use the dashboard in a browser.
-- The project folder checks in `fsafe.rs` only know Windows paths. Linux system folders are kept out
-  by the sandbox's own grant check: `/`, `/tmp`, `/var/tmp`, `/dev`, `/proc` and `/sys` cannot be
-  granted.
 
 ## Tests
 

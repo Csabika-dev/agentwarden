@@ -62,15 +62,55 @@ jobs:
       - name: cargo build
         run: cargo build --workspace --all-targets
 
+      # The whole log is kept in test.log; the summary step below adds up every
+      # "test result" line, so each job shows how many tests passed, failed and were ignored.
       - name: cargo test
+        shell: bash
         env:
           AGENTWARDEN_CI_REQUIRE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo test --workspace
+        run: |
+          set -o pipefail
+          # macOS: the sandbox's end-to-end tests run in their own step below, one at a time.
+          skip=()
+          if [ "$RUNNER_OS" = "macOS" ]; then skip=(-- --skip macos::tests::); fi
+          cargo test --workspace "${skip[@]}" 2>&1 | tee test.log
 
       # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
       # failure is easy to read in the log.
       - name: Linux sandbox end to end
         if: runner.os == 'Linux'
+        shell: bash
         env:
           AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
-        run: cargo test -p warden-platform --test linux_sandbox -- --nocapture --test-threads=1
+        run: |
+          set -o pipefail
+          cargo test -p warden-platform --test linux_sandbox -- --nocapture --test-threads=1 2>&1 | tee e2e.log
+
+      # The macOS sandbox's end-to-end tests (crates/warden-platform/src/macos/tests.rs: real
+      # Seatbelt sandboxes in temporary folders) on their own, one at a time and with their
+      # output, as docs/features/macos.md asks. The Keychain test stays off: it would write
+      # to the runner's login Keychain (WARDEN_TEST_KEYCHAIN=1 turns it on).
+      - name: macOS sandbox end to end
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -o pipefail
+          sw_vers
+          cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1 2>&1 | tee e2e.log
+
+      - name: Test summary
+        if: always()
+        shell: bash
+        run: |
+          for f in test.log e2e.log; do
+            [ -f "$f" ] || continue
+            line=$(grep -E '^test result:' "$f" | awk '{p+=$4; f+=$6; i+=$8} END {printf "%d passed, %d failed, %d ignored", p, f, i}')
+            failed=$(grep -E '^test .* FAILED$|^    [a-z_:]+$' "$f" | sed -n '1,40p')
+            echo "${{ matrix.os }} $f: $line"
+            {
+              echo "### ${{ matrix.os }}: $f"
+              echo ""
+              echo "$line"
+              if [ -n "$failed" ]; then echo ""; echo '```'; echo "$failed"; echo '```'; fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          done

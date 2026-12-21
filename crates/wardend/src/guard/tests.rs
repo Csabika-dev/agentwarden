@@ -1087,6 +1087,8 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
 fn paths_on_a_network_share_are_never_opened() {
     // Opening one would make Windows sign in to that server (and wait for it).
     let started = std::time::Instant::now();
+    // Windows network paths. (On Linux and macOS "//x/y" is the local path "/x/y".)
+    #[cfg(windows)]
     for p in [r"\\10.255.255.1\share\x.txt", r"\\?\UNC\10.255.255.1\share\x.txt", r"//10.255.255.1/share/x.txt"] {
         assert_eq!(super::backup::real_path(Path::new(p)), PathBuf::from(p));
     }

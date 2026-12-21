@@ -99,10 +99,17 @@ fn clean(c: PathBuf) -> PathBuf {
 /// alone. A path a tool reported can name a network share, and opening that would make
 /// Windows sign in to someone else's server with the person's account: such a path is
 /// only ever text here.
+#[cfg(windows)]
 pub fn on_local_disk(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let b = s.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && crate::fsafe::local_path(&s[..3]).is_some()
+}
+
+/// Linux and macOS: an absolute path outside the kernel's own file systems (`fsafe`).
+#[cfg(not(windows))]
+pub fn on_local_disk(p: &Path) -> bool {
+    p.to_str().and_then(crate::fsafe::local_path).is_some()
 }
 
 /// The file a path really leads to: links and the short names Windows keeps for old

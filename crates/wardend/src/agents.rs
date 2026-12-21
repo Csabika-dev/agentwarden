@@ -944,6 +944,8 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         path.push_str(&g.display().to_string());
     }
     set_env(env, "PATH", path);
+    #[cfg(target_os = "macos")]
+    sandbox_ports(env, sb, &m.gateway_token)?;
     let head = format!("{} run --gateway-pipe {} --proxy-pipe {}", quote_arg(&bridge.display().to_string()), quote_arg(&sb.gateway_pipe()), quote_arg(&sb.proxy_pipe()));
     match kind {
         "claude-code" => {
@@ -1019,6 +1021,38 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             .details(json!({ "drive": letter, "project": project })));
     }
     Ok(())
+}
+
+/// macOS: a sandbox shares this Mac's 127.0.0.1, and its profile may connect only to its own
+/// sockets and to ports the daemon names. Claude Code and command-line agents speak HTTP to
+/// a proxy and an API address, so they get the daemon's own per-sandbox proxy and gateway
+/// ports (`WARDEN_SANDBOX_PORTS`, proxy first): those listen outside the sandbox and ask for
+/// the proxy credential in HTTP_PROXY and the gateway token, as on every system. The
+/// sandbox never listens on a port itself: a listening sandbox could be reached by any
+/// program on this Mac, past the proxy.
+#[cfg(target_os = "macos")]
+fn sandbox_ports(env: &mut Vec<(String, String)>, sb: &Sandbox, token: &str) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let (proxy, gateway) = (sb.proxy_port.load(Ordering::Relaxed), sb.gateway_port.load(Ordering::Relaxed));
+    if proxy == 0 || gateway == 0 {
+        bail!("the sandbox's proxy and AI gateway are not running; start the sandbox again");
+    }
+    for (k, v) in sandbox_port_env(token, proxy, gateway) {
+        set_env(env, &k, v);
+    }
+    Ok(())
+}
+
+/// The variables [`sandbox_ports`] sets (pure, so it is tested on every system).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn sandbox_port_env(token: &str, proxy: u16, gateway: u16) -> Vec<(String, String)> {
+    let url = crate::sandbox::proxy_url(token, proxy);
+    vec![
+        ("WARDEN_SANDBOX_PORTS".into(), format!("{proxy},{gateway}")),
+        ("HTTP_PROXY".into(), url.clone()),
+        ("HTTPS_PROXY".into(), url),
+        ("ANTHROPIC_BASE_URL".into(), format!("http://127.0.0.1:{gateway}")),
+    ]
 }
 
 /// What follows the program in a command line (see [`program_of`]); empty when
@@ -1492,6 +1526,32 @@ mod tests {
     }
 
     #[test]
+    fn macos_bridged_agents_connect_to_the_daemons_ports_and_never_listen() {
+        let env = sandbox_port_env("t0k:en", 50100, 50101);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("WARDEN_SANDBOX_PORTS"), Some("50100,50101"));
+        assert_eq!(get("HTTP_PROXY"), Some("http://warden:t0k%3Aen@127.0.0.1:50100"));
+        assert_eq!(get("HTTPS_PROXY"), get("HTTP_PROXY"));
+        assert_eq!(get("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:50101"));
+        // The profile these give: connect to exactly the two ports, never listen or accept.
+        let ch = warden_platform::macos::launchspec::channels(&env, false);
+        assert_eq!(ch.connect_ports, vec![50100, 50101]);
+        let spec = warden_platform::macos::profile::ProfileSpec {
+            read: vec![],
+            write: vec![],
+            sockets: vec![],
+            connect_ports: ch.connect_ports,
+            tty: None,
+            marker: None,
+            home: Some("/Users/me".into()),
+            system: vec!["/usr".into()],
+        };
+        let p = warden_platform::macos::profile::build(&spec).unwrap();
+        assert!(p.text.contains("(allow network-outbound (remote ip \"localhost:50100\"))") && p.text.contains("(allow network-outbound (remote ip \"localhost:50101\"))"));
+        assert!(!p.text.contains("network-bind") && !p.text.contains("network-inbound"), "{}", p.text);
+    }
+
+    #[test]
     fn defaults_follow_the_profile() {
         let bash = json!({"command": "npm install"});
         assert_eq!(decide(&pol(), None, "Read", &json!({})).0, Rule::Allow);
@@ -1838,6 +1898,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // node.exe with its npm/npx command shims: the Windows file set (NODE_FILES).
+    #[cfg(windows)]
     #[test]
     fn node_copy_holds_only_node() {
         // a per-user node.exe in a general folder, next to unrelated files
@@ -1864,6 +1926,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base0);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn node_copy_holds_only_node_on_unix() {
+        let (_, base0) = test_app("node0u", None);
+        let bin = base0.join("bin");
+        std::fs::create_dir_all(bin.join("node_modules").join("npm").join("bin")).unwrap();
+        std::fs::write(bin.join("node"), b"\x7fELF node").unwrap();
+        std::fs::write(bin.join("rclone.conf"), b"secret").unwrap();
+        std::fs::write(bin.join("node_modules").join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
+        let (app, base) = test_app("nodeu", Some(bin.join("node")));
+        let copy = node_runtime(&app).unwrap().unwrap();
+        assert!(under(&copy, &app.data.join("runtime")), "the copy is in AgentWarden's data folder: {}", copy.display());
+        assert!(copy.join("node").is_file());
+        assert!(!copy.join("rclone.conf").exists());
+        assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
+        assert_eq!(sandbox_program(&app, &bin.join("rclone")), bin.join("rclone"));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base0);
+    }
+
+    // npm's .cmd shims exist on Windows only.
+    #[cfg(windows)]
     #[test]
     fn npm_shims_name_their_package() {
         let dir = std::env::temp_dir().join(format!("aw-agents-npm-{}", std::process::id()));
@@ -1884,7 +1968,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aw-agents-prog-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fake.exe"), b"not a program").unwrap();
-        std::fs::write(dir.join("real.exe"), b"MZ\x90\x00").unwrap();
+        // This system's own program format: PE, Mach-O (64-bit, little-endian) or ELF.
+        let magic: &[u8] = if cfg!(windows) { b"MZ\x90\x00" } else if cfg!(target_os = "macos") { &[0xCF, 0xFA, 0xED, 0xFE] } else { b"\x7fELF" };
+        std::fs::write(dir.join("real.exe"), magic).unwrap();
         assert!(!is_program(&dir.join("fake.exe")));
         assert!(is_program(&dir.join("real.exe")));
         assert!(!is_program(&dir.join("missing.exe")));

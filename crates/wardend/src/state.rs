@@ -114,19 +114,21 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// The proxy's named pipe (Windows) or Unix socket (Linux).
+    /// The proxy's named pipe (Windows) or Unix socket (Linux, macOS).
     pub fn proxy_pipe(&self) -> String {
-        #[cfg(target_os = "linux")]
-        return warden_platform::linux::socket_path(&self.id, "proxy").display().to_string();
-        #[cfg(not(target_os = "linux"))]
-        format!(r"\\.\pipe\agentwarden-{}-proxy", self.id)
+        self.channel("proxy")
     }
-    /// The AI gateway's named pipe (Windows) or Unix socket (Linux).
+    /// The AI gateway's named pipe (Windows) or Unix socket (Linux, macOS).
     pub fn gateway_pipe(&self) -> String {
+        self.channel("gateway")
+    }
+    fn channel(&self, which: &str) -> String {
         #[cfg(target_os = "linux")]
-        return warden_platform::linux::socket_path(&self.id, "gateway").display().to_string();
-        #[cfg(not(target_os = "linux"))]
-        format!(r"\\.\pipe\agentwarden-{}-gateway", self.id)
+        return warden_platform::linux::socket_path(&self.id, which).display().to_string();
+        #[cfg(target_os = "macos")]
+        return warden_platform::macos::socket_path(&self.id, which).display().to_string();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        format!(r"\\.\pipe\agentwarden-{}-{which}", self.id)
     }
     pub fn save(&self) {
         let m = self.meta.read().unwrap().clone();
@@ -264,6 +266,15 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(anyhow::anyhow!("cannot lock {}: {e}", p.display())),
     }
+}
+
+/// Whether another process holds the data folder's lock (a daemon runs with this data
+/// folder). Nothing is created: a folder without a lock file is not in use.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn data_dir_in_use(data: &Path) -> bool {
+    let p = data.join("secrets").join("wardend.lock");
+    let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
+    matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// Cached loopback-exemption state. Checking it means starting
@@ -415,6 +426,19 @@ pub type AppRef = Arc<App>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_in_use_only_while_a_daemon_holds_the_lock() {
+        let d = std::env::temp_dir().join(format!("aw-state-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!data_dir_in_use(&d), "a folder that does not exist is not in use");
+        assert!(!d.exists(), "checking creates nothing");
+        let lock = lock_data_dir(&d).unwrap();
+        assert!(data_dir_in_use(&d));
+        drop(lock);
+        assert!(!data_dir_in_use(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn tokens_are_random_hex_and_written() {

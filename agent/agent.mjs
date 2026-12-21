@@ -48,6 +48,20 @@ const PLAIN_HTTP_HEAD_TIMEOUT_MS = APPROVAL_WAIT_MS + PROXY_SETUP_MS + HTTP_TIME
 const WORKSPACE = path.resolve(process.env.WARDEN_WORKSPACE || process.cwd());
 const GATEWAY_PIPE = process.env.WARDEN_GATEWAY_PIPE || "";
 const PROXY_PIPE = process.env.WARDEN_PROXY_PIPE || "";
+// Linux and macOS: the proxy is a Unix socket that any program of this user could open, so
+// it asks for this sandbox's own credential, which AgentWarden puts in HTTP_PROXY. (The
+// Windows pipe admits only this sandbox and needs none.) The proxy removes the header
+// before anything leaves.
+const PROXY_AUTH = (() => {
+  if (!PROXY_PIPE.startsWith("/")) return null;
+  try {
+    const u = new URL(process.env.HTTP_PROXY || "");
+    if (!u.username) return null;
+    return "Basic " + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64");
+  } catch {
+    return null;
+  }
+})();
 
 // ---------------------------------------------------------------------------
 // Logging (one line per step; never the API key, never full file contents)
@@ -744,7 +758,7 @@ async function toolHttpRequest({ url, method, body }) {
       agent: false,
       method,
       path: u.href,
-      headers: requestHeaders(u, sendBody),
+      headers: PROXY_AUTH ? { ...requestHeaders(u, sendBody), "proxy-authorization": PROXY_AUTH } : requestHeaders(u, sendBody),
     });
     req.end(sendBody ?? undefined);
     // The proxy holds an 'ask' request with no bytes sent until the human
@@ -783,7 +797,8 @@ async function toolHttpRequest({ url, method, body }) {
   const raw = await connectPipe(PROXY_PIPE);
   let head;
   try {
-    raw.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\nUser-Agent: agentwarden-reference-agent/0.1\r\n\r\n`);
+    const auth = PROXY_AUTH ? `Proxy-Authorization: ${PROXY_AUTH}\r\n` : "";
+    raw.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\nUser-Agent: agentwarden-reference-agent/0.1\r\n${auth}\r\n`);
     head = await readResponseHead(raw, PROXY_HANDSHAKE_TIMEOUT_MS);
   } catch (err) {
     raw.destroy();

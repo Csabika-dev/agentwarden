@@ -2,7 +2,10 @@
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
 mod agents;
 mod api;
-#[cfg(not(windows))]
+// Windows: Setup.ps1 handles start at login; the module's tests still run there.
+#[cfg(any(not(windows), test))]
+// macOS uses only its LaunchAgent part, Linux only the systemd/XDG part.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod autostart;
 mod approvals;
 mod asks;
@@ -54,9 +57,49 @@ struct Args {
 }
 
 /// `--install-autostart` (with the --data and --port given before it) and
-/// `--uninstall-autostart`: a systemd user service, or an XDG autostart entry.
+/// `--uninstall-autostart`: on macOS a LaunchAgent; elsewhere a systemd user service, or an
+/// XDG autostart entry.
 #[cfg(not(windows))]
 fn autostart_cli(arg: &str, a: &Args) -> i32 {
+    #[cfg(target_os = "macos")]
+    let run = || -> anyhow::Result<String> {
+        use warden_platform::macos::launchd;
+        let home = guard::home();
+        anyhow::ensure!(home.is_absolute(), "HOME is not set");
+        let dir = launchd::default_dir(&home);
+        if arg == "--uninstall-autostart" {
+            let r = autostart::mac::uninstall(&dir, &launchd::unload)?;
+            return Ok(match (r.file, r.stopped) {
+                (Some(p), _) => format!("Removed: {}", p.display()),
+                (None, true) => "The login item was still loaded in launchd; it has been stopped and removed.".into(),
+                (None, false) => "AgentWarden was not set to start at login.".into(),
+            });
+        }
+        std::fs::create_dir_all(&a.data)?;
+        let data = std::fs::canonicalize(&a.data)?;
+        let l = autostart::Launch { exe: std::env::current_exe()?, args: vec!["--data".into(), data.display().to_string(), "--port".into(), a.port.to_string()] };
+        let port = a.port;
+        let busy = |stopped: bool| {
+            // A daemon that launchd was just asked to stop may take a moment to let go.
+            let tries = if stopped { 20 } else { 1 };
+            (0..tries).all(|i| {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                state::data_dir_in_use(&data) || std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_millis(300)).is_ok()
+            })
+        };
+        let ld = autostart::mac::Launchd { load: &launchd::load, unload: &launchd::unload, busy: &busy };
+        Ok(match autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &ld)? {
+            autostart::mac::Installed::Started(p) => format!("AgentWarden starts when you log in ({}); launchd has started it now too.", p.display()),
+            autostart::mac::Installed::AtNextLogin(p) => format!(
+                "AgentWarden starts when you log in ({}). A daemon is already running (data folder {} or port {port}), so launchd was not asked to start a second one now.",
+                p.display(),
+                data.display()
+            ),
+        })
+    };
+    #[cfg(not(target_os = "macos"))]
     let run = || -> anyhow::Result<String> {
         let t = autostart::Target::for_user()?;
         if arg == "--uninstall-autostart" {
