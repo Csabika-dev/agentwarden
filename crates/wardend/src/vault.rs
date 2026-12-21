@@ -339,6 +339,17 @@ fn listed(kinds: &[Kind]) -> String {
     n.iter().map(|(l, c)| if *c == 1 { (*l).to_string() } else { format!("{l} ({c} different ones)") }).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether keys are hidden from Claude Code (the person's setting), for the test lab.
+pub fn hides(app: &AppRef) -> bool {
+    part(app).settings.read().unwrap().hide
+}
+
+/// How many keys are on the list.
+#[cfg(test)]
+pub fn seen_for_test(app: &AppRef) -> usize {
+    part(app).book.lock().unwrap().seen.len()
+}
+
 /// What Guard mode does with a tool's result, once its keys are noted.
 #[derive(Debug, Default)]
 pub struct Saw {

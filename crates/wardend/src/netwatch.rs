@@ -525,6 +525,12 @@ pub fn start(app: &AppRef) {
     });
 }
 
+/// For another part's tests: the adviser alone, without looking at this PC's connections.
+#[cfg(test)]
+pub fn register_for_test(app: &AppRef) {
+    crate::advise::register(Arc::new(NetAdviser(Arc::new(Watch::load(app)))));
+}
+
 async fn agents(State(app): State<AppRef>) -> Json<Value> {
     Json(match current() {
         Some(w) => w.agents(&app),

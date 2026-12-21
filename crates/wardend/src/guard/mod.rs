@@ -131,13 +131,20 @@ fn own_paths(data: &Path) -> Vec<PathBuf> {
     own
 }
 
+/// The home folder whose AI tools this daemon protects: [`home`]. Each test daemon has one of
+/// its own, without changing the environment.
+pub fn home_of(app: &AppRef) -> PathBuf {
+    #[cfg(test)]
+    if let Some(h) = tests::home_of(&app.data) {
+        return h;
+    }
+    let _ = app;
+    home()
+}
+
 /// The facts about this PC that `assess` cannot look up itself.
 pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
-    // Each test daemon has a home folder of its own, without changing the environment.
-    #[cfg(test)]
-    let home = tests::home_of(&app.data).unwrap_or_else(home);
-    #[cfg(not(test))]
-    let home = home();
+    let home = home_of(app);
     let real = backup::real_path(&home);
     Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![] }.also_named(&home, real)
 }
@@ -220,6 +227,25 @@ pub fn runs_later(app: &AppRef, key: &str) -> Option<serde_json::Value> {
 /// Each was checked with `fsafe::plain_dir` when its session started.
 pub fn projects(app: &AppRef) -> Vec<PathBuf> {
     store::of(app).projects()
+}
+
+/// What the light, today's numbers and the list of sessions are made from.
+#[cfg(test)]
+pub fn state_for_test(app: &AppRef) -> serde_json::Value {
+    let g = store::of(app);
+    let s = g.state(app);
+    json!({ "light": s["light"], "today": s["today"], "last": s["last"], "pending": s["pending"], "sessions": g.sessions_json(app), "projects": g.projects() })
+}
+
+#[cfg(test)]
+pub fn pause_for_test(app: &AppRef) {
+    store::of(app).pause(app, 15, None);
+}
+
+/// Guard core's own adviser (what a delete hits), as the daemon's start registers it.
+#[cfg(test)]
+pub fn register_for_test() {
+    deletes::register();
 }
 
 #[cfg(test)]

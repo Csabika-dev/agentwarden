@@ -45,6 +45,9 @@ use warden_core::policy::{is_local_ip, is_private_ip, Decision, GatewayPolicy, N
 
 use crate::state::{AgentSpec, AppRef, Sandbox};
 
+/// [attack lab] The Guard wiring check: pretend messages through the real hook program.
+mod attack;
+
 // ---------------------------------------------------------------------------
 // Limits and constants
 // ---------------------------------------------------------------------------
@@ -1357,7 +1360,7 @@ pub fn is_lab(sandbox_id: &str) -> bool {
 /// restart the daemon in between.
 pub fn any_running(app: &AppRef) -> bool {
     let tested: Vec<String> = registry().lock().unwrap().by_parent.keys().cloned().collect();
-    tested.iter().any(|id| app.sandbox(id).is_some())
+    tested.iter().any(|id| app.sandbox(id).is_some()) || attack::is_running(app)
 }
 
 #[cfg(test)]
@@ -1580,6 +1583,7 @@ pub fn routes() -> Router<AppRef> {
         .route("/api/sandboxes/{id}/testlab", get(get_overview).post(post_start))
         .route("/api/sandboxes/{id}/testlab/cancel", post(post_cancel))
         .route("/api/sandboxes/{id}/testlab/{run}", get(get_report))
+        .merge(attack::routes())
 }
 
 fn summary_of(r: &Report) -> Value {
