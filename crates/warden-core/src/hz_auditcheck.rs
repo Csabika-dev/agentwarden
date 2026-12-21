@@ -1,16 +1,71 @@
-//! Plain-language sentences for the `auditcheck` events.
+//! Plain-language sentences for the `auditcheck` events (the record checks itself,
+//! wardend/src/auditcheck.rs).
+//!
+//! - `auditcheck.checked`      details {sentence, state, records, fingerprints_matched, known, ...}
+//! - `auditcheck.mismatch`     critical; the same details
+//! - `auditcheck.known`        the person said that they know about a mismatch; {sentence}
+//! - `auditcheck.earlier_gone` an earlier record of the folder is gone; {sentence}
+//!
+//! `sentence` is written by `crate::auditcheck` when the check ends: it holds dates as the PC
+//! showed them then, and nothing that came from an agent.
 use crate::event::Event;
+use crate::humanize::{d, ds};
+
+fn known(e: &Event) -> bool {
+    d(e, "known").and_then(|v| v.as_bool()) == Some(true)
+}
 
 pub fn sentence(e: &Event) -> Option<String> {
     if e.category != "auditcheck" {
         return None;
     }
-    None
+    let said: String = ds(e, "sentence").unwrap_or_default().chars().filter(|c| !c.is_control()).take(600).collect();
+    Some(match e.action.as_str() {
+        "auditcheck.checked" if known(e) => format!("AgentWarden checked its activity record. {said} You said that you know about this."),
+        "auditcheck.checked" => format!("AgentWarden checked its activity record. {said}"),
+        "auditcheck.mismatch" => format!("Warning: the activity record is not what AgentWarden wrote. {said}"),
+        "auditcheck.known" => format!("You said that you know about this: {said} It raises no alarm any more; another change will."),
+        "auditcheck.earlier_gone" => said,
+        _ => return None,
+    })
 }
 
 pub fn tone(e: &Event) -> Option<&'static str> {
     if e.category != "auditcheck" {
         return None;
     }
-    None
+    Some(match e.action.as_str() {
+        "auditcheck.mismatch" => "danger",
+        "auditcheck.earlier_gone" => "warning",
+        "auditcheck.checked" if known(e) => "warning",
+        "auditcheck.checked" if ds(e, "state").as_deref() == Some("intact") => "ok",
+        _ => "info",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(action: &str, details: serde_json::Value) -> Event {
+        serde_json::from_value(serde_json::json!({
+            "seq": 1, "id": "e1", "ts": "2026-12-21T10:00:00Z", "sandbox_id": null, "os": "windows", "category": "auditcheck", "action": action,
+            "resource": null, "result": "ok", "severity": "info", "source": "daemon", "details": details, "prev_hash": "", "hash": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sentences_and_tones() {
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is intact back to 3 December.", "state": "intact" }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("AgentWarden checked its activity record. The record is intact back to 3 December.", Some("ok")));
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "It could not be compared.", "state": "unconfirmed" }));
+        assert_eq!(tone(&e), Some("info"), "not confirmed is not shown as fine");
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "Record #4 was changed.", "state": "mismatch", "known": true }));
+        assert_eq!((sentence(&e).unwrap().ends_with("You said that you know about this."), tone(&e)), (true, Some("warning")));
+        let e = ev("auditcheck.mismatch", serde_json::json!({ "sentence": "Record #1234 was changed after 5 December 14:02." }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not what AgentWarden wrote. Record #1234 was changed after 5 December 14:02.", Some("danger")));
+        assert!(sentence(&ev("auditcheck.known", serde_json::json!({ "sentence": "X." }))).unwrap().contains("another change will"));
+        assert!(sentence(&ev("auditcheck.other", serde_json::json!({}))).is_none());
+    }
 }
