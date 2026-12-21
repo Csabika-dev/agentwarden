@@ -888,15 +888,19 @@ fn the_adviser_answers_in_well_under_a_millisecond() {
         action(ActionKind::Delete { paths: vec![text(l.home.join(".config").join("tool").join("old.toml"))] }),
     ];
     let fixed = Assessment::default();
-    let started = Instant::now();
-    let mut questions = 0;
-    for i in 0..10_000 {
-        let c = crate::advise::advise(&l.app, &s, &actions[i % actions.len()], &fixed, &never);
-        questions += c.advice.iter().filter(|a| a.source == "anomaly").count();
+    // The best of three: a busy computer slows a try, it does not make the adviser slow.
+    let mut each = Duration::MAX;
+    for _ in 0..3 {
+        let started = Instant::now();
+        let mut questions = 0;
+        for i in 0..10_000 {
+            let c = crate::advise::advise(&l.app, &s, &actions[i % actions.len()], &fixed, &never);
+            questions += c.advice.iter().filter(|a| a.source == "anomaly").count();
+        }
+        each = each.min(started.elapsed() / 10_000);
+        println!("anomaly adviser: 10,000 answers in {:?}, {questions} of them a question", started.elapsed());
+        assert_eq!(questions, 6_000, "the read in Documents, the connected tool and the delete are unusual");
     }
-    let each = started.elapsed() / 10_000;
-    println!("anomaly adviser: 10,000 answers in {:?}, {each:?} each, {questions} of them a question", started.elapsed());
-    assert_eq!(questions, 6_000, "the read in Documents, the connected tool and the delete are unusual");
     assert!(each < Duration::from_micros(250), "{each:?} per answer is too slow for a hook");
 }
 
