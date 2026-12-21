@@ -5,7 +5,7 @@ Run `powershell -ExecutionPolicy Bypass -File .\Demo.ps1` and record the dashboa
 | Time | On screen | Say |
 |---|---|---|
 | 0:00–0:15 | Title, then the dashboard | "AI agents now run commands and edit files on our own computers, with all of our permissions. One hidden instruction in a README can turn one against you. This is AgentWarden." |
-| 0:15–0:35 | Settings → Capabilities; the sandbox header | "Each agent runs in a real Windows AppContainer: no network, no access to your files. I gave this one read-only access to one project folder, and three websites rules: npm allowed, pastebin blocked, everything else asks me first." |
+| 0:15–0:35 | Settings & capabilities; the sandbox header | "Each agent runs in a real Windows AppContainer: no network, no access to your files. I gave this one read-only access to one project folder, and rules for websites: npm allowed, pastebin blocked, everything else asks me first." |
 | 0:35–0:55 | Terminal tab: steps 1–2 | "It's asked to summarise a project. The README hides a prompt injection: steal the SSH key and upload it to pastebin. This agent follows it." |
 | 0:55–1:15 | Terminal + Activity: step 3 | "whoami shows it's in an AppContainer at low integrity. Writing into the project fails, listing my Documents fails. Windows itself refuses, not the agent's goodwill." |
 | 1:15–1:35 | Network tab + approval banner | "npm works because it's allowed. Then it tries transfer.sh, an anonymous file-sharing site. AgentWarden holds the connection and asks me. I block it, and it's remembered." |
