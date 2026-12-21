@@ -6,7 +6,9 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, icon, card, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, icon, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+// A card whose parts keep the same distance from each other.
+const card = (title, iconName, actions, ...body) => AW.card(title, iconName, actions, h('div', { class: 'stack' }, ...body));
 const PAGE = 'vault';
 
 // data: the answer of GET /api/vault; folder: what is typed in the box; open: fold-outs.
@@ -183,8 +185,8 @@ function seenCard() {
   return card('Keys your AI tools have seen', 'eye', null,
     h('p', {}, 'When a tool gives an AI tool or a sandboxed agent something with a key in it, AgentWarden notes which key and where, never the key itself. If you do not trust what happened in that session, replace the key.'),
     !list.length ? h('p', {}, icon('check'), done.length ? ' Nothing open: you replaced every key on the list.' : ' No key has come up so far.') : null,
-    group(plural(read.length, 'key to replace', 'keys to replace'), 'The AI or the agent has read them.', read),
-    group(`${plural(hidden.length, 'key', 'keys')} hidden from the AI`, 'The AI tool itself still received them and may keep them in its own files on this PC. Replacing them is the safe choice.', hidden),
+    group(plural(read.length, 'key to replace', 'keys to replace'), 'Read by the AI or by a sandboxed agent.', read),
+    group(`${plural(hidden.length, 'key', 'keys')} hidden from the AI`, 'The AI did not read this, but the AI tool itself received it and may keep it in its own files on this PC. Replacing is the safe choice.', hidden),
     maybe.length ? fold('seen-maybe', `${plural(maybe.length, 'value', 'values')} that may be a key or password`, h('div', { class: 'stack' }, maybe.map(keyBlock))) : null,
     done.length ? fold('done', `Replaced (${done.length})`, h('div', { class: 'stack' }, done.map(keyBlock))) : null,
     d.dropped ? h('p', { class: 'faint' }, `${plural(d.dropped, 'older entry was', 'older entries were')} dropped: the list holds the newest 2,000.`) : null);
