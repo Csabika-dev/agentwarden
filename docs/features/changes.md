@@ -87,7 +87,9 @@ no longer deletes the workspace first (see "How it works").
   Files the previous run checkpoint saved come first: those outside bulky folders,
   then those inside bulky folders (`node_modules`, `.git`, `target`, ...), so your
   `.git` history saved last time stays covered too. Then new files outside bulky
-  folders, then new files inside them, each from small to large. The walk always
+  folders, then new files inside them, each from small to large. Small files that run
+  by themselves later (git hooks, `package.json`, ...; [runs-later.md](runs-later.md))
+  come before the other new files and are saved beyond these limits too. The walk always
   looks at the files and folders the previous checkpoint held, and they do not count
   against the 100,000-entry limit: when a folder's listing is cut, each of them that
   was not listed yet is looked up by its name. This costs one lookup per file the

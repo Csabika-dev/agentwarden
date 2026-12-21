@@ -516,6 +516,7 @@ pub fn runs_later(g: &Guard, key: &str) -> Option<Value> {
         }
         let mut v = crate::runlater::line(&later);
         v["n"] = json!(f.n);
+        v["ts"] = json!(f.ts);
         v["path"] = json!(f.path);
         v["op"] = json!(op);
         v["restored"] = json!(f.restored.is_some());

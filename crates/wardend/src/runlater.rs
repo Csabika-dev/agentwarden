@@ -129,7 +129,7 @@ pub fn text(t: &Option<Option<String>>) -> core::Text<'_> {
 
 /// One line of a "Runs later" list, for the dashboard.
 pub fn line(l: &core::Later) -> Value {
-    json!({ "id": l.entry.id, "kind": l.entry.kind.id(), "which": l.entry.phrase, "detail": l.detail })
+    json!({ "id": l.entry.id, "why": l.entry.kind.id(), "which": l.entry.phrase, "detail": l.detail })
 }
 
 /// `GET /api/guard/sessions/{key}/runs-later`: what the session changed that runs later.
