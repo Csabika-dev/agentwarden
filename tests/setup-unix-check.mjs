@@ -105,7 +105,9 @@ const server = createServer((q, r) => {
   let body = '';
   q.on('data', d => body += d).on('end', () => {
     appendFileSync(join(state, 'api.log'), q.method + ' ' + q.url + ' ' + body + '\\n');
-    const send = (code, v) => { r.writeHead(code, { 'content-type': 'application/json' }); r.end(JSON.stringify(v)); };
+    // close: this test blocks while setup.sh runs, and its next request must not go to a kept
+    // connection that ended meanwhile (ECONNRESET).
+    const send = (code, v) => { r.writeHead(code, { 'content-type': 'application/json', connection: 'close' }); r.end(JSON.stringify(v)); };
     if (q.headers.authorization !== 'Bearer ' + token) return send(401, { error: 'sign in' });
     if (q.method !== 'GET' && !q.headers['x-warden']) return send(403, { error: 'missing X-Warden header' });
     const m = q.url.match(/^\\/api\\/integrations\\/([^/]+)\\/unprotect$/);
@@ -138,7 +140,8 @@ server.listen(Number(arg('--port')), '127.0.0.1', () => {
   console.log('stand-in daemon on ' + arg('--port'));
 });
 process.on('SIGTERM', () => process.exit(0));
-setTimeout(() => process.exit(0), 180000);   // never outlives the test by much
+// Never outlives the test, however long that takes on a busy computer.
+setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(0); } }, 2000);
 `);
 
 // ---- running it
@@ -148,8 +151,12 @@ const setup = (args, env = {}, from = src) => {
   for (const k of ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'CARGO_HOME', 'SUDO_USER', 'DISPLAY', 'WAYLAND_DISPLAY', 'OPENSSL_DIR', 'OPENSSL_LIB_DIR']) if (!(k in env)) delete e[k];
   // PATH is set inside bash: on Windows its form is the shell's own.
   const path = env.AW_T_PATH ?? `${unix(bin)}:$PATH`;
-  const r = spawnSync(bash, ['-c', `PATH="${path}"; export PATH; exec "\${BASH:-bash}" "$0" "$@"`, unix(join(from, 'setup.sh')), ...args], { encoding: 'utf8', env: e, windowsHide: true, timeout: 150000, input: '' });
-  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+  const began = Date.now();
+  const r = spawnSync(bash, ['-c', `PATH="${path}"; export PATH; exec "\${BASH:-bash}" "$0" "$@"`, unix(join(from, 'setup.sh')), ...args], { encoding: 'utf8', env: e, windowsHide: true, timeout: 400000, input: '' });
+  const took = Math.round((Date.now() - began) / 1000);
+  if (took >= 45) console.log(`slow: ${took} s for setup.sh ${args.join(' ')}`);
+  const late = r.error ? `\n[the test ended setup.sh: ${r.error.code}]` : '';
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') + late };
 };
 const newHome = name => { home = join(root, name); mkdirSync(home, { recursive: true }); };
 const daemon = conf => writeFileSync(join(state, 'daemon.json'), JSON.stringify(conf));
