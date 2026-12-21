@@ -1,0 +1,117 @@
+# Deletes: count it, save it first, ask when it cannot be saved
+
+## What it does
+
+When an AI tool in [Guard mode](guard.md) runs a shell command that deletes files, AgentWarden first works
+out from the command's text which files it names, before the command runs. Then it:
+
+- **counts them**, and the question (when there is one) says how many files, how big and where:
+
+  > AgentWarden: this would delete files outside the project (~/old-notes). It deletes 1,243 files (310 MB)
+  > in Documents. AgentWarden saves them first, so Undo can put them back.
+
+- **saves them first**, under Guard mode's usual limits, so **Changes and Undo** can put them back;
+- **asks first when it cannot save them all**, in every profile, Casual included, and says so plainly:
+
+  > AgentWarden: It deletes 2 files (21 MB) in this project, and AgentWarden cannot undo this: 1 file is
+  > larger than 20 MB. It saves the other 1 first.
+
+- **says when it cannot work out what goes**, instead of guessing:
+
+  > AgentWarden could not work out what this deletes: "$BUILD_DIR/out" is only known when the command runs,
+  > so nothing of it is counted or saved.
+
+It covers `rm`, `rmdir`, `del`, `erase`, `rd`, `Remove-Item` (and its aliases), `find ... -delete`,
+`Get-ChildItem -Recurse | Remove-Item`, `xargs rm`, `robocopy /MIR` and the same commands inside `bash -c`,
+`powershell -Command`, `cmd /c` and after `cd`, `pushd`, `Set-Location` and `Push-Location` (cmd's
+`cd /d` included). Paths with quotes, spaces, wildcards, brace lists and ranges (`{a,b}`, `{1..3}`),
+`~+`, PowerShell comma lists (`media,keep.txt`) and every short form of `-Recurse` (`-r`, `-re`) are read
+the way Bash, PowerShell and cmd read them.
+
+**A change of folder that can fail.** After `cd x;`, `cd x ||`, `Set-Location x;` or a new line, the
+delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden
+then counts and saves the targets in both folders, and the question says "up to" that many files. Only
+`cd x && ...` is taken as certain: what follows runs only once the folder was entered. `cd -`, `~-` and a
+folder in a variable are only known when the command runs, and are said so.
+
+Folders a command can rebuild (`node_modules`, `__pycache__`, `.next` and the like, and inside a project
+also `target`, `dist`, `build`, `.gradle`) are not counted or saved, and the question says they are left
+out. Outside a project only names nobody keeps settings in count as rebuilt: `~/.gradle` (which holds
+`gradle.properties`) is counted and saved like any other folder.
+
+### Git commands that throw work away
+
+`git reset --hard`, `git clean -f`, `git checkout .`, `git checkout -- <files>` and `git restore` throw away
+work that was never committed. AgentWarden does not run git to find out what. It saves the files in the
+repository (or in the folder or files the command names) that changed since this session started, going by
+the time each file was last changed. Files a command names directly are saved whenever they were changed.
+The question says this, and also says what it cannot do:
+
+> Changes from before this session that were never committed cannot be saved.
+
+## When it asks
+
+AgentWarden adds one reason to the question that Guard mode already asks, or asks itself, only when it
+cannot keep the promise that Undo can put the files back:
+
+| Cannot be saved | Said as |
+|---|---|
+| A file larger than 20 MB | "N files are larger than 20 MB" |
+| A file that holds secrets (`.env`, keys, ...) | "N files hold secrets, which are never copied" |
+| A link or junction (what is behind it is not followed) | "N are links, which are not copied" |
+| A delete that may go on behind a link (`rm -rf link/`, `Remove-Item link -Recurse`) | "What lies behind it (in your home folder) may be deleted too; it is not counted or saved." |
+| A cloud file that is not on this PC | "N are kept in the cloud, not on this PC" |
+| A network share | "N are not on this PC's own disk" |
+| More than 2,000 files for one command | "it saves at most 2,000 files for one command" |
+| The session's copies would pass 500 MB | "this session's copies would pass 500 MB" |
+| Not enough free disk space (with 256 MB to spare) | "there is not enough free disk space for the copies" |
+| Counting stopped after 1 second or 20,000 files and folders | "it stopped counting after ..." |
+
+A "yes" covers the same delete for the rest of that session only. A git command in a very large repository
+whose count stops early does not ask for that reason alone, so everyday checkouts are not interrupted.
+
+The rules decide first; this can only add a question. A delete the rules block stays blocked, and a delete
+in Casual that can be fully saved still goes ahead without a question. A target that cannot be worked out
+does not add a question by itself: it is said on the question when the profile asks anyway (Developer and
+Strict ask about unknown recursive deletes; Casual does not).
+
+## What it records
+
+Each check's record in **Activity** has a `deletes` part: files, bytes, place, how many are saved,
+`can_undo`, what cannot be saved and why, whether counting stopped, how many targets were unclear, how
+many links it hits (and how many it may go through), and how many named targets were not there.
+`can_undo` is true only when every counted file is saved and nothing else is at stake: it is false when
+something cannot be saved, counting stopped, a target could not be worked out, a delete may go on behind a
+link, or a git command throws away work (work from before the session is never saved). The first 20 copies of one delete are recorded one by one; the rest as one record:
+"AgentWarden kept copies of 1,223 more files (305 MB) in "...\old" before Claude Code deleted them, so you
+can put them back." **Changes** lists every file, and those that cannot come back with the reason.
+
+## Limits (honest)
+
+- **Only what the command's text names.** A script (`./clean.sh`, `npm run clean`), a program that deletes
+  files itself, or a path held in a variable that is only known when the command runs is not seen. The
+  last case is said on the question; the others are not.
+- **The count is from the moment before the command runs.** Files that appear between the count and the
+  command are not saved.
+- **At most 1 second and 20,000 files and folders per command** are looked at, and **at most 2,000 files**
+  are saved; beyond that the question says AgentWarden cannot undo it.
+- **Git is read from the disk, not asked.** "Changed since this session started" goes by each file's time
+  of change, with 2 seconds to spare. A file that was changed and set back to an older time is missed.
+  Changes from before the session, and the state of git's own index and branches, are not saved.
+- **Undo puts files back as they were when the session first touched them**, the same as for every other
+  change in Guard mode. It does not undo what git itself changed (branches, the index, the reflog).
+- **Links, junctions, secrets, cloud files and network shares are never copied**, and what is behind a
+  link is never looked at. Where a link leads is read from the link itself, to name the place on the
+  question; how many files are there is not known.
+- **Copies turned off** in Guard mode's settings: the count is still said, nothing is saved, and there is
+  no extra question.
+- Like the rest of Guard mode, this helps a lot and is not a wall: an AI tool that works around its hooks
+  is not seen at all.
+
+## Where it lives
+
+- `crates/warden-core/src/deletes.rs`: what a command's text names (from the guard parser in
+  `guard/shell.rs`), and the sentences.
+- `crates/wardend/src/guard/deletes.rs`: the look on disk (through `fsafe`, without following links), the
+  limits, and the `deletes` adviser.
+- `crates/wardend/src/guard/backup.rs`: saving exactly those files before the command runs.

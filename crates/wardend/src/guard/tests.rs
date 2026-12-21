@@ -23,6 +23,8 @@ pub fn home_of(data: &Path) -> Option<PathBuf> {
 
 /// A daemon, a home folder of its own and an empty project folder in it.
 fn setup(tag: &str) -> (AppRef, PathBuf) {
+    // Part of Guard core: registered as the daemon's start registers it.
+    super::deletes::register();
     let app = testutil::app(tag);
     let home = testutil::temp_dir(&format!("{tag}-home"));
     HOMES.lock().unwrap().push((app.data.clone(), home.clone()));
@@ -612,7 +614,7 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     assert!(list[0]["path"].as_str().unwrap().ends_with("main.rs") && list[0]["can_restore"] == true, "{list:?}");
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
     assert_eq!(std::fs::read_to_string(dir.join("src").join("main.rs")).unwrap(), "fn main() {}");
-    // More files than are copied for one folder: the list says that some are missing.
+    // A delete's own files are worked out first (part Z): all of a folder comes back.
     let big = proj.join("big");
     for i in 0..305 {
         write(big.join(format!("f{i:03}.txt")), "x");
@@ -620,12 +622,24 @@ async fn a_deleted_folder_is_copied_without_what_can_be_rebuilt_and_says_what_is
     tool_does(&app, "s2", &proj, "Bash", json!({ "command": "rm -rf big" }), || std::fs::remove_dir_all(&big).unwrap()).await;
     let key = key_of(&app, "s2");
     let list = changes(&app, &key).await;
-    assert_eq!(list.len(), 301);
-    let folder = list.iter().find(|c| c["can_restore"] == false).expect("the folder itself is listed");
-    assert!(folder["path"].as_str().unwrap().ends_with("big"), "{folder}");
-    assert_eq!(folder["why_not"], "only the first 300 files in it were copied");
+    assert_eq!(list.len(), 305);
+    assert!(list.iter().all(|c| c["can_restore"] == true));
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 305);
+    // More than is saved for one command: asked first, and the list says what is missing.
+    super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { save: 300, ..super::deletes::LIMITS }));
+    let r = printed(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("AgentWarden cannot undo this: it saves at most 300 files for one command"), "{r}");
+    std::fs::remove_dir_all(&big).unwrap();
+    hook(&app, "PostToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf big" }))).await;
+    let key = key_of(&app, "s3");
+    let list = changes(&app, &key).await;
+    assert_eq!(list.len(), 305);
+    let missing: Vec<&Value> = list.iter().filter(|c| c["can_restore"] == false).collect();
+    assert_eq!(missing.len(), 5);
+    assert_eq!(missing[0]["why_not"], "AgentWarden saves at most 300 files for one command");
     let r = restore(&app, &key, json!({})).await;
-    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(300), Some(1)));
+    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(300), Some(5)));
 }
 
 #[tokio::test]
@@ -1251,4 +1265,178 @@ async fn a_command_that_runs_the_hook_program_cannot_pose_as_the_person() {
     let plan = events(&app, "guard.plan").pop().unwrap();
     let s = warden_core::humanize::describe(&plan).summary;
     assert!(s.contains("from the request sent to Claude Code") && !s.contains("your request"), "{s}");
+}
+
+// ---- deletes: count it, save it first, ask when it cannot be saved (part Z)
+
+fn reason(r: &Value) -> String {
+    let r = printed(r);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask", "{r}");
+    r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
+}
+
+fn newest_check(app: &AppRef) -> Event {
+    events(app, "guard.check").pop().expect("a check")
+}
+
+#[tokio::test]
+async fn a_delete_is_counted_and_saved_first_so_undo_puts_it_back() {
+    let (app, proj) = setup("g-del-save");
+    let home = home_of(&app.data).unwrap();
+    let old = proj.join("old");
+    write(old.join("a.txt"), "A");
+    write(old.join("deep").join("b.txt"), "BB");
+    // Casual lets a delete in the project go ahead: its files are saved first.
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm -rf old" }), || std::fs::remove_dir_all(&old).unwrap()).await;
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["bytes"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool(), d["place"].as_str()), (Some(2), Some(3), Some(2), Some(true), Some("in this project")), "{d}");
+    let key = key_of(&app, "s1");
+    let list = changes(&app, &key).await;
+    assert_eq!(list.iter().map(|c| (c["op"].as_str().unwrap(), c["can_restore"].as_bool().unwrap())).collect::<Vec<_>>(), vec![("delete", true), ("delete", true)]);
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 2);
+    assert_eq!(std::fs::read_to_string(old.join("deep").join("b.txt")).unwrap(), "BB");
+    // Developer asks about a delete outside the project: the one question says what it hits.
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
+    let notes = home.join("old-notes");
+    for (n, text) in [("1.txt", "one"), ("2.txt", "two"), ("sub/3.txt", "three")] {
+        write(notes.join(n), text);
+    }
+    let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await);
+    assert_eq!(r, "AgentWarden: this would delete files outside the project (~/old-notes). It deletes 3 files (11 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.");
+    // Claude Code runs it at once after a yes: the copies are already there.
+    std::fs::remove_dir_all(&notes).unwrap();
+    hook(&app, "PostToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await;
+    let key = key_of(&app, "s2");
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 3);
+    assert_eq!(std::fs::read_to_string(notes.join("sub").join("3.txt")).unwrap(), "three");
+    // Many copies are one record, not one each.
+    let many = proj.join("many");
+    for i in 0..30 {
+        write(many.join(format!("f{i:02}.txt")), "x");
+    }
+    let before = events(&app, "guard.backup").len();
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
+    tool_does(&app, "s3", &proj, "PowerShell", json!({ "command": "Remove-Item -Recurse -Force many" }), || std::fs::remove_dir_all(&many).unwrap()).await;
+    let made: Vec<Event> = events(&app, "guard.backup").into_iter().skip(before).collect();
+    assert_eq!(made.len(), 21, "20 one by one, then one for the rest");
+    assert_eq!((made[20].details["files"].as_u64(), made[20].details["more"].as_bool()), (Some(10), Some(true)));
+    assert_eq!(warden_core::humanize::describe(&made[20]).summary, format!("AgentWarden kept copies of 10 more files (10 bytes) in \"{}\" before Claude Code deleted them, so you can put them back.", made[20].details["path"].as_str().unwrap()));
+    assert_eq!(changes(&app, &key_of(&app, "s3")).await.len(), 30);
+}
+
+#[tokio::test]
+async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
+    let (app, proj) = setup("g-del-lost");
+    let media = proj.join("media");
+    write(media.join("clip.txt"), "small");
+    std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+    // Casual would let this delete in the project go ahead; it cannot be undone, so it asks.
+    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
+    assert_eq!(r, "AgentWarden: It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
+    let e = newest_check(&app);
+    assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool()), (Some("ask"), Some(false)));
+    assert!(e.details["advice"].as_array().unwrap().iter().any(|a| a["source"] == "deletes" && a["key"].as_str().unwrap().starts_with("unsaved:")), "{}", e.details);
+    assert!(e.details["findings"].as_array().unwrap().iter().all(|f| f["severity"] == "low"), "the rules alone would have let it pass");
+    // The person says yes in Claude Code: it runs, and the list says what cannot come back.
+    std::fs::remove_dir_all(&media).unwrap();
+    hook(&app, "PostToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await;
+    let key = key_of(&app, "s1");
+    let list = changes(&app, &key).await;
+    let film = list.iter().find(|c| c["path"].as_str().unwrap().ends_with("film.mp4")).expect("the big file is listed");
+    assert_eq!((film["can_restore"].as_bool(), film["why_not"].as_str()), (Some(false), Some("it is larger than 20 MB")));
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(media.join("clip.txt")).unwrap(), "small");
+    // That yes covers the same delete in this session only; another one still asks.
+    std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await));
+    let other = proj.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::File::create(other.join("disk.img")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+    assert!(reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf other" }))).await).contains("AgentWarden cannot undo this"));
+    assert!(reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf media" }))).await).contains("AgentWarden cannot undo this"), "a new session is asked again");
+    // Only ever stricter: what the rules block stays blocked.
+    let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", app.data.display()) }))).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    // Counting that stops early cannot promise Undo either.
+    super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { entries: 10, ..super::deletes::LIMITS }));
+    for i in 0..40 {
+        write(proj.join("logs").join(format!("{i}.txt")), "x");
+    }
+    let r = reason(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf logs" }))).await);
+    assert!(r.contains("AgentWarden cannot undo this: it stopped counting after 10 files and folders."), "{r}");
+}
+
+#[tokio::test]
+async fn a_delete_whose_targets_are_unclear_says_so_on_the_question() {
+    let (app, proj) = setup("g-del-unclear");
+    // Casual: the rules let it pass and nothing adds a question for it.
+    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf $BUILD_DIR/out" }))).await));
+    assert_eq!(newest_check(&app).details["deletes"]["unclear"], 1);
+    // Developer asks, and says it could not work out what goes.
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
+    let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf $BUILD_DIR/out" }))).await);
+    assert_eq!(r, "AgentWarden: this would delete files that are only known when the command runs ($BUILD_DIR/out). AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
+}
+
+#[tokio::test]
+async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
+    let (app, proj) = setup("g-del-git");
+    write(proj.join(".git").join("HEAD"), "ref: refs/heads/main");
+    let old = proj.join("old.txt");
+    write(old.clone(), "from last week");
+    std::fs::OpenOptions::new().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(86_400)).unwrap();
+    hook(&app, "SessionStart", json!({ "session_id": "s1", "cwd": proj })).await;
+    let work = proj.join("src").join("work.rs");
+    write(work.clone(), "fn new_work() {}");
+    // Casual lets git reset --hard go ahead: what changed since the session started is saved first.
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "git reset --hard" }), || std::fs::write(&work, "fn committed() {}").unwrap()).await;
+    let d = newest_check(&app).details["deletes"].clone();
+    // Work from before the session that was never committed cannot be saved: the record does not claim it can.
+    assert_eq!((d["files"].as_u64(), d["git"].as_bool(), d["can_undo"].as_bool()), (Some(1), Some(true), Some(false)), "{d}");
+    let key = key_of(&app, "s1");
+    let list = changes(&app, &key).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!((list[0]["op"].as_str(), list[0]["can_restore"].as_bool()), (Some("modify"), Some(true)));
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&work).unwrap(), "fn new_work() {}");
+    // Developer asks, and the question says what is saved and what cannot be.
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
+    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
+    assert!(r.starts_with("AgentWarden: this would throw away every change in the project that is not committed (git checkout .). It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
+    assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
+}
+
+#[tokio::test]
+async fn a_short_form_of_recurse_is_saved_and_undo_puts_it_back() {
+    let (app, proj) = setup("g-del-short");
+    let media = proj.join("media");
+    for (n, t) in [("f0.txt", "0"), ("f1.txt", "1"), ("sub/deep.txt", "deep")] {
+        write(media.join(n), t);
+    }
+    tool_does(&app, "s1", &proj, "PowerShell", json!({ "command": "ri media -r -fo" }), || std::fs::remove_dir_all(&media).unwrap()).await;
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64()), (Some(3), Some(3)), "{d}");
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 3);
+    assert_eq!(std::fs::read_to_string(media.join("sub").join("deep.txt")).unwrap(), "deep");
+}
+
+#[tokio::test]
+async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies() {
+    let (app, proj) = setup("g-del-cd");
+    write(proj.join("media").join("f0.txt"), "0");
+    write(proj.join("keep.txt"), "keep");
+    // `cd x;` before a delete: if the folder is not there, the delete runs in the project.
+    let mut r = hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "cd nowhere 2>/dev/null; rm -rf *" }))).await;
+    if let Some(id) = r["hold"]["id"].as_str() {
+        r = super::hook::handle(&app, json!({ "hold": id })).await;
+    }
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["at_most"].as_bool()), (Some(2), Some(2), Some(true)), "{d}");
+    // The fixed rules see what it would do to the project folder.
+    assert_eq!(printed(&r)["hookSpecificOutput"]["permissionDecision"], "ask", "{r}");
+    std::fs::remove_dir_all(proj.join("media")).unwrap();
+    std::fs::remove_file(proj.join("keep.txt")).unwrap();
+    hook(&app, "PostToolUse", message("s1", &proj, "Bash", json!({ "command": "cd nowhere 2>/dev/null; rm -rf *" }))).await;
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 2);
+    assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
 }

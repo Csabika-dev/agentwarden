@@ -21,7 +21,9 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::{self as core, Action, Context, GuardConfig};
 
+use super::deletes::Found;
 use super::store::{Guard, Session};
+use warden_core::deletes::Why;
 use crate::state::AppRef;
 
 /// A link of any kind (on Windows also a junction): never followed, never copied.
@@ -156,7 +158,7 @@ pub fn real_path(p: &Path) -> PathBuf {
 
 /// The path with the names as they are on disk (`assess` compares in lowercase). A link
 /// is never followed: it keeps its own name.
-fn pretty(p: &Path) -> PathBuf {
+pub(super) fn pretty(p: &Path) -> PathBuf {
     if !on_local_disk(p) {
         return p.to_path_buf();
     }
@@ -180,9 +182,30 @@ fn why_text(why: &str) -> &'static str {
         "secret" => "it holds secrets, which are never copied",
         "too_big" => "it is larger than 20 MB",
         "session_full" => "this session's copies already take 500 MB",
+        "cloud" => "it is kept in the cloud, not on this PC",
+        "not_local" => "it is not on this PC's own disk",
+        "disk_full" => "there was not enough free disk space for a copy",
         _ => "the copy could not be made",
     }
 }
+
+/// The word for why a file a delete hits is not saved (as in `guard.backup`'s `skipped`).
+fn why_word(why: Why) -> &'static str {
+    match why {
+        Why::TooBig => "too_big",
+        Why::Secret => "secret",
+        Why::Link => "link",
+        Why::Cloud => "cloud",
+        Why::NotLocal => "not_local",
+        Why::SessionFull => "session_full",
+        Why::DiskFull => "disk_full",
+        Why::TooMany => "too_many",
+        Why::Error => "error",
+    }
+}
+
+/// Copies made for one delete that are recorded one by one; more are recorded as one.
+const SAID_ONE_BY_ONE: usize = 20;
 
 /// The plain files in a folder, the nearest first, without following links and without
 /// the folders a command rebuilds (`skip`). False if there were more than are copied.
@@ -213,8 +236,9 @@ pub fn record_removed(app: &AppRef, key: &str, copies: usize) {
     app.record(Draft::new("guard", "guard.backup", "daemon").result("error").severity(Severity::Low).details(json!({ "session": key, "files": copies, "skipped": "room" })));
 }
 
-/// Copies the files an action is about to change or delete. Blocking file work.
-pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context) {
+/// Copies the files an action is about to change or delete. Blocking file work. `planned`:
+/// what a delete hits, worked out first (`deletes::look`); its list replaces the action's own.
+pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, planned: Option<&Found>) {
     if !cfg.backups {
         return;
     }
@@ -225,8 +249,11 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let mut partly: Vec<PathBuf> = vec![];
     for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
         // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
+        // A delete that was worked out on disk first, and taken there in full, is saved from
+        // that plan instead; one the plan took less of (a misread `-r`) is walked here as before.
+        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)));
         let path = c.named;
-        if rebuilt(&path) || !on_local_disk(&path) {
+        if rebuilt(&path) || !on_local_disk(&path) || covered {
             continue;
         }
         match std::fs::symlink_metadata(&path) {
@@ -238,11 +265,14 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
             _ => files.push(path),
         }
     }
-    if files.is_empty() && partly.is_empty() {
+    if files.is_empty() && partly.is_empty() && planned.is_none_or(|f| f.save.is_empty() && f.lost.is_empty()) {
         return;
     }
     for p in files {
-        copy_one(app, g, key, action, cfg, ctx, &p);
+        copy_one(app, g, key, action, cfg, ctx, &p, true);
+    }
+    if let Some(f) = planned {
+        save_planned(app, g, key, action, cfg, ctx, f);
     }
     // A folder with more files than are copied is on the list itself, as not restorable,
     // so the list never looks complete when it is not.
@@ -283,15 +313,62 @@ fn add(s: &mut Session, mut rec: FileRec) -> Option<u32> {
     Some(n)
 }
 
-fn norm_of(p: &Path) -> String {
+pub(super) fn norm_of(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
-fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path) {
+/// What a delete hits: copied (said one by one for the first few, then once for all), and
+/// what cannot be copied put on the list of changes as such, so the list never looks
+/// complete when it is not.
+fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, f: &Found) {
+    let (mut copied, mut bytes) = (0u64, 0u64);
+    for (i, p) in f.save.iter().enumerate() {
+        if let Some((true, size)) = copy_one(app, g, key, action, cfg, ctx, p, i < SAID_ONE_BY_ONE) {
+            if i >= SAID_ONE_BY_ONE {
+                copied += 1;
+                bytes += size;
+            }
+        }
+    }
+    if copied > 0 {
+        let at = f.folder.as_deref().map(pretty);
+        app.record(Draft::new("guard", "guard.backup", "daemon").resource(at.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).result("ok").severity(Severity::Info)
+            .details(json!({ "session": key, "tool_id": action.app, "path": at, "files": copied, "size": bytes, "more": true })));
+    }
+    for (p, why) in &f.lost {
+        let md = std::fs::symlink_metadata(p).ok();
+        let rec = FileRec {
+            ts: warden_core::now_rfc3339(),
+            path: pretty(p),
+            norm: norm_of(p),
+            existed: true,
+            size: md.as_ref().map_or(0, |m| m.len()),
+            mtime: md.as_ref().map_or(0, mtime),
+            why_not: Some(match why {
+                Why::TooMany => format!("AgentWarden saves at most {} files for one command", warden_core::deletes::thousands(f.scope.limit_saved)),
+                w => why_text(why_word(*w)).to_string(),
+            }),
+            ..Default::default()
+        };
+        g.session(key, |s| add(s, rec));
+    }
+    // More than is listed one by one, or not all counted: the folder says so itself.
+    let unlisted = f.scope.lost.iter().map(|l| l.files).sum::<u64>().saturating_sub(f.lost.len() as u64);
+    if let (Some(dir), true) = (&f.folder, unlisted > 0 || f.scope.stopped.is_some()) {
+        let why = if f.scope.stopped.is_some() { "AgentWarden stopped counting the files in it, so not all of them were saved".to_string() } else { format!("{} more files in it were not saved", warden_core::deletes::thousands(unlisted)) };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(dir), norm: norm_of(dir), existed: true, why_not: Some(why), ..Default::default() };
+        g.session(key, |s| add(s, rec));
+    }
+}
+
+/// Copies one file, unless the session has it already. `say`: record the copy on its own.
+/// Answers whether a copy was made, and the file's size; None when nothing was to be done.
+#[allow(clippy::too_many_arguments)]
+fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
     let norm = norm_of(p);
-    let Some((known, used)) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>())) else { return };
+    let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
     if known {
-        return;
+        return None;
     }
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(p), norm, ..Default::default() };
     let mut skipped = None;
@@ -301,7 +378,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             rec.existed = true;
             skipped = Some("link");
         }
-        Ok(md) if !md.is_file() => return,
+        Ok(md) if !md.is_file() => return None,
         Ok(md) => {
             rec.existed = true;
             rec.size = md.len();
@@ -316,12 +393,10 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             }
         }
     }
-    let Some(n) = g.session(key, |s| {
+    let n = g.session(key, |s| {
         s.next_n = s.next_n.max(1) + 1;
         s.next_n - 1
-    }) else {
-        return;
-    };
+    })?;
     rec.n = n;
     if rec.existed && skipped.is_none() {
         let to = g.session_dir(key).join("backup").join(format!("{n}.bin"));
@@ -336,11 +411,12 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     }
     rec.why_not = skipped.map(|w| why_text(w).to_string());
     g.session(key, |s| s.files.push(rec.clone()));
-    if rec.existed {
+    if rec.existed && (say || !rec.copy) {
         app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result(if rec.copy { "ok" } else { "error" })
             .severity(if rec.copy { Severity::Info } else { Severity::Low })
             .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "n": n, "size": rec.size, "skipped": skipped })));
     }
+    Some((rec.copy, rec.size))
 }
 
 /// After the action: notes what the changed files look like now, so a later change by

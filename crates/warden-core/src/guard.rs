@@ -178,7 +178,7 @@ pub struct Context {
     pub session_files: Vec<PathBuf>,
 }
 
-mod paths;
+pub(crate) mod paths;
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -344,13 +344,15 @@ pub struct Announced {
 pub(crate) struct Found {
     pub hits: Vec<Finding>,
     pub changes: Vec<Announced>,
+    /// What a delete hits, as far as the text says (see `crate::deletes`).
+    pub deletes: crate::deletes::Plan,
 }
 
-fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
+pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default() };
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {

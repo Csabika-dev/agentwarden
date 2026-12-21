@@ -1,0 +1,408 @@
+//! Deletes: what a command would delete, worked out from the action alone.
+//!
+//! [`plan`] reads an action with the same parser Guard mode's checks use, so chains,
+//! `cmd /c`, `powershell -Command`, `bash -c`, `cd`, `xargs` and quoting are understood the
+//! same way. It lists what the action names: paths, patterns and folders; git commands that
+//! throw work away; and what cannot be worked out from the text (a variable, a folder that
+//! is only known when the command runs). Nothing here touches the disk: the daemon looks the
+//! targets up (through `fsafe`, with a time limit and an entry cap), saves what it can, and
+//! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
+use serde::{Deserialize, Serialize};
+
+use crate::guard::{clip, hide_secrets, Action, Context, GuardConfig};
+
+/// Targets kept for one action; more are said to be unclear rather than looked up.
+pub const MAX_TARGETS: usize = 64;
+
+/// One thing an action deletes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Target {
+    /// Absolute, lower case, forward slashes (the form Guard mode compares paths in). Any part
+    /// may be a pattern (`*`, `?`, `[...]`).
+    pub path: String,
+    /// The same path in the letter case the command wrote it (what to open on Linux, where
+    /// `New.txt` and `new.txt` are two files); empty when that cannot be said.
+    pub named: String,
+    /// A folder goes with everything in it.
+    pub recursive: bool,
+    /// The last part is a name looked for in every folder below the rest (`find -name`, `del /s`).
+    pub deep: bool,
+    /// A folder named loses the files directly in it (`del folder`).
+    pub contents: bool,
+    /// The command picks among the matches by more than their names (`find -mtime`,
+    /// `Remove-Item -Exclude`, `robocopy /mir`): what is counted is the most it can delete.
+    pub at_most: bool,
+    /// Written with a slash at the end (`rm -rf link/`): a link there is gone through.
+    pub through: bool,
+}
+
+/// A git command that throws away work that was never committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Discard {
+    /// `git reset --hard`: every change in the whole repository.
+    Reset,
+    /// `git clean -f`: files git does not track.
+    Clean,
+    /// `git checkout .`, `git checkout -- file`, `git restore file`: changes to those files.
+    Checkout,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiscard {
+    pub kind: Discard,
+    /// Where git runs (`-C`, a `cd` before it, or the tool's folder). None: not known.
+    pub folder: Option<String>,
+    /// The files and folders it is limited to; empty: all of `folder` (for `Reset`: the repository).
+    pub paths: Vec<String>,
+}
+
+/// What an action deletes, as far as its text says.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    pub targets: Vec<Target>,
+    /// What could not be worked out, as written (shortened, secrets hidden).
+    pub unclear: Vec<String>,
+    pub git: Vec<GitDiscard>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.targets.is_empty() && self.unclear.is_empty() && self.git.is_empty()
+    }
+
+    /// A path a delete names, in normal form. One whose folder is not known is unclear.
+    pub(crate) fn target(&mut self, path: &str, named: &str, recursive: bool, raw: &str) {
+        if !crate::guard::paths::is_absolute(path) {
+            return self.unclear(raw);
+        }
+        if self.targets.len() >= MAX_TARGETS {
+            return self.unclear("and more files than AgentWarden looks up for one command");
+        }
+        let named = if named != path && named.to_lowercase() == path { named.to_string() } else { String::new() };
+        let bare = raw.trim().trim_matches(['"', '\'']);
+        let through = bare.ends_with(['/', '\\']) || bare.ends_with("/.") || bare.ends_with("\\.");
+        let t = Target { path: path.to_string(), named, recursive, through, ..Default::default() };
+        if !self.targets.contains(&t) {
+            self.targets.push(t);
+        }
+    }
+
+    pub(crate) fn unclear(&mut self, raw: &str) {
+        let raw = clip(&hide_secrets(raw), 120);
+        if self.unclear.len() < 8 && !self.unclear.contains(&raw) {
+            self.unclear.push(raw);
+        }
+    }
+
+    /// The targets added since `from` get `f` applied (a `find` makes its matches deep).
+    pub(crate) fn mark_since(&mut self, from: usize, f: impl Fn(&mut Target)) {
+        self.targets.iter_mut().skip(from).for_each(f);
+    }
+}
+
+/// What the action deletes, from its text alone.
+pub fn plan(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Plan {
+    crate::guard::inspect(action, cfg, ctx).deletes
+}
+
+/// Whether a part of a path is a pattern.
+pub fn is_pattern(part: &str) -> bool {
+    part.contains(['*', '?', '['])
+}
+
+/// Whether a name on disk matches one part of a target (compared in lower case). A pattern
+/// also matches a name that is written exactly like it: a quoted `*` is a name in Bash.
+pub fn part_matches(part: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == part || (is_pattern(part) && crate::guard::paths::glob(part, &name))
+}
+
+/// Folder names that a command rebuilds wherever they are (outside a project too), so a
+/// copy of them is not worth the room.
+/// Not `.gradle`: in the home folder it holds `gradle.properties`, with signing passwords.
+const REBUILT_ANYWHERE: &[&str] = &["node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".nyc_output"];
+
+/// Whether a folder of this name is left out of the count and the copies: inside the project
+/// every folder Guard mode counts as rebuilt by a command (`target`, `dist`, `build`, ...),
+/// elsewhere only names nobody gives a folder of their own.
+pub fn rebuilt_folder(name: &str, in_project: bool) -> bool {
+    let n = name.to_lowercase();
+    REBUILT_ANYWHERE.contains(&n.as_str()) || (in_project && crate::guard::paths::is_junk_dir_name(&n))
+}
+
+/// Why some of what a delete hits cannot be saved first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    TooBig,
+    Secret,
+    Link,
+    Cloud,
+    NotLocal,
+    SessionFull,
+    DiskFull,
+    TooMany,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lost {
+    pub why: Why,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Why counting stopped before the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    /// The time limit for looking was reached.
+    Time,
+    /// The entry cap was reached.
+    Entries,
+}
+
+/// What a delete would really hit on disk, and what of it AgentWarden saves first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scope {
+    /// Files that would go (rebuilt folders left out).
+    pub files: u64,
+    pub bytes: u64,
+    /// "in Documents", "in this project".
+    pub place: String,
+    /// Files saved first (or saved earlier in the session).
+    pub saved: u64,
+    /// What cannot be saved, by reason.
+    pub lost: Vec<Lost>,
+    /// Counting stopped early: the numbers are "at least".
+    pub stopped: Option<Stop>,
+    /// The limits that applied, for the sentence.
+    pub limit_entries: u64,
+    pub limit_ms: u64,
+    pub limit_saved: u64,
+    /// What could not be worked out.
+    pub unclear: Vec<String>,
+    /// Rebuilt folders that were left out ("node_modules").
+    pub rebuilt: Vec<String>,
+    pub at_most: bool,
+    /// A git command throws away work: what was counted are the files changed since the session started.
+    pub git: bool,
+    /// The person turned copies off.
+    pub copies_off: bool,
+    /// Links among what it deletes (not counted as files: a link holds no data of its own).
+    pub links: u64,
+    /// Where what lies behind those links is ("in your home folder"), when the delete may go
+    /// through them (`rm -rf link/`, `Remove-Item link -Recurse`).
+    pub behind: Vec<String>,
+    /// Places the command names that are not there now (nothing of them is lost).
+    pub missing: u64,
+}
+
+impl Scope {
+    /// Everything it hits is saved first: nothing lost, counting not stopped, nothing that
+    /// could not be worked out, and no git work from before the session (never saved).
+    pub fn can_undo(&self) -> bool {
+        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && !self.git && self.behind.is_empty()
+    }
+
+    /// The delete loses something AgentWarden cannot put back: worth a question in every
+    /// profile. Not for a git command whose project is too big to look through (that would
+    /// ask about every `git checkout .` there), nor when the person turned copies off.
+    pub fn asks(&self) -> bool {
+        !self.copies_off && (!self.lost.is_empty() || (self.stopped.is_some() && !self.git))
+    }
+
+    fn reasons(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .lost
+            .iter()
+            .map(|l| {
+                let n = l.files;
+                let some = |one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{} {many}", thousands(n)) };
+                match l.why {
+                    Why::TooBig => some("file is larger than 20 MB", "files are larger than 20 MB"),
+                    Why::Secret => some("file holds secrets, which are never copied", "files hold secrets, which are never copied"),
+                    Why::Link => some("is a link, which is not copied", "are links, which are not copied"),
+                    Why::Cloud => some("is kept in the cloud, not on this PC", "are kept in the cloud, not on this PC"),
+                    Why::NotLocal => some("is not on this PC's own disk", "are not on this PC's own disk"),
+                    Why::SessionFull => "this session's copies would pass 500 MB".into(),
+                    Why::DiskFull => "there is not enough free disk space for the copies".into(),
+                    Why::TooMany => format!("it saves at most {} files for one command", thousands(self.limit_saved)),
+                    Why::Error => some("could not be read", "could not be read"),
+                }
+            })
+            .collect();
+        match self.stopped {
+            Some(Stop::Entries) => v.push(format!("it stopped counting after {} files and folders", thousands(self.limit_entries))),
+            Some(Stop::Time) => v.push(format!("it stopped counting after {}", duration(self.limit_ms))),
+            None => {}
+        }
+        if self.copies_off {
+            v.push("copies are turned off in Guard mode's settings".into());
+        }
+        v
+    }
+
+    /// One plain sentence or two for the question; None when there is nothing to say.
+    pub fn line(&self) -> Option<String> {
+        let mut out = vec![];
+        let links = match self.links {
+            0 => String::new(),
+            1 => "1 link".into(),
+            n => format!("{} links", thousands(n)),
+        };
+        let amount = match self.files {
+            // Only links, which hold no data of their own.
+            0 if !self.git && !links.is_empty() => links.clone(),
+            // Only what could not be looked at (a network share, a folder where counting stopped at once).
+            0 if !self.git => "files".to_string(),
+            _ => {
+                let lead = if self.stopped.is_some() { "at least " } else if self.at_most { "up to " } else { "" };
+                let and = if links.is_empty() || self.git { String::new() } else { format!(" and {links}") };
+                format!("{lead}{}{and}", count_and_size(self.files, self.bytes))
+            }
+        };
+        let place = if self.place.is_empty() { String::new() } else { format!(" {}", self.place) };
+        let left_out = match self.rebuilt.len() {
+            0 => String::new(),
+            1 => format!(" ({} is left out: a command can rebuild it)", self.rebuilt[0]),
+            _ => format!(" ({} are left out: a command can rebuild them)", list(&self.rebuilt)),
+        };
+        let reasons = self.reasons();
+        if self.git {
+            let changed = match self.files {
+                0 if self.stopped.is_none() => "No file here changed since this session started".to_string(),
+                _ => format!("{amount} changed since this session started"),
+            };
+            let saved = if self.files == 0 && self.stopped.is_none() {
+                format!("{changed}; changes from before it that were never committed cannot be saved.")
+            } else if reasons.is_empty() {
+                format!("{changed}{place}{left_out}: AgentWarden saves them first, so Undo can put them back. Changes from before this session that were never committed cannot be saved.")
+            } else {
+                format!("{changed}{place}{left_out}, and AgentWarden cannot undo this: {}. Changes from before this session that were never committed cannot be saved either.", list(&reasons))
+            };
+            out.push(format!("It throws away work git has not committed. {saved}"));
+        } else if self.files > 0 || !self.lost.is_empty() || self.stopped.is_some() {
+            if reasons.is_empty() {
+                out.push(format!("It deletes {amount}{place}{left_out}. AgentWarden saves them first, so Undo can put them back."));
+            } else {
+                let saved = match self.saved {
+                    0 => String::new(),
+                    n if n == self.files => String::new(),
+                    n => format!(" It saves the other {} first.", thousands(n)),
+                };
+                out.push(format!("It deletes {amount}{place}{left_out}, and AgentWarden cannot undo this: {}.{saved}", list(&reasons)));
+            }
+        } else if !self.rebuilt.is_empty() && self.unclear.is_empty() {
+            out.push(format!("It deletes only folders a command can rebuild ({}).", list(&self.rebuilt)));
+        }
+        if !self.behind.is_empty() {
+            let (it, places) = if self.links == 1 { ("it", self.behind[0].clone()) } else { ("them", list(&self.behind)) };
+            out.push(format!("What lies behind {it} ({places}) may be deleted too; it is not counted or saved."));
+        }
+        if !self.unclear.is_empty() {
+            let what = self.unclear.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>();
+            let also = if out.is_empty() { "this deletes" } else { "else it deletes" };
+            out.push(format!("AgentWarden could not work out what {also}: {} is only known when the command runs, so nothing of it is counted or saved.", list(&what)));
+        }
+        (!out.is_empty()).then(|| out.join(" "))
+    }
+
+    /// What a "yes" to the question covers: these targets, this session.
+    pub fn key(plan: &Plan) -> String {
+        let mut parts: Vec<String> = plan.targets.iter().map(|t| format!("{}|{}{}{}", t.path, t.recursive as u8, t.deep as u8, t.contents as u8)).collect();
+        parts.extend(plan.git.iter().map(|g| format!("git:{:?}:{}:{}", g.kind, g.folder.clone().unwrap_or_default(), g.paths.join(","))));
+        parts.sort();
+        format!("unsaved:{:016x}", fnv(&parts.join("\n")))
+    }
+}
+
+/// A short, stable fingerprint (FNV-1a).
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// "a, b and c".
+fn list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// 1243 → "1,243".
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "310 MB", "4.2 KB", "1 byte".
+pub fn size(n: u64) -> String {
+    const UNITS: [(&str, f64); 3] = [("GB", 1024.0 * 1024.0 * 1024.0), ("MB", 1024.0 * 1024.0), ("KB", 1024.0)];
+    for (unit, f) in UNITS {
+        let v = n as f64 / f;
+        if v >= 1.0 {
+            return if v >= 10.0 { format!("{} {unit}", thousands(v.round() as u64)) } else { format!("{:.1} {unit}", v).replace(".0 ", " ") };
+        }
+    }
+    if n == 1 { "1 byte".into() } else { format!("{n} bytes") }
+}
+
+/// "1,243 files (310 MB)", "1 file (12 bytes)", "no files".
+pub fn count_and_size(files: u64, bytes: u64) -> String {
+    match files {
+        0 => "no files".into(),
+        1 => format!("1 file ({})", size(bytes)),
+        n => format!("{} files ({})", thousands(n), size(bytes)),
+    }
+}
+
+fn duration(ms: u64) -> String {
+    match ms {
+        1000 => "1 second".into(),
+        ms if ms >= 1000 && ms % 1000 == 0 => format!("{} seconds", ms / 1000),
+        ms => format!("{ms} ms"),
+    }
+}
+
+/// Where a delete's files lie, for the question: `common` is the folder they all lie in
+/// (normal form, see [`Target::path`]) and `shown` the same as it is written on disk.
+pub fn place(common: &str, shown: &str, home: &str, project: Option<&str>) -> String {
+    use crate::guard::paths::inside;
+    if common.is_empty() {
+        return "in several places".into();
+    }
+    if project.is_some_and(|p| inside(common, p)) {
+        return "in this project".into();
+    }
+    let home = home.trim_end_matches('/');
+    if !home.is_empty() && inside(common, home) {
+        if common == home {
+            return "in your home folder".into();
+        }
+        let rest = &common[home.len() + 1..];
+        let top = rest.split('/').next().unwrap_or(rest);
+        const OWN: &[(&str, &str)] = &[("documents", "Documents"), ("desktop", "Desktop"), ("downloads", "Downloads"), ("pictures", "Pictures"), ("music", "Music"), ("videos", "Videos"), ("onedrive", "OneDrive")];
+        if let Some((_, name)) = OWN.iter().find(|(n, _)| *n == top) {
+            return format!("in {name}");
+        }
+        if top == "appdata" {
+            return "in the folder where programs keep their data (AppData)".into();
+        }
+        return "in your home folder".into();
+    }
+    format!("in {shown}")
+}
+
+#[cfg(test)]
+mod tests;
