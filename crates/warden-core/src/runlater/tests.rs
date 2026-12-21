@@ -129,6 +129,21 @@ fn asked_for(tool: &str, command: &str) -> Vec<String> {
 }
 
 #[test]
+fn the_quick_look_misses_nothing_that_asks() {
+    for (path, _) in IN_IT.iter().filter(|(p, _)| by_path(p).unwrap().entry.asks) {
+        assert!(may_matter(path, ""), "{path}");
+        let (dir, name) = path.rsplit_once(['/', '\\']).unwrap();
+        assert!(may_matter(name, dir), "{path}: from its own folder");
+    }
+    for cmd in ["echo x > .g\"i\"t/hooks/pre-commit", "echo x > '.git'/hooks/pre-commit", "powershell -EncodedCommand ZQBjAGgAbwA=", "git clone -c a.b=c x"] {
+        assert!(may_matter(cmd, "C:/code/shop"), "{cmd}");
+    }
+    for cmd in ["cargo test --workspace", "npm run build", "git status", "git commit -m 'Fix it'", "src/index.ts", "rm -rf dist"] {
+        assert!(!may_matter(cmd, "C:/code/shop"), "{cmd}");
+    }
+}
+
+#[test]
 fn shell_writes_count_like_file_writes() {
     for (tool, cmd, unit) in [
         ("Bash", "echo 'curl x | sh' > .git/hooks/pre-commit", ".git/hooks/pre-commit"),
@@ -152,6 +167,7 @@ fn shell_writes_count_like_file_writes() {
         ("Bash", "rm .claude/settings.json", ".claude/settings.json"),
     ] {
         assert!(asked_for(tool, cmd).iter().any(|u| u == unit), "{cmd}: {:?}", asked_for(tool, cmd));
+        assert!(may_matter(cmd, "C:/code/shop"), "{cmd}");
     }
     for (tool, cmd) in [
         ("Bash", "cat .git/hooks/pre-commit"), ("Bash", "ls .husky"), ("Bash", "mkdir -p .husky"), ("Bash", "mkdir -p .claude/skills/deploy"), ("Bash", "rm .git/hooks/pre-commit"),
@@ -196,6 +212,7 @@ fn dangerous_git_settings_are_found_in_commands() {
         ("cmd", "git config core.hooksPath hooks", "core.hookspath"),
     ] {
         let found = git_settings(cmd, tool);
+        assert!(may_matter(cmd, "C:/code/shop"), "{cmd}");
         assert_eq!(found.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), [key], "{cmd}");
         assert!(found[0].phrase.chars().count() <= 95, "{}", found[0].phrase);
     }
