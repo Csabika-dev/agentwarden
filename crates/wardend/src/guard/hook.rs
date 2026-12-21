@@ -291,7 +291,9 @@ fn fits(exp: &Expectation, action: &Action, findings: &[Finding]) -> bool {
 
 /// The same action with its files named as they are on disk: links and the short names
 /// Windows keeps (`SSH~1`) resolved, so another name for a protected file is still that
-/// file. A shell command is text and stays as it is.
+/// file. A shell command is text and stays as it is, but the folder it runs in is resolved
+/// too: its relative paths start there, and they are compared with the session's own files,
+/// the home folder and AgentWarden's folders, which are all named as they are on disk.
 fn on_disk(action: &Action) -> Action {
     let real = |paths: &[String]| -> Vec<String> {
         paths.iter().map(|p| {
@@ -307,7 +309,7 @@ fn on_disk(action: &Action) -> Action {
         ActionKind::Read { paths } => ActionKind::Read { paths: real(paths) },
         ActionKind::Write { paths } => ActionKind::Write { paths: real(paths) },
         ActionKind::Delete { paths } => ActionKind::Delete { paths: real(paths) },
-        _ => return action.clone(),
+        other => other.clone(),
     };
     Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
 }

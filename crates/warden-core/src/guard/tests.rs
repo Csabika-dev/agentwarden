@@ -572,6 +572,14 @@ fn announced_changes_name_the_files_to_copy_first() {
     assert_eq!(files(shell("PowerShell", "Move-Item a.txt b.txt")), vec![("c:/users/me/code/shop/b.txt".to_string(), false), ("c:/users/me/code/shop/a.txt".to_string(), true)]);
     assert!(files(shell("Bash", "npm test")).is_empty());
     assert_eq!(target_of(&shell("Bash", "npm   test\n")), "npm test");
+    // The file to copy keeps the letter case the action wrote: on Linux `New.txt` and
+    // `new.txt` are two files. Where a variable or a `cd` came in between, the normal form.
+    let named = |a: Action| announced_changes(&a, &cfg("casual"), &ctx()).into_iter().map(|c| c.named.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let mut a = shell("Bash", "rm New.txt && echo x > /home/Me/Notes.md && rm Docs/* && rm ~/Old.txt");
+    a.cwd = Some("/home/Me/Proj".into());
+    assert_eq!(named(a), ["/home/Me/Proj/New.txt", "/home/Me/Notes.md", "/home/Me/Proj/Docs", "C:/Users/me/Old.txt"]);
+    assert_eq!(named(act(ActionKind::Write { paths: vec![format!(r"{PROJECT}\src\A.rs")] })), ["C:/Users/me/code/shop/src/A.rs"]);
+    assert_eq!(named(shell("Bash", "cd sub && rm A.txt")), ["c:/users/me/code/shop/sub/a.txt"]);
 }
 
 #[test]

@@ -331,7 +331,11 @@ pub fn validate(mut c: GuardConfig) -> Result<GuardConfig, String> {
 /// A file an action is about to change or delete, as far as the action says so itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Announced {
+    /// In the normal form the rules compare (lower case).
     pub path: PathBuf,
+    /// The same file with its name in the letter case the action wrote it: what to open on a
+    /// disk that tells case apart (Linux). The normal form when that cannot be said.
+    pub named: PathBuf,
     pub delete: bool,
 }
 
