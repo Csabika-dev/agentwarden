@@ -897,6 +897,9 @@ async fn after(app: &AppRef, d: &'static dyn Dialect, event: &str, payload: &Val
     // Only for what really ran: a failed call changed nothing an adviser should learn from.
     if !failed {
         advise::observed(app, &view_of(&g, &key), &seen, &output, scanned.as_ref());
+    } else {
+        // [decoy] the AI tool still shows a failed call's output to the model: a decoy key in it was read
+        crate::decoy::guard_failed_output(app, &view_of(&g, &key), &output);
     }
     answer(d.reply(event, payload, &outcome))
 }

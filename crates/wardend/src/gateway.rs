@@ -76,7 +76,8 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
 pub fn redact(v: &mut Value, found: &mut std::collections::BTreeMap<&'static str, u32>) {
     match v {
         Value::String(s) => {
-            let mut out = s.clone();
+            // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
+            let mut out = crate::decoy::hide_decoys(s);
             for (name, re) in secret_patterns() {
                 let n = re.find_iter(&out).count() as u32;
                 if n > 0 {

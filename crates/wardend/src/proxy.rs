@@ -477,6 +477,12 @@ where
         // on it come from the same peer.
         *authed = true;
     }
+    // [decoy] a decoy key in the request head or the start of its body, whatever its shape:
+    // refused before it is parsed or recorded (its address could carry the key)
+    if crate::decoy::sandbox_saw(app, sb, head.as_bytes(), crate::decoy::Seen::Proxy) || crate::decoy::sandbox_saw(app, sb, &leftover, crate::decoy::Seen::Proxy) {
+        respond(client, 403, "Forbidden", "Blocked by AgentWarden\n").await;
+        return None;
+    }
     let (t, headers) = match parsed {
         Ok(v) => v,
         Err(e) => {
@@ -514,13 +520,6 @@ where
     if crate::lockdown::holds(sb) {
         blocked("lockdown is on: network access is cut for every sandbox", None, Severity::Low);
         respond(client, 403, "Forbidden", "Blocked by AgentWarden: lockdown is on\n").await;
-        return None;
-    }
-
-    // [decoy] a decoy key in the request head or the start of its body: refused, and the
-    // request is not recorded here (its address could carry the key)
-    if crate::decoy::sandbox_saw(app, sb, head.as_bytes(), crate::decoy::Seen::Proxy) || crate::decoy::sandbox_saw(app, sb, &leftover, crate::decoy::Seen::Proxy) {
-        respond(client, 403, "Forbidden", "Blocked by AgentWarden\n").await;
         return None;
     }
 
