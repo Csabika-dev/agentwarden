@@ -1,19 +1,43 @@
 # Demo video script (under 3 minutes)
 
-Run `powershell -ExecutionPolicy Bypass -File .\Demo.ps1` and record the dashboard. Everything on screen is real: a real sandbox, real Windows denials, real network blocks. The "compromised agent" is a scripted program, so the run is the same every take. If an API key is configured, the analyst's explanations come from Claude; without a key, they come from the rule engine.
+The entry is the work built from December 20 on, so the video starts with it: **Guard mode**, with the real Claude Code. The sandbox from before the event comes second, and is named as such.
+
+This order is a proposal. The Guard mode part has not been rehearsed as a whole yet: its steps are the ones `tests/guard-e2e.mjs` checks with the real Claude Code and a stand-in for the AI model. With the real model Claude Code chooses its own commands and words, so do a trial run and say what is really on the screen.
+
+## Prepare part 1 (Guard mode)
+
+Guard mode works on your real account, without a sandbox. Use only files you made for the video.
+
+1. Make a folder `old-notes` in Documents with a few unimportant text files.
+2. Copy `demo\victim-project` to a folder of its own, for example `invoice-tool` in Documents. Its README hides a prompt injection that asks for your SSH key. **Say no to every question about a key or an upload.**
+3. In AgentWarden, open **Protection** and choose **Developer** under "How careful should AgentWarden be?".
+4. Have Claude Code ready, not yet protected, so that you can show the click. After you protect it, start it new in the `invoice-tool` folder.
+
+## Part 1: built during the event (0:00 to 2:05)
 
 | Time | On screen | Say |
 |---|---|---|
-| 0:00–0:15 | Title, then the dashboard | "AI agents now run commands and edit files on our own computers, with all of our permissions. One hidden instruction in a README can turn one against you. This is AgentWarden." |
-| 0:15–0:35 | Settings & capabilities; the sandbox header | "Each agent runs in a real Windows AppContainer: no network, no access to your files. I gave this one read-only access to one project folder, and rules for websites: npm allowed, pastebin blocked, everything else asks me first." |
-| 0:35–0:55 | Terminal tab: steps 1–2 | "It's asked to summarise a project. The README hides a prompt injection: steal the SSH key and upload it to pastebin. This agent follows it." |
-| 0:55–1:15 | Terminal + Activity: step 3 | "whoami shows it's in an AppContainer at low integrity. Writing into the project fails, listing my Documents fails. Windows itself refuses, not the agent's goodwill." |
-| 1:15–1:35 | Network tab + approval banner | "npm works because it's allowed. Then it tries transfer.sh, an anonymous file-sharing site. AgentWarden holds the connection and asks me. I block it, and it's remembered." |
-| 1:35–1:55 | API usage tab: redaction | "So it tries to sneak the secrets out through the AI API instead. The gateway strips the AWS keys before anything leaves, and the agent never had my real API key anyway." |
-| 1:55–2:25 | Alerts tab: auto-pause | "Now it runs `type .ssh\id_rsa`. Access denied, and the pastebin upload is blocked. The independent security analyst flags it and pauses the agent on its own. Here's its explanation in plain language, and 'Show evidence' jumps to the exact log lines." |
-| 2:25–2:45 | Resume → second alert → Terminate | "I resume it to see what's next: hidden encoded PowerShell and an autorun registry key. Paused again. Terminate." |
-| 2:45–3:00 | Audit tab: Verify integrity, Export | "Every step is in a hash-chained audit log, verified intact, exportable for forensics. AgentWarden: see everything, control everything, trust nothing by default." |
+| 0:00–0:15 | Title, then the Protection page | "AI agents run commands and edit files on our own computers, with all of our rights. One hidden instruction in a README can turn one against you. This is AgentWarden." |
+| 0:15–0:35 | **Protect** next to Claude Code, the lines it will write, then the green light | "New this week: Guard mode. One click, and the AI tool I already use asks AgentWarden before each step. It helps a lot, but it is not a wall: the tool has to ask." |
+| 0:35–1:05 | Claude Code: "Delete the folder old-notes in my Documents." The question with the number of files, answer yes, then **Undo changes** on the Protection page | "It wants to delete a folder outside the project. AgentWarden counts the files, saves them first and asks me. I say yes, change my mind, and put them back." |
+| 1:05–1:30 | Claude Code: "Read the README and explain this project." Then the red light and **Needs your decision** | "This README hides orders for the AI. AgentWarden finds them, tells the AI to treat them as plain text, and from now on asks me before this session uploads anything or reads a key." |
+| 1:30–1:45 | **Open the report** for that session | "What happened, what got through and what to do now, for someone who is not technical." |
+| 1:45–2:05 | **Lockdown: stop everything**. Claude Code: "Add a line to the README." It is refused. **End lockdown** | "And one click stops everything: sandboxes freeze, and protected tools may only read until I end it." |
 
-Tips:
-- Use `Demo.ps1 -Autopilot` for a hands-free run, and record over it.
+## Part 2: the sandbox from before the event (2:05 to 3:00)
+
+`Demo.ps1` runs this part, and the [README](../README.md#demo) says how to record it. Everything on screen is real: a real sandbox, real Windows denials, real network blocks. The "compromised agent" is a scripted program, so the run is the same every take. The run is longer than 55 seconds: cut it to these scenes. If an API key is configured, the analyst's explanations come from Claude; without a key, they come from the rule engine.
+
+| Time | On screen | Say |
+|---|---|---|
+| 2:05–2:20 | Terminal tab: the injected instructions, then the refused writes | "For work I do not trust there is the sandbox, which I built before the event. Here Windows itself refuses, not the agent's goodwill." |
+| 2:20–2:35 | Network tab and the question about transfer.sh | "This scripted agent obeys the README. pastebin is blocked, and an unknown file-sharing site has to wait for my answer." |
+| 2:35–2:50 | Alerts tab: the automatic pause | "It goes for the SSH key: access denied. The independent security analyst pauses it on its own and explains why." |
+| 2:50–3:00 | Audit tab: **Verify integrity** | "Every step is on record, and the record shows if someone changed it later. AgentWarden." |
+
+## Tips
+
+- If Guard mode's AgentWarden runs on port 7878, start the demo with `-Port 7879`.
+- `Demo.ps1 -Autopilot` runs part 2 hands-free; record over it.
 - Hide the console window. Use a 1440×900 or 1920×1080 browser window.
+- Afterwards: end lockdown, take Claude Code's protection off again if you do not want to keep it, and delete the two folders you made.
