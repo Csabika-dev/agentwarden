@@ -322,8 +322,8 @@ the AI provider and Ollama. How to start each one is at its top and on its featu
 ### What CI proves, and what not
 
 GitHub Actions builds everything and runs `cargo test --workspace` on Windows, Ubuntu 24.04 and macOS
-([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `4095ede`) all three passed: 1,112 tests on Windows,
-1,021 on Ubuntu, 1,049 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice, and
+([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `d332f84`) all three passed: 1,137 tests on Windows,
+1,046 on Ubuntu, 1,074 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice, and
 the macOS number includes one test that skipped itself (see below).
 
 **It proves**, with real sandboxes on Ubuntu and macOS, that a sandboxed shell cannot read outside its folders or

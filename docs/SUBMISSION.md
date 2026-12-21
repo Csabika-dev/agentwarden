@@ -47,7 +47,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set and no release with programs is published. (Dec 20)
 - [Linux sandbox](features/linux.md) (namespaces, seccomp, Landlock) and [macOS sandbox](features/macos.md) (Seatbelt), both without administrator rights. (Dec 21)
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
-- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `4095ede`) 1,112, 1,021 and 1,049 tests passed and none failed; one of the 1,049 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21)
+- Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `d332f84`) 1,137, 1,046 and 1,074 tests passed and none failed; one of the 1,074 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21)
 
 Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
 
