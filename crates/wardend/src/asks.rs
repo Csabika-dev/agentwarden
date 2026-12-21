@@ -54,6 +54,8 @@ pub struct Answer {
 
 struct Pending {
     spec: AskSpec,
+    /// [Guard mode] The opinions the question carries, `{source, key}` (see `ask_advised`).
+    advice: Vec<Value>,
     created: String,
     created_at: Instant,
     tx: Option<oneshot::Sender<(bool, bool)>>,
@@ -115,6 +117,15 @@ impl Drop for PendingGuard<'_> {
 
 /// Asks the user and waits for the answer (deny on timeout or cancellation).
 pub async fn ask(app: &AppRef, spec: AskSpec) -> Answer {
+    ask_advised(app, spec, vec![]).await
+}
+
+/// [Guard mode] `ask`, and the card also lists which advisers' opinions (`source`, `key`)
+/// the question carries, so the dashboard can offer what fits one (the supply chain part's
+/// "not trusted" mark: "Trust this project again"). Only fixed words from AgentWarden's own
+/// parts, never text from a tool.
+pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, String)>) -> Answer {
+    let advice: Vec<Value> = advice.into_iter().take(16).map(|(source, key)| json!({ "source": source, "key": key })).collect();
     // [feature D] Security test-lab sandboxes never show an approval card: denied at once.
     if crate::testlab::is_lab(&spec.sandbox_id) {
         crate::testlab::record_auto_denied_ask(app, &spec.sandbox_id, &spec.kind, &spec.resource, &spec.title);
@@ -137,7 +148,7 @@ pub async fn ask(app: &AppRef, spec: AskSpec) -> Answer {
                 .details(json!({ "kind": spec.kind, "pending": open, "limit": MAX_PENDING_PER_SANDBOX, "message": "too many requests are waiting for approval; this one was denied" })));
             return Answer { allow: false, remember: false, by_user: false };
         }
-        g.insert(id.clone(), Pending { spec: spec.clone(), created: warden_core::now_rfc3339(), created_at: Instant::now(), tx: Some(tx) });
+        g.insert(id.clone(), Pending { spec: spec.clone(), advice, created: warden_core::now_rfc3339(), created_at: Instant::now(), tx: Some(tx) });
     }
     let mut guard = PendingGuard { app, id: id.clone(), spec: &spec, armed: true };
     app.record(Draft::new("approval", "approval.requested", "daemon").sandbox(&spec.sandbox_id).resource(spec.resource.clone()).result("pending").severity(Severity::Medium)
@@ -159,13 +170,13 @@ pub async fn ask(app: &AppRef, spec: AskSpec) -> Answer {
 }
 
 /// Open asks, in the same shape as network approvals plus `title`, `detail`,
-/// `kind_label` and `can_remember`.
+/// `kind_label`, `can_remember` and `advice` (`[{source, key}]`, empty but for Guard mode).
 pub fn list() -> Vec<Value> {
     let g = store().lock().unwrap();
     g.iter()
         .map(|(id, p)| json!({
             "id": id, "sandbox_id": p.spec.sandbox_id, "kind": p.spec.kind, "title": p.spec.title,
-            "detail": clip(&p.spec.detail, 4000), "kind_label": p.spec.kind_label, "can_remember": p.spec.can_remember,
+            "detail": clip(&p.spec.detail, 4000), "kind_label": p.spec.kind_label, "can_remember": p.spec.can_remember, "advice": p.advice,
             "created": p.created, "expires_in_s": p.spec.timeout.saturating_sub(p.created_at.elapsed()).as_secs(),
         }))
         .collect()
@@ -238,6 +249,26 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_guard_question_lists_the_advice_it_carries() {
+        let app = testutil::app("asks-advice");
+        let sid = "guard:advicekey1";
+        let a2 = app.clone();
+        let t = tokio::spawn(async move { ask_advised(&a2, spec(sid), vec![("chain".into(), "untrusted:upload".into())]).await });
+        let id = wait_for_card(sid).await;
+        assert_eq!(open_for(sid)[0]["advice"], json!([{ "source": "chain", "key": "untrusted:upload" }]));
+        assert!(decide(&app, &id, false, false));
+        assert!(!t.await.unwrap().allow);
+        // A question without opinions says so with an empty list.
+        testutil::sandbox(&app, "askadv2", Default::default());
+        let a3 = app.clone();
+        let t = tokio::spawn(async move { ask(&a3, spec("askadv2")).await });
+        let id = wait_for_card("askadv2").await;
+        assert_eq!(open_for("askadv2")[0]["advice"], json!([]));
+        assert!(decide(&app, &id, false, false));
+        t.await.unwrap();
     }
 
     #[tokio::test]
