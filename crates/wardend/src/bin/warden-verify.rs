@@ -4,11 +4,13 @@
 //!
 //! It needs no running AgentWarden, no settings and no network, reads the one file it is given
 //! and writes nothing. Change one character in a copy of the file, run it again, and it names
-//! the record. Exit code: 0 nothing wrong found, 1 changed or not complete, 2 not a record.
+//! the record. Exit code: 0 nothing wrong found, 1 changed or not complete, 2 not a record, 3
+//! nothing wrong found, but the file cannot tell whether records are missing (one sandbox's
+//! records, or a file without an export's first line).
 //! What it can and cannot show: `warden_core::auditcheck::check_file`.
 use warden_core::auditcheck::{check_file, FileResult};
 
-const USAGE: &str = "usage: warden-verify <exported file>\n\nChecks a record exported from AgentWarden (\"Export forensic log\"): whether every entry still\nmatches its own fingerprint and follows the one before it. Reads the file, changes nothing.";
+const USAGE: &str = "usage: warden-verify <exported file>\n\nChecks a record exported from AgentWarden (\"Export forensic log\"): whether every entry still\nmatches its own fingerprint and follows the one before it. Reads the file, changes nothing.\n\nExit code: 0 nothing wrong found, 1 changed or not complete, 2 not a record,\n3 nothing wrong found, but the file cannot tell whether records are missing.";
 
 /// Dragging a file onto the program opens a window of its own, which would close before
 /// anyone could read the answer. Started from a terminal, or by another program, it just ends.
@@ -38,6 +40,7 @@ fn main() {
                 FileResult::Fits => 0,
                 FileResult::Broken => 1,
                 FileResult::NotARecord => 2,
+                FileResult::FitsInPart => 3,
             }
         }
         _ => {

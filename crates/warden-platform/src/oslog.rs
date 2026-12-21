@@ -24,11 +24,50 @@ pub struct Read {
     pub lines: Vec<Line>,
     /// A plain sentence when not everything was read.
     pub limit: Option<String>,
+    /// It stopped early for a reason that AgentWarden's own lines do not give: older ones may
+    /// be hidden behind lines that something else wrote.
+    pub crowded: bool,
 }
 
-/// Lines read at most: the newest ones. AgentWarden writes one at every start and stop, and at
-/// most one every ten minutes or 1,000 records in between.
-pub const MAX_LINES: usize = 20_000;
+/// Lines looked at, at most: the newest ones. AgentWarden writes one at every start and stop,
+/// and at most one every ten minutes or 1,000 records in between, so this is years of them.
+/// Any program can write lines that look like AgentWarden's: those that are no fingerprint are
+/// dropped, and when there are more than this, the reader says so (`Read::crowded`).
+pub const MAX_LINES: usize = 200_000;
+
+/// Takes lines one by one, newest first, and keeps those the caller can use.
+pub struct Sieve<'a> {
+    keep: &'a dyn Fn(&str) -> bool,
+    looked: usize,
+    pub read: Read,
+}
+
+impl<'a> Sieve<'a> {
+    pub fn new(keep: &'a dyn Fn(&str) -> bool) -> Self {
+        Self { keep, looked: 0, read: Read::default() }
+    }
+    /// `false`: this line and older ones are not looked at any more.
+    pub fn take(&mut self, l: Line) -> bool {
+        if self.looked >= MAX_LINES {
+            if !self.read.crowded {
+                self.read.crowded = true;
+                self.read.limit = Some(format!("There are more than {},000 lines in AgentWarden's name in {}, far more than it writes itself, so only the newest were read.", MAX_LINES / 1000, name()));
+            }
+            return false;
+        }
+        self.looked += 1;
+        if (self.keep)(&l.text) {
+            self.read.lines.push(l);
+        }
+        true
+    }
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn out_of_time(&mut self) {
+        self.read.crowded = true;
+        self.read.limit = Some(format!("Reading {} took longer than {} seconds, so not all of its lines were read.", name(), TIME_LIMIT.as_secs()));
+    }
+}
+
 pub const TIME_LIMIT: Duration = Duration::from_secs(45);
 
 /// What the system's log is called in a sentence.
@@ -54,18 +93,20 @@ pub fn empty_hint() -> Option<&'static str> {
 }
 
 /// AgentWarden's informational lines that begin with `prefix` (plain text: letters, digits,
-/// spaces, brackets). Blocks; call it on a thread of its own.
-pub fn read(prefix: &str) -> Result<Read, String> {
+/// spaces, brackets) and that `keep` can use. Blocks; call it on a thread of its own.
+pub fn read(prefix: &str, keep: &dyn Fn(&str) -> bool) -> Result<Read, String> {
     let until = Instant::now() + TIME_LIMIT;
+    let wanted = |t: &str| t.starts_with(prefix) && keep(t);
+    let sieve = Sieve::new(&wanted);
     #[cfg(windows)]
-    let r = win::read(prefix, until);
+    let r = win::read(sieve, until);
     #[cfg(target_os = "linux")]
-    let r = journal(prefix, until);
+    let r = journal(sieve, prefix, until);
     #[cfg(target_os = "macos")]
-    let r = unified(prefix, until);
+    let r = unified(sieve, prefix, until);
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let r = {
-        let _ = (prefix, until);
+        let _ = (sieve, until);
         Err("AgentWarden writes to no system log on this system".to_string())
     };
     r
@@ -115,6 +156,10 @@ fn unified_time(s: &str) -> Option<i64> {
 
 // ---------------------------------------------------------------- Linux and macOS
 
+/// Bytes of output that are kept: enough for `MAX_LINES` lines as `journalctl` prints them.
+#[cfg(unix)]
+const OUTPUT: u64 = 192 << 20;
+
 /// Runs a program of the system (full path) and returns what it printed. It is stopped when
 /// the time is up; `Ok(None)` then.
 #[cfg(unix)]
@@ -140,7 +185,7 @@ fn run(exe: &str, args: &[&str], until: Instant) -> Result<Option<(bool, String,
             b
         })
     }
-    let out = drain(child.stdout.take().expect("piped"), 64 << 20);
+    let out = drain(child.stdout.take().expect("piped"), OUTPUT);
     let err = drain(child.stderr.take().expect("piped"), 64 << 10);
     let status = loop {
         match child.try_wait() {
@@ -159,7 +204,7 @@ fn run(exe: &str, args: &[&str], until: Instant) -> Result<Option<(bool, String,
 }
 
 #[cfg(target_os = "linux")]
-fn journal(prefix: &str, until: Instant) -> Result<Read, String> {
+fn journal(mut sieve: Sieve, prefix: &str, until: Instant) -> Result<Read, String> {
     if !crate::linux::journald::available() {
         return Err("this system has no systemd journal".into());
     }
@@ -169,10 +214,12 @@ fn journal(prefix: &str, until: Instant) -> Result<Read, String> {
     // SAFETY: getuid takes nothing and cannot fail. The journal adds _UID itself, so another
     // user's lines are left out.
     let uid = format!("_UID={}", unsafe { libc::getuid() });
-    let n = MAX_LINES.to_string();
+    // One more than is looked at, to know that there are more.
+    let n = (MAX_LINES + 1).to_string();
     let args = ["--no-pager", "-o", "json", "--output-fields=MESSAGE", "-t", "agentwarden", "-p", "6..6", "-r", "-n", &n, &uid];
     let Some((ok, out, err)) = run(exe, &args, until)? else {
-        return Err(format!("reading it took longer than {} seconds", TIME_LIMIT.as_secs()));
+        sieve.out_of_time();
+        return Ok(sieve.read);
     };
     let lines = parse_journal(&out, prefix);
     if lines.is_empty() && (err.contains("insufficient permissions") || err.contains("Permission denied")) {
@@ -185,14 +232,22 @@ fn journal(prefix: &str, until: Instant) -> Result<Read, String> {
             return Err(format!("journalctl failed ({})", why.chars().take(160).collect::<String>()));
         }
     }
-    let limit = (lines.len() >= MAX_LINES).then(|| format!("Only the newest {MAX_LINES} lines of the system journal were read."));
-    Ok(Read { lines, limit })
+    if out.len() as u64 >= OUTPUT {
+        sieve.read.crowded = true;
+        sieve.read.limit = Some("The system journal holds far more text in AgentWarden's name than it writes itself, so only the newest was read.".into());
+    }
+    for l in lines {
+        if !sieve.take(l) {
+            break;
+        }
+    }
+    Ok(sieve.read)
 }
 
 /// `log show` reads the whole period from disk, however tight the predicate, so it is asked for
 /// a day first and for longer while there is time.
 #[cfg(target_os = "macos")]
-fn unified(prefix: &str, until: Instant) -> Result<Read, String> {
+fn unified(mut sieve: Sieve, prefix: &str, until: Instant) -> Result<Read, String> {
     let predicate = format!("process == \"wardend\" AND eventMessage BEGINSWITH \"{prefix}\"");
     let mut best: Option<(u32, Vec<Line>)> = None;
     for days in [1u32, 7, 30] {
@@ -205,22 +260,28 @@ fn unified(prefix: &str, until: Instant) -> Result<Read, String> {
             _ => break, // out of time: what the shorter period gave stands
         }
     }
-    let (days, mut lines) = best.ok_or_else(|| format!("reading it took longer than {} seconds", TIME_LIMIT.as_secs()))?;
-    let skip = lines.len().saturating_sub(MAX_LINES);
-    lines.drain(..skip);
-    let limit = if days < 30 {
-        format!("Reading the macOS log takes long, so only the last {} looked at.", if days == 1 { "day was".to_string() } else { format!("{days} days were") })
-    } else {
-        "Only the last 30 days of the macOS log were looked at.".into()
-    };
-    Ok(Read { limit: (!lines.is_empty()).then_some(limit), lines })
+    let (days, lines) = best.ok_or_else(|| format!("reading it took longer than {} seconds", TIME_LIMIT.as_secs()))?;
+    if !lines.is_empty() {
+        sieve.read.limit = Some(if days < 30 {
+            format!("Reading the macOS log takes long, so only the last {} looked at.", if days == 1 { "day was".to_string() } else { format!("{days} days were") })
+        } else {
+            "Only the last 30 days of the macOS log were looked at.".into()
+        });
+    }
+    // `log show` prints the oldest first.
+    for l in lines.into_iter().rev() {
+        if !sieve.take(l) {
+            break;
+        }
+    }
+    Ok(sieve.read)
 }
 
 // ---------------------------------------------------------------- Windows
 
 #[cfg(windows)]
 mod win {
-    use super::{Line, Read, MAX_LINES};
+    use super::{Line, Read, Sieve};
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT};
     use windows_sys::Win32::System::EventLog::*;
@@ -251,7 +312,7 @@ mod win {
         }
     }
 
-    pub fn read(prefix: &str, until: Instant) -> Result<Read, String> {
+    pub fn read(mut sieve: Sieve, until: Instant) -> Result<Read, String> {
         // Level 4: information. AgentWarden's warnings and alarms are other lines.
         let (channel, query) = (wide("Application"), wide("*[System[Provider[@Name='AgentWarden'] and (EventID=1000) and (Level=4)]]"));
         let paths = [wide("Event/System/TimeCreated/@SystemTime"), wide("Event/EventData/Data")];
@@ -259,12 +320,12 @@ mod win {
         // SAFETY: zero-terminated strings that outlive the calls; the handles are checked.
         let context = open(unsafe { EvtCreateRenderContext(2, ptrs.as_ptr(), EvtRenderContextValues as u32) }, |h| h)?;
         let result = open(unsafe { EvtQuery(0 as EVT_HANDLE, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) }, |h| h)?;
-        let mut out = Read::default();
         let mut buf: Vec<u64> = vec![0; 1024]; // u64: the values in it need 8-byte alignment
         let mut got = [0 as EVT_HANDLE; 64];
-        loop {
+        let mut more = true;
+        while more {
             if Instant::now() >= until {
-                out.limit = Some("Reading the Windows event log took long, so only its newest lines were looked at.".into());
+                sieve.out_of_time();
                 break;
             }
             let mut n = 0u32;
@@ -273,24 +334,19 @@ mod win {
                 match unsafe { GetLastError() } {
                     ERROR_NO_MORE_ITEMS => break,
                     ERROR_TIMEOUT => continue,
-                    _ if out.lines.is_empty() => return Err(why()),
+                    _ if sieve.read.lines.is_empty() => return Err(why()),
                     _ => {
-                        out.limit = Some(format!("The Windows event log could not be read to its end ({}).", why()));
+                        sieve.read.limit = Some(format!("The Windows event log could not be read to its end ({}).", why()));
                         break;
                     }
                 }
             }
             for h in got[..n as usize].iter().map(|h| Handle(*h)) {
-                if let Some(l) = render(&context, &h, &mut buf).filter(|l| l.text.starts_with(prefix)) {
-                    out.lines.push(l);
-                }
-            }
-            if out.lines.len() >= MAX_LINES {
-                out.limit = Some(format!("Only the newest {MAX_LINES} lines of the Windows event log were read."));
-                break;
+                // A line that cannot be read counts as one that was looked at.
+                more = more && sieve.take(render(&context, &h, &mut buf).unwrap_or(Line { at_us: 0, text: String::new() }));
             }
         }
-        Ok(out)
+        Ok(sieve.read)
     }
 
     fn render(context: &Handle, event: &Handle, buf: &mut Vec<u64>) -> Option<Line> {
@@ -366,15 +422,31 @@ mod tests {
         }
     }
 
+    /// Junk in AgentWarden's name takes no room from the lines that count, up to a limit that
+    /// is then said.
+    #[test]
+    fn junk_does_not_push_out_what_counts() {
+        let keep = |t: &str| t == "real";
+        let line = |t: &str| Line { at_us: 1, text: t.into() };
+        let mut s = Sieve::new(&keep);
+        for _ in 0..MAX_LINES - 1 {
+            assert!(s.take(line("junk")));
+        }
+        assert!(s.take(line("real")) && !s.read.crowded && s.read.limit.is_none());
+        assert!(!s.take(line("real")) && !s.take(line("real")));
+        assert_eq!((s.read.lines.len(), s.read.crowded), (1, true));
+        assert!(s.read.limit.unwrap().starts_with("There are more than 200,000 lines"));
+    }
+
     /// Reads the real log and writes nothing to it. Whether anything is there, or may be read,
     /// depends on the PC: what comes back must be AgentWarden's lines only, and in time.
     #[test]
     fn the_real_log_is_only_read() {
         let t = Instant::now();
-        match read(P) {
+        match read(P, &|_| true) {
             Ok(r) => {
                 println!("{} lines in {:?}, limit {:?}", r.lines.len(), t.elapsed(), r.limit);
-                assert!(r.lines.len() <= MAX_LINES + 64);
+                assert!(r.lines.len() <= MAX_LINES);
                 assert!(r.lines.iter().all(|l| l.text.starts_with(P) && l.at_us > 1_600_000_000_000_000), "{:?}", r.lines.first());
             }
             Err(why) => {

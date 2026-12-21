@@ -33,6 +33,10 @@ fn one_changed_character_is_named() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.starts_with("CHANGED: record #21 is not what AgentWarden wrote."), "{out}");
 
+    // Without the export's first line it cannot tell whether something is missing at the end.
+    let (code, out) = run(&[&path]);
+    assert!(code == Some(3) && out.starts_with("INTACT: all 30 records fit together"), "{out}");
+
     let (code, out) = run(&[&dir.join("nothing here")]);
     assert_eq!(code, Some(2), "{out}");
     let (code, out) = run(&[]);

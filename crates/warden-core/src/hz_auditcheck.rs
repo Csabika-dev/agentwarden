@@ -4,7 +4,7 @@
 //! - `auditcheck.checked`      details {sentence, state, records, fingerprints_matched, known, ...}
 //! - `auditcheck.mismatch`     critical; the same details
 //! - `auditcheck.known`        the person said that they know about a mismatch; {sentence}
-//! - `auditcheck.earlier_gone` an earlier record of the folder is gone; {sentence}
+//! - `auditcheck.unclear`      a harmless explanation cannot be told from the other one; the same details
 //!
 //! `sentence` is written by `crate::auditcheck` when the check ends: it holds dates as the PC
 //! showed them then, and nothing that came from an agent.
@@ -25,7 +25,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "auditcheck.checked" => format!("AgentWarden checked its activity record. {said}"),
         "auditcheck.mismatch" => format!("Warning: the activity record is not what AgentWarden wrote. {said}"),
         "auditcheck.known" => format!("You said that you know about this: {said} It raises no alarm any more; another change will."),
-        "auditcheck.earlier_gone" => said,
+        "auditcheck.unclear" => format!("The activity record needs a look. {said}"),
         _ => return None,
     })
 }
@@ -36,7 +36,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
     }
     Some(match e.action.as_str() {
         "auditcheck.mismatch" => "danger",
-        "auditcheck.earlier_gone" => "warning",
+        "auditcheck.unclear" => "warning",
         "auditcheck.checked" if known(e) => "warning",
         "auditcheck.checked" if ds(e, "state").as_deref() == Some("intact") => "ok",
         _ => "info",
@@ -65,6 +65,8 @@ mod tests {
         assert_eq!((sentence(&e).unwrap().ends_with("You said that you know about this."), tone(&e)), (true, Some("warning")));
         let e = ev("auditcheck.mismatch", serde_json::json!({ "sentence": "Record #1234 was changed after 5 December 14:02." }));
         assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not what AgentWarden wrote. Record #1234 was changed after 5 December 14:02.", Some("danger")));
+        let e = ev("auditcheck.unclear", serde_json::json!({ "sentence": "An earlier record is gone." }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("The activity record needs a look. An earlier record is gone.", Some("warning")));
         assert!(sentence(&ev("auditcheck.known", serde_json::json!({ "sentence": "X." }))).unwrap().contains("another change will"));
         assert!(sentence(&ev("auditcheck.other", serde_json::json!({}))).is_none());
     }

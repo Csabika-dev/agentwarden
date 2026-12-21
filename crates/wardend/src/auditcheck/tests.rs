@@ -22,7 +22,16 @@ impl Source for StandIn {
         if self.refuse.load(Ordering::SeqCst) {
             return Err("this account may not read it".into());
         }
-        Ok(Found { anchors: self.lines.lock().unwrap().iter().filter_map(|(l, t)| core::parse_anchor(l, *t)).collect(), limit: None })
+        // Newest first, through the same sieve as the real one.
+        let keep = |l: &str| core::parse_anchor(l, Utc::now()).is_some();
+        let mut sieve = warden_platform::oslog::Sieve::new(&keep);
+        for (text, t) in self.lines.lock().unwrap().iter().rev() {
+            if !sieve.take(warden_platform::oslog::Line { at_us: t.timestamp_micros(), text: text.clone() }) {
+                break;
+            }
+        }
+        let anchors = sieve.read.lines.iter().filter_map(|l| core::parse_anchor(&l.text, DateTime::from_timestamp_micros(l.at_us)?)).collect();
+        Ok(Found { anchors, limit: sieve.read.limit, crowded: sieve.read.crowded })
     }
 }
 
@@ -93,8 +102,13 @@ fn forge(path: &Path, change: impl Fn(&mut Event), keep: usize) {
 }
 
 fn started(app: &AppRef, log: &StandIn) -> Value {
+    started_as(app, log, &app.data)
+}
+
+/// `given`: the data folder as it was named on the command line.
+fn started_as(app: &AppRef, log: &StandIn, given: &Path) -> Value {
     *part(app).source.write().unwrap() = Arc::new(log.clone());
-    start(app);
+    start(app, given);
     wait(app)
 }
 
@@ -143,7 +157,7 @@ async fn an_untouched_record_is_intact_and_calm() {
     let gate = log.gate.clone();
     let hold = gate.lock().unwrap();
     *part(&app).source.write().unwrap() = Arc::new(log.clone());
-    start(&app);
+    start(&app, &data);
     let v = view(&app);
     assert_eq!((v["phase"].as_str(), v["verdict"].is_null()), (Some("checking"), true));
     drop(hold);
@@ -198,13 +212,21 @@ async fn a_forged_record_is_a_critical_event_and_a_red_light() {
     let app = restart(app, &log);
     let v = started(&app, &log);
     assert_eq!((v["known"].as_bool(), v["verdict"]["state"].as_str(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(true), Some("mismatch"), 2, "green"));
+    assert_eq!((events(&app, "auditcheck.checked")[0].severity, v["verdict"]["known"].is_string()), (Severity::Medium, true), "still said at every start, and when the person said so");
+    // Without the fingerprint of the answer it is only a line in a file: the alarm is back.
+    let all_lines = log.lines.lock().unwrap().clone();
+    log.lines.lock().unwrap().retain(|(l, _)| !l.contains("(known)"));
+    let app = restart(app, &log);
+    let v = started(&app, &log);
+    assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(false), 3, "red"));
+    *log.lines.lock().unwrap() = all_lines;
 
     // Another change is another finding, whatever the person knew before.
     drop(app);
     change(5, "harmless too");
     let app = open(&data, &log);
     let v = started(&app, &log);
-    assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(false), 3, "red"), "{v}");
+    assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(false), 4, "red"), "{v}");
     done(app);
 }
 
@@ -262,13 +284,18 @@ async fn a_deleted_record_with_and_without_the_rest_of_the_folder() {
     assert_eq!((v["verdict"]["state"].as_str(), v["verdict"]["kind"].as_str()), (Some("mismatch"), Some("started_over")), "{v}");
     assert_eq!(light(&app).await.0, "red");
     done(app);
-    // As after removing AgentWarden together with its data: said once, no alarm.
+    // As after removing AgentWarden together with its data: no alarm, but the person has to say
+    // that it was them, because only the files' times tell it from the other case.
     let (app, log, v) = gone("ac-fresh", false);
-    assert_eq!((v["verdict"]["state"].as_str(), v["verdict"]["earlier_gone"].as_bool()), (Some("new"), Some(true)), "{v}");
-    assert_eq!((events(&app, "auditcheck.earlier_gone").len(), light(&app).await.0.as_str()), (1, "green"));
+    assert_eq!(state(&v), ("unclear", "started_over"), "{v}");
+    assert_eq!((events(&app, "auditcheck.unclear").len(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (1, 0, "yellow"));
+    let (st, k) = call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    assert_eq!((st, k["known"].as_bool(), light(&app).await.0.as_str()), (StatusCode::OK, Some(true), "green"));
+    // From then on it is a note.
     let app = restart(app, &log);
-    started(&app, &log);
-    assert_eq!(events(&app, "auditcheck.earlier_gone").len(), 1);
+    let v = started(&app, &log);
+    assert_eq!((state(&v).0, events(&app, "auditcheck.unclear").len(), light(&app).await.0.as_str()), ("intact", 1, "green"), "{v}");
+    assert!(v["verdict"]["notes"].to_string().contains("that you know about this"), "{v}");
     done(app);
 }
 
@@ -287,5 +314,204 @@ async fn try_it_and_who_may_do_what() {
     for (m, uri, want) in [("GET", "/api/auditcheck", StatusCode::OK), ("POST", "/api/auditcheck/check", StatusCode::FORBIDDEN), ("POST", "/api/auditcheck/known", StatusCode::FORBIDDEN)] {
         assert_eq!(call_as(&app, &analyst, m, uri, Some(json!({ "key": "x" }))).await.0, want, "{m} {uri}");
     }
+    done(app);
+}
+
+// ---------------------------------------------------------------- what a forger may try
+
+fn record_of(data: &Path) -> PathBuf {
+    data.join("audit").join("audit.jsonl")
+}
+
+fn state(v: &Value) -> (&str, &str) {
+    (v["verdict"]["state"].as_str().unwrap_or(""), v["verdict"]["kind"].as_str().unwrap_or(""))
+}
+
+/// "Mark as seen" once, long ago, must not swallow what happens to a shorter record later.
+#[tokio::test]
+async fn seen_once_does_not_hide_a_record_that_became_shorter() {
+    for (tag, keep) in [("ac-seen-cut", 50usize), ("ac-seen-gone", 0)] {
+        let (data, log) = earlier_run(tag, 200, 120);
+        let app = open(&data, &log);
+        started(&app, &log);
+        call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+        drop(app);
+        if keep > 0 {
+            forge(&record_of(&data), |_| {}, keep);
+        } else {
+            std::fs::remove_dir_all(data.join("audit")).unwrap();
+            let old = data.join("guard").join("state.json");
+            std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600)).unwrap();
+        }
+        let app = open(&data, &log);
+        app.record(Draft::new("control", "daemon.start", "daemon"));
+        let v = started(&app, &log);
+        assert_eq!(state(&v).0, "mismatch", "{v}");
+        assert_eq!((events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (1, "red"), "{tag}");
+        // Looking ends it for this run, and only for this finding.
+        call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+        assert_eq!(light(&app).await.0, "green");
+        done(app);
+    }
+}
+
+/// Nothing in the data folder alone can say that the person knows.
+#[tokio::test]
+async fn a_forged_yes_does_not_silence_the_alarm() {
+    let (data, log) = earlier_run("ac-forged-yes", 35, 5);
+    let path = record_of(&data);
+    forge(&path, |e| if e.seq == 15 { e.resource = Some("harmless".into()) }, usize::MAX);
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let real = log.lines.lock().unwrap().clone();
+    let app = open(&data, &log);
+    let key = started(&app, &log)["verdict"]["key"].as_str().unwrap().to_string();
+    drop(app);
+
+    // A small file that says so.
+    let put_back = |extra: bool| {
+        std::fs::write(&path, &kept).unwrap();
+        if extra {
+            let mut e = lines(&path).last().unwrap().clone();
+            (e.seq, e.category, e.action, e.source) = (36, "auditcheck".into(), "auditcheck.known".into(), "user".into());
+            e.details = json!({ "sentence": "x", "key": key });
+            std::fs::write(&path, kept.clone() + &serde_json::to_string(&e).unwrap() + "\n").unwrap();
+        }
+        forge(&path, |_| {}, usize::MAX);
+        *log.lines.lock().unwrap() = real.clone();
+    };
+    put_back(false);
+    std::fs::create_dir_all(data.join("auditcheck")).unwrap();
+    std::fs::write(data.join("auditcheck").join("state.json"), json!({ "known": { "key": key, "at": "2026-12-20T10:00:00Z" } }).to_string()).unwrap();
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(false), 1, "red"), "{v}");
+    drop(app);
+
+    // The answer itself, written into the record. A later start writes a fingerprint that
+    // covers it: that does not make it the person's either.
+    put_back(true);
+    for n in 1..=2 {
+        let app = open(&data, &log);
+        let v = started(&app, &log);
+        assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some(false), n, "red"), "{v}");
+        drop(app);
+    }
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// The same folder behind a link: another real path, and so another name.
+#[tokio::test]
+async fn a_folder_moved_behind_a_link_is_still_the_same_record() {
+    let (data, log) = earlier_run("ac-link", 35, 5);
+    let moved = data.with_file_name(format!("{}-x", data.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&moved);
+    forge(&record_of(&data), |e| if e.seq == 15 { e.resource = Some("harmless".into()) }, usize::MAX);
+    std::fs::rename(&data, &moved).unwrap();
+    // Started with the same --data as before.
+    let app = open(&moved, &log);
+    let v = started_as(&app, &log, &data);
+    assert_eq!(state(&v), ("mismatch", "rewritten"), "{v}");
+    assert_eq!(light(&app).await.0, "red");
+    drop(app);
+    // Started with the new path: the record alone cannot tell a moved folder from a copy.
+    log.lines.lock().unwrap().truncate(3);
+    let app = open(&moved, &log);
+    let v = started(&app, &log);
+    assert_eq!(state(&v), ("unclear", "other_name"), "{v}");
+    let (l, why) = light(&app).await;
+    assert_eq!((l.as_str(), events(&app, "auditcheck.unclear").len()), ("yellow", 1), "{why}");
+    done(app);
+}
+
+/// Lines that only look like fingerprints do not push the real ones out.
+#[tokio::test]
+async fn a_flood_of_lines_hides_nothing_quietly() {
+    let (data, log) = earlier_run("ac-flood", 35, 5);
+    forge(&record_of(&data), |e| if e.seq == 15 { e.resource = Some("harmless".into()) }, usize::MAX);
+    let junk = |n: usize| {
+        let t = Utc::now();
+        log.lines.lock().unwrap().extend((0..n).map(|_| ("AgentWarden audit anchor (x".to_string(), t)));
+    };
+    junk(20_000);
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!((state(&v), light(&app).await.0.as_str()), (("mismatch", "rewritten"), "red"), "{v}");
+    drop(app);
+    // More than is ever looked at: then it says that it does not know.
+    junk(warden_platform::oslog::MAX_LINES);
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!((state(&v), light(&app).await.0.as_str(), events(&app, "auditcheck.unclear").len()), (("unclear", "crowded"), "yellow", 1), "{v}");
+    assert_eq!(events(&app, "auditcheck.unclear")[0].severity, Severity::Medium);
+    done(app);
+}
+
+/// Every time in the record set to now, and every file touched.
+#[tokio::test]
+async fn times_that_say_everything_is_new_do_not_make_it_intact() {
+    let (data, log) = earlier_run("ac-times", 35, 120);
+    let now = Utc::now().to_rfc3339();
+    forge(&record_of(&data), |e| { e.ts = now.clone(); if e.seq == 15 { e.resource = Some("harmless".into()) } }, usize::MAX);
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!(state(&v), ("unclear", "started_over"), "{v}");
+    let said = v["verdict"]["sentence"].as_str().unwrap();
+    assert!(said.contains("up to #30") && said.contains("removed together with its data") && said.contains("somebody"), "{said}");
+    let (l, why) = light(&app).await;
+    assert!(l == "yellow" && why.contains(said), "{l} {why}");
+    done(app);
+}
+
+/// Not being able to look is not the same as nothing being there.
+#[tokio::test]
+async fn a_new_record_and_a_log_that_cannot_be_read() {
+    for (tag, old) in [("ac-blind-gone", true), ("ac-blind-first", false)] {
+        let (data, log) = earlier_run(tag, 30, 180);
+        log.refuse.store(true, Ordering::SeqCst);
+        std::fs::remove_dir_all(data.join("audit")).unwrap();
+        std::fs::write(data.join("guard.json"), "{}").unwrap();
+        if old {
+            std::fs::File::options().write(true).open(data.join("guard.json")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600)).unwrap();
+        }
+        let app = open(&data, &log);
+        app.record(Draft::new("control", "daemon.start", "daemon"));
+        let v = started(&app, &log);
+        let said = v["verdict"]["sentence"].as_str().unwrap();
+        assert!(!said.contains("no older fingerprint") && said.contains("this account may not read it"), "{said}");
+        assert_eq!(state(&v), if old { ("unclear", "started_over") } else { ("unconfirmed", "") }, "{v}");
+        assert_eq!((light(&app).await.0.as_str(), said.contains("older than the record")), if old { ("yellow", true) } else { ("green", false) });
+        done(app);
+    }
+}
+
+/// AgentWarden's own entries after a gap are no second change.
+#[tokio::test]
+async fn one_change_while_running_is_one_alarm() {
+    let (data, log) = earlier_run("ac-live", 32, 5);
+    let app = open(&data, &log);
+    for i in 0..3 {
+        app.record(Draft::new("process", "process.start", "test").resource(format!("later-{i}.")));
+    }
+    app.audit.anchor_now("periodic");
+    started(&app, &log);
+    let path = record_of(&data);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let n = text.lines().count();
+    std::fs::write(&path, text.lines().take(n - 2).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
+    let v = wait(&app);
+    assert_eq!(state(&v), ("mismatch", "cut"), "{v}");
+    let (st, _) = call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    assert_eq!((st, light(&app).await.0.as_str()), (StatusCode::OK, "green"));
+    for _ in 0..2 {
+        app.record(Draft::new("process", "process.start", "test").resource("more."));
+        call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
+        let v = wait(&app);
+        assert_eq!((v["verdict"]["state"].as_str(), v["known"].as_bool(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (Some("mismatch"), Some(true), 1, "green"), "{v}");
+    }
+    // Also after a restart: the answer is in the record, and its fingerprint outside it.
+    let app = restart(app, &log);
+    let v = started(&app, &log);
+    assert_eq!((v["known"].as_bool(), events(&app, "auditcheck.mismatch").len()), (Some(true), 1), "{v}");
     done(app);
 }

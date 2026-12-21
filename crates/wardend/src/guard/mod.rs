@@ -120,6 +120,7 @@ pub fn start(app: &AppRef, port: u16) {
     store::set_started(&app.data);
     deletes::register();
     let g = store::of(app);
+    g.seen_within(app.audit.head().0);
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light.
     if let Err(e) = hook_program() {
