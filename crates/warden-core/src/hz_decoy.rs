@@ -70,8 +70,8 @@ pub fn tone(e: &Event) -> Option<&'static str> {
     }
     Some(match e.action.as_str() {
         "decoy.touched" => "danger",
-        "decoy.failed" => "warn",
-        _ if e.severity >= Severity::High => "warn",
+        "decoy.failed" => "warning",
+        _ if e.severity >= Severity::High => "warning",
         _ => "info",
     })
 }

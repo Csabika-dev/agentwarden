@@ -157,6 +157,21 @@ pub fn failed(app: &AppRef, part: &'static str) {
     store::of(app).failed(app, part);
 }
 
+/// Another part saw this session do what only a misled agent does (part Y: it reached for a
+/// decoy key). From now on it is asked about like a session that read hidden instructions,
+/// with `note` on its questions, until the person clears it. False for an unknown session.
+pub fn taint(app: &AppRef, key: &str, by: &str, note: &str) -> bool {
+    store::of(app)
+        .session(key, |s| {
+            s.tainted = true;
+            if !s.tainted_by.iter().any(|b| b == by) {
+                s.tainted_by.push(by.to_string());
+            }
+            s.memory_note = note.to_string();
+        })
+        .is_some()
+}
+
 /// Lockdown started: a pause ends, every yes the person gave in a Guard session is taken
 /// back, and the questions AgentWarden is asking for a tool are answered no.
 pub fn lockdown_began(app: &AppRef, why: &str) {
