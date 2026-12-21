@@ -21,7 +21,7 @@
 //!   AI's answer with its request.
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -140,22 +140,40 @@ fn record(app: &AppRef, e: &Entry) {
     app.record(Draft::new("guard", "guard.plan", "daemon").details(details));
 }
 
-/// The person sent a request. Makes the new plan and returns the line to show them once, or
-/// None when the message holds no task ("yes, go on": the plan already made still holds) or
-/// plans are not on in this daemon.
-pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<String> {
+/// What a message from the person did to its session's plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prompted {
+    /// The plan's line, to show the person once.
+    pub line: String,
+    /// A new task: the yeses given to the last task's plan questions no longer count.
+    pub new_task: bool,
+}
+
+/// The person sent a message. A new task gets a new plan; a message that goes on with the
+/// task ("also delete the old logs", or a reply that names no kind of work) adds what it
+/// names to the plan it has. None: the plan stays as it is ("yes, go on", "use blue and
+/// white"), or plans are not on in this daemon.
+pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompted> {
     let p = of(app)?;
-    let mut plan = core::plan_task(text)?;
-    let entry = {
+    let (entry, new_task) = {
         let mut st = p.lock().unwrap();
-        plan.n = st.get(key).map_or(0, |e| e.plan.n) + 1;
-        let e = Entry { key: key.to_string(), tool: tool.to_string(), plan, task: number_of(text) };
+        let prev = st.get(key).cloned();
+        let (plan, task, new_task) = match core::next(prev.as_ref().map(|e| &e.plan), text) {
+            core::Next::Keep => return None,
+            // The local AI's answer for the task's first request still fits it.
+            core::Next::Extend(plan) => (plan, prev.as_ref().map_or_else(|| number_of(text), |e| e.task), false),
+            core::Next::New(mut plan) => {
+                plan.n = prev.as_ref().map_or(0, |e| e.plan.n) + 1;
+                (plan, number_of(text), true)
+            }
+        };
+        let e = Entry { key: key.to_string(), tool: tool.to_string(), plan, task };
         st.put(e.clone());
-        e
+        (e, new_task)
     };
     record(app, &entry);
     save_later(&p);
-    Some(entry.plan.line(strict(app)))
+    Some(Prompted { line: entry.plan.line(strict(app)), new_task })
 }
 
 /// The local AI's answer for a request (`localai`): it may narrow the plan and propose needs,
@@ -282,23 +300,23 @@ fn words_of(c: Category) -> &'static str {
     core::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
 }
 
-/// Whether a file tool writes inside the session's folder (where edits are a plan's matter;
-/// elsewhere the fixed rules' "outside the project" decides).
-fn edits_project(a: &Action, s: &SessionView, fixed: &Assessment) -> bool {
-    let ActionKind::Write { paths } = &a.kind else { return false };
-    let Some(root) = s.project.as_ref().or(s.cwd.as_ref()) else { return false };
-    let norm = |p: &Path| {
-        let t = p.to_string_lossy().replace('\\', "/");
-        let t = t.trim_end_matches('/').to_string();
-        if cfg!(windows) { t.to_lowercase() } else { t }
-    };
-    let root = norm(root);
-    !paths.is_empty()
-        && !fixed.findings.iter().any(|f| f.category == Category::OutsideProject)
-        && paths.iter().all(|p| {
-            let p = norm(Path::new(p));
-            p == root || p.starts_with(&format!("{root}/"))
-        })
+/// Whether an action changes a file inside the session's folder, as the fixed rules see it
+/// (where edits are a plan's matter; elsewhere the rules' "outside the project" decides): a
+/// file tool's write, or a command's redirection, copy or in-place edit. The action is the
+/// one the rules judged, its folder and files already resolved as they are on disk (links,
+/// junctions, `subst` drives and short names), so the folder is compared in the same form.
+fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
+    if !matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) {
+        return false;
+    }
+    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let ctx = crate::guard::context(app, false, vec![]);
+    let mut a = a.clone();
+    // Without a folder of its own the action is in the session's, checked as a plain folder.
+    if a.cwd.is_none() {
+        a.cwd = s.project.clone();
+    }
+    a.cwd.is_some() && warden_core::guard::changes_in_project(&a, &cfg, &ctx)
 }
 
 impl Adviser for PlanAdviser {
@@ -325,7 +343,19 @@ impl Adviser for PlanAdviser {
             }
             outside.push(f);
         }
-        let edits = !plan.writes() && edits_project(a, s, fixed);
+        // Code sent to a server (`git push`, `gh repo create --push`): the fixed rules have
+        // no upload finding for it, but it is one for a plan.
+        let pushed = (!plan.allows(Category::Upload) && !fixed.findings.iter().any(|f| f.category == Category::Upload))
+            .then(|| match &a.kind {
+                ActionKind::Shell { command } => core::sends_away(command),
+                _ => None,
+            })
+            .flatten()
+            .map(|what| Finding { category: Category::Upload, severity: warden_core::event::Severity::Low, what: what.into(), target: warden_core::guard::target_of(a) });
+        if let Some(f) = &pushed {
+            outside.push(f);
+        }
+        let edits = !plan.writes() && edits_project(app, a, s);
         if outside.is_empty() && !edits {
             return None;
         }
@@ -352,13 +382,15 @@ impl Adviser for PlanAdviser {
             reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
         } else {
             let verb = if named.len() == 1 { "is" } else { "are" };
-            reason.push_str(&format!("{} {verb} not part of what you asked for in this task ({}).", capital(&named.join(" and ")), plan.kind_words()));
+            reason.push_str(&format!("{} {verb} not part of what you asked for in this task{}.", capital(&named.join(" and ")), plan.kind_note()));
             if in_plans.iter().any(|c| plan.proposes(*c)) {
                 reason.push_str(" The local AI thinks this task may need it; you decide.");
             }
         }
         if refuse {
-            reason.push_str(" Your Strict profile refuses steps outside the task: ask for it in your next request if it is needed.");
+            // The words to say are ones the planner adds to this task's plan (`core::next`).
+            let need = in_plans.first().and_then(|c| core::need_of(*c)).unwrap_or(EDITS);
+            reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", core::ask_for(need)));
         } else {
             reason.push_str(" A yes allows it for the rest of this task.");
         }
@@ -399,7 +431,7 @@ mod tests {
         let rm = assess(vec![found(Category::Delete, Severity::Low, "delete a file or folder in the project")], Rule::Allow);
         assert!(PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).is_none());
 
-        let line = prompt(&app, "k1", "claude-code", "Fix the failing test").unwrap();
+        let line = prompt(&app, "k1", "claude-code", "Fix the failing test").unwrap().line;
         assert!(line.starts_with("For this task: edit files in this project.") && line.contains("deleting"), "{line}");
         let a = PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).unwrap();
         assert_eq!((a.floor, a.key.as_str()), (Rule::Ask, "plan:delete"));
