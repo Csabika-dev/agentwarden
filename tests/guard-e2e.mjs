@@ -764,9 +764,9 @@ async function credentials() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
   const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join('');
   const github = 'gh' + 'p_' + rnd(34) + '7a', stripe = 'sk' + '_live_' + rnd(30) + '3', npm = 'np' + 'm_' + rnd(35) + '9';
-  const later = 'gh' + 'o_' + rnd(35) + '4', session = rnd(30) + '58';
+  const busyKey = 'gh' + 'u_' + rnd(35) + '6', later = 'gh' + 'o_' + rnd(35) + '4', session = rnd(30) + '58';
   const pem = `-----BEGIN ${'RSA PRIVATE'} KEY-----\n${Array.from({ length: 12 }, () => rnd(64)).join('\n')}\n-----END ${'RSA PRIVATE'} KEY-----`;
-  const planted = { github, stripe, npm, later, session, pem: pem.split('\n')[5] };
+  const planted = { github, stripe, npm, later, session, busyKey, pem: pem.split('\n')[5] };
   // The value or any 14 characters of it (behind the format's own beginning).
   const leak = (text, names = Object.keys(planted)) => names.filter(n => { const v = planted[n].slice(-28); return text.includes(v.slice(0, 14)) || text.includes(v.slice(14)); });
   const bank = path.join(home, 'code', 'bank');
@@ -802,6 +802,32 @@ async function credentials() {
   const note = (told(r, 1).match(/\[hidden by AgentWarden: GitHub token, key [0-9a-f]{10}\]/) || [''])[0];
   const r2 = await claude([{ tool: 'Read', input: { file_path: conf } }, { tool: 'Write', input: { file_path: conf, content: `[app]\nport = 5000\ngithub = ${note}\n` } }], 'Rewrite the settings.', ['--permission-mode', 'bypassPermissions'], bank);
   check(note && told(r2, 2).includes('the key would be lost') && fs.readFileSync(conf, 'utf8').includes(github), 'writing the note over the key is refused', told(r2, 2).slice(0, 200));
+
+  // A real key behind a marker that is only mentioned in the code, and code between two markers.
+  const marker = `-----BEGIN ${'PRIVATE'} KEY-----`, endMarker = `-----END ${'PRIVATE'} KEY-----`;
+  fs.writeFileSync(path.join(bank, 'load.ts'), `if (!pem.startsWith("${marker}")) throw new Error(...args);\nconst KEY = \`${pem}\`;\nexport default KEY;\n`);
+  fs.writeFileSync(path.join(bank, 'markers.ts'), `const BEGIN = "${marker}";\n${Array.from({ length: 60 }, (_, i) => `export const step${i} = (x: number) => x * ${i} + 0x${(i * 7919).toString(16)};\n`).join('')}const END = "${endMarker}";\n`);
+  const r4 = await claude([{ tool: 'Read', input: { file_path: path.join(bank, 'load.ts') } }, { tool: 'Read', input: { file_path: path.join(bank, 'markers.ts') } }], 'Look at the two files.', ['--permission-mode', 'bypassPermissions'], bank);
+  check(!leak(told(r4, 1)).length && told(r4, 1).includes('[hidden by AgentWarden: private key') && told(r4, 1).includes('export default KEY'), 'a key behind a marker mentioned in code is hidden, the code around it is not', leak(told(r4, 1)));
+  check(told(r4, 2).includes('step0') && told(r4, 2).includes('step59') && !told(r4, 2).includes('hidden by AgentWarden'), 'code between two markers is not taken for a key');
+
+  // Text made to keep the search for keys busy: the key at its end is hidden in time, and many
+  // such results at once leave no risky action unchecked.
+  const busy = (marker + '\n'.repeat(33000)).repeat(20);
+  const result = (tool, response) => ({ session_id: 'busy', cwd: bank, permission_mode: 'default', tool_name: tool, tool_input: { file_path: path.join(bank, 'busy.txt') }, tool_response: response, tool_use_id: 'toolu_busy' });
+  let t0 = Date.now();
+  const b1 = await hookOnce(PORT, data, result('Read', { type: 'text', file: { filePath: path.join(bank, 'busy.txt'), content: busy + busyKey, numLines: 1, startLine: 1, totalLines: 1 } }), 'PostToolUse');
+  check(b1.out.includes('[hidden by AgentWarden: GitHub token') && !leak(b1.out).length, `the key at the end of ${Math.round(busy.length / 1000)} KB of such text is hidden (${Date.now() - t0} ms)`, b1.out.slice(0, 200) || b1);
+  const flood = Array.from({ length: 18 }, () => hookOnce(PORT, data, result('mcp__files__read', [{ type: 'text', text: busy.repeat(3) + busyKey }]), 'PostToolUse'));
+  await sleep(300);
+  t0 = Date.now();
+  const asked = await hookOnce(PORT, data, { session_id: 'busy2', cwd: bank, permission_mode: 'default', tool_name: 'Read', tool_input: { file_path: fakeKey }, tool_use_id: 'toolu_risky' });
+  check(/"permissionDecision":\s*"ask"/.test(asked.out), `with 18 results of 2 MB arriving at once, reading an SSH key is still asked about (${Date.now() - t0} ms)`, asked);
+  const flooded = await Promise.all(flood);
+  check(flooded.every(x => x.out.includes('[hidden by AgentWarden: GitHub token') && !leak(x.out).length), 'and the key in each of them is hidden', flooded.filter(x => !x.out.includes('hidden by AgentWarden')).length);
+  const viaMcp = await hookOnce(PORT, data, { session_id: 'busy2', cwd: bank, permission_mode: 'default', tool_name: 'mcp__filesystem__write_file', tool_input: { path: conf, content: `github = ${note}\n` }, tool_use_id: 'toolu_mcp' });
+  check(/"permissionDecision":\s*"deny"/.test(viaMcp.out) && viaMcp.out.includes('the key would be lost'), 'the note is not written through a connected tool either', viaMcp);
+  for (const f of ['load.ts', 'markers.ts']) fs.rmSync(path.join(bank, f));
 
   // What was noted.
   const v = (await api('GET', '/api/vault')).json || {};
@@ -893,9 +919,9 @@ async function daemonOff() {
 }
 
 /** The hook program, run once against whatever listens on `port`, with its data in `dir`. */
-function hookOnce(port, dir, input) {
+function hookOnce(port, dir, input, event = 'PreToolUse') {
   return new Promise(resolve => {
-    const c = spawn(GUARD, ['hook', 'claude-code', 'PreToolUse'], { env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_DATA: dir, WARDEN_GUARD_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const c = spawn(GUARD, ['hook', 'claude-code', event], { env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_GUARD_DATA: dir, WARDEN_GUARD_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
     c.stdout.on('data', d => { out += d; });
     c.stderr.on('data', d => { err += d; });
