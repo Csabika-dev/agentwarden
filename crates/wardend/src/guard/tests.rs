@@ -563,13 +563,18 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     super::hook::take_in_offline_log(&app);
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["light_reason"].as_str().map(|r| r.starts_with("Some actions of your AI tools were not checked"))), (Some("yellow"), Some(true)));
+    assert_eq!((state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("missed"), Some(false)), "looking at it clears it");
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!((state["light"].as_str(), state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("green"), None, Some(false)));
     // A hook program that cannot be set up stays on the light until it is.
     assert!(super::write_hook_file(&proj.join("no such folder").join("warden-guard.exe"), &app.data, 7891).is_err());
     of(&app).problem(&app, "hook_file", json!({ "error": "the folder cannot be written" }));
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["light_reason"].as_str().map(|r| r.contains("are not being checked"))), (Some("yellow"), Some(true)));
+    // The page offers "Mark as seen" only where looking changes the light.
+    assert_eq!((state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("hook_file"), Some(true)), "{state}");
     assert_eq!(events(&app, "guard.config").pop().unwrap().details["problem"], "hook_file");
     // More blocks than are listed one by one: the rest are counted, none is lost.
     std::fs::write(&offline, format!("{line}\n").repeat(230)).unwrap();

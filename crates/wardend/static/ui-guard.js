@@ -303,8 +303,9 @@ function lightCard() {
   const asked = S.approvals.length;
   const last = ready && d.last;
   // Yellow without a question, a pause or a tool to repair: a problem the light reports (actions
-  // that went unchecked, say). Looking at it is what "Mark as seen" records.
-  const problem = ready && d.light === 'yellow' && !Number(d.pending) && !asked && !d.paused && !(G.tools.data || []).some(t => t.status === 'needs_attention');
+  // that went unchecked, say). Looking at it is what "Mark as seen" records. A problem only a
+  // restart mends (problem_stays) gets no button: clicking it would change nothing.
+  const problem = ready && d.light === 'yellow' && !Number(d.pending) && !asked && !d.paused && !d.problem_stays && !(G.tools.data || []).some(t => t.status === 'needs_attention');
   return h('section', { class: 'card', 'aria-label': 'Protection status' },
     h('div', { class: 'gd-top' },
       h('div', { class: 'gd-light ' + l.tone }, icon(l.icon)),

@@ -337,9 +337,11 @@ try {
   check(missedRecord && /too large to check for hidden instructions/.test(missedRecord.summary || '') && /did not check 2 actions/.test(missedRecord.summary || ''), `the record of it reads well (${missedRecord && missedRecord.summary})`);
   // A part that failed on the hook's path cannot be caused from outside: the page gets the
   // daemon's real state with the light the daemon gives then (crates/wardend/src/guard/store.rs).
-  await withState({ light: 'yellow', light_reason: "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity." }, async () => {
+  check(missed.problem === 'missed' && missed.problem_stays === false, `the state names the problem, which looking clears (${missed.problem}, ${missed.problem_stays})`);
+  // Only a restart mends it, so "Mark as seen" (which would change nothing) is not offered.
+  await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity." }, async () => {
     await reload();
-    await look('failed', 'protection', { want: ['Something is waiting for you', "Part of AgentWarden's checking failed"], not: ['Protection is on'] });
+    await look('failed', 'protection', { want: ['Something is waiting for you', "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
   });
   await api('POST', '/api/guard/seen', {});
 
