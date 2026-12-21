@@ -449,7 +449,7 @@ fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
 }
 
 /// `POST /api/guard/sessions/{key}/restore`. `items`: the changes to put back (one that
-/// was already put back is undone), or None for every change not put back yet. Answers
+/// was already put back is undone, except during lockdown), or None for every change not put back yet. Answers
 /// `{restored: changes, files: distinct files, skipped: [{n, why}]}`.
 pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, force: bool) -> Option<Value> {
     let (files, tool, cwd) = g.session(key, |s| (s.files.clone(), s.tool.clone(), s.cwd.clone()))?;
@@ -467,7 +467,13 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
             continue;
         };
         let result = if f.restored.is_some() {
-            undo(f, &dir, force).map(|()| (None, None))
+            // Undoing an undo brings back what the AI tool wrote: not while lockdown is on,
+            // which lets restore through only because putting files back makes things safer.
+            if crate::lockdown::is_on(app) {
+                Err("lockdown is on: undoing this would bring back what the AI tool wrote".to_string())
+            } else {
+                undo(f, &dir, force).map(|()| (None, None))
+            }
         } else {
             let secret = core::is_secret_path(&f.path, cwd.as_deref(), &cfg, &ctx);
             put_back(f, &dir, secret, force).map(|(op, kept)| (Some(op), kept))

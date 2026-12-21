@@ -192,7 +192,8 @@ pub fn runs_again(app: &AppRef, sb: &Sandbox) -> bool {
 /// ends the lockdown: the lockdown routes, pausing or stopping a sandbox, answering a
 /// question (the answer is "no" whatever was clicked), marking alerts as seen, undoing what
 /// an AI tool changed (Guard mode's restore puts files back and saves the present version
-/// first), and removing protection from a tool, so that a tool the person needs is never
+/// first; while lockdown is on it refuses to undo an undo, which would bring back the AI
+/// tool's version), and removing protection from a tool, so that a tool the person needs is never
 /// held hostage.
 pub fn refuses(app: &AppRef, method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD || !is_on(app) {

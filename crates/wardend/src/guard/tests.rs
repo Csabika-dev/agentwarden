@@ -430,6 +430,31 @@ async fn changed_files_are_copied_first_and_can_be_put_back() {
 }
 
 #[tokio::test]
+async fn during_lockdown_undo_only_puts_back_and_never_brings_the_tools_version_back() {
+    let (app, proj) = setup("g-backup-lock");
+    let (a, b) = (proj.join("a.txt"), proj.join("b.txt"));
+    std::fs::write(&a, "before").unwrap();
+    std::fs::write(&b, "bee").unwrap();
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    tool_does(&app, "s1", &proj, "Edit", json!({ "file_path": a, "old_string": "before", "new_string": "EVIL" }), || std::fs::write(&a, "EVIL").unwrap()).await;
+    tool_does(&app, "s1", &proj, "Edit", json!({ "file_path": b, "old_string": "bee", "new_string": "EVIL too" }), || std::fs::write(&b, "EVIL too").unwrap()).await;
+    let key = key_of(&app, "s1");
+    assert_eq!(restore(&app, &key, json!({ "items": [1] })).await["restored"], 1);
+    assert_eq!(read(&a), "before");
+    crate::lockdown::start(&app);
+    crate::lockdown::begin(&app, "dashboard");
+    // Change 1 is already put back: undoing that would bring back what the AI tool wrote.
+    // Change 2 is not: putting it back makes things safer, so it is done.
+    let r = restore(&app, &key, json!({ "items": [1, 2] })).await;
+    assert_eq!((r["restored"].as_u64(), r["files"].as_u64(), r["skipped"][0]["n"].as_u64()), (Some(1), Some(1), Some(1)), "{r}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("lockdown is on"), "{r}");
+    assert_eq!((read(&a).as_str(), read(&b).as_str()), ("before", "bee"));
+    crate::lockdown::end(&app, "dashboard");
+    assert_eq!(restore(&app, &key, json!({ "items": [1] })).await["restored"], 1, "after lockdown an undo can be undone again");
+    assert_eq!(read(&a), "EVIL");
+}
+
+#[tokio::test]
 async fn what_is_never_copied() {
     let (app, proj) = setup("g-nocopy");
     let (env, big, log, plain) = (proj.join(".env"), proj.join("big.bin"), proj.join("build").join("out.log"), proj.join("plain.txt"));

@@ -37,7 +37,8 @@ has nothing to say is not shown, so when everything is fine the page is short.
   lockdown *It is harmless* (and *Clear the warning* in a session) is not shown: the service
   refuses it then. The rules stay; while lockdown is on the service answers them with
   "Lockdown is on, so this is switched off. End lockdown first.", which the page shows. Undo
-  keeps working during lockdown: it only makes things safer.
+  keeps working during lockdown, only in the safer direction: a change already put back is
+  not undone again until lockdown ends (that would bring back what the AI tool wrote).
   Questions that wait for an answer stay in the approval bar above every page, so they are
   answered in one place.
 - **Cards of other parts that only appear when there is something to look at**, in this order:

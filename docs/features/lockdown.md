@@ -24,7 +24,8 @@ only.
 
 **While it is on** you can still look at everything (audit log, files, changes, alerts), stop a
 sandbox for good, undo what a protected AI tool changed (Undo on the Protection page puts files
-back and saves the present version first), and remove AgentWarden's protection from an AI tool. Everything else in the
+back and saves the present version first; undoing an Undo, which would bring back the AI tool's
+version, waits until lockdown ends), and remove AgentWarden's protection from an AI tool. Everything else in the
 dashboard answers "Lockdown is on, so this is switched off. End lockdown first." and points to
 the banner.
 
@@ -94,7 +95,9 @@ While lockdown is on:
 - **The dashboard** can only do what makes things safer. Allowed: every `GET`,
   `POST /api/lockdown/start`, `POST /api/lockdown/end`, pausing or stopping a sandbox, answering
   a question (the sandbox is cut off, so the answer is "no" whatever is clicked), marking alerts
-  as seen, undoing a Guard mode session's changes (`POST /api/guard/sessions/{key}/restore`),
+  as seen, undoing a Guard mode session's changes (`POST /api/guard/sessions/{key}/restore`;
+  a change already put back is skipped with "lockdown is on", since undoing it would bring
+  back what the AI tool wrote),
   and removing protection from a tool. Everything else gets HTTP 423. The hook program
   and the security analyst keep working; the analyst can still only pause or stop.
 - **No sandbox can be started or resumed**, also not by a schedule or another part of the daemon.

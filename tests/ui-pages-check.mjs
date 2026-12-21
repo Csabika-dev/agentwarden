@@ -521,6 +521,9 @@ try {
   const firstChange = (((await api('GET', `/api/guard/sessions/${calmKey}/changes`)).json) || [])[0];
   const undo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [firstChange && firstChange.n] });
   check(undo.status === 200 && undo.json && undo.json.restored === 1, `lockdown: Undo is still allowed (${undo.status} ${undo.text.slice(0, 120)})`);
+  // Undoing that Undo would bring back what the AI tool wrote: it waits until lockdown ends.
+  const redo = await api('POST', `/api/guard/sessions/${calmKey}/restore`, { items: [firstChange && firstChange.n] });
+  check(redo.status === 200 && redo.json && redo.json.restored === 0 && /lockdown is on/.test(JSON.stringify(redo.json.skipped)), `lockdown: undoing the Undo is refused (${redo.status} ${redo.text.slice(0, 160)})`);
   const changeNow = await api('PUT', '/api/guard/config', {});
   check(changeNow.status === 423, `lockdown: changing the rules is still refused (${changeNow.status})`);
   const le = await api('POST', '/api/lockdown/end', { by: 'dashboard' });
