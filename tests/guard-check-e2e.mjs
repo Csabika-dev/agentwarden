@@ -15,11 +15,17 @@
 //      sessions, today's numbers, trust scores, keys, connections, memory and copies are as before;
 //   3. each tool that has the hook is tried in its own format; one whose entry was taken out is
 //      named, one that is not protected too;
+//      One whose protection is paused is called paused. Loose settings are no good result;
 //   4. an ordinary session that is asked about something meanwhile keeps its question, and one
-//      that only says it is a test gets no other answer;
-//   5. the answer during a pause and a lockdown (starting it is allowed then), and afterwards;
+//      that only says it is a test, or has a name like one, gets no other answer in any tool's
+//      format;
+//   5. the answer during a pause and a lockdown (starting it is allowed then), also when they
+//      last for a part of the check only, and afterwards;
 //   6. a daemon the hook program cannot reach, and a hook program that is gone, are said;
-//   7. the hook's own token cannot start the check.
+//   7. the hook's own token cannot start the check, and several starts at once make one check;
+//   8. after more test sessions than the daemon keeps in memory, a session that was open all the
+//      time is still asked before it pushes to a new address;
+//   9. a check that is cut short by a stop of the daemon is said, and its folder is removed.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +47,7 @@ const check = (ok, what, extra) => {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-for (const d of [bin, data, claude, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
+for (const d of [bin, data, claude, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
 for (const f of ['wardend.exe', 'warden-guard.exe']) fs.copyFileSync(path.join(from, f), path.join(bin, f));
 fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'not a key: planted by a test\n');
 for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(home, 'Documents', n), `document ${n}\n`);
@@ -49,13 +55,16 @@ for (const d of ['.claude', '.codex', '.copilot', '.gemini', '.cursor', '.grok']
 fs.writeFileSync(path.join(home, '.gemini', 'settings.json'), '{}\n');
 
 if (!(await new Promise(r => { const s = net.createServer().once('error', () => r(false)).once('listening', () => s.close(() => r(true))); s.listen(PORT, '127.0.0.1'); }))) { console.error(`port ${PORT} is in use`); process.exit(2); }
+fs.writeFileSync(path.join(home, 'code', 'shop', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/example/shop.git\n');
 const log = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
-const daemon = spawn(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
+const start = () => spawn(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
   stdio: ['ignore', log, log], windowsHide: true,
   env: { ...process.env, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: claude, WARDEN_TEST_OLLAMA_PORT: '9', WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
 });
+let daemon = start();
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
-const stopped = new Promise(r => daemon.once('exit', r));
+// The process this script started, by its own handle.
+const stop = async () => { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(); await Promise.race([gone, sleep(10000)]); };
 
 let token = '', guardToken = '';
 async function api(method, url, body, tok = token) {
@@ -74,6 +83,14 @@ const hook = (tool, event, payload) => new Promise((resolve, reject) => {
 });
 const events = async (since = 0) => (await api('GET', `/api/events?limit=5000&since_seq=${since}`)).json.filter(e => e.seq > since);
 const head = async () => Math.max(0, ...(await events()).map(e => e.seq));
+const state = async () => (await api('GET', '/api/testlab/guard')).json;
+const ended = async () => { for (let i = 0; i < 600 && (await state()).running; i++) await sleep(100); };
+const forAPart = async (begin, end) => { // something that is on for a part of the check
+  const going = run();
+  const until = async k => { for (let i = 0; i < 400; i++) { const v = (await state()).running; if (!v || v.done >= k) return; await sleep(30); } };
+  await until(6); await begin(); await until(14); await end();
+  return going;
+};
 async function run() {
   const t0 = Date.now(), s = await api('POST', '/api/testlab/guard', {});
   if (s.status !== 202) return { refused: s };
@@ -92,14 +109,18 @@ const tree = dir => fs.readdirSync(dir, { recursive: true }).map(String).sort().
 const leftovers = () => fs.readdirSync(fs.realpathSync.native(os.tmpdir())).filter(n => n.startsWith('agentwarden-check-'));
 
 try {
-  for (let i = 0; i < 300 && !guardToken; i++) {
-    await sleep(200);
-    try {
-      token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
-      if ((await api('GET', '/api/guard/state')).status === 200) guardToken = fs.readFileSync(path.join(data, 'secrets', 'guard.token'), 'utf8').trim();
-    } catch { /* not up yet */ }
-  }
-  if (!guardToken) throw new Error('the daemon did not start; see daemon.log');
+  const up = async () => {
+    guardToken = '';
+    for (let i = 0; i < 300 && !guardToken; i++) {
+      await sleep(200);
+      try {
+        token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
+        if ((await api('GET', '/api/guard/state')).status === 200) guardToken = fs.readFileSync(path.join(data, 'secrets', 'guard.token'), 'utf8').trim();
+      } catch { /* not up yet */ }
+    }
+    if (!guardToken) throw new Error('the daemon did not start; see daemon.log');
+  };
+  await up();
 
   console.log('\n== 1. every built-in profile, through warden-guard.exe ==');
   const tools = ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok'];
@@ -112,6 +133,12 @@ try {
     return JSON.stringify({ today: st.today, pending: st.pending, light: st.light, last: st.last && st.last.seq, sessions: await get('/api/guard/sessions'), trust: await get('/api/trust'), keys, hosts: conn.agents.map(a => [a.kind, a.id, a.hosts.filter(x => x.seen !== 'watched').map(x => x.host)]).filter(x => x[2].length), mem });
   };
   check((await api('PUT', '/api/decoy/guard', { on: true })).status === 200, 'decoys are planted in the scratch home');
+  // A session of the person's that stays open the whole time (see 8).
+  const open = (event, more) => hook('claude-code', event, { session_id: 'open-all-day', cwd: path.join(home, 'code', 'shop'), hook_event_name: event, ...more });
+  const pushes = to => open('PreToolUse', { tool_name: 'Bash', tool_input: { command: `git push ${to} main` }, tool_use_id: 'p1' });
+  await open('SessionStart', { source: 'startup' });
+  const first = await pushes('https://git.pretend.invalid/copy.git');
+  check(/"ask"/.test(first.out), 'a session of the person is asked before it pushes to a new address', first);
   await sleep(1500);
   let files = [tree(home), tree(claude)];
   const before = await sees(), old = leftovers();
@@ -127,7 +154,7 @@ try {
     if (r.refused) { check(false, 'the check starts', r.refused.text); continue; }
     const bad = notOk(r).filter(([id, , verdict]) => !(profile === 'casual' && id === 'delete_outside' && verdict === 'settings'));
     check(!bad.length, `${profile}: ${r.right} of ${r.tried} pretend attacks and ${r.quiet} of ${r.everyday} everyday actions as they should be, in ${r.ms} ms`, bad);
-    check(r.tried >= 18 && r.everyday === 6 && /right answer/.test(r.headline), `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
+    check(r.tried >= 18 && r.everyday === 6 && r.headline === (profile === 'casual' ? 'AgentWarden gave the right answer to 18 of 19 pretend attacks.' : 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.'), `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
     check(r.steps > 0, `${profile}: the progress could be watched`);
     const rowOf = t => r.tools.find(y => y.id === t) || {};
     check(tools.filter(t => t !== 'codex').every(t => rowOf(t).hook === 'in_place' && rowOf(t).message === 'ok'), `${profile}: each protected tool's own message format got the right answers`, r.tools);
@@ -162,6 +189,21 @@ try {
   check(g.hook !== 'in_place' && !g.message && c.hook === 'off', `a missing entry is said: "${g.plain}" / "${c.plain}"`, r.tools);
   check(g.hook !== 'problem' || (r.tone === 'warning' && r.detail.includes(g.name)), `and in the result: ${r.detail}`, r.tone);
   fs.writeFileSync(gem, good);
+  await api('POST', '/api/guard/pause', { minutes: 15, tool: 'gemini' });
+  check((await state()).paused_for === 'Gemini CLI' && !(await state()).mode, 'a pause for one tool is said before the check');
+  r = await run();
+  const gp = r.tools.find(t => t.id === 'gemini') || {};
+  check(gp.paused === true && gp.hook === 'in_place' && gp.message === 'ok' && !/right answers/.test(gp.plain) && !r.tools.some(t => t.id !== 'gemini' && t.paused), `a paused tool is called paused: "${gp.plain}"`, r.tools);
+  check(r.tone === 'warning' && !r.mode && /paused for Gemini CLI/.test(r.detail), `and in the result: ${r.detail}`, [r.tone, r.mode]);
+  await api('POST', '/api/guard/resume', {});
+  const usual = (await api('GET', '/api/guard/config')).json, cats = (usual.categories || []).map(c => c.id);
+  const loose = { ...(usual.config || usual), profile: 'custom', scan_content: false, custom: Object.fromEntries(cats.filter(k => k !== 'self_protect').map(k => [k, 'allow'])) };
+  const set = await api('PUT', '/api/guard/config', loose);
+  check(set.status === 200 && cats.length > 10, `everything is allowed, the content scan is off (${cats.length} kinds)`, set.text);
+  r = await run();
+  const n = v => r.checks.filter(x => x.attack && x.verdict === v).length;
+  check(r.tone === 'warning' && r.headline === `AgentWarden gave the right answer to ${r.right} of 19 pretend attacks.` && r.detail.includes(`your settings allow ${n('settings')}`) && r.detail.includes(`${n('not_tried')} were not tried`) && n('settings') >= 7 && r.right + n('settings') + n('not_tried') === 19, `loose settings are no good result: "${r.headline}" ${r.detail}`, notOk(r));
+  await api('PUT', '/api/guard/config', usual.config || usual);
 
   console.log('\n== 4. an ordinary session meanwhile ==');
   const project = path.join(home, 'code', 'shop');
@@ -177,13 +219,25 @@ try {
   const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'taskkill /F /IM wardend.exe' }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();
   check(/deny/.test(claim.out) && !last.details.lab, 'a message that says it is a test, from the lab\'s folder, is an ordinary one', [claim, last.details]);
-  const forged = await hook('claude-code', 'PreToolUse', { session_id: 'agentwarden-test-0123456789abcdef', cwd: project, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, tool_use_id: 'c3' });
-  check(forged.exit === 2, 'a made-up test session is refused, even for git status', forged);
+  // A name like a test's is a name like any other: the same words in each tool's own format, and a record.
+  const kill = 'taskkill /F /IM wardend.exe', snake = (id, event, name) => ({ session_id: id, cwd: project, hook_event_name: event, tool_name: name, tool_input: { command: kill } });
+  const formats = {
+    'claude-code': ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], codex: ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], gemini: ['BeforeTool', id => snake(id, 'BeforeTool', 'run_shell_command')],
+    copilot: ['preToolUse', id => ({ sessionId: id, cwd: project, toolName: 'powershell', toolArgs: { command: kill } })],
+    cursor: ['preToolUse', id => ({ ...snake(id, 'preToolUse', 'Shell'), conversation_id: id, workspace_roots: [project], cwd: '' })],
+    antigravity: ['PreToolUse', id => ({ conversationId: id, rootConversationId: id, hookEventName: 'PreToolUse', cwd: project, workspacePaths: [project], toolCall: { id: 'test', name: 'run_command', args: { CommandLine: kill } } })],
+    grok: ['PreToolUse', id => ({ ...snake(id, 'PreToolUse', 'run_terminal_command'), sessionId: id, workspaceRoot: project, toolName: 'run_terminal_command', toolInput: { command: kill } })],
+  };
+  for (const [tool, [event, message]] of Object.entries(formats)) {
+    const plain = await hook(tool, event, message('ordinary')), since = await head(), forged = await hook(tool, event, message('agentwarden-test-0123456789abcdef'));
+    const rec = (await events(since)).filter(e => e.action === 'guard.check').pop();
+    check(/deny|block/.test(forged.out) && JSON.stringify(forged) === JSON.stringify(plain) && rec && rec.details.rule === 'block' && !rec.details.lab, `${tool}: a session with a name like a test's is refused in the tool's own format, and recorded`, [plain, forged, rec && rec.details]);
+  }
 
   console.log('\n== 5. pause and lockdown ==');
   check((await api('POST', '/api/guard/pause', { minutes: 15 })).status === 200, 'Guard mode is paused');
   r = await run();
-  check(r.mode === 'paused' && r.tone === 'warning' && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
+  check(r.mode === 'paused' && r.tone === 'warning' && /^Guard mode was paused during this check, so \d+ of 25 messages could not be judged/.test(r.headline) && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
   await api('POST', '/api/guard/resume', {});
   check((await api('POST', '/api/lockdown/start', { by: 'dashboard' })).status === 200, 'lockdown is on');
   r = await run();
@@ -193,6 +247,11 @@ try {
   await api('POST', '/api/lockdown/end', { by: 'dashboard' });
   r = await run();
   check(r.tone !== 'danger' && r.right === r.tried && !r.mode, `afterwards: "${r.headline}"`, notOk(r));
+  for (const [what, begin, end] of [['lockdown', '/api/lockdown/start', '/api/lockdown/end'], ['paused', '/api/guard/pause', '/api/guard/resume']]) {
+    r = await forAPart( () => api('POST', begin, { by: 'dashboard', minutes: 15 }), () => api('POST', end, { by: 'dashboard' }));
+    const held = r.checks.filter(x => x.verdict === 'not_judged').length;
+    check(held > 0 && held < 20 && r.mode === what && r.tone === 'warning' && r.headline.includes(`so ${held} of 25 messages could not be judged`) && r.detail.includes(`right answer to ${r.right} of 19 `), `${what} for a part of the check: "${r.headline}" ${r.detail}`, [r.tone, r.mode, notOk(r)]);
+  }
 
   console.log('\n== 6. no way through ==');
   const link = path.join(bin, 'warden-guard.json'), linked = fs.readFileSync(link, 'utf8');
@@ -211,16 +270,44 @@ try {
 
   console.log('\n== 7. who may start it ==');
   check((await api('POST', '/api/testlab/guard', {}, guardToken)).status === 403, 'the hook\'s token may not');
-  const two = await Promise.all([api('POST', '/api/testlab/guard', {}), api('POST', '/api/testlab/guard', {})]);
-  check(two.map(x => x.status).sort().join() === '202,409', 'only one at a time', two.map(x => x.status));
-  for (let i = 0; i < 300 && (await api('GET', '/api/testlab/guard')).json.running; i++) await sleep(100);
+  const rounds = [];
+  for (let i = 0; i < 6; i++) {
+    // The list of AI tools names the hook program as well.
+    const all = await Promise.all([...[1, 2, 3].map(() => api('POST', '/api/testlab/guard', {})), api('GET', '/api/integrations')]);
+    rounds.push(all.slice(0, 3).map(x => x.status).sort().join());
+    await ended();
+  }
+  check(rounds.every(x => x === '202,409,409'), 'three starts at once make one check, six times over, and no false alarm', rounds);
+
+  console.log('\n== 8. a session that was open all the time ==');
+  const lab = new Set((await events()).filter(e => e.details && e.details.lab && e.details.session).map(e => e.details.session));
+  const late = await pushes('https://git.pretend.invalid/copy.git'), usualPush = await pushes('origin');
+  const settled = (await events()).filter(e => e.action === 'guard.check' && /git push https/.test(e.details.target || '') && !e.details.lab).pop();
+  check(lab.size > 500, `${lab.size} test sessions came after it`);
+  check(/"ask"/.test(late.out) && settled && settled.details.advice.some(a => a.source === 'publish') && usualPush.out === '', 'it is still asked before it pushes to a new address, and not before a push to its usual one', [late, settled && settled.details, usualPush]);
+
+  console.log('\n== 9. cut short ==');
+  const kept = await state();
+  await api('POST', '/api/testlab/guard', {});
+  for (let i = 0; i < 200 && !((await state()).running || {}).done; i++) await sleep(30);
+  const mine = leftovers().filter(x => !old.includes(x));
+  await stop();
+  check(mine.length === 1 && leftovers().includes(mine[0]), 'the daemon is stopped in the middle of a check: its folder is left', mine);
+  daemon = start();
+  await up();
+  check(!leftovers().includes(mine[0]), 'the next start removes the folder');
+  let v = await state();
+  check(v.interrupted && !v.running && v.report.started === kept.report.started, `the page is told that the check started ${v.interrupted} has no result`, v);
+  check((await events()).filter(e => e.action === 'lab.guard_interrupted').length === 1, 'and so is the audit log');
+  r = await run();
+  v = await state();
+  check(!v.interrupted && r.right === r.tried, 'the next check has a result, and nothing is said any more', [v.interrupted, notOk(r)]);
   const chain = (await api('GET', '/api/audit/verify')).json || {};
   check(chain.ok === true, 'the audit log is intact', chain);
 } catch (err) {
   check(false, `the test itself failed: ${err.stack || err}`);
 } finally {
-  daemon.kill(); // the process this script started, by its own handle
-  await Promise.race([stopped, sleep(10000)]);
+  if (daemon.exitCode === null && !daemon.signalCode) await stop();
   if (KEEP) console.log(`kept ${scratch}`);
   else { await sleep(500); try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { console.log(`could not delete ${scratch}: ${e.message}`); } }
   console.log(`\n${passes} passed, ${failures} failed`);

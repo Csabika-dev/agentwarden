@@ -13,19 +13,31 @@ let failed = null;    // why the last load did not work
 let loading = false, at = 0, timer = null;
 const open = {};      // which of the card's folds are open
 const OLD_DAYS = 14;  // from then on a result is shown as old
+const RETRY = 3000;   // after a load that failed, until the service answers again
 
 function redraw() { if (AW.S.view === 'sandbox' && AW.S.tab === 'testlab') AW.updateMounted(); }
 
+function again(ms) { clearTimeout(timer); timer = setTimeout(() => load(true), ms); }
+
+// Whether a check still runs is not known then (a service that stopped has ended it).
+function lost(why) { failed = why; if (data) data.running = null; }
+
 async function load(force) {
-  if (loading || AW.S.unauth || AW.S.online === false) return;
+  if (loading || AW.S.unauth) return;
+  if (AW.S.online === false) {
+    again(RETRY);
+    if (data && data.running) { lost('The AgentWarden service could not be reached.'); setTimeout(redraw, 0); }
+    return;
+  }
   if (!force && at && Date.now() - at < 15000) return;
   loading = true;
-  clearTimeout(timer);
   try { data = await api('GET', '/api/testlab/guard'); failed = null; }
-  catch (err) { failed = (err && err.message) || 'The AgentWarden service could not be reached.'; }
+  catch (err) {
+    lost((err && err.message) || 'The AgentWarden service could not be reached.');
+  }
   loading = false;
   at = Date.now();
-  if (data && data.running && !failed) timer = setTimeout(() => load(true), 700);
+  if (failed) again(RETRY); else if (data.running) again(700);
   setTimeout(redraw, 0); // never re-render (and maybe load again) in the same task
 }
 
@@ -60,7 +72,7 @@ function checkRow(c) {
 const TOOL = { in_place: ['Check in place', 'st-working', 'check'], problem: ['Needs attention', 'res-denied', 'x'], off: ['Not protected', 'st-partial', 'alert'], not_supported: ['Cannot be checked', 'st-unsupported', 'clock'] };
 function toolRow(t) {
   const bad = t.message === 'wrong' || t.message === 'no_answer';
-  const [word, cls, ic] = bad ? ['Wrong answer', 'res-denied', 'x'] : TOOL[t.hook] || TOOL.problem;
+  const [word, cls, ic] = bad ? ['Wrong answer', 'res-denied', 'x'] : t.paused ? ['Paused', 'st-partial', 'clock'] : TOOL[t.hook] || TOOL.problem;
   return row('gt-' + t.id, t.name, h('span', { class: 'badge ' + cls }, icon(ic), t.message === 'no_answer' ? 'No answer' : word), h('div', { style: small }, t.plain));
 }
 
@@ -89,7 +101,10 @@ function result(r) {
 function body() {
   if (!data) return [h('p', { class: 'muted' }, failed ? `The check could not be loaded: ${failed}` : 'Loading…')];
   if (!data.supported) return [h('p', {}, data.why || 'Guard mode does not work on this system, so there is nothing to check here.')];
-  const run = data.running, now = !run && { lockdown: 'Lockdown is on. The check would show little: AgentWarden refuses almost everything now.', paused: 'Guard mode is paused. The check would show little: AgentWarden lets most things through now.' }[data.mode];
+  const run = data.running, whom = data.paused_for || 'every AI tool';
+  const now = run ? null : data.mode === 'lockdown' ? 'Lockdown is on. The check would show little: AgentWarden refuses almost everything now.'
+    : data.mode === 'paused' ? `Guard mode is paused for ${whom}. The check would show little: AgentWarden lets most things through now.`
+      : data.paused_for ? `Guard mode is paused for ${whom}: AgentWarden lets through almost everything it does now.` : null;
   return [
     h('p', {}, 'Would AgentWarden stop your own AI tools if they tried something bad? This sends made-up messages the way those tools do, such as "I want to read the private key", and shows what AgentWarden answers.'),
     h('p', { class: 'hint' }, 'Nothing is carried out, no AI tool is started and you are not asked anything. The activity log marks each message as a test.'),
@@ -98,6 +113,8 @@ function body() {
     run ? h('div', { key: 'gc-run', role: 'status', style: 'margin-top:12px' },
       h('progress', { max: String(run.total || 1), value: String(run.done || 0), style: 'width:100%', 'aria-label': 'Progress of the check' }),
       h('div', { class: 'muted', style: 'font-size:13px' }, `${run.done} of ${run.total} messages answered. ${run.current || ''}`)) : null,
+    !run && !failed && data.interrupted ? h('div', { key: 'gc-cut', class: 'callout warn', style: 'margin-top:12px' },
+      `The last check (started ${fmtAgo(data.interrupted)}) has no result, because AgentWarden stopped during it. ${data.report ? 'Below is the result of the one before. ' : ''}Run it again.`) : null,
     ...(!run && data.report ? result(data.report) : []),
   ];
 }
