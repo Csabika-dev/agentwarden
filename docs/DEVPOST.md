@@ -49,7 +49,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Sandboxes for Linux** (namespaces, seccomp, Landlock) **and macOS** (Seatbelt), without administrator rights, tested on Ubuntu 24.04 and macOS with GitHub Actions.
 - **`setup.sh`** for Linux and macOS.
 
-Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...event-week <!-- check after merge: main still holds the pre-event code. Merge event-week into main before submitting, because a visitor lands on main; keep the branch event-week, or change this link to pre-event...main -->
+Each feature has a page in the repository that also lists its limits. Git history of the event week: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
 
 How to read the rest: "Inspiration", "What it does" and "Accomplishments" describe AgentWarden as it was before the event. "How I built it", "Challenges" and "What I learned" have a part for each. "The demo", "What's next" and "Honest limitations" describe it now.
 

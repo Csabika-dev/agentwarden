@@ -32,7 +32,6 @@ This is an entry for the ForgeHacks hackathon. AgentWarden itself was built Dece
 
 There is no ready-made program to download yet: you get the source code, and setup builds AgentWarden on your
 computer. Get the code with [git](https://git-scm.com), or on GitHub with **Code > Download ZIP** and unpack it:
-<!-- check after merge: this gets the branch main, which has Setup.cmd and setup.sh only once event-week is merged into it -->
 
 ```bash
 git clone https://github.com/Csabika-dev/agentwarden
