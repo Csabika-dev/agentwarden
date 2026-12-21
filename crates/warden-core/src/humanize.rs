@@ -23,6 +23,7 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_changes::sentence(e))
         .or_else(|| hz_lab::sentence(e))
         .or_else(|| hz_setup::sentence(e))
+        .or_else(|| crate::taskplan::sentence(e))
         .or_else(|| hz_guard::sentence(e))
         .or_else(|| hz_integrations::sentence(e))
         .or_else(|| hz_localai::sentence(e))

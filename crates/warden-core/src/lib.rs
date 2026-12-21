@@ -12,6 +12,7 @@
 //! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
 //! - `memory`: what security memory keeps about places where hidden instructions were found
 //! - `review`: the question to a local model about an action, and the check of its answer
+//! - `taskplan`: the permission plan of a task, made from the person's own request
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -48,6 +49,7 @@ pub mod memory;
 pub mod platform;
 pub mod policy;
 pub mod review;
+pub mod taskplan;
 pub mod pricing;
 pub mod trust;
 
