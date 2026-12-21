@@ -15,6 +15,9 @@ pub(crate) struct Places {
     pub home: String,
     /// The folder the tool works in (the project), if it said so.
     pub cwd: Option<String>,
+    /// The same two in the letter case they were given (see [`Places::named`]).
+    home_named: String,
+    cwd_named: Option<String>,
     own: Vec<String>,
     pub own_port: u16,
     pub own_pid: u32,
@@ -34,7 +37,12 @@ enum Base {
 
 /// Lower case, forward slashes, `.` and `..` resolved, no slash at the end.
 fn tidy(s: &str) -> String {
-    let mut s = s.to_lowercase().replace('\\', "/");
+    tidy_as(s, true)
+}
+
+/// [`tidy`], lower-cased only when `lower`.
+fn tidy_as(s: &str, lower: bool) -> String {
+    let mut s = if lower { s.to_lowercase() } else { s.to_string() }.replace('\\', "/");
     for prefix in ["//?/", "file:///", "file://"] {
         if let Some(r) = s.strip_prefix(prefix) {
             s = r.to_string();
@@ -138,9 +146,12 @@ const USER_FOLDERS: &[&str] = &["documents", "desktop", "downloads", "pictures",
 impl Places {
     pub fn new(cwd: Option<&Path>, cfg: &GuardConfig, ctx: &Context) -> Self {
         let t = |p: &Path| tidy(&p.to_string_lossy());
+        let named = |p: &Path| tidy_as(&p.to_string_lossy(), false);
         let mut pl = Places {
             home: t(&ctx.home),
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
+            home_named: named(&ctx.home),
+            cwd_named: cwd.map(named).filter(|c| is_absolute(c)),
             own: ctx.own_paths.iter().map(|p| t(p)).filter(|p| !p.is_empty()).collect(),
             own_port: ctx.own_port,
             own_pid: ctx.own_pid,
@@ -225,6 +236,27 @@ impl Places {
             // Where it is cannot be said; its name can still give it away (".env").
             _ => p,
         })
+    }
+
+    /// The file that `normed` (the normal form of `raw`) names, in the letter case `raw` gives
+    /// it, for opening it on a disk that tells case apart. The normal form itself when the
+    /// two do not name the same place by text (a variable was put in, a `cd` came first).
+    pub fn named(&self, raw: &str, normed: &str) -> String {
+        let s = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+        let s = match s.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
+            Some(rest) => format!("{}{rest}", self.home_named),
+            None => s.to_string(),
+        };
+        let p = tidy_as(&s, false);
+        let candidate = if is_absolute(&p) {
+            p
+        } else {
+            match (&*self.base.borrow(), &self.cwd_named) {
+                (Base::Project, Some(dir)) => tidy_as(&format!("{dir}/{p}"), false),
+                _ => return normed.to_string(),
+            }
+        };
+        if candidate.to_lowercase() == normed { candidate } else { normed.to_string() }
     }
 
     /// A path whose folder is only known when the command runs, as far as it is written:

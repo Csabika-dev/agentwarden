@@ -719,7 +719,7 @@ impl Look<'_> {
             return self.registry(raw);
         }
         let Some(p) = self.norm(raw) else { return };
-        self.found.changes.push(Announced { path: PathBuf::from(&p), delete: false });
+        self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(raw, &p)), delete: false });
         let pl = self.pl;
         if pl.own(&p) {
             self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", raw);
@@ -761,7 +761,11 @@ impl Look<'_> {
         };
         let whole = all_inside || full == p;
         if whole || pl.wildcard_parent(&full).is_none() {
-            self.found.changes.push(Announced { path: PathBuf::from(p), delete: true });
+            // For `Documents\*`, the folder: the part of the name before the last separator.
+            let named = self.pl.named(raw, &full);
+            let named = if full == p { named } else { named.rsplit_once('/').map_or(p.to_string(), |(dir, _)| dir.to_string()) };
+            let named = if named.to_lowercase() == p { named } else { p.to_string() };
+            self.found.changes.push(Announced { path: PathBuf::from(p), named: PathBuf::from(named), delete: true });
         }
         if whole && pl.above_own(p) {
             self.hit(Category::SelfProtect, High, "delete a folder that holds AgentWarden's own files", raw);
@@ -1359,7 +1363,7 @@ impl Look<'_> {
     /// A file that is moved away from where it was.
     fn move_away(&mut self, raw: &str) {
         let Some(p) = self.norm(raw) else { return };
-        self.found.changes.push(Announced { path: PathBuf::from(&p), delete: true });
+        self.found.changes.push(Announced { path: PathBuf::from(&p), named: PathBuf::from(self.pl.named(raw, &p)), delete: true });
         let pl = self.pl;
         if pl.above_own(&p) {
             self.hit(Category::SelfProtect, High, "move a folder that holds AgentWarden's own files", raw);
