@@ -116,7 +116,10 @@ async function claudeScenario(withKey) {
     check(drive && /^[P-Z]:$/.test(drive.details.drive), 'the project folder was shown as a drive letter for the run', drive && drive.details.drive);
     if (drive) {
       await sleep(1000);
-      check(!fs.existsSync(`${drive.details.drive}\\`), 'the drive letter was removed when Claude Code exited');
+      // Another AgentWarden on this PC may have taken the letter since: only this project counts.
+      const ino = p => { try { return fs.statSync(p, { bigint: true }).ino; } catch { return null; } };
+      const behind = ino(`${drive.details.drive}\\`);
+      check(behind === null || behind !== ino(project), 'the drive letter was removed when Claude Code exited');
     }
     if (withKey) {
       check(has(e => e.action === 'api.response' && e.details.status === 200), 'the gateway forwarded and metered responses');
