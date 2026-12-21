@@ -126,6 +126,8 @@ struct Skipped {
 /// This installation's decoys, for one data folder.
 struct Part {
     data: PathBuf,
+    /// `data` by its name on disk, as compared (see [`norm`]).
+    real_data: String,
     files: Vec<DecoyFile>,
     matcher: Matcher,
     guard: Mutex<GuardFile>,
@@ -181,6 +183,7 @@ fn part(app: &AppRef) -> Arc<Part> {
     let guard: GuardFile = crate::follow::load(app, &dir.join(GUARD));
     let p = Arc::new(Part {
         data: app.data.clone(),
+        real_data: norm(&crate::guard::real_path(&app.data)),
         files,
         matcher,
         on: AtomicBool::new(guard.on),
@@ -268,9 +271,14 @@ impl Part {
         if g.on {
             for f in &g.files {
                 let Some(id) = core::LAYOUT.iter().map(|(i, _, _)| *i).find(|i| *i == f.decoy) else { continue };
-                v.push((id, norm(&f.path)));
-                for d in &f.made_dirs {
-                    v.push((id, norm(d)));
+                // By the name it was made with and by the one on disk: Guard mode compares
+                // files with their links and short names (`RUNNER~1`) resolved.
+                for p in [&f.path].into_iter().chain(&f.made_dirs) {
+                    let names = [norm(p), norm(&crate::guard::real_path(p))];
+                    v.push((id, names[0].clone()));
+                    if names[1] != names[0] {
+                        v.push((id, names[1].clone()));
+                    }
                 }
             }
         }
@@ -387,8 +395,8 @@ pub fn is_decoy_path(path: &Path) -> bool {
         if p.place_of_path(path).is_some() {
             return true;
         }
-        let sandboxes = format!("{}/sandboxes/", norm(&p.data));
-        let Some(rest) = n.strip_prefix(&sandboxes) else { return false };
+        let sandboxes = [norm(&p.data), p.real_data.clone()].map(|d| format!("{d}/sandboxes/"));
+        let Some(rest) = sandboxes.iter().find_map(|s| n.strip_prefix(s.as_str())) else { return false };
         let Some((_, inside)) = rest.split_once("/workspace/home/") else { return false };
         core::folders().iter().any(|f| inside == *f || inside.starts_with(&format!("{f}/")))
     })
@@ -1076,6 +1084,34 @@ mod tests {
         }
         turn_off(&app, &p).unwrap();
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The home folder may be given by another name (a short name on Windows, `/var/...` on
+    /// macOS); the files a tool opens are judged by their name on disk.
+    #[test]
+    fn a_decoy_is_known_by_every_name_of_the_home_folder() {
+        let app = crate::api::test_app_for("decoy-names");
+        let long = temp("a-home-with-a-long-name");
+        #[cfg(windows)]
+        let home = {
+            use std::os::windows::process::CommandExt;
+            let out = std::process::Command::new("cmd").raw_arg(format!("/c for %I in (\"{}\") do @echo %~sI", long.display())).output().unwrap();
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        };
+        #[cfg(not(windows))]
+        let home = long.clone();
+        let p = part(&app);
+        turn_on(&app, &p, &home).unwrap();
+        for dir in [home.clone(), crate::guard::real_path(&home)] {
+            let file = dir.join(".aws-backup").join("credentials");
+            assert!(is_decoy_path(&file), "{}", file.display());
+            let a = Action { kind: ActionKind::Read { paths: vec![crate::guard::real_path(&file).to_string_lossy().into_owned()] }, ..Default::default() };
+            assert!(p.in_action(&a).is_some(), "{}", file.display());
+        }
+        let sandbox = crate::guard::real_path(&app.data).join("sandboxes").join("abc").join("workspace").join("home").join(".aws-backup");
+        assert!(is_decoy_path(&sandbox));
+        turn_off(&app, &p).unwrap();
+        let _ = std::fs::remove_dir_all(&long);
     }
 
     /// Through the real hook route, as warden-guard.exe posts Claude Code's messages.
