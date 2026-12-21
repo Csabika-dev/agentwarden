@@ -310,7 +310,7 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
         return false;
     }
     let cfg = crate::guard::settings(app).unwrap_or_default();
-    let ctx = crate::guard::context(app, false, vec![]);
+    let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
     if a.cwd.is_none() {

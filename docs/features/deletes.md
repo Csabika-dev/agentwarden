@@ -103,6 +103,9 @@ can put them back." **Changes** lists every file, and those that cannot come bac
 - **Links, junctions, secrets, cloud files and network shares are never copied**, and what is behind a
   link is never looked at. Where a link leads is read from the link itself, to name the place on the
   question; how many files are there is not known.
+  The exception is another way to where you work: when the project or your home folder is reached
+  through a link or a short Windows name (`C:\Users\RUNNER~1`), files are counted and saved as usual,
+  once each, under their real name. macOS's own links (`/tmp`, `/var`) are followed too.
 - **Copies turned off** in Guard mode's settings: the count is still said, nothing is saved, and there is
   no extra question.
 - Like the rest of Guard mode, this helps a lot and is not a wall: an AI tool that works around its hooks

@@ -31,7 +31,9 @@ impl World {
     }
 
     fn ctx(&self) -> Context {
-        Context { home: super::backup::real_path(&self.home), ..Default::default() }
+        // As `guard::context_in` makes it.
+        let real = super::backup::real_path;
+        Context { home: real(&self.home), ..Default::default() }.also_named(&self.home, real(&self.home)).also_named(&self.project, real(&self.project))
     }
 
     fn action(&self, shell: &str, command: &str) -> Action {
@@ -237,6 +239,11 @@ fn what_cannot_be_worked_out_is_said() {
     assert_eq!(f.scope.line().unwrap(), "AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
     // A network share is never opened.
     let f = w.look("Bash", "rm -rf //fileserver/share/team");
+    // Linux and macOS have no such paths: this is the local folder /fileserver, not there.
+    if !cfg!(windows) {
+        assert!(f.scope.lost.is_empty() && !f.scope.asks() && f.scope.missing == 1, "{:?}", f.scope);
+        return;
+    }
     assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::NotLocal]);
     assert!(f.scope.asks() && f.scope.line().unwrap().contains("is not on this PC's own disk"));
 }
@@ -463,4 +470,49 @@ fn a_delete_through_a_junction_says_what_lies_behind_it() {
     assert!(!line.contains("0 bytes"), "{line}");
     assert!(line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
     let _ = std::fs::remove_dir(&link);
+}
+
+/// A folder below a link that is neither the project nor the home folder stays unlooked at;
+/// the operating system's own links at the top of the disk are followed (macOS: `/var`).
+#[cfg(target_os = "macos")]
+#[test]
+fn the_systems_own_links_are_followed() {
+    let w = World::new("system-link");
+    let other = crate::approvals::testutil::temp_dir("del-system-link");
+    std::fs::write(other.join("x.txt"), "x").unwrap();
+    let through = super::backup::real_path(&other).to_string_lossy().replacen("/private/", "/", 1);
+    let f = w.look("Bash", &format!("rm -rf '{through}'"));
+    assert_eq!((f.scope.files, f.save.len(), f.scope.links), (1, 1, 0), "{:?}", f.scope);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// A link that is a way to the project (a junction such as `D:\work`), though the tool names
+/// the project by its real folder: what is deleted through it is counted and saved.
+#[test]
+fn a_link_that_leads_to_the_project_is_a_way_to_it() {
+    let w = World::new("way");
+    w.put("old/a.txt", 3);
+    let way = w.home.join("way");
+    #[cfg(windows)]
+    let made = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", way.display(), w.home.join("code").display())).output().is_ok_and(|o| o.status.success())
+    };
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(w.home.join("code"), &way).is_ok();
+    if !made {
+        eprintln!("skipped: no link could be made here");
+        return;
+    }
+    let f = w.look("Bash", &format!("rm -rf '{}'", way.join("shop").join("old").display()));
+    assert_eq!((f.scope.files, f.save.len(), f.scope.links, f.scope.place.as_str()), (1, 1, 0, "in this project"), "{:?}", f.scope);
+    assert!(f.covered.contains(&norm_of(&super::backup::real_path(&w.project.join("old")))));
+    // The link itself, deleted: it goes, and what lies behind it is only said.
+    let f = w.look("Bash", &format!("rm -rf '{}/'", way.display()));
+    assert_eq!((f.scope.files, f.scope.links), (0, 1));
+    assert!(f.scope.asks(), "{:?}", f.scope);
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&way);
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&way);
 }

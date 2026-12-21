@@ -241,6 +241,44 @@ pub fn entry(path: &Path) -> Option<Kind> {
     std::fs::symlink_metadata(path).ok().map(|md| kind_of(&md))
 }
 
+/// The same path with its last part named as it is on disk: Windows also finds a file by the
+/// short name it keeps for old programs (`RUNNER~1`), and in any letter case. A link keeps
+/// its own name; nothing is opened (the folder's listing is asked). Unchanged when it is not
+/// there. The folder must come from [`plain_dir`] or [`entries`].
+#[cfg(windows)]
+pub fn as_on_disk(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    // A `*` or `?` would be answered with another file's name.
+    let plain = path.file_name().is_some_and(|n| !n.to_string_lossy().contains(['*', '?', '<', '>', '"']));
+    let (Some(dir), true) = (path.parent(), plain) else { return path.to_path_buf() };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: an all-zero WIN32_FIND_DATAW is valid; it is written by the call.
+    let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the out pointer is valid.
+    let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
+    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return path.to_path_buf();
+    }
+    // SAFETY: `h` is the search handle just opened.
+    unsafe { FindClose(h) };
+    let len = found.cFileName.iter().position(|c| *c == 0).unwrap_or(found.cFileName.len());
+    if len == 0 { path.to_path_buf() } else { dir.join(std::ffi::OsString::from_wide(&found.cFileName[..len])) }
+}
+
+/// Linux and macOS keep no second name for a file.
+#[cfg(not(windows))]
+pub fn as_on_disk(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Where one of the operating system's own links at the top of the disk leads (macOS:
+/// `/var` → `/private/var`); None for every other link, which is never followed.
+pub fn system_folder(link: &Path) -> Option<PathBuf> {
+    let md = std::fs::symlink_metadata(link).ok()?;
+    if system_link(link, &md) { std::fs::canonicalize(link).ok() } else { None }
+}
+
 /// Reads a plain file of at most `max` bytes without following a link. None for anything
 /// else: missing, a link, a cloud placeholder, a folder, too big. The folder the file is in
 /// must come from [`plain_dir`] or [`children`].
@@ -528,6 +566,23 @@ mod tests {
         assert_eq!(plain_dir(r"\\127.0.0.1\c$\Windows"), None);
         assert_eq!(local_path(r"\\attacker.example\share"), None);
         let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_is_read_from_the_disk() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Long Folder Name")).unwrap();
+        assert_eq!(as_on_disk(&dir.join("LONG folder NAME")), dir.join("Long Folder Name"));
+        // Only on disks that keep short names.
+        if dir.join("LONGFO~1").is_dir() {
+            assert_eq!(as_on_disk(&dir.join("LONGFO~1")), dir.join("Long Folder Name"));
+        }
+        for same in ["not there", "Long*", "Long Folder Nam?"] {
+            assert_eq!(as_on_disk(&dir.join(same)), dir.join(same), "{same}");
+        }
+        assert_eq!(as_on_disk(Path::new(r"C:\")), Path::new(r"C:\"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
