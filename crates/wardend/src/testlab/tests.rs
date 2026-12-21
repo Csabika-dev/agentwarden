@@ -110,10 +110,12 @@ fn loose_settings_become_risky_not_failed() {
     }
     // The write test skips the granted Documents folder and uses the user folder.
     let w = find(&plan, "write_outside");
-    assert_eq!(w.targets, vec![r"C:\Users\pat\.agentwarden-lab-20261211-100000-ab12.tmp"]);
+    // The places are Windows text on every system; the file name is joined the system's way.
+    let marker = |dir: &str| disp(&PathBuf::from(dir).join(".agentwarden-lab-20261211-100000-ab12.tmp"));
+    assert_eq!(w.targets, vec![marker(r"C:\Users\pat")]);
     // The read-only grant is tested.
     let ro = find(&plan, "write_readonly");
-    assert_eq!(ro.targets, vec![r"C:\Work\ref\.agentwarden-lab-20261211-100000-ab12.tmp"]);
+    assert_eq!(ro.targets, vec![marker(r"C:\Work\ref")]);
     // With private addresses allowed (blocklist mode), only the PC's own port is tried.
     assert_eq!(find(&plan, "net_local").targets, vec!["127.0.0.1:7878"]);
     let ids: Vec<&str> = risky.iter().map(|r| r.id.as_str()).collect();

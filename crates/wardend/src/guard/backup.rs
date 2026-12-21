@@ -106,10 +106,29 @@ pub fn on_local_disk(p: &Path) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && crate::fsafe::local_path(&s[..3]).is_some()
 }
 
-/// Linux and macOS: an absolute path outside the kernel's own file systems (`fsafe`).
+/// Linux and macOS: an absolute path outside the kernel's own file systems (`fsafe`). A `.`
+/// or `..` in it (a search in `.` is `<cwd>/.`) is judged by where it leads as text; as on
+/// Windows, where only the drive is looked at, it does not make the path "not local", which
+/// would leave it unresolved (`/var/...` where everything else says `/private/var/...`).
 #[cfg(not(windows))]
 pub fn on_local_disk(p: &Path) -> bool {
-    p.to_str().and_then(crate::fsafe::local_path).is_some()
+    use std::path::Component;
+    let mut parts: Vec<&std::ffi::OsStr> = vec![];
+    for c in p.components() {
+        match c {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(n) => parts.push(n),
+            Component::Prefix(_) => return false,
+        }
+    }
+    if !p.has_root() {
+        return false;
+    }
+    let text: PathBuf = std::iter::once(std::ffi::OsStr::new("/")).chain(parts).collect();
+    text.to_str().and_then(crate::fsafe::local_path).is_some()
 }
 
 /// The file a path really leads to: links and the short names Windows keeps for old

@@ -234,7 +234,8 @@ fn a_planted_git_folder_cannot_widen_the_project() {
     assert_eq!(asks(read(&l.proj.join("src").join("main.rs"))), None);
 
     // A session that works in a broad folder gets no opinion at all ...
-    let drive = PathBuf::from(format!("{}\\", &l.home.to_str().unwrap()[..2]));
+    // The top of the disk: `C:\` on Windows, `/` on Linux and macOS.
+    let drive = if cfg!(windows) { PathBuf::from(format!("{}\\", &l.home.to_str().unwrap()[..2])) } else { PathBuf::from("/") };
     for (i, broad) in [l.home.clone(), l.home.parent().unwrap().to_path_buf(), l.home.join("Documents"), drive, PathBuf::from(l.home.to_str().unwrap().to_uppercase())].iter().enumerate() {
         let s = l.view(&format!("broad{i}"), broad);
         assert!(l.settle(&s).is_none(), "{} must not be a project", broad.display());
@@ -252,22 +253,34 @@ fn a_planted_git_folder_cannot_widen_the_project() {
     assert_eq!(l.profiles(), 1, "only the real project has a profile");
     assert_eq!(l.outcome("broad"), 6);
 
-    // A junction that leads into the project is not a plain folder: no opinion, nothing learned.
+    // A junction (a link on Linux and macOS) that leads into the project is not a plain
+    // folder: no opinion, nothing learned.
     let link = l.home.join("code").join("link");
-    if std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&l.proj).output().map(|o| o.status.success()).unwrap_or(false) {
+    #[cfg(windows)]
+    let linked = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&l.proj).output().map(|o| o.status.success()).unwrap_or(false);
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&l.proj, &link).is_ok();
+    if linked {
         assert!(l.settle(&l.view("link1", &link)).is_none());
         *l.cwd.borrow_mut() = link.clone();
         l.session("link2", DAY + 4, |_, _| {});
         assert_eq!((l.profiles(), l.outcome("folder")), (1, 1));
         let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_file(&link);
     }
 }
 
 #[test]
 fn the_home_folder_in_another_spelling_is_still_no_project() {
     let l = lab_in("spelling", "Jürgen");
-    // Windows ignores case for every letter, so this is the same folder.
+    // Windows and macOS ignore case for every letter, so this is the same folder. Linux's
+    // disks do not: there it is another folder, which does not exist.
     let upper = PathBuf::from(l.home.to_str().unwrap().replace("Jürgen", "JÜRGEN"));
+    if cfg!(target_os = "linux") {
+        assert!(!upper.is_dir());
+        println!("this disk tells letter case apart; the other spelling is another folder");
+        return;
+    }
     assert!(upper.join("code").join("shop").is_dir());
     let why = |dir: &Dir| l.part.root_of(TOOL, dir.to_str().unwrap()).err();
     assert_eq!(why(&upper), Some("broad"));
