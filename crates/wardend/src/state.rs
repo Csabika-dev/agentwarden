@@ -351,7 +351,8 @@ impl App {
             }
             _ => {}
         }
-        if ev.severity >= Severity::High {
+        // Unit tests never write into the log of the PC they run on.
+        if ev.severity >= Severity::High && !cfg!(test) {
             let h = warden_core::humanize::describe(&ev);
             warden_platform::os_log(
                 ev.severity,
@@ -478,11 +479,14 @@ mod tests {
     }
 }
 
-/// Receives the audit log's own events and its head checkpoints, and copies them
-/// to the Windows Event Log. The Event Log is outside the data folder, so a log
-/// that is cut short or replaced while AgentWarden is stopped can be checked
-/// against the last anchor recorded there.
-pub struct OsLogNotifier;
+/// Receives the audit log's own events and its head checkpoints, and copies them to the
+/// system's log (Windows event log, systemd journal, macOS log). That is outside the data
+/// folder, so a log that is cut short or rewritten while AgentWarden is stopped no longer
+/// fits the anchors there: `crate::auditcheck` reads them back at every start.
+pub struct OsLogNotifier {
+    /// Which record the anchors belong to (`warden_core::auditcheck::log_id`).
+    pub log: String,
+}
 
 impl warden_core::audit::AuditNotifier for OsLogNotifier {
     fn internal_event(&self, ev: &Event) {
@@ -490,6 +494,6 @@ impl warden_core::audit::AuditNotifier for OsLogNotifier {
         warden_platform::os_log(ev.severity.max(Severity::High), &format!("AgentWarden audit log: {}\n\nevent #{} ({})", h.summary, ev.seq, ev.action));
     }
     fn anchor(&self, seq: u64, head_hash: &str, reason: &str) {
-        warden_platform::os_log(Severity::Info, &format!("AgentWarden audit anchor ({reason}): record #{seq}, head hash {head_hash}"));
+        warden_platform::os_log(Severity::Info, &warden_core::auditcheck::anchor_text(reason, seq, head_hash, &self.log));
     }
 }

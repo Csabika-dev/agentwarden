@@ -108,6 +108,10 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | GET | `/api/events/stream` | | Server-Sent Events: `data: <Event JSON>` per event, plus `event: lagged` (see below) |
 | GET | `/api/audit/verify` | | `{ok, records, first_bad_seq, reason, head_hash}` |
 | GET | `/api/audit/export` | `sandbox?` (a sandbox id), `format?` (`report`) | NDJSON download (forensic export), streamed; `format=report` gives a plain-language text report instead |
+| GET | `/api/auditcheck` | | The record compared with the fingerprints in the system's log: `{phase:"checking"\|"done"\|"not_started", started, finished, ms, error, verdict:{state:"intact"\|"new"\|"unconfirmed"\|"unclear"\|"mismatch", kind, sentence, notes, records, matched, mismatched, back_to, newest, from_seq, to_seq, key, known}, known, seen, source, program}`. `verdict.known`: when the person said that they know (from the record and the system's log) |
+| GET | `/api/auditcheck/try` | | One changed digit in a copy in memory: `{records, seq, before, after, caught, intact_before}` |
+| POST | `/api/auditcheck/check` | | Starts a check in the background; answers like `GET /api/auditcheck` (user token only) |
+| POST | `/api/auditcheck/known` | `{key}` | The person knows about this finding; 409 when the result has changed, or cannot be known once and for all (user token only) |
 | GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s}]` |
 | POST | `/api/approvals/:id` | `{allow: bool, remember: bool}` | `{ok}` |
 | GET | `/api/alerts` | `limit?` | `[Event]` (category `alert`) |
@@ -188,7 +192,7 @@ report and in the Windows Event Log entries.
 The first line is `{export, generated, sandbox, chain_verification, note}`; then the original audit
 records follow, one per line, unchanged (filtered to one sandbox if `sandbox` is given). The export
 covers the log as it was when verification ran, is streamed rather than built in memory, and is
-itself recorded as an `audit.export` event.
+itself recorded as an `audit.export` event. `warden-verify <file>` checks it without the daemon (exit code 3: nothing wrong found, but the file cannot tell whether records are missing).
 
 ### Sandbox
 

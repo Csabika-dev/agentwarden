@@ -10,6 +10,7 @@ use warden_core::platform::Isolator;
 // code is tested on every OS too; the backend itself is macOS only.
 pub mod macos;
 pub mod netstat;
+pub mod oslog;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(target_os = "linux")]
