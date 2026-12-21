@@ -402,7 +402,7 @@ async fn changed_files_are_copied_first_and_can_be_put_back() {
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
     // Put everything back.
     let r = restore(&app, &key, json!({})).await;
-    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(3), Some(0)));
+    assert_eq!((r["restored"].as_u64(), r["files"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(3), Some(3), Some(0)));
     assert_eq!((read(&a).as_str(), read(&b).as_str(), new.exists()), ("one", "bee", false));
     let list = changes(&app, &key).await;
     assert!(list.iter().all(|c| c["restored"] == true && c["can_restore"] == true), "{list:?}");
