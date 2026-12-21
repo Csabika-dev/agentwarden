@@ -299,6 +299,7 @@ try {
   await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop everything'],
     not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET.filter(q => !(ownSeen && q === 'Connections that stand out'))] });
   check(await sessionBadges() > 0, 'fine: the session shows its trust badge');
+  check(await js('(() => { const p = document.querySelectorAll(".gd-plan"); return p.length === 1 && p[0].textContent.startsWith("For this task: edit files in this project.") && /new request starts a new plan/.test(p[0].title); })()'), 'fine: the session shows its task\'s permission plan in one line');
   check(await notTrusted() === 0, 'fine: no project is marked as not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Recent sessions") && t.indexOf("Protection is on") < t.indexOf("AI tools on this PC"); })()'), 'fine: the light first, then the tools, then the rest');
   check(!(await text()).includes('Updates'), 'fine: the Updates card stays in Settings while there is nothing to decide');

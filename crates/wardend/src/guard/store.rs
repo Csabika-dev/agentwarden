@@ -155,6 +155,7 @@ fn known_about(app: &AppRef, v: &mut Value) {
     v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": crate::memory::session_hit(app, &key) });
     v["trust"] = json!(crate::trust::brief(app, "session", &key));
     v["expected"] = json!(crate::localai::expectation(&key));
+    v["plan"] = crate::taskplan::brief(app, &key);
 }
 
 #[derive(Default)]
@@ -583,6 +584,8 @@ impl Guard {
             });
             ss.all.keys().cloned().collect()
         };
+        // What the person allowed outside a task's plan is a yes too.
+        crate::taskplan::take_back(app);
         for key in keys {
             crate::asks::cancel_for(app, &format!("guard:{key}"), why);
         }

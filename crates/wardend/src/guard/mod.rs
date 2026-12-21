@@ -101,7 +101,7 @@ fn own_paths(data: &Path) -> Vec<PathBuf> {
 }
 
 /// The facts about this PC that `assess` cannot look up itself.
-fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
+pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
     // Each test daemon has a home folder of its own, without changing the environment.
     #[cfg(test)]
     let home = tests::home_of(&app.data).unwrap_or_else(home);

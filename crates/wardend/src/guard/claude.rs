@@ -134,6 +134,9 @@ impl Dialect for Claude {
                 r
             }
             ("PreToolUse", Rule::Ask) => specific(event, json!({ "permissionDecision": "ask", "permissionDecisionReason": clip(&outcome.for_user) })),
+            // The task's permission plan, shown to the person once (not to the model). A request
+            // is never refused.
+            ("UserPromptSubmit", Rule::Allow) if !outcome.for_user.is_empty() => HookReply { stdout: Some(json!({ "systemMessage": clip(&outcome.for_user) }).to_string()), stderr: None, exit: 0 },
             ("PostToolUse" | "PostToolUseFailure", _) => match &outcome.warning {
                 Some(w) => specific(event, json!({ "additionalContext": clip(w) })),
                 None => HookReply::default(),
@@ -253,6 +256,10 @@ mod tests {
             assert_eq!(Claude.reply(event, &p, &Outcome::default()), HookReply::default());
         }
         assert_eq!(Claude.reply("UserPromptSubmit", &p, &out(Rule::Block)), HookReply::default());
+        // The task's permission plan: shown to the person, nothing for the model, never a refusal.
+        let plan = Outcome { for_user: "For this task: edit files in this project.".into(), ..Default::default() };
+        assert_eq!(json_of(&Claude.reply("UserPromptSubmit", &p, &plan)), json!({ "systemMessage": "For this task: edit files in this project." }));
+        assert_eq!(Claude.reply("UserPromptSubmit", &p, &Outcome::default()), HookReply::default());
         // Long text stays far below Claude Code's 10,000 character limit.
         let long = Outcome { rule: Rule::Block, for_model: "x".repeat(50_000), ..Default::default() };
         assert!(Claude.reply("PreToolUse", &p, &long).stdout.unwrap().len() < 5000);

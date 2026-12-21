@@ -221,9 +221,18 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         HookEvent::Prompt { session, cwd, text } => {
             let key = open(app, &g, &tool, &session, cwd.as_deref()).await;
             g.session(&key, |s| s.task = clip(&core::hide_secrets(&text), 500));
+            // The person's own request makes this task's permission plan (see `taskplan`). A
+            // new task takes back the yes given to the last task's plan questions; a message
+            // that goes on with the task keeps them.
+            let planned = from_part(app, "taskplan", || crate::taskplan::prompt(app, &key, &tool, &text)).flatten();
+            if planned.as_ref().is_some_and(|p| p.new_task) {
+                g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
+            }
+            let line = planned.map(|p| p.line);
             // The local AI (if it is on) works out what this task normally needs.
             crate::localai::expect_in_background(app, &key, &text);
-            answer(d.reply(&event, &payload, &Outcome::default()))
+            // The plan is shown once, where the tool shows hook messages to the person.
+            answer(d.reply(&event, &payload, &Outcome { for_user: line.unwrap_or_default(), ..Outcome::default() }))
         }
         HookEvent::Before(mut action) => {
             action.app = tool;
@@ -403,6 +412,10 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
         "session": c.key, "tool_id": action.app, "cwd": c.view.cwd, "tool": clip(&action.tool, 80), "kind": kind_name(action), "target": target,
         "categories": categories, "rule": rule, "decided_by": by, "findings": findings, "advice": advice, "tainted": c.view.tainted, "unexpected": c.why.unexpected,
     });
+    let outside = crate::taskplan::outside_plan(&c.advice);
+    if !outside.is_empty() {
+        details["outside_plan"] = json!(outside);
+    }
     if c.view.lab {
         details["lab"] = json!(true);
     }
@@ -700,7 +713,9 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                     question.push(' ');
                     question.push_str(n);
                 }
-                Outcome { rule: Rule::Ask, for_model: format!("AgentWarden asked the user first: this would {}.", what_and_where(&c.mine)), for_user: question, warning: None }
+                // A step only the advisers ask about (an edit outside a question's plan) has no finding.
+                let for_model = if c.mine.findings.is_empty() { format!("AgentWarden asked the user first. {}", capital(&lines[0])) } else { format!("AgentWarden asked the user first: this would {}.", what_and_where(&c.mine)) };
+                Outcome { rule: Rule::Ask, for_model, for_user: question, warning: None }
             }
         },
         Plan::AskHere => {
@@ -742,6 +757,8 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                     Some(stop) => stopped(&c, stop, true),
                     None => {
                         g.session(&c.key, |s| s.yes.extend(c.shown.iter().cloned()));
+                        // A yes to a step outside the plan allows it for the rest of this task.
+                        crate::taskplan::said_yes(&app, &c.key, &c.shown);
                         record_check(&app, &g, &c, Rule::Allow, "you", true);
                         Outcome::default()
                     }
@@ -790,6 +807,7 @@ fn sign(kind: &str) -> String {
 fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
     let Some(w) = g.session(key, |s| s.waiting.iter().position(|w| w.call == call).and_then(|i| s.waiting.remove(i))).flatten() else { return };
     g.session(key, |s| s.yes.extend(w.advice.iter().cloned()));
+    crate::taskplan::said_yes(app, key, &w.advice);
     let mut details = w.details;
     details["rule"] = json!(Rule::Allow);
     details["decided_by"] = json!("you");

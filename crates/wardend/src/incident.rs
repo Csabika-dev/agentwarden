@@ -402,7 +402,7 @@ fn importance(e: &Event) -> Option<u8> {
     let control = [
         "sandbox.create", "sandbox.start", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
         "network.disconnect", "network.reconnect", "changes.undo", "changes.restore_file", "guard.session", "guard.paused", "guard.resumed",
-        "guard.trust", "guard.restore",
+        "guard.trust", "guard.restore", "guard.plan",
     ];
     if control.contains(&a) {
         return Some(7);
@@ -849,6 +849,10 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         fact("AI tool", subject.agent.clone());
         fact("Project", subject.project.clone());
         fact("Task", clip(&subject.task, 600));
+        // [automatic permissions] the plan of the latest task, and what went outside a plan.
+        let (plan, outside) = plan_facts(evs);
+        fact("Permission plan", plan);
+        fact("Outside the plan", outside);
     } else {
         fact("Sandbox", format!("{} ({id})", subject.name));
         fact("Agent", subject.agent.clone());
@@ -1043,6 +1047,40 @@ fn sandbox_subject(app: &AppRef, id: &str, evs: &[Event]) -> Subject {
         network,
         claude_code: m.agent.kind == "claude-code",
     }
+}
+
+/// The latest task's permission plan in one sentence, and the actions outside a task's
+/// plan ("2 actions: deleting files (1), sending files or data to a website (1)").
+fn plan_facts(evs: &[Event]) -> (String, String) {
+    let plans: Vec<&Event> = evs.iter().filter(|e| e.action == "guard.plan").collect();
+    let plan = match plans.last() {
+        Some(e) if plans.len() > 1 => format!("{} (the latest of {} plans in this session)", describe(e).summary, plans.len()),
+        Some(e) => describe(e).summary,
+        None => String::new(),
+    };
+    let mut by: Vec<(String, usize)> = vec![];
+    let mut actions = 0;
+    // A yes in the tool is the same action again ("asked" names it).
+    for e in evs.iter().filter(|e| e.action == "guard.check" && !e.details.get("asked").is_some_and(Value::is_u64)) {
+        let ids: Vec<&str> = e.details.get("outside_plan").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        actions += 1;
+        for id in ids {
+            let words = if id == warden_core::taskplan::EDITS {
+                "changing files in this project".to_string()
+            } else {
+                serde_json::from_value::<warden_core::guard::Category>(json!(id)).ok().and_then(|c| warden_core::taskplan::NEEDS.iter().find(|n| n.2 == Some(c))).map_or_else(|| clip(id, 40), |n| n.3.to_string())
+            };
+            match by.iter_mut().find(|(w, _)| *w == words) {
+                Some(x) => x.1 += 1,
+                None => by.push((words, 1)),
+            }
+        }
+    }
+    let outside = if actions == 0 { String::new() } else { format!("{}: {}", plural(actions, "action", "actions"), by.iter().map(|(w, n)| format!("{w} ({n})")).collect::<Vec<_>>().join(", ")) };
+    (plan, outside)
 }
 
 fn guard_subject(evs: &[Event]) -> Subject {
@@ -1472,6 +1510,26 @@ mod tests {
         // Unknown sessions and malformed ids.
         assert!(make(&app, "guard", "0000000000", false).unwrap().is_none());
         assert!(!valid_id("guard", "../x") && !valid_id("guard", "ABCDE12345") && !valid_id("sandbox", "a\"b") && !valid_id("other", "x"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn guard_report_shows_the_plan_and_what_went_outside_it() {
+        let (app, base) = test_app("plan");
+        let key = "plan123456";
+        let g = |action: &str| Draft::new("guard", action, "daemon");
+        app.record(g("guard.session").details(json!({ "session": key, "tool_id": "claude-code", "tool_name": "Claude Code", "project": "shop" })));
+        app.record(g("guard.plan").details(json!({ "session": key, "tool_id": "claude-code", "source": "fixed", "kind": "fix", "categories": [], "writes": true, "task": 1 })));
+        app.record(g("guard.check").details(json!({ "session": key, "tool_id": "claude-code", "kind": "shell", "target": "rm -rf fixtures", "rule": "ask", "decided_by": "tool",
+            "findings": [{ "category": "delete", "severity": "low", "what": "delete a file or folder in the project", "target": "fixtures" }], "outside_plan": ["delete"] })));
+        app.record(g("guard.check").details(json!({ "session": key, "tool_id": "claude-code", "kind": "shell", "target": "npm publish", "rule": "ask", "decided_by": "tool",
+            "findings": [{ "category": "upload", "severity": "medium", "what": "publish this project to an online registry", "target": "npm publish" }], "outside_plan": ["upload"] })));
+        app.record(g("guard.plan").details(json!({ "session": key, "tool_id": "claude-code", "source": "fixed", "kind": "publish", "categories": ["upload"], "writes": true, "task": 2 })));
+        let r = make(&app, "guard", key, false).unwrap().unwrap();
+        let fact = |l: &str| r.subject.iter().find(|f| f.label == l).map(|f| f.value.clone()).unwrap_or_default();
+        assert!(fact("Permission plan").contains("publishing a project") && fact("Permission plan").contains("upload or publish") && fact("Permission plan").contains("latest of 2"), "{:?}", r.subject);
+        assert_eq!(fact("Outside the plan"), "2 actions: deleting files (1), sending files or data to a website (1)");
+        assert!(r.timeline.iter().any(|i| i.text.contains("AgentWarden made a plan from the request")), "{:?}", r.timeline);
         let _ = std::fs::remove_dir_all(&base);
     }
 
