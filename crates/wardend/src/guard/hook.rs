@@ -133,7 +133,9 @@ fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
     if g.session(key, |s| s.memory_seen).unwrap_or(true) {
         return;
     }
-    let Some((hit, checked)) = from_part(app, "memory", || (crate::memory::session_hit(app, key), crate::memory::session_checked(app, key))) else { return };
+    // "Checked" first: once it is true the hit is final. Read the other way round, a look-up
+    // that finishes in between would count as "checked, nothing found".
+    let Some((checked, hit)) = from_part(app, "memory", || { let checked = crate::memory::session_checked(app, key); (checked, crate::memory::session_hit(app, key)) }) else { return };
     if hit.is_none() && !checked {
         return;
     }
@@ -721,7 +723,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 Some(f) if rules_decide(&c) => clip(&f.what, 200),
                 _ => clip(lines[0].trim_end_matches('.'), 200),
             };
-            let ans = crate::asks::ask(&app, crate::asks::AskSpec {
+            let ans = crate::asks::ask_advised(&app, crate::asks::AskSpec {
                 sandbox_id: format!("guard:{}", c.key),
                 kind: "guard".into(),
                 title,
@@ -730,7 +732,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 can_remember: false,
                 timeout: c.deadline.saturating_duration_since(Instant::now()),
                 resource: target,
-            })
+            }, c.shown.clone())
             .await;
             if crate::lockdown::is_on(&app) {
                 // Lockdown started while the person was being asked: their yes no longer holds.

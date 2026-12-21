@@ -39,7 +39,8 @@ const firstCell = (text, ...notes) => h('td', { style: 'min-width:170px' }, h('d
 
 async function refresh() {
   try { data = await AW.api('GET', '/api/network/agents'); failed = false; } catch (_) { failed = true; }
-  if (AW.S.view === PAGE) AW.updateMounted();
+  // The Protection page shows card(): it is drawn again too.
+  if (AW.S.view === PAGE || AW.S.view === 'protection') AW.updateMounted();
 }
 // Every 5 s while the page is open; once a minute otherwise, so card() has something to go on.
 (function tick() { refresh().finally(() => setTimeout(tick, AW.S.view === PAGE ? 5000 : 60000)); })();
@@ -77,7 +78,9 @@ function toolCard(a) {
     h('td', {}, when(x.last))));
   const saidRows = said.map(x => h('tr', {},
     firstCell((x.host || x.ip || 'An address written in an unusual way') + (x.host && x.ip && x.host !== x.ip ? ` (${x.ip})` : ''),
-      x.asked ? note(h('span', { class: 'badge sev sev-medium' }, icon('approval'), `Wanted your yes first (${num(x.asked)}×)`)) : null,
+      // x.asked counts the times AgentWarden flagged it, before the rules chose: a pause,
+      // lockdown or an earlier yes decides without a question, so it is not "you were asked".
+      x.asked ? note(h('span', { class: 'badge sev sev-medium' }, icon('approval'), `Flagged before it acted (${num(x.asked)}×)`)) : null,
       flagNote(x.flag)),
     h('td', { class: 'num' }, num(x.count)),
     h('td', {}, when(x.last))));
@@ -138,20 +141,24 @@ AW.registerPage(PAGE, 'Connections', view, { icon: 'globe', order: 10 });
 AW.netwatch = {
   page: () => AW.goPage(PAGE),
   // A short notice for another page, or null when nothing stands out (the usual case).
-  // A device on the home network is everyday and never makes this card appear.
+  // A device on the home network is everyday and never makes this card appear. Two kinds of
+  // rows: a connection the watcher saw afterwards, and an address a protected tool named in a
+  // web call or command before it acted (where AgentWarden can ask first).
   card() {
     const day = Date.now() - 24 * 3600 * 1000;
+    const stands = x => x.flag && x.flag !== 'local_device' && new Date(x.last).getTime() > day;
     const rows = (data && Array.isArray(data.agents) ? data.agents : []).flatMap(a => a.kind === 'tool'
-      ? a.hosts.filter(x => x.seen === 'watched' && x.flag && x.flag !== 'local_device' && new Date(x.last).getTime() > day).map(x => ({ a, x })) : []);
+      ? a.hosts.filter(x => (x.seen === 'watched' || x.seen === 'announced') && stands(x)).map(x => ({ a, x })) : []);
     if (!rows.length) return null;
     // The most serious first, then the newest, and never a silent cut.
     rows.sort((p, q) => weight(q.x.flag) - weight(p.x.flag) || new Date(q.x.last) - new Date(p.x.last));
-    const more = rows.length - 4;
+    const shown = rows.slice(0, 4), more = rows.length - shown.length;
+    const line = ({ a, x }) => x.seen === 'watched'
+      ? h('li', {}, `${a.name} ${noAnswer(x) ? 'tried to connect to' : 'connected to'} ${x.ip}${x.program ? ' through ' + x.program : ''}. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '. Seen afterwards, not stopped.'))
+      : h('li', {}, `${a.name} named ${x.host || x.ip || 'an address written in an unusual way'} before acting. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '.' + (x.asked ? ` AgentWarden flagged it ${plural(x.asked, 'time', 'times')} before it acted.` : '')));
     return card('Connections that stand out', 'globe', h('button', { type: 'button', class: 'btn', onclick: () => AW.goPage(PAGE) }, 'Open Connections'),
-      h('ul', { style: 'margin:0;padding-left:18px;line-height:1.6' }, rows.slice(0, 4).map(({ a, x }) =>
-        h('li', {}, `${a.name} ${noAnswer(x) ? 'tried to connect to' : 'connected to'} ${x.ip}${x.program ? ' through ' + x.program : ''}. `, h('span', { class: 'muted' }, (FLAGS[x.flag] || ['This stands out'])[0] + '.')))),
-      more > 0 ? h('p', { class: 'muted' }, `And ${num(more)} more on the Connections page.`) : null,
-      h('p', { class: 'muted' }, 'Seen after it happened, not stopped.'));
+      h('ul', { style: 'margin:0;padding-left:18px;line-height:1.6;overflow-wrap:anywhere' }, shown.map(line)),
+      more > 0 ? h('p', { class: 'muted' }, `And ${num(more)} more on the Connections page.`) : null);
   },
 };
 })();

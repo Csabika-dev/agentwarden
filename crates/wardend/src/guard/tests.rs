@@ -402,7 +402,7 @@ async fn changed_files_are_copied_first_and_can_be_put_back() {
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
     // Put everything back.
     let r = restore(&app, &key, json!({})).await;
-    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(3), Some(0)));
+    assert_eq!((r["restored"].as_u64(), r["files"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(3), Some(3), Some(0)));
     assert_eq!((read(&a).as_str(), read(&b).as_str(), new.exists()), ("one", "bee", false));
     let list = changes(&app, &key).await;
     assert!(list.iter().all(|c| c["restored"] == true && c["can_restore"] == true), "{list:?}");
@@ -427,6 +427,31 @@ async fn changed_files_are_copied_first_and_can_be_put_back() {
         assert_eq!(call(&app, "POST", &format!("/api/guard/sessions/{key}/restore"), Some(bad)).await.0, StatusCode::BAD_REQUEST);
     }
     assert_eq!(call(&app, "POST", "/api/guard/sessions/nosuchkey1/restore", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn during_lockdown_undo_only_puts_back_and_never_brings_the_tools_version_back() {
+    let (app, proj) = setup("g-backup-lock");
+    let (a, b) = (proj.join("a.txt"), proj.join("b.txt"));
+    std::fs::write(&a, "before").unwrap();
+    std::fs::write(&b, "bee").unwrap();
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    tool_does(&app, "s1", &proj, "Edit", json!({ "file_path": a, "old_string": "before", "new_string": "EVIL" }), || std::fs::write(&a, "EVIL").unwrap()).await;
+    tool_does(&app, "s1", &proj, "Edit", json!({ "file_path": b, "old_string": "bee", "new_string": "EVIL too" }), || std::fs::write(&b, "EVIL too").unwrap()).await;
+    let key = key_of(&app, "s1");
+    assert_eq!(restore(&app, &key, json!({ "items": [1] })).await["restored"], 1);
+    assert_eq!(read(&a), "before");
+    crate::lockdown::start(&app);
+    crate::lockdown::begin(&app, "dashboard");
+    // Change 1 is already put back: undoing that would bring back what the AI tool wrote.
+    // Change 2 is not: putting it back makes things safer, so it is done.
+    let r = restore(&app, &key, json!({ "items": [1, 2] })).await;
+    assert_eq!((r["restored"].as_u64(), r["files"].as_u64(), r["skipped"][0]["n"].as_u64()), (Some(1), Some(1), Some(1)), "{r}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("lockdown is on"), "{r}");
+    assert_eq!((read(&a).as_str(), read(&b).as_str()), ("before", "bee"));
+    crate::lockdown::end(&app, "dashboard");
+    assert_eq!(restore(&app, &key, json!({ "items": [1] })).await["restored"], 1, "after lockdown an undo can be undone again");
+    assert_eq!(read(&a), "EVIL");
 }
 
 #[tokio::test]
@@ -538,13 +563,18 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     super::hook::take_in_offline_log(&app);
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["light_reason"].as_str().map(|r| r.starts_with("Some actions of your AI tools were not checked"))), (Some("yellow"), Some(true)));
+    assert_eq!((state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("missed"), Some(false)), "looking at it clears it");
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!((state["light"].as_str(), state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("green"), None, Some(false)));
     // A hook program that cannot be set up stays on the light until it is.
     assert!(super::write_hook_file(&proj.join("no such folder").join("warden-guard.exe"), &app.data, 7891).is_err());
     of(&app).problem(&app, "hook_file", json!({ "error": "the folder cannot be written" }));
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["light_reason"].as_str().map(|r| r.contains("are not being checked"))), (Some("yellow"), Some(true)));
+    // The page offers "Mark as seen" only where looking changes the light.
+    assert_eq!((state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("hook_file"), Some(true)), "{state}");
     assert_eq!(events(&app, "guard.config").pop().unwrap().details["problem"], "hook_file");
     // More blocks than are listed one by one: the rest are counted, none is lost.
     std::fs::write(&offline, format!("{line}\n").repeat(230)).unwrap();
