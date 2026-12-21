@@ -46,11 +46,20 @@ fn validate_grant(g: &PathGrant, data: &Path) -> Result<PathBuf> {
     if !p.is_dir() {
         bail!("{} is not a folder; grant a folder", g.path.display());
     }
-    let s = p.to_string_lossy().to_ascii_lowercase();
-    let s = s.trim_start_matches(r"\\?\");
-    let forbidden = [r"c:\windows", r"c:\program files", r"c:\programdata"];
-    if forbidden.iter().any(|f| s == *f || s.starts_with(&format!("{f}\\"))) || s.len() <= 3 {
-        bail!("granting {} is not allowed (system folder or drive root)", g.path.display());
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy().to_ascii_lowercase();
+        let s = s.trim_start_matches(r"\\?\");
+        let forbidden = [r"c:\windows", r"c:\program files", r"c:\programdata"];
+        if forbidden.iter().any(|f| s == *f || s.starts_with(&format!("{f}\\"))) || s.len() <= 3 {
+            bail!("granting {} is not allowed (system folder or drive root)", g.path.display());
+        }
+    }
+    // Linux and macOS: system folders, the home folder itself, keys and start-up files, and
+    // AgentWarden's own folders (fsafe::refused_folder).
+    #[cfg(not(windows))]
+    if let Some(why) = crate::fsafe::refused_folder(&p, &[data.to_path_buf()]) {
+        bail!("granting {} is not allowed: it is {why}", g.path.display());
     }
     if let Ok(d) = std::fs::canonicalize(data) {
         if p.starts_with(&d) || d.starts_with(&p) {

@@ -4,21 +4,86 @@
 //! makes Windows sign in to someone else's server with the user's account. A link or junction
 //! leads somewhere else. A cloud placeholder starts a download. Everything that opens a path
 //! a tool named goes through here, and gets "not there" for all of those.
+//!
+//! Linux and macOS: a path is absolute (`/...`); `/dev`, `/proc` and `/sys` are never local
+//! files; a link is never followed, except the operating system's own links at the top of the
+//! disk (macOS: `/var`, `/tmp` and `/etc` lead into `/private`; Linux: `/bin`, `/lib` lead into
+//! `/usr`), which only an administrator can change. A file is opened so that a link or a named
+//! pipe cannot hold or redirect the daemon. [`refused_folder`] names the folders that are never
+//! a project or a grant.
 use std::path::{Path, PathBuf};
 
 const MAX_LEN: usize = 1024;
 
 /// `s` as a path on a local fixed disk, or None. Decided from the text and the drive's type
 /// alone: nothing on the path is opened.
+#[cfg(windows)]
 pub fn local_path(s: &str) -> Option<PathBuf> {
     let p = lexical(s)?;
     is_fixed_drive(p.as_bytes()[0]).then(|| PathBuf::from(p))
 }
 
-/// The text rules of [`local_path`]: `X:\…` only (no network, device or relative paths),
+/// Linux and macOS: [`lexical`], and not in the kernel's own file systems (devices, process
+/// and kernel information), which hold no files a tool works on.
+#[cfg(not(windows))]
+pub fn local_path(s: &str) -> Option<PathBuf> {
+    let p = lexical(s)?;
+    (!unix_kernel_path(&p)).then(|| PathBuf::from(p))
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn unix_kernel_path(p: &str) -> bool {
+    ["/dev", "/proc", "/sys"].iter().any(|k| unix_inside(p, k, false))
+}
+
+/// `p` is `root` or inside it (both from [`unix_lexical`]; `fold`: compare without case, as
+/// macOS's disks do by default).
+#[cfg_attr(windows, allow(dead_code))]
+fn unix_inside(p: &str, root: &str, fold: bool) -> bool {
+    let (p, root) = if fold { (p.to_ascii_lowercase(), root.to_ascii_lowercase()) } else { (p.to_string(), root.to_string()) };
+    root == "/" || p == root || p.strip_prefix(&root).is_some_and(|r| r.starts_with('/'))
+}
+
+/// The text rules for Linux and macOS: an absolute path, no `.` or `..`, no control
+/// characters, doubled separators removed. A backslash also separates folders (AgentWarden's
+/// own code joins some paths with one; a tool on these systems never reports one), so it can
+/// never hide a `..`.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn unix_lexical(s: &str) -> Option<String> {
+    if s.len() > MAX_LEN || s.chars().any(char::is_control) || !s.starts_with('/') {
+        return None;
+    }
+    let mut out = String::new();
+    for part in s.split(['/', '\\']).filter(|p| !p.is_empty()) {
+        if part == "." || part == ".." {
+            return None;
+        }
+        out.push('/');
+        out.push_str(part);
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    Some(out)
+}
+
+/// The text rules of [`local_path`]. Linux and macOS: [`unix_lexical`].
+#[cfg(not(windows))]
+pub fn lexical(s: &str) -> Option<String> {
+    unix_lexical(s)
+}
+
+/// The text rules of [`local_path`]. Windows: [`windows_lexical`].
+#[cfg(windows)]
+pub fn lexical(s: &str) -> Option<String> {
+    windows_lexical(s)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The text rules for Windows: `X:\…` only (no network, device or relative paths),
 /// no `..`, no alternate streams, no device names, nothing Windows would silently rewrite.
 /// Returns the path with backslashes and without doubled separators.
-pub fn lexical(s: &str) -> Option<String> {
+pub fn windows_lexical(s: &str) -> Option<String> {
     if s.len() > MAX_LEN || s.chars().any(char::is_control) {
         return None;
     }
@@ -59,11 +124,6 @@ fn is_fixed_drive(letter: u8) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
 
-#[cfg(not(windows))]
-fn is_fixed_drive(_letter: u8) -> bool {
-    false
-}
-
 #[cfg(windows)]
 fn attributes(md: &std::fs::Metadata) -> u32 {
     std::os::windows::fs::MetadataExt::file_attributes(md)
@@ -82,6 +142,20 @@ fn is_link(md: &std::fs::Metadata) -> bool {
     md.file_type().is_symlink() || attributes(md) & REPARSE_POINT != 0
 }
 
+/// Linux and macOS: a link the operating system put at the top of the disk (`/var` on macOS,
+/// `/bin` on Linux): directly under `/` and owned by root, so only an administrator could
+/// have made it. Windows: never.
+#[cfg(unix)]
+fn system_link(path: &Path, md: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    md.file_type().is_symlink() && md.uid() == 0 && path.parent() == Some(Path::new("/")) && std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+#[cfg(not(unix))]
+fn system_link(_path: &Path, _md: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// `s` as a real folder on a local disk: [`local_path`], and neither the folder nor any
 /// folder above it is a link or junction.
 pub fn plain_dir(s: &str) -> Option<PathBuf> {
@@ -91,6 +165,9 @@ pub fn plain_dir(s: &str) -> Option<PathBuf> {
     above.reverse();
     for a in above {
         let md = std::fs::symlink_metadata(a).ok()?;
+        if system_link(a, &md) {
+            continue;
+        }
         if is_link(&md) || !md.is_dir() {
             return None;
         }
@@ -125,6 +202,10 @@ pub fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         std::os::windows::fs::OpenOptionsExt::custom_flags(&mut opts, FILE_FLAG_OPEN_REPARSE_POINT);
     }
+    // Linux and macOS: a link is refused by the kernel, and a named pipe or device does not
+    // hold the daemon on open (the checks below then refuse it as not a plain file).
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
     let f = opts.open(path).ok()?;
     let md = f.metadata().ok()?;
     if !md.is_file() || is_link(&md) || attributes(&md) & NOT_ON_THIS_DISK != 0 || md.len() > max {
@@ -135,9 +216,123 @@ pub fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
     (buf.len() as u64 <= max).then_some(buf)
 }
 
+/// System folders of Linux and macOS: never a project or a grant, nor anything in them, nor a
+/// folder that contains one.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_SYSTEM_TREES: &[&str] = &[
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/root", "/snap",
+    "/var/db", "/var/lib", "/var/log", "/var/run", "/var/root", "/var/spool", "/var/mail", "/var/cache",
+    "/System", "/Library", "/private/etc", "/private/var/db", "/private/var/log", "/private/var/run", "/private/var/root", "/private/var/spool",
+];
+/// Folders that hold far more than a project (other users, mounted disks, every program):
+/// refused themselves; a folder inside them is fine (macOS's per-user temporary folder is in
+/// `/private/var/folders`, Linux's in `/tmp`).
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+/// In the home folder: keys, sign-in and start-up files, and what starts programs at login.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_HOME_TREES: &[&str] = &[
+    ".ssh", ".gnupg", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
+    ".config/fish", ".config/autostart", ".config/systemd", ".config/environment.d", "Library/LaunchAgents", "Library/Keychains",
+];
+
+/// Why `p` (an absolute folder with links resolved) may never be a project folder or a grant
+/// on Linux and macOS, if it may not. `home` is the person's home folder, `own` AgentWarden's
+/// own folders (its data and where it is installed); `fold` compares without case (macOS).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn unix_refusal(p: &str, home: Option<&str>, own: &[String], fold: bool) -> Option<&'static str> {
+    let p = unix_lexical(p)?;
+    let guarded = |root: &str| unix_inside(&p, root, fold) || unix_inside(root, &p, fold);
+    if p == "/" {
+        return Some("the whole disk");
+    }
+    let home = home.and_then(unix_lexical).filter(|h| h != "/");
+    if home.as_deref().is_some_and(|h| unix_inside(h, &p, fold)) {
+        return Some("your home folder or a folder above it");
+    }
+    if own.iter().filter_map(|o| unix_lexical(o)).any(|o| guarded(&o)) {
+        return Some("AgentWarden's own folder (or a folder that contains it)");
+    }
+    if let Some(h) = home {
+        if UNIX_HOME_TREES.iter().any(|t| guarded(&format!("{h}/{t}"))) {
+            return Some("a folder with your keys, sign-in settings or start-up files");
+        }
+    }
+    if UNIX_SYSTEM_TREES.iter().any(|t| guarded(t)) {
+        return Some("a system folder (or a folder that contains one)");
+    }
+    let same = |a: &str, b: &str| if fold { a.eq_ignore_ascii_case(b) } else { a == b };
+    if UNIX_BROAD.iter().any(|b| same(&p, b)) {
+        return Some("a folder that holds much more than one project");
+    }
+    None
+}
+
+/// Linux and macOS: [`unix_refusal`] for this person (home from `guard::home()`) and this
+/// installation. `own` are AgentWarden's folders besides the one it runs from.
+#[cfg(not(windows))]
+pub fn refused_folder(p: &Path, own: &[PathBuf]) -> Option<&'static str> {
+    let home = crate::guard::home();
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    let mut mine: Vec<String> = own.iter().map(|o| std::fs::canonicalize(o).unwrap_or_else(|_| o.clone()).display().to_string()).collect();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()).and_then(|e| e.parent().map(Path::to_path_buf)) {
+        mine.push(dir.display().to_string());
+    }
+    let p = p.to_str()?;
+    unix_refusal(p, home.to_str(), &mine, cfg!(target_os = "macos"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unix_paths_are_absolute_and_plain() {
+        for (input, want) in [("/home/me/proj", "/home/me/proj"), ("/home//me/proj/", "/home/me/proj"), ("/", "/"), ("/a b/c.d", "/a b/c.d"), (r"/home/me\proj", "/home/me/proj")] {
+            assert_eq!(unix_lexical(input).as_deref(), Some(want), "{input}");
+        }
+        for bad in ["proj", "", "./x", "/a/../b", "/a/./b", r"/a\..\b", "/a\nb", "/a\0b", r"C:\Users\me", "~/x"] {
+            assert_eq!(unix_lexical(bad), None, "{bad:?} must be refused");
+        }
+        assert_eq!(unix_lexical(&format!("/{}", "a".repeat(MAX_LEN))), None);
+        assert!(unix_kernel_path("/proc/self/environ") && unix_kernel_path("/dev/zero") && unix_kernel_path("/sys") && !unix_kernel_path("/devices/x") && !unix_kernel_path("/home/me/proc"));
+    }
+
+    #[test]
+    fn unix_system_folders_are_never_a_project_or_a_grant() {
+        let own = vec!["/home/me/.local/share/agentwarden".to_string(), "/opt/agentwarden/bin".to_string()];
+        let r = |p: &str| unix_refusal(p, Some("/home/me"), &own, false);
+        for bad in [
+            "/", "/usr", "/usr/local/bin", "/etc", "/etc/ssh", "/bin", "/sbin", "/lib", "/lib64", "/lib/x86_64-linux-gnu", "/opt", "/var", "/var/lib/docker", "/var/log",
+            "/boot", "/proc", "/run/user/1000", "/root", "/home", "/home/me", "/home/me/.ssh", "/home/me/.ssh/keys", "/home/me/.gnupg", "/home/me/.bashrc", "/home/me/.zshrc",
+            "/home/me/.profile", "/home/me/.config/autostart", "/home/me/.config/systemd/user", "/home/me/.local/share/agentwarden", "/home/me/.local/share/agentwarden/sandboxes",
+            "/home/me/.local", "/opt/agentwarden", "/opt/agentwarden/bin", "/tmp", "/mnt", "/media", "/srv",
+        ] {
+            assert!(r(bad).is_some(), "{bad} must be refused");
+        }
+        for good in ["/home/me/code/shop", "/home/me/.config/myapp", "/tmp/aw-test-1", "/srv/www/site", "/opt/projects/x", "/home/me/Documents/notes", "/var/tmp/build", "/home/other/x"] {
+            assert_eq!(r(good), None, "{good} is an ordinary folder");
+        }
+        assert_eq!(r("/home/me"), Some("your home folder or a folder above it"));
+        assert_eq!(r("/home/me/.ssh"), Some("a folder with your keys, sign-in settings or start-up files"));
+        assert_eq!(r("/usr/share"), Some("a system folder (or a folder that contains one)"));
+        assert_eq!(r("/home/me/.local/share"), Some("AgentWarden's own folder (or a folder that contains it)"));
+    }
+
+    #[test]
+    fn macos_system_folders_are_refused_whatever_the_case() {
+        let r = |p: &str| unix_refusal(p, Some("/Users/me"), &["/Users/me/Library/Application Support/AgentWarden".to_string()], true);
+        for bad in [
+            "/System", "/system/Library", "/Library", "/Library/LaunchDaemons", "/private/etc", "/private", "/private/var", "/private/var/db", "/Users", "/Users/me", "/USERS/ME",
+            "/Users/me/.ssh", "/Users/me/.SSH", "/Users/me/Library/LaunchAgents", "/Users/me/Library/Keychains", "/Users/me/.zprofile", "/Applications", "/Volumes",
+            "/Users/me/Library/Application Support/AgentWarden", "/Users/me/Library/Application Support", "/Users/me/Library",
+        ] {
+            assert!(r(bad).is_some(), "{bad} must be refused");
+        }
+        for good in ["/Users/me/code/app", "/private/var/folders/zz/abc/T/aw-test", "/private/tmp/aw-x", "/Volumes/Work/project", "/Users/me/Library/Mobile Documents/x"] {
+            assert_eq!(r(good), None, "{good} is an ordinary folder");
+        }
+    }
 
     #[test]
     fn only_plain_drive_paths_pass() {
@@ -148,18 +343,18 @@ mod tests {
             (r"C:\", r"C:\"),
             (r"C:\a.b\c d\e", r"C:\a.b\c d\e"),
         ] {
-            assert_eq!(lexical(input).as_deref(), Some(want), "{input}");
+            assert_eq!(windows_lexical(input).as_deref(), Some(want), "{input}");
         }
         for bad in [
             r"\\attacker\share\x", "//attacker/share/x", r"\\?\C:\x", r"\\?\UNC\attacker\share", r"\\.\pipe\x", r"\\.\C:\x",
             r"C:x", "C:", r"\Users\me", "proj", "", r"C:\a\..\b", r"C:\a\.\b", r"C:\a\file.txt:stream", r"C:\a\NUL", r"C:\a\nul.txt",
             r"C:\a\COM1", r"C:\a\con", r"C:\a\b. ", r"C:\a\b.", "C:\\a\nb", "C:\\a\0b", r"C:\a\*", r"C:\a\?", "/c/Users/me", r"1:\a", r"C:\a\LPT9.log",
         ] {
-            assert_eq!(lexical(bad), None, "{bad:?} must be refused");
+            assert_eq!(windows_lexical(bad), None, "{bad:?} must be refused");
         }
-        assert_eq!(lexical(&format!(r"C:\{}", "a".repeat(MAX_LEN))), None);
+        assert_eq!(windows_lexical(&format!(r"C:\{}", "a".repeat(MAX_LEN))), None);
         // A name that only looks like a device is fine.
-        assert!(lexical(r"C:\a\console\COM10\null").is_some());
+        assert!(windows_lexical(r"C:\a\console\COM10\null").is_some());
     }
 
     #[cfg(windows)]
@@ -186,6 +381,38 @@ mod tests {
         assert_eq!(plain_dir(r"\\127.0.0.1\c$\Windows"), None);
         assert_eq!(local_path(r"\\attacker.example\share"), None);
         let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_links_pipes_and_kernel_files_are_never_opened() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-unix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::write(dir.join("real").join("a.txt"), b"hello").unwrap();
+        // macOS's temporary folder is below /var, the system's own link to /private/var.
+        let real = plain_dir(dir.join("real").to_str().unwrap()).expect("a real local folder");
+        assert_eq!(read_file(&real.join("a.txt"), 100).as_deref(), Some(&b"hello"[..]));
+        assert_eq!(read_file(&real.join("a.txt"), 4), None, "too big");
+        assert_eq!(read_file(&real, 100), None, "a folder is not a file");
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real").join("a.txt"), dir.join("real").join("b.txt")).unwrap();
+        assert_eq!(plain_dir(dir.join("link").to_str().unwrap()), None, "a link is not a plain folder");
+        assert_eq!(plain_dir(dir.join("link").join("x").to_str().unwrap()), None, "nor is anything below one");
+        assert_eq!(read_file(&real.join("b.txt"), 100), None, "a link to a file is not followed");
+        assert_eq!(children(&real, 10), vec![(real.join("a.txt"), false)], "links are not listed");
+        // A named pipe would hold a plain open() until someone writes to it.
+        let fifo = real.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().map(|s| s.success()).unwrap_or(false);
+        if made {
+            let t = std::time::Instant::now();
+            assert_eq!(read_file(&fifo, 100), None, "a named pipe is not a file");
+            assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        }
+        assert_eq!(local_path("/proc/self/environ"), None);
+        assert_eq!(local_path("/dev/zero"), None);
+        assert_eq!(local_path("relative/x"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
