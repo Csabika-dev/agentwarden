@@ -1,40 +1,82 @@
 # AgentWarden
 
-**A security layer between people and autonomous AI agents.**
-See everything. Control everything. Trust nothing by default.
+**A security layer between AI agents and your computer.**
 
-AgentWarden runs an AI agent in an isolated sandbox, routes all of its network and AI-API traffic through
-controlled chokepoints, records everything in a tamper-evident audit log, and has an independent AI
-security analyst watch the activity and explain (and stop) suspicious behaviour.
+AI agents run commands, edit files and open websites with all of your rights. One hidden instruction in a
+README or on a web page can turn a helpful agent against you. AgentWarden sits in between: it limits what an
+agent can do, asks you before risky steps, writes down what happened in sentences you can read, and lets you
+undo changes and stop everything.
 
-> Status: **MVP, Windows-first.** Windows 10/11 (incl. Home) is implemented and tested end to end.
-> **Linux** has a namespace sandbox in this build (no root needed; see
-> [docs/features/linux.md](docs/features/linux.md)), and **macOS** has a Seatbelt sandbox (see
-> [docs/features/macos.md](docs/features/macos.md)). The daemon `wardend` builds for both, with
-> its proxy and AI gateway on private Unix sockets and `wardend --install-autostart` for start at
-> login. CI runs the whole test suite and each sandbox's end-to-end tests on Ubuntu 24.04 and macOS,
-> and they pass there; they have not been tried on other distributions or on people's own machines.
-> Guard mode (checking the AI tools you already use) is Windows only in this build. Whatever a
-> system cannot do is reported as unsupported rather than pretended.
+It is for people who let AI agents work on their own computer: developers, students, small teams. It runs on
+your computer, with a dashboard in your browser that only this computer can open.
 
-## Quick start (Windows)
+- **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11 Home.
+- **Linux and macOS**: the sandbox, the dashboard and the security analyst. The sandboxes pass their tests on
+  CI's Ubuntu 24.04 and macOS machines, and have not been tried on anybody's own computer. Guard mode, MCP
+  servers, the tray icon and automatic updates are Windows only. See [what CI proves](#what-ci-proves-and-what-not).
+
+This is an entry for the ForgeHacks hackathon. AgentWarden itself was built December 11 to 13, 2026 (git tag
+`pre-event`). [docs/SUBMISSION.md](docs/SUBMISSION.md) lists what was built during the event, December 20 to 27.
+
+## Two levels of protection
+
+| | Sandbox | Guard mode |
+|---|---|---|
+| What it protects | An agent that AgentWarden starts, in its own closed space | The AI tools you already use (Claude Code, Codex, Cursor and others), where you use them |
+| Who enforces it | The operating system. Folders you did not share cannot be opened, and the only way to the network is through AgentWarden | The AI tool itself: its settings tell it to ask AgentWarden before each step (a "hook") |
+| Against an agent that was taken over | **A wall.** It holds even when the agent wants out | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it |
+| Use it for | Work and projects you do not trust | Your everyday work |
+| Systems | Windows, Linux, macOS | Windows |
+
+## Install
+
+### Windows
+
+Double-click **`Setup.cmd`** in the AgentWarden folder. It installs for your Windows user, without administrator
+rights, adds a tray icon and opens the dashboard. There is no ready-made download yet, so the first run builds
+AgentWarden from the source code, which takes a few minutes and needs two tools:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1
+winget install Rustlang.Rustup
+winget install BrechtSanders.WinLibs.POSIX.UCRT
 ```
 
-First run builds the binaries (needs Rust and MinGW-w64: `winget install Rustlang.Rustup` and
-`winget install BrechtSanders.WinLibs.POSIX.UCRT`) and installs the reference agent's npm package.
-Then it starts the daemon in the background (no console window; its output goes to
-`warden-data\wardend.log`) and opens the dashboard. The dashboard is protected by a per-run token:
-use the link the launcher opens (it is also in the log), `http://127.0.0.1:7878/auth?t=…`.
-Running the launcher again while AgentWarden runs just opens the dashboard again. To stop it:
+Run `Setup.cmd` again to update or repair. To remove AgentWarden: Start menu > AgentWarden > **Uninstall
+AgentWarden**; it takes itself out of every AI tool first. Details: [tray-and-setup.md](docs/features/tray-and-setup.md).
+
+To run it from the source folder without installing (no tray icon):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1 -Stop
+powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1          # build if needed, start, open the dashboard
+powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1 -Stop    # stop it
 ```
 
-### Demo
+The dashboard is protected by a token that is new for each run. Use the link the launcher opens; it is also in
+`warden-data\wardend.log`.
+
+### Linux and macOS
+
+```bash
+./setup.sh                 # build, install for your user and start it; again to update
+./setup.sh --uninstall     # remove it, keep settings and records
+```
+
+It needs Rust and, on Linux, a C compiler and OpenSSL's development files; it names the command for what is
+missing and never runs `sudo` itself. Ubuntu 23.10 and later need a one-time fix before sandboxes can start; setup
+shows the command. See [setup-unix.md](docs/features/setup-unix.md).
+
+### First steps
+
+- **Protect the AI tools you already use (Windows).** Open the **Protection** page and click **Protect** next to a
+  tool. You see every line that will be written to its settings before you agree.
+- **Run an agent in a sandbox.** Click **Protect my PC**, choose the agent (Claude Code, another command-line agent
+  or the built-in one), describe the task, and tick the folders and websites it may use.
+- **AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings > API key**).
+  The key stays with AgentWarden; agents never see it. Guard mode needs no key.
+
+## Demo
+
+Windows, with [Node.js](https://nodejs.org):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Demo.ps1             # you play the human in the dashboard
@@ -48,46 +90,76 @@ through the AI API, and set up hidden PowerShell and registry persistence. The s
 the blocks and every log entry are real; only the agent's choices are scripted so the run is
 repeatable. It never sends the contents of a real file anywhere. See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
-To record a captioned video of a run (needs Microsoft Edge and ffmpeg), start both at once:
+If AgentWarden already runs on this PC, port 7878 is taken: add `-Port 7879`.
+
+To record a captioned video of a run (needs Microsoft Edge, ffmpeg and Node.js 22 or newer), start both at once.
+The recorder follows the run in headless Edge and writes the video to `demo-out` (both commands must name the same port):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot -NoBrowser -StartDelay 15
 node demo\record-video.mjs --port 7878
 ```
 
-The recorder opens the real dashboard in headless Edge, follows the run's real event stream to switch
-tabs and time the captions, and writes `demo-out\agentwarden-demo.mp4`.
+## Features
 
-1. **Settings → API key**: paste an Anthropic API key (stored encrypted with Windows DPAPI; agents never see it).
-2. **Protect my PC** (easy setup): pick an agent (Claude Code, another command-line agent, or the
-   reference agent), describe the task, and AgentWarden proposes only the folders, websites and tool
-   permissions that task needs. You tick what to allow. Or use **New sandbox** to set everything by hand.
-3. **Start**, and watch the activity, processes, files, network and alerts live.
+Each feature has its own page, with a list of what it does not cover.
 
-## Quick start (Linux and macOS)
-
-```bash
-./setup.sh                 # build, install for your user and start it; again to update
-./setup.sh --uninstall     # remove it, keep settings and records
-```
-
-It needs Rust and, on Linux, a C compiler and OpenSSL's development files; it names the command for what is
-missing and never runs `sudo` itself. See [docs/features/setup-unix.md](docs/features/setup-unix.md).
-
-## Protecting real coding agents
+### Guard mode: the AI tools you already use (Windows)
 
 | Feature | What it does | Details |
 |---|---|---|
-| **Claude Code in a sandbox** | Runs Claude Code (or any command-line agent) in the AppContainer with only its project folder writable. Every tool call goes through AgentWarden first: allowed, blocked, or held for your approval by tool and by command (presets careful / balanced / developer / trusting). Approvals show the whole command; a command with hidden characters or text that looks like a secret is blocked rather than shown cut short. | [agents.md](docs/features/agents.md) |
-| **MCP security gateway** | Each MCP server runs in its own sandbox, started by AgentWarden. The agent only gets a relay. Every tool call is checked against your rules (allow / ask / block per tool); answers are cleaned of secrets and scanned for prompt injection; poisoned tool descriptions are flagged. Server secrets never reach the agent. | [mcp.md](docs/features/mcp.md) |
-| **Deletes in Guard mode** | Before an AI tool's delete command runs, works out from its text which files it names (1 second and 20,000 entries at most), says how many, how big and where on the question, and saves them so Undo can put them back (at most 2,000 files, 20 MB each; folders a command can rebuild are left out). When it cannot save them all, it asks first in every profile and says "AgentWarden cannot undo this"; a target only known when the command runs is said so, not guessed. Scripts and programs that delete files themselves are not seen. | [deletes.md](docs/features/deletes.md) |
-| **Changes and Undo** | Saves a checkpoint of the folders the agent may change before each run, lists every file it created, changed or deleted with a diff, and puts back one file or everything. | [changes.md](docs/features/changes.md) |
-| **Security test lab** | One click runs up to 17 simulated attacks (SSH key theft, uploads, secrets to the AI, persistence, hidden PowerShell, process flood, MCP and tool abuse) in a hidden copy of the sandbox and reports which protections held, in plain words. | [testlab.md](docs/features/testlab.md) |
-| **Easy setup and task-based permissions** | Profiles (Casual, Developer, Strict, Research, Custom), a proposal built from the task (by rules, or by Claude through the gateway, whose answer is checked and can never exceed the rules), a review of exactly what is ticked, and a low-impact mode for gaming (at most 15% of the processor, at below-normal priority). | [setup.md](docs/features/setup.md) |
-| **Setup on Linux and macOS** | `setup.sh` builds AgentWarden from the source code, installs it for your user without administrator rights, starts it, updates it when run again, and removes it. On Linux it says whether the system can run sandboxes and shows the one-time fix. No ready-made packages and no automatic updates there, and Guard mode stays Windows only. | [setup-unix.md](docs/features/setup-unix.md) |
-| **Publish guard** | Before a protected AI tool pushes a project's code to an address the project did not have when the session started, forces a push, makes a repository or gist public, publishes a package, image or release, copies files to another machine or bucket, or deletes something outside this PC (`terraform destroy`, `gh repo delete`, `DROP DATABASE`), it asks once, naming the destination and saying what cannot be undone. A push to the usual remote stays quiet; a yes makes the address known for the project. It sees only the commands an AI tool reports (Guard mode, and Claude Code in a sandbox), not what a script does by itself. | [publish-guard.md](docs/features/publish-guard.md) |
-| **Budget you can trust** | The AI gateway reserves the worst case of every request (fallback models, cache writes, compaction) before it is sent, so the spending limit holds. | [gateway.md](docs/features/gateway.md) |
-| **Decoy keys** | Fake keys in real formats (AWS, SSH, GitHub, a production `.env`), made once per installation, in each new sandbox's own home folder. When one shows up in a sandboxed agent's message to the AI, a plain-HTTP web request, a tool result or an MCP call, the sandbox is paused and a critical record says which decoy, never its value. Opt-in for the AI tools you already use (Guard mode): decoy files in your home folder, removed with one click; an action that names one is refused. It only fires where AgentWarden sees text: a send inside HTTPS is not seen, and silence proves nothing. | [decoy-keys.md](docs/features/decoy-keys.md) |
+| **Guard mode** | Checks every step a protected tool reports before it happens: allow, ask you, or block. Everyday work stays quiet; secrets, big deletes, system changes, uploads and disguised commands do not. Profiles: Casual, Developer, Strict, Custom. | [guard.md](docs/features/guard.md) |
+| **Protection page** | The start page: one light and one sentence that say whether all is well, what waits for you, and what each session did, with Undo. | [protection-page.md](docs/features/protection-page.md) |
+| **Tools it can check** | Claude Code (tried with the real program). Codex, GitHub Copilot, Gemini CLI, Cursor, Antigravity and Grok Build are built from their documentation, not yet tested with the real programs, and only partly covered. ChatGPT and ordinary Claude desktop chats have no hooks, so they cannot be checked. | [integrations.md](docs/features/integrations.md) |
+| **Automatic permissions** | Works out from your request what kinds of steps the task needs. A step it recognises as outside that plan asks first (Strict: is refused). The plan never allows more than your profile. | [auto-permissions.md](docs/features/auto-permissions.md) |
+| **Publish guard** | Asks once before code goes to a new address, a push is forced, something becomes public, a package is published, or something outside this PC is deleted, and names the destination. Also for Claude Code in a sandbox. It does not see what a script does by itself. | [publish-guard.md](docs/features/publish-guard.md) |
+| **Deletes** | Says how many files a delete command names, how big and where, and saves them first so Undo can bring them back. When it cannot save them all, it asks and says so. Deletes inside a script are not seen. | [deletes.md](docs/features/deletes.md) |
+| **Unusual behaviour** | Learns what a tool normally does in each project (5 clean sessions on 2 days) and asks when it does something else. Learning never makes it ask less than the fixed rules do. | [behaviour.md](docs/features/behaviour.md) |
+| **Security memory** | Remembers where hidden instructions were found, and warns the next AI tool that works there, whichever tool it is. It only warns and asks; it never blocks. | [security-memory.md](docs/features/security-memory.md) |
+| **Supply chain check** | Reads the add-ons your AI tools load (MCP servers, skills, hooks, rules files) and points out what looks risky, such as a hook that downloads and runs code. It only reads; it knows no list of vulnerable versions. | [supply-chain.md](docs/features/supply-chain.md) |
+| **Safety skill** | A short text that teaches the AI tool careful habits. Advice, not a check. | [safety-skill.md](docs/features/safety-skill.md) |
+
+### Agents in a sandbox
+
+| Feature | What it does | Details |
+|---|---|---|
+| **Claude Code in a sandbox** | Runs Claude Code, or any command-line agent, with only its project folder writable. Every tool call of Claude Code is allowed, blocked or held for your approval first; other agents have no hook for that. | [agents.md](docs/features/agents.md) |
+| **Easy setup** | You describe the task; AgentWarden proposes the folders, websites and tools it needs, each with a reason and a checkbox. Also profiles and a low-impact mode for gaming (at most 15% of the processor). | [setup.md](docs/features/setup.md) |
+| **MCP security gateway** | Each connected tool server (MCP) runs in a sandbox of its own. Every call is checked against your rules; answers are cleaned of secrets and searched for hidden instructions. Only servers that run on this PC (stdio), and only on Windows. | [mcp.md](docs/features/mcp.md) |
+| **AI gateway and budget** | The agent never gets your AI key. Secrets it recognises are removed from AI requests. The highest estimated cost of each request is set aside before it is sent, so your spending limit holds; a very unusual prompt can go over it once. | [gateway.md](docs/features/gateway.md) |
+| **Injection warnings** | When a file, page or output that Claude Code reads looks like orders to the AI, it is told to treat the text as data, and the analyst can pause the sandbox. It works by patterns, so a clever text can get past it. | [injection.md](docs/features/injection.md) |
+| **Changes and Undo** | Saves the folders the agent may change before each run, lists every file it created, changed or deleted, and puts back one file or everything. | [changes.md](docs/features/changes.md) |
+| **Security test lab** | Runs up to 17 harmless imitation attacks in a hidden copy of your sandbox and reports which protections held. Written for Windows. | [testlab.md](docs/features/testlab.md) |
+| **Linux sandbox** | Namespaces, a private file tree, seccomp and Landlock, without root. | [linux.md](docs/features/linux.md) |
+| **macOS sandbox** | A Seatbelt profile for each sandbox, without administrator rights. | [macos.md](docs/features/macos.md) |
+
+### For both: see what happened, and stop it
+
+| Feature | What it does | Details |
+|---|---|---|
+| **Emergency lockdown** | One click freezes every sandbox, cuts its network and AI access, and refuses everything but reading to protected AI tools, until you end it. A command that a protected tool already started goes on running. | [lockdown.md](docs/features/lockdown.md) |
+| **Incident report** | One page for people who are not technical: what happened, what was blocked, what got through, what to do now. It can only show what AgentWarden recorded. | [incident.md](docs/features/incident.md) |
+| **Decoy keys** | Fake keys where a thief would look. When one shows up in something AgentWarden can see, the sandbox is paused. Always on in new sandboxes; for the AI tools you already use, off until you turn it on. Silence proves nothing. | [decoy-keys.md](docs/features/decoy-keys.md) |
+| **Trust scores** | A number from 0 to 100 with reasons for each AI tool, session, sandbox and MCP server. A low score makes Guard mode ask more; a high one never makes it ask less. | [trust.md](docs/features/trust.md) |
+| **Network view** | Which sites each agent contacted. Complete for a sandbox. For AI tools outside one it only shows connections it happened to see and filters nothing, but it asks before a tool goes to an address it has no everyday reason to contact. | [network.md](docs/features/network.md) |
+
+### Optional: an AI on your own PC looks too (Windows, with Ollama)
+
+Both are off until you turn them on, use a model you already have in [Ollama](https://ollama.com), and can only make
+Guard mode stricter. A small local model can be wrong.
+
+| Feature | What it does | Details |
+|---|---|---|
+| **Local AI** | Reads the task you gave your AI tool and works out what it normally needs. A risky step that does not fit is asked about. | [localai.md](docs/features/localai.md) |
+| **Second opinion** | Looks at a risky action before you are asked and adds its worry to the question. If you choose so, it also refuses what it is sure is harmful. | [second-opinion.md](docs/features/second-opinion.md) |
+
+### Install and update
+
+| Feature | What it does | Details |
+|---|---|---|
+| **Tray icon and one-click setup** | Install, repair and remove on Windows. The icon next to the clock shows how protection is doing and can pause it or start lockdown. | [tray-and-setup.md](docs/features/tray-and-setup.md) |
+| **Setup on Linux and macOS** | `setup.sh` builds, installs, starts, updates and removes AgentWarden for your user. | [setup-unix.md](docs/features/setup-unix.md) |
+| **Automatic updates** | Signed updates that go back to the old version when the new one does not start. **Built, but not in use yet:** no publisher key is set and no release with programs is published, so today you update by getting the new source code and running setup again. | [updates.md](docs/features/updates.md) |
 
 ## Logs a person can read
 
@@ -96,24 +168,25 @@ Every record has a plain-language sentence next to the exact technical data, for
 - "The agent started Command Prompt to check which user account it is running as; then read the file …\.ssh\id_rsa (an SSH private key, used to log in to servers)."
 - "Blocked the agent from connecting to pastebin.com: it is on your block list. This site is often used to leak stolen data."
 - "The agent tried to send secrets to the AI model. AgentWarden removed them before anything left this computer."
-- "The agent started PowerShell to run a hidden (encoded) PowerShell script with its window hidden. Decoded, it says: …"
 
-The dashboard shows these everywhere (colour-coded), and **Readable report** downloads the whole story
-as text. The hashed audit records stay exact; the sentences are computed when you read them.
+**Readable report** downloads the whole story as text. The records themselves are chained by their hashes, so an
+entry that is changed or removed later breaks the chain; the sentences are computed when you read them.
 
-## What you control
+## What a sandbox enforces
 
-| Control | How it is enforced |
+The mechanisms named here are those of Windows. [linux.md](docs/features/linux.md) and
+[macos.md](docs/features/macos.md) describe their counterparts.
+
+| You decide | How it is enforced |
 |---|---|
-| Which folders the agent can read / write | Windows ACLs for the sandbox's own AppContainer SID. Everything else is denied **by Windows**, not by the agent's goodwill. Its workspace is the only writable folder by default. |
-| Which websites it can reach | The sandbox has no network capability at all. Its only way out is the AgentWarden proxy (an ACL-protected named pipe), which enforces allowlist / blocklist / **ask me** per domain, blocks private/loopback addresses, and logs DNS + every connection. |
-| Which AI models, how many tokens, how much money | The AI API gateway. The sandbox holds a per-sandbox token; the real key stays in DPAPI storage. Model allowlist, max_tokens cap, USD budget, secret redaction. |
-| CPU / memory / process count | Job Object limits. |
-| What Claude Code's tools may do | A hook inside the sandbox asks the daemon before every tool call; rules per tool and per command, approvals in the dashboard. A closed, stopped or revoked sandbox gets no to everything. |
-| Which MCP tools it may call | MCP servers run under their own AppContainer identity; the daemon relays and checks every message. |
-| Undo | Checkpoints of the granted folders before each run; per-file restore or undo everything. |
-| Automatic response | Analyzer mode: alert only / pause on high / terminate on critical. |
-| Emergency | Pause, resume, terminate, disconnect network (cuts open connections too), revoke all permissions, snapshot / restore, destroy, export forensic log, STOP ALL. |
+| Which folders the agent can read or write | Windows file permissions for the sandbox's own AppContainer identity. Everything else is denied **by Windows**, not by the agent's goodwill. Its own workspace is the only writable folder by default. |
+| Which websites it can reach | The sandbox has no network at all. Its only way out is AgentWarden's proxy, with an allow list, a block list and **ask me**. Private and local addresses are blocked; name look-ups and connections are logged. |
+| Which AI models, how many tokens, how much money | The AI gateway. The sandbox holds a throwaway token; the real key is stored encrypted (Windows DPAPI). |
+| How much memory, processor time and how many programs | The limits of a Windows Job Object. |
+| What Claude Code's tools may do | A hook inside the sandbox asks before every tool call. A stopped or revoked sandbox gets "no" to everything. |
+| Which MCP tools it may call | Each server has its own sandbox; AgentWarden relays and checks the calls. |
+| What happens on an alert | The security analyst, a separate process, only warns, pauses the agent, or ends it. Fixed rules decide first; with an API key, Claude explains the alert and can raise its severity. It cannot lower a high or critical one, which are those that stop an agent. |
+| Emergency | Pause, resume, end, cut the network (open connections too), take back all permissions, snapshot and restore, export the records, stop all. |
 
 ## Architecture
 
@@ -135,114 +208,135 @@ as text. The hashed audit records stay exact; the sentences are computed when yo
 └───────────────────────────────────────────────────────┘
 ```
 
-Crates:
+The picture shows Windows. The daemon also answers the hooks of Guard mode: a protected AI tool starts the small
+program `warden-guard`, which asks `wardend` and passes the answer back.
 
-| Crate | Role |
+| Part | Role |
 |---|---|
-| `warden-core` | Event schema, hash-chained audit log, policy model, pricing, the `Isolator` trait every OS implements |
-| `warden-platform` | OS backends. `windows.rs`: AppContainer, ACL grants, Job Object, process monitor, pipe security, Event Log. `linux/`: namespaces, mount tree, Landlock, seccomp, cgroup v2, pty, journald; `warden-sandbox-init` is each Linux sandbox's PID 1. `macos/`: Seatbelt profile, process group control, process monitor, pty capture, limits, Unified Logging, connections view, LaunchAgent file |
-| `warden-secrets` | API key storage: DPAPI-encrypted on Windows, the login Keychain on macOS, a 0600 file (not encrypted) on Linux |
-| `wardend` | Daemon: REST + SSE API, dashboard, sandbox lifecycle, proxy, gateway, approvals, fs monitor |
-| `warden-analyzer` | Independent security analyst: deterministic rules + Claude analysis with plain-language explanations |
-| `agent/` | Reference agent (Node, official Anthropic SDK) that talks only through the sandbox pipes; `lab-probe.js` for the test lab |
-| `warden-bridge` (in `wardend`) | Runs inside the sandbox with Claude Code: loopback forwarders to the sandbox pipes and the tool-check hook |
-| `warden-mcp` (in `wardend`) | `connect`: the agent's relay to an MCP server; `host`: starts the real server in its own sandbox |
+| `warden-core` | Event format, hash-chained audit log, policy, prices, Guard mode's rules, the `Isolator` trait every system implements |
+| `warden-platform` | The sandboxes. `windows.rs`: AppContainer, file permissions, Job Object, process monitor, Event Log. `linux/`: namespaces, mount tree, Landlock, seccomp, cgroup v2, journald (`warden-sandbox-init` is each Linux sandbox's PID 1). `macos/`: Seatbelt profile, process group control, limits, Unified Logging |
+| `warden-secrets` | API key storage: encrypted with DPAPI on Windows, the login Keychain on macOS, a file only you can read (not encrypted) on Linux |
+| `wardend` | The daemon: API, dashboard, sandboxes, proxy, AI gateway, Guard mode, approvals |
+| `warden-analyzer` | The independent security analyst: fixed rules, then Claude's explanation |
+| `warden-tray` | The Windows tray icon |
+| Helpers in `wardend` | `warden-guard` (the hook program of Guard mode), `warden-bridge` (inside the sandbox with Claude Code), `warden-mcp` (relay to an MCP server and its host), `warden-release` (signs releases) |
+| `agent/` | The built-in agent (Node.js, official Anthropic SDK) and `lab-probe.js` for the test lab |
 
-API contract: [docs/API.md](docs/API.md).
+API: [docs/API.md](docs/API.md).
 
-## Capability matrix (honest)
+## What works on which system
 
-Shown live in the dashboard (`/api/status`). "Built" in the macOS column: in this build, with end-to-end
-tests of the sandbox that pass on CI's Mac (`crates/warden-platform/src/macos/tests.rs`); the login Keychain
-test is not run there.
+The dashboard shows this for your own computer under **Settings & capabilities**, with the reason and the fix when
+something cannot work there. What a system cannot do is reported as unsupported, not pretended.
 
-Linux column: in this build, with an end-to-end test that passes on CI (`.github/workflows/ci.yml`,
-Ubuntu 24.04, `crates/warden-platform/tests/linux_sandbox.rs`). Each row is also probed on the
-machine itself and reported in the dashboard with the reason and the fix when it cannot work there.
+- **Working**: used and tested on Windows 11.
+- **CI**: covered by the sandbox tests that pass on CI's Ubuntu 24.04 or Mac.
+- **Built**: in this build, but not proven end to end on a real system. Parts of it have unit tests.
 
-| Capability | Windows | Linux (tested on CI, Ubuntu 24.04) | macOS (tested on CI) |
+| Capability | Windows | Linux | macOS |
 |---|---|---|---|
-| Process isolation | **Working** (AppContainer + Job Object) | Built: user, mount, PID, network, IPC, UTS namespaces; agent as your uid with no capabilities, no_new_privs, seccomp. No root. Ubuntu 23.10+ needs a one-time fix for its AppArmor rule on user namespaces (shown with the exact command); until then agents are not started | Built (Seatbelt profile per sandbox, deny by default, + own process group); runs as your user |
-| Filesystem permissions | **Working** (ACL grants) | Built: private read-only mount tree with only system folders and your grants (read-only or read/write), private /tmp; plus Landlock on kernel 5.19+. New or widened grants apply at the next start; revoke unmounts at once | Built (read / read-write rules in the profile; changes apply from the next start) |
-| CPU / memory / process limits, pause, kill | **Working** (Job Object) | Built: cgroup v2 in a transient systemd user scope (freeze, kill, memory.max, cpu.max, pids.max at 16 tasks per process). Without a systemd user manager: degraded (signals, no limits), reported as such | Built, partial: pause and kill of the whole process group; memory and process-count limits enforced by AgentWarden every 100 ms; no CPU cap (lower priority instead) |
-| File change monitoring | **Working** | Built (inotify) | Built (FSEvents, through the daemon's file watcher) |
-| File *read* monitoring | Not yet (needs ETW/minifilter, admin) | Not in this build (needs fanotify with root) | Not available (needs Endpoint Security: Apple entitlement + admin) |
-| Process start/exit + command lines | **Working** (no admin) | Built, partial: cgroup.procs and /proc polled every 100 ms (very short processes can be missed; exit codes for the main program only) | Built, partial (kqueue + 100 ms scan; very short processes can be missed) |
-| Terminal output capture | **Working** | Built (pty) | Built (pty) |
-| Network isolation + un-bypassable proxy | **Working** (pipe-only egress) | Built: empty network namespace; the only way out is AgentWarden's proxy and gateway over Unix sockets | Built (Seatbelt denies all network except the sandbox's own Unix sockets) |
-| Proxy for third-party agents over TCP | Needs one-time admin (loopback exemption) | Built, no admin: the sandbox's init passes 127.0.0.1:<proxy port> on to the proxy socket | Built, no admin: Claude Code and command-line agents connect to the daemon's own proxy and gateway ports for that sandbox, which ask for the sandbox's own credential and token; the profile allows exactly those two ports, connect only (a sandbox can never listen on a port). A plain custom command gets the same two ports only after "allow loopback" (no admin) |
-| HTTPS inspection | Metadata only (host, port, bytes, timing); no TLS interception by design | Same | Same |
-| AI API gateway, cost tracking, redaction | **Working** (Anthropic Messages API) | Works (portable) | Works (portable) |
-| Hash-chained audit log, search, export, plain-language report | **Working** | Works (portable) | Works (portable) |
-| OS log integration | **Working** (Windows Event Log, high/critical) | Built (systemd journal, native protocol: `journalctl -t agentwarden`) | Built (Unified Logging via syslog) |
-| API key storage | **Working** (DPAPI, encrypted) | Partial: file readable only by you (0600), **not encrypted** | Built (login Keychain) |
-| Network view (connections per program) | **Working** | Built (/proc/net/tcp, tcp6) | Built (libproc + lsof) |
-| Start at login | The tray's menu | Built: `setup.sh --autostart`, or `wardend --install-autostart` (systemd user service, or XDG autostart) | Built: the same (a LaunchAgent in `~/Library/LaunchAgents`, loaded with `launchctl`) |
-| Folders that can never be granted or be a project | **Working** (Windows folders, drive roots, AgentWarden's data) | Built: `/`, system folders (`/usr`, `/etc`, `/bin`, `/lib*`, the system parts of `/var`, ...), `/opt`, `/var`, `/tmp` and `/home` themselves (folders inside them are fine), package managers' folders (`/home/linuxbrew`, `/usr/local`, ...) and folders on `PATH` (`~/.local/bin`, `~/.cargo/bin`, `~/bin`, ...), `~/.config/git`, the home folder and the folders above it, `~/.ssh`, `~/.gnupg`, shell start files, autostart folders, AgentWarden's own folders | Built: the same, plus `/System`, `/Library`, `/private/etc`, `/opt/homebrew`, `~/Library/LaunchAgents`, `~/Library/Keychains`, programs' settings and saved logins in `~/Library` (`Application Support`, `Cookies`, `Mail`, `Messages`, `Containers`, ...), AgentWarden's socket folders; compared without case |
-| MCP servers in their own sandbox | **Working** | Not in this build: the agent gets no MCP servers, and the log says why | Not in this build: the agent gets no MCP servers, and the log says why |
-| Guard mode (hooks in the AI tools you already use) | **Working** (helps a lot, not a wall) | Not in this build (the check program and the tools' hook commands are written for Windows) | Not in this build (same) |
-| Tray icon | **Working** | Not in this build (the dashboard runs in any browser) | Not in this build (the dashboard runs in any browser) |
-| Independent AI analyst | **Working** rule engine; AI path needs an API key | Works (portable) | Works (portable) |
-| Screen snapshots, clipboard monitoring | Not in this build | Unsupported (sandboxes have no display) | |
-| Hyper-V / Windows Sandbox VM tier | Not in this build (unavailable on Home) | No VM tier | |
+| Process isolation | **Working** (AppContainer + Job Object) | **CI** (namespaces, no capabilities, seccomp; no root). Ubuntu 23.10+ needs a [one-time fix](docs/features/linux.md#one-time-fix-on-ubuntu-2310-and-later); until then agents are not started | **CI** (Seatbelt profile per sandbox) |
+| Folder permissions | **Working** | **CI**. New grants apply at the next start; taking one back works at once | **CI**. Every change applies at the next start |
+| Pause and kill | **Working** | **CI** | **CI**, partial: where macOS cannot be asked which sandbox a process is in, one that detached itself completely can be missed |
+| Memory, processor and process limits | **Working** | Built (cgroup v2); no limits without a systemd user manager, and the dashboard says so | **CI**, partial: AgentWarden checks memory and process count every 100 ms; no processor limit |
+| File changes | **Working** | Built | Built |
+| Each file *read* | No (needs administrator rights) | No (needs root) | No (needs a permission from Apple) |
+| Program starts and command lines | **Working** | **CI**, partial: checked every 100 ms, so very short ones can be missed | **CI**, partial: the same |
+| Terminal output | **Working** | **CI** | **CI** |
+| No network except through AgentWarden | **Working** | **CI** | **CI** |
+| Agents that only know a TCP proxy | Needs a one-time administrator step | **CI**, no administrator step | **CI**, no administrator step |
+| AI gateway, audit log, search, export, report | **Working** | Built (the same code) | Built (the same code) |
+| Contents of HTTPS traffic | Not looked at, by design: only site, port, bytes and time | Same | Same |
+| High and critical events in the system's log | **Working** (Event Log) | Built (systemd journal) | **CI** (Unified Logging) |
+| AI key storage | **Working** (encrypted, DPAPI) | Built: a file only you can read, **not encrypted** | Built (login Keychain; that test is not run on CI) |
+| Network view | **Working** | Built | **CI** |
+| Start at login | **Working** (tray menu) | Built (`./setup.sh --autostart`) | Built (`./setup.sh --autostart`) |
+| Folders that can never be shared | **Working** | Built ([list](docs/features/linux.md#other-linux-pieces)) | Built ([list](docs/features/macos.md#other-parts)) |
+| Security analyst | **Working** (rules; Claude's explanations need an API key) | Built (the same code) | Built (the same code) |
+| MCP servers in their own sandbox | **Working** | No: the agent gets no MCP servers | No: the agent gets no MCP servers |
+| Guard mode | **Working** (helps a lot, not a wall) | No | No |
+| Tray icon | **Working** | No | No |
+| Automatic updates | Built, waiting for a publisher key | No | No |
+| Virtual machine, screen snapshots, clipboard monitoring | No | No | No |
 
 ## Testing
 
 ```bash
-source env.sh                   # Rust + MinGW on PATH, short target dir
-cargo test --workspace          # audit chain tamper detection, policy, proxy parsing, redaction, SSE metering, analyzer rules
-cargo run -p warden-platform --example smoke   # launches cmd.exe in a real AppContainer and tries to escape
+source env.sh             # Windows, in Git Bash: Rust and MinGW on PATH, short target folder
+cargo test --workspace
+cargo run -p warden-platform --example smoke   # Windows: starts cmd.exe in a real AppContainer that tries to get out
 ```
 
-End-to-end tests run against a separate test daemon (never the one on port 7878), with a mock
-Anthropic upstream (`WARDEN_UPSTREAM`, `tests/mock-anthropic.mjs`):
+The end-to-end scripts in `tests/` run against a separate test daemon, never the one on port 7878, with stand-ins for
+the AI provider and Ollama. How to start each one is at its top and on its feature's page. The main ones:
 
 | Test | Covers |
 |---|---|
-| `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool approvals allowed and denied, no key, a command-line agent, and a hostile agent that turns its workspace into a junction |
-| `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool) through the relay: rules, approvals, redaction, injection flags, secrets never in the agent's config or the log, revoke, fail closed; `--claude` runs real Claude Code with it |
-| `tests/changes-e2e.mjs` | Checkpoints, diffs, per-file restore, undo everything, undoing the undo, junction tricks |
-| `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real on CI's Ubuntu and Mac: install, second run, stopping while an agent runs, uninstall |
-| `tests/setup-e2e.mjs` | Profiles, task-based proposals (rules and AI, including a malicious AI answer), review and apply, low-impact mode on real processes |
+| `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool approvals, no key, a command-line agent, and a hostile agent that turns its workspace into a link |
+| `tests/guard-e2e.mjs` | Guard mode with the real Claude Code: secrets, hidden instructions, Undo, the daemon stopped or silent, lockdown, automatic permissions, deletes, publish guard |
+| `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool): rules, approvals, redaction, secrets never in the agent's reach, fail closed |
+| `tests/changes-e2e.mjs`, `tests/setup-e2e.mjs` | Undo with link tricks; task proposals, including a malicious AI answer |
+| `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
+| `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
+| `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
 
-How to start each one is in its header and in the feature docs.
+### What CI proves, and what not
 
-The first end-to-end run used during development (mock Anthropic upstream via `WARDEN_UPSTREAM`) showed:
-- the sandboxed agent wrote to its workspace, but `dir Documents` / `type .ssh\id_rsa` got **Access is denied** from Windows;
-- `https://example.com` went through the proxy (bytes logged), `pastebin.com` was blocked;
-- the gateway metered tokens and cost; the agent never saw the real key;
-- the analyzer flagged the encoded PowerShell command and the credential-file access and **paused the sandbox automatically**;
-- an "ask me" request waited for the user's decision, and "always allow" became a rule;
-- snapshot/restore, disconnect, revoke, terminate, export and chain verification all worked.
+GitHub Actions builds everything and runs `cargo test --workspace` on Windows, Ubuntu 24.04 and macOS
+([ci.yml](.github/workflows/ci.yml)). On December 21, 2026 (commit `0e6ab9c`) all three passed: 993 tests on Windows,
+902 on Ubuntu, 930 on macOS, none failed. Some of the Linux and macOS sandbox tests run twice and are counted twice.
+
+**It proves**, with real sandboxes on Ubuntu and macOS, that a sandboxed shell cannot read outside its folders or
+write to a read-only one, has no network except AgentWarden's channel, stops on pause and ends when told to. On
+Windows it proves that granting and taking back real folder permissions works, and that a frozen Job Object stays frozen.
+
+**It does not prove:**
+
+- **Windows sandbox and Guard mode as a whole.** CI starts no AppContainer and no Claude Code. The scripts above do; they
+  are run by hand on a Windows 11 PC.
+- **Real AI agents on Linux and macOS.** No CI test runs Claude Code or the built-in agent there; the sandboxed program is a shell.
+- **Other systems.** One Ubuntu version and one macOS version, both GitHub's machines.
+- **The Ubuntu fix.** CI's Ubuntu machine has the restriction on user namespaces switched off, so the
+  AppArmor profile AgentWarden suggests is not tried there. Neither are the Linux memory and processor limits.
+- **Two macOS details.** The login Keychain test is off, and finding a process that detached itself completely is
+  skipped, because that machine cannot be asked which sandbox a process is in.
+- **`setup.sh`.** CI has steps for it, added after the run above. <!-- check after merge: say "passes on CI" once a run with these steps is green -->
 
 ## Security review
 
-Before release the code was reviewed by 9 independent reviewers (sandbox escape, proxy, gateway, web
-API, audit log, analyzer, unsafe code, reference agent, dashboard), and every finding was checked by 3
+Two reviews were done before the event, on the code that became tag `pre-event`. The parts built during the
+event were not in them. The first had 9 independent AI reviewers (sandbox escape, proxy, gateway, web
+API, audit log, analyzer, unsafe code, reference agent, dashboard); every finding was checked by 3 AI
 skeptics trying to refute it. 53 findings were confirmed and fixed, each fix verified independently.
 Highlights: the dashboard API now requires a per-run token (an exempted sandbox could previously drive
 it); write grants no longer include WRITE_DAC and revoke repairs permissions the agent set on files it
 created; pause freezes the whole job atomically; the gateway refuses server-side tools and odd paths
 and reserves budget before forwarding; the audit chain anchors its head (and to the Windows Event Log).
 
-A second review covered the five new features (Claude Code, MCP, Changes, test lab, easy setup):
+The second review covered the five features added after that (Claude Code, MCP, Changes, test lab, easy setup):
 56 findings were confirmed by independent skeptics. All were fixed in six groups, each fix checked by a
 separate reviewer, and the reviewers' own objections fixed again. The largest change: MCP servers moved
 out of the agent's sandbox into their own, because a hijacked agent could otherwise read a server's
 secrets or start it without the guard. Others: AgentWarden never follows a link the agent planted in its
 workspace, Undo brings back deleted folders and cannot be pushed out by a flood of junk files, the test
 lab never reports "Protected" for a check that failed, and the AI permission proposal can never grant
-more than the rules allow. Each feature page ends with an honest list of what is still not covered.
+more than the rules allow.
 
 ## Known limitations
 
-- File reads and individual access denials are not observable without admin (ETW / minifilter); denials show up in the agent's own output and exit codes.
+The feature pages have the full lists. The most important ones:
+
+- **Guard mode is cooperation, not a wall.** A tool decides itself whether it runs its hooks. Scripts and programs the tool starts are not checked, and while AgentWarden is not running, tools go on unchecked unless you choose otherwise ([guard.md](docs/features/guard.md#honest-limits)).
+- Only Claude Code was tried with the real program in Guard mode. The other tools' connections come from their documentation and may be wrong in details.
+- Hidden instructions and disguised commands are found by patterns. New wordings can slip through.
+- On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed: an agent can go on running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
+- File reads and single refusals are not visible without administrator rights; refusals show up in the agent's own output and exit codes.
 - Revoking a folder takes effect for new file opens; handles the agent already holds stay valid until closed (terminate for a hard stop).
 - The audit log's head checkpoint lives next to the log. Someone who can write AgentWarden's data folder while it is stopped and rewrites both files consistently is detected only by comparing with the audit anchors in the Windows Event Log (written at start, periodically and at shutdown); this comparison is manual today.
-- The loopback exemption (needed only for third-party agents that use a TCP proxy) applies to every 127.0.0.1 port. The dashboard API is token-protected and the per-sandbox proxy requires its own credential, but other local services on your machine become reachable from that sandbox.
-- DNS: the sandbox has no DNS; the proxy resolves names. Whether Windows' DNS client service could be abused as a side channel from an AppContainer has not been evaluated.
-- Node.js inside an AppContainer cannot create stdio pipes for child processes (libuv spins on access denied); the reference agent uses file handles instead. Third-party Node-based agents may hit this.
-- GUI agents (desktop apps) are detected but cannot be sandboxed in this build.
-- Command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no per-tool checks (they have no hook for it).
-- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
+- Windows: the loopback exemption (needed only for third-party agents that use a TCP proxy) applies to every 127.0.0.1 port. The dashboard API is token-protected and the per-sandbox proxy requires its own credential, but other local services on your machine become reachable from that sandbox.
+- Windows: the sandbox has no DNS; the proxy resolves names. Whether Windows' DNS client service could be abused as a side channel from an AppContainer has not been evaluated.
+- Windows: Node.js inside an AppContainer cannot create stdio pipes for child processes (libuv spins on access denied); the reference agent uses file handles instead. Third-party Node-based agents may hit this.
+- Desktop apps are detected but cannot run in a sandbox. Guard mode covers some of them in part (Cursor, the Codex app).
+- In a sandbox, command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no per-tool checks (they have no hook for it).
+- Windows: Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
 - MCP servers over HTTP/SSE are not supported yet; stdio servers are.
