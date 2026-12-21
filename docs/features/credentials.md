@@ -21,8 +21,11 @@ fingerprint everywhere on this PC, so you can see that two files hold the same o
 | **Likely**: a guess from the surroundings | `API_TOKEN=…` and similar with a random-looking value, bearer tokens, a password in a connection address, Twilio | searching and noting only |
 
 Likely ones are never replaced in what an AI tool reads: a wrong guess there would break its work.
+A private key block counts only where the lines after its first line look like a key: a program or a
+manual that only mentions `-----BEGIN PRIVATE KEY-----` is no key, and does not hide a real one after it.
 Left out on purpose: hashes, UUIDs, lock files, public keys and certificates, test keys,
-placeholders (`your_key_here`), provider examples, private keys that are protected by a password.
+placeholders (`your_key_here`), provider examples, private keys that are protected by a password, and
+pictures or other files written as one unbroken run of base64 (8,192 characters or more).
 
 This list is separate from the one the AI gateway and the sandbox use to take secrets out of
 messages. What those match has not changed (`gateway::redact`).
@@ -39,13 +42,18 @@ It never runs by itself, and it does not look in your whole home folder or a who
 | All files together | 1 GB |
 | Time | 60 seconds |
 | Entries in one folder, depth | 20,000, 40 levels |
-| Places listed | 500 (the rest are counted) |
+| Places listed | 500 (the rest are counted; sure ones take the place of likely ones) |
 
 When it reaches a limit it stops and the page says that not everything was looked at. The page also
 names what it left out: links and junctions, files that a cloud service keeps elsewhere (opening
-them would download them), files that are not text, and folders with packages, build results or
+them would download them), files and folders that could not be opened, files that are not text, and folders with packages, build results or
 history (`node_modules`, `target`, `dist`, `.git` except its `config`, and so on). A key that is
 only in the project's Git history is therefore **not** found.
+
+An AI tool may work in the project meanwhile. A folder that turned into a link since it was found is not
+looked into: AgentWarden checks that before and after it lists a folder, and before it reports what a
+file holds. A swap that is undone again between two of these checks is not noticed; the worst it can do
+is to list the kind, line and fingerprint of a key in a file outside the project.
 
 ## The record: keys your AI tools have seen
 
@@ -59,7 +67,8 @@ was and how to replace it. When you have replaced a key, press **I replaced it**
 your word for that and cannot check it.
 
 The list holds the newest 2,000 entries and at most 100 different keys per session; the longest
-unseen are dropped first, and the page says how many.
+unseen are dropped first, and the page says how many. In a session that reached its 100, a sure key takes
+the place of a likely one.
 
 **Decoy keys** ([decoy-keys.md](decoy-keys.md)) are never listed, found by the search or hidden, also
 when their text is cut, wrapped or encoded: they must still fire when an agent uses one. **Test lab**
@@ -78,7 +87,8 @@ github = [hidden by AgentWarden: GitHub token, key 3f91c0a27b]
 
 - Your files are not changed, and programs that Claude Code starts still read the real key.
 - Edits next to a hidden key work as usual. If Claude Code tries to write the note itself into a file
-  or a command, AgentWarden refuses that, because the real key would be lost.
+  or a command, or hands it to a connected (MCP) tool, AgentWarden refuses that, because the real key
+  would be lost. This also holds while Guard mode is paused.
 - **Stop hiding keys** on the page turns it off; keys are then still noted.
 
 For the other AI tools AgentWarden notes the key and tells the AI once, in one sentence, not to pass
@@ -92,7 +102,9 @@ it on. An AI may ignore that.
   you attach to a request yourself, or anything read before AgentWarden was set up.
 - **A failed command's output cannot be replaced** in Claude Code. The AI reads it; the key is noted as
   read and the AI is told not to pass it on.
-- When AgentWarden is not running, answers too late or is paused, nothing is hidden.
+- When AgentWarden is not running, answers too late or is paused, nothing is hidden. It looks through four
+  results at a time, away from its other checks, and answers after 4 seconds at the latest; keys in a result
+  it had not finished by then are listed as read.
 - Hiding keeps a key from the AI, not from Claude Code itself: the program received the output and keeps
   it on this PC. In our check with the real Claude Code the key was in the session's transcript
   (`projects\…\<session>.jsonl` in Claude Code's settings folder). That is why hidden keys are listed
