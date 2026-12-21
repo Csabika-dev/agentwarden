@@ -169,6 +169,8 @@ struct Sessions {
 
 pub struct Guard {
     data: PathBuf,
+    /// Set for one security test session (see `lab`): kept in memory only.
+    test: Option<TestOf>,
     cfg: RwLock<GuardConfig>,
     saved: Mutex<Saved>,
     saved_dirty: AtomicBool,
@@ -183,6 +185,14 @@ pub struct Guard {
     failed: Mutex<Vec<&'static str>>,
     /// Questions put to the person in AgentWarden whose hook is still waiting (see `hook`).
     pub holds: Mutex<HashMap<String, super::hook::Hold>>,
+}
+
+/// What a security test session's own [`Guard`] stands on.
+struct TestOf {
+    /// The person's: its settings and pause are the ones that count.
+    real: Arc<Guard>,
+    /// The key the one session in it gets.
+    key: String,
 }
 
 /// What one hook call adds to the counters.
@@ -215,6 +225,11 @@ pub fn of(app: &AppRef) -> Arc<Guard> {
         g.problem(app, kind, details);
     }
     g
+}
+
+/// The memory a session is kept in: the daemon's, or a security test session's own.
+pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
+    super::lab::guard_of(app, key).unwrap_or_else(|| of(app))
 }
 
 /// What the light says about a problem.
@@ -304,9 +319,23 @@ impl Guard {
             found.push(("sessions", json!({ "count": unread })));
         }
         Self {
-            data: data.to_path_buf(), cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
+            data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
             saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
         }
+    }
+
+    /// The memory of one security test session: the person's settings and pause, and nothing
+    /// that is counted, shown or saved.
+    pub(super) fn for_test_session(real: Arc<Guard>, key: &str) -> Self {
+        Self {
+            data: real.data.clone(), test: Some(TestOf { real, key: key.to_string() }), cfg: RwLock::default(), saved: Mutex::default(), saved_dirty: AtomicBool::new(false), sessions: Mutex::default(),
+            saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
+        }
+    }
+
+    /// Whether this holds a security test session (see `lab`).
+    pub fn is_test(&self) -> bool {
+        self.test.is_some()
     }
 
     pub fn session_dir(&self, key: &str) -> PathBuf {
@@ -316,6 +345,9 @@ impl Guard {
     // ---- settings ----
 
     pub fn config(&self) -> GuardConfig {
+        if let Some(t) = &self.test {
+            return t.real.config();
+        }
         self.cfg.read().unwrap().clone()
     }
 
@@ -341,6 +373,9 @@ impl Guard {
 
     /// The pause that covers this tool right now. A pause whose time is up ends here.
     pub fn paused(&self, app: &AppRef, tool: Option<&str>) -> Option<Pause> {
+        if let Some(t) = &self.test {
+            return t.real.paused(app, tool);
+        }
         let mut over = false;
         let p = {
             let mut s = self.saved.lock().unwrap();
@@ -551,7 +586,7 @@ impl Guard {
                 ss.dirty.insert(key.clone());
                 (key, vec![])
             } else {
-                let key = warden_core::short_id();
+                let key = self.test.as_ref().map_or_else(warden_core::short_id, |t| t.key.clone());
                 let s = Session { key: key.clone(), tool: tool.to_string(), id: id.clone(), cwd: cwd.map(Path::to_path_buf), started: now.clone(), last_seen: now, next_n: 1, ..Default::default() };
                 ss.index.insert((tool.to_string(), id), key.clone());
                 ss.all.insert(key.clone(), s);
@@ -673,6 +708,9 @@ impl Guard {
     // ---- saving ----
 
     fn save_state(&self) {
+        if self.is_test() {
+            return;
+        }
         let _one = self.saving.lock().unwrap();
         self.saved_dirty.store(false, Ordering::Relaxed);
         let s = self.saved.lock().unwrap().clone();
@@ -686,6 +724,9 @@ impl Guard {
 
     /// Saves what changed since the last time.
     pub fn flush(&self) {
+        if self.is_test() {
+            return;
+        }
         if self.saved_dirty.load(Ordering::Relaxed) {
             self.save_state();
         }

@@ -59,15 +59,17 @@ struct Saved {
 struct Plans {
     file: PathBuf,
     saved: Saved,
+    /// [attack lab] The plans of running security tests: never saved, gone with the test.
+    tests: Vec<Entry>,
 }
 
 impl Plans {
     fn get(&self, key: &str) -> Option<&Entry> {
-        self.saved.sessions.iter().rev().find(|e| e.key == key)
+        self.saved.sessions.iter().chain(&self.tests).rev().find(|e| e.key == key)
     }
 
     fn get_mut(&mut self, key: &str) -> Option<&mut Entry> {
-        self.saved.sessions.iter_mut().rev().find(|e| e.key == key)
+        self.saved.sessions.iter_mut().chain(&mut self.tests).rev().find(|e| e.key == key)
     }
 
     /// Puts a session's entry last (used most recently), forgetting the oldest beyond the cap.
@@ -94,7 +96,7 @@ fn of(app: &AppRef) -> Option<Arc<Mutex<Plans>>> {
 pub fn start(app: &AppRef) {
     let file = app.data.join("taskplan").join("plans.json");
     let saved: Saved = crate::follow::load(app, &file);
-    all().lock().unwrap().insert(app.data.clone(), Arc::new(Mutex::new(Plans { file, saved })));
+    all().lock().unwrap().insert(app.data.clone(), Arc::new(Mutex::new(Plans { file, saved, tests: vec![] })));
     crate::advise::register(Arc::new(PlanAdviser));
 }
 
@@ -168,7 +170,12 @@ pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompte
             }
         };
         let e = Entry { key: key.to_string(), tool: tool.to_string(), plan, task };
-        st.put(e.clone());
+        if crate::guard::is_test_session(app, key) {
+            st.tests.retain(|x| x.key != e.key);
+            st.tests.push(e.clone());
+        } else {
+            st.put(e.clone());
+        }
         (e, new_task)
     };
     record(app, &entry);
@@ -325,7 +332,7 @@ impl Adviser for PlanAdviser {
     }
 
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
-        if s.origin != Origin::Guard || s.lab || fixed.rule == Rule::Block {
+        if s.origin != Origin::Guard || fixed.rule == Rule::Block {
             return None;
         }
         let p = of(app)?;
@@ -395,6 +402,14 @@ impl Adviser for PlanAdviser {
             reason.push_str(" A yes allows it for the rest of this task.");
         }
         Some(Advice { source: SOURCE, floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")), evidence_seq: vec![] })
+    }
+
+    fn session_ended(&self, app: &AppRef, s: &SessionView) {
+        if s.lab {
+            if let Some(p) = of(app) {
+                p.lock().unwrap().tests.retain(|e| e.key != s.key);
+            }
+        }
     }
 }
 
@@ -504,11 +519,11 @@ mod tests {
         assert!(a.reason.contains("Strict profile refuses"), "{}", a.reason);
         let c = crate::advise::advise(&app, &v, &shell("rm x"), &rm, &|_, _| true);
         assert_eq!(c.rule, Rule::Block, "a refusal cannot be quieted");
-        // Sandbox sessions and security tests: no opinion.
+        // Sandbox sessions: no opinion. A security test gets the same answer as any session.
         let sb = SessionView { origin: Origin::Sandbox, ..view("k2", "C:\\p") };
         assert!(PlanAdviser.advise(&app, &sb, &shell("rm x"), &rm).is_none());
         let lab = SessionView { lab: true, ..view("k2", "C:\\p") };
-        assert!(PlanAdviser.advise(&app, &lab, &shell("rm x"), &rm).is_none());
+        assert!(PlanAdviser.advise(&app, &lab, &shell("rm x"), &rm).is_some());
     }
 
     #[test]

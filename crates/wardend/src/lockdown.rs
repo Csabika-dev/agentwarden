@@ -222,12 +222,14 @@ impl Adviser for Stop {
         "lockdown"
     }
 
-    fn advise(&self, app: &AppRef, _s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let sw = find(&app.data).filter(|s| s.on.load(Ordering::SeqCst))?;
         if file::allows(&a.kind, fixed.rule) {
             return None;
         }
-        sw.refused_actions.fetch_add(1, Ordering::Relaxed);
+        if !s.lab {
+            sw.refused_actions.fetch_add(1, Ordering::Relaxed);
+        }
         let seq = sw.started_seq.load(Ordering::Relaxed);
         let reason = "Lockdown is on: you pressed the emergency stop, so AgentWarden refuses everything except reading until you end lockdown.";
         Some(Advice { source: "lockdown", floor: Rule::Block, reason: reason.into(), key: "lockdown".into(), evidence_seq: if seq > 0 { vec![seq] } else { vec![] } })

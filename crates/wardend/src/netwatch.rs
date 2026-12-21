@@ -353,22 +353,26 @@ impl Watch {
     /// whether the person should be asked first. Memory only.
     /// [`Self::before`] with Guard core's settings as they are now: a profile the person just
     /// chose applies to the next action, not only after the next look.
-    fn before_now(&self, app: &AppRef, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
+    fn before_now(&self, app: &AppRef, tool: &str, targets: &[Target], mention: Mention, keep: bool) -> Option<Concern> {
         if let Ok((strict, trusted)) = guard_settings(app) {
             let mut g = self.inner.lock().unwrap();
             g.settings.strict = strict;
             g.settings.trusted = trusted;
         }
-        self.before(tool, targets, mention)
+        self.before(tool, targets, mention, keep)
     }
 
-    fn before(&self, tool: &str, targets: &[Target], mention: Mention) -> Option<Concern> {
+    /// `keep`: put the addresses on the list of what the tools contact (not for a security test).
+    fn before(&self, tool: &str, targets: &[Target], mention: Mention, keep: bool) -> Option<Concern> {
         let now = warden_core::now_rfc3339();
         let tool = tool_id(tool);
         // Judged without the lock: a very long command can name thousands of addresses, and
         // the watcher must not wait for that.
         let settings = self.inner.lock().unwrap().settings.clone();
         let concern = core::concern(targets, &settings, mention);
+        if !keep {
+            return concern;
+        }
         let mut g = self.inner.lock().unwrap();
         if let Some(c) = &concern {
             let sight = Sight { seen: Seen::Announced, host: core::clean_host(&c.host), ip: c.ip.map(|ip| ip.to_string()), port: None, program: None, flag: Some(c.flag), what: What::Asked };
@@ -490,7 +494,7 @@ impl Adviser for NetAdviser {
         if targets.is_empty() {
             return None;
         }
-        let c = self.0.before_now(app, &s.tool_id, &targets, mention)?;
+        let c = self.0.before_now(app, &s.tool_id, &targets, mention, !s.lab)?;
         Some(Advice { source: "netwatch", floor: c.floor, reason: c.reason, key: c.key, evidence_seq: vec![] })
     }
 }
@@ -635,7 +639,7 @@ mod tests {
     fn private_addresses_ask_only_when_the_person_chose_strict() {
         let app = crate::api::test_app_for("netwatch-strict");
         let watch = Watch::load(&app);
-        let before = |targets: &[Target]| watch.before("claude-code", targets, Mention::Contact);
+        let before = |targets: &[Target]| watch.before("claude-code", targets, Mention::Contact, true);
         let router = vec![Target { host: "192.168.1.1".into(), port: Some(80) }];
         let nas = vec![Target { host: "192.168.1.20".into(), port: Some(445) }];
         assert_eq!(before(&router), None, "casual: quiet");
@@ -657,9 +661,9 @@ mod tests {
         assert_eq!(before(&router), None, "developer: quiet again");
         // A profile just chosen applies to the next action, without waiting for a look.
         set(r#"{"profile":"strict"}"#);
-        assert!(watch.before_now(&app, "claude-code", &router, Mention::Contact).is_some(), "strict at once");
+        assert!(watch.before_now(&app, "claude-code", &router, Mention::Contact, true).is_some(), "strict at once");
         set(r#"{"profile":"developer"}"#);
-        assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact), None);
+        assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact, true), None);
 
         // Settings Guard core could not use are said, and the defaults apply until they are saved.
         let damaged = crate::api::test_app_for("netwatch-damaged");
@@ -671,7 +675,7 @@ mod tests {
         crate::guard::set_config_for_test(&damaged, serde_json::from_str(r#"{"profile":"strict"}"#).unwrap());
         w.look(&damaged);
         assert!(w.status()["guard_settings_error"].is_null() && !w.agents(&damaged)["problems"].to_string().contains("settings"));
-        assert!(w.before("claude-code", &router, Mention::Contact).is_some(), "the saved settings are used");
+        assert!(w.before("claude-code", &router, Mention::Contact, true).is_some(), "the saved settings are used");
         let _ = std::fs::remove_dir_all(&damaged.data);
         // No settings file at all is not an error: Guard mode was never set up.
         let fresh = crate::api::test_app_for("netwatch-fresh");
@@ -681,7 +685,7 @@ mod tests {
 
         // Only a known tool gets a list. Whatever else a hook message claims to be shares one.
         for id in ["<script>alert(1)</script>", "evil-tool-1", "evil-tool-2", ""] {
-            watch.before(id, &[Target { host: "example.com".into(), port: None }], Mention::Contact);
+            watch.before(id, &[Target { host: "example.com".into(), port: None }], Mention::Contact, true);
         }
         let v = watch.agents(&app);
         let ids: Vec<&str> = v["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
@@ -909,7 +913,7 @@ mod tests {
     fn the_list_survives_a_restart_and_a_damaged_file() {
         let app = crate::api::test_app_for("netwatch-file");
         let watch = Watch::load(&app);
-        watch.before("codex", &[Target { host: "example.com".into(), port: Some(443) }], Mention::Contact);
+        watch.before("codex", &[Target { host: "example.com".into(), port: Some(443) }], Mention::Contact, true);
         watch.look(&app);
         assert!(watch.file.is_file(), "written after a look");
         assert!(watch.status()["list"]["saved"].is_string());
@@ -1051,7 +1055,7 @@ mod tests {
         let v = watch.agents(&app);
         assert_eq!(agent(&v, "tool", "claude-code")["hosts"].as_array().unwrap().iter().find(|h| h["port"] == port && h["program"] == "claude.exe").unwrap()["count"], 1);
         // The adviser now knows the port and asks before a tool would contact it.
-        let c = watch.before("claude-code", &core::targets_in_text(&format!("curl 127.1:{port}/api/status")), Mention::Named).expect("asks");
+        let c = watch.before("claude-code", &core::targets_in_text(&format!("curl 127.1:{port}/api/status")), Mention::Named, true).expect("asks");
         assert_eq!((c.flag, c.key), (Flag::OwnPort, format!("net:own:{port}")));
 
         // 5. Stop the helpers (by the handles of the processes this test started) and see them go.

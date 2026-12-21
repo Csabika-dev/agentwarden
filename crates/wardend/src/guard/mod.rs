@@ -13,6 +13,7 @@
 //! - `backup.rs`: copies of files before they change, and putting them back.
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
+//! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
 //! - `api.rs`: the dashboard's routes.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -29,6 +30,7 @@ mod claude;
 mod deletes;
 mod dialect;
 mod hook;
+mod lab;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,25 @@ pub fn dialect(id: &str) -> Option<&'static dyn Dialect> {
         return Some(&claude::Claude);
     }
     crate::integrations::dialect(id)
+}
+
+pub use lab::{mark_tests, TestSession};
+
+/// The answer to one hook message, for the test lab's own tests (the daemon's real messages
+/// all come in through the hook program).
+#[cfg(test)]
+pub async fn answer_for_test(app: &AppRef, tool: &str, event: &str, payload: serde_json::Value) -> serde_json::Value {
+    hook::handle(app, json!({ "tool": tool, "event": event, "payload": payload })).await
+}
+
+/// Whether this is the key of a security test session that is running (see `lab`).
+pub fn is_test_session(app: &AppRef, key: &str) -> bool {
+    lab::guard_of(app, key).is_some()
+}
+
+/// Whether Guard mode is paused for this tool right now.
+pub fn is_paused(app: &AppRef, tool: &str) -> bool {
+    store::of(app).paused(app, Some(tool)).is_some()
 }
 
 /// The port this daemon listens on (0 until [`start`] ran, as in unit tests).
@@ -179,14 +200,14 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
 /// When a Guard session started (RFC 3339), for the parts that must tell what was there
 /// before it from what it changed (the publish guard).
 pub fn session_started_at(app: &AppRef, key: &str) -> Option<String> {
-    store::of(app).session(key, |s| s.started.clone())
+    store::of_session(app, key).session(key, |s| s.started.clone())
 }
 
 /// What the person already said yes to in this session, of one adviser's questions: for an
 /// adviser whose question can name several things (files that run later). Nothing for a tool
 /// that names no session, as no yes is kept there.
 pub fn yes_keys(app: &AppRef, key: &str, source: &str) -> Vec<String> {
-    store::of(app).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
+    store::of_session(app, key).session(key, |s| if s.id.is_empty() { vec![] } else { s.yes.iter().filter(|(src, _)| src == source).map(|(_, k)| k.clone()).collect() }).unwrap_or_default()
 }
 
 /// The session's changes to files that run later (see `runlater`), from its backups. Reads
@@ -216,7 +237,7 @@ pub fn failed(app: &AppRef, part: &'static str) {
 /// decoy key). From now on it is asked about like a session that read hidden instructions,
 /// with `note` on its questions, until the person clears it. False for an unknown session.
 pub fn taint(app: &AppRef, key: &str, by: &str, note: &str) -> bool {
-    store::of(app)
+    store::of_session(app, key)
         .session(key, |s| {
             s.tainted = true;
             if !s.tainted_by.iter().any(|b| b == by) {

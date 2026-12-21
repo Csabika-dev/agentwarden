@@ -65,6 +65,11 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_publish::tone(e))
         .or_else(|| hz_auditcheck::tone(e))
         .unwrap_or_else(|| tone(e));
+    // [attack lab] A record of a security test in Guard mode (the daemon marks those) never
+    // reads as if an AI tool had done it. The lab's own events say so themselves.
+    if e.category != "lab" && e.sandbox_id.is_none() && e.details.get("lab").and_then(Value::as_bool) == Some(true) {
+        return Human { summary: format!("Security test, only pretended: {summary}"), tone: "info" };
+    }
     Human { summary, tone }
 }
 

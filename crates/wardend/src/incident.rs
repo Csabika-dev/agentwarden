@@ -259,7 +259,8 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
         } else {
             ev.details.get("session").and_then(Value::as_str) == Some(id) || matches!(ev.action.as_str(), "guard.paused" | "guard.resumed")
         };
-        if !mine {
+        // [attack lab] a security test is no incident
+        if !mine || (kind == "guard" && ev.details["lab"] == true) {
             continue;
         }
         if ev.action == "sandbox.start" {

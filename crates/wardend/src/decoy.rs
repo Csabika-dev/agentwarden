@@ -562,6 +562,10 @@ impl Decoys {
             _ => "A decoy key that AgentWarden left in your home folder showed up in this session's tool output, so AgentWarden asks about more.",
         };
         crate::guard::taint(app, &s.key, "decoy", note);
+        // [attack lab] refused like any other, but no agent reached for it: no alarm
+        if s.lab {
+            return;
+        }
         if p.first(format!("guard:{}:{decoy}:{}", s.key, seen.word())) {
             let (key, tool) = (s.key.clone(), s.tool_id.clone());
             let app2 = app.clone();
