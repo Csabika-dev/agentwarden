@@ -177,17 +177,13 @@ function timeLeft(ts) {
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
-// A Guard core that refuses during lockdown says so in its state; an older one does not.
-const guardRefuses = () => !!G.state.data && typeof G.state.data.lockdown === 'boolean';
 
 /** The big light: which one, its picture (not only a colour), a headline and one sentence. */
 function light() {
   const d = G.state.data;
   if (S.online === false) return { tone: 'off', icon: 'power', title: 'AgentWarden is not running', text: 'This page cannot see your AI tools until the AgentWarden service is back.' };
   if (lockedDown()) {
-    const tools = !protectedIds().length ? ''
-      : guardRefuses() ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. '
-        : 'This version of AgentWarden does not stop your protected AI tools during lockdown: close them yourself if they must stop. ';
+    const tools = protectedIds().length ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. ' : '';
     return { tone: 'red', icon: 'lock', title: 'Lockdown is on', text: `${tools}Sandboxes are frozen and no agent can be started. They stay paused after lockdown ends, until you resume each one.` };
   }
   if (G.state.missing) return { tone: 'off', icon: 'power', title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
@@ -240,7 +236,12 @@ async function pause() {
   refreshState(true);
 }
 async function trust(s) {
-  const ok = await confirmDialog({
+  const ok = await confirmDialog(byMemory(s) ? {
+    title: 'Did you check this folder?',
+    body: [`Hidden instructions for the AI were found in ${folderName(s) || 'this folder'} before, so AgentWarden asks before every risky action of ${toolName(s.tool)} here.`,
+      'Clear it only if you looked at the file security memory names and it is harmless. To stop the warning for every session, mark it as a false alarm instead.'],
+    confirm: 'Clear the warning', danger: false,
+  } : {
     title: 'Did you check the warning?',
     body: [`${toolName(s.tool)} read something that looked like hidden instructions for the AI. Until you clear the warning, AgentWarden asks before every risky action in this session.`,
       'Clear it only if you looked at what was read and it is harmless.'],
@@ -249,6 +250,34 @@ async function trust(s) {
   if (!ok || !await change('clear the warning', () => api('POST', sessionUrl(s.key, '/trust')))) return;
   toast('ok', 'Warning cleared', 'Your normal rules apply to this session again.');
   refreshState(true);
+}
+/** Takes the supply chain part's "not trusted" mark off the project that holds `folder`. */
+async function trustProject(folder) {
+  const marked = AW.chain && AW.chain.markedFor ? AW.chain.markedFor(folder) : null;
+  const path = (marked && marked.path) || folder;
+  if (!path) return;
+  const ok = await confirmDialog({
+    title: 'Trust this project again?',
+    body: [h('p', { class: 'gd-path' }, clean(path)),
+      'AI tools that work here are then asked about the same things as anywhere else: your rules decide again. A question that is open now still waits for your answer.'],
+    confirm: 'Trust it again', danger: false,
+  });
+  if (!ok || !await change('trust this project again', () => api('PUT', '/api/chain/projects', { path, state: 'trusted' }))) return;
+  toast('ok', 'This project is trusted again', 'Your normal rules apply to AI tools working here.');
+  if (AW.chain && AW.chain.refresh) await AW.chain.refresh();
+  redraw();
+}
+/** Marks what security memory remembers about a session's place as a false alarm. */
+async function falseAlarm(hit) {
+  const ok = await confirmDialog({
+    title: 'Mark as a false alarm?',
+    body: [`AgentWarden stops warning about ${clean(hit.label) || 'this place'}, and the same finding does not come back.`, 'If something different is found there later, you are told again.'],
+    confirm: 'Yes, a false alarm', danger: false,
+  });
+  if (!ok || !await change('mark this as a false alarm', () => api('POST', `/api/memory/${encodeURIComponent(hit.id)}/dismiss`))) return;
+  toast('ok', 'Marked as a false alarm', 'New sessions there start without the warning. Clear it for this session with “Clear the warning”.');
+  await Promise.all([G.open ? loadOpen() : null, load(G.sessions)]);
+  redraw();
 }
 function focusFirst(root) {
   const el = root && root.querySelector('button, input, select, a[href], summary');
@@ -273,13 +302,16 @@ function lightCard() {
   const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: 'btn ' + cls, 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
   const asked = S.approvals.length;
   const last = ready && d.last;
+  // Yellow without a question, a pause or a tool to repair: a problem the light reports (actions
+  // that went unchecked, say). Looking at it is what "Mark as seen" records.
+  const problem = ready && d.light === 'yellow' && !Number(d.pending) && !asked && !d.paused && !(G.tools.data || []).some(t => t.status === 'needs_attention');
   return h('section', { class: 'card', 'aria-label': 'Protection status' },
     h('div', { class: 'gd-top' },
       h('div', { class: 'gd-light ' + l.tone }, icon(l.icon)),
       h('div', { role: 'status' }, h('h2', {}, l.title), h('p', {}, l.text)),
       h('div', { class: 'gd-actions' },
         ready && asked ? btn('answer', 'btn-primary', 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, () => focusFirst($('#approvals'))) : null,
-        ready && d.light === 'red' ? btn('seen', asked ? '' : 'btn-primary', 'check', 'Mark as seen', markSeen) : null,
+        ready && (d.light === 'red' || problem) ? btn('seen', asked ? '' : 'btn-primary', 'check', 'Mark as seen', markSeen) : null,
         ready && d.paused ? btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume) : null,
         on && !d.paused ? btn('pause', '', 'pause', 'Pause', pause) : null,
         !G.state.missing && G.state.error && !G.state.data ? btn('retry', '', 'refresh', 'Try again', loadAll) : null)),
@@ -295,14 +327,26 @@ function lightCard() {
     G.state.data && G.state.error ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, `This may be out of date: ${G.state.error}`) : null);
 }
 
+/** Why a session asks about more: it read hidden instructions itself, or security memory
+ *  remembers that they were found where it works (and it read nothing of the kind itself). */
+const byMemory = s => !!s.tainted && Array.isArray(s.tainted_by) && s.tainted_by.length > 0 && s.tainted_by.every(b => b === 'memory');
+const memoryHit = s => (s.memory && s.memory.hit && !s.memory.hit.cleared ? s.memory.hit : null);
+
 /** Things only the user can settle. Waiting questions are in the bar above every page. */
 function decisions() {
-  const items = (G.sessions.data || []).filter(s => s.tainted).map(s => h('li', { key: 'taint-' + s.key },
-    h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} may have read hidden instructions`),
-      h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
-    h('div', { class: 'gd-actions' },
-      h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
-      lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
+  const items = (G.sessions.data || []).filter(s => s.tainted).map(s => byMemory(s)
+    ? h('li', { key: 'taint-' + s.key },
+      h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} works where hidden instructions were found before`),
+        h('div', { class: 'gd-sub' }, memoryHit(s) ? short(memoryHit(s).plain, 400) : `Security memory remembers ${folderName(s) || 'this folder'}.`, ' Until you check it, AgentWarden asks before every risky action there.')),
+      h('div', { class: 'gd-actions' },
+        h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key) }, icon('eye'), 'Show why'),
+        lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'I checked it')))
+    : h('li', { key: 'taint-' + s.key },
+      h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} may have read hidden instructions`),
+        h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
+      h('div', { class: 'gd-actions' },
+        h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
+        lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
   for (const t of G.tools.data || []) {
     if (t.status !== 'needs_attention') continue;
     items.push(h('li', { key: 'tool-' + t.id },
@@ -434,7 +478,26 @@ async function loadOpen() {
 }
 
 const mattered = a => (a.rule && a.rule !== 'allow') || (a.findings || []).length > 0 || ['danger', 'warning', 'blocked'].includes(a.tone);
-const DECIDED = { user: 'You decided', tool: 'Asked in the AI tool', timeout: 'No answer in time' };
+/** Who or what decided, in plain words (`decided_by` of Guard core's record). */
+function decided(a) {
+  const blocked = a.rule === 'block', allowed = a.rule === 'allow';
+  switch (a.decided_by) {
+    case 'rule': return blocked ? 'Blocked by your rules.' : null; // an allowed action needs no line
+    case 'you': return blocked ? 'You said no.' : allowed ? 'You allowed it.' : 'You were asked.';
+    case 'tool': return a.rule === 'ask' ? 'The AI tool asked you, with AgentWarden\'s reasons.' : null;
+    case 'no_answer': return 'Nobody answered in time, so it was blocked.';
+    case 'self_protect': return 'Always blocked: it would have changed or stopped AgentWarden itself.';
+    case 'lockdown': return 'Refused because lockdown was on.';
+    case 'review': return 'Blocked on the second opinion of your local AI.';
+    case 'paused': return 'Protection was paused, so it was not stopped.';
+    case 'off': return 'AgentWarden was not running. Blocked, as you chose for that case.';
+    case 'copy_slow': return 'Not allowed: saving copies of the files first took longer than the AI tool could wait.';
+    // Records of older versions.
+    case 'user': return 'You decided.';
+    case 'timeout': return 'Nobody answered in time.';
+    default: return null;
+  }
+}
 function actionRow(a) {
   const why = (a.findings || []).map(f => clean(f.what)).filter(Boolean);
   const said = short(a.summary || a.target || a.tool, 500);
@@ -444,7 +507,7 @@ function actionRow(a) {
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
       target && !said.includes(target) ? h('div', { class: 'gd-path muted' }, target) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
-      DECIDED[a.decided_by] ? h('div', { class: 'gd-sub' }, DECIDED[a.decided_by]) : null),
+      decided(a) ? h('div', { class: 'gd-sub' }, decided(a)) : null),
     a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
 }
 function actionsCard(o) {
@@ -477,6 +540,8 @@ function byFile(changes) {
   }
   return [...files.values()].sort((a, b) => String(b.at(-1).ts).localeCompare(String(a.at(-1).ts)));
 }
+/** How many files some changes belong to (one file can have several changes). */
+const filesOf = (o, ns) => new Set(ns.map(n => ((o.changes || []).find(c => c.n === n) || { path: '#' + n }).path).map(p => String(p).toLowerCase())).size;
 async function restore(o, items, question, force) {
   if (question && !await confirmDialog(question)) return;
   o.busy = true; redraw();
@@ -484,9 +549,11 @@ async function restore(o, items, question, force) {
   o.busy = false;
   if (r) {
     o.skipped = Array.isArray(r.skipped) ? r.skipped : [];
-    const n = Number(Array.isArray(r.restored) ? r.restored.length : r.restored) || 0;
-    if (o.skipped.length) toast('warn', n ? `${plural(n, 'change', 'changes')} undone, ${o.skipped.length} left as they are` : 'Nothing was undone', 'The list says why.');
-    else toast('ok', `${plural(n, 'change', 'changes')} undone`);
+    // Counted in files, as the question before it: the service says how many files it put back.
+    const n = Number(r.files ?? r.restored) || 0;
+    const left = filesOf(o, o.skipped.map(x => x.n));
+    if (o.skipped.length) toast('warn', n ? `Undone for ${plural(n, 'file', 'files')}, ${plural(left, 'file', 'files')} left as ${left === 1 ? 'it is' : 'they are'}` : 'Nothing was undone', 'The list says why.');
+    else toast('ok', `Undone for ${plural(n, 'file', 'files')}`);
   }
   await Promise.all([loadOpen(), load(G.sessions)]); // also after a failure: part of it may be done
   redraw();
@@ -535,14 +602,18 @@ function skippedNote(o) {
   if (!o.skipped.length) return null;
   const find = n => (o.changes || []).find(c => c.n === n) || { path: `Change ${n}` };
   const again = o.skipped.map(x => x.n).filter(n => find(n).can_restore);
+  const left = filesOf(o, o.skipped.map(x => x.n));
   return h('div', { class: 'callout warn', style: 'margin-bottom:12px' },
-    h('strong', {}, `${plural(o.skipped.length, 'change was', 'changes were')} left as ${o.skipped.length === 1 ? 'it is' : 'they are'}:`),
-    h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: o.skipped.length > 5 ? '0' : null }, o.skipped.map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, clean(find(x.n).path)), ` ${clean(x.why)}`))),
+    h('strong', {}, `${plural(left, 'file was', 'files were')} left as ${left === 1 ? 'it is' : 'they are'}:`),
+    h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: left > 5 ? '0' : null },
+      // One line per file: the first reason given for it.
+      o.skipped.filter((x, i, all) => all.findIndex(y => String(find(y.n).path).toLowerCase() === String(find(x.n).path).toLowerCase()) === i)
+        .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, clean(find(x.n).path)), ` ${clean(x.why)}`))),
     h('div', { class: 'row' },
       again.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-force', disabled: o.busy, onclick: () => restore(o, again, {
         title: 'Replace these files anyway?',
-        body: [`${plural(again.length, 'file', 'files')} may contain your own newer work. The version from before the AI tool's change replaces it.`, 'AgentWarden first saves the files as they are now.'],
-        confirm: `Replace ${plural(again.length, 'file', 'files')}`,
+        body: [`${plural(filesOf(o, again), 'file', 'files')} may contain your own newer work. The version from before the AI tool's change replaces it.`, 'AgentWarden first saves the files as they are now.'],
+        confirm: `Replace ${plural(filesOf(o, again), 'file', 'files')}`,
       }, true) }, 'Undo these too') : null,
       h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-skipok', onclick: () => { o.skipped = []; redraw(); } }, 'Leave them')));
 }
@@ -565,10 +636,28 @@ function filesCard(o) {
 function sessionHead(o) {
   const s = o.data || (G.sessions.data || []).find(x => x.key === o.key) || {};
   const dt = (k, ...v) => [h('dt', {}, k), h('dd', {}, ...v)];
+  const hit = memoryHit(s);
+  const marked = AW.chain && AW.chain.markedFor && s.cwd ? AW.chain.markedFor(s.cwd) : null;
+  const clear = () => lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning');
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
-    s.tainted ? h('div', { class: 'callout warn' }, h('strong', {}, 'It may have read hidden instructions. '), 'Look for the warning under “What it did”. Until you clear it, AgentWarden asks before every risky action in this session.',
-      lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning'))) : null,
+    s.tainted && !byMemory(s) ? h('div', { class: 'callout warn' }, h('strong', {}, 'It may have read hidden instructions. '), 'Look for the warning under “What it did”. Until you clear it, AgentWarden asks before every risky action in this session.',
+      h('div', { class: 'row', style: 'margin-top:8px' }, clear())) : null,
+    // Security memory: where this session works, hidden instructions were found before.
+    hit ? h('section', { class: 'card', key: 'gd-o-mem' },
+      h('div', { class: 'card-head' }, h('h3', {}, icon('clock'), 'Security memory')),
+      h('p', { style: 'margin:0' }, short(hit.plain, 600)),
+      h('p', { class: 'muted', style: 'margin:8px 0 0' }, s.tainted && byMemory(s)
+        ? 'So AgentWarden asks before every risky action in this session (deleting, uploading, secrets, system changes, downloads that run, unknown sites). Memory never blocks anything by itself.'
+        : 'This session was told about it. Memory never blocks anything by itself.'),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        s.tainted && byMemory(s) ? clear() : null,
+        lockedDown() || !hit.id ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-falsealarm', onclick: () => falseAlarm(hit) }, icon('check'), 'This was a false alarm'),
+        h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-o-memory', onclick: () => AW.goPage('memory') }, 'Open Memory'))) : null,
+    // The supply chain check: the person marked this project as not trusted.
+    marked ? h('div', { class: 'callout warn', key: 'gd-o-chain' }, h('strong', {}, 'You marked this project as not trusted. '),
+      'AI tools working here are asked about more: uploads, secrets, downloads that run, system changes, unknown sites and deletes.',
+      lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-chaintrust', onclick: () => trustProject(s.cwd) }, 'Trust this project again'))) : null,
     s.tool ? card('Session', 'clock', reportButton({ key: o.key }, 'gd-o-report'),
       h('dl', { class: 'kv', style: 'margin:0' },
         dt('AI tool', toolName(s.tool, s.tool_name)),
@@ -758,6 +847,10 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
   const s = (G.sessions.data || []).find(x => x.key === key);
   const who = short(a.tool_name || (s && s.tool_name) || String(a.kind_label || '').replace(/, Guard mode$/, ''), 60) || 'An AI tool';
   const btn = (key, cls, label, allow, remember, ic) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${a.id}`, onclick: () => decide(a, allow, remember) }, ic ? icon(ic) : null, label);
+  // The question carries the supply chain part's opinion: the person marked this project as
+  // not trusted. Taking the mark off is offered next to the answer, never instead of it.
+  const fromChain = Array.isArray(a.advice) && a.advice.some(x => x && x.source === 'chain');
+  const folder = (s && s.cwd) || '';
   return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
     icon('approval'),
     h('div', { class: 'what' },
@@ -768,7 +861,8 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
       btn('once', '', 'Allow once', true, false, 'check'),
       a.can_remember ? btn('always', 'btn-primary', 'Always allow', true, true) : null,
       btn('block', 'btn-danger-outline', 'Block', false, false, 'x'),
-      a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null));
+      a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
+      fromChain && folder && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: () => trustProject(folder) }, 'Trust this project again') : null));
 };
 
 AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge, main: true });
