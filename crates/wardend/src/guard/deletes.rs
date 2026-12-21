@@ -68,6 +68,8 @@ pub struct Found {
     pub folder: Option<PathBuf>,
     /// What a yes covers.
     pub key: String,
+    /// Places the look took in full (`norm_of`): the backup step does not walk them again.
+    pub covered: std::collections::HashSet<String>,
 }
 
 /// What the session tells about the files it already holds.
@@ -96,7 +98,7 @@ pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, li
         return None;
     }
     let project = action.cwd.as_deref().map(norm_of);
-    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), ..Default::default() };
+    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), ..Default::default() };
     for t in &plan.targets {
         w.target(t);
     }
@@ -111,6 +113,8 @@ struct Walk {
     deadline: Option<Instant>,
     limits: Option<Limits>,
     project: Option<String>,
+    /// The home folder, `norm_of`.
+    home: String,
     entries: usize,
     stopped: Option<Stop>,
     /// Files that would go, by `norm_of`: (path, size).
@@ -121,6 +125,14 @@ struct Walk {
     hit: Vec<PathBuf>,
     rebuilt: BTreeSet<String>,
     git: bool,
+    /// Places taken in full (see [`Found::covered`]).
+    covered: std::collections::HashSet<String>,
+    /// Links among what goes, by `norm_of`.
+    links: BTreeSet<String>,
+    /// Where what lies behind a link the delete may go through is.
+    behind: Vec<String>,
+    /// Targets named that are not there.
+    missing: u64,
 }
 
 impl Walk {
@@ -216,10 +228,15 @@ impl Walk {
         let parts: Vec<&str> = path.split('/').collect();
         let named: Vec<&str> = named.split('/').collect();
         let named = |i: usize| (named.len() == parts.len()).then(|| named[i]);
-        let Some(root) = root_of(parts[0]) else {
+        let root = match root_of(parts[0]) {
+            Root::At(root) => root,
+            // No such drive: nothing there to lose.
+            Root::Missing => return vec![],
             // A network share or another disk: only ever text.
-            self.lose(Path::new(path), Why::NotLocal);
-            return vec![];
+            Root::NotLocal => {
+                self.lose(Path::new(path), Why::NotLocal);
+                return vec![];
+            }
         };
         let mut here = vec![(root, Kind::Folder)];
         for (i, part) in parts.iter().enumerate().skip(1).filter(|(_, p)| !p.is_empty()) {
@@ -228,7 +245,8 @@ impl Walk {
             for (dir, kind) in std::mem::take(&mut here) {
                 match kind {
                     Kind::Folder => next.extend(self.matching(&dir, part, named(i))),
-                    Kind::Link => self.lose(&dir.join(part), Why::Link),
+                    // The delete goes on behind the link.
+                    Kind::Link => self.link(&dir, true),
                     Kind::Elsewhere => self.lose(&dir.join(part), Why::Cloud),
                     _ => {}
                 }
@@ -247,22 +265,69 @@ impl Walk {
     }
 
     fn target(&mut self, t: &Target) {
+        // `x/*`: the folder's contents are looked at here, not left to the backup step.
+        if let Some((dir, "*" | "*.*")) = t.path.rsplit_once('/') {
+            self.covered.insert(dir.to_string());
+        }
         if t.deep {
             return self.deep(t);
         }
-        for (p, kind) in self.resolve_named(&t.path, &t.named) {
+        let (lost, links) = (self.lost.len(), self.links.len());
+        let found = self.resolve_named(&t.path, &t.named);
+        if found.is_empty() && self.lost.len() == lost && self.links.len() == links && self.stopped.is_none() {
+            self.missing += 1;
+        }
+        for (p, kind) in found {
             self.hit.push(p.clone());
-            self.take(&p, kind, t.recursive, t.contents);
+            self.take_target(&p, kind, t);
+        }
+    }
+
+    fn take_target(&mut self, p: &Path, kind: Kind, t: &Target) {
+        if kind == Kind::Link {
+            // `rm -rf link/`, `Remove-Item link -Recurse`: what is behind it can go too.
+            return self.link(p, t.recursive || t.through);
+        }
+        self.take(p, kind, t.recursive, t.contents);
+    }
+
+    /// A link that goes: never followed. `through`: the delete may go on behind it, so where
+    /// it leads is said (read from the link itself, nothing behind it is opened).
+    fn link(&mut self, p: &Path, through: bool) {
+        let n = norm_of(p);
+        self.covered.insert(n.clone());
+        self.lose(p, Why::Link);
+        if self.links.insert(n) && through {
+            let to = std::fs::read_link(p).ok().map(|t| {
+                let t = PathBuf::from(t.to_string_lossy().trim_start_matches(r"\\?\").trim_start_matches(r"\??\"));
+                if t.is_absolute() { t } else { p.parent().map(|d| d.join(&t)).unwrap_or(t) }
+            });
+            let place = match to {
+                Some(t) => core::place(&norm_of(&t), &backup::pretty(&t).to_string_lossy(), &self.home, self.project.as_deref()),
+                None => "somewhere AgentWarden did not look".into(),
+            };
+            if !self.behind.contains(&place) {
+                self.behind.push(place);
+            }
         }
     }
 
     /// What deleting one place takes with it.
     fn take(&mut self, p: &Path, kind: Kind, recursive: bool, contents: bool) {
         match kind {
-            Kind::File { size, .. } => self.file(p, size),
-            Kind::Folder if self.rebuilt(p) => {}
-            Kind::Folder if recursive => self.all(p),
+            Kind::File { size, .. } => {
+                self.covered.insert(norm_of(p));
+                self.file(p, size)
+            }
+            Kind::Folder if self.rebuilt(p) => {
+                self.covered.insert(norm_of(p));
+            }
+            Kind::Folder if recursive => {
+                self.covered.insert(norm_of(p));
+                self.all(p)
+            }
             Kind::Folder if contents => {
+                self.covered.insert(norm_of(p));
                 for (q, k) in fsafe::entries(p, self.left()) {
                     if !self.step() {
                         break;
@@ -274,7 +339,7 @@ impl Walk {
             }
             // `rm` of a folder without `-r` fails; `rmdir` takes only an empty one.
             Kind::Folder => {}
-            Kind::Link => self.lose(p, Why::Link),
+            Kind::Link => self.link(p, false),
             Kind::Elsewhere => self.lose(p, Why::Cloud),
             Kind::Other => {}
         }
@@ -414,8 +479,12 @@ impl Walk {
         let mut files: Vec<(PathBuf, u64)> = self.files.into_values().collect();
         files.sort_by(|a, b| (a.0.components().count(), &a.0).cmp(&(b.0.components().count(), &b.0)));
         let mut lost: Vec<(PathBuf, Why, u64)> = self.lost.into_values().map(|(p, w)| (p, w, 0)).collect();
-        // Links and cloud files go too (what they hold is unknown); a share is not looked at.
-        scope.files += lost.iter().filter(|(_, w, _)| *w != Why::NotLocal).count() as u64;
+        // Cloud files go too (what they hold is unknown); a share is not looked at; a link
+        // holds no data of its own and is counted as a link.
+        scope.files += lost.iter().filter(|(_, w, _)| !matches!(w, Why::NotLocal | Why::Link)).count() as u64;
+        scope.links = self.links.len() as u64;
+        scope.behind = self.behind.clone();
+        scope.missing = self.missing;
         let mut save: Vec<PathBuf> = vec![];
         let (mut planned, mut known) = (0u64, 0u64);
         let cwd = action.cwd.as_deref();
@@ -482,20 +551,36 @@ impl Walk {
             None => "in several places".into(),
         };
         lost.sort_by(|a, b| a.0.cmp(&b.0));
-        Found { key: Scope::key(plan), scope, save, lost: lost.into_iter().take(MAX_LOST_LISTED).map(|(p, w, _)| (p, w)).collect(), folder }
+        Found { key: Scope::key(plan), covered: self.covered, scope, save, lost: lost.into_iter().take(MAX_LOST_LISTED).map(|(p, w, _)| (p, w)).collect(), folder }
     }
 }
 
-/// The top of a path in normal form: `c:` → `C:\`, `` → `/`. None: not a local disk.
-fn root_of(first: &str) -> Option<PathBuf> {
+enum Root {
+    At(PathBuf),
+    /// No such drive (Windows only: on Linux and macOS every path starts at `/`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Missing,
+    /// A network share, or a drive that is not a fixed disk of this PC.
+    NotLocal,
+}
+
+/// The top of a path in normal form: `c:` → `C:\`, `` → `/`.
+fn root_of(first: &str) -> Root {
     #[cfg(windows)]
     {
         let b = first.as_bytes();
-        (b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| format!("{}:\\", first[..1].to_ascii_uppercase())).and_then(|r| fsafe::plain_dir(&r))
+        if !(b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic()) {
+            return Root::NotLocal;
+        }
+        match fsafe::plain_dir(&format!("{}:\\", first[..1].to_ascii_uppercase())) {
+            Some(r) => Root::At(r),
+            None if fsafe::no_such_drive(b[0].to_ascii_uppercase()) => Root::Missing,
+            None => Root::NotLocal,
+        }
     }
     #[cfg(not(windows))]
     {
-        first.is_empty().then(|| PathBuf::from("/"))
+        if first.is_empty() { Root::At(PathBuf::from("/")) } else { Root::NotLocal }
     }
 }
 
@@ -596,6 +681,7 @@ pub fn summary(found: &Found) -> serde_json::Value {
     serde_json::json!({
         "files": s.files, "bytes": s.bytes, "place": s.place, "saved": s.saved, "can_undo": s.can_undo(),
         "lost": s.lost, "stopped": s.stopped, "unclear": s.unclear.len(), "rebuilt": s.rebuilt, "git": s.git, "at_most": s.at_most,
+        "links": s.links, "behind": s.behind.len(), "missing": s.missing,
     })
 }
 

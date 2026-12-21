@@ -249,9 +249,11 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let mut partly: Vec<PathBuf> = vec![];
     for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
         // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
-        // A delete that was worked out on disk first is saved from that plan instead.
+        // A delete that was worked out on disk first, and taken there in full, is saved from
+        // that plan instead; one the plan took less of (a misread `-r`) is walked here as before.
+        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)));
         let path = c.named;
-        if rebuilt(&path) || !on_local_disk(&path) || (c.delete && planned.is_some()) {
+        if rebuilt(&path) || !on_local_disk(&path) || covered {
             continue;
         }
         match std::fs::symlink_metadata(&path) {
