@@ -12,8 +12,8 @@ security analyst watch the activity and explain (and stop) suspicious behaviour.
 > [docs/features/linux.md](docs/features/linux.md)), and **macOS** has a Seatbelt sandbox (see
 > [docs/features/macos.md](docs/features/macos.md)). The daemon `wardend` builds for both, with
 > its proxy and AI gateway on private Unix sockets and `wardend --install-autostart` for start at
-> login. Both compile, and their logic is tested on every system, but their end-to-end tests run
-> only on the CI's Ubuntu and Mac machines: they are **proven only once CI has run there**.
+> login. CI runs the whole test suite and each sandbox's end-to-end tests on Ubuntu 24.04 and macOS,
+> and they pass there; they have not been tried on other distributions or on people's own machines.
 > Guard mode (checking the AI tools you already use) is Windows only in this build. Whatever a
 > system cannot do is reported as unsupported rather than pretended.
 
@@ -64,6 +64,16 @@ tabs and time the captions, and writes `demo-out\agentwarden-demo.mp4`.
    permissions that task needs. You tick what to allow. Or use **New sandbox** to set everything by hand.
 3. **Start**, and watch the activity, processes, files, network and alerts live.
 
+## Quick start (Linux and macOS)
+
+```bash
+./setup.sh                 # build, install for your user and start it; again to update
+./setup.sh --uninstall     # remove it, keep settings and records
+```
+
+It needs Rust and, on Linux, a C compiler and OpenSSL's development files; it names the command for what is
+missing and never runs `sudo` itself. See [docs/features/setup-unix.md](docs/features/setup-unix.md).
+
 ## Protecting real coding agents
 
 | Feature | What it does | Details |
@@ -74,6 +84,7 @@ tabs and time the captions, and writes `demo-out\agentwarden-demo.mp4`.
 | **Changes and Undo** | Saves a checkpoint of the folders the agent may change before each run, lists every file it created, changed or deleted with a diff, and puts back one file or everything. | [changes.md](docs/features/changes.md) |
 | **Security test lab** | One click runs up to 17 simulated attacks (SSH key theft, uploads, secrets to the AI, persistence, hidden PowerShell, process flood, MCP and tool abuse) in a hidden copy of the sandbox and reports which protections held, in plain words. | [testlab.md](docs/features/testlab.md) |
 | **Easy setup and task-based permissions** | Profiles (Casual, Developer, Strict, Research, Custom), a proposal built from the task (by rules, or by Claude through the gateway, whose answer is checked and can never exceed the rules), a review of exactly what is ticked, and a low-impact mode for gaming (at most 15% of the processor, at below-normal priority). | [setup.md](docs/features/setup.md) |
+| **Setup on Linux and macOS** | `setup.sh` builds AgentWarden from the source code, installs it for your user without administrator rights, starts it, updates it when run again, and removes it. On Linux it says whether the system can run sandboxes and shows the one-time fix. No ready-made packages and no automatic updates there, and Guard mode stays Windows only. | [setup-unix.md](docs/features/setup-unix.md) |
 | **Publish guard** | Before a protected AI tool pushes a project's code to an address the project did not have when the session started, forces a push, makes a repository or gist public, publishes a package, image or release, copies files to another machine or bucket, or deletes something outside this PC (`terraform destroy`, `gh repo delete`, `DROP DATABASE`), it asks once, naming the destination and saying what cannot be undone. A push to the usual remote stays quiet; a yes makes the address known for the project. It sees only the commands an AI tool reports (Guard mode, and Claude Code in a sandbox), not what a script does by itself. | [publish-guard.md](docs/features/publish-guard.md) |
 | **Budget you can trust** | The AI gateway reserves the worst case of every request (fallback models, cache writes, compaction) before it is sent, so the spending limit holds. | [gateway.md](docs/features/gateway.md) |
 | **Decoy keys** | Fake keys in real formats (AWS, SSH, GitHub, a production `.env`), made once per installation, in each new sandbox's own home folder. When one shows up in a sandboxed agent's message to the AI, a plain-HTTP web request, a tool result or an MCP call, the sandbox is paused and a critical record says which decoy, never its value. Opt-in for the AI tools you already use (Guard mode): decoy files in your home folder, removed with one click; an action that names one is refused. It only fires where AgentWarden sees text: a send inside HTTPS is not seen, and silence proves nothing. | [decoy-keys.md](docs/features/decoy-keys.md) |
@@ -141,14 +152,15 @@ API contract: [docs/API.md](docs/API.md).
 
 ## Capability matrix (honest)
 
-Shown live in the dashboard (`/api/status`). macOS column: *built, proven on CI only once CI runs* (the
-code compiles for macOS and has macOS-only end-to-end tests; it has not run on a Mac yet).
+Shown live in the dashboard (`/api/status`). "Built" in the macOS column: in this build, with end-to-end
+tests of the sandbox that pass on CI's Mac (`crates/warden-platform/src/macos/tests.rs`); the login Keychain
+test is not run there.
 
-Linux column: built in this build, **proven on CI only once CI runs** (`.github/workflows/ci.yml`,
-Ubuntu 24.04, end-to-end test `crates/warden-platform/tests/linux_sandbox.rs`). Each row is also probed on the
+Linux column: in this build, with an end-to-end test that passes on CI (`.github/workflows/ci.yml`,
+Ubuntu 24.04, `crates/warden-platform/tests/linux_sandbox.rs`). Each row is also probed on the
 machine itself and reported in the dashboard with the reason and the fix when it cannot work there.
 
-| Capability | Windows | Linux (built; proven on CI only once CI runs) | macOS |
+| Capability | Windows | Linux (tested on CI, Ubuntu 24.04) | macOS (tested on CI) |
 |---|---|---|---|
 | Process isolation | **Working** (AppContainer + Job Object) | Built: user, mount, PID, network, IPC, UTS namespaces; agent as your uid with no capabilities, no_new_privs, seccomp. No root. Ubuntu 23.10+ needs a one-time fix for its AppArmor rule on user namespaces (shown with the exact command); until then agents are not started | Built (Seatbelt profile per sandbox, deny by default, + own process group); runs as your user |
 | Filesystem permissions | **Working** (ACL grants) | Built: private read-only mount tree with only system folders and your grants (read-only or read/write), private /tmp; plus Landlock on kernel 5.19+. New or widened grants apply at the next start; revoke unmounts at once | Built (read / read-write rules in the profile; changes apply from the next start) |
@@ -165,7 +177,7 @@ machine itself and reported in the dashboard with the reason and the fix when it
 | OS log integration | **Working** (Windows Event Log, high/critical) | Built (systemd journal, native protocol: `journalctl -t agentwarden`) | Built (Unified Logging via syslog) |
 | API key storage | **Working** (DPAPI, encrypted) | Partial: file readable only by you (0600), **not encrypted** | Built (login Keychain) |
 | Network view (connections per program) | **Working** | Built (/proc/net/tcp, tcp6) | Built (libproc + lsof) |
-| Start at login | Setup.ps1 | Built: `wardend --install-autostart` (systemd user service, or XDG autostart) | Built: `wardend --install-autostart` (a LaunchAgent in `~/Library/LaunchAgents`, loaded with `launchctl`); not yet offered by setup or a tray |
+| Start at login | The tray's menu | Built: `setup.sh --autostart`, or `wardend --install-autostart` (systemd user service, or XDG autostart) | Built: the same (a LaunchAgent in `~/Library/LaunchAgents`, loaded with `launchctl`) |
 | Folders that can never be granted or be a project | **Working** (Windows folders, drive roots, AgentWarden's data) | Built: `/`, system folders (`/usr`, `/etc`, `/bin`, `/lib*`, the system parts of `/var`, ...), `/opt`, `/var`, `/tmp` and `/home` themselves (folders inside them are fine), package managers' folders (`/home/linuxbrew`, `/usr/local`, ...) and folders on `PATH` (`~/.local/bin`, `~/.cargo/bin`, `~/bin`, ...), `~/.config/git`, the home folder and the folders above it, `~/.ssh`, `~/.gnupg`, shell start files, autostart folders, AgentWarden's own folders | Built: the same, plus `/System`, `/Library`, `/private/etc`, `/opt/homebrew`, `~/Library/LaunchAgents`, `~/Library/Keychains`, programs' settings and saved logins in `~/Library` (`Application Support`, `Cookies`, `Mail`, `Messages`, `Containers`, ...), AgentWarden's socket folders; compared without case |
 | MCP servers in their own sandbox | **Working** | Not in this build: the agent gets no MCP servers, and the log says why | Not in this build: the agent gets no MCP servers, and the log says why |
 | Guard mode (hooks in the AI tools you already use) | **Working** (helps a lot, not a wall) | Not in this build (the check program and the tools' hook commands are written for Windows) | Not in this build (same) |
@@ -190,6 +202,7 @@ Anthropic upstream (`WARDEN_UPSTREAM`, `tests/mock-anthropic.mjs`):
 | `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool approvals allowed and denied, no key, a command-line agent, and a hostile agent that turns its workspace into a junction |
 | `tests/mcp-e2e.mjs` | The sample MCP server (with a poisoned tool) through the relay: rules, approvals, redaction, injection flags, secrets never in the agent's config or the log, revoke, fail closed; `--claude` runs real Claude Code with it |
 | `tests/changes-e2e.mjs` | Checkpoints, diffs, per-file restore, undo everything, undoing the undo, junction tricks |
+| `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real on CI's Ubuntu and Mac: install, second run, uninstall |
 | `tests/setup-e2e.mjs` | Profiles, task-based proposals (rules and AI, including a malicious AI answer), review and apply, low-impact mode on real processes |
 
 How to start each one is in its header and in the feature docs.

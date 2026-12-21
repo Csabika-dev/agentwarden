@@ -131,7 +131,7 @@ A second review covered the new features (items 10 to 14). It confirmed 56 issue
 
 ## Honest limitations
 
-- Windows is the working platform. The Linux and macOS backends sit behind the same interface but are not built yet, and the dashboard says so.
+- Windows is the most complete platform. The Linux and macOS sandboxes work without administrator rights (Ubuntu needs a one-time fix) and pass their tests on CI's Ubuntu 24.04 and Mac, but I have not tried them on other machines. Guard mode, MCP server sandboxes, the tray and automatic updates are Windows only.
 - File *reads* outside the granted folders are blocked but not individually logged, because that needs admin-level tracing. HTTPS content is not inspected, by design: only host, port, bytes and timing are recorded.
 - Third-party agents that use their own TCP proxy settings need a one-time admin "loopback exemption".
 - Per-tool checks work for Claude Code. Other command-line agents get folder, network and AI-gateway protection, but no per-tool checks. MCP servers over HTTP are not supported yet.
