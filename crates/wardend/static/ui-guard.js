@@ -389,6 +389,7 @@ function sessionsCard() {
       h('div', {},
         h('div', { class: 'gd-name' }, sessionName(s), AW.chain && s.cwd ? [' ', AW.chain.badge(s.cwd)] : null),
         s.task ? h('div', { class: 'gd-sub gd-task' }, `“${short(s.task, 300)}”`) : null,
+        AW.plan ? AW.plan.line(s) : null,
         h('div', { class: 'gd-meta' }, h('span', { title: fmtDateTime(s.last_seen) }, isLive(s) ? 'Active now' : fmtAgo(s.last_seen)), counts(s), AW.trust ? AW.trust.badge('session', s.key) : null)),
       h('div', { class: 'gd-actions' },
         Number(s.changes) ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-su-' + s.key, onclick: () => openSession(s.key, 'files') }, icon('restore'), `Undo changes (${s.changes})`) : null,
