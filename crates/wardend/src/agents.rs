@@ -1883,6 +1883,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // node.exe with its npm/npx command shims: the Windows file set (NODE_FILES).
+    #[cfg(windows)]
     #[test]
     fn node_copy_holds_only_node() {
         // a per-user node.exe in a general folder, next to unrelated files
@@ -1909,6 +1911,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base0);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn node_copy_holds_only_node_on_unix() {
+        let (_, base0) = test_app("node0u", None);
+        let bin = base0.join("bin");
+        std::fs::create_dir_all(bin.join("node_modules").join("npm").join("bin")).unwrap();
+        std::fs::write(bin.join("node"), b"\x7fELF node").unwrap();
+        std::fs::write(bin.join("rclone.conf"), b"secret").unwrap();
+        std::fs::write(bin.join("node_modules").join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
+        let (app, base) = test_app("nodeu", Some(bin.join("node")));
+        let copy = node_runtime(&app).unwrap().unwrap();
+        assert!(under(&copy, &app.data.join("runtime")), "the copy is in AgentWarden's data folder: {}", copy.display());
+        assert!(copy.join("node").is_file());
+        assert!(!copy.join("rclone.conf").exists());
+        assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
+        assert_eq!(sandbox_program(&app, &bin.join("rclone")), bin.join("rclone"));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base0);
+    }
+
+    // npm's .cmd shims exist on Windows only.
+    #[cfg(windows)]
     #[test]
     fn npm_shims_name_their_package() {
         let dir = std::env::temp_dir().join(format!("aw-agents-npm-{}", std::process::id()));
@@ -1929,7 +1953,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aw-agents-prog-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fake.exe"), b"not a program").unwrap();
-        std::fs::write(dir.join("real.exe"), b"MZ\x90\x00").unwrap();
+        // This system's own program format: PE, Mach-O (64-bit, little-endian) or ELF.
+        let magic: &[u8] = if cfg!(windows) { b"MZ\x90\x00" } else if cfg!(target_os = "macos") { &[0xCF, 0xFA, 0xED, 0xFE] } else { b"\x7fELF" };
+        std::fs::write(dir.join("real.exe"), magic).unwrap();
         assert!(!is_program(&dir.join("fake.exe")));
         assert!(is_program(&dir.join("real.exe")));
         assert!(!is_program(&dir.join("missing.exe")));

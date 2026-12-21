@@ -329,6 +329,8 @@ pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> O
 /// Checks a folder typed or picked by the user: exists, is a folder, is not sensitive.
 /// Returns the canonical path (without `\\?\`), or a plain reason.
 pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    let data_dir = data;
     let raw = raw.trim().trim_matches('"');
     if raw.is_empty() {
         return Err("Enter a folder path.".into());
@@ -350,6 +352,12 @@ pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
     let data = norm(&std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()));
     if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
         return Err(format!("This folder can't be shared with an agent: {why}"));
+    }
+    // Linux and macOS: their system folders, keys and start-up files (path_problem knows
+    // Windows folders only).
+    #[cfg(not(windows))]
+    if let Some(why) = crate::fsafe::refused_folder(&canon, &[std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())]) {
+        return Err(format!("This folder can't be shared with an agent: it is {why}."));
     }
     Ok(clean)
 }
