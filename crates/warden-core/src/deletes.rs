@@ -20,6 +20,9 @@ pub struct Target {
     /// Absolute, lower case, forward slashes (the form Guard mode compares paths in). Any part
     /// may be a pattern (`*`, `?`, `[...]`).
     pub path: String,
+    /// The same path in the letter case the command wrote it (what to open on Linux, where
+    /// `New.txt` and `new.txt` are two files); empty when that cannot be said.
+    pub named: String,
     /// A folder goes with everything in it.
     pub recursive: bool,
     /// The last part is a name looked for in every folder below the rest (`find -name`, `del /s`).
@@ -67,14 +70,15 @@ impl Plan {
     }
 
     /// A path a delete names, in normal form. One whose folder is not known is unclear.
-    pub(crate) fn target(&mut self, path: &str, recursive: bool, raw: &str) {
+    pub(crate) fn target(&mut self, path: &str, named: &str, recursive: bool, raw: &str) {
         if !crate::guard::paths::is_absolute(path) {
             return self.unclear(raw);
         }
         if self.targets.len() >= MAX_TARGETS {
             return self.unclear("and more files than AgentWarden looks up for one command");
         }
-        let t = Target { path: path.to_string(), recursive, ..Default::default() };
+        let named = if named != path && named.to_lowercase() == path { named.to_string() } else { String::new() };
+        let t = Target { path: path.to_string(), named, recursive, ..Default::default() };
         if !self.targets.contains(&t) {
             self.targets.push(t);
         }

@@ -327,3 +327,19 @@ fn only_deletes_the_rules_found_are_looked_at() {
     assert!(!wanted(&shell("curl x"), &found(Rule::Ask, Category::Upload)));
     assert!(!wanted(&Action { kind: ActionKind::Write { paths: vec!["a".into()] }, ..Default::default() }, &found(Rule::Allow, Category::Delete)));
 }
+
+#[test]
+fn the_name_is_looked_up_as_the_command_wrote_it() {
+    let w = World::new("case");
+    w.put("Reports/Q1.txt", 4);
+    w.put("Reports/Old/x.txt", 1);
+    // The letter case of the command reaches the look on disk (on Linux the only name opened).
+    let plan = warden_core::deletes::plan(&w.action("Bash", "rm -rf Reports/Old"), &GuardConfig::default(), &w.ctx());
+    assert!(plan.targets[0].named.ends_with("/Reports/Old"), "{:?}", plan.targets);
+    assert_eq!(names(&w.look("Bash", "rm -rf Reports/Old")), vec!["x.txt"]);
+    assert_eq!(names(&w.look("Bash", "rm Reports/Q1.txt")), vec!["q1.txt"]);
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(names(&w.look("Bash", "rm reports/q1.txt")), vec!["q1.txt"], "Windows and macOS do not tell case apart");
+    #[cfg(target_os = "linux")]
+    assert_eq!(w.look("Bash", "rm reports/q1.txt").scope.files, 0, "on Linux another case is another file");
+}

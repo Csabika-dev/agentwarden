@@ -171,8 +171,18 @@ impl Walk {
     }
 
     /// The entries of a folder that match one part of a target.
-    fn matching(&mut self, dir: &Path, part: &str) -> Vec<(PathBuf, Kind)> {
+    fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>) -> Vec<(PathBuf, Kind)> {
         if !core::is_pattern(part) {
+            // The name as the command wrote it comes first; on Linux it is the only one.
+            if let Some(n) = named {
+                let p = dir.join(n);
+                if let Some(k) = fsafe::entry(&p) {
+                    return vec![(p, k)];
+                }
+                if cfg!(target_os = "linux") {
+                    return vec![];
+                }
+            }
             let p = dir.join(part);
             // One look-up along the path: not what the entry cap is for.
             if let Some(k) = fsafe::entry(&p) {
@@ -198,7 +208,14 @@ impl Walk {
     /// The places a target's path leads to (patterns resolved), with what they are. A link
     /// or a cloud folder on the way is not followed: what lies behind it cannot be saved.
     fn resolve(&mut self, path: &str) -> Vec<(PathBuf, Kind)> {
+        self.resolve_named(path, "")
+    }
+
+    /// As `resolve`, with the path also in the letter case the command wrote it ("" if unknown).
+    fn resolve_named(&mut self, path: &str, named: &str) -> Vec<(PathBuf, Kind)> {
         let parts: Vec<&str> = path.split('/').collect();
+        let named: Vec<&str> = named.split('/').collect();
+        let named = |i: usize| (named.len() == parts.len()).then(|| named[i]);
         let Some(root) = root_of(parts[0]) else {
             // A network share or another disk: only ever text.
             self.lose(Path::new(path), Why::NotLocal);
@@ -210,7 +227,7 @@ impl Walk {
             let mut next = vec![];
             for (dir, kind) in std::mem::take(&mut here) {
                 match kind {
-                    Kind::Folder => next.extend(self.matching(&dir, part)),
+                    Kind::Folder => next.extend(self.matching(&dir, part, named(i))),
                     Kind::Link => self.lose(&dir.join(part), Why::Link),
                     Kind::Elsewhere => self.lose(&dir.join(part), Why::Cloud),
                     _ => {}
@@ -233,7 +250,7 @@ impl Walk {
         if t.deep {
             return self.deep(t);
         }
-        for (p, kind) in self.resolve(&t.path) {
+        for (p, kind) in self.resolve_named(&t.path, &t.named) {
             self.hit.push(p.clone());
             self.take(&p, kind, t.recursive, t.contents);
         }
@@ -285,7 +302,7 @@ impl Walk {
         let Some((root, name)) = t.path.rsplit_once('/') else { return };
         // `del /s folder` empties that folder and everything below it.
         if !core::is_pattern(name) {
-            let named: Vec<_> = self.resolve(&t.path).into_iter().filter(|(_, k)| *k == Kind::Folder).collect();
+            let named: Vec<_> = self.resolve_named(&t.path, &t.named).into_iter().filter(|(_, k)| *k == Kind::Folder).collect();
             if !named.is_empty() {
                 for (p, k) in named {
                     self.hit.push(p.clone());
@@ -294,7 +311,8 @@ impl Walk {
                 return;
             }
         }
-        for (dir, kind) in self.resolve(root) {
+        let root_named = t.named.rsplit_once('/').map_or("", |(r, _)| r);
+        for (dir, kind) in self.resolve_named(root, root_named) {
             if kind != Kind::Folder {
                 continue;
             }

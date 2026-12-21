@@ -70,9 +70,9 @@ fn chains_and_commands_inside_commands() {
     let p = of("PowerShell", "powershell -NoProfile -Command \"Remove-Item -Recurse C:\\data\\old\"");
     assert_eq!(paths(&p), vec![("c:/data/old", true)]);
     let p = of("Bash", "cmd /c \"del /s /q *.tmp\"");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), recursive: true, deep: true, contents: true, at_most: false }]);
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, ..Default::default() }], "with the letter case it was written in");
     let p = of("cmd", "del /q docs");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), contents: true, ..Default::default() }], "del of a folder empties it");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, ..Default::default() }], "del of a folder empties it");
     // Picking by more than the name: the count is the most it can hit.
     let p = of("PowerShell", "Remove-Item C:\\logs\\* -Recurse -Exclude keep.txt");
     assert!(p.targets[0].at_most && p.targets[0].recursive, "{p:?}");
@@ -83,7 +83,7 @@ fn chains_and_commands_inside_commands() {
 #[test]
 fn find_and_listings_look_in_every_folder_below() {
     let p = of("Bash", "find . -name '*.tmp' -delete");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), recursive: true, deep: true, ..Default::default() }]);
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, ..Default::default() }]);
     let p = of("Bash", "find . -type f -name '*.log' -exec rm {} \\;");
     assert!(p.targets.iter().all(|t| t.deep && !t.at_most) && p.targets.iter().any(|t| t.path == format!("{P}/*.log")), "{p:?}");
     let p = of("Bash", "find ~/logs -mtime +7 -delete");

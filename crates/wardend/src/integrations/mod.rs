@@ -227,7 +227,9 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     let unopened = |e: std::io::Error| anyhow!("{} could not be opened ({e}), so nothing was changed.", path.display());
     let size = match std::fs::metadata(path) {
         Ok(found) => found.len(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // A file below something that is not a folder is not there either. Windows says
+        // "not found" for that; Linux and macOS say "not a directory".
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
         Err(e) => return Err(unopened(e)),
     };
     ensure!(size <= MAX_FILE, "{} is larger than 1 MB, far more than settings need, so AgentWarden left it alone.", path.display());

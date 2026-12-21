@@ -1581,6 +1581,10 @@ mod tests {
         }
     }
 
+    // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,
+    // linux.md): a server's program must be one Windows can start (`cmd.exe` here), and the
+    // folder rules are the Windows ones. On Linux and macOS no server is ever started.
+    #[cfg(windows)]
     #[test]
     fn validate_resolves_and_refuses() {
         let a = app("mcp-validate");
@@ -1987,6 +1991,10 @@ mod tests {
         assert!(v["tools"][0]["description"].as_str().unwrap().starts_with(POISON_NOTICE), "{}", v["tools"][0]);
     }
 
+    // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,
+    // linux.md): a server's program must be one Windows can start (`cmd.exe` here), and the
+    // folder rules are the Windows ones. On Linux and macOS no server is ever started.
+    #[cfg(windows)]
     #[test]
     fn server_folders_are_validated() {
         let a = app("mcp-folders");
@@ -2014,8 +2022,13 @@ mod tests {
         let mut s = srv("files");
         s.args = vec![safe.display().to_string()];
         assert_eq!(writable_conflict(&s, &writable), None);
-        // A script in the agent's folder (also given as --option=path, and in other letter case).
-        for a in [script.display().to_string(), format!("--entry={}", script.display()), script.display().to_string().to_uppercase()] {
+        // A script in the agent's folder (also given as --option=path, and in other letter case
+        // where the file system does not tell case apart; on Linux that is another file).
+        let mut named = vec![script.display().to_string(), format!("--entry={}", script.display())];
+        if !cfg!(target_os = "linux") {
+            named.push(script.display().to_string().to_uppercase());
+        }
+        for a in named {
             s.args = vec![a.clone()];
             let why = writable_conflict(&s, &writable).unwrap_or_else(|| panic!("not refused: {a}"));
             assert!(why.contains("a folder the agent may change"), "{why}");
