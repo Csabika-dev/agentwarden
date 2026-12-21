@@ -320,7 +320,29 @@ pub fn list(app: &AppRef) -> Vec<Value> {
     let program = crate::guard::hook_program().ok();
     let (entries, broken) = list_with(&env, program.as_deref());
     report_broken(app, broken);
-    entries
+    entries.into_iter().map(|e| here(e, crate::guard::UNSUPPORTED)).collect()
+}
+
+/// A tool's entry as it holds on this system. Where Guard mode does not work (`why`), nothing
+/// offers to protect the tool; entries that came from another PC can still be taken out.
+fn here(mut entry: Value, why: Option<&str>) -> Value {
+    let Some(why) = why else { return entry };
+    entry["can_protect"] = json!(false);
+    match entry["status"].as_str() {
+        Some("off") => {
+            entry["status"] = json!("not_supported");
+            entry["next_step"] = Value::Null;
+            entry["why"] = json!(why);
+        }
+        Some("protected" | "needs_attention") => {
+            entry["status"] = json!("needs_attention");
+            entry["level"] = json!("none");
+            entry["next_step"] = json!("Click Remove protection to take AgentWarden's entries out of the tool's settings.");
+            entry["why"] = json!(why);
+        }
+        _ => {}
+    }
+    entry
 }
 
 // ---------------------------------------------------------------------------
@@ -814,7 +836,7 @@ fn preview(env: &Env, program: Option<&Path>, id: &str, skill: bool, remove: boo
     let changes = if remove {
         plan_remove(tool, env, skill)
     } else {
-        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, MISSING_PROGRAM.into()))?;
+        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into()))?;
         plan_protect(tool, env, program, skill)
     }
     .map_err(refuse)?;
@@ -830,6 +852,12 @@ fn preview(env: &Env, program: Option<&Path>, id: &str, skill: bool, remove: boo
 // ---------------------------------------------------------------------------
 
 const MISSING_PROGRAM: &str = "AgentWarden's check program (warden-guard.exe) is missing next to wardend.exe. Install AgentWarden again, then click Protect.";
+
+/// Why there is no check program: on this system there never is, or it got lost.
+const NO_PROGRAM: &str = match crate::guard::UNSUPPORTED {
+    Some(why) => why,
+    None => MISSING_PROGRAM,
+};
 
 /// One change at a time: two clicks must not write the same file at once.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -895,7 +923,7 @@ async fn post_protect(State(app): State<AppRef>, Extension(caller): Extension<Ca
     user_only(&caller)?;
     let req = request(&body)?;
     blocking(&app, move |app, env, program| {
-        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, MISSING_PROGRAM.into()))?;
+        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into()))?;
         protect(app, &env, &program, &id, req.skill, caller.actor)
     })
     .await
@@ -905,7 +933,7 @@ async fn post_protect(State(app): State<AppRef>, Extension(caller): Extension<Ca
 async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |app, env, program| unprotect(app, &env, program.as_deref(), &id, req.skill, caller.actor)).await.map(Json)
+    blocking(&app, move |app, env, program| unprotect(app, &env, program.as_deref(), &id, req.skill, caller.actor)).await.map(|e| Json(here(e, crate::guard::UNSUPPORTED)))
 }
 
 async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extension<Caller>, body: Bytes) -> R<Json<Vec<Value>>> {
@@ -916,7 +944,7 @@ async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extensio
         Ok(ids
             .iter()
             .map(|id| {
-                let done = program.as_deref().ok_or_else(|| Fail(StatusCode::CONFLICT, MISSING_PROGRAM.into())).and_then(|program| protect(app, &env, program, id, req.skill, caller.actor));
+                let done = program.as_deref().ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into())).and_then(|program| protect(app, &env, program, id, req.skill, caller.actor));
                 match done {
                     Ok(_) => json!({ "id": id, "ok": true, "error": null }),
                     Err(Fail(_, why)) => json!({ "id": id, "ok": false, "error": why }),

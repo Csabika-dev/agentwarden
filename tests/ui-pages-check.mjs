@@ -280,6 +280,21 @@ try {
     'the AI tools section is asked for once per visit and keeps itself up to date');
   for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
 
+  // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
+  // found, and nothing offers to protect them.
+  const why = 'Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.';
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
+    const r = await real(u, o);
+    if (!String(u.url || u).endsWith('/api/integrations')) return r;
+    const list = (await r.json()).map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null, why: ${JSON.stringify(why)} } : {}) }));
+    return new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } });
+  }; })()` });
+  await reload();
+  await look('not-windows', 'protection', { want: ['Guard mode works on Windows only', why, 'run it in a sandbox'], not: ['Nothing is protected yet', 'Click Protect'] });
+  check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await reload();
+
   // ------------------------------------------------------------ 2. protected, everything fine
   console.log('\n== 2. Claude Code protected, one quiet session ==');
   check((await api('POST', '/api/integrations/claude-code/protect', { skill: false })).status === 200, 'protect Claude Code through the route');

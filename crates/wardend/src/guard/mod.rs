@@ -67,11 +67,17 @@ static PORT: AtomicU16 = AtomicU16::new(0);
 /// The name of the small file next to warden-guard.exe.
 const HOOK_FILE: &str = "warden-guard.json";
 
+/// Why no AI tool can be protected on this system. None: it can (Windows).
+pub const UNSUPPORTED: Option<&str> = if cfg!(windows) { None } else { Some("Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.") };
+
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
 /// It sits next to wardend.exe and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
 /// Each call writes that file again, so it always names this daemon.
 pub fn hook_program() -> anyhow::Result<PathBuf> {
+    if let Some(why) = UNSUPPORTED {
+        anyhow::bail!(why);
+    }
     let exe = std::env::current_exe()?.with_file_name("warden-guard.exe");
     anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
     if let Some(data) = store::started_data() {
@@ -121,8 +127,9 @@ pub fn start(app: &AppRef, port: u16) {
     deletes::register();
     let g = store::of(app);
     // Without that file no tool's hook finds this daemon: nothing would be checked while
-    // everything looked fine. So it is recorded and shown on the light.
-    if let Err(e) = hook_program() {
+    // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
+    // not work at all, that is no problem to repair: the list of AI tools says it.
+    if let Err(e) = hook_program().map(|_| ()).or_else(|e| if UNSUPPORTED.is_some() { Ok(()) } else { Err(e) }) {
         eprintln!("Guard mode: the hook program is not ready: {e:#}");
         g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) }));
     }
