@@ -277,6 +277,13 @@
       const p = ((st.data && st.data.projects) || []).find(x => x.path.toLowerCase() === key);
       return p && p.state === 'untrusted' ? h('span', { class: 'badge sev sev-medium' }, 'Not trusted') : null;
     },
+    // The project marked "not trusted" that holds this folder (or is it), or null: what to
+    // take the mark off when the person says "Trust this project again".
+    markedFor(path) {
+      const key = String(path || '').replace(/[\\/]+$/, '').toLowerCase();
+      if (!key) return null;
+      return ((st.data && st.data.projects) || []).find(x => x.state === 'untrusted' && (key === x.path.toLowerCase().replace(/[\\/]+$/, '') || key.startsWith(x.path.toLowerCase().replace(/[\\/]+$/, '') + '\\'))) || null;
+    },
     open: () => AW.goPage('chain'),
     refresh: () => load(true),
   };

@@ -152,7 +152,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             }
             let big = du(e, "too_big").unwrap_or(0);
             if big > 0 {
-                s.push_str(&format!("{}What {} of AI tools returned was too large to check for hidden instructions.", if s.is_empty() { "" } else { " " }, plural(big, "action")));
+                s.push_str(&format!("{}For {}, what the AI tool got back was too large to check for hidden instructions.", if s.is_empty() { "" } else { " " }, plural(big, "action")));
             }
             if more > 0 {
                 s.push_str(&format!("{}While AgentWarden was not running it blocked {} that {} not listed one by one.", if s.is_empty() { "" } else { " " }, plural(more, "more action"), if more == 1 { "is" } else { "are" }));
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(sentence(&ev("guard.resumed", "daemon", json!({}))).unwrap(), "The pause is over: Guard mode is on again.");
         assert!(sentence(&ev("guard.resumed", "daemon", json!({ "by": "lockdown" }))).unwrap().starts_with("Lockdown started, so the pause ended"));
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of AgentWarden's checking failed"));
-        assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("What 2 actions of AI tools returned was too large to check"));
+        assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("For 2 actions, what the AI tool got back was too large to check for hidden instructions."));
 
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));

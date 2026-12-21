@@ -29,8 +29,10 @@ Open **Connections** in the sidebar.
     under the address says why. When nothing had answered the connection request yet, it says "a try
     only" instead of calling it a connection.
   - *Sites it named before acting*: the sites the tool named in a web call or in a command. This is
-    the only point where AgentWarden can step in for such a tool, and the list shows where it
-    wanted your yes first.
+    the only point where AgentWarden can step in for such a tool, and the list shows which sites
+    it flagged before the tool acted, and how often (*Flagged before it acted*). That count is
+    not how often you were asked: Guard mode's rules decide what happens next, and a pause,
+    lockdown, the second opinion or an earlier yes can decide without a question.
 - The box at the top says whether AgentWarden is watching, how often it looks, when it last looked,
   and how many other open connections come from programs that are not under a known AI tool (those
   are counted, never listed). It turns into a warning and says why when something is wrong: part of

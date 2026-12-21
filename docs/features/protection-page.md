@@ -15,30 +15,38 @@ has nothing to say is not shown, so when everything is fine the page is short.
   Each state has its own shape and words, so it does not depend on colour. Below it: what was
   checked, asked and blocked today, and the latest event with a link to its session.
   Buttons: *Answer the question* (moves the focus to the waiting question in the bar at the
-  top), *Mark as seen* (red light), *Pause* and *Turn protection back on*. During lockdown the
+  top), *Mark as seen* (red light, and a yellow light that reports a problem rather than a
+  question, a pause or a tool to repair, such as actions that went unchecked; not for a problem
+  only a restart mends, which `/api/guard/state` marks with `problem_stays`), *Pause* and *Turn protection back on*. During lockdown the
   light shows lockdown, not what *Mark as seen* would clear, and the service refuses pausing and
   resuming, so these buttons and the latest event are not shown then.
   The lockdown sentence says that sandboxes are frozen and stay paused after lockdown ends,
-  until each one is resumed. That protected AI tools may only read is said only when the
-  service's Guard state has a `lockdown` field, which a Guard core that asks the lockdown
-  adviser adds; an older one lets the tools go on, and the sentence then says so and asks the
-  person to close them. `ui-lockdown.js` chooses its notice and its *End lockdown* question the
-  same way.
+  until each one is resumed, and (with a protected AI tool) that those tools may only read:
+  Guard core refuses everything else during lockdown, and the page check proves it with a hook
+  message. `ui-lockdown.js` says the same in its notice and its *End lockdown* question.
 - **Lockdown** (`AW.lockdown.control()`), right below the light while lockdown is on: what was
   frozen and *End lockdown*.
 - **Your AI tools.** Drawn by the integrations part (`AW.integrations.section()`, asked for once
   per visit; it keeps itself up to date). Each protected tool shows its trust badge. Until that
   part is there, a plain read-only list of the tools and their status.
 - **Needs your decision.** Sessions that read something with hidden instructions for the AI
-  ("See what it read" opens the session at *What it did*, "It is harmless"), and AI tools whose
+  ("See what it read" opens the session at *What it did*, "It is harmless"), sessions that work
+  where security memory remembers hidden instructions and read nothing of the kind themselves
+  ("… works where hidden instructions were found before", with memory's sentence; "Show why",
+  "I checked it"), and AI tools whose
   protection stopped working ("Go to your AI tools" moves the focus to that list). During
   lockdown *It is harmless* (and *Clear the warning* in a session) is not shown: the service
-  refuses it then. The rules and Undo stay; while lockdown is on the service answers them with
-  "Lockdown is on, so this is switched off. End lockdown first.", which the page shows.
+  refuses it then. The rules stay; while lockdown is on the service answers them with
+  "Lockdown is on, so this is switched off. End lockdown first.", which the page shows. Undo
+  keeps working during lockdown, only in the safer direction: a change already put back is
+  not undone again until lockdown ends (that would bring back what the AI tool wrote).
   Questions that wait for an answer stay in the approval bar above every page, so they are
   answered in one place.
 - **Cards of other parts that only appear when there is something to look at**, in this order:
-  AI add-ons that changed (`AW.chain.card()`), connections that stand out (`AW.netwatch.card()`),
+  AI add-ons that changed (`AW.chain.card()`), connections that stand out (`AW.netwatch.card()`:
+  a connection the watcher saw, or the cloud metadata, a link-local address or AgentWarden's own
+  port named by a protected tool before it acted, in the last 24 hours; "AgentWarden flagged it
+  N times" counts the flags, not questions shown),
   memory that needs a look (`AW.memory.card()`), Second opinion when it is on but not working
   (`AW.review.card()`), and an update that is available, running or failed, or a release that
   was refused in the last 7 days (`AW.update.notice()`; the full updates card, with every
@@ -65,14 +73,22 @@ was):
 
 - the session: tool, folder, what was asked, what the local AI expected, times, counts, and its
   trust score (`AW.trust.card('session', key)`);
+- **Security memory**, when memory remembers hidden instructions where the session works
+  (`memory.hit` of the session): memory's sentence, what it makes the session do, *Clear the
+  warning* (when that is why it asks), *This was a false alarm* (`POST /api/memory/{id}/dismiss`)
+  and *Open Memory*;
+- a note when the project is marked as not trusted (`AW.chain.markedFor(cwd)`), with *Trust this
+  project again* (`PUT /api/chain/projects {path, state: "trusted"}` for the marked folder);
 - **Files it changed**, grouped per file, the most recent first, the first 50 (all on request).
   Each file: *Remove* (created), *Put back* (changed), *Bring back* (deleted), or why it cannot
   be undone. Undo starts from the oldest change that is not undone yet, so a file the AI tool
   changed again after an earlier Undo can be put back again. A file changed several times lists its changes, each with its own Put back. *Undo
-  everything* says what it will do before it does it. Files the service skipped are listed with
-  the reason, and *Undo these too* sends `force: true` after a second question;
+  everything* says what it will do before it does it, counted in files, and its toast counts files
+  too (the service's `files`). Files the service skipped are listed once each with the reason, and *Undo these too* sends `force: true` after a second question;
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
-  (the last 200 actions).
+  (the last 200 actions). Each row says who decided, from `decided_by`: your rules (when they
+  blocked), you, the AI tool's own question, nobody in time, AgentWarden protecting itself,
+  lockdown, the second opinion, a pause, AgentWarden not running, or copies that took too long.
 
 The pause dialog offers 15 minutes, 1 hour or 8 hours, shows the end time of each, and (with
 more than one protected tool) which tool. The confirm button says the end time. A pause of one
@@ -132,9 +148,11 @@ page), and the toast after "Always allow" on a guard question no longer says "fo
   on the next update unless it is focused.
 - A guard question in `/api/approvals` should have `kind: "guard"`, and `tool_name` and
   `session` (the session key) if possible. Without `kind: "guard"` the general card shows the
-  session key where a sandbox name would be.
-- `restored` of a change is read as true or false; the answer of `restore` may give
-  `restored` as a number or as a list.
+  session key where a sandbox name would be. Its `advice` (`[{source, key}]`, the opinions whose
+  reason the person is shown) makes the card offer *Trust this project again* next to the
+  answer when `source` is `chain`.
+- `restored` of a change is read as true or false; the answer of `restore` gives `restored`
+  (changes) and `files` (the files they belong to); the toast uses `files`.
 
 ## Testing
 
@@ -172,11 +190,18 @@ node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <fo
 It makes a scratch folder in `%TEMP%` (home, data, agent folder; `WARDEN_HOME` and
 `CLAUDE_CONFIG_DIR` point there, Ollama is the mock in `tests/mock-ollama.mjs`), starts the debug
 daemon and headless Edge without windows, and creates real state through the service's routes in
-four steps: nothing protected; Claude Code protected with one quiet session; a block, hidden
-instructions, a Codex question, and a sandbox with the scripted agent `tests/lockdown-agent.js`;
-the project's `CLAUDE.md` with hidden orders (supply chain check), the project marked as not
-trusted, and Second opinion on while the local AI is off; lockdown on, with a command posted
-to the hook, and off again. In each step it opens Protection, Connections, AI add-ons, Trust scores,
+these steps: nothing protected; Claude Code protected with one quiet session (and Undo
+everything, whose question and toast must count the same files); actions that went unchecked
+(lines in `guard/offline.jsonl`, as the hook program writes them) and the yellow "failed" light;
+a block, hidden instructions, an upload the second opinion (the mock local AI) refuses, the
+cloud metadata address named by a tool, the project's `CLAUDE.md` with hidden orders and the
+project marked as not trusted, a new session that security memory warns, a Codex question that
+carries the "not trusted" mark (*Trust this project again* on the card), a sandbox with the
+scripted agent `tests/lockdown-agent.js`, and Second opinion on while the local AI is off; then
+the sessions one by one (who decided, memory's card, *This was a false alarm* and *Trust this
+project again* clicked); lockdown on, with a command posted to the hook and an Undo that must
+still work, and off again, with the session and the incident report of what lockdown refused.
+In each step it opens Protection, Connections, AI add-ons, Trust scores,
 Memory, Second opinion and Settings (and the incident report and a session in the third) at 1280
 and 390 pixels in light and dark, and fails on a script error in the console, anything wider than
 the screen at 390 (measured against the emulated width: with mobile emulation the page's own
@@ -189,9 +214,15 @@ hook answered). Then it stops what it started, by its own handles, and deletes t
 ## Limits
 
 - Checked against the real service with hook messages posted the way the hook program sends
-  them, not with a real AI tool asking its own questions. The connections and memory cards
-  could not be made to appear there (they need Guard core to ask their advisers, or real
-  connections); `tests/ui-pages-check.mjs` checks that they stay away while everything is fine.
+  them, not with a real AI tool asking its own questions. The connections card is shown there
+  from an address named in a hook message; a connection the watcher sees is shown only when the
+  check itself runs under an AI tool. A part of the check that fails, and copies that take
+  longer than the tool can wait, cannot be caused from outside: the yellow "failed" light is
+  checked with the daemon's real state and only its light changed, and the `copy_slow` wording
+  only in unit tests.
+- The yellow "failed" and "hook_file" lights (part of the checking failed; the program the AI
+  tools call could not be set up) stay until AgentWarden is restarted: the service keeps them
+  on purpose, so the page offers no *Mark as seen* for them.
 - The file list shows what the AI tool announced. A program it started can change other files
   without AgentWarden knowing; the page says so.
 - Grouping changes per file uses the path without regard to case (Windows). Undo of a file goes
