@@ -1751,6 +1751,11 @@ async fn files_copied_into_a_folder_are_on_the_list() {
     allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp tpl/package.json ." }), copy("tpl/package.json", "package.json")).await;
     allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp -r tpl2/.husky ." }), copy("tpl2/.husky/pre-commit", ".husky/pre-commit")).await;
     allowed(&app, "s1", &proj, "Bash", json!({ "command": "cp conf/*.json .vscode/" }), copy("conf/tasks.json", ".vscode/tasks.json")).await;
+    // A whole template, by its content.
+    write_to(&proj.join("tpl3").join("sub").join(".npmrc"), "x");
+    allowed(&app, "s9", &proj, "Bash", json!({ "command": "cp -r tpl3/. ." }), copy("tpl3/sub/.npmrc", "sub/.npmrc")).await;
+    let (list, _) = later_list(&app, "s9").await;
+    assert_eq!((list.len(), list[0]["id"].as_str(), list[0]["detail"].as_str()), (1, Some("npmrc"), Some("New file")), "{list:?}");
     // An empty folder is nothing; one filled in a way nobody announced is named itself.
     let made = proj.join("packages").join("a").join(".husky");
     let m = made.clone();

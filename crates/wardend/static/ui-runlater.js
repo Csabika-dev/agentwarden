@@ -29,11 +29,12 @@ function listCard(d, name, button, note) {
     h('ul', { class: 'rl-list' }, items.map((x, i) => h('li', { key: 'rl-' + (x.n || x.root + '/' + x.path) },
       h('div', {},
         h('div', { class: 'rl-path' }, plain(name(x))),
+        x.leads_to ? h('div', { class: 'muted', style: 'font-size:12.5px' }, `Its folder is a link. The file is ${plain(x.leads_to)}.`) : null,
         h('div', { class: 'rl-new' }, plain(x.detail)),
         h('div', { class: 'muted', style: 'font-size:13px' }, `This file ${plain(x.which)}.`),
         x.why_not && !x.restored ? h('div', { class: 'faint', style: 'font-size:12.5px' }, `Cannot be put back: ${plain(x.why_not)}.`) : null),
       button(x, i)))),
-    d.more ? h('p', { class: 'muted', style: 'font-size:13px;margin:10px 0 0' }, `And ${Number(d.more).toLocaleString()} more, in the list of changes.`) : null,
+    d.more ? h('p', { class: 'muted', style: 'font-size:13px;margin:10px 0 0' }, `And up to ${Number(d.more).toLocaleString()} more such files, in the list of changes.`) : null,
     h('p', { class: 'faint', style: 'font-size:12px;margin:12px 0 0' }, note));
 }
 
@@ -49,7 +50,7 @@ AW.runlater = {
       return at && p.toLowerCase().startsWith(at.toLowerCase()) && /[\\/]/.test(p.charAt(at.length)) ? p.slice(at.length + 1) : p;
     };
     return listCard(data, name, button,
-      'From the changes the AI tool announced, and a fixed list of such files. A program or command that writes one without naming it (npm pkg set, git config) is not on this list.');
+      'From the changes the AI tool announced, and a fixed list of such files. A program or command that writes one without naming it (npm pkg set, git config), or that builds its name while it runs, is not on this list, and neither is what a connected tool wrote.');
   },
 };
 })();
