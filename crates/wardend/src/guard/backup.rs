@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{self as core, Action, Context, GuardConfig};
+use warden_core::guard::{self as core, Action, Announced, Context, GuardConfig, Way};
+use warden_core::runlater as later;
 
 use super::deletes::Found;
 use super::store::{Guard, Session};
@@ -47,6 +48,10 @@ pub struct FileRec {
     pub ts: String,
     /// The file, as shown and as used.
     pub path: PathBuf,
+    /// The name the tool used, when that is what makes the file one that runs later and
+    /// `path`, where a link leads, does not say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named: Option<PathBuf>,
     /// The same in the form `assess` compares paths in.
     pub norm: String,
     /// Whether it was there before the session touched it.
@@ -236,6 +241,27 @@ pub fn record_removed(app: &AppRef, key: &str, copies: usize) {
     app.record(Draft::new("guard", "guard.backup", "daemon").result("error").severity(Severity::Low).details(json!({ "session": key, "files": copies, "skipped": "room" })));
 }
 
+/// The files that run later among what is copied as a whole (a folder, or `*.json`), as they
+/// will be named at `to`.
+fn coming(c: &Announced, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Some(from) = c.from.as_deref().filter(|f| on_local_disk(f)) else { return vec![] };
+    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut out = vec![];
+    if name.contains(['*', '?']) {
+        let folder = to.parent().unwrap_or(to);
+        let files = from.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(5000);
+        out.extend(files.map(|e| e.file_name()).filter(|n| later::fits_name(&name, &n.to_string_lossy())).map(|n| folder.join(n)));
+    } else if std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+        let mut files = vec![];
+        walk(from, skip, &mut files);
+        out.extend(files.iter().filter_map(|f| f.strip_prefix(from).ok()).map(|f| to.join(f)));
+    }
+    out.retain(|p| later::by_path(&p.to_string_lossy()).is_some());
+    out.sort_by_key(|p| later::by_path(&p.to_string_lossy()).map(|h| later::rank(h.entry.id)));
+    out.truncate(MAX_PER_ACTION);
+    out
+}
+
 /// Copies the files an action is about to change or delete. Blocking file work. `planned`:
 /// what a delete hits, worked out first (`deletes::look`); its list replaces the action's own.
 pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, planned: Option<&Found>) {
@@ -247,11 +273,15 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let rebuilt = |p: &Path| core::is_junk_path(p, cwd, cfg, ctx);
     let mut files: Vec<PathBuf> = vec![];
     let mut partly: Vec<PathBuf> = vec![];
-    for c in core::announced_changes(action, cfg, ctx).into_iter().take(MAX_PER_ACTION) {
+    let mut announced = core::announced_changes(action, cfg, ctx);
+    // Should there be too many: the ones that run later are not the ones left out.
+    announced.sort_by_key(|c| !c.delete && later::by_path(&c.path.to_string_lossy()).is_none());
+    for c in announced.into_iter().take(MAX_PER_ACTION) {
         // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
         // A delete that was worked out on disk first, and taken there in full, is saved from
         // that plan instead; one the plan took less of (a misread `-r`) is walked here as before.
-        // Compared by the name on disk: the command may have used a short name or a link.
+        // Compared by the name on disk: the command may have used a short name or a link. The
+        // name it did use goes along, for what runs later under that name.
         let path = pretty(&c.named);
         let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)) || f.covered.contains(&norm_of(&path)));
         if rebuilt(&path) || !on_local_disk(&path) || covered {
@@ -259,11 +289,32 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         }
         match std::fs::symlink_metadata(&path) {
             Ok(md) if md.is_dir() && !is_link(&md) => {
-                if c.delete && !walk(&path, &rebuilt, &mut files) {
-                    partly.push(path);
+                if c.delete {
+                    if !walk(&path, &rebuilt, &mut files) {
+                        partly.push(path);
+                    }
+                    continue;
+                }
+                // A copy to a folder: the files get their own names in it.
+                for name in c.into.iter().filter(|n| !n.contains(['*', '?'])) {
+                    let to = c.named.join(name);
+                    if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
+                        files.push(to.clone());
+                    }
+                    files.extend(coming(&c, &to, &rebuilt));
+                }
+                if c.into.is_empty() || c.way == Way::Whole {
+                    files.extend(coming(&c, &c.named, &rebuilt));
                 }
             }
-            _ => files.push(path),
+            _ if c.delete => files.push(path),
+            _ => {
+                files.extend(coming(&c, &c.named, &rebuilt));
+                // `*.json` is no file of its own.
+                if !path.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?'])) {
+                    files.push(c.named);
+                }
+            }
         }
     }
     if files.is_empty() && partly.is_empty() && planned.is_none_or(|f| f.save.is_empty() && f.lost.is_empty()) {
@@ -304,7 +355,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
 
 /// Puts a file on the session's list of changes, unless it is there. Answers its number.
 fn add(s: &mut Session, mut rec: FileRec) -> Option<u32> {
-    if s.files.iter().any(|f| f.norm == rec.norm) {
+    if s.files.iter().any(|f| f.norm == rec.norm && f.restored.is_none()) {
         return None;
     }
     s.next_n = s.next_n.max(1) + 1;
@@ -376,11 +427,13 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
 fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
     let path = pretty(p);
     let norm = norm_of(&path); // as `key_of`
-    let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
+    let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm && f.restored.is_none()), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
     if known {
         return None;
     }
+    // One that was put back and is changed again gets a line of its own, with its own copy.
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };
+    rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(p).is_some()).then(|| p.to_path_buf());
     let mut skipped = None;
     match std::fs::symlink_metadata(p) {
         Err(_) => {} // about to be created
@@ -432,12 +485,13 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
 /// After the action: notes what the changed files look like now, so a later change by
 /// someone else can be told apart from the tool's own.
 pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context) {
-    let changed: Vec<String> = core::announced_changes(action, cfg, ctx).iter().map(|c| key_of(&c.named)).collect();
+    // What goes into a folder is announced on its own: the rest of it is not the tool's.
+    let changed: Vec<(String, bool)> = core::announced_changes(action, cfg, ctx).iter().map(|c| (key_of(&c.named), c.delete || c.way != Way::Folder)).collect();
     if changed.is_empty() {
         return;
     }
     g.session(key, |s| {
-        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && changed.iter().any(|c| f.norm == *c || f.norm.starts_with(&format!("{c}/")))) {
+        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && changed.iter().any(|(c, in_it)| f.norm == *c || (*in_it && f.norm.starts_with(&format!("{c}/"))))) {
             if !f.existed {
                 f.path = pretty(&f.path);
             }
@@ -457,13 +511,26 @@ fn op(f: &FileRec) -> Option<&'static str> {
     }
 }
 
-fn shown(f: &FileRec) -> Option<&str> {
-    f.restored.as_deref().or_else(|| op(f))
+/// The catalogue entry (`runlater`) of a name as a tool or the disk gives it.
+fn runs_later_name(p: &Path) -> Option<later::Hit> {
+    later::by_path(&p.to_string_lossy())
+}
+
+/// The change that was undone, as long as it still is: the file can have been changed again
+/// since, in a way AgentWarden did not see. A later change it did see has its own line.
+fn undone<'a>(f: &'a FileRec, all: &[FileRec]) -> Option<&'a str> {
+    let was = f.restored.as_deref()?;
+    let again = !all.iter().any(|x| x.n > f.n && x.norm == f.norm) && f.after.is_some_and(|a| a != now_at(&f.path)) && op(f).is_some();
+    (!again).then_some(was)
+}
+
+fn shown<'a>(f: &'a FileRec, all: &[FileRec]) -> Option<&'a str> {
+    undone(f, all).or_else(|| op(f))
 }
 
 /// How many changes a session has to show.
 pub fn count(s: &Session) -> usize {
-    s.files.iter().filter(|f| shown(f).is_some()).count()
+    s.files.iter().filter(|f| shown(f, &s.files).is_some()).count()
 }
 
 /// `GET /api/guard/sessions/{key}/changes`.
@@ -471,22 +538,108 @@ pub fn changes(g: &Guard, key: &str) -> Option<Vec<Value>> {
     let files = g.session(key, |s| s.files.clone())?;
     Some(
         files.iter().filter_map(|f| {
-            let op = shown(f)?;
+            let op = shown(f, &files)?;
+            let back = undone(f, &files).is_some();
             let size = match now_at(&f.path) {
                 Now::File { size, .. } => size,
                 _ => f.size,
             };
-            let why_not = if f.restored.is_some() {
+            let why_not = if back {
                 f.kept_present.is_none().then(|| "the version from before it was put back was not kept".to_string())
             } else if f.existed && !f.copy {
                 Some(f.why_not.clone().unwrap_or_else(|| "no copy was kept".into()))
             } else {
                 None
             };
-            Some(json!({ "n": f.n, "ts": f.ts, "path": f.path, "op": op, "size": size, "can_restore": why_not.is_none(), "why_not": why_not, "restored": f.restored.is_some() }))
+            Some(json!({ "n": f.n, "ts": f.ts, "path": f.path, "op": op, "size": size, "can_restore": why_not.is_none(), "why_not": why_not, "restored": back }))
         })
         .collect(),
     )
+}
+
+/// Text files on the "Runs later" list are read up to this size.
+const MAX_LATER_TEXT: u64 = 1024 * 1024;
+/// Lines on the "Runs later" list of one session, and bytes read for one answer: past
+/// either, files are only counted by their names.
+const MAX_LATER: usize = 200;
+const MAX_LATER_READ: u64 = 64 * 1024 * 1024;
+
+/// `GET /api/guard/sessions/{key}/runs-later`: the changed files that a program runs by
+/// itself later, or that change what an AI tool may do. What is new in them is worked out
+/// from the copy and the file as it is now (for one that was put back: as it was then).
+pub fn runs_later(g: &Guard, key: &str) -> Option<Value> {
+    runs_later_read(g, key).map(|(list, _)| list)
+}
+
+/// [`runs_later`], and how many bytes were read for it.
+pub(super) fn runs_later_read(g: &Guard, key: &str) -> Option<(Value, u64)> {
+    let files = g.session(key, |s| s.files.clone())?;
+    let dir = g.session_dir(key).join("backup");
+    let mut items: Vec<Value> = vec![];
+    let (mut more, mut read) = (0usize, 0u64);
+    // By name: what runs by itself on everyday work first, so it is never what is cut.
+    let mut mine: Vec<(&FileRec, later::Hit)> = files.iter().filter_map(|f| {
+        let hit = runs_later_name(f.named.as_ref().unwrap_or(&f.path)).or_else(|| later::as_folder(&f.path.to_string_lossy()).filter(|_| std::fs::symlink_metadata(&f.path).is_ok_and(|m| is_link(&m))))?;
+        // Several changes of one file: the last one says what it is now.
+        (!files.iter().any(|x| x.n > f.n && x.norm == f.norm && shown(x, &files).is_some())).then_some((f, hit))
+    })
+    .collect();
+    mine.sort_by_key(|(_, h)| later::rank(h.entry.id));
+    for (f, hit) in mine {
+        let Some(op) = shown(f, &files) else { continue };
+        if items.len() >= MAX_LATER || (hit.entry.reads && read >= MAX_LATER_READ) {
+            more += 1;
+            continue;
+        }
+        let path = f.named.as_ref().unwrap_or(&f.path);
+        let back = undone(f, &files).is_some();
+        let now = now_at(&f.path);
+        let link = later::by_path(&path.to_string_lossy()).is_none();
+        // A folder (`.husky`) counts by the files in it: on its own only when none of them
+        // is known.
+        let folder = std::fs::symlink_metadata(&f.path).is_ok_and(|m| m.is_dir() && !is_link(&m));
+        if folder && (files.iter().any(|x| x.norm.starts_with(&format!("{}/", f.norm))) || std::fs::read_dir(&f.path).is_ok_and(|mut d| d.next().is_none())) {
+            continue;
+        }
+        let (there, kept) = if back { (f.kept_present.unwrap_or(op != "delete"), true) } else { (op != "delete", false) };
+        // What is in it matters for some files; for the others only whether it is another
+        // file at all, which their sizes can already tell.
+        let present = if kept { std::fs::metadata(dir.join(format!("{}.now.bin", f.n))).map_or(0, |m| m.len()) } else if let Now::File { size, .. } = now { size } else { 0 };
+        let wanted = !link && !folder && (hit.entry.reads || (f.existed && there && present == f.size)) && read < MAX_LATER_READ;
+        let mut own = |d: &Path, name: &std::ffi::OsStr, size: u64| {
+            read += size.min(MAX_LATER_TEXT);
+            crate::fsafe::read_file(&d.join(name), MAX_LATER_TEXT)
+        };
+        let old = if wanted && f.copy { own(&dir, format!("{}.bin", f.n).as_ref(), f.size) } else { None };
+        let new = match (wanted && there, kept) {
+            (false, _) => None,
+            (true, true) if f.kept_present.is_none() => None,
+            (true, true) => own(&dir, format!("{}.now.bin", f.n).as_ref(), present),
+            (true, false) => f.path.parent().and_then(Path::to_str).and_then(crate::fsafe::plain_dir).zip(f.path.file_name()).and_then(|(d, n)| own(&d, n, present)),
+        };
+        let text = |there: bool, b: Option<Vec<u8>>| -> Option<Option<String>> { there.then(|| b.and_then(|b| String::from_utf8(b).ok())) };
+        let (old, new) = (text(f.existed, old), text(there, new));
+        let line = if link {
+            Some(later::Later { entry: hit.entry, detail: "A link to another folder: what is in that folder counts".into() })
+        } else if folder {
+            Some(later::Later { entry: hit.entry, detail: "A folder: AgentWarden did not see each file in it".into() })
+        } else {
+            later::look(&path.to_string_lossy(), crate::runlater::text(&old), crate::runlater::text(&new))
+        };
+        let Some(line) = line else { continue };
+        let why_not = if !back && now == Now::Other { Some("there is a link or a folder in its place now".to_string()) } else if f.existed && !f.copy { Some(f.why_not.clone().unwrap_or_else(|| "no copy was kept".into())) } else { None };
+        let mut v = crate::runlater::line(&line);
+        v["n"] = json!(f.n);
+        v["ts"] = json!(f.ts);
+        v["path"] = json!(path);
+        v["leads_to"] = json!(f.named.as_ref().map(|_| &f.path));
+        v["op"] = json!(op);
+        v["restored"] = json!(back);
+        v["can_restore"] = json!(!back && why_not.is_none());
+        v["why_not"] = json!(why_not);
+        items.push(v);
+    }
+    Some((json!({ "items": items, "more": more }), read))
 }
 
 /// Copies `from` over `to` in one step (a temporary file next to it, then a rename).
@@ -515,7 +668,8 @@ fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(Strin
         return Err("there is a link or a folder in its place now".into());
     }
     if !force && f.after.is_some_and(|after| after != now) {
-        return Err("it was changed again after the AI tool changed it; putting it back would lose that change".into());
+        let last = if f.restored.is_some() { "it was put back" } else { "the AI tool changed it" };
+        return Err(format!("it was changed again after {last}; putting it back would lose that change"));
     }
     // Keep the present version first, so this can be undone.
     let kept = match now {
@@ -573,14 +727,15 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
     let (mut done, mut skipped): (Vec<PathBuf>, Vec<Value>) = (vec![], vec![]);
     let wanted: Vec<u32> = match &items {
         Some(list) => list.clone(),
-        None => files.iter().filter(|f| f.restored.is_none() && op(f).is_some()).map(|f| f.n).collect(),
+        None => files.iter().filter(|f| undone(f, &files).is_none() && op(f).is_some()).map(|f| f.n).collect(),
     };
     for n in wanted {
         let Some(f) = files.iter().find(|f| f.n == n) else {
             skipped.push(json!({ "n": n, "why": "there is no such change" }));
             continue;
         };
-        let result = if f.restored.is_some() {
+        let back = undone(f, &files).is_some();
+        let result = if back {
             // Undoing an undo brings back what the AI tool wrote: not while lockdown is on,
             // which lets restore through only because putting files back makes things safer.
             if crate::lockdown::is_on(app) {
@@ -599,6 +754,11 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
                         rec.restored = restored;
                         rec.kept_present = kept;
                         rec.after = Some(now_at(&rec.path));
+                    }
+                    // Taken back by the person: whoever writes such a file again is asked again.
+                    let name = f.named.as_ref().unwrap_or(&f.path);
+                    if !back && runs_later_name(name).is_some_and(|h| h.entry.asks) {
+                        s.yes.retain(|(source, _)| source != crate::runlater::SOURCE);
                     }
                 });
                 done.push(f.path.clone());

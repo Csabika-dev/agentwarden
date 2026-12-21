@@ -17,6 +17,7 @@
 //! - `review`: the question to a local model about an action, and the check of its answer
 //! - `taskplan`: the permission plan of a task, made from the person's own request
 //! - `publish`: commands that send a project somewhere or cannot be taken back outside this PC
+//! - `runlater`: files that a program runs by itself later, or that change what an AI tool may do
 //! - `humanize`: plain-language sentences for audit events
 pub mod anomaly;
 pub mod audit;
@@ -57,6 +58,7 @@ pub mod platform;
 pub mod policy;
 pub mod publish;
 pub mod review;
+pub mod runlater;
 pub mod taskplan;
 pub mod pricing;
 pub mod trust;
