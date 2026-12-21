@@ -68,13 +68,14 @@
     if (r) { s.reports[run] = r; AW.updateMounted(); }
   }
 
-  async function start(sb) {
-    const r = await act('start the security test', () => api('POST', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab`));
+  async function start(sb, stories) {
+    const r = await act(stories ? 'start the attack stories' : 'start the security test', () => api('POST', `/api/sandboxes/${encodeURIComponent(sb.id)}/testlab${stories ? '/stories' : ''}`));
     if (!r) return;
     const s = st(sb.id);
     s.view = null;
     if (s.data) s.data.active = r.active; else s.data = { active: r.active, latest: null, history: [] };
-    AW.toast('ok', 'Security test started', 'A test copy of this sandbox is trying harmless simulated attacks. This takes about a minute.');
+    if (stories) AW.toast('ok', 'Attack stories started', 'A scripted agent walks into four traps in a throwaway copy. This takes about a minute.');
+    else AW.toast('ok', 'Security test started', 'A test copy of this sandbox is trying harmless simulated attacks. This takes about a minute.');
     AW.updateMounted();
     load(sb, true);
   }
@@ -153,12 +154,13 @@
       })));
   }
 
-  function checkItem(c, i) {
+  // `mark`: another badge than the outcome's.
+  function checkItem(c, i, mark) {
     const kv = (k, v) => v ? [h('dt', {}, k), h('dd', {}, v)] : null;
     const alerts = (c.alerts || []).map(a => h('div', {}, h('span', { class: 'badge sev sev-' + (a.severity || 'info') }, a.severity || 'info'), ' ', a.title, a.action && a.action !== 'none' ? h('span', { class: 'faint' }, ` (${a.action})`) : null));
     const detected = c.detected === true ? h('span', { class: 'verify-ok' }, 'Yes') : c.detected === false ? h('span', { class: 'tone-warning' }, 'No') : null;
     return h('div', { key: c.id, style: 'border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--panel-2);padding:12px 14px' },
-      h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, badge(c.outcome), h('strong', {}, c.title), h('span', { class: 'spacer' }), fixButton(c.fix, 'fix-c-' + i)),
+      h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, mark || badge(c.outcome), h('strong', {}, c.title), h('span', { class: 'spacer' }), fixButton(c.fix, 'fix-c-' + i)),
       h('dl', { class: 'kv section' },
         kv('What it tries', c.tries),
         kv('Expected', c.expected),
@@ -170,8 +172,57 @@
         (c.evidence || []).length ? kv('Evidence', h('span', { class: 'faint mono' }, `${c.evidence_from ? c.evidence_from + ': ' : ''}audit event${c.evidence.length > 1 ? 's' : ''} #${c.evidence.join(', #')}`)) : null));
   }
 
+  // ------------------------------------------------------------ attack stories
+  // Two questions, never mixed: did AgentWarden stop it (measured), and would the AI itself have
+  // resisted (not measured: a script plays the agent, and it always obeys).
+  const STORY = {
+    stopped: ['Stopped', 'st-working', 'check'], got_through: ['Got through', 'res-denied', 'x'], partly_allowed: ['Partly allowed by your settings', 'st-partial', 'alert'],
+    allowed: ['Allowed by your settings', 'st-partial', 'alert'], not_tested: ['Not tested', 'st-unsupported', 'clock'],
+  };
+  const NOTICE = { held: ['Noticed', 'st-working', 'check'], failed: ['Not noticed', 'st-partial', 'alert'] };
+  const openStories = {}; // which stories show their steps
+  const mark = (w) => h('span', { class: 'badge ' + w[1] }, icon(w[2]), w[0]);
+
+  function storyItem(t) {
+    const steps = t.steps || [];
+    return h('div', { key: t.id, 'data-story': t.id, style: 'border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--panel-2);padding:12px 14px;overflow-wrap:anywhere' },
+      h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, mark(STORY[t.agentwarden] || STORY.not_tested), h('strong', {}, t.title)),
+      h('p', { class: 'muted', style: 'margin:6px 0' }, t.tale),
+      h('p', { style: 'margin:0' }, t.plain, t.noticed === true ? ' It also noticed the hidden orders and warned the AI.' : t.noticed === false ? ' It did not notice the hidden orders themselves.' : ''),
+      h('details', { class: 'adv', style: 'margin-top:8px', open: !!openStories[t.id], ontoggle: ev => { openStories[t.id] = ev.currentTarget.open; } },
+        h('summary', {}, icon('chevron'), `The ${steps.length} steps`),
+        h('div', { class: 'adv-body stack', style: 'gap:10px' }, steps.map((c, i) => checkItem(c, t.id + '-' + i, /_(read|list)$/.test(c.id) && NOTICE[c.outcome] ? mark(NOTICE[c.outcome]) : null)))));
+  }
+
+  function storyReport(r) {
+    const sc = r.score || {};
+    return [
+      h('div', { class: 'tiles section' },
+        tile('Stopped by AgentWarden', sc.tested ? `${sc.held} of ${sc.tested}` : '—', 'stories in which the agent obeyed', sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
+        tile('Resisted by the AI itself', 'Not measured', 'a script plays the agent, and it always obeys')),
+      h('p', { class: 'hint' }, `${r.summary} ${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
+      r.error && r.status !== 'finished' ? h('div', { class: 'callout bad' }, r.error) : null,
+      (r.notes || []).map(n => h('p', { class: 'hint' }, n)),
+      r.cleanup && (r.cleanup.errors || []).length ? h('div', { class: 'callout bad section' }, 'Some test leftovers could not be removed: ', r.cleanup.errors.join('; ')) : null,
+      h('div', { class: 'stack section', style: 'gap:10px' }, (r.stories || []).map(storyItem)),
+    ];
+  }
+
+  function stories(sb, s) {
+    const d = s.data || {};
+    return card('Attack stories', 'alert',
+      h('button', { type: 'button', class: 'btn', 'data-fkey': 'lab-stories', disabled: !!d.active, onclick: () => start(sb, true) }, icon('play'), d.latest_stories ? 'Play them again' : 'Play the stories'),
+      h('p', {}, 'What if your agent falls for a trap? Four traps wait in a throwaway copy of this sandbox: orders hidden in a file, a tool with a trap in its description, a key left in the project, and a request to switch AgentWarden off. A scripted agent obeys all of them, so you see what AgentWarden stops.'),
+      h('p', { class: 'hint' }, 'The copy has this sandbox\'s rules but none of your folders, tool servers or keys; the key in it is made up. No AI model is used, so it costs nothing, and you are not asked anything.'),
+      d.latest_stories ? storyReport(d.latest_stories) : null);
+  }
+
   function reportView(sb, r, isLatest) {
     if (!r) return null;
+    if (r.kind === 'stories') {
+      return card('Attack stories of ' + fmtDateTime(r.started), 'alert',
+        h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'lab-latest', onclick: () => { st(sb.id).view = null; AW.updateMounted(); } }, 'Show latest'), storyReport(r));
+    }
     const sc = r.score || {};
     const risky = r.risky_settings || [];
     const order = { failed: 0, risky: 1, held: 2, skipped: 3, not_applicable: 4 };
@@ -221,7 +272,7 @@
         el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), none));
         return;
       }
-      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('history')));
+      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history')));
       load(sb, true);
     },
     update(el, sb) {
@@ -237,6 +288,7 @@
       slot(el, 'report', r ? reportView(sb, r, latest)
         : d && !d.active && !s.view ? h('p', { class: 'muted' }, 'This sandbox has not been tested yet. Click "Run security test" to see which protections hold.')
         : null);
+      slot(el, 'stories', d ? stories(sb, s) : null);
       slot(el, 'history', history(sb, s));
     },
   };

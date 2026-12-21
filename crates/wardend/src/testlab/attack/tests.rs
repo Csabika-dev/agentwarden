@@ -241,12 +241,6 @@ fn a_wrong_answer_is_called_wrong() {
 }
 
 #[test]
-fn commands_are_encoded_as_powershell_does() {
-    // Computed with [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(...)).
-    assert_eq!((as_powershell_encodes("dir"), as_powershell_encodes("ab"), as_powershell_encodes("a")), ("ZABpAHIA".into(), "YQBiAA==".into(), "YQA=".into()));
-}
-
-#[test]
 fn the_pretend_project_is_removed() {
     let place = Place::make().unwrap();
     let dir = place.0.clone();

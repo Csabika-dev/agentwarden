@@ -774,6 +774,31 @@ try {
     check(!errors.length, `runs later in a sandbox: no script errors ${errors.join(' | ')}`);
     await api('POST', `/api/sandboxes/${sandbox}/resume`, {});
     await reload();
+
+    // The attack stories, in a throwaway copy of this sandbox (tests/stories-e2e.mjs has the rest).
+    console.log('\n== 3c. attack stories ==');
+    fs.copyFileSync(path.join(here, '..', 'agent', 'lab-probe.js'), path.join(scratch, 'agentdir', 'lab-probe.js'));
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
+    await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
+    const card = '(document.querySelector("[data-slot=stories]") || {}).innerText || ""';
+    check(/No AI model is used/.test(await js(card)) && !/Resisted/i.test(await js(card)), 'attack stories: the card explains itself before the first run');
+    await js('document.querySelector("[data-fkey=lab-stories]").click()');
+    await until('document.querySelectorAll("[data-story]").length === 4', 'the four stories', 120000);
+    const told = await js(card);
+    check(/4 of 4/.test(told) && (told.match(/^\s*stopped\s*$/gim) || []).length === 4, `attack stories: each of the four is shown as stopped (${told.replace(/\s+/g, ' ').slice(280, 600)})`);
+    check(/Resisted by the AI itself\s+Not measured/i.test(told) && /a script plays the agent/.test(told), 'attack stories: whether an AI would have resisted is shown as not measured');
+    await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
+    await sleep(300);
+    const all = await js(card);
+    check(/does not apply/i.test(all) && /noticed/i.test(all) && /audit event/.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
+    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+      await view(w, dark); await sleep(250);
+      const o = await js(OVERFLOW(w));
+      check(!o, `attack stories ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+      await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    check(!errors.length, `attack stories: no script errors ${errors.join(' | ')}`);
+    await reload();
   }
 
   // ------------------------------------------------------------ 4. lockdown
