@@ -446,6 +446,9 @@ impl Block {
         // One short word: the last piece of the key, or the first of something else. With
         // where it ends and the line it is on.
         let mut short: Option<(String, usize, usize)> = None;
+        // What was known of the key before this line, the letters of its first line, and
+        // whether a line was shorter than that one: then the key has ended or was cut off.
+        let (mut before, mut width, mut ended) = (0, 0, false);
         while at < stop {
             let c = b[at];
             let mut next_line = false;
@@ -510,6 +513,17 @@ impl Block {
                         }
                     }
                     let (run, mut e) = run(b, at, stop);
+                    if c == b'/' && !block.letters.is_empty() && !b[line..at].iter().any(|c| base64(*c)) && path(b, &run, e, ended || run.len() > width) {
+                        // Only a piece of the key after the path can still belong to it.
+                        let past = at + b[at..stop].iter().take_while(|c| !matches!(c, b' ' | b'\t' | b':' | b'"' | b'\'' | b'\n' | b'\r')).count();
+                        let e = line_end(b, line, stop);
+                        if longest_run(b, past, e).len() < 40 {
+                            block.take(&mut short);
+                            return block;
+                        }
+                        at = past;
+                        continue;
+                    }
                     let pad = b[e..stop].iter().take(2).take_while(|c| **c == b'=').count();
                     e += pad;
                     let glued = pad > 0 && b.get(e).is_some_and(|c| base64(*c));
@@ -536,6 +550,10 @@ impl Block {
                 _ => false,
             };
             if next_line {
+                let letters = block.letters.len() - before;
+                ended |= width > 0 && (letters > 0 || short.is_some()) && letters < width;
+                width = if width == 0 { letters } else { width };
+                before = block.letters.len();
                 line = at;
                 let named = !name.is_empty() && !name.starts_with('-') && text[at..stop].starts_with(name);
                 at = after_line_number(b, if named { at + name.len() } else { at }, stop, text);
@@ -548,7 +566,13 @@ impl Block {
             let marker = b[e..].starts_with(b"-----");
             let piece = longest_run(b, line, e);
             if !marker && piece.len() >= 40 && e - line - piece.len() <= 60 && !piece.bytes().all(|c| c.is_ascii_hexdigit()) {
-                block.take(&mut short);
+                // A short word of this line is no part of it, and what was taken from this line
+                // before is in the piece: nothing is counted twice.
+                block.letters.truncate(before);
+                if short.as_ref().is_some_and(|(_, _, l)| *l != line) {
+                    block.take(&mut short);
+                }
+                short = None;
                 block.letters.push_str(&piece);
                 (at, block.end) = (e, e);
             } else if !marker && line == body && e - body <= 60 {
@@ -584,6 +608,15 @@ const HEADERS: &[&str] = &["Proc-Type: ", "DEK-Info: ", "Version: ", "Comment: "
 /// Whether a `/` stands here as `\/`, as some programs write it in JSON.
 fn slash(b: &[u8], at: usize) -> bool {
     b.get(at) == Some(&b'\\') && b.get(at + 1) == Some(&b'/')
+}
+
+/// Whether the base64 at the beginning of a line, up to `e`, is the beginning of a path
+/// (`/Users/me/shop/my-key.txt`): a tool's result has the file's path right after its text. A
+/// line of a key ends where its base64 ends. A path without any other character is told from
+/// one only where the key cannot go on (`over`).
+fn path(b: &[u8], run: &str, e: usize, over: bool) -> bool {
+    let goes_on = b.get(e).is_some_and(|c| matches!(c, b'.' | b'-' | b'_' | b'~' | b'@' | b'%')) && !b[e..].starts_with(b"-----");
+    goes_on || (over && run.split('/').filter(|p| !p.is_empty()).count() >= 3)
 }
 
 /// The base64 from `at` on, and where it ends.
