@@ -183,7 +183,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
-pub(crate) use shell::{command_words, Sh};
+pub(crate) use shell::{command_words, Sh, Words};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
