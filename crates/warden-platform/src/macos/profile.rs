@@ -37,6 +37,10 @@ pub const SYSTEM_READ: &[&str] = &[
     "/private/var/db/dyld",
     // /bin/sh reads this link to choose the shell it runs.
     "/private/var/select",
+    // Since macOS 13 the system libraries (the dyld shared cache) are in a cryptex on the
+    // Preboot volume. Its usual name is below /System (allowed above); Apple's own profiles
+    // also allow this name of it.
+    "/private/preboot/Cryptexes/OS",
 ];
 
 /// Single files a sandbox may read (and, for the devices, write).
@@ -210,8 +214,11 @@ pub fn build(spec: &ProfileSpec) -> anyhow::Result<Profile> {
             }
         }
     }
-    line("; the folders on the way: metadata only (no contents, no listing)");
-    line("(allow file-read-metadata (literal \"/\"))");
+    line("; the folders on the way: metadata only (no contents, no listing). The one exception is");
+    line("; the top folder itself: macOS 26 refuses to start any program that cannot list \"/\"");
+    line("; (seen on GitHub's macos-latest: deny file-read-data /, then signal 6). Listing it shows");
+    line("; only the names of the top folders, which every Mac has; their contents stay closed.");
+    line("(allow file-read-metadata file-read-data (literal \"/\"))");
     let links: Vec<String> = TOP_LINKS.iter().map(|d| format!("(literal \"{d}\")")).collect();
     line(&format!("(allow file-read* {})", links.join(" ")));
     for a in &anc {

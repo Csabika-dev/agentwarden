@@ -1832,12 +1832,24 @@ mod tests {
         iso.grant(&id, &root, Access::Write).unwrap();
         let locked = root.join("locked");
         create_dir_with_sddl(&locked, &format!("D:P(D;OICI;FA;;;{user})(A;OICI;FA;;;{})S:(ML;OICI;NW;;;LW)", id.sid));
-        assert!(std::fs::read_dir(&locked).is_err(), "the deny entry should lock the user out");
+        let sid = string_to_sid(&id.sid).unwrap();
+        // What the folder carries is checked from its permissions, which holds for every account.
+        let before = inspect_sd(&locked, sid.0).unwrap();
+        assert!(before.low_label && before.protected && before.explicit_aces == 2, "{before:?}");
+        // Whether the deny entry really locks this account out depends on the account: listing
+        // a folder asks for backup semantics, so a process whose backup privilege is switched on
+        // (an administrator on a CI machine, for example) reads it anyway. Where it bites, the
+        // test also proves that the person is locked out before the repair and not after.
+        let bites = std::fs::read_dir(&locked).is_err();
+        if !bites {
+            println!("this account can list the folder despite the deny entry (backup privilege or similar); only the permissions are checked");
+        }
         let rep = iso.repair(&id, &root).unwrap();
         assert_eq!(rep.repaired_count, 1, "{rep:?}");
+        let after = inspect_sd(&locked, sid.0).unwrap();
+        assert!(!after.protected && after.explicit_aces == 0 && !after.null_dacl, "{after:?}");
         assert!(std::fs::read_dir(&locked).is_ok());
         // repair keeps the sandbox's own grant on the root
-        let sid = string_to_sid(&id.sid).unwrap();
         assert!(has_explicit_allow(&root, sid.0).unwrap());
         iso.revoke(&id, &root).unwrap();
         std::fs::remove_dir_all(&root).unwrap();

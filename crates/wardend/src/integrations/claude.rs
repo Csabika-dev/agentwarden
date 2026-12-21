@@ -241,12 +241,12 @@ mod tests {
         assert!(ClaudeCode.notes(&s.env)[0].starts_with("Claude Code 2.1.300 was found."));
 
         // Too old to start a program without a shell: refuse instead of writing something it may misread.
-        let npm = s.env.appdata.join("npm/node_modules/@anthropic-ai/claude-code");
+        let npm = s.env.appdata.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code");
         std::fs::create_dir_all(&npm).unwrap();
         std::fs::write(npm.join("package.json"), r#"{ "name": "@anthropic-ai/claude-code", "version": "2.0.76" }"#).unwrap();
         let err = ClaudeCode.entries(&s.env, Path::new(r"C:\AW\warden-guard.exe")).unwrap_err().to_string();
         // The message names the copy, which is not the one the person thinks of first.
-        assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(r"npm\node_modules\@anthropic-ai\claude-code") && err.contains("2.1.139"), "{err}");
+        assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(&npm.display().to_string()) && err.contains("2.1.139"), "{err}");
     }
 
     #[test]

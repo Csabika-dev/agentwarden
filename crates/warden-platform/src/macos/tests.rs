@@ -65,8 +65,57 @@ fn tmp(name: &str) -> PathBuf {
 
 fn require_seatbelt() {
     if let Err(e) = &super::probe().seatbelt {
-        panic!("Seatbelt does not work on this machine: {e}");
+        panic!("Seatbelt does not work on this machine: {e}\n(the test seatbelt_report prints the profile and how sandbox-exec takes variants of it)");
     }
+}
+
+/// Runs `sandbox-exec` with these arguments on /usr/bin/true and says how it went.
+fn try_profile(what: &str, args: &[String]) {
+    let out = std::process::Command::new(super::SANDBOX_EXEC).args(args).arg("/usr/bin/true").env_clear().env("PATH", super::launchspec::DEFAULT_PATH).stdin(std::process::Stdio::null()).output();
+    match out {
+        Ok(o) => println!("{what}: {}{}; stderr: {:?}", if o.status.success() { "works, " } else { "FAILS, " }, super::ended(o.status), String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => println!("{what}: could not run {}: {e}", super::SANDBOX_EXEC),
+    }
+}
+
+/// Not a check: what CI prints when Seatbelt does not work, to find out why. The start-up
+/// check's profile and its parameters, and how sandbox-exec takes it and variants of it.
+#[test]
+fn seatbelt_report() {
+    let os = std::process::Command::new("/usr/bin/sw_vers").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    println!("{os}");
+    let base = tmp("report");
+    let (spec, _) = super::probe_spec(&base).expect("probe folders");
+    let prof = super::profile::build(&spec).expect("profile");
+    println!("--- profile\n{}--- parameters", prof.text);
+    for (k, v) in &prof.params {
+        println!("{k}={v}");
+    }
+    println!("---");
+    let p = |text: &str| vec!["-p".to_string(), text.to_string()];
+    try_profile("(version 1)(allow default)", &p("(version 1)(allow default)"));
+    try_profile("deny default, run and read everything", &p("(version 1)(deny default)(allow process-fork)(allow process-exec)(allow file-read* file-map-executable)(allow sysctl-read)(allow mach-lookup)"));
+    try_profile("our profile", &prof.args());
+    // Our profile with reading everything added: if this works and ours does not, a file
+    // the program needs is not readable (the system log names it: Sandbox ... deny file-read).
+    let mut wide = prof.clone();
+    wide.text.push_str("(allow file-read* file-map-executable)\n");
+    try_profile("our profile + read everything", &wide.args());
+    // Each rule left out in turn (the first two lines stay): which one makes it fail.
+    let lines: Vec<&str> = prof.text.lines().collect();
+    for skip in 2..lines.len() {
+        if lines[skip].starts_with(';') {
+            continue;
+        }
+        let mut less = prof.clone();
+        less.text = lines.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, l)| format!("{l}\n")).collect();
+        let out = std::process::Command::new(super::SANDBOX_EXEC).args(less.args()).arg("/usr/bin/true").env_clear().stdin(std::process::Stdio::null()).output();
+        if let Ok(o) = out {
+            println!("without line {skip} ({}): {}", lines[skip], if o.status.success() { "works" } else { "fails" });
+        }
+    }
+    println!("probe: {:?}", super::probe().seatbelt);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 fn launch(iso: &MacIsolator, id: &Identity, cmd: &str, cwd: &Path, env: &[(&str, String)], limits: Limits) -> Run {

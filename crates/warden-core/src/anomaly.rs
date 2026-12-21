@@ -39,7 +39,7 @@ pub const MAX_KEYS: usize = 48;
 const MAX_PATHS: usize = 256;
 const DAY: i64 = 86_400;
 
-const PERSONAL: [&str; 6] = ["documents", "desktop", "downloads", "pictures", "videos", "music"];
+const PERSONAL: [&str; 7] = ["documents", "desktop", "downloads", "pictures", "videos", "music", "movies"];
 /// Folders in the home folder that build tools keep their downloads in. Reading there is everyday work.
 const TOOL_FOLDERS: [&str; 11] = [".cargo", ".rustup", ".npm", ".nvm", ".nuget", ".gradle", ".m2", ".pyenv", ".bun", ".deno", ".dotnet"];
 /// The fixed rules own these: an action with such a finding never teaches anything.
@@ -48,6 +48,34 @@ const NEVER_LEARNED: [Category; 6] = [Category::Secrets, Category::System, Categ
 fn is_drive(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// Whose rules the text of a path is read by: Windows (`C:\Users\me`) or Linux and macOS
+/// (`/home/me`). [`Sys::HERE`] is the system AgentWarden runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sys {
+    Windows,
+    Unix,
+}
+
+impl Sys {
+    pub const HERE: Sys = if cfg!(windows) { Sys::Windows } else { Sys::Unix };
+}
+
+impl Default for Sys {
+    fn default() -> Self {
+        Sys::HERE
+    }
+}
+
+/// How long the root of a [`norm`] path is: 3 for a drive (`c:\`), 1 for the root of a
+/// Linux or macOS disk, which [`norm`] writes as `\` (`/home/me` is `\home\me`).
+fn root_len(s: &str) -> Option<usize> {
+    if is_drive(s) {
+        Some(3)
+    } else {
+        (s.starts_with('\\') && !s.starts_with(r"\\")).then_some(1)
+    }
 }
 
 /// `PROGRA~1`: a short name stands for a folder with another name, which text alone cannot tell.
@@ -64,9 +92,23 @@ fn is_short_name(part: &str) -> bool {
 /// Every letter is lower-cased, because Windows ignores case for every letter: `JÜRGEN` and
 /// `Jürgen` are one folder and must become one text, or the home folder written in other
 /// case would pass as a project.
+///
+/// The rules are the ones of the system AgentWarden runs on (see [`norm_on`]).
 pub fn norm(raw: &str, base: Option<&str>) -> Option<String> {
+    norm_on(raw, base, Sys::HERE)
+}
+
+/// [`norm`] by the rules of `sys`. Linux and macOS: `/home/me/x` becomes `\home\me\x`, so
+/// everything else here works on one form. A backslash separates folders there too (as in
+/// `fsafe`; a tool on those systems never reports one). `//server/x` is not understood, nor
+/// are `~`, variables and patterns. The case is folded there as well: macOS's disks ignore it,
+/// and on Linux two folders that differ only in case are rare enough to count as one.
+pub fn norm_on(raw: &str, base: Option<&str>, sys: Sys) -> Option<String> {
     if raw.is_empty() || raw.len() > 1024 || raw.chars().any(char::is_control) {
         return None;
+    }
+    if sys == Sys::Unix {
+        return norm_unix(raw, base);
     }
     let s = raw.replace('/', "\\");
     let s = s.strip_prefix(r"\\?\").filter(|rest| is_drive(rest)).unwrap_or(&s);
@@ -108,6 +150,42 @@ pub fn norm(raw: &str, base: Option<&str>) -> Option<String> {
     Some(if parts.len() == 1 { format!("{}\\", parts[0]) } else { parts.join("\\") })
 }
 
+/// [`norm_on`] for Linux and macOS. The root is an empty first part, so the text starts with `\`.
+fn norm_unix(raw: &str, base: Option<&str>) -> Option<String> {
+    let s = raw.replace('/', "\\");
+    if s.starts_with(r"\\") {
+        return None;
+    }
+    let (mut parts, rest): (Vec<String>, &str) = if let Some(rest) = s.strip_prefix('\\') {
+        (vec![String::new()], rest)
+    } else {
+        let first = s.split('\\').next().unwrap_or("");
+        if first.starts_with('~') || first.contains(['%', '$']) {
+            return None;
+        }
+        let base = base.filter(|b| root_len(b) == Some(1))?;
+        (std::iter::once(String::new()).chain(base.split('\\').filter(|p| !p.is_empty()).map(str::to_string)).collect(), s.as_str())
+    };
+    for part in rest.split('\\') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                if parts.len() <= 1 {
+                    return None;
+                }
+                parts.pop();
+                continue;
+            }
+            _ => {}
+        }
+        if part.contains([':', '<', '>', '"', '|', '?', '*']) {
+            return None;
+        }
+        parts.push(part.to_lowercase());
+    }
+    Some(if parts.len() == 1 { "\\".to_string() } else { parts.join("\\") })
+}
+
 /// The part of `path` below `dir` ("" for `dir` itself), or None when it is not inside.
 fn below<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
     let rest = path.strip_prefix(dir)?;
@@ -134,11 +212,18 @@ pub struct Home {
     /// be moved to another drive, and OneDrive names them in the person's own language.
     /// The usual names in the home folder count as well.
     pub personal: Vec<String>,
+    /// Whose rules the paths of this person's tools are read by.
+    pub sys: Sys,
 }
 
 impl Home {
     pub fn new(dir: &str) -> Home {
-        Home { dir: norm(dir, None).unwrap_or_default(), ..Default::default() }
+        Home::on(dir, Sys::HERE)
+    }
+
+    /// The home folder `dir` on the system `sys`.
+    pub fn on(dir: &str, sys: Sys) -> Home {
+        Home { dir: norm_on(dir, None, sys).unwrap_or_default(), sys, ..Default::default() }
     }
 
     /// Whether `path` is in one of the person's own folders: Documents, Desktop, cloud folders.
@@ -167,10 +252,11 @@ impl Home {
 /// "inside the project" would mean "nearly everything". This is decided from the folder the
 /// tool works in alone, never from a `.git` folder, which a hostile repository could plant.
 pub fn too_broad(dir: &str, home: &Home) -> Option<&'static str> {
-    if home.dir.len() <= 3 || !is_drive(&home.dir) || !is_drive(dir) {
+    let (Some(home_root), Some(root)) = (root_len(&home.dir), root_len(dir)) else { return Some("home") };
+    if home.dir.len() <= home_root || home_root != root {
         return Some("home");
     }
-    if dir.len() <= 3 {
+    if dir.len() <= root {
         return Some("drive");
     }
     if inside(&home.dir, dir) {
@@ -189,14 +275,51 @@ pub fn too_broad(dir: &str, home: &Home) -> Option<&'static str> {
         if parts[0] == "appdata" && parts.len() <= 2 {
             return Some("appdata");
         }
+        // macOS keeps programs' data in Library, Linux in .local/share.
+        if root == 1 && ((parts[0] == "library" && parts.len() <= 2) || (parts[0] == ".local" && parts.len() <= 2)) {
+            return Some("appdata");
+        }
     }
-    let top: Vec<&str> = dir[3..].split('\\').collect();
-    // The Windows folder, the folders that all programs or all people share, and another person's home folder.
-    if top[0] == "windows" || (top.len() == 1 && matches!(top[0], "users" | "programdata" | "program files" | "program files (x86)")) || (top.len() == 2 && top[0] == "users") {
+    let top: Vec<&str> = dir[root..].split('\\').collect();
+    if root == 1 {
+        // What is in the home folder was judged above, wherever the home folder is (`/root`).
+        if let Some(why) = unix_broad(&top).filter(|_| below(dir, &home.dir).is_none()) {
+            return Some(why);
+        }
+    } else if top[0] == "windows" || (top.len() == 1 && matches!(top[0], "users" | "programdata" | "program files" | "program files (x86)")) || (top.len() == 2 && top[0] == "users") {
+        // The Windows folder, the folders that all programs or all people share, and another person's home folder.
         return Some("system");
     }
     if is_credential_place(dir) {
         return Some("secrets");
+    }
+    None
+}
+
+/// Linux and macOS: why a folder (its parts below `/`) is too wide, from where it is alone.
+/// The system's own folders and everything in them; the folders that hold far more than one
+/// project (all people's homes, every mounted disk, all temporary files) themselves; another
+/// person's home folder; and a whole mounted disk.
+fn unix_broad(top: &[&str]) -> Option<&'static str> {
+    // On macOS /var, /tmp and /etc are /private/var, /private/tmp and /private/etc.
+    let top = if top[0] == "private" && top.len() > 1 { &top[1..] } else { top };
+    const SYSTEM: [&str; 17] = ["usr", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "etc", "boot", "dev", "proc", "sys", "run", "root", "snap", "system", "library"];
+    const WIDE: [&str; 12] = ["opt", "var", "tmp", "home", "users", "volumes", "mnt", "media", "srv", "applications", "nix", "private"];
+    if SYSTEM.contains(&top[0]) || (top[0] == "var" && top.len() > 1 && matches!(top[1], "db" | "lib" | "log" | "run" | "root" | "spool" | "mail" | "cache" | "backups")) {
+        return Some("system");
+    }
+    if top.len() == 1 && WIDE.contains(&top[0]) {
+        return Some("system");
+    }
+    // /var/tmp, and macOS's temporary folders up to a person's own (/var/folders/xy/<id>/T).
+    if top[0] == "var" && ((top.len() == 2 && top[1] == "tmp") || (top[1] == "folders" && top.len() <= 5)) {
+        return Some("system");
+    }
+    if top.len() == 2 && matches!(top[0], "home" | "users") {
+        return Some("system");
+    }
+    if (top.len() == 2 && matches!(top[0], "volumes" | "mnt" | "media")) || (top.len() == 3 && top[0] == "media") {
+        return Some("drive");
     }
     None
 }
@@ -214,7 +337,7 @@ impl Place {
     /// The project a tool works in when it reports the folder `cwd`. Err says why there is
     /// none: "unclear" when the folder cannot be read from its text, or why it is [`too_broad`].
     pub fn new(cwd: &str, home: &Home, tool_id: &str) -> Result<Place, &'static str> {
-        let project = norm(&home.resolve(cwd), None).ok_or("unclear")?;
+        let project = norm_on(&home.resolve(cwd), None, home.sys).ok_or("unclear")?;
         match too_broad(&project, home) {
             Some(why) => Err(why),
             None => Ok(Place { project, home: home.clone(), own: own_folder(tool_id) }),
@@ -270,12 +393,15 @@ pub fn zone(path: &str, place: &Place) -> Zone {
     if place.home.is_personal(path) {
         return Zone::Personal;
     }
-    if let Some(rel) = below(path, &place.home.dir) {
+    let root = root_len(path).unwrap_or(3);
+    let in_home = below(path, &place.home.dir);
+    if let Some(rel) = in_home {
         let first = rel.split('\\').next().unwrap_or("");
         if inside(rel, r"appdata\local\temp") {
             return Zone::Scratch;
         }
-        if first == "appdata" {
+        // macOS keeps programs' data in Library.
+        if first == "appdata" || (root == 1 && first == "library") {
             return Zone::Appdata;
         }
         if place.own == Some(first) {
@@ -288,16 +414,30 @@ pub fn zone(path: &str, place: &Place) -> Zone {
             return Zone::Dotfolder;
         }
     }
-    let rest = path.get(3..).unwrap_or("");
+    let rest = path.get(root..).unwrap_or("");
+    // A home folder inside a temporary folder (as in tests) does not make it one.
+    if root == 1 && in_home.is_none() {
+        let rest = rest.strip_prefix(r"private\").unwrap_or(rest);
+        if inside(rest, "tmp") || inside(rest, r"var\tmp") || inside(rest, r"var\folders") {
+            return Zone::Scratch;
+        }
+    }
     let first = rest.split('\\').next().unwrap_or("");
-    if matches!(first, "temp" | "tmp") || inside(rest, r"windows\temp") {
+    if root == 3 && (matches!(first, "temp" | "tmp") || inside(rest, r"windows\temp")) {
         return Zone::Scratch;
     }
     // Folders next to the project, unless "next to" would mean the whole drive or home folder.
     if let Some((parent, _)) = place.project.rsplit_once('\\') {
-        if parent.len() > 2 && !inside(&place.home.dir, parent) && inside(path, parent) {
+        let a_root = parent.is_empty() || (parent.len() == 2 && parent.ends_with(':'));
+        if !a_root && !inside(&place.home.dir, parent) && inside(path, parent) {
             return Zone::Neighbour;
         }
+    }
+    if root == 1 {
+        return match first {
+            "usr" | "bin" | "sbin" | "lib" | "lib32" | "lib64" | "opt" | "applications" | "system" | "library" | "etc" | "nix" | "snap" => Zone::Programs,
+            _ => Zone::Other,
+        };
     }
     match first {
         "windows" | "program files" | "program files (x86)" => Zone::Programs,
@@ -315,8 +455,10 @@ pub fn is_key_store(p: &str) -> bool {
     let (stem, exts) = bare.split_once('.').unwrap_or((bare, ""));
     let ext = exts.rsplit('.').next().unwrap_or("");
     let has = |folder: &str| p.split('\\').any(|c| c == folder);
-    const INSIDE: [&str; 11] = [
+    const INSIDE: [&str; 14] = [
         r"\.config\gcloud", r"\.config\gh\hosts.yml", r"\.docker\config.json", r"\microsoft\credentials", r"\microsoft\protect", r"\microsoft\vault", r"\programdata\ssh\",
+        // macOS's Keychains, the GNOME keyring and pass on Linux.
+        r"\library\keychains", r"\.local\share\keyrings", r"\.password-store",
         // Build tools keep the passwords of package servers here.
         r"\.m2\settings.xml", r"\.m2\settings-security.xml", r"\.gradle\gradle.properties",
         // Where Discord, Slack, Teams and other apps built on a browser keep their sign-in.
@@ -448,7 +590,7 @@ pub fn features_of(action: &Action, fixed: &Assessment, place: &Place) -> Vec<Fe
         }
         _ => return out,
     };
-    let read = |raw: &str, base: Option<&str>| norm(&place.home.resolve(raw), base);
+    let read = |raw: &str, base: Option<&str>| norm_on(&place.home.resolve(raw), base, place.home.sys);
     // A relative path starts from the folder the action itself reports, or from the project
     // when it reports none. If that folder cannot be understood, neither can the path.
     let base = match &action.cwd {
@@ -774,8 +916,17 @@ mod tests {
     use crate::event::Severity;
     use crate::guard::Finding;
 
+    /// The tests below are written in Windows text, and read by Windows' rules on every system.
+    fn wnorm(raw: &str, base: Option<&str>) -> Option<String> {
+        norm_on(raw, base, Sys::Windows)
+    }
+
+    fn whome(dir: &str) -> Home {
+        Home::on(dir, Sys::Windows)
+    }
+
     fn home() -> Home {
-        Home::new(r"C:\Users\me")
+        whome(r"C:\Users\me")
     }
 
     fn place() -> Place {
@@ -813,21 +964,129 @@ mod tests {
             // Windows ignores case for every letter, not only for a to z.
             (r"C:\Users\JÜRGEN\Čeština", r"c:\users\jürgen\čeština"),
         ] {
-            assert_eq!(norm(raw, None).as_deref(), Some(want), "{raw}");
+            assert_eq!(wnorm(raw, None).as_deref(), Some(want), "{raw}");
         }
         for bad in [
             "", r"\\attacker\share\x", "//attacker/share", r"\\?\UNC\attacker\share", r"\\.\pipe\x", r"C:x", "C:", r"C:\a\..\..\b", r"C:\a\file.txt:stream",
             r"C:\PROGRA~1\x", r"C:\Users\me\DOCUME~1\x", r"C:\a\*", "C:\\a\nb", "C:\\a\u{1b}[31m", r"\Users\me", "relative\\path", "~/Documents/x", r"%USERPROFILE%\x", "$HOME/x", r"C:\a\...\b",
         ] {
-            assert_eq!(norm(bad, None), None, "{bad:?} must not be understood");
+            assert_eq!(wnorm(bad, None), None, "{bad:?} must not be understood");
         }
-        assert_eq!(norm(&format!(r"C:\{}", "a".repeat(1100)), None), None);
+        assert_eq!(wnorm(&format!(r"C:\{}", "a".repeat(1100)), None), None);
         // A relative path starts from the given folder and cannot climb out of the drive.
-        assert_eq!(norm(r"src\main.rs", Some(r"c:\p")).as_deref(), Some(r"c:\p\src\main.rs"));
-        assert_eq!(norm(r"..\..\Documents\x", Some(r"c:\users\me\code\shop")).as_deref(), Some(r"c:\users\me\documents\x"));
-        assert_eq!(norm(r"..\..\..", Some(r"c:\p")), None);
+        assert_eq!(wnorm(r"src\main.rs", Some(r"c:\p")).as_deref(), Some(r"c:\p\src\main.rs"));
+        assert_eq!(wnorm(r"..\..\Documents\x", Some(r"c:\users\me\code\shop")).as_deref(), Some(r"c:\users\me\documents\x"));
+        assert_eq!(wnorm(r"..\..\..", Some(r"c:\p")), None);
         // A name with a tilde that is not a short name is fine.
-        assert!(norm(r"C:\p\notes~draft.txt", None).is_some());
+        assert!(wnorm(r"C:\p\notes~draft.txt", None).is_some());
+    }
+
+    /// Linux and macOS: the same rules for `/home/me` and `/Users/me`, read on every system.
+    #[test]
+    fn linux_and_macos_paths_are_understood_too() {
+        let unorm = |raw: &str, base: Option<&str>| norm_on(raw, base, Sys::Unix);
+        for (raw, want) in [
+            ("/home/me/Code", r"\home\me\code"),
+            ("/Users/me//code/", r"\users\me\code"),
+            ("/", r"\"),
+            ("/a/b/../c/./d", r"\a\c\d"),
+            // Not Git Bash's drive: on these systems /c is a folder.
+            ("/c/Users/me", r"\c\users\me"),
+            // Trailing dots are part of the name there; a tilde is a letter like any other.
+            ("/home/me/Documents./x", r"\home\me\documents.\x"),
+            ("/home/me/PROGRA~1", r"\home\me\progra~1"),
+        ] {
+            assert_eq!(unorm(raw, None).as_deref(), Some(want), "{raw}");
+        }
+        for bad in ["", "//server/share", r"\\server\share", "relative/path", "~/x", "$HOME/x", "/a/../../b", "/a/*", "/a/b?", "/a\nb", r"C:\Users\me"] {
+            assert_eq!(unorm(bad, None), None, "{bad:?} must not be understood");
+        }
+        assert_eq!(unorm("src/main.rs", Some(r"\p")).as_deref(), Some(r"\p\src\main.rs"));
+        assert_eq!(unorm("../../Documents/x", Some(r"\home\me\code\shop")).as_deref(), Some(r"\home\me\documents\x"));
+        assert_eq!(unorm("../..", Some(r"\p")), None);
+        assert_eq!(unorm("x", Some(r"c:\p")), None, "a Windows folder is no base here");
+
+        let home = Home::on("/Users/me", Sys::Unix);
+        assert_eq!(home.dir, r"\users\me");
+        for (dir, why) in [
+            ("/", "drive"),
+            ("/Users/me", "home"),
+            ("/Users", "home"),
+            ("/Users/me/Documents", "personal"),
+            ("/Users/me/Movies", "personal"),
+            ("/Users/me/Library", "appdata"),
+            ("/Users/me/Library/Application Support", "appdata"),
+            ("/Users/me/.local/share", "appdata"),
+            ("/Users/me/.ssh", "secrets"),
+            ("/Users/someone-else", "system"),
+            ("/home/someone", "system"),
+            ("/usr/local/bin", "system"),
+            ("/etc", "system"),
+            ("/private/etc/ssh", "system"),
+            ("/System/Library", "system"),
+            ("/Library/LaunchDaemons", "system"),
+            ("/var/lib/docker", "system"),
+            ("/var", "system"),
+            ("/private/var", "system"),
+            ("/tmp", "system"),
+            ("/private/tmp", "system"),
+            ("/var/folders/td/abc123", "system"),
+            ("/private/var/folders/td/abc123/T", "system"),
+            ("/opt", "system"),
+            ("/Volumes/USB", "drive"),
+            ("/mnt/data", "drive"),
+            ("/media/me/disk", "drive"),
+        ] {
+            let d = unorm(dir, None).unwrap();
+            assert_eq!(too_broad(&d, &home), Some(why), "{dir}");
+        }
+        for ok in ["/Users/me/code/shop", "/Users/me/Documents/my-website", "/Users/me/.dotfiles", "/opt/work/api", "/tmp/scratch-project", "/private/var/folders/td/abc123/T/build", "/Volumes/USB/work", "/srv/site"] {
+            assert_eq!(too_broad(&unorm(ok, None).unwrap(), &home), None, "{ok}");
+        }
+        assert_eq!(Place::new("/Users/me", &home, "claude-code"), Err("home"));
+        assert_eq!(Place::new("~", &home, "claude-code"), Err("home"));
+        assert_eq!(Place::new("//server/share/proj", &home, "claude-code"), Err("unclear"));
+        // A Windows path on a Mac says nothing about this person's folders.
+        assert_eq!(Place::new(r"C:\Users\me\code", &home, "claude-code"), Err("unclear"));
+
+        let p = Place::new("/Users/me/code/shop", &home, "claude-code").unwrap();
+        let z = |path: &str| zone(&unorm(path, None).unwrap(), &p);
+        for (path, want) in [
+            ("/Users/me/code/shop/src/main.rs", Zone::Project),
+            ("/Users/me/code/blog/post.md", Zone::Neighbour),
+            ("/Users/me/Documents/taxes.pdf", Zone::Personal),
+            ("/Users/me/Library/Application Support/Code/settings.json", Zone::Appdata),
+            ("/Users/me/.cargo/registry/x", Zone::Tools),
+            ("/Users/me/.claude/projects/shop/memory.md", Zone::Own),
+            ("/Users/me/.config/tool/x", Zone::Dotfolder),
+            ("/Users/me/notes.txt", Zone::Other),
+            ("/tmp/build.log", Zone::Scratch),
+            ("/private/tmp/x", Zone::Scratch),
+            ("/var/folders/td/abc/T/x.tmp", Zone::Scratch),
+            ("/usr/bin/git", Zone::Programs),
+            ("/opt/homebrew/bin/node", Zone::Programs),
+            ("/Applications/Xcode.app/x", Zone::Programs),
+            ("/srv/other/x", Zone::Other),
+        ] {
+            assert_eq!(z(path), want, "{path}");
+        }
+        let keys_in = |kind| features_of(&act(kind), &Assessment::default(), &p).into_iter().map(|f| f.key).collect::<Vec<_>>();
+        assert!(keys_in(read("~/.claude/CLAUDE.md")).is_empty(), "`~` is the home folder");
+        assert_eq!(keys_in(read("~/Documents/x")), ["read:personal"]);
+        assert_eq!(keys_in(read("../blog/post.md")), ["read:neighbour"]);
+        assert_eq!(keys_in(read("/Users/me/Library/Keychains/login.keychain-db")), ["read:keys"]);
+        assert_eq!(keys_in(read("/home/me/.local/share/keyrings/login.keyring")), ["read:keys"]);
+        assert_eq!(keys_in(read("//server/share/x")), ["read:unclear"]);
+        assert!(keys_in(ActionKind::Write { paths: vec!["/tmp/x".into()] }).is_empty());
+        // Linux's administrator has the home folder /root: a project there is a project.
+        let root_home = Home::on("/root", Sys::Unix);
+        assert_eq!(too_broad(&unorm("/root/code/shop", None).unwrap(), &root_home), None);
+        assert_eq!(too_broad(&unorm("/root", None).unwrap(), &root_home), Some("home"));
+        // A home folder inside a temporary folder: what is in it is still judged as the home folder.
+        let home = Home::on("/private/var/folders/td/abc/T/test/home", Sys::Unix);
+        let p = Place::new("/private/var/folders/td/abc/T/test/home/code/shop", &home, "claude-code").unwrap();
+        assert_eq!(zone(&unorm("/private/var/folders/td/abc/T/test/home/notes.txt", None).unwrap(), &p), Zone::Other);
+        assert_eq!(zone(&unorm("/private/var/folders/td/abc/T/other.tmp", None).unwrap(), &p), Zone::Scratch);
     }
 
     #[test]
@@ -864,17 +1123,17 @@ mod tests {
         }
         // Without a known home folder nothing can be told apart, so there is no project at all.
         assert_eq!(too_broad(r"d:\work\api", &Home::default()), Some("home"));
-        assert_eq!(too_broad(r"d:\work\api", &Home::new(r"C:\")), Some("home"));
+        assert_eq!(too_broad(r"d:\work\api", &whome(r"C:\")), Some("home"));
         assert_eq!(Place::new(r"\\server\share\proj", &home(), "claude-code"), Err("unclear"));
         assert_eq!(Place::new(r"C:\Users\me", &home(), "claude-code"), Err("home"));
         assert_eq!(Place::new("~", &home(), "claude-code"), Err("home"));
         // The home folder written in other case is still the home folder.
-        let juergen = Home::new(r"C:\Users\Jürgen");
+        let juergen = whome(r"C:\Users\Jürgen");
         assert_eq!(Place::new(r"C:\Users\JÜRGEN", &juergen, "claude-code"), Err("home"));
         assert_eq!(Place::new(r"c:\users\jÜrgen\Documents", &juergen, "claude-code"), Err("personal"));
         let p = Place::new(r"C:\Users\JÜRGEN\code\shop", &juergen, "claude-code").unwrap();
-        assert_eq!(zone(&norm(r"C:\Users\Jürgen\Documents\taxes.pdf", None).unwrap(), &p), Zone::Personal);
-        assert_eq!(zone(&norm(r"C:\Users\jürgen\CODE\Shop\a.rs", None).unwrap(), &p), Zone::Project);
+        assert_eq!(zone(&wnorm(r"C:\Users\Jürgen\Documents\taxes.pdf", None).unwrap(), &p), Zone::Personal);
+        assert_eq!(zone(&wnorm(r"C:\Users\jürgen\CODE\Shop\a.rs", None).unwrap(), &p), Zone::Project);
 
         // Documents moved to another drive, or renamed: Windows says where it is.
         let moved = Home { personal: vec![r"d:\data\papers".into(), r"c:\users\me\onedrive\dokumentumok".into()], ..home() };
