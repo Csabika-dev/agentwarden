@@ -61,7 +61,7 @@ refused; the publish guard never lets through what another rule stops.
 1. **The project's remotes when the session started.** As a session starts, AgentWarden reads the
    repository's `.git/config` (for a worktree, the shared one its `.git` file points to). It reads the file
    itself; it never runs git, because a repository's settings can make git run programs. It reads only a
-   plain file on this PC (no link, nothing on a network drive, at most 256 KB), at most 8 folders above the
+   plain file on this PC (the file is no link, nothing is on a network drive, at most 256 KB), at most 8 folders above the
    session's folder, and never your home folder, a drive or Documents. If the file itself rewrites
    addresses or reads another file (`insteadOf`, `pushInsteadOf`, `include`, or an `sshCommand` that picks
    the host or goes through another computer), its remotes are not used either: every push asks.
