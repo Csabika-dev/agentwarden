@@ -134,7 +134,7 @@ function resultCard() {
 
 // ---------------------------------------------------------------- what AI tools have seen
 
-const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
+const cap = s => { const t = String(s || ''); return t.startsWith('npm') ? t : t.charAt(0).toUpperCase() + t.slice(1); };
 const PLACES = { file: 'a file', command: 'the output of a command', search: 'a search', web: 'a web page', mcp: 'the answer of a connected tool', tool: 'what a tool returned' };
 
 function sessionLine(p) {
