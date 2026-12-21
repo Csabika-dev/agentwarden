@@ -449,7 +449,8 @@ fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
 }
 
 /// `POST /api/guard/sessions/{key}/restore`. `items`: the changes to put back (one that
-/// was already put back is undone), or None for every change not put back yet.
+/// was already put back is undone), or None for every change not put back yet. Answers
+/// `{restored: changes, files: distinct files, skipped: [{n, why}]}`.
 pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, force: bool) -> Option<Value> {
     let (files, tool, cwd) = g.session(key, |s| (s.files.clone(), s.tool.clone(), s.cwd.clone()))?;
     let cfg = g.config();
@@ -489,5 +490,9 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
     app.record(Draft::new("guard", "guard.restore", "user").details(json!({
         "session": key, "tool_id": tool, "restored": done.len(), "skipped": skipped.len(), "paths": done.iter().take(20).collect::<Vec<_>>(), "force": force,
     })));
-    Some(json!({ "restored": done.len(), "skipped": skipped }))
+    // `restored` counts changes; `files` the files they belong to (one file can have several).
+    let mut files: Vec<String> = done.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+    files.sort();
+    files.dedup();
+    Some(json!({ "restored": done.len(), "files": files.len(), "skipped": skipped }))
 }
