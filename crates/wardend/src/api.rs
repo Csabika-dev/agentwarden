@@ -909,7 +909,8 @@ mod tests {
         for (m, p) in [(Method::PUT, "/api/guard/config"), (Method::POST, "/api/guard/pause"), (Method::POST, "/api/lockdown/end"), (Method::POST, "/api/lockdown/start"), (Method::PUT, "/api/review/config"), (Method::POST, "/api/sandboxes/a/pause/x"),
             (Method::POST, "/api/anomaly/profiles/a/normal"), (Method::DELETE, "/api/anomaly/profiles/a/normal/read:personal"), (Method::POST, "/api/anomaly/profiles/a/reset"),
             (Method::POST, "/api/sandboxes/a%2F..%2Fb/pause"), (Method::POST, "/api/sandboxes//pause"), (Method::DELETE, "/api/alerts"), (Method::PATCH, "/api/alerts"),
-            (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects")] {
+            (Method::POST, "/api/chain/scan"), (Method::POST, "/api/chain/ignore"), (Method::DELETE, "/api/chain/ignore/x"), (Method::PUT, "/api/chain/projects"),
+            (Method::PUT, "/api/decoy/guard")] {
             assert!(!analyzer_may(&m, p), "{m} {p}");
         }
         assert!([(Method::POST, "/api/memory/import"), (Method::POST, "/api/memory/abc/dismiss"), (Method::DELETE, "/api/memory/abc"), (Method::DELETE, "/api/memory")].iter().all(|(m, p)| !analyzer_may(m, p)), "security memory is changed only by the signed-in person");

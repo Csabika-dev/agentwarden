@@ -978,6 +978,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Ok(b) => b.to_bytes(),
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "request body too large"),
     };
+    // [decoy] a decoy key in the request, looked for before redaction could hide it
+    crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
     let mut model = String::new();
     let mut out_body = body.clone();
     let mut settlement: Option<Settlement> = None;
