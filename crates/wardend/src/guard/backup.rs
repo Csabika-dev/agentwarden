@@ -479,6 +479,53 @@ pub fn changes(g: &Guard, key: &str) -> Option<Vec<Value>> {
     )
 }
 
+/// Text files on the "Runs later" list are read up to this size.
+const MAX_LATER_TEXT: u64 = 1024 * 1024;
+/// Lines on the "Runs later" list of one session.
+const MAX_LATER: usize = 200;
+
+/// `GET /api/guard/sessions/{key}/runs-later`: the changed files that a program runs by
+/// itself later, or that change what an AI tool may do. What is new in them is worked out
+/// from the copy and the file as it is now (for one that was put back: as it was then).
+pub fn runs_later(g: &Guard, key: &str) -> Option<Value> {
+    use warden_core::runlater::{by_path, look};
+    let files = g.session(key, |s| s.files.clone())?;
+    let dir = g.session_dir(key).join("backup");
+    let own = |name: String| crate::fsafe::read_file(&dir.join(name), MAX_LATER_TEXT);
+    let mut items: Vec<Value> = vec![];
+    let mut more = 0usize;
+    for f in &files {
+        // The name first: only the few files that count are opened.
+        let path = f.path.to_string_lossy();
+        if by_path(&path).is_none() {
+            continue;
+        }
+        let Some(op) = shown(f) else { continue };
+        let old = if f.copy { own(format!("{}.bin", f.n)) } else { None };
+        let (there, new) = match (&f.restored, f.kept_present) {
+            (Some(_), Some(kept)) => (kept, if kept { own(format!("{}.now.bin", f.n)) } else { None }),
+            (Some(op), None) => (op != "delete", None),
+            (None, _) => (op != "delete", f.path.parent().and_then(Path::to_str).and_then(crate::fsafe::plain_dir).zip(f.path.file_name()).and_then(|(d, n)| crate::fsafe::read_file(&d.join(n), MAX_LATER_TEXT))),
+        };
+        let text = |there: bool, b: &Option<Vec<u8>>| -> Option<Option<String>> { there.then(|| b.as_ref().and_then(|b| String::from_utf8(b.clone()).ok())) };
+        let (old, new) = (text(f.existed, &old), text(there, &new));
+        let Some(later) = look(&path, crate::runlater::text(&old), crate::runlater::text(&new)) else { continue };
+        if items.len() >= MAX_LATER {
+            more += 1;
+            continue;
+        }
+        let mut v = crate::runlater::line(&later);
+        v["n"] = json!(f.n);
+        v["path"] = json!(f.path);
+        v["op"] = json!(op);
+        v["restored"] = json!(f.restored.is_some());
+        v["can_restore"] = json!(f.restored.is_none() && (!f.existed || f.copy));
+        v["why_not"] = json!(if f.existed && !f.copy { Some(f.why_not.clone().unwrap_or_else(|| "no copy was kept".into())) } else { None });
+        items.push(v);
+    }
+    Some(json!({ "items": items, "more": more }))
+}
+
 /// Copies `from` over `to` in one step (a temporary file next to it, then a rename).
 fn replace(from: &Path, to: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("the file could not be written: {e}");
