@@ -82,8 +82,8 @@ is_ours() {
   [ "$first" = "$MARKER_HEAD" ]
 }
 
-in_bin() { is_ours && cd -- "$BIN"; }
-in_data() { [ -n "$DATA" ] && [ -f "$DATA/secrets/wardend.lock" ] && cd -- "$DATA"; }
+in_bin() { is_ours && cd -- "$BIN" || return; }
+in_data() { [ -n "$DATA" ] && [ -f "$DATA/secrets/wardend.lock" ] && cd -- "$DATA" || return; }
 
 # setup.conf in the data folder says that setup made that folder, or found it empty: what is in
 # it under AgentWarden's names is AgentWarden's.
