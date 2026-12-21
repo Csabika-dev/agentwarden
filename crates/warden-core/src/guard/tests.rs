@@ -813,3 +813,19 @@ fn stopping_the_daemon_by_its_process_number_is_noticed() {
     assert_eq!(assess(&shell("Bash", "kill -9 4322"), &cfg("developer"), &c).rule, Rule::Allow);
     assert_eq!(assess(&shell("Bash", "kill -9 0"), &cfg("developer"), &ctx()).rule, Rule::Allow);
 }
+
+#[test]
+fn a_home_inside_a_system_temp_folder_is_still_the_persons_own() {
+    // Some containers and CI machines put the home under /tmp. The system temp folder rule
+    // must not make the person's own files there throwaway.
+    let c = Context { home: "/tmp/runner-home".into(), ..ctx() };
+    let pl = paths::Places::new(Some(std::path::Path::new("/tmp/runner-home/code/shop")), &cfg("casual"), &c);
+    assert!(!pl.temp("/tmp/runner-home/code/shop/new.txt"), "the project in the home is not scratch");
+    assert!(!pl.temp("/tmp/runner-home/.ssh/id_rsa"), "the home itself is not scratch");
+    assert!(pl.temp("/tmp/other/build.log"), "the rest of /tmp still is");
+    assert!(pl.temp("/var/tmp/x"));
+    // The usual Windows home is unchanged.
+    let pl = paths::Places::new(Some(std::path::Path::new(PROJECT)), &cfg("casual"), &ctx());
+    assert!(pl.temp("c:/users/me/appdata/local/temp/x.txt"));
+    assert!(pl.temp("c:/windows/temp/x.txt"));
+}
