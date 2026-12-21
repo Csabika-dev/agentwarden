@@ -7,7 +7,6 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
-use warden_core::guard::Category;
 // The kinds of work and the yes-or-no needs are the same fixed lists the fixed planner reads
 // a task with (`warden_core::taskplan`), so both answer in the same words.
 use warden_core::taskplan::{KINDS, NEEDS};
@@ -203,6 +202,7 @@ fn schema(sites: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warden_core::guard::Category;
 
     fn answer(changes: Value) -> Value {
         let mut a = json!({ "kind": "website", "programs": [], "sites": [] });
