@@ -55,7 +55,8 @@ pub enum Seen {
     Proxy,
     /// In what one of sandboxed Claude Code's tools returned.
     ToolResult,
-    /// In the arguments of a sandboxed agent's MCP tool call.
+    /// In the arguments of a sandboxed agent's MCP tool call (MCP servers run on Windows only in this build).
+    #[cfg_attr(not(windows), allow(dead_code))]
     McpArguments,
     /// Guard mode: an action named a decoy place or carried a value.
     GuardAction,
