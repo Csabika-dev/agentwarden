@@ -23,11 +23,21 @@ out from the command's text which files it names, before the command runs. Then 
 
 It covers `rm`, `rmdir`, `del`, `erase`, `rd`, `Remove-Item` (and its aliases), `find ... -delete`,
 `Get-ChildItem -Recurse | Remove-Item`, `xargs rm`, `robocopy /MIR` and the same commands inside `bash -c`,
-`powershell -Command`, `cmd /c` and after `cd`. Paths with quotes, spaces and wildcards are read the way
-Bash, PowerShell and cmd read them.
+`powershell -Command`, `cmd /c` and after `cd`, `pushd`, `Set-Location` and `Push-Location` (cmd's
+`cd /d` included). Paths with quotes, spaces, wildcards, brace lists and ranges (`{a,b}`, `{1..3}`),
+`~+`, PowerShell comma lists (`media,keep.txt`) and every short form of `-Recurse` (`-r`, `-re`) are read
+the way Bash, PowerShell and cmd read them.
+
+**A change of folder that can fail.** After `cd x;`, `cd x ||`, `Set-Location x;` or a new line, the
+delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden
+then counts and saves the targets in both folders, and the question says "up to" that many files. Only
+`cd x && ...` is taken as certain: what follows runs only once the folder was entered. `cd -`, `~-` and a
+folder in a variable are only known when the command runs, and are said so.
 
 Folders a command can rebuild (`node_modules`, `__pycache__`, `.next` and the like, and inside a project
-also `target`, `dist`, `build`) are not counted or saved, and the question says they are left out.
+also `target`, `dist`, `build`, `.gradle`) are not counted or saved, and the question says they are left
+out. Outside a project only names nobody keeps settings in count as rebuilt: `~/.gradle` (which holds
+`gradle.properties`) is counted and saved like any other folder.
 
 ### Git commands that throw work away
 
@@ -49,6 +59,7 @@ cannot keep the promise that Undo can put the files back:
 | A file larger than 20 MB | "N files are larger than 20 MB" |
 | A file that holds secrets (`.env`, keys, ...) | "N files hold secrets, which are never copied" |
 | A link or junction (what is behind it is not followed) | "N are links, which are not copied" |
+| A delete that may go on behind a link (`rm -rf link/`, `Remove-Item link -Recurse`) | "What lies behind it (in your home folder) may be deleted too; it is not counted or saved." |
 | A cloud file that is not on this PC | "N are kept in the cloud, not on this PC" |
 | A network share | "N are not on this PC's own disk" |
 | More than 2,000 files for one command | "it saves at most 2,000 files for one command" |
@@ -66,9 +77,12 @@ Strict ask about unknown recursive deletes; Casual does not).
 
 ## What it records
 
-Each check's record in **Activity** has a `deletes` part: files, bytes, place, how many are saved, whether
-Undo can put them all back, what cannot be saved and why, whether counting stopped, and how many targets
-were unclear. The first 20 copies of one delete are recorded one by one; the rest as one record:
+Each check's record in **Activity** has a `deletes` part: files, bytes, place, how many are saved,
+`can_undo`, what cannot be saved and why, whether counting stopped, how many targets were unclear, how
+many links it hits (and how many it may go through), and how many named targets were not there.
+`can_undo` is true only when every counted file is saved and nothing else is at stake: it is false when
+something cannot be saved, counting stopped, a target could not be worked out, a delete may go on behind a
+link, or a git command throws away work (work from before the session is never saved). The first 20 copies of one delete are recorded one by one; the rest as one record:
 "AgentWarden kept copies of 1,223 more files (305 MB) in "...\old" before Claude Code deleted them, so you
 can put them back." **Changes** lists every file, and those that cannot come back with the reason.
 
@@ -87,7 +101,8 @@ can put them back." **Changes** lists every file, and those that cannot come bac
 - **Undo puts files back as they were when the session first touched them**, the same as for every other
   change in Guard mode. It does not undo what git itself changed (branches, the index, the reflog).
 - **Links, junctions, secrets, cloud files and network shares are never copied**, and what is behind a
-  link is never looked at.
+  link is never looked at. Where a link leads is read from the link itself, to name the place on the
+  question; how many files are there is not known.
 - **Copies turned off** in Guard mode's settings: the count is still said, nothing is saved, and there is
   no extra question.
 - Like the rest of Guard mode, this helps a lot and is not a wall: an AI tool that works around its hooks
