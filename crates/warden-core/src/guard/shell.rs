@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::paths::{file_name, glob, is_absolute, Places};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig};
+use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -469,6 +470,8 @@ struct Flow {
     /// The files it lists (`ls`, `find`, `Get-ChildItem`), as patterns: what a command
     /// that takes its targets from the pipe will work on.
     lists: Vec<String>,
+    /// What it lists comes from every folder below (`find`, `Get-ChildItem -Recurse`).
+    lists_deep: bool,
     /// The files it writes its input to (`tee`, `Out-File`).
     saves: Vec<String>,
 }
@@ -673,6 +676,8 @@ pub(crate) struct Look<'a> {
     /// The paths come from a tool as data, not from a shell command.
     pub literal: bool,
     pub found: Found,
+    /// What the command before the pipe lists comes from every folder below.
+    pub listed_deep: bool,
 }
 
 impl Look<'_> {
@@ -751,6 +756,7 @@ impl Look<'_> {
         let Some(full) = self.norm(raw) else {
             return self.unknown_delete(recursive, raw);
         };
+        self.found.deletes.target(&full, recursive, raw);
         let pl = self.pl;
         // `Documents\*` empties Documents: judge the folder.
         let (p, all_inside) = match pl.wildcard_parent(&full) {
@@ -792,6 +798,7 @@ impl Look<'_> {
     /// A delete whose targets are only known when the command runs. With everything
     /// inside (`-r`) it could be a whole folder of the person's: not a small matter.
     fn unknown_delete(&mut self, recursive: bool, raw: &str) {
+        self.found.deletes.unclear(raw);
         self.hit(Category::Delete, if recursive { Medium } else { Low }, "delete files that are only known when the command runs", raw);
     }
 
@@ -938,9 +945,11 @@ impl Look<'_> {
         let mut piped_in = false;
         // What the command before the pipe lists.
         let mut listed: Vec<String> = vec![];
+        let mut listed_deep = false;
         let mut kills = false;
         for seg in &sp.segs {
             let rest: String = chars[seg.at.min(chars.len())..].iter().collect();
+            self.listed_deep = piped_in && listed_deep;
             let (flow, prog) = self.segment(seg, sh, depth, &rest, piped_in.then_some(listed.as_slice()), &mut downloads);
             kills |= KILLERS.contains(&prog.as_str());
             // A download saved with `>` or `| tee file` is a downloaded file like any other.
@@ -969,7 +978,9 @@ impl Look<'_> {
             }
             piped_in = seg.piped;
             listed = flow.lists;
+            listed_deep = flow.lists_deep;
         }
+        self.listed_deep = false;
         for inner in &sp.inner {
             self.commands(inner, sh, depth + 1);
         }
@@ -1170,9 +1181,19 @@ impl Look<'_> {
                 if ops.is_empty() && listed.is_empty() {
                     self.unknown_delete(recursive, &whole);
                 }
+                let from = self.found.deletes.targets.len();
                 for o in ops.iter().copied().chain(listed.iter().filter(|_| ops.is_empty()).map(String::as_str)) {
                     self.delete_path(o, recursive);
                 }
+                // What exactly goes, for the count and the copies (`crate::deletes`).
+                let del = matches!(p, "del" | "erase");
+                let deep = (del && has(&args, &["/s"])) || (ops.is_empty() && self.listed_deep);
+                let picks = matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-exclude", "-filter"]);
+                self.found.deletes.mark_since(from, |t| {
+                    t.deep |= deep;
+                    t.contents |= del;
+                    t.at_most |= picks;
+                });
                 used = ops.clone();
             }
             "ls" | "dir" | "gci" | "get-childitem" => {
@@ -1180,8 +1201,10 @@ impl Look<'_> {
                 let here = ["."];
                 let roots = if ops.is_empty() { &here[..] } else { &ops[..] };
                 flow.lists = roots.iter().map(|o| if file_name(&o.replace('\\', "/")).contains(['*', '?']) { o.to_string() } else { format!("{}/{pattern}", o.trim_end_matches(['/', '\\'])) }).collect();
+                flow.lists_deep = p != "ls" && has(&args, &["-recurse", "-r", "/s"]);
             }
             "find" if sh == Sh::Bash => {
+                let from = self.found.deletes.targets.len();
                 let roots: Vec<&str> = args.iter().take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!")).map(String::as_str).collect();
                 let pattern = value_of(&args, &["-name", "-iname"]).unwrap_or("*");
                 let targets: Vec<String> = if roots.is_empty() { vec![format!("./{pattern}")] } else { roots.iter().map(|r| format!("{}/{pattern}", r.trim_end_matches('/'))).collect() };
@@ -1194,6 +1217,14 @@ impl Look<'_> {
                     self.segment(&s, sh, depth + 1, "", None, downloads);
                 }
                 flow.lists = targets;
+                flow.lists_deep = true;
+                // `find` looks in every folder below; tests besides the name pick among the matches.
+                let picks = l_args.iter().any(|a| matches!(a.as_str(), "-mtime" | "-mmin" | "-atime" | "-amin" | "-ctime" | "-cmin" | "-newer" | "-size" | "-maxdepth" | "-mindepth" | "-path" | "-ipath" | "-regex" | "-iregex" | "-not" | "!" | "-o" | "-or" | "-user" | "-group" | "-perm" | "-empty" | "-links"))
+                    || l_args.windows(2).any(|w| w[0] == "-type" && w[1] != "f");
+                self.found.deletes.mark_since(from, |t| {
+                    t.deep = true;
+                    t.at_most |= picks;
+                });
                 scan = false;
             }
             "git" => self.git(&args, &l_args),
@@ -1208,7 +1239,10 @@ impl Look<'_> {
                     } else if !remote(dest) {
                         self.write_path(dest);
                         if has(&args, &["/mir", "/purge", "--delete", "--delete-after", "--delete-before"]) {
+                            let from = self.found.deletes.targets.len();
                             self.delete_path(&format!("{}/*", dest.trim_end_matches(['/', '\\'])), true);
+                            // Only what the source does not have goes: at most all of it.
+                            self.found.deletes.mark_since(from, |t| t.at_most = true);
                         }
                     }
                     used.push(dest);
@@ -1422,13 +1456,38 @@ impl Look<'_> {
             }
         }
         let whole = format!("git {}", args.join(" "));
+        // Where git runs, for saving what it throws away (`crate::deletes`).
+        let at = args.iter().take_while(|a| !rest.first().is_some_and(|r| a.eq_ignore_ascii_case(r))).position(|a| a == "-C").and_then(|k| args.get(k + 1)).map(String::as_str);
+        let folder = self.norm(at.unwrap_or("."));
+        let inside = |p: &str| match at {
+            Some(dir) if !is_absolute(&p.replace('\\', "/")) && !p.starts_with('~') => format!("{}/{p}", dir.trim_end_matches(['/', '\\'])),
+            _ => p.to_string(),
+        };
+        let discard = |kind: Discard, paths: Vec<&str>, look: &mut Self| {
+            let paths: Vec<String> = paths.iter().filter_map(|p| look.norm(&inside(p))).collect();
+            if folder.as_deref().is_some_and(is_absolute) {
+                look.found.deletes.git.push(GitDiscard { kind, folder: folder.clone(), paths });
+            } else {
+                look.found.deletes.unclear(&whole);
+            }
+        };
         // `rest` is lower case; where the case of a flag matters it is looked for in `args`.
         let flag = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.contains(short)));
         // Work that was never committed cannot be copied first and does not come back.
         let all = "throw away every change in the project that is not committed";
         match rest.first().map(String::as_str).unwrap_or("") {
-            "clean" if flag('f', "--force") && !flag('n', "--dry-run") => self.hit(Category::Delete, Medium, "delete the files in the project that git does not track", &whole),
-            "reset" if rest.iter().any(|a| a == "--hard") => self.hit(Category::Delete, Medium, all, &whole),
+            "clean" if flag('f', "--force") && !flag('n', "--dry-run") => {
+                let named: Vec<&str> = match args.iter().position(|a| a == "--") {
+                    Some(k) => args[k + 1..].iter().map(String::as_str).collect(),
+                    None => args.iter().skip_while(|a| !a.eq_ignore_ascii_case("clean")).skip(1).filter(|a| !a.starts_with('-')).map(String::as_str).collect(),
+                };
+                discard(Discard::Clean, named, self);
+                self.hit(Category::Delete, Medium, "delete the files in the project that git does not track", &whole)
+            }
+            "reset" if rest.iter().any(|a| a == "--hard") => {
+                discard(Discard::Reset, vec![], self);
+                self.hit(Category::Delete, Medium, all, &whole)
+            }
             "checkout" | "restore" => {
                 // "git checkout -- file", "git checkout .", "git restore file": back to the last commit.
                 let files: Vec<&str> = match rest.iter().position(|a| a == "--") {
@@ -1437,10 +1496,21 @@ impl Look<'_> {
                     None => rest[1..].iter().filter(|a| *a == ".").map(String::as_str).collect(),
                 };
                 let only_staged = args.iter().any(|a| a == "-S" || a == "--staged") && !args.iter().any(|a| a == "-W" || a == "--worktree");
+                // The same files in the case they were written in.
+                let named: Vec<&str> = args.iter().filter(|a| files.iter().any(|f| a.eq_ignore_ascii_case(f))).map(String::as_str).collect();
                 if only_staged {
-                } else if files.iter().any(|f| matches!(*f, "." | ":/" | "*")) {
+                } else if files.iter().any(|f| matches!(*f, ":/" | "*")) {
+                    discard(Discard::Reset, vec![], self);
+                    self.hit(Category::Delete, Medium, all, &whole);
+                } else if files.iter().any(|f| *f == ".") {
+                    discard(Discard::Checkout, named, self);
                     self.hit(Category::Delete, Medium, all, &whole);
                 } else if !files.is_empty() || flag('f', "--force") {
+                    if files.is_empty() {
+                        discard(Discard::Reset, vec![], self);
+                    } else {
+                        discard(Discard::Checkout, named, self);
+                    }
                     self.hit(Category::Delete, Low, "throw away changes to files that are not committed", &whole);
                 }
             }

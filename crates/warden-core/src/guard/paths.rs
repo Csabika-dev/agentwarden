@@ -119,6 +119,11 @@ const JUNK_DIRS: &[&str] = &[
     "node_modules", "target", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
     "coverage", ".coverage", ".turbo", ".parcel-cache", ".gradle", "tmp", "temp", ".tmp", ".venv", "venv", "obj", ".angular", ".vite", "htmlcov", ".nyc_output",
 ];
+/// Whether a folder of this name (lower case) is one a command rebuilds.
+pub(crate) fn is_junk_dir_name(name: &str) -> bool {
+    JUNK_DIRS.contains(&name)
+}
+
 const JUNK_EXT: &[&str] = &["log", "tmp", "pyc", "pyo", "bak", "orig", "rej", "swp", "o", "obj", "class", "lock", "pid", "map", "tsbuildinfo"];
 
 /// Folders under the home folder that an AI tool keeps its own notes in.
