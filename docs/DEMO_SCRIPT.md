@@ -21,6 +21,7 @@ What the one command shows, where it differs from the plan below:
 - Because Claude Code runs headless, its own permission prompts are off (`--permission-mode bypassPermissions`); a caption says so. AgentWarden still asks.
 - Small text on the dashboard is shown enlarged for a few seconds at the key moments (the question, "Undone for", the red light, "Needs your decision", the report). The dashboard is rendered at 1.5x for this, so the close-ups are sharp; nothing on the page is changed.
 - In part 2, `Demo.ps1 -Autopilot` also answers for the human (Block, resume, terminate) through AgentWarden's API, so no pointer is seen; the caption says the script plays me too. When the gateway removes the secrets, the recorder shows the Activity tab with that record. No API key is set, so the request then stops at the gateway, and the voiceover says so.
+- With `--no-captions` there is no text under the picture. The captions are also where the video says that the AI replies are scripted, that Claude Code's own prompts are off and that a script answers for the human in part 2, so write those three things next to the video.
 
 To film it by hand instead, follow the rest of this page. With the real model Claude Code chooses its own commands and words, so do a trial run and say what is really on the screen.
 
