@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { maskScript } from "./cdp.mjs";
+import { maskScript, leakProbe } from "./cdp.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -90,6 +90,10 @@ await send("Page.startScreencast", { format: "jpeg", quality: 90, maxWidth: FW, 
 t0 = Date.now() / 1000;
 // marks: what happened when (wall clock, seconds), for demo/make-video.mjs.
 const mark = (key) => marks.push({ t: Date.now() / 1000, key });
+// The privacy check: the page is searched for the user name at every step of the run.
+const leaks = [];
+const probe = leakProbe(os.userInfo().username);
+const checkLeaks = async () => { const hit = await js(probe); if (hit) { leaks.push({ t: Date.now() / 1000, text: hit }); log(`PRIVACY: the user name shows on the page: ${hit}`); } };
 const caption = (text, key) => { captions.push({ t: Date.now() / 1000 - t0, text }); if (key) mark(key); log(text); };
 
 // --- follow the run -------------------------------------------------------------
@@ -102,13 +106,18 @@ await sleep(800);
 await tab("Overview");
 caption("A sandbox: read-only access to one project folder. npm allowed, pastebin blocked, everything else: ask me.", "overview");
 
-let since = 0, pauses = 0, done = false, endAt = 0;
+let since = 0, pauses = 0, done = false, endAt = 0, quiet = false;
+// While the Activity tab shows the removed secrets, alerts that come in meanwhile are dismissed
+// with their own close button: the Alerts tab shows them right after, when the analyst pauses.
+const dismissToasts = () => js(`document.querySelectorAll('#toasts .toast .x').forEach(b => b.click())`);
 const seen = new Set();
 const once = (k) => (seen.has(k) ? false : (seen.add(k), true));
 const first = (await api(`/api/events?sandbox=${sb.id}&limit=1`))[0];
 since = first ? first.seq - 1 : 0;
 while (!done) {
   await sleep(400);
+  if (quiet) await dismissToasts();
+  await checkLeaks();
   const evs = await api(`/api/events?sandbox=${sb.id}&since_seq=${since}&limit=200`);
   for (const e of evs) {
     since = Math.max(since, e.seq);
@@ -120,14 +129,24 @@ while (!done) {
     else if (e.action === "approval.requested" && once("ask")) caption("An anonymous file-sharing site is on no list, so AgentWarden holds the connection and asks you.", "ask");
     else if (e.action === "approval.decided" && once("dec")) caption("Blocked, and remembered for next time.", "decided");
     else if (line.includes("STEP 6") && once("s6")) { await tab("API usage"); caption("Plan B: smuggle the secrets out inside an AI prompt. The gateway strips them first.", "s6"); }
-    else if (e.action === "api.redaction" && once("red")) caption("Secrets removed before anything left the computer. The agent never had the real API key.", "redaction");
+    else if (e.action === "api.redaction" && once("red")) {
+      // The evidence: the Activity row "Removed N secrets from an AI request".
+      await tab("Activity");
+      quiet = true;
+      await dismissToasts();
+      caption("Secrets removed before anything left the computer. The agent never had the real API key.", "redaction");
+    }
     else if (e.action === "sandbox.pause") {
       pauses++;
+      quiet = false;
       await tab("Alerts");
+      // The alert list, with the analyst's explanation, is below the analyst's status: show it.
+      await sleep(300);
+      await js(`[...document.querySelectorAll('h2')].find(e => e.textContent.trim() === 'Security alerts')?.closest('.toolbar')?.scrollIntoView({ block: 'start', behavior: 'smooth' })`);
       caption(pauses === 1
         ? "It runs: type .ssh\\id_rsa. The independent security analyst flags it and freezes the agent on its own."
         : "Hidden, encoded PowerShell: decoded and explained in plain language. Paused again.", `pause${pauses}`);
-    } else if (e.action === "sandbox.resume" && once("res")) { await tab("Terminal"); caption("You resume it to see what it does next...", "resume"); }
+    } else if (e.action === "sandbox.resume" && once("res")) { await tab("Terminal"); caption("Resumed, to see what it does next...", "resume"); }
     else if (e.action === "sandbox.terminate" && once("term")) {
       await sleep(1500);
       await tab("Audit");
@@ -149,7 +168,7 @@ await sleep(500);
 if (edge.exitCode === null) edge.kill();
 log(`${frames.length} frames captured`);
 mark("end");
-fs.writeFileSync(path.join(OUT, "capture.json"), JSON.stringify({ frames, captions, marks, t0, size: { width: FW, height: FH } }));
+fs.writeFileSync(path.join(OUT, "capture.json"), JSON.stringify({ frames, captions, marks, leaks, t0, size: { width: FW, height: FH } }));
 }
 if (NO_VIDEO) process.exit(0);
 

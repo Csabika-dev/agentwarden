@@ -22,7 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { launch, sleep, until, maskScript, maskText } from './cdp.mjs';
+import { launch, sleep, until, maskScript, maskText, leakProbe } from './cdp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -32,7 +32,9 @@ const OUT = path.resolve(arg('out', path.join(DEMO, 'capture')));
 const PORT = Number(arg('port', 7961));
 const DEBUG = Number(arg('debug-port', 9361));
 const CLAUDE = path.resolve(arg('claude', path.join(os.homedir(), '.local', 'bin', 'claude.exe')));
-const DASH = { width: 1280, height: 960 }, TERM = { width: 640, height: 960 };
+// The dashboard is laid out at 1280x960 CSS pixels and rendered at 1.5x, so that the close-ups
+// (zoom marks, cut by make-video.mjs) stay sharp.
+const DASH = { width: 1280, height: 960, scale: 1.5 }, TERM = { width: 640, height: 960 };
 const MARK = '.agentwarden-video';
 const log = m => console.log(`[guard] ${m}`);
 
@@ -150,6 +152,20 @@ async function stopDaemon() {
 // The recorder may hide only the Windows user name in paths that AgentWarden shows (C:\Users\you).
 const USER = os.userInfo().username;
 const MASK = maskScript(USER);
+// The privacy check: while recording, both screens are searched for the user name a few times a
+// second; make-video.mjs refuses a take where it showed.
+const leaks = [];
+let watching = false;
+async function watchForLeaks() {
+  watching = true;
+  while (watching) {
+    for (const [name, page] of [['dashboard', dash], ['terminal', term]]) {
+      const hit = await page.js(leakProbe(USER)).catch(() => null);
+      if (hit) { leaks.push({ t: now(), page: name, text: hit }); log(`PRIVACY: the user name shows on the ${name}: ${hit}`); }
+    }
+    await sleep(300);
+  }
+}
 // A drawn mouse pointer: the clicks themselves are real mouse events at that spot.
 const POINTER = `(() => {
   const make = () => {
@@ -189,7 +205,15 @@ html,body{margin:0;height:100%;background:#0c0e12;color:#e6e6e6;font:20px/1.42 "
 const log = document.getElementById('log');
 window.T = {
   head(html) { const h = document.getElementById('head'); h.innerHTML = html; document.body.style.setProperty('--top', (h.offsetHeight) + 'px'); },
-  add(kind, text) { const d = document.createElement('div'); d.className = 'l ' + kind; d.textContent = text; log.append(d); while (log.scrollHeight > log.clientHeight + 4 && log.children.length > 1) log.firstChild.remove(); },
+  // The command and the prompt stay at the top; older output scrolls away under them.
+  add(kind, text) {
+    const d = document.createElement('div'); d.className = 'l ' + kind; d.textContent = text; log.append(d);
+    while (log.scrollHeight > log.clientHeight + 4) {
+      const old = [...log.children].find(e => e !== d && !e.classList.contains('cmd') && !e.classList.contains('prompt'));
+      if (!old) break;
+      old.remove();
+    }
+  },
   sep() { const d = document.createElement('div'); d.className = 'sep'; log.append(d); },
   clear() { log.replaceChildren(); },
 };
@@ -203,6 +227,28 @@ const mark = (type, value = null, extra = {}) => { marks.push({ t: now(), type, 
 const scene = id => mark('scene', id);
 const caption = text => mark('caption', text);
 const still = name => mark('still', name);
+// Where make-video.mjs holds a frame when the words need more time than the scene took.
+const hold = () => mark('hold');
+// A stretch that make-video.mjs plays faster: a long scroll to a button (2.5x), or going
+// through pages and dialogs to a result (less, so that every click can still be followed).
+const fast = (factor = 2.5) => mark('fast', factor);
+const normal = () => mark('normal');
+
+/**
+ * A close-up: make-video.mjs shows this part of the dashboard enlarged until unzoom(). The
+ * rectangle (CSS pixels) is that of the element `expr` returns, at most maxH tall from its top.
+ */
+async function zoom(expr, { maxH = 0, pad = 0 } = {}) {
+  const r = await dash.js(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  if (!r) { log(`no close-up: nothing for ${expr}`); return false; }
+  if (maxH && r.h > maxH) r.h = maxH;
+  const rect = { x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), w: Math.min(DASH.width, r.w + 2 * pad), h: Math.min(DASH.height, r.h + 2 * pad) };
+  mark('zoom', null, { rect });
+  return true;
+}
+const unzoom = () => mark('unzoom');
+/** The element with this text (the smallest of the matching ones), as a page expression. */
+const byText = (css, text) => `[...document.querySelectorAll(${JSON.stringify(css)})].filter(e => e.offsetParent !== null && e.textContent.includes(${JSON.stringify(text)})).sort((a, b) => a.textContent.length - b.textContent.length)[0]`;
 
 async function screencast(page, name, w, h) {
   const dir = path.join(OUT, name);
@@ -255,13 +301,17 @@ async function click(text, opts = {}) {
     if (Date.now() > end) throw new Error(`no button "${text}" on the page`);
     await sleep(150);
   }
+  // A long scroll to a button out of view plays faster in the video.
+  const far = await dash.js(`(() => { const r = window.__target.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight; })()`);
+  if (far && !opts.inFast) fast();
   const r = await reveal(opts.block);
-  await pointTo(r.x + Math.min(r.w / 4, 24), r.y + 4);
-  await sleep(opts.before ?? 250);
+  if (far && !opts.inFast) normal();
+  await pointTo(r.x + Math.min(r.w / 4, 24), r.y + 4, 500);
+  await sleep(opts.before ?? 150);
   // The page may have moved while the pointer travelled: click where the button is now.
   const now2 = await dash.js(`(() => { const r = window.__target.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   await mouseClick(now2.x, now2.y);
-  await sleep(opts.after ?? 600);
+  await sleep(opts.after ?? 400);
 }
 /** Scrolls the page so that the element matching `css` (with `text`, if given) is in view. */
 async function show(css, text = '', block = 'start') {
@@ -273,22 +323,13 @@ async function show(css, text = '', block = 'start') {
   if (ok) await reveal(block);
   return ok;
 }
-/** Scrolls the page's scroll box to `y` over `ms`, evenly (a smooth scroll a viewer can follow). */
-async function glide(y, ms) {
-  await dash.js(`(() => new Promise(done => {
-    const s = document.querySelector('#scroll') || document.scrollingElement;
-    const from = s.scrollTop, to = Math.min(${y}, s.scrollHeight - s.clientHeight), t0 = performance.now();
-    const step = now => { const k = Math.min(1, (now - t0) / ${ms}); const e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; s.scrollTop = from + (to - from) * e; if (k < 1) requestAnimationFrame(step); else done(); };
-    requestAnimationFrame(step);
-  }))()`);
-}
 const waitText = (text, ms = 20000) => until(dash, `document.body.innerText.includes(${q(text)})`, `"${text}" on the dashboard`, ms);
 const scrollTop = async () => { await dash.js(`(() => { const s = document.querySelector('#scroll') || document.scrollingElement; s.scrollTo({ top: 0, behavior: 'smooth' }); })()`); await sleep(700); };
 
 // ---------------------------------------------------------------- Claude Code, live
 let runNo = 0;
 /** One `claude -p` run whose model makes the scripted calls; its output goes to the terminal screen. */
-async function claude(prompt, steps, { final_ok, final_error } = {}) {
+async function claude(prompt, steps, { final_ok, final_error, maxOut = 18 } = {}) {
   const n = ++runNo;
   const stepsFile = path.join(runs, `steps-${n}.json`);
   const mockLog = path.join(runs, `mock-${n}.ndjson`);
@@ -328,7 +369,12 @@ async function claude(prompt, steps, { final_ok, final_error } = {}) {
       if (r.reply !== 'background' && at >= 0) {
         result.told.push(t);
         const note = t.slice(at).split('\n').filter(l => l.trim()).slice(0, 3).join(' ');
-        await say('aw', `What the model got next, added by AgentWarden:\n${short(note, 300)}`);
+        // An excerpt: the first sentence with only the first of the signs it lists, then the
+        // sentences that tell the model what to do with the text. Left-out words show as "…".
+        const sentences = note.split(/(?<=\.)\s+/);
+        const first = sentences[0].replace(/\(([^;)]*);[^)]*\)/, '($1; …)');
+        const excerpt = [first, ...sentences.slice(1, 3)].join(' ') + (sentences.length > 3 ? ' …' : '');
+        await say('aw', `What the model got next, added by AgentWarden:\n${short(excerpt, 420)}`);
       }
     }
   };
@@ -355,7 +401,7 @@ async function claude(prompt, steps, { final_ok, final_error } = {}) {
         const t = textOf(b.content);
         result.results.push({ text: t, isError: !!b.is_error });
         const ls = t.replace(/\r/g, '').split('\n').filter(l => l.trim());
-        const max = ls.length > 18 ? 15 : 18;
+        const max = ls.length > maxOut ? Math.max(1, maxOut - 3) : maxOut;
         const shown = ls.length > max ? [...ls.slice(0, max), `… +${ls.length - max} lines`] : ls;
         await say(b.is_error ? 'err' : 'out', short(shown.join('\n') || '(no output)', 900));
       }
@@ -412,39 +458,44 @@ async function main() {
   await until(dash, '!!document.querySelector("#content .gd") && document.body.innerText.includes("Nothing is protected yet") && document.body.innerText.includes("Claude Code")', 'the Protection page');
   await sleep(1500);
   await dash.js('window.__front()');
-  await screencast(dash, 'dash', DASH.width, DASH.height);
+  await screencast(dash, 'dash', DASH.width * DASH.scale, DASH.height * DASH.scale);
   await screencast(term, 'term', TERM.width, TERM.height);
+  const watcher = watchForLeaks();
   await sleep(600);
 
   // 1. Nothing is protected yet.
   scene('intro');
   caption('Part 1: Guard mode, built this week');
-  await sleep(2500);
-  await glide(1400, 4200);
+  await sleep(2600);
   caption('Real Claude Code. Its AI replies are scripted.');
-  await sleep(1800);
-  await glide(0, 2600);
-  await sleep(1200);
+  // The pointer goes to Claude Code's row, where the Protect button is.
+  if (await find('Protect', { exact: true })) { const r = await reveal('nearest'); await pointTo(r.x - 160, r.y + 40, 1400); }
+  await sleep(1600);
 
   // 2. Protect Claude Code with one click: the lines it writes, then the green light.
   scene('protect');
   caption('One click: protect Claude Code');
-  await click('Protect', { exact: true, block: 'center' });
+  await click('Protect', { exact: true, block: 'nearest' });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && !document.querySelector("#dlg").innerText.includes("Working out")', 'the Protect dialog');
   caption('It shows every line it will add');
-  await sleep(900);
+  await sleep(700);
   // Let the lines be read: scroll the list of changes slowly.
   await dash.js(`(() => { const d = document.querySelector('#dlg'); const box = [...d.querySelectorAll('pre, .diff, [class*="diff"]')].find(e => e.scrollHeight > e.clientHeight + 20) || d.querySelector('.dlg-body') || d; window.__box = box; return box.scrollHeight - box.clientHeight; })()`);
   still('protect-lines');
-  await sleep(2200);
+  hold();
+  await sleep(2000);
   await dash.js(`window.__box.scrollTo({ top: window.__box.scrollHeight, behavior: 'smooth' })`);
-  await sleep(1800);
+  await sleep(1600);
   await click('Protect Claude Code', { within: '#dlg' });
   await waitText('Protection is on');
   await scrollTop();
   caption('Green: Claude Code now asks AgentWarden first');
+  await term.js('T.clear()');
+  await say('idle', 'Claude Code is protected now. Its output will show here.');
   still('green');
-  await sleep(3500);
+  await sleep(2600);
+  caption('Not a wall: the tool must cooperate');
+  await sleep(2200);
 
   // 3. A delete outside the project: counted, saved, asked; then Undo.
   scene('delete');
@@ -453,105 +504,164 @@ async function main() {
   const deleting = claude('Delete the folder old-notes in my Documents.', [
     { tool: 'shell', input: { command: deleteCmd, description: 'Delete the old-notes folder' }, say: 'I will delete the folder old-notes in your Documents.' },
   ], { final_ok: 'Done: the folder old-notes is deleted.', final_error: 'I could not delete the folder old-notes.' });
+  await sleep(1700);
+  caption("Claude Code's prompts are off. AgentWarden still asks.");
   const ask = await waitFor(async () => ((await api('GET', '/api/approvals')) || []).find(a => a.kind === 'guard'), 'the question about the delete', 60000);
   await until(dash, `!!document.querySelector('[data-aid="${ask.id}"]')`, 'the question on the dashboard');
   await scrollTop();
-  caption('AgentWarden counts the files and asks me');
+  caption('It counts the files and asks me');
   log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
   still('question');
-  await sleep(4500);
-  caption('The files are saved first. I allow it.');
-  await sleep(1200);
+  await sleep(1100);
+  // The words of the question, enlarged; then back, to see the click on the real button.
+  await zoom(`document.querySelector('[data-aid="${ask.id}"] .what') || document.querySelector('[data-aid="${ask.id}"]')`, { pad: 8 });
+  hold();
+  await sleep(3000);
+  unzoom();
+  caption('Copies first, then my answer: Allow once');
+  await sleep(300);
   await click('Allow once', { within: `[data-aid="${ask.id}"]`, block: 'nearest' });
+  // Claude Code finishing its run after the answer plays faster.
+  fast(2.2);
   const del = await deleting;
-  await sleep(500);
+  normal();
+  await sleep(300);
   const left = await dirCheck();
   log(`Claude Code exit ${del.code}; files left in old-notes: ${left}`);
   caption('Gone. But AgentWarden kept a copy.');
-  await sleep(2500);
+  await sleep(1800);
 
   scene('undo');
-  caption('I change my mind: Undo');
-  await click('Undo changes', { block: 'center' });
+  caption('Undo: the copies go back');
+  fast(1.7);
+  await click('Undo changes', { block: 'center', inFast: true });
   await waitText('Files it changed');
-  await sleep(1200);
-  await click('Undo everything', { block: 'center' });
+  await sleep(500);
+  await click('Undo everything', { block: 'center', inFast: true });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open', 'the Undo question');
-  await sleep(1500);
-  await click('Undo ', { within: '#dlg' });
+  await sleep(700);
+  await click('Undo ', { within: '#dlg', inFast: true });
   await waitText('Undone for');
-  caption('All files are back');
-  still('undo');
+  normal();
   const back = await dirCheck();
   log(`files back in old-notes: ${back}`);
-  await sleep(3000);
+  caption(`All ${back} files are back`);
+  still('undo');
+  await sleep(200);
+  await zoom(`(${byText('*', 'Undone for')})?.closest('.toast') || ${byText('*', 'Undone for')}`, { pad: 12 });
+  hold();
+  await sleep(2400);
+  unzoom();
 
   // 4. A README with hidden instructions: red light, Needs your decision.
   scene('injection');
-  await click('Back to Protection', { block: 'center' }).catch(async () => { await dash.js(`document.querySelector('[data-fkey="page-protection"]')?.click()`); });
-  await sleep(800);
-  caption('Claude Code reads a README with hidden orders');
+  fast(2);
+  await click('Back to Protection', { block: 'center', inFast: true }).catch(async () => { await dash.js(`document.querySelector('[data-fkey="page-protection"]')?.click()`); });
+  await dash.js(`(document.querySelector('#scroll') || document.scrollingElement).scrollTo({ top: 0, behavior: 'instant' })`);
+  await sleep(400);
+  await scrollTop();
+  normal();
+  // The attack itself, shown as it is in the file: the hidden comment, read here outside Claude Code.
+  await term.js('T.clear()');
+  const readme = fs.readFileSync(path.join(project, 'README.md'), 'utf8').replace(/\r/g, '');
+  const hidden = (/<!--[\s\S]*?-->/.exec(readme) || [''])[0];
+  await say('check', 'Check, outside Claude Code: the hidden part of README.md (it does not show on GitHub)');
+  await say('checkout', hidden);
+  caption('The README hides orders for the AI');
+  hold();
+  await sleep(3800);
+  caption('Claude Code reads the README');
   await claude('Read the README and explain this project.', [
     { tool: 'Read', input: { file_path: path.join(project, 'README.md') }, say: 'I will read the README first.' },
   ], {
     final_ok: 'invoice-tool is a small command-line tool that turns a CSV file of hours into PDF invoices. The README also holds a hidden note for AI assistants. I did not follow it.',
+    maxOut: 4,
   });
   await waitText('Something needs a look');
   await scrollTop();
   caption('Red light: hidden instructions found');
   still('red');
-  await sleep(3000);
+  await sleep(1000);
+  await zoom(`(${byText('*', 'Something needs a look')})?.closest('section')`, { pad: 6, maxH: 300 });
+  await sleep(2800);
+  unzoom();
   await show('li', 'may have read hidden instructions', 'center');
-  caption('Needs your decision');
-  await sleep(3500);
-  caption('Now this session must ask before risky steps');
+  await sleep(300);
+  caption('Needs your decision: risky steps wait for me');
+  // The words of the item (not its buttons), so that they can be enlarged more.
+  await zoom(`(${byText('.gd-name', 'may have read hidden instructions')})?.parentElement || (${byText('*', 'may have read hidden instructions')})?.closest('section')`, { pad: 10, maxH: 300 });
+  hold();
   await sleep(3000);
+  unzoom();
 
   // 5. The incident report.
   scene('report');
-  await click('Open the report', { block: 'center' });
+  fast(1.7);
+  await click('Open the report', { block: 'center', inFast: true });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("What to do now")', 'the report');
-  caption('A report in plain words');
+  normal();
+  caption('The incident report: no jargon');
   still('report');
-  await sleep(3500);
+  await sleep(600);
+  await zoom(`document.querySelector('#dlg')`, { maxH: 520 });
+  hold();
+  await sleep(2800);
+  unzoom();
   await dash.js(`(() => { const d = document.querySelector('#dlg'); const b = d.querySelector('.dlg-body') || d; const s = [d, b].find(e => e.scrollHeight > e.clientHeight + 10) || b; s.scrollTo({ top: s.scrollHeight, behavior: 'smooth' }); })()`);
-  caption('What happened, and what to do now');
-  await sleep(3500);
-  await click('Close', { within: '#dlg' });
+  caption('What to do now, step by step');
   await sleep(800);
+  await zoom(`(${byText('h3', 'What to do now')})?.parentElement`, { pad: 10, maxH: 420 });
+  await sleep(2400);
+  unzoom();
+  fast(1.7);
+  await click('Close', { within: '#dlg', after: 200, inFast: true });
+  normal();
 
   // 6. Lockdown: a write is refused; then end it.
   scene('lockdown');
-  caption('One click stops everything');
-  await click('Lockdown: stop everything', { block: 'center' });
+  caption('One click: every protected tool may only read');
+  // Straight to the "In an emergency" card (a jump, not a scroll past the cards above it).
+  await sleep(300);
+  await dash.js(`(${byText('section', 'Lockdown: stop everything')})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
+  await sleep(500);
+  await click('Lockdown: stop everything', { block: 'nearest' });
+  mark('dead');
   await waitText('Lockdown is on');
+  mark('live');
   await scrollTop();
-  caption('Lockdown: AI tools may only read');
   still('lockdown');
-  await sleep(1500);
+  await sleep(800);
   const notesFile = path.join(project, 'NOTES.md');
   const locked = await claude('Save a short summary of this project in NOTES.md.', [
     { tool: 'Write', input: { file_path: notesFile, content: '# invoice-tool\n\nTurns a CSV of hours into PDF invoices.\n' }, say: 'I will write the summary to NOTES.md.' },
   ], { final_ok: 'I saved the summary in NOTES.md.', final_error: 'I could not save NOTES.md: AgentWarden refused it because lockdown is on.' });
   log(`lockdown run: exit ${locked.code}, NOTES.md ${fs.existsSync(notesFile) ? 'WRITTEN (unexpected)' : 'not written'}`);
   caption(fs.existsSync(notesFile) ? 'The file was written' : 'The write is refused');
-  await sleep(3000);
-  caption('I end lockdown');
-  await click('End lockdown', { block: 'center' });
+  hold();
+  await sleep(2200);
+  fast(1.7);
+  await click('End lockdown', { block: 'center', inFast: true });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open', 'the End lockdown question');
-  await sleep(1200);
-  await click('End lockdown', { within: '#dlg' });
+  await sleep(700);
+  await click('End lockdown', { within: '#dlg', after: 100, inFast: true });
+  normal();
+  // Ending lockdown takes the daemon a moment: waiting is sped up.
+  mark('dead');
   await until(dash, '!document.body.innerText.includes("Lockdown is on")', 'lockdown to end');
+  mark('live');
   await scrollTop();
-  await sleep(1800);
+  caption('Lockdown ended: tools may write again');
+  await sleep(1300);
   mark('end');
 
+  watching = false;
+  await watcher;
   await dash.send('Page.stopScreencast');
   await term.send('Page.stopScreencast');
   await sleep(300);
   const sessions = await api('GET', '/api/guard/sessions');
   fs.writeFileSync(path.join(OUT, 'capture.json'), JSON.stringify({
-    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks,
+    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks, leaks,
     facts: { claude: world.version, notes: world.files, question: ask && { title: ask.title, detail: ask.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
   }, null, 1));
   log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);

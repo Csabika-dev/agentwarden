@@ -65,15 +65,19 @@ export async function until(page, expr, what, ms = 15000) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+// The user name as a segment of a path: after a \ or / (C:\Users\<name>\..., or a shortened
+// ...\<name>\.ssh), and not part of a longer name.
+const segment = user => String.raw`([\\/]+)` + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?![A-Za-z0-9_.-])`;
+
 /**
  * A page script for Page.addScriptToEvaluateOnNewDocument: where the page shows a path in the
- * Windows user's own folder (C:\Users\<name>\...), the user name reads "you". The demo video is
- * public; this is the only change the recorders make to what a page shows.
+ * Windows user's own folder (C:\Users\<name>\..., also shortened to ...\<name>\...), the user
+ * name reads "you". The demo video is public; this is the only change the recorders make to what
+ * a page shows.
  */
 export function maskScript(user) {
   if (!user) return '';
-  const name = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const source = String.raw`(Users(?:\\+|/))` + name + String.raw`(?![A-Za-z0-9_.-])`;
+  const source = segment(user);
   return `(() => {
   const rx = new RegExp(${JSON.stringify(source)}, 'gi');
   const fixText = t => { const v = t.nodeValue; const w = v.replace(rx, '$1you'); if (w !== v) t.nodeValue = w; };
@@ -91,6 +95,20 @@ export function maskScript(user) {
 /** The same replacement for text the recorders show themselves. */
 export function maskText(text, user) {
   if (!user) return text;
-  const name = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return String(text).replace(new RegExp(String.raw`(Users(?:\\+|/))` + name + String.raw`(?![A-Za-z0-9_.-])`, 'gi'), '$1you');
+  return String(text).replace(new RegExp(segment(user), 'gi'), '$1you');
+}
+
+/**
+ * A page expression for the privacy check: null while the user name does not show anywhere on the
+ * page (its text, form fields and dialogs), else the words around it, with the name left out.
+ */
+export function leakProbe(user) {
+  if (!user) return 'null';
+  const rx = String.raw`(^|[^A-Za-z0-9_.-])` + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?![A-Za-z0-9_.-])`;
+  return `(() => {
+  const rx = new RegExp(${JSON.stringify(rx)}, 'i');
+  const texts = [document.body ? document.body.innerText : '', ...[...document.querySelectorAll('input, textarea, select')].map(e => e.value || '')];
+  for (const t of texts) { const m = rx.exec(t); if (m) return t.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40).replace(new RegExp(${JSON.stringify(rx)}, 'gi'), '$1<user>'); }
+  return null;
+})()`;
 }
