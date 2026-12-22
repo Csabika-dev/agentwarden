@@ -44,7 +44,8 @@ Before the event AgentWarden could only protect an agent that it started itself,
 
 **Install, and other systems**
 - [Tray icon and one-click setup](features/tray-and-setup.md) on Windows. (Dec 20 and 21)
-- [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set and no release with programs is published. (Dec 20)
+- [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Built and tested against a local server; not in use yet, because no publisher key is set. (Dec 20)
+- [A Windows download](features/tray-and-setup.md#the-download): a zip with the finished programs, so that Rust and a compiler are not needed. The programs are not code-signed yet, so Windows will probably warn before Setup starts. (Dec 22)
 - [Linux sandbox](features/linux.md) (namespaces, seccomp, Landlock) and [macOS sandbox](features/macos.md) (Seatbelt), both without administrator rights. (Dec 21)
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
 - Tests on Windows, Ubuntu 24.04 and macOS with GitHub Actions. On December 21 (commit `c1d4271`) 1,137, 1,046 and 1,074 tests passed and none failed; one of the 1,074 on macOS skipped itself. The [README](../README.md#what-ci-proves-and-what-not) says what that proves and what not. (Dec 21)
@@ -168,7 +169,7 @@ A second review covered the new features (items 10 to 14). It confirmed 56 issue
 - Guard mode is not a wall. The AI tool asks AgentWarden because its settings tell it to. A script the tool starts is not checked, and a program running as you can switch it off. For work you do not trust, use a sandbox.
 - Of the tools Guard mode connects to, only Claude Code was tried with the real program.
 - Windows is the most complete platform. The Linux and macOS sandboxes work without administrator rights (Ubuntu needs a one-time fix) and pass their tests on CI's Ubuntu 24.04 and Mac. I have not tried them on other machines, or with a real AI agent. Guard mode, MCP server sandboxes, the tray and automatic updates are Windows only.
-- There is no ready-made download yet: setup builds from the source code. Automatic updates wait for a publisher key and a first release.
+- The Windows download is not code-signed, so Windows will probably warn before it starts. On Linux and macOS setup builds from the source code. Automatic updates wait for a publisher key.
 - In a sandbox, file *reads* outside the granted folders are blocked but not individually logged, because that needs admin-level tracing. HTTPS content is not inspected, by design: only host, port, bytes and timing are recorded.
 - Third-party agents that use their own TCP proxy settings need a one-time admin "loopback exemption".
 - In a sandbox, per-tool checks work for Claude Code. Other command-line agents get folder, network and AI-gateway protection, but no per-tool checks. MCP servers over HTTP are not supported yet.
