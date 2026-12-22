@@ -400,6 +400,24 @@ async fn restore(app: &AppRef, key: &str, body: Value) -> Value {
     v
 }
 
+/// No event says that a command has finished, so the state does: the dashboard fetches the
+/// sessions again by it, and offers Undo.
+#[tokio::test]
+async fn the_state_says_when_a_finished_command_changed_files() {
+    let (app, proj) = setup("g-noted");
+    let old = proj.join("old.txt");
+    std::fs::write(&old, "old").unwrap();
+    async fn noted(app: &AppRef) -> u64 {
+        call(app, "GET", "/api/guard/state", None).await.1["changes_noted"].as_u64().unwrap()
+    }
+    let before = noted(&app).await;
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "ls" }), || ()).await;
+    assert_eq!(noted(&app).await, before, "a command that changes nothing is no news");
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm old.txt" }), || std::fs::remove_file(&old).unwrap()).await;
+    assert!(noted(&app).await > before);
+    assert_eq!(call(&app, "GET", "/api/guard/sessions", None).await.1[0]["changes"], 1, "the change is there when the state says so");
+}
+
 #[tokio::test]
 async fn changed_files_are_copied_first_and_can_be_put_back() {
     let (app, proj) = setup("g-backup");

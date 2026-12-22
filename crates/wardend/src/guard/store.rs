@@ -10,7 +10,7 @@
 //! was just taken) is saved at once.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -175,6 +175,9 @@ pub struct Guard {
     saved: Mutex<Saved>,
     saved_dirty: AtomicBool,
     sessions: Mutex<Sessions>,
+    /// Grows each time a finished action is found to have changed files. No event says so,
+    /// and the dashboard offers Undo by it. Counted in this run only.
+    pub(super) changes_noted: AtomicU64,
     /// One save at a time: two would write the same temporary file.
     saving: Mutex<()>,
     /// What keeps Guard mode from working as it is set; shown on the light.
@@ -320,7 +323,7 @@ impl Guard {
         }
         Self {
             data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -329,7 +332,7 @@ impl Guard {
     pub(super) fn for_test_session(real: Arc<Guard>, key: &str) -> Self {
         Self {
             data: real.data.clone(), test: Some(TestOf { real, key: key.to_string() }), cfg: RwLock::default(), saved: Mutex::default(), saved_dirty: AtomicBool::new(false), sessions: Mutex::default(),
-            saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -555,7 +558,7 @@ impl Guard {
         json!({
             "light": light, "light_reason": reason, "paused": paused, "profile": self.config().profile, "protected": protected,
             "pending": pending, "today": today, "last": s.last, "lockdown": lockdown,
-            "problem": problem, "problem_stays": problem.is_some_and(stays),
+            "problem": problem, "problem_stays": problem.is_some_and(stays), "changes_noted": self.changes_noted.load(Ordering::Relaxed),
         })
     }
 

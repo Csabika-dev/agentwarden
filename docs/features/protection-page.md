@@ -117,8 +117,9 @@ or *Paused*.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
   sidebar word), and every 60 s if the service has no such route. The wait is chosen again after
   every look and when the page is shown, so opening the page never keeps a 20 s wait. Sessions are fetched again
-  only when the state changed, or on a `guard` / `integration` / `approval` event (at most every
-  2 s). It stops after a 401, like the rest of the dashboard.
+  only when the state changed, or on a `guard` / `integration` event (at most every 2 s; an
+  `approval` event only looks at the state). No event says that a command has finished, so the
+  state counts it in `changes_noted`: that is what brings *Undo changes* after a slow delete. It stops after a 401, like the rest of the dashboard.
 - Routes used: everything under `/api/guard/...` and `GET /api/integrations` from the event brief.
   A route that answers 404 hides its part of the page; other errors are shown in place with the
   service's message, and the last good data stays. After a failed undo the file list is loaded
