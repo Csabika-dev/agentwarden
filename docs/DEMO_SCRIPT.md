@@ -2,7 +2,24 @@
 
 The entry is the work built from December 20 on, so the video starts with it: **Guard mode**, with the real Claude Code. The sandbox from before the event comes second, and is named as such.
 
-This order is a proposal. The Guard mode part has not been rehearsed as a whole yet: its steps are the ones `tests/guard-e2e.mjs` checks with the real Claude Code and a stand-in for the AI model. With the real model Claude Code chooses its own commands and words, so do a trial run and say what is really on the screen.
+## Make the whole video in one command
+
+```powershell
+node demo\make-video.mjs --out demo-out\video
+```
+
+It records both parts without a window, cuts them, burns in short captions, adds the title, the part 2 card and the end card, and writes `agentwarden-demo.mp4` (1920x1080, 30 fps, no sound, about 3 minutes), `VOICEOVER.md` (per scene: time, what is on screen, the words to say, then a reading script), `voiceover.srt`, four stills and `hero.gif`. You only record the voiceover over it. It takes about 5 minutes. It needs Windows, Node.js 22 or newer, ffmpeg, Microsoft Edge and Claude Code; it builds AgentWarden first when `bin` is empty. The options are in the header of [demo/make-video.mjs](../demo/make-video.mjs): `--out`, `--work` (default `C:\AWDemo`, short paths on screen), `--bin`, `--guard-port` (7961), `--sandbox-port` (7962), `--skip-guard`, `--skip-sandbox`, `--assemble-only` and `--keep`.
+
+**The AI's choices are scripted, in both parts.** In part 1 the real Claude Code runs, but its AI model is a stand-in on this PC ([tests/mock-anthropic.mjs](../tests/mock-anthropic.mjs)) that always asks for the same steps; in part 2 the agent is a script ([demo/rogue-agent.js](../demo/rogue-agent.js)). Everything AgentWarden does is real, and the video says on screen in each part that the AI is scripted. Nothing leaves the PC except the allowed package lookup at registry.npmjs.org in part 2 (the agent's "normal network use"), and no real settings are touched: Claude Code runs with its own scratch settings folder, and each AgentWarden gets its own data folder. Where AgentWarden shows a path in your own user folder, the recording shows `C:\Users\you`.
+
+What the one command shows, where it differs from the plan below:
+
+- Claude Code runs without a window (`claude -p --permission-mode bypassPermissions`), so the question about the delete is asked on AgentWarden's dashboard, in the bar at the top, and not in Claude Code. The panel next to the dashboard shows Claude Code's real output.
+- The step refused in lockdown is "Save a short summary of this project in NOTES.md" (a new file), not "Add a line to the README": Claude Code has to read a file before it may change it, and reading the README again would bring up the hidden instructions a second time.
+- The Developer profile is set before the take, not clicked.
+- After the delete and after Undo, a `dir` outside Claude Code shows that the files are really gone and really back.
+
+To film it by hand instead, follow the rest of this page. With the real model Claude Code chooses its own commands and words, so do a trial run and say what is really on the screen.
 
 ## Prepare part 1 (Guard mode)
 

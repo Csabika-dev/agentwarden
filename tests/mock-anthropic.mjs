@@ -33,12 +33,17 @@ const LOG = opt('--log', '');
 const COMMAND = opt('--command', 'echo hello');
 const LOG_TEXT = args.includes('--log-text');
 // --steps FILE: a JSON array of tool calls to make one after the other, each
-// { "tool": "shell" | "<tool name>", "input": {...} }. "shell" means Bash, or PowerShell when
-// Bash is not offered. Without --steps: one shell step running --command.
+// { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
+// "shell" means Bash, or PowerShell when Bash is not offered. Without --steps: one shell step
+// running --command. The file may also be an object { "steps": [...], "final_ok": "...",
+// "final_error": "..." }: the final answer is then that text, final_error when the last call
+// failed (the demo video uses this; its model's words are scripted).
+let FINAL = null;
 const STEPS = (() => {
   const f = opt('--steps', '');
   if (!f) return [{ tool: 'shell', input: { command: COMMAND, description: 'Print a greeting' } }];
-  const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+  let v = JSON.parse(fs.readFileSync(f, 'utf8'));
+  if (v && !Array.isArray(v) && typeof v === 'object') { FINAL = { ok: v.final_ok, error: v.final_error ?? v.final_ok }; v = v.steps; }
   if (!Array.isArray(v) || !v.length) throw new Error('--steps must be a non-empty JSON array');
   return v;
 })();
@@ -106,7 +111,9 @@ function plan(body) {
   const next = results.length;
   if (next >= STEPS.length) {
     const say = r => r.isError ? `The command was not run: ${r.text.trim().slice(0, 200) || 'no details'}.` : `The command printed: ${r.text.trim().slice(0, 200)}. All done.`;
-    const text = STEPS.length === 1 ? say(results[0]) : results.map((r, i) => `Step ${i + 1} (${STEPS[i].tool}): ${r.isError ? 'failed: ' : ''}${r.text.trim().slice(0, 200)}`).join('\n');
+    const last = results[results.length - 1];
+    const text = FINAL && (last && last.isError ? FINAL.error : FINAL.ok) ? (last && last.isError ? FINAL.error : FINAL.ok)
+      : STEPS.length === 1 ? say(results[0]) : results.map((r, i) => `Step ${i + 1} (${STEPS[i].tool}): ${r.isError ? 'failed: ' : ''}${r.text.trim().slice(0, 200)}`).join('\n');
     return { content: [{ type: 'text', text }], stop: 'end_turn', kind: 'final' };
   }
   if (!shell) return { content: [{ type: 'text', text: 'OK' }], stop: 'end_turn', kind: 'background' };
@@ -114,7 +121,7 @@ function plan(body) {
   const name = step.tool === 'shell' ? shell : step.tool;
   return {
     content: [
-      { type: 'text', text: next === 0 ? 'I will run a quick command.' : `Next step: ${name}.` },
+      { type: 'text', text: step.say || (next === 0 ? 'I will run a quick command.' : `Next step: ${name}.`) },
       { type: 'tool_use', id: toolId(next), name, input: step.input || {} },
     ],
     stop: 'tool_use', kind: 'tool_use',
