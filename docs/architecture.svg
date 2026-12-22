@@ -32,18 +32,20 @@
   <text x="40" y="92" class="h">Your computer</text>
   <rect x="990" y="64" width="190" height="730" rx="12" class="net"/>
   <text x="1010" y="92" class="h">Internet</text>
-  <rect x="40" y="110" width="320" height="256" rx="8" class="guard"/>
+  <rect x="40" y="110" width="320" height="280" rx="8" class="guard"/>
   <text x="58" y="138" class="h">AI tools you already use</text>
   <rect x="302" y="123" width="42" height="19" rx="9.5" class="nb"/><text x="323" y="137" class="nt" text-anchor="middle">NEW</text>
-  <text x="58" y="162" class="m">Guard mode, Windows only</text>
-  <text x="58" y="190" class="b">Tried with Claude Code. Codex, Cursor</text>
-  <text x="58" y="210" class="b">and others: built from their manuals.</text>
-  <text x="58" y="238" class="s">Asks before each step. Not a wall:</text>
-  <text x="58" y="258" class="b">scripts the tool starts are not checked,</text>
-  <text x="58" y="278" class="b">its internet traffic is not filtered.</text>
-  <rect x="58" y="298" width="284" height="50" rx="6" class="box"/>
-  <text x="200" y="319" class="p" text-anchor="middle">warden-guard</text>
-  <text x="200" y="338" class="m" text-anchor="middle">small program the tool runs (hook)</text>
+  <text x="58" y="160" class="m">Guard mode, Windows only</text>
+  <text x="58" y="184" class="b">Tried with Claude Code. Codex, Cursor</text>
+  <text x="58" y="203" class="b">and others: built from their manuals.</text>
+  <text x="58" y="228" class="s">Asks before each step. Not a wall:</text>
+  <text x="58" y="247" class="b">scripts the tool starts are not checked,</text>
+  <text x="58" y="266" class="b">its internet traffic is not filtered.</text>
+  <text x="58" y="291" class="b">Questions to you: in the tool where it</text>
+  <text x="58" y="310" class="b">can ask, otherwise in the dashboard.</text>
+  <rect x="58" y="324" width="284" height="50" rx="6" class="box"/>
+  <text x="200" y="345" class="p" text-anchor="middle">warden-guard</text>
+  <text x="200" y="364" class="m" text-anchor="middle">small program the tool runs (hook)</text>
   <rect x="42" y="412" width="316" height="360" rx="10" class="wall"/>
   <text x="58" y="444" class="h">Sandbox</text>
   <text x="58" y="468" class="s">A wall the operating system enforces</text>
@@ -61,9 +63,10 @@
   <text x="58" y="724" class="m">Linux and macOS: tested only on CI</text>
   <text x="58" y="752" class="s">No network, except to AgentWarden</text>
   <rect x="450" y="110" width="215" height="96" rx="8" class="box"/>
-  <text x="466" y="137" class="h">Dashboard</text>
-  <text x="466" y="161" class="b">in your browser, only at</text>
-  <text x="466" y="181" class="b">127.0.0.1. You decide here.</text>
+  <text x="466" y="134" class="h">Dashboard</text>
+  <text x="466" y="155" class="b">in your browser, only at</text>
+  <text x="466" y="174" class="b">127.0.0.1: live view, rules,</text>
+  <text x="466" y="193" class="b">questions from sandboxes</text>
   <rect x="695" y="110" width="235" height="96" rx="8" class="box"/>
   <text x="711" y="137" class="h">Security analyst</text>
   <text x="711" y="161" class="b">separate program; can warn,</text>
@@ -80,12 +83,13 @@
   <text x="710" y="350" class="b">a sandbox's folders;</text>
   <text x="710" y="370" class="b">files in Guard mode</text>
   <rect x="856" y="355" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="369" class="nt" text-anchor="middle">NEW</text>
-  <rect x="468" y="408" width="216" height="94" rx="6" class="part"/>
+  <rect x="468" y="408" width="216" height="110" rx="6" class="part"/>
   <text x="482" y="433" class="p">Audit log</text>
   <text x="482" y="456" class="b">hash chain: edits show up;</text>
-  <text x="482" y="476" class="b">check at start</text>
-  <rect x="628" y="461" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="475" class="nt" text-anchor="middle">NEW</text>
-  <rect x="696" y="408" width="216" height="94" rx="6" class="part"/>
+  <text x="482" y="476" class="b">fingerprints compared</text>
+  <text x="482" y="496" class="b">with the system's log</text>
+  <rect x="628" y="481" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="495" class="nt" text-anchor="middle">NEW</text>
+  <rect x="696" y="408" width="216" height="110" rx="6" class="part"/>
   <text x="710" y="433" class="p">Lockdown</text>
   <text x="710" y="456" class="b">a click: sandboxes freeze,</text>
   <text x="710" y="476" class="b">AI tools may only read</text>
@@ -95,10 +99,11 @@
   <text x="482" y="578" class="b">Keeps your real AI key out of the sandbox: the agent</text>
   <text x="482" y="598" class="b">holds a throwaway token. Sets a spending limit and</text>
   <text x="482" y="618" class="b">removes the secrets it recognises.</text>
-  <rect x="468" y="662" width="444" height="92" rx="6" class="part"/>
-  <text x="482" y="688" class="p">Network checkpoint</text>
-  <text x="482" y="712" class="b">Allow list, block list, or ask you. Every connection</text>
-  <text x="482" y="732" class="b">is logged. Private and local addresses are blocked.</text>
+  <rect x="468" y="658" width="444" height="100" rx="6" class="part"/>
+  <text x="482" y="682" class="p">Network checkpoint</text>
+  <text x="482" y="705" class="b">Allow list, block list, or ask you. Every connection is</text>
+  <text x="482" y="725" class="b">logged. This PC's own addresses are always blocked,</text>
+  <text x="482" y="745" class="b">home network addresses unless you allow them.</text>
   <rect x="1005" y="110" width="160" height="526" rx="8" class="box"/>
   <text x="1085" y="330" class="p" text-anchor="middle">AI provider</text>
   <text x="1085" y="353" class="m" text-anchor="middle">Anthropic API</text>
@@ -106,11 +111,11 @@
   <text x="1085" y="173" class="m" text-anchor="middle">you add an API key</text>
   <text x="1085" y="577" class="m" text-anchor="middle">the agent's</text>
   <text x="1085" y="597" class="m" text-anchor="middle">AI requests</text>
-  <rect x="1005" y="662" width="160" height="92" rx="8" class="box"/>
+  <rect x="1005" y="658" width="160" height="100" rx="8" class="box"/>
   <text x="1085" y="704" class="p" text-anchor="middle">Websites</text>
   <text x="1085" y="727" class="m" text-anchor="middle">you allow</text>
-  <path d="M344 323H464" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
-  <text x="409" y="311" class="m" text-anchor="middle">each step</text>
+  <path d="M344 349H464" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="409" y="337" class="m" text-anchor="middle">each step</text>
   <path d="M363 582H464" class="ln" marker-end="url(#ae)"/>
   <path d="M363 708H464" class="ln" marker-end="url(#ae)"/>
   <text x="407" y="571" class="m" text-anchor="middle">AI calls</text>
