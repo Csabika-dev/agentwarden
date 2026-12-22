@@ -44,10 +44,15 @@ The tray also keeps AgentWarden running: it starts it, and starts it again if it
 
 ## How to use it
 
-**Install**: double-click `Setup.cmd` in the AgentWarden folder. If the folder is the source code and the
-programs are not built yet, Setup builds them first. This needs Rust, MinGW-w64 and the line
-`rustup default stable-x86_64-pc-windows-gnu`, as in the [README](../../README.md#windows): without that line
-Rust uses Visual Studio's linker, which many PCs do not have. The first build takes a few minutes. A downloaded release with a `bin\` folder installs in seconds.
+**Install**: download `AgentWarden-<version>-windows-x64.zip` from the
+[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest), unpack the whole zip and double-click
+`Setup.cmd`. The programs are in its `bin\` folder, so nothing is built and Rust is not needed. See
+[The download](#the-download) for what Windows says about it.
+
+**Or from the source code**: double-click `Setup.cmd` in the source folder. When the programs are not built yet, Setup
+builds them first. This needs Rust, MinGW-w64 and the line
+`rustup default stable-x86_64-pc-windows-gnu`, as in the [README](../../README.md#windows-or-build-from-source): without that line
+Rust uses Visual Studio's linker, which many PCs do not have. The first build takes a few minutes.
 
 **Remove**: Start menu > AgentWarden > **Uninstall AgentWarden**. It asks whether to delete AgentWarden's
 data too (activity log, sandboxes, backups of changed files). Answer `yes` to delete it, or press Enter to
@@ -120,14 +125,15 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
 
 **Setup** (Windows PowerShell 5.1; paths with spaces, brackets and non-ASCII letters work):
 
-1. Uses `bin\` next to the script, or builds into a staging folder with `AgentWarden.ps1 -BuildOnly -Bin`.
-   It needs `wardend.exe`, `warden-analyzer.exe`, `warden-tray.exe` and, in the source code, every helper in
-   `crates\wardend\src\bin`.
+1. Uses `bin\` next to the script when every program is in it, or builds into a staging folder with
+   `AgentWarden.ps1 -BuildOnly -Bin`. The download has no source code: when one of its programs is missing, Setup
+   names it and stops.
 2. Writes `install.json` first (to a new file that is then swapped in, so it is never half-written). It marks
    the folder as AgentWarden's: Setup refuses to install into, or later delete, a folder that already has
    other files and no `install.json` with `"product": "AgentWarden"` (another program's `install.json` does
    not count).
-3. Copies everything into `<install>\.new` (the programs, `agent\`, `skills\` if present, Setup itself).
+3. Copies everything into `<install>\.new` (the programs, `agent\`, `skills\` if present, Setup itself) and takes the
+   "came from the internet" mark off these copies.
 4. Stops the running version (`warden-tray --quit`, then any of the installation's own programs that are
    still running, by their path and process id). `warden-guard.exe` is left alone, because it runs for a moment
    inside an AI tool.
@@ -158,7 +164,30 @@ menu entry), waits for Enter, so the window does not close before the message ca
    (`install.json` last), and the data folder if you chose to. If the uninstall is interrupted after step 3,
    running it again finishes it even though the programs it needs to check the AI tools may already be gone.
 
+## The download
+
+`Package.ps1` makes the zip: the programs, Setup, the built-in agent with its npm package, the safety skill, the demo,
+`README-FIRST.txt` and the licences of the libraries inside the programs. It builds from a committed state, keeps the
+paths of the PC that builds it out of the programs, and stops if any file contains that PC's user name, folders or
+something that looks like a real key.
+
+- **The programs are not code-signed yet.** Windows therefore warns about a downloaded `Setup.cmd`: "Windows
+  protected your PC" (**More info** > **Run anyway**) or "Open File - Security Warning" (**Run**). To check that the
+  download is the published one, compare its SHA256 (`Get-FileHash`) with the one on the release page.
+- **Setup changes no security setting of Windows.** `Setup.cmd` starts PowerShell with `-ExecutionPolicy Bypass`, which
+  counts for that one process. A rule set by an organisation (Group Policy) still wins and can stop Setup.
+- **Setup's copies lose the "came from the internet" mark** (the `Zone.Identifier` stream), as with most
+  installers. With it, Windows would ask again at every start. The files you unpacked keep theirs.
+- **Smart App Control** (Windows 11), where it is on, can block programs that are not signed, without a "Run anyway".
+- **Node.js** (20 or newer) is needed only for the built-in agent, the security test lab and the demo. The built-in
+  agent's npm package is in the zip.
+
 ## Tests
+
+The download: `node tests/package-check.mjs <zip>` searches every file for private text, marks every unpacked file as
+downloaded, installs with Rust and the compiler off the PATH, checks the dashboard, a sandbox and the demo, and
+uninstalls. It starts `Setup.cmd` through `cmd.exe`; a double-click in Explorer and what SmartScreen shows then are not
+covered.
 
 `cargo test -p warden-tray`: icon shapes differ without colour, tooltip and menu for every state (lockdown
 on, off and not known included), paused end

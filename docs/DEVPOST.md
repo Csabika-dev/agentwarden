@@ -46,7 +46,7 @@ Before the event AgentWarden could only protect an agent that it started itself,
 - **Attack lab.** One button sends pretend attacks through Guard mode's real check and shows which were refused, asked about or let through. Four attack stories play an agent that obeys a trap, in a throwaway sandbox. The agent there is a script, so whether a real AI would have resisted is not measured.
 
 **Install, and other systems (December 20 and 21)**
-- **One-click setup and a tray icon** on Windows. **Signed automatic updates** are built and tested against a local server, but not in use yet: there is no publisher key and no release with programs so far.
+- **One-click setup and a tray icon** on Windows. **Signed automatic updates** are built and tested against a local server, but not in use yet: there is no publisher key so far.
 - **Sandboxes for Linux** (namespaces, seccomp, Landlock) **and macOS** (Seatbelt), without administrator rights, tested on Ubuntu 24.04 and macOS with GitHub Actions.
 - **`setup.sh`** for Linux and macOS.
 
@@ -127,7 +127,7 @@ The second part shows the sandbox from before the event. It runs a scripted "com
 - Trying Guard mode with the real Codex, Copilot, Gemini CLI, Cursor, Antigravity and Grok Build.
 - Guard mode, MCP server sandboxes and a tray icon on Linux and macOS. The sandbox, the dashboard and a setup script are there; these are still Windows only.
 - Logging individual file reads (this needs admin-level tracing).
-- A first signed release to download. Today every system builds from the source code, and automatic updates wait for that release.
+- Code-signed programs and a publisher key. Today Windows warns when you start the download's Setup, and automatic updates wait for that key. Linux and macOS build from the source code.
 
 ### Honest limitations
 Guard mode is not a wall: a script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Only Claude Code was tried with the real program. Windows is the most complete platform; the Linux and macOS sandboxes pass their tests on CI's Ubuntu and Mac but have not been tried on other machines or with a real AI agent. In a sandbox, per-tool checks work for Claude Code; other command-line agents get folder, network and AI-gateway protection only. MCP servers over HTTP are not supported yet. File reads outside granted folders are blocked but not logged one by one. HTTPS content isn't inspected, by design: only the host, port, bytes and timing are recorded. Third-party agents that use their own proxy settings need a one-time admin step.

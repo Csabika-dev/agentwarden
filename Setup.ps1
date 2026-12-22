@@ -4,7 +4,7 @@
 #   Remove AgentWarden:          Start menu > AgentWarden > Uninstall AgentWarden, or Setup.ps1 -Uninstall
 #
 # Installing copies the programs to %LOCALAPPDATA%\Programs\AgentWarden (building them first when
-# this is the source code and bin\ is missing or out of date), adds AgentWarden to the Start menu,
+# this is the source code and bin\ is missing or incomplete), adds AgentWarden to the Start menu,
 # starts the tray icon and opens AgentWarden. Run it again to update or repair: an older version
 # that is running is stopped first and started again afterwards.
 #
@@ -443,13 +443,19 @@ foreach ($d in $stage, $trash) { if (-not (Remove-Folder $d)) { Warn "Could not 
 
 # The programs: bin\ next to this script, built from the source when they are missing.
 $bin = Join-Path $here 'bin'
-$required = @('wardend.exe', 'warden-analyzer.exe', 'warden-tray.exe')
+$required = @('wardend.exe', 'warden-analyzer.exe', 'warden-tray.exe', 'warden-guard.exe', 'warden-bridge.exe', 'warden-mcp.exe', 'warden-verify.exe')
 $binSrc = Join-Path $here 'crates\wardend\src\bin'
-if (Test-Path -LiteralPath $binSrc) { $required += @(Get-ChildItem -LiteralPath $binSrc -Filter '*.rs' | ForEach-Object { $_.BaseName + '.exe' }) }
+if (Test-Path -LiteralPath $binSrc) { $required += @(Get-ChildItem -LiteralPath $binSrc -Filter '*.rs' | ForEach-Object { $_.BaseName + '.exe' } | Where-Object { $_ -notin $required }) }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $bin $_)) })
 $isSource = Test-Path -LiteralPath (Join-Path $here 'Cargo.toml')
 if ($Rebuild -or $missing) {
-    if (-not $isSource) { Fail "This copy of AgentWarden is incomplete: $($missing -join ', ') missing in $bin."; Exit-Setup 1 }
+    if (-not $isSource) {
+        if ($missing) {
+            Fail "This copy of AgentWarden is incomplete: $($missing -join ', ') missing in $bin."
+            Fail 'Unpack the whole zip again. If it happens again, look whether your antivirus program removed the file.'
+        } else { Fail 'This is the ready-made package: it has no source code to build from. Run Setup without -Rebuild.' }
+        Exit-Setup 1
+    }
     Step 'Building AgentWarden (the first time takes a few minutes)'
     & (Join-Path $here 'AgentWarden.ps1') -BuildOnly -Bin $stage
     $bin = $stage
@@ -476,6 +482,10 @@ foreach ($d in 'agent', 'skills') {
     $src = Join-Path $here $d
     if ((Test-Path -LiteralPath $src) -and $here -ne $InstallDir) { Copy-Folder $src (Join-Path $stage $d) }
 }
+# Windows marks files from the internet, and copying keeps the mark. The user already answered
+# Windows' question about it by starting Setup, so only these copies lose it: with it, Windows
+# would ask again at every start, about a program that is started without a window.
+Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Unblock-File
 
 $restart = $false
 try {
