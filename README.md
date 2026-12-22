@@ -7,17 +7,24 @@ README or on a web page can turn a helpful agent against you. AgentWarden sits i
 agent can do, asks you before risky steps, writes down what happened in sentences you can read, and lets you
 undo changes and stop everything.
 
-It is for people who let AI agents work on their own computer: developers, students, small teams. It runs on
-your computer, with a dashboard in your browser that only this computer can open.
+## For judges: 60 seconds
+
+- **Built during ForgeHacks (since December 20):** Guard mode, lockdown, the attack stories, the Linux and macOS sandboxes and more. **Before it (December 11 to 13, tag `pre-event`):** the Windows sandbox with its dashboard, AI gateway, security analyst, MCP gateway, Undo, easy setup, Claude Code in a sandbox and a first security test lab. [All changes](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main), [full list](docs/SUBMISSION.md#built-during-the-event-december-20-to-27).
+- **Look at first:** [Guard mode](docs/features/guard.md), which checks the AI tools you already use; the two new parts of the test lab, [attack stories](docs/features/testlab.md#attack-stories) and the [Guard mode check](docs/features/testlab.md#check-guard-mode); the [architecture picture](#architecture).
+- **Video:** link follows <!-- video link -->
+- **Tests on Windows, Ubuntu and macOS:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) ([what they prove, and what not](#what-ci-proves-and-what-not))
+- **Try it on Windows:** [build it yourself](#install). There is no ready-made download yet. <!-- When a release with programs is published: put "Download for Windows" (releases/latest) here, and update the first sentence of Install and the Automatic updates row. -->
+
+<!-- screenshots here -->
+
+AgentWarden is for people who let AI agents work on their own computer: developers, students, small teams. It runs
+on your computer, with a dashboard in your browser that only this computer can open.
 
 - **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11 Home only,
   not yet on Windows 10.
 - **Linux and macOS**: the sandbox, the dashboard and the security analyst. The sandboxes pass their tests on
   CI's Ubuntu 24.04 and macOS machines, and have not been tried on anybody's own computer. Guard mode, MCP
   servers, the tray icon and automatic updates are Windows only. See [what CI proves](#what-ci-proves-and-what-not).
-
-This is an entry for the ForgeHacks hackathon. AgentWarden itself was built December 11 to 13, 2026 (git tag
-`pre-event`). [docs/SUBMISSION.md](docs/SUBMISSION.md) lists what was built during the event, December 20 to 27.
 
 ## Two levels of protection
 
@@ -246,26 +253,11 @@ The mechanisms named here are those of Windows. [linux.md](docs/features/linux.m
 
 ## Architecture
 
-```
-            ┌───────────────── dashboard (browser, 127.0.0.1 only) ─────────────────┐
-            │                                                                       │
-┌───────────┴───────────┐  SSE / REST   ┌───────────────────────────┐
-│ wardend (Rust daemon) │◄─────────────►│ warden-analyzer (separate │──► Claude API (direct,
-│  orchestration        │  events,      │ process): rules + AI      │    independent of agent)
-│  audit log (hash chain)│ alerts,      │ explanations, auto-pause  │
-│  network proxy        │  pause        └───────────────────────────┘
-│  AI API gateway       │──► Anthropic API (real key, metered, redacted)
-│  fs monitor           │──► Internet (policy-checked CONNECT / HTTP)
-└──────────┬────────────┘
-           │ named pipes (ACL: this sandbox's SID only)
-┌──────────┴────────────────────────────────────────────┐
-│ Sandbox = AppContainer (no capabilities) + Job Object │
-│  agent process tree  ──(process monitor: job IOCP)    │
-└───────────────────────────────────────────────────────┘
-```
+![AgentWarden's parts: AI tools you already use ask the daemon before each step; a sandboxed agent reaches the AI provider and websites only through the daemon](docs/architecture.svg)
 
-The picture shows Windows. The daemon also answers the hooks of Guard mode: a protected AI tool starts the small
-program `warden-guard`, which asks `wardend` and passes the answer back.
+A sandbox reaches the daemon through channels of its own: one for AI calls, one for the web, and on Windows one
+more for each MCP server (not in the picture). They are normally named pipes on Windows and private sockets on
+Linux and macOS. A tool in Guard mode starts `warden-guard`, which asks `wardend` and passes the answer back.
 
 | Part | Role |
 |---|---|

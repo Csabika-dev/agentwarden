@@ -1,50 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" font-family="Segoe UI, Arial, sans-serif" font-size="14">
-  <rect width="1000" height="620" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 814" width="1200" height="814" role="img" aria-labelledby="t d">
+  <title id="t">How AgentWarden works</title>
+  <desc id="d">On your computer, the AI tools you already use ask the AgentWarden daemon before each step (Guard mode, not a wall). An AI agent in a sandbox is closed in by the operating system; its only way out leads through the daemon's AI gateway and network checkpoint to the AI provider and to websites. The daemon also holds the fixed rules, undo copies, audit log and lockdown. A separate security analyst watches the sandboxes. The dashboard opens only on this computer.</desc>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker>
+    <marker id="ae" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475467"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M10 0L0 5L10 10z" fill="#475467"/></marker>
   </defs>
-  <text x="500" y="34" text-anchor="middle" font-size="22" font-weight="600" fill="#111">AgentWarden architecture</text>
-
-  <!-- Dashboard -->
-  <rect x="60" y="60" width="300" height="70" rx="8" fill="#eef4ff" stroke="#3b6fd8"/>
-  <text x="210" y="90" text-anchor="middle" font-weight="600">Dashboard (browser)</text>
-  <text x="210" y="112" text-anchor="middle" fill="#444">127.0.0.1 only, token-authenticated</text>
-
-  <!-- Daemon -->
-  <rect x="60" y="180" width="460" height="230" rx="10" fill="#f6f6f6" stroke="#555"/>
-  <text x="290" y="205" text-anchor="middle" font-weight="600" font-size="16">wardend (Rust daemon)</text>
-  <rect x="80" y="220" width="200" height="50" rx="6" fill="#fff" stroke="#888"/><text x="180" y="250" text-anchor="middle">Sandbox orchestration</text>
-  <rect x="300" y="220" width="200" height="50" rx="6" fill="#fff" stroke="#888"/><text x="400" y="242" text-anchor="middle">Hash-chained</text><text x="400" y="260" text-anchor="middle">audit log</text>
-  <rect x="80" y="285" width="200" height="50" rx="6" fill="#fff4e5" stroke="#d98a1c"/><text x="180" y="307" text-anchor="middle">Network proxy</text><text x="180" y="325" text-anchor="middle" fill="#555" font-size="12">allow / block / ask, DNS log</text>
-  <rect x="300" y="285" width="200" height="50" rx="6" fill="#fff4e5" stroke="#d98a1c"/><text x="400" y="307" text-anchor="middle">AI API gateway</text><text x="400" y="325" text-anchor="middle" fill="#555" font-size="12">key vault, budget, redaction</text>
-  <rect x="80" y="350" width="420" height="44" rx="6" fill="#fff" stroke="#888"/><text x="290" y="377" text-anchor="middle">Process monitor (Job IOCP) · file watcher · Windows Event Log</text>
-
-  <!-- Analyzer -->
-  <rect x="600" y="180" width="340" height="120" rx="10" fill="#f3ecff" stroke="#7a4fd1"/>
-  <text x="770" y="208" text-anchor="middle" font-weight="600" font-size="16">warden-analyzer</text>
-  <text x="770" y="232" text-anchor="middle">separate process, outside the sandbox</text>
-  <text x="770" y="254" text-anchor="middle">rules → Claude explanation</text>
-  <text x="770" y="276" text-anchor="middle">auto-pause / terminate</text>
-
-  <!-- Sandbox -->
-  <rect x="60" y="470" width="460" height="120" rx="10" fill="#fdeeee" stroke="#c43c3c" stroke-width="2"/>
-  <text x="290" y="498" text-anchor="middle" font-weight="600" font-size="16">Sandbox: AppContainer + Job Object</text>
-  <text x="290" y="522" text-anchor="middle">AI agent process tree (no network capability)</text>
-  <text x="290" y="546" text-anchor="middle" fill="#555">only granted folders (Windows ACLs) · CPU / memory limits</text>
-  <text x="290" y="570" text-anchor="middle" fill="#555">only way out: two ACL'd named pipes</text>
-
-  <!-- Internet / Anthropic -->
-  <rect x="640" y="380" width="300" height="50" rx="8" fill="#fff" stroke="#888"/><text x="790" y="410" text-anchor="middle">Internet (policy-checked)</text>
-  <rect x="640" y="450" width="300" height="50" rx="8" fill="#fff" stroke="#888"/><text x="790" y="480" text-anchor="middle">Anthropic API (real key, metered)</text>
-  <rect x="640" y="60" width="300" height="70" rx="8" fill="#fff" stroke="#888"/><text x="790" y="90" text-anchor="middle">Claude API</text><text x="790" y="112" text-anchor="middle" fill="#444">analyst's own, independent channel</text>
-
-  <!-- arrows -->
-  <line x1="210" y1="130" x2="210" y2="178" stroke="#444" marker-end="url(#a)"/><text x="218" y="160" fill="#444" font-size="12">REST + live stream</text>
-  <line x1="520" y1="240" x2="598" y2="240" stroke="#444" marker-end="url(#a)"/><text x="528" y="232" fill="#444" font-size="12">events</text>
-  <line x1="598" y1="270" x2="522" y2="270" stroke="#7a4fd1" marker-end="url(#a)"/><text x="528" y="288" fill="#7a4fd1" font-size="12">alerts, pause</text>
-  <line x1="770" y1="180" x2="790" y2="132" stroke="#7a4fd1" marker-end="url(#a)"/>
-  <line x1="180" y1="468" x2="180" y2="337" stroke="#c43c3c" marker-end="url(#a)"/><text x="100" y="440" fill="#c43c3c" font-size="12">proxy pipe</text>
-  <line x1="400" y1="468" x2="400" y2="337" stroke="#c43c3c" marker-end="url(#a)"/><text x="408" y="440" fill="#c43c3c" font-size="12">gateway pipe</text>
-  <path d="M280 310 C560 330 560 405 638 405" fill="none" stroke="#d98a1c" marker-end="url(#a)"/>
-  <path d="M500 320 C580 340 580 470 638 475" fill="none" stroke="#d98a1c" marker-end="url(#a)"/>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, "Liberation Sans", sans-serif; fill: #1d2939; font-size: 15px }
+    .title { font-size: 25px; font-weight: 600 }
+    .h { font-size: 18px; font-weight: 600 }
+    .p { font-size: 16px; font-weight: 600 }
+    .m { fill: #475467 }
+    .s { font-weight: 600 }
+    .nt { font-size: 13px; font-weight: 700; fill: #3b2300 }
+    .nb { fill: #ffc53d }
+    .bg { fill: #ffffff; stroke: #d0d5dd }
+    .pc { fill: #f5f7fa; stroke: #98a2b3 }
+    .net { fill: #ffffff; stroke: #98a2b3; stroke-dasharray: 2 4 }
+    .box { fill: #ffffff; stroke: #98a2b3 }
+    .guard { fill: #ffffff; stroke: #667085; stroke-width: 2; stroke-dasharray: 8 5 }
+    .wall { fill: #ffffff; stroke: #1d2939; stroke-width: 5 }
+    .core { fill: #e4edff; stroke: #2f5fd0; stroke-width: 2 }
+    .part { fill: #ffffff; stroke: #9db7ee }
+    .ln { fill: none; stroke: #475467; stroke-width: 2 }
+  </style>
+  <rect x="0.5" y="0.5" width="1199" height="813" rx="12" class="bg"/>
+  <text x="24" y="42" class="title">How AgentWarden works</text>
+  <rect x="786" y="24" width="42" height="19" rx="9.5" class="nb"/><text x="807" y="38" class="nt" text-anchor="middle">NEW</text>
+  <text x="836" y="39" class="m">built since December 20, 2026, during ForgeHacks</text>
+  <rect x="20" y="64" width="930" height="730" rx="12" class="pc"/>
+  <text x="40" y="92" class="h">Your computer</text>
+  <rect x="990" y="64" width="190" height="730" rx="12" class="net"/>
+  <text x="1010" y="92" class="h">Internet</text>
+  <rect x="40" y="110" width="320" height="280" rx="8" class="guard"/>
+  <text x="58" y="138" class="h">AI tools you already use</text>
+  <rect x="302" y="123" width="42" height="19" rx="9.5" class="nb"/><text x="323" y="137" class="nt" text-anchor="middle">NEW</text>
+  <text x="58" y="160" class="m">Guard mode, Windows only</text>
+  <text x="58" y="184" class="b">Tried with Claude Code. Codex, Cursor</text>
+  <text x="58" y="203" class="b">and others: built from their manuals.</text>
+  <text x="58" y="228" class="s">Asks before each step. Not a wall:</text>
+  <text x="58" y="247" class="b">scripts the tool starts are not checked,</text>
+  <text x="58" y="266" class="b">its internet traffic is not filtered.</text>
+  <text x="58" y="291" class="b">Questions to you: in the tool where it</text>
+  <text x="58" y="310" class="b">can ask, otherwise in the dashboard.</text>
+  <rect x="58" y="324" width="284" height="50" rx="6" class="box"/>
+  <text x="200" y="345" class="p" text-anchor="middle">warden-guard</text>
+  <text x="200" y="364" class="m" text-anchor="middle">small program the tool runs (hook)</text>
+  <rect x="42" y="412" width="316" height="360" rx="10" class="wall"/>
+  <text x="58" y="444" class="h">Sandbox</text>
+  <text x="58" y="468" class="s">A wall the operating system enforces</text>
+  <rect x="58" y="484" width="284" height="64" rx="6" class="box"/>
+  <text x="200" y="511" class="p" text-anchor="middle">AI agent</text>
+  <text x="200" y="533" class="m" text-anchor="middle">your files: only folders you share</text>
+  <text x="58" y="580" class="s">Windows</text>
+  <text x="58" y="600" class="b">AppContainer, Job Object</text>
+  <text x="58" y="630" class="s">Linux</text>
+  <rect x="106" y="616" width="42" height="19" rx="9.5" class="nb"/><text x="127" y="630" class="nt" text-anchor="middle">NEW</text>
+  <text x="58" y="650" class="b">namespaces, Landlock, seccomp</text>
+  <text x="58" y="680" class="s">macOS</text>
+  <rect x="114" y="666" width="42" height="19" rx="9.5" class="nb"/><text x="135" y="680" class="nt" text-anchor="middle">NEW</text>
+  <text x="58" y="700" class="b">Seatbelt</text>
+  <text x="58" y="724" class="m">Linux and macOS: tested only on CI</text>
+  <text x="58" y="752" class="s">No network, except to AgentWarden</text>
+  <rect x="450" y="110" width="215" height="96" rx="8" class="box"/>
+  <text x="466" y="134" class="h">Dashboard</text>
+  <text x="466" y="155" class="b">in your browser, only at</text>
+  <text x="466" y="174" class="b">127.0.0.1: live view, rules,</text>
+  <text x="466" y="193" class="b">questions from sandboxes</text>
+  <rect x="695" y="110" width="235" height="96" rx="8" class="box"/>
+  <text x="711" y="137" class="h">Security analyst</text>
+  <text x="711" y="161" class="b">separate program; can warn,</text>
+  <text x="711" y="181" class="b">pause or end a sandbox</text>
+  <rect x="450" y="256" width="480" height="516" rx="10" class="core"/>
+  <text x="468" y="285" class="h">wardend: the AgentWarden daemon</text>
+  <rect x="468" y="302" width="216" height="94" rx="6" class="part"/>
+  <text x="482" y="327" class="p">Fixed rules decide</text>
+  <text x="482" y="350" class="b">allow, ask you or block;</text>
+  <text x="482" y="370" class="b">Guard mode rules</text>
+  <rect x="628" y="355" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="369" class="nt" text-anchor="middle">NEW</text>
+  <rect x="696" y="302" width="216" height="94" rx="6" class="part"/>
+  <text x="710" y="327" class="p">Undo copies</text>
+  <text x="710" y="350" class="b">a sandbox's folders;</text>
+  <text x="710" y="370" class="b">files in Guard mode</text>
+  <rect x="856" y="355" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="369" class="nt" text-anchor="middle">NEW</text>
+  <rect x="468" y="408" width="216" height="110" rx="6" class="part"/>
+  <text x="482" y="433" class="p">Audit log</text>
+  <text x="482" y="456" class="b">hash chain: edits show up;</text>
+  <text x="482" y="476" class="b">fingerprints compared</text>
+  <text x="482" y="496" class="b">with the system's log</text>
+  <rect x="628" y="481" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="495" class="nt" text-anchor="middle">NEW</text>
+  <rect x="696" y="408" width="216" height="110" rx="6" class="part"/>
+  <text x="710" y="433" class="p">Lockdown</text>
+  <text x="710" y="456" class="b">a click: sandboxes freeze,</text>
+  <text x="710" y="476" class="b">AI tools may only read</text>
+  <rect x="856" y="418" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="432" class="nt" text-anchor="middle">NEW</text>
+  <rect x="468" y="528" width="444" height="108" rx="6" class="part"/>
+  <text x="482" y="554" class="p">AI gateway</text>
+  <text x="482" y="578" class="b">Keeps your real AI key out of the sandbox: the agent</text>
+  <text x="482" y="598" class="b">holds a throwaway token. Sets a spending limit and</text>
+  <text x="482" y="618" class="b">removes the secrets it recognises.</text>
+  <rect x="468" y="658" width="444" height="100" rx="6" class="part"/>
+  <text x="482" y="682" class="p">Network checkpoint</text>
+  <text x="482" y="705" class="b">Allow list, block list, or ask you. Every connection is</text>
+  <text x="482" y="725" class="b">logged. This PC's own addresses are always blocked,</text>
+  <text x="482" y="745" class="b">home network addresses unless you allow them.</text>
+  <rect x="1005" y="110" width="160" height="526" rx="8" class="box"/>
+  <text x="1085" y="330" class="p" text-anchor="middle">AI provider</text>
+  <text x="1085" y="353" class="m" text-anchor="middle">Anthropic API</text>
+  <text x="1085" y="153" class="m" text-anchor="middle">explains alerts, if</text>
+  <text x="1085" y="173" class="m" text-anchor="middle">you add an API key</text>
+  <text x="1085" y="577" class="m" text-anchor="middle">the agent's</text>
+  <text x="1085" y="597" class="m" text-anchor="middle">AI requests</text>
+  <rect x="1005" y="658" width="160" height="100" rx="8" class="box"/>
+  <text x="1085" y="704" class="p" text-anchor="middle">Websites</text>
+  <text x="1085" y="727" class="m" text-anchor="middle">you allow</text>
+  <path d="M344 349H464" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="409" y="337" class="m" text-anchor="middle">each step</text>
+  <path d="M363 582H464" class="ln" marker-end="url(#ae)"/>
+  <path d="M363 708H464" class="ln" marker-end="url(#ae)"/>
+  <text x="407" y="571" class="m" text-anchor="middle">AI calls</text>
+  <text x="407" y="697" class="m" text-anchor="middle">web</text>
+  <path d="M916 582H1001" class="ln" marker-end="url(#ae)"/>
+  <path d="M916 708H1001" class="ln" marker-end="url(#ae)"/>
+  <path d="M557 210V252" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="568" y="236" class="m">live view, answers</text>
+  <path d="M812 210V252" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="823" y="236" class="m">events, stop</text>
+  <path d="M934 158H1001" class="ln" marker-end="url(#ae)"/>
 </svg>
