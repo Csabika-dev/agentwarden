@@ -210,8 +210,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
   (`memory` when only security memory's warning was cleared).
 
-API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time a finished
-action is found to have changed files; it starts at 0 with the service), `GET`/`PUT
+API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time an action
+that may have changed files has finished: a reason to fetch the sessions again, not a count of changes; it starts at 0
+with the service), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,

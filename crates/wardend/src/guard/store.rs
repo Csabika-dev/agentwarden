@@ -175,8 +175,8 @@ pub struct Guard {
     saved: Mutex<Saved>,
     saved_dirty: AtomicBool,
     sessions: Mutex<Sessions>,
-    /// Grows each time a finished action is found to have changed files. No event says so,
-    /// and the dashboard offers Undo by it. Counted in this run only.
+    /// Grows each time an action that may have changed files has finished. No event says so,
+    /// and the dashboard fetches the sessions again by it, to offer Undo. In this run only.
     pub(super) changes_noted: AtomicU64,
     /// One save at a time: two would write the same temporary file.
     saving: Mutex<()>,
