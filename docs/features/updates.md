@@ -41,14 +41,21 @@ sentence, and these choices:
   says so, and "Last looked" is the last time the update server answered.
 
 Only an installed copy (in `%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`) updates
-itself. A copy that runs from the source folder says: "Updates: this copy was built from source;
-update it with git."
+itself. A copy that runs from the source folder, or from the unpacked download without installing it,
+says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..."
 
 The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`). If that file
 is there but cannot be read, AgentWarden behaves like **Ask me first** and the card asks you to
 choose again: the choice may have been **Off**, and then nothing must install by itself.
 
+**Today no publisher key is built in, so no copy updates itself.** The card says so and tells you to download the new
+version and run its `Setup.cmd`. Such a copy never asks GitHub, so the releases there raise no alarm.
+
 ## For the publisher: making a release
+
+There are two things to publish. `Package.ps1` makes the zip that people download by hand (see
+[tray-and-setup.md](tray-and-setup.md#the-download)); it needs no key. The rest of this section is about the signed
+files that installed copies fetch by themselves.
 
 `Release.ps1` builds the programs, writes the signed list of files and prints the command that
 publishes the release. It never publishes anything itself.
@@ -293,7 +300,7 @@ These exist for the test above and do nothing in a normal copy. They work only w
 - **A download never continues where it stopped.** On a line that is too slow for a file, it
   starts over, less and less often.
 - **A release without a file list** is reported on the card as "cannot be installed
-  automatically". How GitHub answers in exactly that case was only tested with the local stand-in.
+  automatically", not as a refused release, so it raises no alarm. How GitHub answers in exactly that case was only tested with the local stand-in.
 - **The check for "nothing is running" and the switch are not one step.** A sandbox that is
   started in the instant between them is stopped by the restart.
 - **During the restart (a few seconds) the daemon does not answer.** The hook program is there

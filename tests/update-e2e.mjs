@@ -280,7 +280,7 @@ scenarios.source = async () => {
   const before = mockRequests().length;
   await startDaemon({ exe: path.join(copy, 'wardend.exe') });
   let u = await upd();
-  check(u && u.state === 'unsupported' && u.message === 'Updates: this copy was built from source; update it with git.', 'a copy outside the install folder says it was built from source', u);
+  check(u && u.state === 'unsupported' && u.message === 'Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.', 'a copy outside the install folder says that it does not update itself', u);
   check((await api('POST', '/api/update/check')).status === 409, '"Check now" is refused there');
   await sleep(3000);
   check(mockRequests().length === before, 'and it never asks the release server');

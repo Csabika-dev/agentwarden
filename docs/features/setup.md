@@ -1,5 +1,9 @@
 # Easy setup: Protect my PC, profiles and task-based permissions
 
+This page is about setting up a sandbox. To install AgentWarden itself, download the
+[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest) (Windows) or build it from source: see
+[Install](../../README.md#install). The built-in agent and the security test lab also need Node.js 20 or newer.
+
 ## What it does
 
 **Protect my PC** sets up a sandbox for you. You do not have to know which folders or websites an agent needs.
