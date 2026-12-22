@@ -29,6 +29,8 @@
 //   --sandbox-port N  AgentWarden for part 2 (default 7962)
 //   --skip-guard      reuse the part 1 take in --work      --skip-sandbox   reuse the part 2 take
 //   --assemble-only   both of these
+//   --no-captions     no text under the picture; the picture then sits in the middle. The captions also say
+//                     what is scripted, so say that yourself where you publish the video.
 //   --keep            keep the takes in --work afterwards (default: deleted, the results stay in --out)
 // Needs Windows, Node.js 22+, ffmpeg on PATH, Microsoft Edge and Claude Code (%USERPROFILE%\.local\bin\claude.exe).
 // No window opens, nothing leaves this PC and the real settings of Claude Code are never touched;
@@ -51,11 +53,18 @@ const GUARD_PORT = Number(arg('guard-port', 7961));
 const SANDBOX_PORT = Number(arg('sandbox-port', 7962));
 const SKIP_GUARD = flag('skip-guard') || flag('assemble-only');
 const SKIP_SANDBOX = flag('skip-sandbox') || flag('assemble-only');
+const NO_CAPTIONS = flag('no-captions');
 const MARK = '.agentwarden-video';
 const GUARD_DIR = path.join(WORK, 'guard');
 const SANDBOX_DIR = path.join(WORK, 'sandbox');
 const TMP = path.join(WORK, 'assemble');
 const FPS = 30, VW = 1920, VH = 1080, BAND = 120; // the caption band under the picture
+const TOP = NO_CAPTIONS ? BAND / 2 : 0; // where the picture starts: without captions it sits in the middle
+// One colour format for every part. The cards come from PNG files and the takes from JPEG files, which
+// store colours differently; joined as they were, a player kept the takes' setting for the cards after them
+// and showed those too grey.
+const COLOUR = 'scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709';
+const burnIn = ass => NO_CAPTIONS ? '' : `,subtitles=${ass}`;
 const WPS = 2.3; // voiceover: words per second
 const log = m => console.log(`[video] ${m}`);
 
@@ -344,7 +353,7 @@ async function assemble() {
 
   // -- the title card
   const titleLen = Math.max(3.5, need('title'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.title, '-t', titleLen.toFixed(3), '-vf', `scale=${VW}:${VH},format=yuv420p`, ...ENC, 'seg0-title.mp4'], 'title');
+  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.title, '-t', titleLen.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg0-title.mp4'], 'title');
   segments.push('seg0-title.mp4');
   timeline.push({ id: 'title', start: clock, len: titleLen }); clock += titleLen;
 
@@ -398,7 +407,7 @@ async function assemble() {
       f += `;[s${i}]crop=w=iw*${fr(zm.cw)}:h=ih*${fy(zm.ch)}:x=iw*${fr(zm.cx)}:y=ih*${fy(zm.cy)},scale=${DW}:${DH}:flags=lanczos,setsar=1[z${i}]`;
       f += `;[b${i}][z${i}]overlay=0:0:enable='between(t,${zm.v0.toFixed(3)},${zm.v1.toFixed(3)})'[b${i + 1}]`;
     });
-    f += `;[1:v]fps=${FPS},scale=640:960,setsar=1[tm];[b${zooms.length}][tm]hstack=inputs=2,pad=${VW}:${VH}:0:0:color=0x0b0d10,subtitles=p1.ass,format=yuv420p[v]`;
+    f += `;[1:v]fps=${FPS},scale=640:960,setsar=1[tm];[b${zooms.length}][tm]hstack=inputs=2,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10${burnIn('p1.ass')},${COLOUR}[v]`;
     ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p1-dash.txt', '-f', 'concat', '-safe', '0', '-i', 'p1-term.txt', '-filter_complex', f,
       '-map', '[v]', '-frames:v', String(nd), ...ENC, 'seg1-guard.mp4'], 'part 1');
     segments.push('seg1-guard.mp4');
@@ -407,7 +416,7 @@ async function assemble() {
 
   // -- the part 2 card
   const card2Len = Math.max(2.5, need('card2'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.card2, '-t', card2Len.toFixed(3), '-vf', `scale=${VW}:${VH},format=yuv420p`, ...ENC, 'seg2-card.mp4'], 'card 2');
+  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.card2, '-t', card2Len.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg2-card.mp4'], 'card 2');
   segments.push('seg2-card.mp4');
   timeline.push({ id: 'card2', start: clock, len: card2Len }); clock += card2Len;
 
@@ -448,7 +457,7 @@ async function assemble() {
     const n = frameList(sb.frames, pieces, path.join(TMP, 'p2.txt'));
     writeAss(path.join(TMP, 'p2.ass'), caps, len2);
     ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p2.txt', '-filter_complex',
-      `[0:v]fps=${FPS},scale=${VW}:${VH - BAND},setsar=1,pad=${VW}:${VH}:0:0:color=0x0b0d10,subtitles=p2.ass,format=yuv420p[v]`,
+      `[0:v]fps=${FPS},scale=${VW}:${VH - BAND},setsar=1,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10${burnIn('p2.ass')},${COLOUR}[v]`,
       '-map', '[v]', '-frames:v', String(n), ...ENC, 'seg3-sandbox.mp4'], 'part 2');
     segments.push('seg3-sandbox.mp4');
     clock += n / FPS;
@@ -456,7 +465,7 @@ async function assemble() {
 
   // -- the end card
   const endLen = Math.max(4, need('end'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.end, '-t', endLen.toFixed(3), '-vf', `scale=${VW}:${VH},format=yuv420p`, ...ENC, 'seg4-end.mp4'], 'end card');
+  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.end, '-t', endLen.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg4-end.mp4'], 'end card');
   segments.push('seg4-end.mp4');
   timeline.push({ id: 'end', start: clock, len: endLen }); clock += endLen;
 
@@ -473,10 +482,11 @@ async function assemble() {
     'In both parts the AI\'s choices are scripted so that the take is the same every time: in part 1 the real Claude Code talks to a scripted stand-in for the AI model; in part 2 the agent is a script. What AgentWarden does is real: the checks, the question, the copies, the refusals, the pauses and the records.\n\n' +
     '## Scenes\n\n| # | Time | On screen | Say |\n|---|---|---|---|\n';
   scenes.forEach((s, i) => { md += `| ${i + 1} | ${mmss(s.start)}–${mmss(s.start + s.len)} (${s.len.toFixed(1)} s; words need ${need(s.id).toFixed(1)} s) | ${SHOWN[s.id]} | ${VO[s.id]} |\n`; });
-  md += '\n## Reading script\n\n' + scenes.map(s => `[${mmss(s.start)}] ${VO[s.id]}`).join('\n\n') + '\n\n## On-screen captions\n\n' + allCaps.map(c => `- ${mmss(c.v)} ${c.text}`).join('\n') + '\n';
+  md += '\n## Reading script\n\n' + scenes.map(s => `[${mmss(s.start)}] ${VO[s.id]}`).join('\n\n') + '\n' +
+    (NO_CAPTIONS ? '' : '\n## On-screen captions\n\n' + allCaps.map(c => `- ${mmss(c.v)} ${c.text}`).join('\n') + '\n');
   fs.writeFileSync(path.join(OUT, 'VOICEOVER.md'), md);
   fs.writeFileSync(path.join(OUT, 'voiceover.srt'), scenes.map((s, i) => `${i + 1}\n${ts(s.start + 0.15)} --> ${ts(s.start + s.len - 0.1)}\n${VO[s.id]}\n`).join('\n'));
-  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes, captions: allCaps, stills: still, closeups }, null, 1));
+  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes, captions: NO_CAPTIONS ? [] : allCaps, stills: still, closeups }, null, 1));
 
   // -- stills: four moments, from the finished video; the hero GIF: the delete question
   const dir = path.join(OUT, 'stills');
@@ -495,7 +505,7 @@ async function assemble() {
     const z = closeups.find(c => c.v1 > q.v) || { v0: q.v };
     const from = Math.max(0, z.v0 - 0.8), gif = path.join(dir, 'hero.gif');
     for (const [fps, colors] of [[12, 160], [10, 128], [8, 96]]) {
-      ffmpeg(['-ss', from.toFixed(3), '-t', '8', '-i', mp4, '-vf', `crop=1280:960:0:0,fps=${fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, gif], 'hero.gif');
+      ffmpeg(['-ss', from.toFixed(3), '-t', '8', '-i', mp4, '-vf', `crop=1280:960:0:${TOP},fps=${fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, gif], 'hero.gif');
       if (fs.statSync(gif).size <= 5 * 1024 * 1024) break;
     }
   }
