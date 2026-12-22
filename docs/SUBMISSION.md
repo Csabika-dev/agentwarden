@@ -10,7 +10,7 @@ AI agents now run commands, edit files and browse the web on people's own comput
 
 ## Timeline
 
-**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about 2 to 3 days. I told the organisers this before the event. I used AI coding assistance (Claude Code), which the rules allow.
+**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about 2 to 3 days. I told the organisers this before the event. I vibe coded it with AI coding agents (Claude Code), which the rules allow.
 
 ### Built during the event (December 20 to 27)
 

@@ -21,7 +21,7 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 ## Project story (paste into the main description box)
 
 ### Timeline (please read first)
-**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I used AI coding assistance (Claude Code), which the rules allow.
+**My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I vibe coded it with AI coding agents (Claude Code), which the rules allow.
 
 ### Built during the event (December 20 to 27)
 Before the event AgentWarden could only protect an agent that it started itself, in a Windows sandbox. The largest new part is **Guard mode**, which checks the AI tools you already use.
@@ -83,6 +83,13 @@ The video starts with the event work: Guard mode checking the real Claude Code. 
 The second part shows the sandbox from before the event. It runs a scripted "compromised coding agent" against a sample project whose README hides a prompt injection. The agent tries to steal an SSH key, upload to pastebin and an anonymous file-sharing site, smuggle the project's `.env` out through the AI API, and set up hidden PowerShell. **The sandbox, the denials, the blocks and every log line are real.** Only the agent's choices are scripted, so the run can be repeated. It never sends the contents of a real file anywhere.
 
 ### How I built it
+**I vibe coded this, with a team of AI agents.** I decided what to build, what matters and when it ships, and told Claude Code in plain words. It split the work between several coding agents:
+- **Builders.** Most of the event features had an agent of their own, each in a separate copy of the repository (a git worktree), so they could work at the same time.
+- **Reviewers.** A different agent, which had not written the code, then tried to break it. One played a judge: it installed the Windows download on its own and found that uninstalling failed every time. Another found that running the attack lab about 14 times switched off a check that asks before code is pushed.
+- **Fixers.** These problems were fixed, and tests were added so that they do not come back.
+
+Vibe coding does not mean unchecked: more than 1,000 tests run on each of Windows, Ubuntu and macOS, and the features are tried in end-to-end scripts, Guard mode with the real Claude Code.
+
 **During the event**
 - **One rule engine, seven tools.** Every AI tool describes its steps in its own format. A small adapter for each tool turns them into one common form, and one set of fixed rules in Rust decides: allow, ask or block. The rules read a Bash, PowerShell or cmd line the way the shell would, and decode hidden commands.
 - **A small program in between.** The AI tool starts `warden-guard` before each step. It asks the AgentWarden daemon and passes the answer back in the tool's format.

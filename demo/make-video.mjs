@@ -76,7 +76,7 @@ const VO = {
   sandbox: 'Before the event, I built a sandbox for work I do not trust. This agent is a script that obeys the README. It cannot even write into the project it was given.',
   network: 'npm is on my allow list, so it works. An unknown file-sharing site must wait for an answer. Here the script answers Block for me.',
   gateway: 'Next it hides the secrets in an AI prompt. The gateway strips them out. With no API key here, nothing is sent.',
-  analyst: 'It goes for my SSH key: denied. The rule-based analyst pauses it and says why, with no AI needed. The script resumes it, and hidden PowerShell is caught too.',
+  analyst: 'It goes for my SSH key: denied. The analyst pauses it and says why. With an API key, Claude explains it too. Resumed, it tries hidden PowerShell: caught.',
   audit: 'Every step is written down. If anyone edits this record later, the check shows it.',
   end: 'AgentWarden is on GitHub. Try it yourself.',
 };
