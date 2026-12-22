@@ -110,7 +110,7 @@ let lastSign = '';
 async function refreshState(force) {
   await load(G.state);
   const d = G.state.data || {};
-  const sign = JSON.stringify([d.light, d.paused, d.today, d.last, d.protected]);
+  const sign = JSON.stringify([d.light, d.paused, d.today, d.last, d.protected, d.changes_noted]);
   const changed = sign !== lastSign;
   lastSign = sign;
   if (changed) AW.renderChrome(); // the mark next to "Protection" in the sidebar
@@ -135,12 +135,14 @@ function poll() {
 poll();
 
 // An AI tool at work makes many events: refresh at most every 2 seconds.
-let eventTimer = null;
+// Many events, one refresh: if any of them asks for the sessions too, they are fetched.
+let eventTimer = null, eventForce = false;
 AW.hooks.events.push(e => {
   if (!e || !['guard', 'integration', 'expect', 'approval'].includes(e.category)) return;
   if (e.category === 'integration') load(G.tools).then(redraw);
   if (e.action === 'guard.config') load(G.config).then(redraw);
-  if (!eventTimer) eventTimer = setTimeout(() => { eventTimer = null; refreshState(e.category !== 'approval'); }, 2000);
+  if (e.category !== 'approval') eventForce = true;
+  if (!eventTimer) eventTimer = setTimeout(() => { const force = eventForce; eventTimer = null; eventForce = false; refreshState(force); }, 2000);
 });
 
 /** Runs a change the user asked for and says what went wrong if it fails. Returns null then. */

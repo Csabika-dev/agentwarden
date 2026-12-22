@@ -307,6 +307,18 @@ await js('document.querySelector("[data-fkey=page-protection]").click()');
 await until('document.querySelector("#content").innerText.includes("Protection is on")', 'Protection with an old refusal');
 check(!(await text()).includes('An update was refused'), 'a refusal of a month ago is not on Protection');
 
+// The undo button comes by itself after a delete. Both used to leave it out until something else happened.
+const undoOffered = n => `document.querySelector("#content").innerText.includes("Undo changes (${n})")`;
+// 1. The answer and the delete come as events within the same 2 seconds, and the state has nothing new.
+await open('fine');
+await fetch(`${BASE}/mock/changed?n=71`);
+await js('AW.hooks.events.forEach(f => { f({ category: "approval", action: "approval.decided" }); f({ category: "guard", action: "guard.check" }); })');
+await until(undoOffered(71), 'the undo button after an answer and a delete in the same 2 seconds', 9000);
+// 2. The command ends long after its last event: only the state says that files changed.
+await open('fine');
+await fetch(`${BASE}/mock/changed?n=72&noted=1`);
+await until(undoOffered(72), 'the undo button after a command that took long', 9000);
+
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');
 ws.close();

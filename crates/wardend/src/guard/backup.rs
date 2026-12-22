@@ -498,6 +498,7 @@ pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ct
             f.after = Some(now_at(&f.path));
         }
     });
+    g.changes_noted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// How the file differs from before the session touched it. None: it does not.
