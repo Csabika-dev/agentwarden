@@ -11,7 +11,7 @@ undo changes and stop everything.
 
 - **Built during ForgeHacks (since December 20):** Guard mode, lockdown, the attack stories, the Linux and macOS sandboxes and more. **Before it (December 11 to 13, tag `pre-event`):** the Windows sandbox with its dashboard, AI gateway, security analyst, MCP gateway, Undo, easy setup, Claude Code in a sandbox and a first security test lab. [All changes](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main), [full list](docs/SUBMISSION.md#built-during-the-event-december-20-to-27).
 - **Look at first:** [Guard mode](docs/features/guard.md), which checks the AI tools you already use; the two new parts of the test lab, [attack stories](docs/features/testlab.md#attack-stories) and the [Guard mode check](docs/features/testlab.md#check-guard-mode); the [architecture picture](#architecture).
-- **Video:** link follows <!-- video link -->
+- **Video:** [watch the demo on YouTube](https://youtu.be/Eo_7oKUtc90) (2 min 37 s)
 - **Tests on Windows, Ubuntu and macOS:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) ([what they prove, and what not](#what-ci-proves-and-what-not))
 - **Try it:** [Download for Windows](https://github.com/Csabika-dev/agentwarden/releases/latest) ([how to install](#windows-download)); no Rust or administrator rights needed. Linux and macOS: [build it](#install).
 

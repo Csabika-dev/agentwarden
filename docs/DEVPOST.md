@@ -14,7 +14,7 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 ## Links
 - GitHub: https://github.com/Csabika-dev/agentwarden
 - Download for Windows: https://github.com/Csabika-dev/agentwarden/releases/latest
-- Video: (paste your YouTube or Vimeo link)
+- Video: https://youtu.be/Eo_7oKUtc90
 
 ---
 
