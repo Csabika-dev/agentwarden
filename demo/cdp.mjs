@@ -1,0 +1,114 @@
+// A small driver for headless Microsoft Edge over the DevTools protocol, for the demo recorders.
+// No dependencies (Node 22+). Every Edge it starts is headless and hidden, with a profile folder
+// of its own, and is stopped by its own process handle.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+
+export const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
+
+/**
+ * Starts headless Edge and connects to its first page.
+ * width/height: the page's size in CSS pixels; scale: device pixels per CSS pixel.
+ */
+export async function launch({ debugPort, profile, width, height, scale = 1, edge = EDGE }) {
+  if (!edge) throw new Error('Microsoft Edge was not found');
+  const proc = spawn(edge, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
+    `--window-size=${Math.round(width * scale)},${Math.round(height * scale)}`, '--hide-scrollbars', '--mute-audio', '--no-first-run',
+    '--disable-extensions', '--disable-sync', '--no-default-browser-check', '--disable-features=Translate,msEdgeShopping', 'about:blank'],
+  { stdio: 'ignore', windowsHide: true });
+  let wsUrl;
+  for (let i = 0; i < 80 && !wsUrl; i++) {
+    await sleep(250);
+    try { wsUrl = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
+  }
+  if (!wsUrl) { proc.kill(); throw new Error('Edge did not start'); }
+  const ws = new WebSocket(wsUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  let nextId = 1;
+  const pending = new Map();
+  const handlers = new Map();
+  const errors = [];
+  ws.onmessage = m => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result || { error: msg.error }); pending.delete(msg.id); return; }
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    for (const h of handlers.get(msg.method) || []) h(msg.params);
+  };
+  const send = (method, params = {}) => new Promise(r => { const id = nextId++; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  const js = async expr => {
+    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r?.exceptionDetails) throw new Error(`page script failed: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+    return r?.result?.value;
+  };
+  const on = (method, h) => { if (!handlers.has(method)) handlers.set(method, []); handlers.get(method).push(h); };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
+  const close = async () => {
+    try { await Promise.race([send('Browser.close'), sleep(2000)]); } catch { /* gone */ }
+    try { ws.close(); } catch { /* gone */ }
+    await sleep(300);
+    if (proc.exitCode === null) proc.kill();
+  };
+  return { proc, send, js, on, close, errors, width, height, scale };
+}
+
+/** Waits until `expr` is truthy in the page. */
+export async function until(page, expr, what, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { if (await page.js(expr)) return true; } catch { /* page navigating */ }
+    await sleep(100);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+// The user name as a segment of a path: after a \ or / (C:\Users\<name>\..., or a shortened
+// ...\<name>\.ssh), and not part of a longer name.
+const segment = user => String.raw`([\\/]+)` + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?![A-Za-z0-9_.-])`;
+
+/**
+ * A page script for Page.addScriptToEvaluateOnNewDocument: where the page shows a path in the
+ * Windows user's own folder (C:\Users\<name>\..., also shortened to ...\<name>\...), the user
+ * name reads "you". The demo video is public; this is the only change the recorders make to what
+ * a page shows.
+ */
+export function maskScript(user) {
+  if (!user) return '';
+  const source = segment(user);
+  return `(() => {
+  const rx = new RegExp(${JSON.stringify(source)}, 'gi');
+  const fixText = t => { const v = t.nodeValue; const w = v.replace(rx, '$1you'); if (w !== v) t.nodeValue = w; };
+  const fix = n => {
+    if (n.nodeType === 3) return fixText(n);
+    if (n.nodeType !== 1) return;
+    const it = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    for (let t; (t = it.nextNode());) fixText(t);
+  };
+  new MutationObserver(ms => { for (const m of ms) { if (m.type === 'characterData') fix(m.target); else m.addedNodes.forEach(fix); } })
+    .observe(document, { subtree: true, childList: true, characterData: true });
+})();`;
+}
+
+/** The same replacement for text the recorders show themselves. */
+export function maskText(text, user) {
+  if (!user) return text;
+  return String(text).replace(new RegExp(segment(user), 'gi'), '$1you');
+}
+
+/**
+ * A page expression for the privacy check: null while the user name does not show anywhere on the
+ * page (its text, form fields and dialogs), else the words around it, with the name left out.
+ */
+export function leakProbe(user) {
+  if (!user) return 'null';
+  const rx = String.raw`(^|[^A-Za-z0-9_.-])` + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?![A-Za-z0-9_.-])`;
+  return `(() => {
+  const rx = new RegExp(${JSON.stringify(rx)}, 'i');
+  const texts = [document.body ? document.body.innerText : '', ...[...document.querySelectorAll('input, textarea, select')].map(e => e.value || '')];
+  for (const t of texts) { const m = rx.exec(t); if (m) return t.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40).replace(new RegExp(${JSON.stringify(rx)}, 'gi'), '$1<user>'); }
+  return null;
+})()`;
+}
