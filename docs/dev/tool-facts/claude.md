@@ -25,7 +25,7 @@ GAPS AGENTWARDEN MUST HANDLE:
 
 CLAUDE DESKTOP CHAT: it does not use ~/.claude/settings.json hooks as far as the docs show. Plugin hooks are ignored in chat, except in the newer "unified Claude experience", which is rolling out in stages. Cowork loads plugin hooks but its docs say it does not read ~/.claude. Local MCP servers are set in claude_desktop_config.json. The documented Windows path is %APPDATA%\Claude\, but an open bug says MSIX installs read another folder, so detect the file instead of assuming the path.
 
-FILES: no tool was installed or started and no config was changed. I did save copies of the public docs in the session scratchpad, C:\Users\schei\AppData\Local\Temp\claude\s\975122512027\scratchpad\ccdocs.
+FILES: no tool was installed or started and no config was changed. I did save copies of the public docs in the session scratchpad, C:\Users\you\AppData\Local\Temp\claude\s\975122512027\scratchpad\ccdocs.
 
 ## Corrections from the check (these override the mechanisms below)
 
