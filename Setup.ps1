@@ -357,7 +357,7 @@ if ($Uninstall) {
     #    folder permissions they were given are removed by AgentWarden itself.
     $deleteData = $RemoveData
     if (-not $deleteData -and $Pause -and (Test-Path -LiteralPath $DataDir)) {
-        $answer = Read-Host "Also delete AgentWarden's data (activity log, sandboxes, backups of changed files) in $DataDir? Type yes to delete it"
+        $answer = Read-Host "Also delete AgentWarden's data (activity log, sandboxes, backups of changed files) in ${DataDir}? Type yes to delete it"
         $deleteData = $answer -eq 'yes'
     }
     if ($deleteData -and (Test-Running)) {
@@ -549,7 +549,7 @@ try {
 
 if (-not (Remove-Folder $trash)) { Warn "Old files in $trash are still in use; they are removed the next time setup runs." }
 Say ''
-Say "AgentWarden $version is installed and running (port $Port). Its icon is next to the clock."
+Say "AgentWarden $version is installed and running (port $Port). Its icon is next to the clock (maybe behind the small arrow ^)."
 if (-not $NoBrowser -and -not $Quiet) { Say 'AgentWarden opens in your browser: choose which AI tools to protect on the Protection page.' }
 Say 'To remove it: Start menu > AgentWarden > Uninstall AgentWarden.'
 Exit-Setup 0

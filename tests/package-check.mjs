@@ -9,7 +9,9 @@
 //    it builds nothing, the dashboard answers, the copy says it does not update itself, no
 //    installed file has the mark, a sandbox can be made and runs a command.
 // 4. The demo runs from the unpacked folder without being installed (needs Node.js).
-// 5. Uninstall removes the program, the data, the Start menu entries and leaves nothing running.
+// 5. Uninstall with the command of the Start menu entry itself, twice: with only Enter it keeps the
+//    data, and a new install finds the sandbox again; with "yes" it removes the program, the data
+//    and the Start menu entries. Nothing is left running.
 //
 // Everything happens in one new folder under %TEMP% (WARDEN_HOME points there too) and one test
 // key under HKCU\Software; both are removed at the end. Never port 7878. No window opens.
@@ -61,6 +63,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const places = ['-InstallDir', install, '-DataDir', data, '-StartMenuDir', menu, '-RunKey', key, '-Quiet', '-NoBrowser'];
 // Through cmd.exe, like a double-click, with "Press Enter to close" answered.
 const setup = (dir, ...args) => run(path.join(sys, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `"${[path.join(dir, 'Setup.cmd'), ...places, ...args].map(v => `"${v}"`).join(' ')}"`], { cwd: dir, windowsVerbatimArguments: true });
+
+// The Start menu entry "Uninstall AgentWarden": the program and arguments that are in the shortcut,
+// with an answer to its question about the data and Enter for "Press Enter to close".
+function menuUninstall(answer) {
+  const lnk = path.join(menu, 'Uninstall AgentWarden.lnk');
+  const r = psRun(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath; $s.Arguments`);
+  const [target, args] = r.stdout.split(/\r?\n/);
+  if (!check(/\\powershell\.exe$/i.test(target) && /-Uninstall/.test(args || ''), 'the Start menu entry runs the uninstall', r.stdout + r.stderr)) return r;
+  return run(target, [args], { input: `${answer}\r\n\r\n`, windowsVerbatimArguments: true });
+}
 
 let installed = false;
 try {
@@ -148,14 +160,28 @@ try {
   for (const b of boxes.json || []) check((await api(demoPort, 'DELETE', `/api/sandboxes/${b.id}`, null, demoData)).status === 200, `the demo's sandbox '${b.name}' is removed`);
   const stop = run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'AgentWarden.ps1'), '-Stop', '-Data', demoData]);
   check(/Stopped AgentWarden/.test(stop.stdout), 'and stops', stop.stdout + stop.stderr);
+
+  // 5. Uninstall as from the Start menu. Only Enter: the data is kept.
+  const gone = list => { for (const [what, p] of list) check(!fs.existsSync(p), `${what} is gone`, fs.existsSync(p) ? fs.readdirSync(p) : ''); };
+  const k = menuUninstall('');
+  check(k.status === 0 && /AgentWarden has been removed/.test(k.stdout) && /Type yes to delete it/.test(k.stdout) && k.stdout.includes(`Your AgentWarden data is kept in ${data}`), 'the Start menu uninstall asks about the data, and Enter keeps it', k.stdout + k.stderr);
+  gone([['the program folder', install], ['the Start menu folder', menu]]);
+  check(fs.existsSync(path.join(data, 'secrets', 'wardend.lock')), 'the data folder is still there');
+  const s2 = setup(dir, '-Port', String(port));
+  check(s2.status === 0, 'it installs again', s2.stdout + s2.stderr);
+  const again = await api(port, 'GET', '/api/sandboxes');
+  check((again.json || []).some(b => b.id === sb.json?.id), 'the new install finds the sandbox of the old one', again.text);
+  // "yes": the data goes too.
+  const y = menuUninstall('yes');
+  check(y.status === 0 && /AgentWarden has been removed/.test(y.stdout) && y.stdout.includes(`Deleted the data folder ${data}`), 'the Start menu uninstall with "yes" deletes the data too', y.stdout + y.stderr);
+  gone([['the program folder', install], ['the data folder', data], ['the Start menu folder', menu]]);
 } catch (e) {
   check(false, 'the check ran to its end', e.stack);
 } finally {
-  // 5. Uninstall, with the installed copy's own Setup, like the Start menu entry.
+  // Cleaning up after a failure: the uninstall that asks nothing.
   if (installed && fs.existsSync(path.join(install, 'Setup.ps1'))) {
     const r = run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(install, 'Setup.ps1'), '-Uninstall', '-RemoveData', '-Quiet']);
-    check(r.status === 0 && /AgentWarden has been removed/.test(r.stdout), 'uninstall works', r.stdout + r.stderr);
-    for (const [what, p] of [['the program folder', install], ['the data folder', data], ['the Start menu folder', menu]]) check(!fs.existsSync(p), `${what} is gone`, fs.existsSync(p) ? fs.readdirSync(p) : '');
+    check(r.status === 0 && /AgentWarden has been removed/.test(r.stdout), 'the test copy could be removed after a failure', r.stdout + r.stderr);
   }
   await sleep(1000);
   const left = running(work);

@@ -10,7 +10,8 @@ undo changes and stop everything.
 It is for people who let AI agents work on their own computer: developers, students, small teams. It runs on
 your computer, with a dashboard in your browser that only this computer can open.
 
-- **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11 Home.
+- **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11 Home only,
+  not yet on Windows 10.
 - **Linux and macOS**: the sandbox, the dashboard and the security analyst. The sandboxes pass their tests on
   CI's Ubuntu 24.04 and macOS machines, and have not been tried on anybody's own computer. Guard mode, MCP
   servers, the tray icon and automatic updates are Windows only. See [what CI proves](#what-ci-proves-and-what-not).
@@ -37,11 +38,11 @@ No Rust, no compiler and no administrator rights needed.
 1. Download `AgentWarden-<version>-windows-x64.zip` from the
    **[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest)**.
 2. Unpack the whole zip (right-click > **Extract All**).
-3. Double-click **`Setup.cmd`** in the unpacked folder. It installs for your Windows user, adds a tray icon and opens
-   the dashboard.
+3. Double-click **`Setup.cmd`** in the folder `AgentWarden-<version>` inside the unpacked folder. It installs for your
+   Windows user, adds a tray icon (maybe behind the small arrow **^** next to the clock) and opens the dashboard.
 
-The programs are **not code-signed yet**, so Windows warns you: "Windows protected your PC" > **More info** > **Run
-anyway**. The release page shows the SHA256 of the zip, so you can check your download. Where Windows 11's Smart App
+The programs are **not code-signed yet**, so Windows will probably warn you: "Windows protected your PC" >
+**More info** > **Run anyway**. The release page shows the SHA256 of the zip, so you can check your download. Where Windows 11's Smart App
 Control is on, Windows can block the programs without that choice; AgentWarden cannot be used there yet.
 `README-FIRST.txt` in the zip says the same in short.
 
