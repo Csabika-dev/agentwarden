@@ -171,7 +171,7 @@ menu entry), waits for Enter, so the window does not close before the message ca
 paths of the PC that builds it out of the programs, and stops if any file contains that PC's user name, folders or
 something that looks like a real key.
 
-- **The programs are not code-signed yet.** Windows therefore warns about a downloaded `Setup.cmd`: "Windows
+- **The programs are not code-signed yet.** Windows will probably warn about a downloaded `Setup.cmd`: "Windows
   protected your PC" (**More info** > **Run anyway**) or "Open File - Security Warning" (**Run**). To check that the
   download is the published one, compare its SHA256 (`Get-FileHash`) with the one on the release page.
 - **Setup changes no security setting of Windows.** `Setup.cmd` starts PowerShell with `-ExecutionPolicy Bypass`, which
@@ -186,7 +186,8 @@ something that looks like a real key.
 
 The download: `node tests/package-check.mjs <zip>` searches every file for private text, marks every unpacked file as
 downloaded, installs with Rust and the compiler off the PATH, checks the dashboard, a sandbox and the demo, and
-uninstalls. It starts `Setup.cmd` through `cmd.exe`; a double-click in Explorer and what SmartScreen shows then are not
+uninstalls twice with the command of the Start menu entry: once with only Enter (the data stays, and a new install finds
+it again) and once with "yes" (everything is gone). It starts `Setup.cmd` through `cmd.exe`; a double-click in Explorer and what SmartScreen shows then are not
 covered.
 
 `cargo test -p warden-tray`: icon shapes differ without colour, tooltip and menu for every state (lockdown
