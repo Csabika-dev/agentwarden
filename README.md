@@ -116,7 +116,13 @@ repeatable. It never sends the contents of a real file anywhere. The plan for th
 
 If AgentWarden already runs on this PC, port 7878 is taken: add `-Port 7879`.
 
-To record a captioned video of a run you need Microsoft Edge, ffmpeg, Node.js 22 or newer, and **two PowerShell
+**The whole demo video in one command** (Guard mode with the real Claude Code, then the sandbox), with captions, title
+and end card, a voiceover script with times, stills and a GIF: `node demo\make-video.mjs`. In both parts the AI's
+choices are scripted (in Guard mode a stand-in for the AI model answers the real Claude Code), and the video says so.
+It needs Microsoft Edge, ffmpeg, Node.js 22 or newer and Claude Code, opens no window and takes about 5 minutes. Its
+options and what it shows are in [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md#make-the-whole-video-in-one-command).
+
+To record a captioned video of only the sandbox run you need Microsoft Edge, ffmpeg, Node.js 22 or newer, and **two PowerShell
 windows**, both in the AgentWarden folder. Run the demo once before, so that everything is built, and stop it with the
 command it prints at the end. Then, in the first window:
 

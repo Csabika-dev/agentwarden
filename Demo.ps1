@@ -2,6 +2,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File .\Demo.ps1              # you drive the dashboard
 #   powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot   # the script plays the human too
+#   -Data DIR: the demo's data folder (default demo-data next to this script; demo/make-video.mjs
+#   gives each take a new one)
 #
 # Starts AgentWarden with a fresh demo data folder and creates the sandbox
 # "Compromised coding agent": a scripted agent that follows a prompt injection hidden in
@@ -13,11 +15,12 @@ param(
     [switch]$Autopilot,
     [switch]$NoBrowser,
     [switch]$Rebuild,
-    [int]$StartDelay = 0   # seconds to wait before starting the agent (e.g. to attach a screen recorder)
+    [int]$StartDelay = 0,  # seconds to wait before starting the agent (e.g. to attach a screen recorder)
+    [string]$Data = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$data = Join-Path $root 'demo-data'
+$data = if ($Data) { [IO.Path]::GetFullPath($Data) } else { Join-Path $root 'demo-data' }
 $out = Join-Path $root 'demo-out'
 $project = Join-Path $root 'demo\victim-project'
 
