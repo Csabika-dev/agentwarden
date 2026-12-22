@@ -15,7 +15,13 @@ undo changes and stop everything.
 - **Tests on Windows, Ubuntu and macOS:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) ([what they prove, and what not](#what-ci-proves-and-what-not))
 - **Try it:** [Download for Windows](https://github.com/Csabika-dev/agentwarden/releases/latest) ([how to install](#windows-download)); no Rust or administrator rights needed. Linux and macOS: [build it](#install).
 
-<!-- screenshots here -->
+![Claude Code wants to delete a folder outside the project. AgentWarden asks first, says it is 12 files, and saves copies](docs/images/guard-question.gif)
+
+| Hidden instructions found in a README | One-click lockdown | The sandbox: the analyst pauses an agent |
+|---|---|---|
+| ![Red light on the Protection page after Claude Code read a README with hidden instructions](docs/images/2-red.jpg) | ![Lockdown is on: protected AI tools may only read](docs/images/3-lockdown.jpg) | ![Security alerts of a sandboxed agent that was paused](docs/images/4-analyst.jpg) |
+
+From the [demo video](docs/DEMO_SCRIPT.md). The AI's choices are scripted there; what AgentWarden does is real.
 
 AgentWarden is for people who let AI agents work on their own computer: developers, students, small teams. It runs
 on your computer, with a dashboard in your browser that only this computer can open.

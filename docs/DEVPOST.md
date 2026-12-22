@@ -77,8 +77,7 @@ AgentWarden runs each agent in a real Windows sandbox, sends all of its traffic 
 - **Protect my PC, with task-based permissions.** Describe the task and AgentWarden proposes only the folders, websites and tools it needs, each with a checkbox and a reason. Claude can help write the proposal, but its answer is treated as untrusted and can never grant more than fixed rules allow. Security profiles, and a low-impact mode for gaming.
 
 ### The demo
-<!-- check before submitting: this follows docs/DEMO_SCRIPT.md; make it match the video you recorded -->
-The video starts with the event work: Guard mode checking the real Claude Code. It asks before a delete and puts the files back, finds hidden instructions in a README, and is stopped by a lockdown.
+The video starts with the event work: Guard mode checking the real Claude Code. The AI model behind Claude Code is a scripted stand-in, so that every take is the same; the questions, saved copies, warnings and refusals are real. It asks before a delete and puts the files back, finds hidden instructions in a README, and is stopped by a lockdown.
 
 The second part shows the sandbox from before the event. It runs a scripted "compromised coding agent" against a sample project whose README hides a prompt injection. The agent tries to steal an SSH key, upload to pastebin and an anonymous file-sharing site, smuggle the project's `.env` out through the AI API, and set up hidden PowerShell. **The sandbox, the denials, the blocks and every log line are real.** Only the agent's choices are scripted, so the run can be repeated. It never sends the contents of a real file anywhere.
 
