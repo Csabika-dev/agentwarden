@@ -30,15 +30,35 @@ This is an entry for the ForgeHacks hackathon. AgentWarden itself was built Dece
 
 ## Install
 
-There is no ready-made program to download yet: you get the source code, and setup builds AgentWarden on your
-computer. Get the code with [git](https://git-scm.com), or on GitHub with **Code > Download ZIP** and unpack it:
+### Windows: download
+
+No Rust, no compiler and no administrator rights needed.
+
+1. Download `AgentWarden-<version>-windows-x64.zip` from the
+   **[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest)**.
+2. Unpack the whole zip (right-click > **Extract All**).
+3. Double-click **`Setup.cmd`** in the unpacked folder. It installs for your Windows user, adds a tray icon and opens
+   the dashboard.
+
+The programs are **not code-signed yet**, so Windows warns you: "Windows protected your PC" > **More info** > **Run
+anyway**. The release page shows the SHA256 of the zip, so you can check your download. Where Windows 11's Smart App
+Control is on, Windows can block the programs without that choice; AgentWarden cannot be used there yet.
+`README-FIRST.txt` in the zip says the same in short.
+
+Run `Setup.cmd` of a newer download to update, or the same one again to repair. To remove AgentWarden: Start menu >
+AgentWarden > **Uninstall AgentWarden**; it takes itself out of every AI tool first. Details:
+[tray-and-setup.md](docs/features/tray-and-setup.md).
+
+**Node.js** is optional: only the built-in agent, the security test lab and the demo need it (version 20 or newer).
+
+### Windows: or build from source
+
+Get the code with [git](https://git-scm.com), or on GitHub with **Code > Download ZIP** and unpack it:
 
 ```bash
 git clone https://github.com/Csabika-dev/agentwarden
 cd agentwarden
 ```
-
-### Windows
 
 1. Install the two tools the build needs, in PowerShell:
 
@@ -56,11 +76,8 @@ cd agentwarden
 
    If you already use Rust for other work, run `rustup override set stable-x86_64-pc-windows-gnu` in the AgentWarden
    folder instead: it counts for that folder only.
-3. Double-click **`Setup.cmd`** in the AgentWarden folder. The first run takes a few minutes. It installs for your
-   Windows user, without administrator rights, adds a tray icon and opens the dashboard.
-
-Run `Setup.cmd` again to update or repair. To remove AgentWarden: Start menu > AgentWarden > **Uninstall
-AgentWarden**; it takes itself out of every AI tool first. Details: [tray-and-setup.md](docs/features/tray-and-setup.md).
+3. Double-click **`Setup.cmd`** in the AgentWarden folder. It builds AgentWarden, which takes a few minutes the first
+   time, and then installs it like the download.
 
 To run it from the source folder without installing (steps 1 and 2 are needed here too; no tray icon):
 
@@ -74,7 +91,8 @@ The dashboard is protected by a token that is new for each run. Use the link the
 
 ### Linux and macOS
 
-In the AgentWarden folder:
+There is no download for these systems: setup builds from the source code. Get the code with `git clone` as above, then
+in the AgentWarden folder:
 
 ```bash
 ./setup.sh                 # build, install for your user and start it; again to update
@@ -94,12 +112,13 @@ shows the command. See [setup-unix.md](docs/features/setup-unix.md).
 - **AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings & capabilities >
   Anthropic API key**). The key stays with AgentWarden; agents never see it. Guard mode needs no key.
 - **Node.js.** The built-in agent and the security test lab need [Node.js](https://nodejs.org) 20 or newer, and the
-  built-in agent also needs one npm package. Windows: install Node.js, then run `Setup.cmd` again; it fetches the
-  package. Linux and macOS: run `npm ci` in the `agent` folder, then `./setup.sh` again.
+  built-in agent also needs one npm package. The Windows download has that package in it. Windows, built from source:
+  install Node.js, then run `Setup.cmd` again; it fetches the package. Linux and macOS: run `npm ci` in the `agent` folder, then `./setup.sh` again.
 
 ## Demo
 
-Windows, with [Node.js](https://nodejs.org) and steps 1 and 2 of [Install](#windows). It shows the sandbox, not Guard mode:
+Windows, with [Node.js](https://nodejs.org), in the unpacked download or in the source folder (there, do steps 1 and 2 of
+[build from source](#windows-or-build-from-source) first). It shows the sandbox, not Guard mode:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Demo.ps1             # you play the human in the dashboard
@@ -195,7 +214,7 @@ Guard mode stricter. A small local model can be wrong.
 |---|---|---|
 | **Tray icon and one-click setup** | Install, repair and remove on Windows. The icon next to the clock shows how protection is doing and can pause it or start lockdown. | [tray-and-setup.md](docs/features/tray-and-setup.md) |
 | **Setup on Linux and macOS** | `setup.sh` builds, installs, starts, updates and removes AgentWarden for your user. | [setup-unix.md](docs/features/setup-unix.md) |
-| **Automatic updates** | Signed updates that go back to the old version when the new one does not start. **Built, but not in use yet:** no publisher key is set and no release with programs is published, so today you update by getting the new source code and running setup again. | [updates.md](docs/features/updates.md) |
+| **Automatic updates** | Signed updates that go back to the old version when the new one does not start. **Built, but not in use yet:** no publisher key is set, so today you update by downloading the new version (or getting the new source code) and running setup again. | [updates.md](docs/features/updates.md) |
 
 ## Logs a person can read
 
@@ -297,7 +316,7 @@ something cannot work there. What a system cannot do is reported as unsupported,
 
 ## Testing
 
-On Windows the tests need the tools and the `rustup` line from [Install](#windows).
+On Windows the tests need the tools and the `rustup` line from [build from source](#windows-or-build-from-source).
 
 ```bash
 source env.sh             # Windows, in Git Bash: Rust and MinGW on PATH, short target folder
@@ -317,6 +336,7 @@ the AI provider and Ollama. How to start each one is at its top and on its featu
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
 | `tests/guard-check-e2e.mjs`, `tests/stories-e2e.mjs` | The test lab's check of Guard mode through the real hook program; the attack stories in a real throwaway sandbox |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
+| `tests/package-check.mjs` | The Windows download: nothing private in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
 
 ### What CI proves, and what not

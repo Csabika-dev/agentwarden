@@ -352,8 +352,8 @@ impl Updater {
         let latest = i.saved.latest.as_deref().and_then(Version::parse).filter(|v| *v > cur);
         let waiting = if i.step == Step::Ready { self.waiting_for(app) } else { None };
         let (state, message) = match (self.unsupported, i.mode, i.step) {
-            (Some(Unsupported::FromSource), ..) => ("unsupported", "Updates: this copy was built from source; update it with git.".to_string()),
-            (Some(Unsupported::NoKey), ..) => ("unsupported", "This build cannot update itself: it has no publisher key to check updates with.".to_string()),
+            (Some(Unsupported::FromSource), ..) => ("unsupported", "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.".to_string()),
+            (Some(Unsupported::NoKey), ..) => ("unsupported", "This build cannot update itself: it has no publisher key to check updates with. For a newer version, download it from the project's page on GitHub and run its Setup.cmd.".to_string()),
             (None, Mode::Off, _) => ("off", "Automatic updates are off. AgentWarden does not look for new versions.".to_string()),
             (None, _, Step::Installing) => ("installing", "Installing the new version. AgentWarden restarts in a moment.".to_string()),
             (None, _, Step::Downloading) => ("downloading", format!("Downloading version {}.", latest.map(|v| v.to_string()).unwrap_or_default())),
@@ -964,7 +964,7 @@ fn for_user(c: &Caller, needs_support: bool) -> Result<&'static Arc<Updater>, Ap
     }
     let u = updater().ok_or_else(|| ApiErr(StatusCode::SERVICE_UNAVAILABLE, "AgentWarden is still starting".into()))?;
     match u.unsupported {
-        Some(Unsupported::FromSource) if needs_support => Err(ApiErr(StatusCode::CONFLICT, "This copy was built from source; update it with git.".into())),
+        Some(Unsupported::FromSource) if needs_support => Err(ApiErr(StatusCode::CONFLICT, "This copy was not installed by Setup, so it does not update itself.".into())),
         Some(Unsupported::NoKey) if needs_support => Err(ApiErr(StatusCode::CONFLICT, "This build cannot update itself: it has no publisher key.".into())),
         _ => Ok(u),
     }
@@ -1085,7 +1085,7 @@ mod tests {
         assert_eq!(u.unsupported, Some(Unsupported::FromSource));
         let st = u.status(&app(&data));
         assert_eq!(st["state"], "unsupported");
-        assert_eq!(st["message"], "Updates: this copy was built from source; update it with git.");
+        assert_eq!(st["message"], "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.");
         assert_eq!(st["current"], env!("CARGO_PKG_VERSION"));
         assert_eq!(st["mode"], "auto");
         let _ = std::fs::remove_dir_all(&data);
@@ -1102,6 +1102,41 @@ mod tests {
         let st = u.status(&app(&data));
         assert_eq!(st["state"], "unsupported");
         assert!(st["message"].as_str().unwrap().contains("no publisher key"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A release that holds a package to download but no signed file list (how v0.2.0 is
+    /// published) is no attack: nothing is refused, and no security event is recorded.
+    #[tokio::test]
+    async fn a_release_without_a_signed_file_list_raises_no_alarm() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let mut b = [0u8; 2048];
+                let n = c.read(&mut b).await.unwrap_or(0);
+                // Like GitHub: "latest" leads to the release's tag, and that release has no such file.
+                let answer = if String::from_utf8_lossy(&b[..n]).starts_with("GET /releases/latest/") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: /releases/download/v{}/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", current(), manifest::MANIFEST_NAME)
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                };
+                let _ = c.write_all(answer.as_bytes()).await;
+            }
+        });
+        let data = temp("nolist");
+        let a = app(&data);
+        let mut u = supported(&data);
+        u.source = Source::test(&base).unwrap();
+        u.check(&a).await;
+        assert_eq!(actions(&a), ["update.checked"], "looked, and refused nothing");
+        let ev = &a.audit.query(&warden_core::audit::Filter { category: Some("update".into()), ..Default::default() })[0];
+        assert_ne!(ev.severity, Severity::High);
+        let st = u.status(&a);
+        assert_eq!(st["refused"], Value::Null);
+        assert_eq!(st["can_install"], false);
+        assert!(st["error"].as_str().unwrap().contains("no signed file list"), "{st}");
         let _ = std::fs::remove_dir_all(&data);
     }
 
