@@ -65,7 +65,8 @@ const places = ['-InstallDir', install, '-DataDir', data, '-StartMenuDir', menu,
 const setup = (dir, ...args) => run(path.join(sys, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `"${[path.join(dir, 'Setup.cmd'), ...places, ...args].map(v => `"${v}"`).join(' ')}"`], { cwd: dir, windowsVerbatimArguments: true });
 
 // The Start menu entry "Uninstall AgentWarden": the program and arguments that are in the shortcut,
-// with an answer to its question about the data and Enter for "Press Enter to close".
+// with an answer to its question about the data and Enter for "Press Enter to close". (PowerShell
+// does not print these questions when the answers come from a pipe, so their text is not checked.)
 function menuUninstall(answer) {
   const lnk = path.join(menu, 'Uninstall AgentWarden.lnk');
   const r = psRun(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath; $s.Arguments`);
@@ -164,11 +165,12 @@ try {
   // 5. Uninstall as from the Start menu. Only Enter: the data is kept.
   const gone = list => { for (const [what, p] of list) check(!fs.existsSync(p), `${what} is gone`, fs.existsSync(p) ? fs.readdirSync(p) : ''); };
   const k = menuUninstall('');
-  check(k.status === 0 && /AgentWarden has been removed/.test(k.stdout) && /Type yes to delete it/.test(k.stdout) && k.stdout.includes(`Your AgentWarden data is kept in ${data}`), 'the Start menu uninstall asks about the data, and Enter keeps it', k.stdout + k.stderr);
+  check(k.status === 0 && /AgentWarden has been removed/.test(k.stdout) && k.stdout.includes(`Your AgentWarden data is kept in ${data}`), 'the Start menu uninstall, with only Enter, removes AgentWarden and keeps the data', k.stdout + k.stderr);
   gone([['the program folder', install], ['the Start menu folder', menu]]);
   check(fs.existsSync(path.join(data, 'secrets', 'wardend.lock')), 'the data folder is still there');
   const s2 = setup(dir, '-Port', String(port));
   check(s2.status === 0, 'it installs again', s2.stdout + s2.stderr);
+  await sleep(500); // lets Node notice that its connection to the old, stopped service is closed
   const again = await api(port, 'GET', '/api/sandboxes');
   check((again.json || []).some(b => b.id === sb.json?.id), 'the new install finds the sandbox of the old one', again.text);
   // "yes": the data goes too.
