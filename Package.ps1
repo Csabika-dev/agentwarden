@@ -84,7 +84,8 @@ $trayVersion = (Get-Item -LiteralPath (Join-Path $top 'bin\warden-tray.exe')).Ve
 if ($trayVersion -ne $version) { throw "warden-tray.exe says version '$trayVersion', not $version (was windres found?)." }
 
 # Only files that git knows: never a node_modules, a data folder or notes of this PC.
-$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo')
+# Not the makers of the demo video: they need the test files, which are not in the zip.
+$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo', ':!demo/cdp.mjs', ':!demo/make-video.mjs', ':!demo/record-guard.mjs', ':!demo/record-video.mjs')
 foreach ($f in $files) {
     $to = Join-Path $top ($f -replace '/', '\')
     [void][IO.Directory]::CreateDirectory((Split-Path $to))
