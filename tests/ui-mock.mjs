@@ -7,6 +7,8 @@
 // Switch the state while it runs: GET /mock/use?s=<scenario>  (see SCENARIOS below).
 // Add &parts=1 to also serve small stand-ins for AW.integrations, AW.localai and AW.incident,
 // and &sandboxes=1 to have one sandbox (the dashboard then starts on it, not on Protection).
+// GET /mock/changed?n=<files>[&noted=1] gives the newest session that many changed files; with noted=1 the
+// state says so too (changes_noted), as the service does when a command has finished.
 // &update=<days> answers GET /api/update with "up to date" and a release refused that many days ago.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -234,6 +236,11 @@ http.createServer((req, res) => {
       parts = u.searchParams.get('parts') === '1'; sandboxes = u.searchParams.get('sandboxes') === '1';
       refusedDaysAgo = u.searchParams.has('update') ? Number(u.searchParams.get('update')) : null;
       return json(res, 200, { scenario: current, parts, sandboxes, update: refusedDaysAgo });
+    }
+    if (p === '/mock/changed') {
+      M.sessions[0].changes = Number(u.searchParams.get('n'));
+      if (u.searchParams.get('noted')) M.st.changes_noted = (M.st.changes_noted || 0) + 1;
+      return json(res, 200, {});
     }
     if (p === '/' || p === '/auth') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
