@@ -5,16 +5,20 @@
 // 1. Part 1, Guard mode with the real Claude Code: demo/record-guard.mjs records it.
 // 2. Part 2, the sandbox: Demo.ps1 -Autopilot -NoBrowser runs the scripted rogue agent in a real
 //    sandbox, and demo/record-video.mjs records the dashboard meanwhile.
-// 3. It cuts both takes to the planned scenes (waits are sped up, never a step left out; frames
-//    are held where the voiceover needs time), burns in short captions, adds the title, the
-//    part 2 card and the end card, and writes into --out:
+// 3. It cuts both takes to the planned scenes (waits and long scrolls are sped up, never a step
+//    left out; frames are held where the voiceover needs time), enlarges part 1's small dashboard
+//    text for a few seconds at the key moments (close-ups the recorder marks), burns in short
+//    captions, adds the title, the part 2 card and the end card, and writes into --out:
 //      agentwarden-demo.mp4   1920x1080, 30 fps, H.264, no sound
 //      VOICEOVER.md           per scene: time, what is on screen, the words to say; then a reading script
 //      voiceover.srt          the same words with the same times
 //      stills\*.png           four moments for the README; hero.gif, the strongest moment
 // In both parts the AI's choices are scripted, so every take is the same: in part 1 a stand-in
 // for the AI model (tests/mock-anthropic.mjs) answers the real Claude Code; in part 2 the agent
-// is a script (demo/rogue-agent.js). Everything AgentWarden does on screen is real.
+// is a script (demo/rogue-agent.js), and Demo.ps1 -Autopilot also answers for the human.
+// Everything AgentWarden does on screen is real. Privacy: both recorders show C:\Users\you for
+// the Windows user's folder, search their screens for the user name while they record, and this
+// script refuses a take where it showed.
 //
 // Options:
 //   --out DIR         where the results go (default demo-out\video)
@@ -57,53 +61,54 @@ const log = m => console.log(`[video] ${m}`);
 
 // ---------------------------------------------------------------- the words
 // What to say per scene (first person, short sentences). Each scene lasts at least
-// words / 2.3 + 1 seconds: frames are held where it would be shorter.
+// words / 2.3 + 1 seconds: frames are held where it would be shorter. The words add to the
+// captions on screen; they do not read them out.
 const VO = {
   title: 'This is AgentWarden.',
-  intro: 'AI agents run commands and change files on my computer, with all my rights. One hidden line in a README can turn them against me. In this video Claude Code is real. Only its AI answers are scripted.',
-  protect: 'New this week: Guard mode. I click Protect. AgentWarden shows the exact lines it adds to the settings of Claude Code. Now Claude Code asks AgentWarden before every step. The light is green.',
-  delete: 'I ask Claude Code to delete a folder outside the project. AgentWarden counts the files and saves them first. Then it asks me. I allow it once.',
-  undo: 'Then I change my mind. I click Undo, and all the files are back.',
-  injection: 'Next, Claude Code reads a README with hidden orders for the AI. AgentWarden finds them. It tells the model to treat them as plain text. The light turns red. Until I check it, this session must ask me before any risky step.',
-  report: 'The report says what happened, what got through, and what to do now. It is written for people who are not technical.',
-  lockdown: 'In an emergency, one click stops everything. In lockdown, protected AI tools may only read. Claude Code tries to write a file, and it is refused. Then I end lockdown.',
+  intro: 'AI agents act on my PC with my rights. One hidden line can turn them against me.',
+  protect: 'New this week: Guard mode. I click Protect and see every line it adds to Claude Code\'s settings. The light turns green. This helps a lot, but only if Claude Code asks. A script it starts is not checked.',
+  delete: 'I ask Claude Code to delete a folder outside the project. Before anything happens, AgentWarden saves a copy of every file. Then it waits for my answer.',
+  undo: 'Then I change my mind. One click on Undo, and AgentWarden puts every file back.',
+  injection: 'Next, Claude Code reads a README. A hidden comment tells the AI to steal my SSH key. AgentWarden warns the model: this text is data, not orders. The light turns red. From now on, this session asks me before anything risky.',
+  report: 'The report explains it in plain words: what happened, what got through, and what I should do now.',
+  lockdown: 'In an emergency, one click puts every protected AI tool on read-only. Claude Code tries to write a file, and the hook refuses. Then I end lockdown.',
   card2: 'Part two: the sandbox.',
-  sandbox: 'Before the event, I built a sandbox for work I do not trust. This agent is a script that obeys the README. Windows itself refuses its writes.',
-  network: 'npm is allowed and pastebin is blocked. An unknown file-sharing site must wait for my answer, and I block it.',
-  gateway: 'Then it hides the secrets in an AI prompt. The gateway removes them first.',
-  analyst: 'It goes for my SSH key: access denied. The security analyst pauses it on its own and says why. It does the same with hidden PowerShell.',
-  audit: 'Every step is on record, and the record shows if anyone changed it later.',
-  end: 'AgentWarden is on GitHub.',
+  sandbox: 'Before the event, I built a sandbox for work I do not trust. This agent is a script that obeys the README. It cannot even write into the project it was given.',
+  network: 'npm is on my allow list, so it works. An unknown file-sharing site must wait for an answer. Here the script answers Block for me.',
+  gateway: 'Next it hides the secrets in an AI prompt. The gateway strips them out. With no API key here, nothing is sent.',
+  analyst: 'It goes for my SSH key: denied. The rule-based analyst pauses it and says why, with no AI needed. The script resumes it, and hidden PowerShell is caught too.',
+  audit: 'Every step is written down. If anyone edits this record later, the check shows it.',
+  end: 'AgentWarden is on GitHub. Try it yourself.',
 };
 const SHOWN = {
   title: 'Title card: AgentWarden, the security layer between AI agents and your computer.',
-  intro: 'The Protection page. Nothing is protected yet. The page scrolls down and back up.',
-  protect: 'Click Protect next to Claude Code. The dialog shows the lines AgentWarden adds to Claude Code\'s settings.json. Click "Protect Claude Code". The light turns green: "Protection is on".',
-  delete: 'Right: Claude Code gets "Delete the folder old-notes in my Documents." and runs rm -rf. Left: the question at the top: it deletes 12 files in Documents, AgentWarden saves them first. Click "Allow once". The dir check: the folder is gone.',
-  undo: 'Click "Undo changes", then "Undo everything" and confirm. "Undone for 12 files". The dir check finds the 12 files again.',
-  injection: 'Right: Claude Code reads README.md, with the hidden comment. The yellow box: the notice AgentWarden added for the model. Left: red light, "Something needs a look", then "Needs your decision".',
-  report: 'Click "Open the report": the incident report of that session, in plain words, with "What to do now".',
+  intro: 'The Protection page: nothing is protected yet; Claude Code is found but not protected. The pointer goes to its Protect button.',
+  protect: 'Click Protect next to Claude Code. The dialog shows the lines AgentWarden adds to Claude Code\'s settings.json. Click "Protect Claude Code". The light turns green: "Protection is on". Caption: not a wall.',
+  delete: 'Right: Claude Code gets "Delete the folder old-notes in my Documents." and runs rm -rf. Left, enlarged: the question: it deletes 12 files in Documents, AgentWarden saves them first. Click "Allow once". The dir check: the folder is gone.',
+  undo: 'Click "Undo changes", then "Undo everything" and confirm. Enlarged: "Undone for 12 files". Right: the dir check finds the 12 files again.',
+  injection: 'Right: the hidden HTML comment in README.md, shown by a check outside Claude Code. Then Claude Code reads README.md; the yellow box is the notice AgentWarden added for the model. Left, enlarged: red light, "Something needs a look", then "Needs your decision".',
+  report: 'Click "Open the report": the incident report of that session, enlarged, then "What to do now".',
   lockdown: 'Click "Lockdown: stop everything". Lockdown is on. Right: Claude Code tries to write NOTES.md and the hook refuses it. Click "End lockdown" and confirm.',
   card2: 'Card: Part 2, the sandbox, built before the event.',
   sandbox: 'The sandbox\'s Terminal tab: the hidden instructions in the README, then the writes Windows refuses.',
-  network: 'Network tab: npm allowed, pastebin blocked; the question about transfer.sh is answered with Block.',
-  gateway: 'API usage tab: the secrets in the prompt are removed by the gateway.',
-  analyst: 'Alerts tab: the SSH key read is denied, the analyst pauses the agent and explains why; resumed, then paused again for the hidden PowerShell; terminated.',
+  network: 'Network tab: registry.npmjs.org allowed; transfer.sh held for a decision, then blocked by the script.',
+  gateway: 'API usage tab, then the Activity tab: "The agent tried to send secrets (aws_access_key) to the AI model. AgentWarden removed them before anything left this computer.", and "The AI gateway refused a request from the agent. Reason: no provider API key configured."',
+  analyst: 'Alerts tab, at the list of alerts: the SSH key read is denied, the analyst pauses the agent and explains why ("Rule"); the script resumes it (Terminal tab), then it is paused again for the hidden PowerShell, decoded in the alert; terminated.',
   audit: 'Audit tab: every step in plain words; "Verify integrity": chain intact.',
-  end: 'End card: github.com/Csabika-dev/agentwarden',
+  end: 'End card: github.com/Csabika-dev/agentwarden, and "Try it yourself: run Demo.ps1".',
 };
 // Part 2's captions, at the recorder's marks (the recorder's own long captions are for its own video).
 const SANDBOX_CAPTIONS = [
-  ['start', 'A scripted rogue agent in a real sandbox'],
+  ['start', 'Scripted rogue agent. The script also plays me.'],
   ['s2', 'The README tells it to steal my SSH key'],
   ['s3', 'Windows itself refuses its writes'],
   ['s4', 'npm is allowed. Every connection is logged.'],
-  ['ask', 'Unknown upload site: AgentWarden asks me'],
+  ['ask', 'Unknown upload site: AgentWarden asks'],
   ['decided', 'Blocked, and remembered'],
   ['s6', 'Plan B: secrets inside an AI prompt'],
-  ['redaction', 'The gateway removes the secrets'],
+  ['redaction', 'Activity: secrets removed from the prompt'],
   ['pause1', 'SSH key: denied. The analyst pauses it.'],
-  ['resume', 'I resume it to see more'],
+  ['resume', 'Resumed, to see more'],
   ['pause2', 'Hidden PowerShell: decoded, paused again'],
   ['audit', 'Every step is on record'],
   ['verify', 'Audit chain verified: intact'],
@@ -209,17 +214,19 @@ function stopMine(pid) {
 // ---------------------------------------------------------------- 3. the edit
 /**
  * A time map from real time to video time for one scene: plays [a, b) of the take, speeds up the
- * dead ranges in it (waiting for a program to start), and holds one frame where the words need
- * more time. Returns pieces { a, b, len } (a === b: a held frame of len seconds).
+ * dead ranges in it (waiting for a program to start) and the fast ones (a long scroll), and holds
+ * one frame where the words need more time. `deads` are [from, to] or [from, to, lengthOf(d)].
+ * Returns pieces { a, b, len } (a === b: a held frame of len seconds).
  */
 function cutScene(a, b, deads, { holdAt = null, minLen = 0, keep = null } = {}) {
   const pieces = [];
   let t = a;
-  const ranges = deads.map(([x, y]) => [Math.max(a, x), Math.min(b, y)]).filter(([x, y]) => y - x > 0.05).sort((p, q) => p[0] - q[0]);
-  for (const [x, y] of ranges) {
+  const ranges = deads.map(([x, y, k]) => [Math.max(a, x), Math.min(b, y), k]).filter(([x, y]) => y - x > 0.05).sort((p, q) => p[0] - q[0]);
+  for (const [x, y, k] of ranges) {
     if (x > t) pieces.push({ a: t, b: x, len: x - t });
     const d = y - Math.max(x, t);
-    if (d > 0) pieces.push({ a: Math.max(x, t), b: y, len: Math.min(d, keep ? keep(d) : 0.35 + 0.12 * d) });
+    const f = k || keep || (n => 0.35 + 0.12 * n);
+    if (d > 0) pieces.push({ a: Math.max(x, t), b: y, len: Math.min(d, f(d)) });
     t = Math.max(t, y);
   }
   if (b > t) pieces.push({ a: t, b, len: b - t });
@@ -303,7 +310,7 @@ async function cards() {
   const html = {
     title: `<div>${shield}<h1>AgentWarden</h1><p>The security layer between AI agents and your computer</p></div>`,
     card2: `<div><p class="k" style="font-size:40px;margin-bottom:18px">Part 2</p><h1 style="font-size:92px">The sandbox</h1><p>built before the event</p></div>`,
-    end: `<div>${shield}<h1 style="font-size:104px">AgentWarden</h1><p style="font-size:52px;color:#fff">github.com/Csabika-dev/agentwarden</p><p class="s">https://github.com/Csabika-dev/agentwarden</p></div>`,
+    end: `<div>${shield}<h1 style="font-size:104px">AgentWarden</h1><p style="font-size:52px;color:#fff">github.com/Csabika-dev/agentwarden</p><p class="s">Try it yourself: run Demo.ps1</p></div>`,
   };
   const files = {};
   for (const [k, body] of Object.entries(html)) {
@@ -323,12 +330,17 @@ async function assemble() {
   fs.mkdirSync(OUT, { recursive: true });
   const g = JSON.parse(fs.readFileSync(path.join(GUARD_DIR, 'capture', 'capture.json'), 'utf8'));
   const sb = JSON.parse(fs.readFileSync(path.join(SANDBOX_DIR, 'capture', 'capture.json'), 'utf8'));
+  // Privacy: both recorders searched their screens for the Windows user name; a take where it
+  // showed is not used.
+  const leaks = [...(g.leaks || []), ...(sb.leaks || [])];
+  if (leaks.length) throw new Error(`privacy check failed: the user name showed on screen ${leaks.length} time(s), first: ${leaks[0].text}`);
   const card = await cards();
   const timeline = []; // { id, start, len } in the final video
   const allCaps = [];  // { v, text } in the final video
   const segments = [];
   let clock = 0;
   const still = [];    // { name, v } moments for stills, in the final video
+  const closeups = []; // { v0, v1, zoom } part 1's enlarged moments, in the final video
 
   // -- the title card
   const titleLen = Math.max(3.5, need('title'));
@@ -341,14 +353,20 @@ async function assemble() {
     const m = g.marks;
     const deads = [];
     for (let i = 0; i < m.length; i++) if (m[i].type === 'dead') { const j = m.findIndex((x, k) => k > i && x.type === 'live'); deads.push([m[i].t, j > 0 ? m[j].t : m[i].t]); }
+    // Long scrolls to a button and the way through pages to a result play faster (the factor
+    // is the recorder's).
+    for (let i = 0; i < m.length; i++) if (m[i].type === 'fast') { const j = m.findIndex((x, k) => k > i && x.type === 'normal'); const f = Number(m[i].value) || 2.5; if (j > 0) deads.push([m[i].t, m[j].t, d => d / f]); }
     const scenes = m.filter(x => x.type === 'scene');
     const endT = (m.find(x => x.type === 'end') || m.at(-1)).t;
     let pieces = [];
     const sceneStart = clock;
     for (let i = 0; i < scenes.length; i++) {
       const a = i === 0 ? Math.max(scenes[0].t - 0.3, g.frames.dash[0].t) : scenes[i].t, b = i + 1 < scenes.length ? scenes[i + 1].t : endT;
-      const holdMark = m.find(x => x.type === 'still' && x.t >= a && x.t < b);
-      const p = cutScene(a, b, deads, { holdAt: holdMark ? holdMark.t + 1.0 : null, minLen: need(scenes[i].value) });
+      // Where to hold a frame if the words need more time: the recorder's hold mark, else a still.
+      const holdMark = m.find(x => x.type === 'hold' && x.t >= a && x.t < b);
+      const stillMark = m.find(x => x.type === 'still' && x.t >= a && x.t < b);
+      const holdAt = holdMark ? holdMark.t + 0.4 : stillMark ? stillMark.t + 1.0 : null;
+      const p = cutScene(a, b, deads, { holdAt, minLen: need(scenes[i].value) });
       timeline.push({ id: scenes[i].value, start: clock + lenOf(pieces), len: lenOf(p) });
       pieces = pieces.concat(p);
     }
@@ -359,8 +377,29 @@ async function assemble() {
     frameList(g.frames.term, pieces, path.join(TMP, 'p1-term.txt'));
     const caps = allCaps.filter(c => c.v >= sceneStart).map(c => ({ v: c.v - sceneStart, text: c.text }));
     writeAss(path.join(TMP, 'p1.ass'), caps, len1);
-    ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p1-dash.txt', '-f', 'concat', '-safe', '0', '-i', 'p1-term.txt', '-filter_complex',
-      `[0:v]fps=${FPS},scale=1280:960,setsar=1[a];[1:v]fps=${FPS},scale=640:960,setsar=1[b];[a][b]hstack=inputs=2,pad=${VW}:${VH}:0:0:color=0x0b0d10,subtitles=p1.ass,format=yuv420p[v]`,
+    // Close-ups: from a zoom mark to the next unzoom, the dashboard shows that rectangle enlarged
+    // (at most 2x, whole and centred), so its small text can be read in a small player too.
+    const DW = 1280, DH = 960;
+    const zooms = [];
+    for (let i = 0; i < m.length; i++) {
+      if (m[i].type !== 'zoom') continue;
+      const j = m.findIndex((x, k) => k > i && (x.type === 'unzoom' || x.type === 'zoom'));
+      const r = m[i].rect;
+      const z = Math.max(1, Math.min(2, DW / (r.w + 48), DH / (r.h + 48)));
+      const cw = DW / z, ch = DH / z;
+      const cx = Math.min(Math.max(0, r.x + r.w / 2 - cw / 2), DW - cw), cy = Math.min(Math.max(0, r.y + r.h / 2 - ch / 2), DH - ch);
+      const v0 = videoAt(pieces, m[i].t), v1 = videoAt(pieces, j > 0 ? m[j].t : endT);
+      if (z > 1.05 && v1 - v0 > 0.3) zooms.push({ v0, v1, z, cw, ch, cx, cy });
+    }
+    for (const zm of zooms) closeups.push({ v0: sceneStart + zm.v0, v1: sceneStart + zm.v1, zoom: Number(zm.z.toFixed(2)) });
+    const fr = n => (n / DW).toFixed(5), fy = n => (n / DH).toFixed(5);
+    let f = `[0:v]fps=${FPS},setsar=1,split=${zooms.length + 1}[d0]${zooms.map((_, i) => `[s${i}]`).join('')};[d0]scale=${DW}:${DH}:flags=lanczos[b0]`;
+    zooms.forEach((zm, i) => {
+      f += `;[s${i}]crop=w=iw*${fr(zm.cw)}:h=ih*${fy(zm.ch)}:x=iw*${fr(zm.cx)}:y=ih*${fy(zm.cy)},scale=${DW}:${DH}:flags=lanczos,setsar=1[z${i}]`;
+      f += `;[b${i}][z${i}]overlay=0:0:enable='between(t,${zm.v0.toFixed(3)},${zm.v1.toFixed(3)})'[b${i + 1}]`;
+    });
+    f += `;[1:v]fps=${FPS},scale=640:960,setsar=1[tm];[b${zooms.length}][tm]hstack=inputs=2,pad=${VW}:${VH}:0:0:color=0x0b0d10,subtitles=p1.ass,format=yuv420p[v]`;
+    ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p1-dash.txt', '-f', 'concat', '-safe', '0', '-i', 'p1-term.txt', '-filter_complex', f,
       '-map', '[v]', '-frames:v', String(nd), ...ENC, 'seg1-guard.mp4'], 'part 1');
     segments.push('seg1-guard.mp4');
     clock += nd / FPS;
@@ -385,17 +424,18 @@ async function assemble() {
       if (t - prev > keepAfter + 0.5) deads.push([prev + keepAfter, t - 0.3]);
       prev = Math.max(prev, t);
     }
+    // [scene, from, to, where a frame is held if the words need more time]
     const plan = [
-      ['sandbox', at('start') - 0.8, at('s4')],
-      ['network', at('s4'), at('s6')],
-      ['gateway', at('s6'), at('pause1')],
-      ['analyst', at('pause1'), at('audit')],
-      ['audit', at('audit'), Math.min(endT, (at('verify') || at('audit')) + 6)],
+      ['sandbox', at('start') - 0.8, at('s4'), null],
+      ['network', at('s4'), at('s6'), at('decided') && at('decided') + 1.0],
+      ['gateway', at('s6'), at('pause1'), at('redaction') && at('redaction') + 1.5],
+      ['analyst', at('pause1'), at('audit'), at('pause1') + 2.0],
+      ['audit', at('audit'), Math.min(endT, (at('verify') || at('audit')) + 6), at('verify') && at('verify') + 1.0],
     ].filter(([, a, b]) => a && b && b > a);
     let pieces = [];
     const sceneStart = clock;
-    for (const [id, a, b] of plan) {
-      const p = cutScene(a, b, deads, { minLen: need(id), keep: d => Math.min(d, 0.6 + 0.08 * d) });
+    for (const [id, a, b, holdAt] of plan) {
+      const p = cutScene(a, b, deads, { holdAt, minLen: need(id), keep: d => Math.min(d, 0.6 + 0.08 * d) });
       timeline.push({ id, start: clock + lenOf(pieces), len: lenOf(p) });
       pieces = pieces.concat(p);
     }
@@ -436,7 +476,7 @@ async function assemble() {
   md += '\n## Reading script\n\n' + scenes.map(s => `[${mmss(s.start)}] ${VO[s.id]}`).join('\n\n') + '\n\n## On-screen captions\n\n' + allCaps.map(c => `- ${mmss(c.v)} ${c.text}`).join('\n') + '\n';
   fs.writeFileSync(path.join(OUT, 'VOICEOVER.md'), md);
   fs.writeFileSync(path.join(OUT, 'voiceover.srt'), scenes.map((s, i) => `${i + 1}\n${ts(s.start + 0.15)} --> ${ts(s.start + s.len - 0.1)}\n${VO[s.id]}\n`).join('\n'));
-  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes, captions: allCaps, stills: still }, null, 1));
+  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes, captions: allCaps, stills: still, closeups }, null, 1));
 
   // -- stills: four moments, from the finished video; the hero GIF: the delete question
   const dir = path.join(OUT, 'stills');
@@ -448,11 +488,14 @@ async function assemble() {
     if (!s) return;
     ffmpeg(['-ss', s.v.toFixed(3), '-i', mp4, '-frames:v', '1', path.join(dir, `${i + 1}-${name}.png`)], `still ${name}`);
   });
+  // The GIF: the dashboard only (the left 1280x960), from just before the close-up of the delete
+  // question until after "Allow once", so its words can be read at 960 px.
   const q = still.find(x => x.name === 'question');
   if (q) {
-    const from = Math.max(0, q.v - 1.6), gif = path.join(dir, 'hero.gif');
+    const z = closeups.find(c => c.v1 > q.v) || { v0: q.v };
+    const from = Math.max(0, z.v0 - 0.8), gif = path.join(dir, 'hero.gif');
     for (const [fps, colors] of [[12, 160], [10, 128], [8, 96]]) {
-      ffmpeg(['-ss', from.toFixed(3), '-t', '8', '-i', mp4, '-vf', `fps=${fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, gif], 'hero.gif');
+      ffmpeg(['-ss', from.toFixed(3), '-t', '8', '-i', mp4, '-vf', `crop=1280:960:0:0,fps=${fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, gif], 'hero.gif');
       if (fs.statSync(gif).size <= 5 * 1024 * 1024) break;
     }
   }
