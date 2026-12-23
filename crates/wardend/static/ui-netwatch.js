@@ -120,9 +120,13 @@ function limitsCard() {
       li('Sandbox: every connection goes through AgentWarden, which allows or blocks it. Nothing gets past that. The list holds the newest 200 sites of each sandbox, from the time AgentWarden has been recording.'),
       li('AI tools outside a sandbox: AgentWarden looks at this PC\'s list of open connections every few seconds. It sees them; it does not filter them. A connection that opens and closes in between is missed, and most quick requests are that short. So an empty list here does not mean that nothing happened.'),
       li('What protects you from the cloud metadata address is the question AgentWarden asks before a protected tool acts. This page is a second look afterwards.'),
-      li('A connection is only an address and a port. The site shown first is the one this PC looked up for that address (on Windows only). Take it as a hint: another site can share the address.'),
-      li('AgentWarden never reads which sites you visited. To find a name for an address, it asks this PC only about sites it knows, sites you trust and sites the tool named.'),
-      li('A tool is recognised by the file name of its program (for example claude.exe) and the programs it starts. Tools that run inside another program, such as a script in node.exe or an extension in an editor, are not recognised here.'),
+      ...(AW.onWindows() ? [
+        li('A connection is only an address and a port. The site shown first is the one this PC looked up for that address. Take it as a hint: another site can share the address.'),
+        li('AgentWarden never reads which sites you visited. To find a name for an address, it asks this PC only about sites it knows, sites you trust and sites the tool named.'),
+      ] : [
+        li('A connection is only an address and a port. Which site it belongs to is known only when the tool named the site before acting, and for Claude\'s own service.'),
+      ]),
+      li('A tool is recognised by the file name of its program (for example ' + (AW.onWindows() ? 'claude.exe' : 'claude') + ') and the programs it starts. Tools that run inside another program, such as a script in Node.js or an extension in an editor, are not recognised here.'),
       li('For an app such as Cursor or the Claude desktop app, everything the app and the programs started inside it do is listed under the tool. That includes commands you type in its terminal yourself.'),
       li('How much data was sent cannot be measured without administrator rights, so it is not shown. Other kinds of traffic (UDP, QUIC, DNS lookups) are not visible either.'),
       li('Nothing on this page stops a program. The red button at the top does: STOP ALL AGENTS.')));

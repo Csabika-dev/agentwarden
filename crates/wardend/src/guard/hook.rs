@@ -24,6 +24,7 @@ use warden_core::review::Opinion;
 use super::claude::{limit_in, Claude};
 use super::dialect::{Dialect, HookEvent, HookReply, Outcome};
 use super::lab;
+use super::said;
 use super::store::{clip, of, Counted, Guard, Waiting, MAX_WAITING};
 use super::Expectation;
 use crate::advise::{self, Advice, Origin, SessionView};
@@ -242,6 +243,11 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         }
         HookEvent::Prompt { session, cwd, text } => {
             let key = open(app, &g, &tool, &session, cwd.as_deref()).await;
+            // The tool's own notes, and what the AI told itself to do later, are not the person's
+            // words: they change neither the task nor what it may do.
+            if said::is_note(&text) || (said::uncertain(&g, &key, &text) && !crate::taskplan::brief(app, &key).is_null()) {
+                return answer(d.reply(&event, &payload, &Outcome::default()));
+            }
             g.session(&key, |s| s.task = clip(&core::hide_secrets(&text), 500));
             // The person's own request makes this task's permission plan (see `taskplan`). A
             // new task takes back the yes given to the last task's plan questions; a message
@@ -562,7 +568,8 @@ fn question(c: &Check, cfg: &GuardConfig, second_opinion: &str) -> (Question, Ve
         advice,
         delete: loss.as_ref().map(|(line, undo)| Loss { line, undo: *undo }),
         second_opinion,
-    });
+    })
+    .on(core::System::HERE); // "this Mac" in the advisers' sentences too
     let mut covers: Vec<(String, String)> = q.shown.iter().filter_map(|i| c.advice.get(*i)).map(|x| (x.source.to_string(), x.key.clone())).collect();
     if lasting && q.shown.contains(&c.advice.len()) {
         covers.extend(c.env.iter().map(|k| (envfile::SOURCE.to_string(), k.clone())));
@@ -671,6 +678,7 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     let arrived = Instant::now();
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
+    g.session(&key, |s| said::note_scheduled(s, &payload));
     let seen = on_disk(&action);
     wait_for_memory(app, &g, &key, &seen, action.cwd.as_deref(), &cfg).await;
     let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();

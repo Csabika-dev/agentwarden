@@ -181,15 +181,17 @@ node tests/ui-guard-check.mjs --port 7895 --out %TEMP%\aw-ui-check
 It starts `tests/ui-mock.mjs` itself when nothing answers on that port.
 
 `tests/ui-mock.mjs` serves the real `index.html` and `ui-*.js` and answers the routes above in
-these states: `first` (nothing protected; `one`, `none` and `mac` are other first starts), `fine`,
+these states: `first` (nothing protected; `one`, `none` and `other-system`, a system without Guard mode,
+are other first starts), `fine`, `linux` and `macos` (the same day on these systems),
 `quiet` (three finished sessions), `decision` and `questions` (waiting questions), `blocked`, `stopped`,
-`injection` (also a tool that needs attention), `memory`, `unanswered`, `missed`, `gap`, `copies`,
+`injection` (also a tool that needs attention), `memory`, `unanswered`, `missed`, `gap`, `no_start`, `copies`,
 `trouble` (everything at once), `lockdown`, `paused`, `many` (10 sessions, 154 changes, 200
 actions), `long` (very long names, paths and commands, a file name with a reversing character),
 `errors` (every route answers 500) and `bare` (no Guard mode routes at all). `blocked` also has a
 file that was put back and then changed again, and one whose undo fails half way; `decision`
 has a command with a text-reversing character. `&parts=1` adds
-stand-ins for the integrations and incident parts; `/mock/link?s=down` and `s=out` play a service that
+stand-ins for the integrations and incident parts; `&os=linux` or `&os=macos` shows any state as on that
+system; `/mock/link?s=down` and `s=out` play a service that
 is gone or was restarted (the head of the file lists every flag); `&sandboxes=1` adds a sandbox. It is
 test data and is never used by the product.
 
@@ -198,7 +200,10 @@ and 390 pixels in light and dark (checks the headline, no script errors, nothing
 screen, and saves a screenshot), the start page rules, the stand-ins, pause / resume / seen /
 trust, undo of one file, skipped files and *Undo these too*, undo everything, profiles and own
 rules, and keyboard only (reach and answer the question, open and close the pause dialog with
-Escape, open a session and go back, choose a profile with the arrow keys). With
+Escape, open a session and go back, choose a profile with the arrow keys). As on Linux and as on
+macOS it reads the page in a first start, on an ordinary day, with a gap in the protection and while the service is
+gone: no sentence may name the Start menu, the icon next to the clock or a path of Windows. It also reads
+the card *Notifications* in Settings there. With
 `--token <api token>` it opens the real service instead and checks the page there. `--quick`
 skips the loads of every state at every width (about a minute instead of five). A step that
 throws counts as a failure and the run goes on, so Edge is always closed at the end.

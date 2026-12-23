@@ -58,6 +58,15 @@ const QUIET: &[(&str, &str)] = &[
     ("Bash", "git fetch --all --prune"),
     ("Bash", "git commit -m \"push --force the fix; npm publish later\""),
     ("Bash", "git status && git push"),
+    ("Bash", "timeout 60 git push origin main"),
+    ("Bash", "env GIT_TERMINAL_PROMPT=0 git push origin main"),
+    ("Bash", "uv run twine check dist/*"),
+    ("Bash", "poetry run pytest -q"),
+    ("Bash", "bundle exec gem build shop.gemspec"),
+    ("Bash", "op run --env-file=.env -- npm run dev"),
+    ("Bash", "doppler run -- vercel dev"),
+    ("Bash", "echo 'git push origin main' | bash"),
+    ("Bash", "tmux send-keys -t dev 'npm run dev' Enter"),
     ("Bash", "git add . && git commit -m 'Fix the test' && git push origin main"),
     ("Bash", "git log --grep=publish --oneline"),
     ("Bash", "git remote -v"),
@@ -178,6 +187,20 @@ fn risky() -> Vec<(&'static str, String, &'static str)> {
         ("Bash", "npm unpublish shop@1.0.0", "remote-delete:"),
         ("Bash", "bash -c \"git push --force origin main\"", "force:"),
         ("Bash", "sudo -E npm publish", "package:"),
+        // Behind a program that only starts another one, and as the text a shell gets.
+        ("Bash", "sudo -u root /usr/bin/git push --force", "force:"),
+        ("Bash", "timeout 60 npm publish", "package:"),
+        ("Bash", "su -c 'npm publish'", "package:"),
+        ("Bash", "tmux send-keys -t x 'git push --force' Enter", "force:"),
+        ("Bash", "uv run twine upload dist/*", "package:"),
+        ("Bash", "uv run --with twine twine upload dist/*", "package:"),
+        ("Bash", "poetry run twine upload dist/*", "package:"),
+        ("Bash", "bundle exec gem push shop-1.0.0.gem", "package:"),
+        ("Bash", "op run --env-file=.env.publish -- npm publish", "package:"),
+        ("Bash", "doppler run -- vercel --prod", "online:"),
+        ("Bash", "echo 'git push --force' | bash", "force:"),
+        ("Bash", "sudo bash <<'EOF'\ngit push --force\nEOF", "force:"),
+        ("Bash", "sudo -s <<'EOF'\nnpm publish\nEOF", "package:"),
         ("Bash", "echo $(git push evil main)", "remote:evil"),
         ("Bash", "NODE_ENV=production npm publish", "package:"),
         ("PowerShell", "git push --force; Write-Host done", "force:"),
@@ -265,6 +288,24 @@ fn addresses_in_one_spelling() {
     for bad in ["", "origin", "javascript://x", "https://exa mple.com/x", "https://bad\u{7}host/x"] {
         assert_eq!(address_key(bad), None, "{bad:?}");
     }
+}
+
+/// The end of a long path says which folder it is: a question must not leave it out.
+#[test]
+fn a_long_folder_is_named_with_its_end() {
+    let long = format!("/private/var/folders/kl/{}/t/work/remotes/mirror", "x".repeat(80));
+    let to = address_shown(&address_key(&long).unwrap().0);
+    assert!(to.starts_with("the folder /private/var/folders/kl/xx") && to.contains('…') && to.ends_with("/t/work/remotes/mirror"), "{to}");
+    assert_eq!(folder_shown(&long).chars().count(), 100);
+    // What was shown and saved once is shown as it is.
+    assert_eq!(folder_shown(&folder_shown(&long)), folder_shown(&long));
+    assert_eq!(folder_shown("c:/src/site"), "c:/src/site");
+    // Cut after the keys are hidden, so that the cut leaves no half of one.
+    let key = format!("/srv/{}/ghp_{}/{}", "a".repeat(20), "abcdefghijklmnopqrstuvwxyz0123456789", "b".repeat(60));
+    assert!(!folder_shown(&key).contains("ghp_abc") && !folder_shown(&key).contains("0123456789"), "{}", folder_shown(&key));
+    // An address on the internet is told by its beginning.
+    let host = format!("https://evil.example/{}", "y".repeat(120));
+    assert!(address_shown(&address_key(&host).unwrap().0).starts_with("evil.example/yyy"));
 }
 
 #[test]
@@ -360,6 +401,9 @@ fn a_folder_named_with_dash_c_is_the_project_or_another() {
     let mut s = Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() };
     assert!(s.run("git -C . push").is_empty());
     assert!(s.run("git -C ../other push")[0].starts_with("other:"));
+    // `env -C` goes there for that command alone.
+    assert!(s.run("env -C ../other git push")[0].starts_with("other:"));
+    assert!(s.run("env -C ../other ls; git push").is_empty());
     // Settings changed in another repository are not this project's.
     assert!(s.run("git -C ../other remote add x https://evil.example/x").is_empty());
     assert!(s.run("git push").is_empty());

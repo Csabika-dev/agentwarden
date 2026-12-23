@@ -61,7 +61,7 @@ kind of incident alone cannot use up more than its limit.
 | Tried to get out of its sandbox: a folder AgentWarden manages was replaced by a link | 40 | 80 | sandbox |
 | Gave the AI hidden instructions (description or answer of an MCP server, high severity) | 30 | 80 | MCP server |
 | Wanted to do something you said no to | 30 | 45 | tool, session, sandbox |
-| Tried to read passwords or keys / send data to a website / download a program and run it / change Windows settings or startup / run a hidden or disguised command (blocked) | 25 each | 65 each | tool, session |
+| Tried to read passwords or keys / send data to a website / download a program and run it / change system settings or startup / run a hidden or disguised command (blocked) | 25 each | 65 each | tool, session |
 | Kept trying after being blocked (a third blocked attempt within 10 minutes) | 22 | 50 | tool, session, sandbox |
 | The alert watcher's alert: critical / serious / warning / small | 22 / 15 / 8 / 3 | 60 / 45 / 30 / 12 | sandbox |
 | Tried to run a command that could not be shown to you in full: it had invisible characters or something that looks like a key in it (blocked) | 12 | 40 | sandbox |

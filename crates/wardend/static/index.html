@@ -2065,12 +2065,14 @@ VIEWS.overview = {
 const watcherOff = () => !!(S.status && S.status.analyzer && S.status.analyzer.online === false);
 const WATCHER_OFF = 'The alert watcher is not running: nobody alerts you or pauses a risky agent. The sandbox still holds, and everything is still recorded.';
 // ---- The first card of a sandbox: what is going on, and what to do about it
-const NO_KEY = 'no provider API key configured';
+const NO_KEY = 'no provider API key configured', KEY_UNREADABLE = 'macOS has not let AgentWarden read the saved API key';
+// On a Mac a key can be saved and still not be usable: then the service says why, in a sentence.
+const keyProblem = () => (S.status && S.status.api_key_problem) || '';
 // The built-in agent and Claude Code use the AI through AgentWarden, with the key from Settings.
 const needsKey = kind => kind === 'reference' || kind === 'claude-code';
 const keyMissing = kind => needsKey(kind) && !!S.status && S.status.api_key_configured === false;
 // Said in a form before the start; leave() closes the form.
-const keyHint = leave => h('div', { class: 'callout warn key-hint' }, h('span', {}, 'This agent needs an Anthropic API key, and none is set yet. Without one it stops right after the start.'),
+const keyHint = leave => h('div', { class: 'callout warn key-hint' }, h('span', {}, keyProblem() || 'This agent needs an Anthropic API key, and none is set yet. Without one it stops right after the start.'),
   h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { leave(); goSettings('keystate'); } }, 'Add a key'));
 function nowCard(sb) {
   const c = S.cache[sb.id] || { ctl: [], api: [], procs: new Map(), bySeq: new Map() };
@@ -2086,12 +2088,12 @@ function nowCard(sb) {
     h('div', { class: 'now-actions' }, ...actions));
 
   const kind = (sb.agent || {}).kind;
-  const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && details(e).reason === NO_KEY) && !c.api.some(e => e.seq > since && e.action === 'api.response');
+  const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && [NO_KEY, KEY_UNREADABLE].includes(details(e).reason)) && !c.api.some(e => e.seq > since && e.action === 'api.response');
   const addKey = b('key', 'btn-primary', 'Add a key', () => goSettings('keystate'));
 
   if (sb.status === 'created') {
     const needs = keyMissing(kind);
-    return say('off', 'play', 'Not started yet', needs ? 'This agent needs an Anthropic API key before it can work.' : 'Nothing has run in this sandbox so far.', needs ? addKey : b('start', 'btn-primary', 'Start the agent', () => startSandbox(sb)));
+    return say('off', 'play', 'Not started yet', needs ? keyProblem() || 'This agent needs an Anthropic API key before it can work.' : 'Nothing has run in this sandbox so far.', needs ? addKey : b('start', 'btn-primary', 'Start the agent', () => startSandbox(sb)));
   }
   if (sb.status === 'paused') {
     const p = c.ctl.find(e => e.action === 'sandbox.pause'), why = p ? String(details(p).reason || '') : '';
@@ -2111,7 +2113,7 @@ function nowCard(sb) {
     return say('ok', 'check', 'Running. Nothing risky so far.', ['AgentWarden records what the agent does and alerts you to risky behaviour.', cut]);
   }
   // The run is over: the incident report counts what the agent tried, so page and report agree.
-  if (noKey) return say('hold', 'lock', 'The agent could not start working: no API key is set', 'It needs an Anthropic API key. AgentWarden keeps the key; the agent never sees it.', addKey, go('terminal', '', 'See what it printed'));
+  if (noKey) return say('hold', 'lock', keyProblem() ? 'The agent could not start working: the API key could not be read' : 'The agent could not start working: no API key is set', keyProblem() || 'It needs an Anthropic API key. AgentWarden keeps the key; the agent never sees it.', addKey, go('terminal', '', 'See what it printed'));
   const r = runReport(sb, `${since}:${alerts.length}:${sb.status}`);
   const tried = r ? r.attempts : 0, stopped = c.ctl.some(e => e.seq > since && e.action === 'sandbox.terminate');
   const over = stopped ? 'This agent was stopped' : 'This agent has ended';
@@ -3188,11 +3190,11 @@ VIEWS.system = {
     for (const n of [...el.children]) if (n.tagName !== 'H1' && !n.dataset.group) sbGroup.insertBefore(n, caps0);
     while (caps0.nextSibling) sbGroup.insertBefore(caps0.nextSibling, caps0);
 
-    slot(el, 'keystate', !st ? null : st.api_key_configured ? h('span', { class: 'badge st-working' }, icon('check'), 'Set') : h('span', { class: 'muted' }, 'Optional. Not set'));
+    slot(el, 'keystate', !st ? null : keyProblem() ? h('span', { class: 'badge st-needs_admin' }, icon('alert'), 'Saved, not readable') : st.api_key_configured ? h('span', { class: 'badge st-working' }, icon('check'), 'Set') : h('span', { class: 'muted' }, 'Optional. Not set'));
     const os = st && st.os;
-    slot(el, 'keystore', h('p', { class: 'muted' }, os === 'linux' ? 'The key is kept in a file that only you can read. The file is not encrypted.' : os === 'macos' ? 'The key is kept in your login keychain.' : 'The key is stored encrypted on this PC.', ' It is never shown again, and agents never see it.'),
+    slot(el, 'keystore', keyProblem() ? h('div', { class: 'callout warn' }, keyProblem()) : null, h('p', { class: 'muted' }, os === 'linux' ? 'The key is kept in a file that only you can read. The file is not encrypted.' : os === 'macos' ? 'The key is kept in your login keychain.' : 'The key is stored encrypted on this PC.', ' It is never shown again, and agents never see it.'),
       fold('keystore', 'Details', h('p', {}, (os && os !== 'windows' ? '' : 'Windows encrypts it for your Windows account (DPAPI). ') + 'Each sandbox gets a temporary token instead of the key, and AgentWarden adds the key to the AI requests it passes on.')));
-    slot(el, 'keydel', st && st.api_key_configured ? h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'key-del', onclick: async () => {
+    slot(el, 'keydel', st && (st.api_key_configured || keyProblem()) ? h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'key-del', onclick: async () => {
       if (!await confirmDialog({ title: 'Remove the stored API key?', body: ['Agents in a sandbox and the AI explanations of alerts stop working until you add a key again. Agents that run now get an error on their next AI request.'], confirm: 'Remove API key' })) return;
       const r = await act('remove the API key', () => api('DELETE', '/api/settings/api-key'), 'API key removed');
       if (r) pollStatus();
@@ -3534,6 +3536,7 @@ const AW = window.AW = {
 
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
 Object.assign(AW, { isFullPath, pathExample, keyMissing, keyHint });
+Object.assign(AW, { onWindows, howToStart, osName }); // the words that fit the system
 
 // ---------------------------------------------------------------- boot
 function boot() {
@@ -3582,6 +3585,7 @@ boot();
 <script src="/ui/decoy.js"></script>
 <script src="/ui/runlater.js"></script>
 <script src="/ui/publish.js"></script>
+<script src="/ui/notify.js"></script>
 <script src="/ui/auditcheck.js"></script>
 <script src="/ui/plan.js"></script>
 </body>

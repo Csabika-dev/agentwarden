@@ -3,7 +3,8 @@
 # it does not turn the result for Windows and Linux red, and macos-again.yml starts it again.
 name: CI on macOS
 
-# Every pull request is tested once; a newer push to it stops the older run.
+# Every pull request is tested once. A newer push stops the older run, on main as well: Macs are
+# scarce, and the newest state counts.
 on:
   push:
     branches: [main]
@@ -15,7 +16,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   macos:

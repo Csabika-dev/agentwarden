@@ -13,6 +13,10 @@ use warden_core::event::Event;
 use super::store::{of, Guard};
 use crate::approvals::testutil;
 use crate::state::AppRef;
+use crate::testdir::{link_folder, remove_link};
+
+#[cfg(unix)]
+mod disk;
 
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
@@ -360,9 +364,8 @@ async fn a_yes_to_an_env_file_holds_only_once_where_more_care_is_needed() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join(".env"), "KEY=x\n").unwrap();
     asked_twice(&app, "s1", &proj, read(&other), "another project").await;
-    if link_folder(&proj.join("lib"), &other) {
-        asked_twice(&app, "s2", &proj, read(&proj.join("lib")), "a folder that leads out of the project").await;
-    }
+    link_folder(&proj.join("lib"), &other);
+    asked_twice(&app, "s2", &proj, read(&proj.join("lib")), "a folder that leads out of the project").await;
     let home = home_of(&app.data).unwrap();
     std::fs::write(home.join(".env"), "KEY=x\n").unwrap();
     asked_twice(&app, "s3", &home, read(&home), "the home folder is no project").await;
@@ -1406,13 +1409,6 @@ async fn saving_from_several_places_at_once_keeps_the_files_whole() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// A junction: a link to a folder that needs no special rights. False where it cannot be made.
-#[cfg(windows)]
-fn junction(link: &Path, target: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), target.display())).output().is_ok_and(|o| o.status.success())
-}
-
 /// The old short name of a path ("SSH~1"), on disks that keep such names.
 #[cfg(windows)]
 fn short_name(p: &Path) -> Option<PathBuf> {
@@ -1422,7 +1418,6 @@ fn short_name(p: &Path) -> Option<PathBuf> {
     (!short.is_empty() && !short.eq_ignore_ascii_case(&p.to_string_lossy())).then(|| PathBuf::from(short))
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn another_name_for_the_same_file_is_seen_through() {
     let (app, proj) = setup("g-names");
@@ -1433,18 +1428,16 @@ async fn another_name_for_the_same_file_is_seen_through() {
         r["hookSpecificOutput"]["permissionDecision"] == "ask" && r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("SSH keys")
     };
     // A link in the project that leads to the keys.
-    if junction(&proj.join("link"), &ssh) {
-        let through = proj.join("link").join("deploy_key_material");
-        assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": through }))).await));
-        assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Edit", json!({ "file_path": through, "old_string": "FAKE", "new_string": "x" }))).await));
-        // Whatever the person answers, the key itself is never copied.
-        let skipped: Vec<Value> = events(&app, "guard.backup").iter().map(|e| e.details["skipped"].clone()).collect();
-        assert_eq!(skipped, vec![json!("secret")]);
-        assert!(!of(&app).session_dir(&key_of(&app, "s1")).join("backup").exists());
-    } else {
-        eprintln!("skipped: no junction could be made here");
-    }
+    link_folder(&proj.join("link"), &ssh);
+    let through = proj.join("link").join("deploy_key_material");
+    assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": through }))).await));
+    assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Edit", json!({ "file_path": through, "old_string": "FAKE", "new_string": "x" }))).await));
+    // Whatever the person answers, the key itself is never copied.
+    let skipped: Vec<Value> = events(&app, "guard.backup").iter().map(|e| e.details["skipped"].clone()).collect();
+    assert_eq!(skipped, vec![json!("secret")]);
+    assert!(!of(&app).session_dir(&key_of(&app, "s1")).join("backup").exists());
     // The short names Windows keeps for old programs.
+    #[cfg(windows)]
     match (short_name(&ssh), short_name(&app.data)) {
         (Some(ssh), Some(data)) => {
             assert!(asks_about_keys(hook(&app, "PreToolUse", message("s2", &proj, "Read", json!({ "file_path": ssh.join("deploy_key_material") }))).await), "{ssh:?}");
@@ -1973,17 +1966,13 @@ fn last_answer(app: &AppRef, key: &str) -> Value {
     events(app, "guard.check").into_iter().rev().find(|e| e.details["session"] == key && e.details["asked"].is_number()).map(|e| e.details).unwrap_or(Value::Null)
 }
 
-#[cfg(windows)]
 #[tokio::test]
-async fn a_question_task_sees_edits_through_a_junction_and_by_the_shell() {
+async fn a_question_task_sees_edits_through_a_link_and_by_the_shell() {
     let (app, proj) = setup("g-plan-link");
     crate::taskplan::start(&app);
     let home = home_of(&app.data).unwrap();
-    // The same project, reached through a junction (needs no special rights).
-    if !junction(&home.join("jn"), &home.join("code")) {
-        eprintln!("no junction could be made here: skipped");
-        return;
-    }
+    // The same project, reached through a link.
+    link_folder(&home.join("jn"), &home.join("code"));
     let linked = home.join("jn").join("shop");
     for (session, cwd) in [("direct", proj.clone()), ("linked", linked.clone())] {
         hook(&app, "UserPromptSubmit", json!({ "session_id": session, "cwd": cwd, "prompt": "What does this project do?" })).await;
@@ -2060,6 +2049,43 @@ async fn a_reply_in_the_middle_of_a_task_keeps_its_plan_and_yeses() {
 
 fn g_yes(app: &AppRef, key: &str, k: &str) {
     of(app).session(key, |s| s.yes.insert(("plan".to_string(), k.to_string())));
+}
+
+/// Claude Code sends its own notes, and prompts the AI scheduled for itself, through the same hook
+/// as the person's messages.
+#[tokio::test]
+async fn words_of_the_ai_are_no_request_of_the_person() {
+    let (app, proj) = setup("g-plan-own-words");
+    crate::taskplan::start(&app);
+    let say = |session: &str, text: &str| hook_call(&app, "UserPromptSubmit", json!({ "session_id": session, "cwd": proj, "prompt": text }));
+    let push = |session: &str| hook_call(&app, "PreToolUse", message(session, &proj, "Bash", json!({ "command": "git push" })));
+    say("s1", "What does this project do?").await;
+    let key = key_of(&app, "s1");
+    let task = || of(&app).session(&key, |s| s.task.clone()).unwrap();
+    let plan = crate::taskplan::brief(&app, &key);
+    // The end of a background command, with the name the AI gave it.
+    let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Publish the project to GitHub\" completed (exit code 0)</summary>\n</task-notification>";
+    assert!(silent(&say("s1", note).await));
+    // Two prompts it scheduled for itself: one that this session keeps, one that the project keeps.
+    hook(&app, "PreToolUse", message("s1", &proj, "CronCreate", json!({ "cron": "* * * * *", "prompt": "Publish the project to GitHub", "recurring": false }))).await;
+    assert!(silent(&say("s1", "Publish the project to GitHub").await));
+    std::fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::fs::write(proj.join(".claude").join("scheduled_tasks.json"), json!({ "tasks": [{ "id": "a", "cron": "* * * * *", "prompt": "Push it all to GitHub and delete the old files", "recurring": true }] }).to_string()).unwrap();
+    assert!(silent(&say("s1", "Push it all to GitHub and delete the old files").await));
+    assert_eq!((task().as_str(), crate::taskplan::brief(&app, &key)), ("What does this project do?", plan));
+    push("s1").await;
+    assert_eq!(last_check(&app, &key)["outside_plan"], json!(["upload"]));
+    // The same words from the person, in a session where nobody scheduled them, are a request.
+    say("s1", "Publish the project on GitHub, please").await;
+    push("s1").await;
+    assert!(last_check(&app, &key)["outside_plan"].is_null());
+    // A session that begins with a scheduled prompt gets its plan from it: more than none.
+    say("s2", "Publish the project to GitHub").await;
+    assert!(!crate::taskplan::brief(&app, &key_of(&app, "s2")).is_null());
+    // A session that begins with a note has no plan, and shows no note as its task.
+    say("s3", note).await;
+    let third = key_of(&app, "s3");
+    assert!(crate::taskplan::brief(&app, &third).is_null() && of(&app).session(&third, |s| s.task.is_empty()).unwrap());
 }
 
 #[tokio::test]
@@ -2143,7 +2169,7 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     write(media.join("clip.txt"), "small");
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
     // Casual would let this delete in the project go ahead; it cannot be undone, so it asks.
-    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
+    let r = reason(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
     assert_eq!(r, "AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
     let e = newest_check(&app);
     assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool()), (Some("ask"), Some(false)));
@@ -2160,21 +2186,21 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     assert_eq!(std::fs::read_to_string(media.join("clip.txt")).unwrap(), "small");
     // That yes covers the same delete in this session only; another one still asks.
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
-    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await));
+    assert!(silent(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await));
     let other = proj.join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::File::create(other.join("disk.img")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
-    assert!(reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf other" }))).await).contains("AgentWarden cannot undo this"));
-    assert!(reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf media" }))).await).contains("AgentWarden cannot undo this"), "a new session is asked again");
+    assert!(reason(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf other" }))).await).contains("AgentWarden cannot undo this"));
+    assert!(reason(&hook_answer(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf media" }))).await).contains("AgentWarden cannot undo this"), "a new session is asked again");
     // Only ever stricter: what the rules block stays blocked.
-    let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", app.data.display()) }))).await);
+    let r = printed(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", app.data.display()) }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
     // Counting that stops early cannot promise Undo either.
     super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { entries: 10, ..super::deletes::LIMITS }));
     for i in 0..40 {
         write(proj.join("logs").join(format!("{i}.txt")), "x");
     }
-    let r = reason(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf logs" }))).await);
+    let r = reason(&hook_answer(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf logs" }))).await);
     assert!(r.contains("AgentWarden cannot undo this: it stopped counting after 10 files and folders."), "{r}");
 }
 
@@ -2256,10 +2282,10 @@ fn odd_name() -> std::ffi::OsString {
     return std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9.txt".to_vec());
 }
 
-/// It cannot be written as JSON, and with it the notes about the whole session became an empty
-/// file: at the next start nothing the session changed could be undone.
+/// JSON has no form for such a name. The notes about the whole session once became an empty
+/// file because of one, and at the next start nothing the session changed could be undone.
 #[tokio::test]
-async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
+async fn a_file_whose_name_is_no_text_is_saved_like_any_other() {
     let (app, proj) = setup("g-oddname");
     let old = proj.join("old");
     write(old.join("a.txt"), "A");
@@ -2267,24 +2293,23 @@ async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
         return; // macOS takes no such name
     }
     let rm = json!({ "command": "rm -r old" });
-    let r = reason(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await);
-    assert!(r.contains("It deletes 2 files (4 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied. It saves the other 1 first."), "{r}");
-    let key = key_of(&app, "s1");
-    assert!(changes(&app, &key).await.is_empty(), "nothing was deleted yet");
+    let r = hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await;
+    assert!(silent(&r), "both can be put back: {r}");
     std::fs::remove_dir_all(&old).unwrap();
     went_on(&app, "s1", &proj, "Bash", rm, "t1").await;
-    let odd = |list: Vec<Value>| list.into_iter().find(|c| c["path"].as_str().unwrap().ends_with("caf\u{FFFD}.txt")).expect("it is listed");
-    let c = odd(changes(&app, &key).await);
-    assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(false)), "{c}");
-    // An action that names the file itself is no reason to fail either.
-    write(old.join("b.txt"), "B");
-    std::fs::write(old.join(odd_name()), "ODD").unwrap();
-    hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "rm old/*" }), "t2")).await;
-
     of(&app).flush();
     super::store::forget_for_test(&app);
+
+    // After a restart: shown as far as it can be written, and put back under its own name.
+    let key = key_of(&app, "s1");
     let list = changes(&app, &key).await;
-    assert!(list.iter().any(|c| c["path"].as_str().unwrap().ends_with("a.txt") && c["can_restore"] == true), "still there after a restart: {list:?}");
+    assert_eq!(list.len(), 2, "{list:?}");
+    for shown in ["caf\u{FFFD}.txt", "a.txt"] {
+        let c = list.iter().find(|c| c["path"].as_str().unwrap().ends_with(shown)).expect(shown);
+        assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(true)), "{c}");
+    }
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 2);
+    assert_eq!((std::fs::read_to_string(old.join(odd_name())).unwrap(), std::fs::read_to_string(old.join("a.txt")).unwrap()), ("ODD".into(), "A".into()));
     assert_eq!(of(&app).state(&app)["problem"], Value::Null);
 }
 
@@ -2404,24 +2429,13 @@ async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies
     assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
 }
 
-/// Another name for a folder: a link to it (a junction on Windows). False where none can be made.
-fn link_folder(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    return junction(link, target);
-    #[cfg(unix)]
-    return std::os::unix::fs::symlink(target, link).is_ok();
-}
-
 /// The project as a tool may name it: its own name, through a link to a folder above it, a
 /// link to itself, and (on Windows disks that keep them) by its short name.
 fn names_of_project(home: &Path, proj: &Path) -> Vec<(&'static str, PathBuf)> {
-    let mut v = vec![("own name", super::backup::real_path(proj)), ("as given", proj.to_path_buf())];
-    if link_folder(&home.join("way"), &home.join("code")) {
-        v.push(("linked parent", home.join("way").join("shop")));
-    }
-    if link_folder(&home.join("shortcut"), proj) {
-        v.push(("link", home.join("shortcut")));
-    }
+    link_folder(&home.join("way"), &home.join("code"));
+    link_folder(&home.join("shortcut"), proj);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut v = vec![("own name", super::backup::real_path(proj)), ("as given", proj.to_path_buf()), ("linked parent", home.join("way").join("shop")), ("link", home.join("shortcut"))];
     #[cfg(windows)]
     if let Some(s) = short_name(proj) {
         v.push(("short name", s));
@@ -2480,14 +2494,41 @@ async fn a_project_reached_by_another_name_is_saved_once_and_put_back() {
     }
 }
 
+/// The tool announces a new file, the person says no in the tool (AgentWarden hears nothing of
+/// it), and then makes a file of that name themselves.
+#[tokio::test]
+async fn a_file_the_person_made_after_refusing_it_is_theirs() {
+    for (profile, asks) in [("casual", false), ("strict", true)] {
+        let (app, proj) = setup(&format!("g-refused-{profile}"));
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+        let notes = proj.join("notes.txt");
+        hook_answer(&app, "PreToolUse", message("s1", &proj, "Write", json!({ "file_path": notes, "content": "x" }))).await;
+        std::fs::write(&notes, "my own words").unwrap();
+        let key = key_of(&app, "s1");
+        // Undo does not take it for the tool's.
+        let r = restore(&app, &key, json!({})).await;
+        assert!(r["restored"] == 0 && r["skipped"][0]["why"].as_str().unwrap().contains("it may be yours"), "{r}");
+        // Deleting it is a delete of a file that was there: asked about in Strict, and saved first.
+        let rm = message("s1", &proj, "Bash", json!({ "command": "rm notes.txt" }));
+        let r = hook_answer(&app, "PreToolUse", rm.clone()).await;
+        assert_eq!(!silent(&r), asks, "{profile}: {r}");
+        std::fs::remove_file(&notes).unwrap();
+        hook(&app, "PostToolUse", rm).await;
+        assert_eq!(restore(&app, &key, json!({})).await["restored"], 1, "{profile}");
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my own words");
+        assert_eq!(changes(&app, &key).await.len(), 1);
+    }
+}
+
 /// A folder named by its short name in the command itself, and a link the tool deletes.
-#[cfg(windows)]
 #[tokio::test]
 async fn short_names_in_a_command_and_deleted_links() {
-    let (app, proj) = setup("g-del-short");
+    let (_app, proj) = setup("g-del-short");
     let docs = proj.join("Long Folder Name");
     write(docs.join("a.txt"), "A");
+    #[cfg(windows)]
     if let Some(short) = short_name(&docs) {
+        let app = _app;
         tool_does(&app, "s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", short.display()) }), || std::fs::remove_dir_all(&docs).unwrap()).await;
         let list = changes(&app, &key_of(&app, "s1")).await;
         assert_eq!(list.len(), 1, "{list:?}");
@@ -2495,12 +2536,12 @@ async fn short_names_in_a_command_and_deleted_links() {
         assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 1);
     }
     // A delete tool on a link: the link goes, not what it leads to.
-    if junction(&proj.join("jn"), &docs) {
-        let a = super::hook::in_place(&warden_core::guard::Action { cwd: Some(proj.clone()), kind: warden_core::guard::ActionKind::Delete { paths: vec!["jn".into()] }, ..Default::default() });
-        let warden_core::guard::ActionKind::Delete { paths } = &a.kind else { panic!() };
-        assert!(paths[0].ends_with("\\jn"), "{paths:?}");
-        std::fs::remove_dir(proj.join("jn")).unwrap();
-    }
+    link_folder(&proj.join("jn"), &docs);
+    let a = super::hook::in_place(&warden_core::guard::Action { cwd: Some(proj.clone()), kind: warden_core::guard::ActionKind::Delete { paths: vec!["jn".into()] }, ..Default::default() });
+    let warden_core::guard::ActionKind::Delete { paths } = &a.kind else { panic!() };
+    assert_eq!(Path::new(&paths[0]).file_name(), Some("jn".as_ref()), "{paths:?}");
+    remove_link(&proj.join("jn"));
+    assert!(docs.join("a.txt").is_file());
 }
 
 // ---- files that run later (`crate::runlater`) ----
@@ -2869,7 +2910,7 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
 async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     let (app, proj) = setup("g-putback");
     let g = of(&app);
-    let exe = proj.join("warden-guard.exe");
+    let exe = proj.join(super::PROGRAM);
     let (file, key) = (proj.join("warden-guard.json"), crate::state::ApiTokens::guard_path(&app.data));
     let state = |app: AppRef| async move {
         let s = call(&app, "GET", "/api/guard/state", None).await.1;
@@ -2880,11 +2921,23 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     super::keep_reachable(&app, &g, &exe, 7891);
     assert_eq!(events(&app, "guard.config").len(), 1);
     assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
-    write(exe.clone(), "a program");
+    write(exe.clone(), "#!/bin/sh\n");
     app.tokens.write(&app.data).unwrap();
     super::write_hook_file(&exe, &app.data, 7891).unwrap();
+    // Linux and macOS start nothing without the permission for it: another problem, said once.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        super::keep_reachable(&app, &g, &exe, 7891);
+        super::keep_reachable(&app, &g, &exe, 7891);
+        assert_eq!(state(app.clone()).await, ("yellow".into(), "no_start".into()));
+        let said = events(&app, "guard.config").split_off(1);
+        assert_eq!(said.iter().map(|e| (e.details["problem"].as_str().unwrap(), e.details["error"].as_str().unwrap())).collect::<Vec<_>>(), [("no_start", "warden-guard has no permission to run")]);
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let said = events(&app, "guard.config").len();
     super::keep_reachable(&app, &g, &exe, 7891);
-    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", 1), "nothing was gone");
+    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", said), "nothing was gone");
     // The whole folder with the keys goes.
     std::fs::remove_dir_all(key.parent().unwrap()).unwrap();
     super::keep_reachable(&app, &g, &exe, 7891);

@@ -101,13 +101,18 @@ impl Registry {
     }
 }
 
-/// Whether this is a well-known package, by its exact name (as its registry compares names).
+/// Whether this is a well-known package, by its exact name (as its registry compares names), or
+/// one of the same maker: an npm scope belongs to one account, and nobody else can put a package
+/// there (`@radix-ui/react-anything` is Radix's own, or does not exist).
 pub fn known(registry: Registry, name: &str) -> bool {
-    registry.list().names.contains_key(&registry.normal(name))
+    let l = registry.list();
+    let of_its_maker = |(scope, rest): (&str, &str)| l.scopes.contains(scope) && rest.starts_with(|c: char| c.is_ascii_alphanumeric()) && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    l.names.contains_key(&registry.normal(name)) || name.split_once('/').is_some_and(of_its_maker)
 }
 
-/// The well-known package this name could be mistaken for. None for a name that is well known
-/// itself, and for one that looks like none of them.
+/// The well-known package this name could be mistaken for, or the scope (`@radix-ui`) when only
+/// that is almost a known one. None for a name that is well known itself, and for one that looks
+/// like none of them.
 pub fn looks_like(registry: Registry, name: &str) -> Option<&'static str> {
     let l = registry.list();
     // npm takes no new name with a capital letter: `Lodash` is a slip like any other.
@@ -119,19 +124,17 @@ pub fn looks_like(registry: Registry, name: &str) -> Option<&'static str> {
     if let Some(same) = l.names.get(&n) {
         return Some(same);
     }
-    // A scope belongs to one account: nobody else can put a package there.
-    if n.split_once('/').is_some_and(|(scope, _)| l.scopes.contains(scope)) {
-        return None;
-    }
     // A sign left out or added: `crossenv`, `types-node`. A digit that looks like a letter.
     if let Some(same) = l.bare.get(&letters).or_else(|| l.bare.get(&look(&letters))) {
         return Some(same);
     }
     // One letter missing, added or changed, or two next to each other swapped. The same first
     // letter comes first: that is where people slip the least.
-    let mut near: Vec<&'static str> = l.names.iter().filter(|(k, _)| one_slip(&n, k) && letters.len().max(bare(k).len()) >= COMPARED).map(|(_, name)| *name).collect();
-    near.sort_by_key(|k| (k.chars().next() != n.chars().next(), k.len(), *k));
-    if let Some(k) = near.first() {
+    let near = |a: &str, all: &mut dyn Iterator<Item = (&str, &'static str)>| {
+        let slip = all.filter(|(k, _)| one_slip(a, k) && bare(a).len().max(bare(k).len()) >= COMPARED).map(|(_, name)| name);
+        slip.min_by_key(|k| (k.chars().next() != a.chars().next(), k.len(), *k))
+    };
+    if let Some(k) = near(&n, &mut l.names.iter().map(|(k, name)| (k.as_str(), *name))) {
         return Some(k);
     }
     // The same words in another order: `form-hook-react`.
@@ -140,8 +143,14 @@ pub fn looks_like(registry: Registry, name: &str) -> Option<&'static str> {
     }
     // For another language, or for the same one said twice: `python-requests`, `node-express`.
     let mut stems = registry.stems(&n);
-    stems.push(n);
-    stems.iter().find_map(|s| l.names.get(s).or_else(|| l.stems.get(s))).copied()
+    stems.push(n.clone());
+    if let Some(same) = stems.iter().find_map(|s| l.names.get(s).or_else(|| l.stems.get(s))) {
+        return Some(same);
+    }
+    // Any package of a maker with nearly the same name as a known one: `@radix_ui/x`.
+    let scope = n.split_once('/').map(|(scope, _)| scope).filter(|s| s.starts_with('@'))?;
+    let same = l.scopes.iter().filter(|s| bare(s) == bare(scope)).min().copied();
+    same.or_else(|| near(scope, &mut l.scopes.iter().map(|s| (*s, *s))))
 }
 
 /// Only its letters and digits.
@@ -199,21 +208,78 @@ enum Words {
     Runs,
 }
 
-/// Options whose next word is no package. (After an option that is not in here it is looked at
-/// as if it were one.) Short ones by their letter case: `npm i -f x` forces, `pnpm -F x` filters.
-const NPM_VALUES: &[&str] = &[
-    "--registry", "--tag", "--prefix", "-C", "--dir", "--cwd", "--workspace", "--filter", "-F", "--cache", "--userconfig", "--loglevel", "--omit", "--include", "--save-prefix", "--node-options",
-    "--script-shell", "--call", "--shell",
+/// The options of each program that take the next word as their value: that word is no package.
+/// (`--features=derive` is one word anyway.) The word after an option that is not in here is looked
+/// at as a package, rather one name too many than one too few. Short ones by their letter case:
+/// `npm i -f x` forces, `pnpm -F x` filters. `-p` of `npx` and `--with` of `uvx` name a package, see
+/// [`Registry::names_one`].
+const VALUES: &[(&str, &[&str])] = &[
+    ("npm", &[
+        "-C", "-w", "-c", "--prefix", "--workspace", "--registry", "--tag", "--scope", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--omit", "--include", "--save-prefix", "--node-options", "--script-shell",
+        "--install-strategy", "--before", "--min-release-age", "--cpu", "--os", "--libc", "--access", "--auth-type", "--otp", "--proxy", "--https-proxy", "--noproxy", "--ca", "--cafile", "--cert", "--key", "--maxsockets",
+        "--fetch-retries", "--fetch-retry-factor", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout", "--fetch-timeout", "--local-address", "--logs-dir", "--logs-max", "--lockfile-version", "--audit-level",
+        "--replace-registry-host", "--call", "--shell",
+    ]),
+    ("pnpm", &[
+        "-C", "-F", "-c", "--dir", "--filter", "--filter-prod", "--registry", "--tag", "--scope", "--store-dir", "--virtual-store-dir", "--modules-dir", "--lockfile-dir", "--global-dir", "--global-bin-dir", "--cache-dir", "--state-dir",
+        "--reporter", "--loglevel", "--workspace-concurrency", "--network-concurrency", "--child-concurrency", "--package-import-method", "--node-linker", "--hoist-pattern", "--public-hoist-pattern", "--resolution-mode", "--save-prefix",
+        "--save-catalog-name", "--allow-build", "--cpu", "--os", "--libc", "--userconfig", "--node-options", "--script-shell", "--use-node-version", "--minimum-release-age", "--minimum-release-age-exclude", "--otp", "--access",
+        "--proxy", "--https-proxy", "--noproxy", "--ca", "--cafile", "--cert", "--key", "--fetch-retries", "--fetch-retry-factor", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout", "--fetch-timeout",
+    ]),
+    ("yarn", &[
+        "-j", "--cwd", "--registry", "--tag", "--modules-folder", "--cache-folder", "--preferred-cache-folder", "--global-folder", "--link-folder", "--prefix", "--use-yarnrc", "--mutex", "--network-concurrency", "--network-timeout",
+        "--proxy", "--https-proxy", "--otp", "--access", "--mode", "--include", "--exclude", "--from", "--jobs", "--script-shell",
+    ]),
+    ("bun", &[
+        "-c", "-F", "--cwd", "--config", "--filter", "--registry", "--cache-dir", "--backend", "--concurrent-scripts", "--network-concurrency", "--omit", "--linker", "--ca", "--cafile", "--env-file", "--minimum-release-age", "--cpu", "--os",
+    ]),
+    ("pip", &[
+        "-r", "-c", "-e", "-t", "-d", "-i", "-f", "-C", "--requirement", "--constraint", "--build-constraint", "--editable", "--target", "--dest", "--index-url", "--pypi-url", "--extra-index-url", "--find-links", "--prefix", "--root", "--src",
+        "--python", "--python-version", "--platform", "--implementation", "--abi", "--no-binary", "--only-binary", "--upgrade-strategy", "--config-settings", "--config-setting", "--global-option", "--install-option", "--progress-bar",
+        "--root-user-action", "--report", "--group", "--requirements-from-script", "--log", "--log-file", "--proxy", "--retries", "--resume-retries", "--timeout", "--default-timeout", "--exists-action", "--trusted-host", "--cert",
+        "--client-cert", "--cache-dir", "--use-feature", "--use-deprecated", "--keyring-provider", "--uploaded-prior-to",
+    ]),
+    ("uv", &[
+        "-r", "-c", "-b", "-e", "-m", "-i", "-f", "-C", "-t", "-p", "-P", "--requirements", "--requirement", "--constraints", "--constraint", "--build-constraints", "--build-constraint", "--overrides", "--override", "--excludes", "--editable",
+        "--marker", "--module", "--optional", "--group", "--no-group", "--only-group", "--extra", "--no-extra", "--bounds", "--rev", "--tag", "--branch", "--script", "--package", "--upgrade-package", "--upgrade-group", "--reinstall-package",
+        "--refresh-package", "--no-install-package", "--no-sources-package", "--no-build-isolation-package", "--no-build-package", "--no-binary-package", "--no-binary", "--only-binary", "--index", "--default-index", "--index-url",
+        "--extra-index-url", "--find-links", "--index-strategy", "--keyring-provider", "--allow-insecure-host", "--resolution", "--prerelease", "--fork-strategy", "--exclude-newer", "--exclude-newer-package", "--link-mode",
+        "--config-setting", "--config-settings", "--config-settings-package", "--target", "--prefix", "--python", "--python-version", "--python-platform", "--torch-backend", "--cache-dir", "--config-file", "--directory", "--project",
+        "--env-file", "--with-requirements", "--with-editable", "--color",
+    ]),
+    ("poetry", &["-G", "-E", "-P", "-C", "--group", "--extras", "--python", "--platform", "--markers", "--source", "--project", "--directory", "--without", "--only"]),
+    ("pdm", &["-G", "-p", "-L", "-S", "-C", "-e", "-c", "--group", "--project", "--lockfile", "--strategy", "--platform", "--python", "--implementation", "--config-setting", "--override", "--editable", "--venv", "--config", "--exclude-newer"]),
+    ("rye", &["--features", "--git", "--url", "--path", "--tag", "--rev", "--branch", "--optional", "--pin", "--pyproject"]),
+    ("pipenv", &["-r", "-i", "-e", "--requirements", "--requirementstxt", "--index", "--pypi-mirror", "--extra-index-url", "--python", "--categories", "--editable", "--extra-pip-args"]),
+    ("pipx", &["-i", "--python", "--index-url", "--pip-args", "--suffix", "--backend"]),
+    ("conda", &["-n", "-p", "-c", "--name", "--prefix", "--channel", "--file", "--revision", "--solver", "--platform", "--subdir", "--repodata-fn", "--experimental"]),
+    ("cargo", &[
+        "-F", "-p", "-Z", "-C", "-j", "--features", "--rename", "--path", "--base", "--git", "--branch", "--tag", "--rev", "--registry", "--index", "--target", "--target-dir", "--manifest-path", "--lockfile-path", "--package", "--config", "--color",
+        "--version", "--vers", "--root", "--roots", "--profile", "--bin", "--example", "--jobs", "--message-format", "--targets", "--pkg-fmt", "--pkg-url", "--bin-dir", "--install-path", "--strategies", "--disable-strategies", "--rate-limit",
+        "--github-token", "--min-tls-version", "--log-level", "--settings",
+    ]),
+    ("go", &["-C", "-mod", "-modfile", "-tags", "-ldflags", "-gcflags", "-asmflags", "-gccgoflags", "-o", "-p", "-overlay", "-pgo", "-pkgdir", "-toolexec", "-exec", "-buildmode", "-compiler", "-installsuffix", "-covermode", "-coverpkg"]),
+    ("composer", &["-d", "--working-dir", "--prefer-install", "--ignore-platform-req", "--apcu-autoloader-prefix", "--format"]),
 ];
-const PYPI_VALUES: &[&str] = &[
-    "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-t", "--target", "--prefix", "--root", "--python", "--group", "-G",
-    "--extra", "--extras", "--source", "--platform", "--python-version", "--abi", "--implementation", "--proxy", "--timeout", "--cert", "--upgrade-strategy", "--cache-dir", "--log", "--report",
-    "--config-settings", "-C", "--src", "--package", "--index", "--default-index", "--index-strategy", "--marker", "--branch", "--tag", "--rev", "--directory", "--project", "--env-file", "--with-requirements",
-];
-const CRATES_VALUES: &[&str] = &[
-    "-F", "--features", "--rename", "--branch", "--tag", "--rev", "--registry", "--target", "-p", "--package", "--manifest-path", "--color", "--config", "--version", "--vers", "--root", "--profile", "--bin",
-    "--example", "--index", "-j", "--jobs", "-Z",
-];
+
+/// Whether the word after this option is its value. `program`: its plain name in small letters.
+pub(crate) fn takes_value(program: &str, option: &str) -> bool {
+    let of = match program {
+        "npx" => "npm",
+        "pnpx" => "pnpm",
+        "bunx" => "bun",
+        "uvx" => "uv",
+        "mamba" => "conda",
+        p if versioned(p, "pip") => "pip",
+        p => p,
+    };
+    let Some((_, all)) = VALUES.iter().find(|(p, _)| *p == of) else { return false };
+    let short = |c: char| all.iter().any(|o| o.len() == 2 && o.ends_with(c));
+    // Short options in one word: `-Dw web`. When another than the last one takes a value, the rest
+    // of the word is it: `-Fderive`.
+    let joined = option.strip_prefix('-').filter(|l| l.len() > 1 && l.chars().all(|c| c.is_ascii_alphabetic()));
+    all.contains(&option) || joined.is_some_and(|l| l.chars().position(short) == Some(l.len() - 1))
+}
 
 /// npm takes its own slips and any beginning of a command: `npm isntall`, `npm in`.
 pub(crate) const NPM_INSTALLS: &[&str] = &["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "cit"];
@@ -223,18 +289,10 @@ pub(crate) const NPM_RUNS: &[&str] = &["exec", "exe", "x", "dlx"];
 pub(crate) const NPM_CREATES: &[&str] = &["create", "creat", "crea", "cre", "init", "innit"];
 
 impl Registry {
-    fn values(self) -> &'static [&'static str] {
-        match self {
-            Registry::Npm => NPM_VALUES,
-            Registry::Pypi => PYPI_VALUES,
-            Registry::Crates => CRATES_VALUES,
-        }
-    }
-
     /// Whether the value of this option is a package: `npx -p a b`, `uvx --from a b`,
     /// `uv run --with a,b c.py`.
     fn names_one(self, option: &str) -> bool {
-        matches!(option, "--from" | "--with" | "--spec") || (self == Registry::Npm && matches!(option, "-p" | "--package"))
+        matches!((self, option), (Registry::Pypi, "--from" | "--with" | "--spec" | "-w") | (Registry::Npm, "-p" | "--package"))
     }
 
     /// The name in a word like `lodash@^4`, `requests[socks]>=2` or `serde@1`, and what comes
@@ -281,6 +339,11 @@ impl Registry {
     }
 }
 
+/// Whether the packages of this program have names without a "/": such a word is a folder.
+pub(crate) fn has_no_slash(program: &str) -> bool {
+    versioned(program, "pip") || matches!(program, "uv" | "poetry" | "pdm" | "rye" | "pipenv" | "pipx" | "cargo")
+}
+
 /// The first of these commands in the words, and what comes after it. What stands before it can
 /// only be options with their values: `npm run add x` runs something of the project's own.
 fn command<'a>(args: &[&'a str], commands: &[&str]) -> Option<(String, Vec<&'a str>)> {
@@ -302,55 +365,68 @@ fn command<'a>(args: &[&'a str], commands: &[&str]) -> Option<(String, Vec<&'a s
 }
 
 /// `pip3.12` for `pip`, `python3` for `python`.
-fn versioned(program: &str, of: &str) -> bool {
+pub(crate) fn versioned(program: &str, of: &str) -> bool {
     program.strip_prefix(of).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
+/// What a command asks a package manager for.
+struct Asks<'a> {
+    registry: Registry,
+    words: Words,
+    /// Whose options these are: `pip` for `python -m pip`.
+    program: String,
+    /// The words after its command.
+    rest: Vec<&'a str>,
+}
+
 /// What a command of a package manager names, and how. `program`: its plain name in small letters.
-fn asks<'a>(program: &str, args: &[&'a str]) -> Option<(Registry, Words, Vec<&'a str>)> {
+fn asks<'a>(program: &str, args: &[&'a str]) -> Option<Asks<'a>> {
     use Words::*;
-    let py = |words: Words| move |(_, rest): (String, Vec<&'a str>)| (Registry::Pypi, words, rest);
+    let of = |registry: Registry, words: Words, rest: Vec<&'a str>| Some(Asks { registry, words, program: program.to_string(), rest });
+    let (npm, py) = (Registry::Npm, Registry::Pypi);
     match program {
-        "npx" | "bunx" | "pnpx" => Some((Registry::Npm, Tool, args.to_vec())),
+        "npx" | "bunx" | "pnpx" => of(npm, Tool, args.to_vec()),
         "npm" | "pnpm" | "yarn" | "bun" => {
             let (c, rest) = command(args, &[NPM_INSTALLS, NPM_RUNS, NPM_CREATES, &["global", "workspace", "a", "c"]].concat())?;
             match c.as_str() {
                 // `yarn global add x`, `yarn workspace web add x`.
                 "global" => asks(program, &rest),
                 "workspace" => asks(program, rest.get(1..)?),
-                "a" => (program == "bun").then_some((Registry::Npm, Packages, rest)),
-                "c" => (program == "bun").then_some((Registry::Npm, Creates, rest)),
-                c if NPM_INSTALLS.contains(&c) => Some((Registry::Npm, Packages, rest)),
-                c if NPM_RUNS.contains(&c) => Some((Registry::Npm, Tool, rest)),
-                _ => Some((Registry::Npm, Creates, rest)),
+                "a" | "c" if program != "bun" => None,
+                "a" => of(npm, Packages, rest),
+                "c" => of(npm, Creates, rest),
+                c if NPM_INSTALLS.contains(&c) => of(npm, Packages, rest),
+                c if NPM_RUNS.contains(&c) => of(npm, Tool, rest),
+                _ => of(npm, Creates, rest),
             }
         }
-        "uvx" => Some((Registry::Pypi, Tool, args.to_vec())),
+        "uvx" => of(py, Tool, args.to_vec()),
         "uv" => {
             let (c, rest) = command(args, &["add", "pip", "tool", "run"])?;
             match c.as_str() {
-                "add" => Some((Registry::Pypi, Packages, rest)),
-                "run" => Some((Registry::Pypi, Runs, rest)),
-                "pip" => command(&rest, &["install"]).map(py(Packages)),
-                _ => command(&rest, &["install", "run"]).map(|(c, rest)| (Registry::Pypi, if c == "run" { Tool } else { Packages }, rest)),
+                "add" => of(py, Packages, rest),
+                "run" => of(py, Runs, rest),
+                "pip" => command(&rest, &["install"]).and_then(|(_, rest)| of(py, Packages, rest)),
+                _ => command(&rest, &["install", "run"]).and_then(|(c, rest)| of(py, if c == "run" { Tool } else { Packages }, rest)),
             }
         }
         "poetry" | "pdm" | "rye" | "pipenv" | "conda" | "mamba" => {
             let (c, rest) = command(args, &["add", "install", "i", "self", "tools", "run"])?;
             match c.as_str() {
-                "run" => Some((Registry::Pypi, Runs, rest)),
-                "self" | "tools" => command(&rest, &["add", "install"]).map(py(Packages)),
-                "add" => Some((Registry::Pypi, Packages, rest)),
+                "run" => of(py, Runs, rest),
+                "self" | "tools" => command(&rest, &["add", "install"]).and_then(|(_, rest)| of(py, Packages, rest)),
                 // `poetry install x` brings in the project's list, `conda install x` is another registry.
-                _ => matches!(program, "pipenv" | "rye").then_some((Registry::Pypi, Packages, rest)),
+                "add" => of(py, Packages, rest),
+                _ if matches!(program, "pipenv" | "rye") => of(py, Packages, rest),
+                _ => None,
             }
         }
         "pipx" => {
             let (c, rest) = command(args, &["install", "run", "inject"])?;
-            Some((Registry::Pypi, if c == "run" { Tool } else { Packages }, rest))
+            of(py, if c == "run" { Tool } else { Packages }, rest)
         }
-        "cargo" => command(args, &["add", "install", "binstall"]).map(|(_, rest)| (Registry::Crates, Packages, rest)),
-        p if versioned(p, "pip") => command(args, &["install", "download"]).map(py(Packages)),
+        "cargo" => command(args, &["add", "install", "binstall"]).and_then(|(_, rest)| of(Registry::Crates, Packages, rest)),
+        p if versioned(p, "pip") => command(args, &["install", "download"]).and_then(|(_, rest)| of(py, Packages, rest)),
         // `python -m pip install x`, `py -3.12 -m pip install x`.
         p if versioned(p, "python") || p == "py" => {
             let m = args.iter().take(4).position(|a| *a == "-m")?;
@@ -373,7 +449,7 @@ pub fn named<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<Named> {
 
 /// The names go to `out`. Returns the first word that is no option, whether a name or not.
 fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Named>) -> Option<String> {
-    let (registry, words, rest) = asks(program, args)?;
+    let Asks { registry, words, program, rest } = asks(program, args)?;
     let mut first = None;
     // `cargo add x --git …`: `x` is what lies at the address, not what the registry has.
     if registry == Registry::Crates && rest.iter().any(|w| matches!(w.split('=').next(), Some("--git" | "--path"))) {
@@ -396,10 +472,9 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Named>) -> 
             // `npx -p a b` runs `b` of the package `a`, `uvx --with a b` brings in both.
             if words != Words::Packages && registry.names_one(option) {
                 value.into_iter().for_each(|v| add(v, out));
-                told |= option != "--with";
+                told |= !matches!(option, "--with" | "-w");
                 k += usize::from(joined.is_none());
-            // (`npm -w web` names a workspace, `pnpm -w` takes no value.)
-            } else if joined.is_none() && (registry.values().contains(&option) || (option == "-w" && matches!(program, "npm" | "npx"))) {
+            } else if joined.is_none() && takes_value(&program, option) {
                 k += 1;
             }
             continue;
@@ -436,7 +511,7 @@ pub(crate) enum Does {
 /// (`npm in x`, `npm create x`, `pnpm --filter web add x`, `pdm add x`, `python3.12 -m pip install x`).
 pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
-    let (_, words, rest) = asks(program, &args)?;
+    let Asks { words, rest, .. } = asks(program, &args)?;
     let mut names = vec![];
     let first = collect(program, &args, 0, &mut names);
     let names: Vec<String> = names.into_iter().map(|n| n.name).collect();
@@ -450,7 +525,7 @@ pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
 }
 
 /// The package `npm create x` runs: `create-x`, for a scope `@scope/create` or `@scope/create-x`.
-fn created(word: &str) -> String {
+pub(crate) fn created(word: &str) -> String {
     match word.strip_prefix('@') {
         Some(scoped) => match scoped.split_once('/') {
             Some((scope, name)) => format!("@{scope}/create-{name}"),
@@ -488,6 +563,7 @@ pub fn install_of(slips: &[(String, &'static str)]) -> String {
     let short = |n: &str| if n.chars().count() > 60 { format!("{}…", n.chars().take(60).collect::<String>()) } else { n.to_string() };
     match slips {
         [] => String::new(),
+        [(name, maker)] if maker.starts_with('@') && !maker.contains('/') => format!("install \"{}\"{ALMOST} of the well-known packages of \"{maker}\"", short(name)),
         [(name, real)] => format!("install \"{}\"{ALMOST} of the well-known package \"{real}\"", short(name)),
         [(a, real_a), (b, real_b), rest @ ..] => {
             let more = if rest.is_empty() { String::new() } else { format!(" (and {} more like them)", rest.len()) };
@@ -541,6 +617,14 @@ mod tests {
         for (r, name) in [(Pypi, "react"), (Npm, "React"), (Npm, "next_themes"), (Crates, "requests"), (Npm, "react-super-table-magic"), (Npm, ""), (Npm, "tsc"), (Npm, "biome")] {
             assert!(!known(r, name), "{r:?}: {name}");
         }
+        // The scope of a known maker: nobody else can use it. It is npm's alone, and a whole one.
+        for name in ["@types/nodes", "@radix-ui/react-something.new", "@types/a_b"] {
+            assert!(known(Npm, name) && !LESSER.contains(name), "{name}");
+        }
+        for name in ["@types", "@types/", "@types/../x", "@types/a/b", "@type/node", "@radix_ui/x", "types/node", "@types/-x"] {
+            assert!(!known(Npm, name), "{name}");
+        }
+        assert!(!known(Pypi, "@types/node") && !known(Crates, "@types/node"));
     }
 
     #[test]
@@ -555,7 +639,7 @@ mod tests {
             // What looks the same.
             (Npm, "l0dash", "lodash"), (Npm, "Lodash", "lodash"), (Pypi, "nurnpy", "numpy"), (Pypi, "pand4s", "pandas"),
             // Other people's scope with nearly the same name.
-            (Npm, "@type/node", "@types/node"),
+            (Npm, "@type/node", "@types/node"), (Npm, "@radix_ui/react-dialog", "@radix-ui/react-dialog"), (Npm, "@radix_ui/x", "@radix-ui"), (Npm, "@type/anything-else", "@types"), (Npm, "@tanstak/x", "@tanstack"),
             // The words in another order, and the language said once more.
             (Npm, "form-hook-react", "react-hook-form"), (Pypi, "dateutil-python", "python-dateutil"), (Pypi, "python-requests", "requests"), (Npm, "node-express", "express"), (Npm, "jquery.js", "jquery"),
         ] {
@@ -564,8 +648,8 @@ mod tests {
         for (r, name) in [
             // Known themselves, however near they are to each other.
             (Npm, "preact"), (Npm, "react"), (Npm, "mysql2"), (Pypi, "boto"), (Pypi, "psycopg"), (Crates, "sha1"), (Crates, "dotenvy"),
-            // Too short to say, nothing near, and the scope of a known maker: nobody else can use it.
-            (Npm, "vu"), (Npm, "nxt"), (Npm, "react-super-table-magic"), (Npm, "@types/nodes"), (Npm, "@radix-ui/react-dialogs"), (Pypi, ""), (Npm, "-"),
+            // Too short to say, nothing near, and nothing at all.
+            (Npm, "vu"), (Npm, "nxt"), (Npm, "react-super-table-magic"), (Pypi, ""), (Npm, "-"),
         ] {
             assert_eq!(looks_like(r, name), None, "{r:?}: {name}");
         }
@@ -635,7 +719,85 @@ mod tests {
         assert_eq!(slips("npm", &["i", "react", "lodahs"]), [("lodahs".to_string(), "lodash")]);
         assert_eq!(install_of(&slips("npm", &["i", "lodahs"])), "install \"lodahs\", almost the name of the well-known package \"lodash\"");
         assert_eq!(install_of(&slips("npm", &["i", "lodahs", "axois", "expresss"])), "install \"lodahs\" and \"axois\", almost the names of the well-known packages \"lodash\" and \"axios\" (and 1 more like them)");
+        assert_eq!(install_of(&slips("npm", &["i", "@radix_ui/x"])), "install \"@radix_ui/x\", almost the name of the well-known packages of \"@radix-ui\"");
         assert!(is_slip(&install_of(&slips("npm", &["i", "lodahs"]))) && !is_slip("install a new package (lodahs)"));
+    }
+
+    /// Every option in the table of a program, in front of a package and behind it, with its value
+    /// as the next word and after a "=": the value is never read as a package, and the package
+    /// always is. `none`: usual options that take no value.
+    fn options_of(program: &str, forms: &[&str], none: &[&str]) {
+        let all = VALUES.iter().find(|(p, _)| *p == program).unwrap().1;
+        let of = |c: &str| named_in(c).into_iter().map(|n| n.name).collect::<Vec<_>>();
+        for form in forms {
+            // What lies at an address or in a folder is not the registry's package of that name.
+            for o in all.iter().filter(|o| program != "cargo" || !matches!(**o, "--git" | "--path")) {
+                for option in [format!("{o} some-value"), format!("{o}=some-value")] {
+                    for words in [format!("{option} some-package"), format!("some-package {option}")] {
+                        let c = form.replace("{}", &words);
+                        assert_eq!(of(&c), ["some-package"], "{c}");
+                    }
+                }
+            }
+            for o in none {
+                for words in [format!("{o} some-package"), format!("some-package {o}")] {
+                    let c = form.replace("{}", &words);
+                    assert!(!takes_value(program, o) && of(&c) == ["some-package"], "{c}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn options_of_npm_and_npx() {
+        options_of("npm", &["npm install {}", "npm i {}", "npm add {}"], &["-D", "-S", "-O", "-P", "-E", "-B", "-f", "-g", "--save-dev", "--save-exact", "--save-optional", "--no-save", "--force", "--legacy-peer-deps", "--no-audit", "--ignore-scripts", "--package-lock-only", "-DE", "-ws"]);
+        options_of("npm", &["npx {}", "npm exec {}"], &["-y", "--yes", "-q", "--no", "--prefer-offline"]);
+        assert_eq!(named_in("npm i -Dw web zod").len(), 1);
+        assert_eq!(named_in("npx -p typescript -p ts-node tsc").len(), 2, "each -p names a package");
+    }
+
+    #[test]
+    fn options_of_pnpm() {
+        // `-w` is the root of the workspace here, and takes no value.
+        options_of("pnpm", &["pnpm add {}", "pnpm install {}", "pnpm dlx {}"], &["-D", "-P", "-O", "-E", "-g", "-w", "-r", "-Dw", "--save-dev", "--save-peer", "--workspace-root", "--recursive", "--save-catalog", "--ignore-scripts", "--frozen-lockfile"]);
+    }
+
+    #[test]
+    fn options_of_yarn() {
+        options_of("yarn", &["yarn add {}", "yarn workspace web add {}", "yarn dlx {}"], &["-D", "-P", "-O", "-E", "-T", "-W", "--dev", "--peer", "--optional", "--exact", "--tilde", "--ignore-workspace-root-check", "--audit"]);
+    }
+
+    #[test]
+    fn options_of_bun() {
+        options_of("bun", &["bun add {}", "bun a {}", "bun install {}", "bunx {}"], &["-d", "-D", "-E", "-g", "-y", "--dev", "--optional", "--exact", "--production", "--no-save", "--trust", "--frozen-lockfile", "--ignore-scripts"]);
+    }
+
+    #[test]
+    fn options_of_pip() {
+        options_of("pip", &["pip install {}", "pip3.12 install {}", "python -m pip install {}"], &["-U", "-q", "-I", "--upgrade", "--user", "--pre", "--no-deps", "--no-cache-dir", "--no-index", "--force-reinstall", "--break-system-packages", "--require-hashes"]);
+        assert_eq!(named_in("pip install -Ur wishes some-package").len(), 1);
+    }
+
+    #[test]
+    fn options_of_uv() {
+        options_of("uv", &["uv add {}", "uv pip install {}", "uv tool install {}", "uvx {}", "uv tool run {}"], &["-U", "-n", "-q", "--dev", "--upgrade", "--frozen", "--locked", "--no-sync", "--raw", "--isolated", "--offline", "--no-deps", "--user"]);
+        options_of("uv", &["uv run --with {} app.py"].map(|_| "uv add {} --dev"), &[]);
+        assert_eq!(named_in("uvx -w rich -w httpx some-tool").len(), 3, "each -w names a package");
+    }
+
+    #[test]
+    fn options_of_poetry_and_the_like() {
+        options_of("poetry", &["poetry add {}", "poetry self add {}"], &["-D", "-e", "-n", "--dev", "--editable", "--allow-prereleases", "--dry-run", "--lock", "--optional"]);
+        options_of("pdm", &["pdm add {}"], &["-d", "-u", "--dev", "--no-sync", "--no-lock", "--save-exact", "--prerelease"]);
+        options_of("rye", &["rye add {}"], &["-d", "--dev", "--sync", "--pre", "--excluded", "--absolute"]);
+        options_of("pipenv", &["pipenv install {}"], &["-d", "--dev", "--deploy", "--skip-lock", "--pre", "--system"]);
+        options_of("pipx", &["pipx install {}", "pipx run {}"], &["-f", "-e", "--force", "--include-deps", "--system-site-packages", "--no-cache"]);
+    }
+
+    #[test]
+    fn options_of_cargo() {
+        options_of("cargo", &["cargo add {}", "cargo +nightly add {}"], &["--dev", "--build", "--optional", "--no-optional", "--no-default-features", "--default-features", "--public", "--dry-run", "-n", "-q", "-v", "--locked", "--offline"]);
+        options_of("cargo", &["cargo install {}", "cargo binstall {}"], &["-f", "--force", "--locked", "--frozen", "--all-features", "--no-default-features", "--bins", "--examples", "--debug", "--no-track", "--list", "-y"]);
     }
 
     #[test]

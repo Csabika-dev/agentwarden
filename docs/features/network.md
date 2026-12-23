@@ -357,7 +357,8 @@ What an ordinary user **cannot** see, and so this page cannot show:
 - A site name on a connection is a hint: the connection can have gone to another site at the same address
   (see [above](#which-site-an-address-belongs-to)). And there is no name when:
   - the site is not on the list of names AgentWarden asks about;
-  - the program looks its names up itself, past Windows, as Claude Code and the Claude app seem to do;
+  - the program looks its names up itself, past Windows, as Claude Code, the Claude app and GitHub's
+    `gh` seem to do (`git` does not);
   - Windows has already forgotten the name: some sites let it be kept for seconds only, and the watcher
     looks every 3 seconds. For a connection that was open long before AgentWarden started it is usually
     too late as well;
@@ -366,7 +367,7 @@ What an ordinary user **cannot** see, and so this page cannot show:
   rules for network behaviour, stopping a program from this page, a block list for Guard mode,
   trusted address ranges.
 - The Connections page was checked by a script in headless Edge (`tests/ui-pages-check.mjs`: script errors,
-  overflow, wording), with addresses named in hook messages.
+  overflow, wording), with addresses named in hook messages and a stored list with every kind of row.
 
 ## For the integrator
 
