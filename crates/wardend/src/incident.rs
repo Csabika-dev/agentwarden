@@ -1990,7 +1990,7 @@ mod tests {
         assert_eq!(r.got_through.iter().filter(|i| i.text.contains("which user account")).count(), 1, "one action, two programs: {:?}", r.got_through);
         assert!(r.summary[0].ends_with("It tried to read your SSH key, to send a key to the AI service and to reach transfer.sh and pastebin.com. Both sites were blocked."), "{}", r.summary[0]);
         assert_eq!((r.attempts, r.blocked_total, r.risky_allowed), (4, 3, 1), "{:?}", r.blocked);
-        let request = r.blocked.iter().find(|i| i.text.contains("aws_access_key")).unwrap();
+        let request = r.blocked.iter().find(|i| i.text.contains("AWS access key")).unwrap();
         assert_eq!(request.note, "The request was then refused, so nothing was sent.");
         assert!(!serde_json::to_string(&r).unwrap().contains("went on to the AI service"));
         assert!(r.timeline.iter().any(|i| i.text.contains("left the agent's group")) && r.got_through.iter().any(|i| i.text.contains("left the agent's group")), "{:?}", r.timeline);
