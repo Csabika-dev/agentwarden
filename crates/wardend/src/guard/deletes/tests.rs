@@ -535,27 +535,21 @@ fn can_undo_is_false_for_what_was_not_worked_out_and_for_git() {
     assert!(!w.look("Bash", "git clean -fdx").scope.can_undo());
 }
 
-#[cfg(windows)]
 #[test]
-fn a_delete_through_a_junction_says_what_lies_behind_it() {
-    use std::os::windows::process::CommandExt;
-    let w = World::new("junction-behind");
+fn a_delete_through_a_link_says_what_lies_behind_it() {
+    let w = World::new("link-behind");
     let victim = w.home.join("victim");
     std::fs::create_dir_all(&victim).unwrap();
     std::fs::write(victim.join("thesis.txt"), "years of work").unwrap();
     let link = w.project.join("media");
-    let made = std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), victim.display())).output().is_ok_and(|o| o.status.success());
-    if !made {
-        eprintln!("skipped: no junction could be made here");
-        return;
-    }
+    crate::testdir::link_folder(&link, &victim);
     let f = w.look("Bash", "rm -rf media/");
     let line = f.scope.line().unwrap();
     assert_eq!((f.scope.files, f.scope.links), (0, 1));
     assert!(f.scope.asks() && !f.scope.can_undo());
     assert!(!line.contains("0 bytes"), "{line}");
     assert!(line.contains("What lies behind it (in your home folder) may be deleted too; it is not counted or saved."), "{line}");
-    let _ = std::fs::remove_dir(&link);
+    crate::testdir::remove_link(&link);
 }
 
 /// A folder below a link that is neither the project nor the home folder stays unlooked at;

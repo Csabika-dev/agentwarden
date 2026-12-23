@@ -489,7 +489,8 @@ fn question(c: &Check, cfg: &GuardConfig, second_opinion: &str) -> (Question, Ve
         advice,
         delete: loss.as_ref().map(|(line, undo)| Loss { line, undo: *undo }),
         second_opinion,
-    });
+    })
+    .on(core::System::HERE); // "this Mac" in the advisers' sentences too
     let mut covers: Vec<(String, String)> = q.shown.iter().filter_map(|i| c.advice.get(*i)).map(|x| (x.source.to_string(), x.key.clone())).collect();
     if q.trust_shown {
         covers.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
