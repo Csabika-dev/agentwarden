@@ -135,7 +135,7 @@ fn intact() {
     let a = [w.anchor(30), w.anchor(10), w.anchor(20)];
     let v = check(&w.input(&a));
     assert_eq!((v.state, v.kind, v.matched, v.mismatched), (State::Intact, None, 3, 0));
-    assert_eq!(v.sentence, format!("The record is intact back to {}.", day(local(a[1].time), local(Utc::now()))));
+    assert_eq!(v.sentence, format!("The record is unchanged since {}.", day(local(a[1].time), local(Utc::now()))));
     assert!(v.notes[0].starts_with("3 fingerprints in the Windows event log match: records #1 to #30 are the same as on "), "{:?}", v.notes);
     assert!(v.notes.iter().any(|n| n.starts_with("The newest 10 records have no fingerprint yet")), "{:?}", v.notes);
     assert!(v.key.is_none() && !v.notes.iter().any(|n| n.contains("clock")));

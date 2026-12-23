@@ -12,6 +12,17 @@
 //! is reported as a Critical integrity problem when the log was written by a
 //! version that keeps one.
 //!
+//! Opening a long log reads only its newest records, when they fit together and
+//! end with the record that the head file names. The rest is then unread
+//! ([`AuditLog::rest_unread`]) until somebody checks it, and nothing calls the
+//! record intact before that. Anything that does not fit is read from the
+//! first record to the last before a new one is written.
+//!
+//! A check never holds back new records: what it compares with is copied under
+//! the lock, and the file is read without it ([`AuditLog::check_full`]). Up to
+//! where the file was found to fit, a repeated check ([`AuditLog::check`])
+//! reads it again only now and then, and otherwise only what was added.
+//!
 //! Limits: the chain is not keyed and the head file lives next to the log, so
 //! someone who can write the data directory while the daemon is stopped can
 //! still replace both files with a consistent forgery (or delete both, which
@@ -30,12 +41,23 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-const RECENT_CAP: usize = 50_000;
+/// Records kept in memory. Older ones are read from the file when somebody asks for them.
+const RECENT_CAP: usize = 10_000;
+/// How many records back a [`Filter`] looks unless it asks for all of them. The parts that
+/// follow the log build on it: one that was away for longer reports a gap, instead of
+/// replaying months of records.
+const REACH: u64 = 50_000;
+/// A repeated check reads the whole file again when the last such reading is older than this...
+const FULL_AFTER: Duration = Duration::from_secs(300);
+/// ...and than this many times what it took: a huge log must not keep the PC busy.
+const FULL_SHARE: u32 = 300;
+/// How old the state may be that a status display shows (see [`AuditLog::check_due`]).
+const CHECK_EVERY: Duration = Duration::from_secs(60);
 /// Records kept in memory while the disk refuses writes. Past this, new
 /// records are dropped from the file (still chained in memory) and counted.
 const PENDING_CAP: usize = 100_000;
@@ -77,6 +99,51 @@ pub struct AuditLog {
     notifier: Mutex<Option<Arc<dyn AuditNotifier>>>,
     /// Held while notices are handed to the notifier, so they arrive in order.
     delivering: Mutex<()>,
+    limits: Limits,
+    opened: Instant,
+    rest_unread: bool,
+    /// Held while the file is checked: one reader at a time. Never together with `inner` for
+    /// longer than it takes to copy a few values.
+    turn: Mutex<()>,
+    checks: Mutex<Checks>,
+}
+
+/// The sizes above, smaller in tests.
+#[derive(Clone, Copy)]
+struct Limits {
+    recent: usize,
+    reach: u64,
+    full_after: Duration,
+}
+
+const LIMITS: Limits = Limits { recent: RECENT_CAP, reach: REACH, full_after: FULL_AFTER };
+
+/// What the checks of the file have found in this run.
+#[derive(Default)]
+struct Checks {
+    seen: Seen,
+    /// The last time that the whole file was read.
+    full: Option<Full>,
+    last: Option<Check>,
+    ended: Option<Instant>,
+}
+
+struct Full {
+    began: Instant,
+    took: Duration,
+    check: Check,
+}
+
+/// How far the file is known to fit.
+#[derive(Default, Clone)]
+enum Seen {
+    /// Not read yet, or not to be relied on: what was wrong may be over at the next look.
+    #[default]
+    Nothing,
+    /// Every link up to here: the length, and the number and hash of the last record in it.
+    UpTo { len: u64, seq: u64, hash: String },
+    /// It does not fit. Nothing that is added later can make that good.
+    Broken,
 }
 
 struct Inner {
@@ -118,15 +185,53 @@ pub struct Filter {
     pub since_seq: Option<u64>,
     pub before_seq: Option<u64>,
     pub limit: Option<usize>,
+    /// Look at every record there is, not only at the newest 50,000.
+    pub all: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct VerifyReport {
     pub ok: bool,
     pub records: u64,
     pub first_bad_seq: Option<u64>,
     pub reason: Option<String>,
     pub head_hash: String,
+}
+
+/// What a check of the file found, and how much of the file was read for it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    #[serde(flatten)]
+    pub report: VerifyReport,
+    /// The whole file was read for this answer. Otherwise only what was added since the check
+    /// before: a change in the older part shows at the next full one.
+    pub full: bool,
+    /// When the whole file was last read (RFC 3339).
+    pub checked: String,
+    /// How much of the file the answer covers.
+    pub bytes: u64,
+}
+
+/// What is known about the record without reading anything (see [`AuditLog::standing`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct Standing {
+    pub seq: u64,
+    pub head_hash: String,
+    /// The file's size.
+    pub bytes: u64,
+    pub state: Condition,
+    /// When the whole file was last read. `None`: not yet since the daemon started.
+    pub checked: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    Intact,
+    /// The first check since the start is not finished: nothing is claimed.
+    Checking,
+    /// The last check found something, or records are not reaching the disk.
+    Changed,
 }
 
 /// Whether records are reaching the disk. Not `ok` means the durable log is
@@ -147,12 +252,17 @@ pub struct WriteHealth {
 /// See [`AuditLog::snapshot`].
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// How far the file is to be read.
     pub len: u64,
     /// The log's head as the daemon holds it in memory.
     pub seq: u64,
     pub hash: String,
     /// Records the disk does not hold (yet).
     pub pending: u64,
+    /// Those among them that it will never hold.
+    dropped: u64,
+    /// Since when writes have been failing, why, and from which record on.
+    failing: Option<(String, String, u64)>,
     pub startup_problem: Option<String>,
 }
 
@@ -303,8 +413,133 @@ fn repair_tail(path: &Path) -> Result<Option<serde_json::Value>> {
         "note": "the last line was an incomplete record (daemon stopped mid-write); it was moved to the quarantine file and the chain continues from the last complete record" })))
 }
 
+/// A lock that a panic elsewhere must not close for good: what it guards is only ever
+/// replaced as a whole.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Read at a time from a file that may be large.
+const BLOCK: usize = 256 * 1024;
+
+/// Hands out the lines of the first `end` bytes, the last one first, until `each` has enough.
+fn lines_back(f: &mut File, mut end: u64, mut each: impl FnMut(&[u8]) -> bool) -> std::io::Result<()> {
+    // The end of a line that begins further up in the file.
+    let mut rest: Vec<u8> = vec![];
+    let mut size = BLOCK as u64;
+    while end > 0 {
+        let start = end.saturating_sub(size);
+        let mut buf = vec![0u8; (end - start) as usize];
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(&mut buf)?;
+        let begins = buf.iter().position(|b| *b == b'\n');
+        // Twice as much next time where no line begins, or a damaged file that is one endless
+        // line would be copied over and over.
+        size = if begins.is_none() { size * 2 } else { BLOCK as u64 };
+        buf.append(&mut rest);
+        let whole = if start == 0 { 0 } else { begins.map_or(buf.len(), |i| i + 1) };
+        for line in buf[whole..].rsplit(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            if !each(line) {
+                return Ok(());
+            }
+        }
+        buf.truncate(whole);
+        rest = buf;
+        end = start;
+    }
+    Ok(())
+}
+
+/// The number of the record in a line.
+fn seq_of(line: &[u8]) -> Option<u64> {
+    // It is the first thing in every line that AgentWarden writes.
+    if let Some(rest) = line.strip_prefix(b"{\"seq\":") {
+        let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        return std::str::from_utf8(&rest[..digits]).ok()?.parse().ok();
+    }
+    serde_json::from_slice::<serde_json::Value>(line).ok()?.get("seq")?.as_u64()
+}
+
+/// Where the first record begins that is numbered `seq` or higher (`len`: there is none in the
+/// first `len` bytes). The numbers rise from line to line, so a few looks are enough, however
+/// long the file is.
+fn find_seq(f: &mut File, len: u64, seq: u64) -> std::io::Result<u64> {
+    let mut r = BufReader::new(f);
+    let mut line = vec![];
+    // The first record that begins at `at` or later: where, and its number.
+    let mut next = |at: u64| -> std::io::Result<Option<(u64, u64)>> {
+        r.seek(SeekFrom::Start(at.saturating_sub(1)))?;
+        let mut pos = at.saturating_sub(1);
+        if at > 0 {
+            line.clear();
+            pos += r.read_until(b'\n', &mut line)? as u64;
+        }
+        while pos < len {
+            line.clear();
+            let n = r.read_until(b'\n', &mut line)? as u64;
+            match seq_of(&line) {
+                Some(s) => return Ok(Some((pos, s))),
+                None if n == 0 => break,
+                None => pos += n,
+            }
+        }
+        Ok(None)
+    };
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match next(mid)? {
+            Some((at, s)) if s < seq => low = at + 1,
+            _ => high = mid,
+        }
+    }
+    Ok(next(low)?.map_or(len, |(at, _)| at))
+}
+
+/// The newest records of a log, read from the end of its file.
+struct End {
+    recent: VecDeque<Event>,
+    /// That was all of it: the first record is among them.
+    whole: bool,
+    len: u64,
+}
+
+/// The newest `n` records, when every one of them fits the next and the last is the one that
+/// the head file names. `None`: something does not fit, so everything has to be read.
+fn read_end(path: &Path, head: (u64, &str), n: usize) -> Option<End> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut recent = VecDeque::new();
+    // What the next record further up must be: its number and hash. Record #0 is the beginning.
+    let (mut seq, mut hash) = (head.0, head.1.to_string());
+    let (mut fits, mut enough) = (true, false);
+    lines_back(&mut f, len, |raw| {
+        // At the first record nothing may be left. Otherwise this many are enough.
+        enough = recent.len() >= n && seq > 0;
+        if enough {
+            return false;
+        }
+        fits = match serde_json::from_slice::<Event>(raw) {
+            Ok(ev) if seq > 0 && ev.seq == seq && ev.hash == hash && exact_line_ok(raw, &ev.hash) => {
+                (seq, hash) = (seq - 1, ev.prev_hash.clone());
+                recent.push_front(ev);
+                true
+            }
+            _ => false,
+        };
+        fits
+    })
+    .ok()?;
+    let whole = seq == 0 && hash == GENESIS;
+    (fits && (enough || whole)).then_some(End { recent, whole, len })
+}
+
 impl AuditLog {
     pub fn open(path: &Path, os: &str) -> Result<Arc<Self>> {
+        Self::open_with(path, os, LIMITS)
+    }
+
+    fn open_with(path: &Path, os: &str, limits: Limits) -> Result<Arc<Self>> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -316,6 +551,15 @@ impl AuditLog {
             Ok(r) => (r, None),
             Err(e) => (None, Some(e.to_string())),
         };
+        // The usual start of a long log. Nothing was repaired, and its end is what the head file
+        // says: then every record is read once the daemon answers, and not before.
+        let end = match &head_on_disk {
+            Some(Some((seq, hash))) if recovered.is_none() && repair_error.is_none() => read_end(path, (*seq, hash.as_str()), limits.recent),
+            _ => None,
+        };
+        let rest_unread = end.as_ref().is_some_and(|e| !e.whole);
+        // A short log is read to its first record that way.
+        let all_read = end.as_ref().filter(|e| e.whole).map(|e| e.len);
 
         let mut recent = VecDeque::new();
         let mut last_hash = GENESIS.to_string();
@@ -326,7 +570,11 @@ impl AuditLog {
         // Whether the last record is in the exact-bytes format, i.e. was
         // written by a version that keeps a head file.
         let mut last_is_current = false;
-        if path.exists() {
+        if let Some(end) = end {
+            (seq, last_hash) = end.recent.back().map_or((0, GENESIS.into()), |ev| (ev.seq, ev.hash.clone()));
+            hash_at_head_seq = Some(last_hash.clone());
+            recent = end.recent;
+        } else if path.exists() {
             for raw in BufReader::new(File::open(path)?).split(b'\n') {
                 let raw = raw?;
                 if trim_ws(&raw).is_empty() {
@@ -341,7 +589,7 @@ impl AuditLog {
                         last_hash = ev.hash.clone();
                         seq = ev.seq;
                         recent.push_back(ev);
-                        if recent.len() > RECENT_CAP {
+                        if recent.len() > limits.recent {
                             recent.pop_front();
                         }
                     }
@@ -396,6 +644,17 @@ impl AuditLog {
         let good_len = file.metadata()?.len();
         let head_file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&head_path).ok();
         let (tx, _) = broadcast::channel(4096);
+        let mut checks = Checks::default();
+        if all_read == Some(good_len) {
+            let report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: last_hash.clone() };
+            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len };
+            checks = Checks {
+                seen: Seen::UpTo { len: good_len, seq, hash: last_hash.clone() },
+                full: Some(Full { began: Instant::now(), took: Duration::ZERO, check: check.clone() }),
+                last: Some(check),
+                ended: Some(Instant::now()),
+            };
+        }
         let log = Arc::new(Self {
             path: path.to_path_buf(),
             head_path,
@@ -419,6 +678,11 @@ impl AuditLog {
             tx,
             notifier: Mutex::new(None),
             delivering: Mutex::new(()),
+            limits,
+            opened: Instant::now(),
+            rest_unread,
+            turn: Mutex::new(()),
+            checks: Mutex::new(checks),
         });
         {
             let mut g = log.inner.lock().unwrap();
@@ -567,7 +831,9 @@ impl AuditLog {
         let line = line_bytes(&body, &ev.hash);
         g.last_hash = ev.hash.clone();
         g.recent.push_back(ev.clone());
-        if g.recent.len() > RECENT_CAP {
+        // Records that the disk does not have yet can only be found here.
+        let keep = if g.pending.is_empty() { self.limits.recent } else { self.limits.reach as usize };
+        while g.recent.len() > keep {
             g.recent.pop_front();
         }
         let follow_ups = self.persist(g, line, ev.seq);
@@ -690,129 +956,378 @@ impl AuditLog {
         }
     }
 
-    /// Query over the in-memory window. Without `since_seq` results are
-    /// newest-first. With `since_seq` they are the oldest `limit` matching
-    /// events with seq > since_seq, in ascending seq order (for backfill).
+    /// Looks through the newest 50,000 records, or through all of them (`all`). Without
+    /// `since_seq` results are newest-first. With `since_seq` they are the oldest `limit`
+    /// matching events with seq > since_seq, in ascending seq order (for backfill).
+    ///
+    /// What is no longer in memory is read from the file, without holding up new records. That
+    /// can take a moment: call it from a thread that may wait when much has to be looked through.
     pub fn query(&self, f: &Filter) -> Vec<Event> {
-        let g = self.inner.lock().unwrap();
-        let min = f.min_severity.as_deref().and_then(Severity::parse);
-        let q = f.q.as_ref().map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
-        let limit = f.limit.unwrap_or(500).min(5000);
-        let matches = |ev: &Event| -> bool {
-            if let Some(c) = &f.category {
-                if !c.is_empty() && &ev.category != c {
-                    return false;
-                }
-            }
-            if let Some(sb) = &f.sandbox {
-                if !sb.is_empty() && ev.sandbox_id.as_deref() != Some(sb.as_str()) {
-                    return false;
-                }
-            }
-            if let Some(m) = min {
-                if ev.severity < m {
-                    return false;
-                }
-            }
-            if let Some(q) = &q {
-                let s = serde_json::to_string(ev).unwrap_or_default().to_lowercase();
-                if !s.contains(q.as_str()) {
-                    return false;
-                }
-            }
-            true
+        let w = Wanted::new(f);
+        if w.limit == 0 {
+            return vec![];
+        }
+        match f.since_seq {
+            Some(s) => self.query_up(&w, s),
+            None => self.query_back(&w),
+        }
+    }
+
+    fn query_back(&self, w: &Wanted) -> Vec<Event> {
+        let (mut out, lowest, in_memory) = {
+            let g = self.inner.lock().unwrap();
+            let out: Vec<Event> = g.recent.iter().rev().filter(|ev| ev.seq < w.before && w.takes(ev)).take(w.limit).cloned().collect();
+            (out, self.lowest(w, &g), g.recent.front().map_or(0, |ev| ev.seq))
         };
-        let mut out = Vec::new();
-        if limit == 0 {
-            return out;
-        }
-        if let Some(s) = f.since_seq {
-            let start = g.recent.partition_point(|e| e.seq <= s);
-            for ev in g.recent.range(start..) {
-                if ev.seq <= s {
-                    continue;
-                }
-                if let Some(b) = f.before_seq {
-                    if ev.seq >= b {
-                        break;
+        let below = in_memory.min(w.before);
+        if out.len() < w.limit && lowest < below {
+            let read = (|| {
+                let mut file = File::open(&self.path)?;
+                let len = file.metadata()?.len();
+                let end = find_seq(&mut file, len, below)?;
+                lines_back(&mut file, end, |line| match seq_of(line) {
+                    Some(seq) if seq < lowest => false,
+                    Some(_) => {
+                        out.extend(w.pick(line));
+                        out.len() < w.limit
                     }
-                }
-                if !matches(ev) {
-                    continue;
-                }
-                out.push(ev.clone());
-                if out.len() >= limit {
-                    break;
-                }
-            }
-            return out;
-        }
-        for ev in g.recent.iter().rev() {
-            if let Some(b) = f.before_seq {
-                if ev.seq >= b {
-                    continue;
-                }
-            }
-            if !matches(ev) {
-                continue;
-            }
-            out.push(ev.clone());
-            if out.len() >= limit {
-                break;
+                    None => true,
+                })
+            })();
+            // What was found up to here is right; a file that cannot be read is what a check says.
+            if let Err(e) = read {
+                eprintln!("the audit log could not be read back: {e}");
             }
         }
         out
     }
 
-    /// What a check of the file needs to know, taken at one moment: the file can then be read
-    /// up to `len` without holding back new records (the log is only ever appended to).
+    fn query_up(&self, w: &Wanted, since: u64) -> Vec<Event> {
+        let mut out = vec![];
+        let mut next = since.saturating_add(1);
+        loop {
+            let in_memory = {
+                let g = self.inner.lock().unwrap();
+                next = next.max(self.lowest(w, &g));
+                let first = g.recent.front().map_or(0, |ev| ev.seq);
+                if next >= first {
+                    let more = w.limit - out.len();
+                    out.extend(g.recent.iter().filter(|ev| ev.seq >= next && ev.seq < w.before && w.takes(ev)).take(more).cloned());
+                    return out;
+                }
+                first
+            };
+            // Older than what is in memory. When that is read, memory may have moved on: look again.
+            let below = in_memory.min(w.before);
+            if let Err(e) = self.read_up(w, next, below, &mut out) {
+                eprintln!("the audit log could not be read back: {e}");
+            }
+            if out.len() >= w.limit || in_memory >= w.before {
+                return out;
+            }
+            next = in_memory;
+        }
+    }
+
+    /// The records from number `from` up to `below` (not included) that are wanted, from the file.
+    fn read_up(&self, w: &Wanted, from: u64, below: u64, out: &mut Vec<Event>) -> std::io::Result<()> {
+        let mut file = File::open(&self.path)?;
+        let len = file.metadata()?.len();
+        let start = find_seq(&mut file, len, from)?;
+        file.seek(SeekFrom::Start(start))?;
+        let mut r = BufReader::with_capacity(BLOCK, file);
+        let mut line = vec![];
+        while out.len() < w.limit {
+            line.clear();
+            if r.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            match seq_of(&line) {
+                Some(seq) if seq >= below => break,
+                Some(_) => out.extend(w.pick(&line)),
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The oldest record that a query looks at.
+    fn lowest(&self, w: &Wanted, g: &Inner) -> u64 {
+        if w.all { 1 } else { (g.seq + 1).saturating_sub(self.limits.reach).max(1) }
+    }
+
+    /// What a check of the file compares with, taken at one moment: the file can then be read up
+    /// to `len` without holding back new records (the log is only ever appended to).
     pub fn snapshot(&self) -> Snapshot {
         let g = self.inner.lock().unwrap();
-        Snapshot { len: g.good_len, seq: g.seq, hash: g.last_hash.clone(), pending: g.pending.len() as u64 + g.dropped, startup_problem: g.startup_problem.clone() }
+        // The file's own length, so that lines which somebody else added are looked at too. While
+        // writes fail, part of a record may stand behind the last whole one: that is no damage.
+        let len = match std::fs::metadata(&self.path) {
+            Ok(m) if g.degraded.is_none() => m.len(),
+            _ => g.good_len,
+        };
+        Snapshot {
+            len,
+            seq: g.seq,
+            hash: g.last_hash.clone(),
+            pending: g.pending.len() as u64 + g.dropped,
+            dropped: g.dropped,
+            failing: g.degraded.as_ref().map(|d| (d.since.clone(), d.error.clone(), d.first_seq)),
+            startup_problem: g.startup_problem.clone(),
+        }
+    }
+
+    /// Whether opening it read only the newest records of a long log, because they fit the head
+    /// file. Nobody knows yet then whether the rest is unchanged: a check has to follow.
+    pub fn rest_unread(&self) -> bool {
+        self.rest_unread
+    }
+
+    /// What is wrong that can be seen without reading the log: records that do not reach the
+    /// disk, a head file that cannot be kept, or what opening it found.
+    pub fn trouble(&self) -> Option<String> {
+        let at = self.snapshot();
+        let mut r = VerifyReport { ok: true, records: at.seq, first_bad_seq: None, reason: None, head_hash: at.hash.clone() };
+        self.judge(&mut r, &at);
+        r.reason
     }
 
     /// Re-reads the file on disk and re-verifies every link of the chain, then
     /// checks that the file reaches the head the daemon holds in memory and the
     /// head file, and that writes are not failing.
     pub fn verify(&self) -> VerifyReport {
-        self.verify_with_len().0
+        self.check_full().report
     }
 
     /// [`Self::verify`], and the length of the file it covers.
     pub fn verify_with_len(&self) -> (VerifyReport, u64) {
-        let g = self.inner.lock().unwrap(); // block writers while verifying
-        let len = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        (self.verify_locked(&g), len)
+        let c = self.check_full();
+        (c.report, c.bytes)
     }
 
-    fn verify_locked(&self, g: &Inner) -> VerifyReport {
-        let mut r = verify_file(&self.path);
+    /// Reads and checks the whole file, for a person who asks for it, an export or a report.
+    /// Several may ask at once: a reading that began after they asked answers them all.
+    pub fn check_full(&self) -> Check {
+        let asked = Instant::now();
+        let _turn = lock(&self.turn);
+        if let Some(f) = lock(&self.checks).full.as_ref().filter(|f| f.began >= asked) {
+            return f.check.clone();
+        }
+        self.read_all(|_| {}).0
+    }
+
+    /// [`Self::check_full`] for somebody who looks at every record on the way: also what it
+    /// compared with, and what the reading found. `each` must not ask for a check itself.
+    pub fn check_full_with(&self, each: impl FnMut(&ScanLine)) -> (Check, Snapshot, std::io::Result<ScanReport>) {
+        let _turn = lock(&self.turn);
+        self.read_all(each)
+    }
+
+    /// The check to repeat while somebody watches: reads what was added since the last one, and
+    /// the whole file when that has not been done for a while or when anything is not as it was.
+    pub fn check(&self) -> Check {
+        let _turn = lock(&self.turn);
+        self.read_new().unwrap_or_else(|| self.read_all(|_| {}).0)
+    }
+
+    /// Whether it is time to look again, so that nobody is shown a state older than about a
+    /// minute. Not while a check is running: its result is on the way.
+    pub fn check_due(&self) -> bool {
+        if matches!(self.turn.try_lock(), Err(TryLockError::WouldBlock)) {
+            return false;
+        }
+        lock(&self.checks).ended.unwrap_or(self.opened).elapsed() >= CHECK_EVERY
+    }
+
+    /// What is known about the record without reading anything, for status displays.
+    pub fn standing(&self) -> Standing {
+        let (seq, head_hash, bytes, trouble) = {
+            let g = self.inner.lock().unwrap();
+            (g.seq, g.last_hash.clone(), g.good_len, g.degraded.is_some() || g.startup_problem.is_some())
+        };
+        let c = lock(&self.checks);
+        let state = match &c.last {
+            _ if trouble => Condition::Changed,
+            Some(l) if !l.report.ok => Condition::Changed,
+            Some(_) => Condition::Intact,
+            None => Condition::Checking,
+        };
+        Standing { seq, head_hash, bytes, state, checked: c.full.as_ref().map(|f| f.check.checked.clone()) }
+    }
+
+    /// The whole file, from the first record on. Only with the turn taken.
+    fn read_all(&self, each: impl FnMut(&ScanLine)) -> (Check, Snapshot, std::io::Result<ScanReport>) {
+        let (began, checked) = (Instant::now(), crate::now_rfc3339());
+        let at = self.snapshot();
+        let read = File::open(&self.path).map(|f| scan(BufReader::with_capacity(BLOCK, f.take(at.len)), ScanFrom::Genesis, false, each));
+        let mut report = VerifyReport::of(&read);
+        // Records that are still waiting for the disk are missing from the file, not removed.
+        let fits = report.ok && (at.pending > 0 || (report.records == at.seq && report.head_hash == at.hash));
+        let passing = at.pending > 0 || read.as_ref().map_or(true, |r| r.failed);
+        let seen = match fits {
+            true => Seen::UpTo { len: at.len, seq: report.records, hash: report.head_hash.clone() },
+            false if passing => Seen::Nothing,
+            false => Seen::Broken,
+        };
+        self.judge(&mut report, &at);
+        let check = Check { report, full: true, checked, bytes: at.len };
+        let full = Some(Full { began, took: began.elapsed(), check: check.clone() });
+        *lock(&self.checks) = Checks { seen, full, last: Some(check.clone()), ended: Some(Instant::now()) };
+        (check, at, read)
+    }
+
+    /// What was added since the last check. `None`: the whole file has to be read, because it
+    /// is time for that or because something is not as it was. Only with the turn taken.
+    fn read_new(&self) -> Option<Check> {
+        let (seen, checked, last) = {
+            let c = lock(&self.checks);
+            let full = c.full.as_ref().filter(|f| f.began.elapsed() < self.limits.full_after.max(f.took * FULL_SHARE))?;
+            (c.seen.clone(), full.check.checked.clone(), c.last.clone())
+        };
+        let check = match seen {
+            Seen::Nothing => return None,
+            Seen::Broken => Check { full: false, ..last? },
+            Seen::UpTo { len, seq, hash } => {
+                let at = self.snapshot();
+                let (seq, hash) = read_after(&self.path, (len, seq, hash), at.len).ok()??;
+                if at.pending == 0 && (seq != at.seq || hash != at.hash) {
+                    return None;
+                }
+                let mut report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: hash.clone() };
+                self.judge(&mut report, &at);
+                lock(&self.checks).seen = Seen::UpTo { len: at.len, seq, hash };
+                Check { report, full: false, checked, bytes: at.len }
+            }
+        };
+        let mut c = lock(&self.checks);
+        (c.last, c.ended) = (Some(check.clone()), Some(Instant::now()));
+        Some(check)
+    }
+
+    /// What is wrong although every link in the file fits.
+    fn judge(&self, r: &mut VerifyReport, at: &Snapshot) {
         if !r.ok {
-            return r;
+            return;
         }
         let short = |h: &str| h.chars().take(12).collect::<String>();
-        let problem: Option<(Option<u64>, String)> = if let Some(d) = &g.degraded {
-            Some((Some(d.first_seq), format!(
-                "audit log writes have been failing since {} ({}): {} record(s) from #{} exist only in memory and are not on disk yet",
-                d.since, d.error, g.pending.len(), d.first_seq)))
-        } else if !g.pending.is_empty() || g.dropped > 0 {
-            Some((Some(r.records + 1), format!("{} record(s) not written to disk ({} dropped)", g.pending.len(), g.dropped)))
-        } else if r.records != g.seq || r.head_hash != g.last_hash {
-            Some((Some(r.records.min(g.seq) + 1), format!(
+        let queued = at.pending - at.dropped;
+        let problem: Option<(Option<u64>, String)> = if let Some((since, error, first)) = &at.failing {
+            Some((Some(*first), format!(
+                "audit log writes have been failing since {since} ({error}): {queued} record(s) from #{first} exist only in memory and are not on disk yet")))
+        } else if at.pending > 0 {
+            Some((Some(r.records + 1), format!("{queued} record(s) not written to disk ({} dropped)", at.dropped)))
+        } else if r.records != at.seq || r.head_hash != at.hash {
+            Some((Some(r.records.min(at.seq) + 1), format!(
                 "the log on disk ends at #{} ({}) but the daemon's head is #{} ({}): records were removed from the end of the log or the file was replaced",
-                r.records, short(&r.head_hash), g.seq, short(&g.last_hash))))
-        } else if read_head_file(&self.head_path) != Some(Some((g.seq, g.last_hash.clone()))) {
+                r.records, short(&r.head_hash), at.seq, short(&at.hash))))
+        } else if !self.head_file_fits() {
             Some((None, "the audit head file does not match the log head (head file modified, deleted or unwritable)".into()))
         } else {
-            g.startup_problem.as_ref().map(|p| (None, format!("problem found when the daemon started: {p}")))
+            at.startup_problem.as_ref().map(|p| (None, format!("problem found when the daemon started: {p}")))
         };
         if let Some((first, why)) = problem {
             r.ok = false;
             r.first_bad_seq = first;
             r.reason = Some(why);
         }
-        r
     }
+
+    /// Whether the head file names the log's newest record. New ones may be written meanwhile,
+    /// so only what does not fit is looked at again with the lock held.
+    fn head_file_fits(&self) -> bool {
+        let read = || read_head_file(&self.head_path).flatten();
+        let first = read();
+        let g = self.inner.lock().unwrap();
+        let now = Some((g.seq, g.last_hash.clone()));
+        first == now || read() == now
+    }
+}
+
+/// A [`Filter`], ready to be held against many records.
+struct Wanted<'a> {
+    category: Option<&'a str>,
+    sandbox: Option<&'a str>,
+    min: Option<Severity>,
+    q: Option<String>,
+    before: u64,
+    limit: usize,
+    all: bool,
+    /// What a line of the file must contain to be worth parsing: one of each group.
+    needles: Vec<Vec<String>>,
+}
+
+impl<'a> Wanted<'a> {
+    fn new(f: &'a Filter) -> Self {
+        let set = |s: &'a Option<String>| s.as_deref().filter(|s| !s.is_empty());
+        let (category, sandbox, min) = (set(&f.category), set(&f.sandbox), f.min_severity.as_deref().and_then(Severity::parse));
+        // As the log writes it. The same words can also stand elsewhere in a record, so a record
+        // that has them is still looked at properly.
+        let field = |name: &str, value: serde_json::Value| format!("\"{name}\":{value}");
+        let mut needles = vec![];
+        needles.extend(category.map(|c| vec![field("category", json!(c))]));
+        needles.extend(sandbox.map(|s| vec![field("sandbox_id", json!(s))]));
+        needles.extend(min.map(|m| {
+            use Severity::*;
+            [Info, Low, Medium, High, Critical].into_iter().filter(|s| *s >= m).map(|s| field("severity", json!(s))).collect()
+        }));
+        Self {
+            category,
+            sandbox,
+            min,
+            q: f.q.as_ref().map(|s| s.to_lowercase()).filter(|s| !s.is_empty()),
+            before: f.before_seq.unwrap_or(u64::MAX),
+            limit: f.limit.unwrap_or(500).min(5000),
+            all: f.all == Some(true),
+            needles,
+        }
+    }
+
+    fn fits(&self, ev: &Event) -> bool {
+        self.category.is_none_or(|c| ev.category == c)
+            && self.sandbox.is_none_or(|s| ev.sandbox_id.as_deref() == Some(s))
+            && self.min.is_none_or(|m| ev.severity >= m)
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.q.as_ref().is_none_or(|q| text.to_lowercase().contains(q.as_str()))
+    }
+
+    /// Whether a record in memory is wanted.
+    fn takes(&self, ev: &Event) -> bool {
+        self.fits(ev) && (self.q.is_none() || self.says(&serde_json::to_string(ev).unwrap_or_default()))
+    }
+
+    /// The record in a line of the file, if it is wanted. Most lines are not, and are not parsed.
+    fn pick(&self, line: &[u8]) -> Option<Event> {
+        let text = std::str::from_utf8(line).ok()?;
+        if !self.needles.iter().all(|group| group.iter().any(|n| text.contains(n.as_str()))) || !self.says(text) {
+            return None;
+        }
+        serde_json::from_str::<Event>(text).ok().filter(|ev| self.fits(ev))
+    }
+}
+
+/// Goes on where an earlier check stopped, `from` (the length read then, and the number and hash
+/// of the last record), and reads up to `len`. The record it now ends with; `None`: that
+/// earlier part does not end as it did, or something after it does not fit.
+fn read_after(path: &Path, from: (u64, u64, String), len: u64) -> std::io::Result<Option<(u64, String)>> {
+    let (start, seq, hash) = from;
+    if len < start {
+        return Ok(None);
+    }
+    let mut f = File::open(path)?;
+    if start > 0 {
+        let at = tail_start(&mut f, start - 1)?;
+        let mut line = vec![0u8; (start - at) as usize];
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut line)?;
+        let own = serde_json::from_slice(&line).ok().and_then(|v| line_hash_ok(&line, &v));
+        if line.last() != Some(&b'\n') || own.as_ref() != Some(&hash) {
+            return Ok(None);
+        }
+    }
+    let r = scan(BufReader::with_capacity(BLOCK, f.take(len - start)), ScanFrom::After(seq, hash.clone()), true, |_| {});
+    Ok(r.first.is_none().then(|| r.last.unwrap_or((seq, hash))))
 }
 
 /// What is wrong at one place of the chain (see [`scan`]).
@@ -874,6 +1389,8 @@ pub struct ScanReport {
     /// The last record as the next one must name it. `None`: the file ends with a line that
     /// could not be read.
     pub tail: Option<(u64, String)>,
+    /// It ended early because the disk or the system refused to read on.
+    pub failed: bool,
     marks: Sha256,
 }
 
@@ -988,7 +1505,8 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
                 out.good_hash = hash.clone();
             }
         }
-        if dead.is_some() || (stop && out.first.is_some()) {
+        out.failed = dead.is_some();
+        if out.failed || (stop && out.first.is_some()) {
             break;
         }
     }
@@ -999,16 +1517,29 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
     out
 }
 
-pub fn verify_file(path: &Path) -> VerifyReport {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            return VerifyReport { ok: false, records: 0, first_bad_seq: None, reason: Some(e.to_string()), head_hash: GENESIS.into() }
+impl VerifyReport {
+    /// What reading a file from its first record on says about its chain.
+    fn of(read: &std::io::Result<ScanReport>) -> Self {
+        match read {
+            Ok(r) => Self {
+                ok: r.first.is_none(),
+                records: r.good,
+                first_bad_seq: r.first.as_ref().and_then(|b| b.seq),
+                reason: r.first.as_ref().map(|b| b.reason.clone()),
+                head_hash: r.good_hash.clone(),
+            },
+            Err(e) => Self { ok: false, records: 0, first_bad_seq: None, reason: Some(e.to_string()), head_hash: GENESIS.into() },
         }
-    };
-    let r = scan(BufReader::new(file), ScanFrom::Genesis, true, |_| {});
-    VerifyReport { ok: r.first.is_none(), records: r.good, first_bad_seq: r.first.as_ref().and_then(|b| b.seq), reason: r.first.map(|b| b.reason), head_hash: r.good_hash }
+    }
 }
+
+pub fn verify_file(path: &Path) -> VerifyReport {
+    VerifyReport::of(&File::open(path).map(|f| scan(BufReader::with_capacity(BLOCK, f), ScanFrom::Genesis, true, |_| {})))
+}
+
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod long_log_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
