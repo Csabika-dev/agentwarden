@@ -216,6 +216,10 @@ impl Isolator for LinuxIsolator {
         "linux"
     }
 
+    fn limits_processes(&self) -> bool {
+        matches!(&self.probe().cgroup, cgroup::Mode::Systemd { controllers, .. } if controllers.pids)
+    }
+
     fn capabilities(&self) -> Vec<Capability> {
         use CapStatus::*;
         let p = self.probe();

@@ -18,12 +18,6 @@ pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
-/// A sentence that may start in lower case ("this would …"), made to start a line.
-pub fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 /// The question about an action in words (the same for a block), and the (source, key) of
 /// what a yes to it covers.
 pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)>) {

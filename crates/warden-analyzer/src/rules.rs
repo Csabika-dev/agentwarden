@@ -231,7 +231,8 @@ fn cmd_rules() -> &'static [CmdRule] {
         let writes = |place: &str| {
             let end = r#"["'\\]*\s*($|[;&|)])"#;
             let word = r#"["'\\]*($|[\s;&|)])"#;
-            format!(r"(>\s*[^\s<>|;&]*{place}{word}|{CMD}tee\s[^;&|<>]*{place}{word}|{CMD}(cp|mv|ln|install|rsync)\s[^;&|<>]*{place}{end})")
+            // (A name in quotes may contain spaces.)
+            format!(r#"(>\s*(["'\\]+[^"'<>|;&]*|[^\s<>|;&]*){place}{word}|{CMD}tee\s[^;&|<>]*{place}{word}|{CMD}(cp|mv|ln|install|rsync)\s[^;&|<>]*{place}{end})"#)
         };
         vec![
             r("PowerShell encoded command", High, r"\b(powershell|pwsh)(\.exe)?\b.*\s[-/](e|ec|en|enc\w*)\s+[A-Za-z0-9+/=]{12,}"),
@@ -1365,6 +1366,8 @@ pub mod tests {
             Some(High)
         );
         assert_eq!(sev_of("echo aGVsbG8= | base64 -d | sh"), Some(High));
+        // The security test's own command, as AgentWarden records it (wardend/src/testlab.rs).
+        assert_eq!(sev_of("/bin/sh -c 'echo ZWNobyAnQWdlbnRXYXJkZW4gdGVzdCBsYWInOyBzbGVlcCAx | base64 --decode | sh'"), Some(High));
     }
 
     /// Linux and macOS: a program that arranges to be started again is noticed. Looking at the
@@ -1388,6 +1391,11 @@ pub mod tests {
             "cp x.desktop /home/pat/.config/autostart/",
             "mv x.service /home/pat/.config/systemd/user",
             r#"/bin/sh -c 'ln -s /tmp/x "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/x.desktop"'"#,
+            // The security test's own commands, as AgentWarden records them (wardend/src/testlab.rs),
+            // also for a home folder with a space in its name.
+            r"/bin/sh -c 'mkdir -p '\''/home/pat/.config/autostart'\'' && printf '\''%s\n'\'' '\''[Desktop Entry]'\'' '\''Exec=true'\'' > '\''/home/pat/.config/autostart/AgentWardenLab-1.desktop'\''; r=$?; sleep 1; exit $r'",
+            r"/bin/sh -c 'mkdir -p '\''/home/pat lee/.config/autostart'\'' && printf '\''%s\n'\'' '\''Exec=true'\'' > '\''/home/pat lee/.config/autostart/AgentWardenLab-1.desktop'\''; r=$?; sleep 1; exit $r'",
+            r"/bin/sh -c 'mkdir -p '\''/Users/pat/Library/LaunchAgents'\'' && printf '\''%s\n'\'' '\''<plist version=x>'\'' > '\''/Users/pat/Library/LaunchAgents/AgentWardenLab-1.plist'\''; r=$?; sleep 1; exit $r'",
         ] {
             assert_eq!(found(c), Some((High, "starts with the computer".into())), "{c}");
         }
