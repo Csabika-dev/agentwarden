@@ -1285,6 +1285,32 @@ fn letters(a: &str, takes: &str) -> Vec<String> {
     out
 }
 
+/// The arguments without the place of the tool's own login file: `kubectl --kubeconfig
+/// ~/.kube/config get pods` uses it and does not show it. Any other file there is judged.
+fn without_own_login(p: &str, args: &[String]) -> Vec<String> {
+    let (options, own): (&[&str], &str) = match p {
+        "kubectl" | "helm" | "oc" | "k9s" | "flux" => (&["--kubeconfig"], "/.kube/"),
+        "mvn" | "mvnw" => (&["-s", "--settings", "-gs", "--global-settings"], "/.m2/settings"),
+        "rclone" => (&["--config"], "/rclone.conf"),
+        _ => return args.to_vec(),
+    };
+    let its_own = |v: &str| v.to_lowercase().replace('\\', "/").contains(own);
+    let mut out = vec![];
+    let mut k = 0;
+    while k < args.len() {
+        let joined = args[k].split_once('=').is_some_and(|(o, v)| options.contains(&o) && its_own(v));
+        if options.contains(&args[k].as_str()) && args.get(k + 1).is_some_and(|v| its_own(v)) {
+            k += 2;
+            continue;
+        }
+        if !joined {
+            out.push(args[k].clone());
+        }
+        k += 1;
+    }
+    out
+}
+
 /// Whether a command prints a login the person saved: as good as reading its file.
 fn prints_login(p: &str, l: &[String]) -> bool {
     let first = |n: usize| l.get(n).map_or("", String::as_str);
@@ -1298,6 +1324,8 @@ fn prints_login(p: &str, l: &[String]) -> bool {
         "gpg" | "gpg2" => any(&|a| a.starts_with("--export-secret")),
         "cmdkey" => any(&|a| a.starts_with("/list")),
         "vaultcmd" => any(&|a| a.starts_with("/listcreds")),
+        "kubectl" | "oc" => has(l, &["config"]) && has(l, &["view"]) && has(l, &["--raw"]),
+        "rclone" => has(l, &["config"]) && has(l, &["show", "dump"]),
         "rundll32" => any(&|a| a.contains("comsvcs")),
         _ => false,
     }
@@ -2198,7 +2226,10 @@ impl Look<'_> {
                     }
                 }
                 "if" | "while" => 1,
-                _ => break (prog, w[1..].to_vec()),
+                _ => {
+                    let args = without_own_login(&prog, &w[1..]);
+                    break (prog, args);
+                }
             };
             if skip >= w.len() {
                 return (flow, prog);

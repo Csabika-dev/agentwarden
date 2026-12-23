@@ -58,6 +58,9 @@ fn saved_logins_ask_wherever_a_tool_keeps_them() {
         ("Bash", "az account get-access-token", Secrets),
         ("Bash", "gpg --export-secret-keys --armor", Secrets),
         ("cmd", "cmdkey /list", Secrets),
+        ("Bash", "kubectl config view --raw", Secrets),
+        ("Bash", "rclone --config ~/.config/rclone/rclone.conf config show", Secrets),
+        ("Bash", "kubectl --kubeconfig ~/.ssh/id_rsa get pods", Secrets),
         ("cmd", r#"vaultcmd /listcreds:"Windows Credentials""#, Secrets),
         ("PowerShell", r"rundll32.exe C:\windows\System32\comsvcs.dll, MiniDump 624 x.dmp full", Secrets),
     ]);
@@ -74,6 +77,11 @@ fn saved_logins_ask_wherever_a_tool_keeps_them() {
         ("Bash", "git config --get user.name"),
         ("Bash", "cat .git/config"),
         ("Bash", "cat src/config"),
+        // Told where its own login is, a tool uses it and does not show it.
+        ("Bash", "kubectl --kubeconfig ~/.kube/config get pods"),
+        ("Bash", "helm --kubeconfig=$HOME/.kube/config list"),
+        ("Bash", "mvn -s ~/.m2/settings.xml package"),
+        ("Bash", "rclone --config ~/.config/rclone/rclone.conf ls remote:"),
     ]);
 }
 
