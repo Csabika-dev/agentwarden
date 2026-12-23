@@ -46,7 +46,8 @@ pub(crate) fn doing(e: &Event) -> String {
         Some("web") => "open a web page",
         Some("search") => "search the web for",
         Some("mcp") => "use a connected tool",
-        _ => return format!("use its \"{}\" tool", clip(&ds(e, "tool").unwrap_or_default(), 60)),
+        // (A message nobody could read may not even name the tool.)
+        _ => return ds(e, "tool").filter(|t| !t.is_empty()).map_or("take a step".into(), |t| format!("use its \"{}\" tool", clip(&t, 60))),
     };
     if target.is_empty() { verb.to_string() } else { format!("{verb}: {target}") }
 }
@@ -195,9 +196,10 @@ pub fn sentence(e: &Event) -> Option<String> {
             if asked > 0 {
                 s.push_str(&format!("{}AgentWarden did not answer in time for {}, so the AI tool asked you instead.", if s.is_empty() { "" } else { " " }, plural(asked, "risky action")));
             }
-            let big = du(e, "too_big").unwrap_or(0);
-            if big > 0 {
-                s.push_str(&format!("{}For {}, what the AI tool got back was too large to check for hidden instructions.", if s.is_empty() { "" } else { " " }, plural(big, "action")));
+            for (count, how) in [("too_big", "too large to check"), ("unseen", "not checked")] {
+                if let Some(n) = du(e, count).filter(|n| *n > 0) {
+                    s.push_str(&format!("{}For {}, what the AI tool got back was {how} for hidden instructions.", if s.is_empty() { "" } else { " " }, plural(n, "action")));
+                }
             }
             if more > 0 {
                 s.push_str(&format!("{}While AgentWarden was not running it blocked {} that {} not listed one by one.", if s.is_empty() { "" } else { " " }, plural(more, "more action"), if more == 1 { "is" } else { "are" }));
@@ -384,6 +386,10 @@ mod tests {
         assert!(sentence(&odd).unwrap().ends_with("and your request does not seem to need that."));
         let other = ev("guard.check", "daemon", json!({ "tool_id": "cursor", "kind": "other", "tool": "TodoWrite", "rule": "allow" }));
         assert_eq!(sentence(&other).unwrap(), "Cursor wanted to use its \"TodoWrite\" tool. Allowed: nothing risky found.");
+        // A message nobody could read: all that is known of the step.
+        let unread = json!([{ "category": "disguised", "severity": "medium", "what": "do something AgentWarden could not read", "target": "" }]);
+        let nameless = ev("guard.check", "daemon", json!({ "tool_id": "claude-code", "kind": "other", "tool": "", "rule": "ask", "decided_by": "tool", "findings": unread }));
+        assert_eq!(sentence(&nameless).unwrap(), "Claude Code asked you first: it wanted to take a step. This would do something AgentWarden could not read.");
     }
 
     #[test]
@@ -431,6 +437,7 @@ mod tests {
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of the checking failed."));
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "hook_file", "repaired": ["guard.token"] }))).unwrap().starts_with("A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back"));
         assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("For 2 actions, what the AI tool got back was too large to check for hidden instructions."));
+        assert_eq!(sentence(&ev("guard.missed", "daemon", json!({ "count": 0, "unseen": 1 }))).unwrap(), "For 1 action, what the AI tool got back was not checked for hidden instructions.");
 
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the protection settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
