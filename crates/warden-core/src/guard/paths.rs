@@ -214,6 +214,15 @@ fn in_class(set: &[u8], c: u8) -> bool {
     not
 }
 
+/// The certificates of the authorities that programs trust: every program reads them, and there
+/// is no key in them. `pp`: the path with a slash on both ends.
+fn public_certificates(pp: &str, name: &str) -> bool {
+    let under = |dirs: &[&str]| dirs.iter().any(|d| pp.contains(d));
+    under(&["/etc/ssl/certs/", "/etc/pki/ca-trust/", "/etc/pki/tls/certs/", "/etc/ca-certificates/", "/usr/share/ca-certificates/", "/usr/local/share/ca-certificates/"])
+        || matches!(name, "cacert.pem" | "ca-bundle.pem" | "tls-ca-bundle.pem" | "ca-certificates.pem")
+        || (name == "cert.pem" && under(&["/etc/ssl/", "/etc/openssl", "/etc/pki/"]))
+}
+
 /// Whether a pattern takes names with this ending, whatever comes before it (`*.pe?` and `.pem`).
 fn takes_ending(pattern: &str, ending: &str) -> bool {
     let (mut p, mut e) = (pattern.as_bytes(), ending.as_bytes());
@@ -923,7 +932,8 @@ impl Places {
         let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old") || (name == "config" && under(&["/.ssh/", "/.aws/"])));
         let found: Option<(&'static str, Severity)> = if let Some(found) = unix::secret(p, self.in_real_project(p)) {
             Some(found)
-        } else if under(&["/.ssh/"]) {
+        } else if under(&["/.ssh/"]) && !under(&["/.ssh/agent/"]) {
+            // (`~/.ssh/agent` holds the sockets a running ssh-agent is asked through.)
             (!public).then_some(("your SSH keys", High))
         } else if under(&["/.gnupg/"]) {
             Some(("your GPG keys", High))
@@ -947,7 +957,7 @@ impl Places {
             Some(("a file with saved logins", High))
         } else if matches!(name, "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa") || [".pfx", ".p12", ".ppk", ".jks", ".keystore"].iter().any(|e| name.ends_with(e)) {
             Some(("a private key", High))
-        } else if name.ends_with(".pem") || name.ends_with(".key") {
+        } else if (name.ends_with(".pem") && (write || !public_certificates(&pp, name))) || name.ends_with(".key") {
             Some(("a key file", if self.in_project(p) { Low } else { Medium }))
         } else if matches!(name, ".bash_history" | ".zsh_history" | "consolehost_history.txt") {
             Some(("your command history (it often contains passwords)", Medium))
