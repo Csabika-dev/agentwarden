@@ -572,8 +572,14 @@ const pauseRow = () => h('div', { class: 'gd-row' }, h('div', { class: 'gd-row-t
 
 // The service's words for an action that changes files (warden-core/src/hz_guard.rs).
 const CHANGES_FILES = /\bwanted to (delete|change a file|run a command: .*\b(rm|rmdir|rd|del|erase|unlink|mv|move|Remove-Item|Move-Item)\b)/i;
+/** A long path as its last two names, which say more than where it begins: "…/work/old-photos". */
+const pathEnds = s => s.replace(/"[^"\n]+"|'[^'\n]+'|[^\s"']+/g, w => {
+  const parts = w.split(/(?=[\\/])/);
+  return /:\/\/|[;&|]|\s-\S/.test(w) || parts.length < 5 ? w : `${/^["']/.test(w) ? w[0] : ''}…${parts.slice(-2).join('')}`;
+});
 /** A long event cut in the middle: its last sentence says how it ended ("Nobody answered …, so it was blocked."). */
 function brief(s, n) {
+  if (s.length > n) s = pathEnds(s);
   const end = s.length > n ? (/\. ([^.]{4,90}\.)$/.exec(s) || [])[1] || '' : '';
   return end ? `${short(s.slice(0, -end.length), Math.max(40, n - end.length))} ${end}` : short(s, n);
 }
@@ -588,7 +594,8 @@ function todayLine(d) {
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
   // Undo stands next to an event that changed files, not next to every one.
   const undo = s && undoOf(s).left > 0 && !['blocked', 'danger'].includes(last.tone) && CHANGES_FILES.test(last.summary);
-  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '') : '';
+  // The button beside it says that there are copies.
+  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '').replace(undo ? / AgentWarden saved the files? first, so Undo can put (?:it|them) back\.$/ : /$^/, '') : '';
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
