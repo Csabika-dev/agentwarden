@@ -6,14 +6,16 @@
 // page whose first Tab stop has no visible focus. Writes screenshots and prints PASS / FAIL.
 //
 //   node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>]
-//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep]
+//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep] [--live] [--quick]
 //
 // Everything happens in the scratch folder (default: a new folder in %TEMP%): AgentWarden's
 // data, a home folder (WARDEN_HOME) with a project, and Claude Code's settings folder
 // (CLAUDE_CONFIG_DIR). The local AI talks to tests/mock-ollama.mjs (WARDEN_TEST_OLLAMA_PORT),
 // the AI gateway to a closed local port. Guard sessions are made by posting hook messages the
 // way warden-guard.exe does; the sandbox runs tests/lockdown-agent.js. Only processes this
-// script started are stopped, by their own handle. --keep leaves the scratch folder.
+// script started are stopped, by their own handle. --keep leaves the scratch folder. --live shows
+// this checkout's pages in front of the given service (tests/ui-live.mjs): no compiling needed.
+// --quick leaves out dark mode.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const binArg = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : null;
-if (!binArg) { console.error('usage: node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>] [--scratch <folder>] [--shots 0] [--keep]'); process.exit(2); }
+if (!binArg) { console.error('usage: node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>] [--scratch <folder>] [--shots 0] [--keep] [--live] [--quick]'); process.exit(2); }
 const PORT = Number(arg('port', 7913)), OLLAMA = PORT + 10000, DEBUG = PORT + 1500;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WARDEND = path.join(path.resolve(binArg), 'wardend.exe');
@@ -34,6 +36,7 @@ const SHOTS = arg('shots', '1') !== '0', KEEP = process.argv.includes('--keep');
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
 for (const f of [WARDEND, EDGE]) if (!f || !fs.existsSync(f)) { console.error(`not found: ${f || 'Microsoft Edge'}`); process.exit(2); }
 const BASE = `http://127.0.0.1:${PORT}`;
+const LIVE = process.argv.includes('--live'), PAGE = LIVE ? `http://127.0.0.1:${PORT + 1}` : BASE; // what the browser opens
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let failures = 0, passes = 0;
@@ -65,7 +68,7 @@ function stop(c) {
   });
 }
 const free = port => new Promise(r => { const s = net.createServer().once('error', () => r(false)).once('listening', () => s.close(() => r(true))); s.listen(port, '127.0.0.1'); });
-for (const p of [PORT, OLLAMA, DEBUG]) if (!(await free(p))) { console.error(`port ${p} is in use`); process.exit(2); }
+for (const p of [PORT, OLLAMA, DEBUG, ...(LIVE ? [PORT + 1] : [])]) if (!(await free(p))) { console.error(`port ${p} is in use`); process.exit(2); }
 
 started(process.execPath, [path.join(here, 'mock-ollama.mjs'), String(OLLAMA), path.join(scratch, 'mock-ollama.log')], { stdio: 'ignore' });
 const log = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
@@ -74,6 +77,7 @@ const startDaemon = () => started(WARDEND, ['--data', data, '--port', String(POR
   env: { ...process.env, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: path.join(scratch, 'claude'), WARDEN_TEST_OLLAMA_PORT: String(OLLAMA), WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
 });
 let daemon = startDaemon();
+if (LIVE) started(process.execPath, [path.join(here, 'ui-live.mjs'), String(PORT + 1), String(PORT)], { stdio: 'ignore' });
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
 
 let token = '', guardToken = '';
@@ -210,13 +214,13 @@ async function goTo(page) {
 // A fresh start of the dashboard, so every part loads what the routes say now.
 async function reload() {
   await view(1280, false);
-  await send('Page.navigate', { url: `${BASE}/` });
+  await send('Page.navigate', { url: `${PAGE}/` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to load again');
 }
 // After the daemon was started again: it has new tokens, so the page is opened with the new one.
 async function signIn() {
   await waitForDaemon();
-  await send('Page.navigate', { url: `${BASE}/auth?t=${token}` });
+  await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to open again');
 }
 // The other parts' pieces on the page, found by their own marks (texts can be shared).
@@ -244,7 +248,7 @@ const FOCUS = `(() => {
 })()`;
 
 async function look(state, page, { want = [], not = [] } = {}) {
-  for (const width of [1280, 390]) for (const dark of [false, true]) {
+  for (const width of [1280, 390]) for (const dark of process.argv.includes('--quick') ? [false] : [false, true]) {
     await view(width, dark);
     errors.length = 0;
     await goTo(page);
@@ -343,7 +347,7 @@ async function keysPage() {
 let sandbox = null;
 try {
   await view(1280, false);
-  await send('Page.navigate', { url: `${BASE}/auth?t=${token}` });
+  await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content .gd")', 'the dashboard to start on Protection');
   check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
   const nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSystem")].map(b => b.innerText.trim())');
