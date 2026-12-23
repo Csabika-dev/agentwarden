@@ -190,7 +190,7 @@ impl Cause {
             Secrets => "Tried to read passwords or keys (blocked)",
             Upload => "Tried to send data to a website (blocked)",
             RunDownload => "Tried to download a program and run it (blocked)",
-            System => "Tried to change Windows settings or startup (blocked)",
+            System => "Tried to change system settings or startup (blocked)",
             Disguised => "Tried to run a hidden or disguised command (blocked)",
             KeptTrying => "Kept trying after being blocked",
             Unshowable => "Tried to run a command that could not be shown to you in full (blocked)",

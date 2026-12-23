@@ -276,8 +276,8 @@
    "limits": [
     "Silence proves nothing: an agent that never goes looking for keys never touches a decoy.",
     "AgentWarden sees a decoy only where it already sees text. A key sent inside an encrypted (HTTPS) connection from a sandbox, or encrypted or cut into pieces first, is not seen.",
-    "In Guard mode a decoy is seen only when the AI tool reports the action or its output through its hook. A script that reads the file without reporting it is not seen.",
-    "Other secret scanners on this PC may report the decoy files in your home folder as leaked keys. That is why Guard mode's decoys are off until you turn them on."
+    "With a protected AI tool, a decoy is seen only when the tool tells AgentWarden about the action or its output. A script that reads the file without saying so is not seen.",
+    "Other secret scanners on this PC may report the decoy files in your home folder as leaked keys. That is why the decoys for your AI tools are off until you turn them on."
    ],
    "sandbox": {
     "on": true,

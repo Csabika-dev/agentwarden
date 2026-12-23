@@ -45,7 +45,8 @@ function ps(script) {
 const unixPs = (...args) => execFileSync('ps', args, { encoding: 'utf8' }).trim();
 // The priority of a process, and of the processes it started. Low-impact mode is "below normal" on
 // Windows and nice 10 elsewhere.
-const LOW = win ? 'BelowNormal' : '10', NORMAL = win ? 'Normal' : '0';
+// (GitHub's Macs run everything of a job with a raised priority: normal is what this test has itself.)
+const LOW = win ? 'BelowNormal' : '10', NORMAL = win ? 'Normal' : String(os.getPriority());
 const priority = pid => (win ? ps(`(Get-Process -Id ${pid}).PriorityClass`) : unixPs('-o', 'nice=', '-p', String(pid)));
 const childPriorities = pid => (win ? ps(`Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { (Get-Process -Id $_.ProcessId).PriorityClass }`)
   : unixPs('-A', '-o', 'ppid=,nice=').split('\n').map(l => l.trim().split(/\s+/)).filter(([p]) => Number(p) === pid).map(([, n]) => n).join('\n'));
@@ -168,7 +169,7 @@ async function rulesMode() {
   check(tidy.json.notes.some(n => /Read only/.test(n) && /outside the sandbox/.test(n)), 'the note says why change access is not suggested', tidy.json.notes);
   check((tidy.json.warnings || []).length === 0, 'no warning for read-only access', tidy.json.warnings);
   const revW = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'write' }] });
-  check(revW.status === 400 && /Read only/.test(revW.json.error) && /PowerShell/.test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
+  check(revW.status === 400 && /Read only/.test(revW.json.error) && (win ? /PowerShell/ : /document with macros/).test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
   const applyW = await call('POST', '/api/setup/apply', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'desktop', access: 'write' }] });
   check(applyW.status === 400 && /shortcut/.test(applyW.json.error), 'change access to Desktop is refused on apply too', applyW.json);
   const rev = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'read' }], allow: ['registry.npmjs.org'], summary: 'The agent can change everything.' });

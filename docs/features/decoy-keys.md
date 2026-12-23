@@ -106,8 +106,8 @@ nothing and names the three folders for you to delete.
 - It fires only **where AgentWarden sees text**. A key sent inside an encrypted (HTTPS)
   connection from a sandbox is not seen (the proxy sees only where it goes), nor a key that was
   encrypted, compressed or cut into pieces first.
-- In Guard mode a decoy is seen only when the AI tool reports the action or its output through its
-  hook. A script that reads the file without reporting it is not seen: AgentWarden has no
+- With a protected AI tool, a decoy is seen only when the tool tells AgentWarden about the action or its
+  output. A script that reads the file without saying so is not seen: AgentWarden has no
   file-read monitoring without administrator rights. While Guard mode is **paused**, nothing but
   attempts on AgentWarden itself is refused, decoys included (it is still recorded).
 - A wildcard with fewer than three letters of a decoy folder's name (`cat ~/.*/*`, `ls *`) is not

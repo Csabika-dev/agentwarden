@@ -330,8 +330,8 @@ const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.to
 /** Is there no AI tool on this PC at all? */
 const noTools = () => !!G.tools.data && !G.tools.data.some(t => t.installed);
 
-/** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
-const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
+/** Is this a system where Guard mode does not work at all? The service then says so for every tool. */
+const notHere = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
 
 /** What the service says the light is about. Its sentences are those of the icon next to the clock
  *  too (warden-core/src/hz_light.rs). */
@@ -345,8 +345,9 @@ function alarmOf(d) {
 /** The service names these last, so nothing else is up. */
 const PAUSED = /^(?:Guard mode|Protection) is paused\b/, REPAIR = / needs attention\.$/;
 
-// The words of the menu of the icon next to the clock (crates/warden-tray).
-const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
+// The words of the menu of the icon next to the clock (crates/warden-tray); where there is none, setup.sh does it.
+const restart = () => AW.onWindows() ? 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.'
+  : 'To restart: in AgentWarden\'s bin folder, run setup.sh --stop, then setup.sh --open.';
 
 /** Gaps in the protection the light reports (the state's `problem`): what is wrong, and what the person
  *  can do about it. Without `text` the service's reason says it: how many actions of which AI tool
@@ -360,6 +361,7 @@ const GAPS = {
   copies: { title: 'Some changes cannot be undone', text: 'AgentWarden could not save copies of those files first. Check that the disk is not full and that its data folder can be written.', folder: true },
   record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
   hook_file: { title: 'Protection is not complete', restart: true },
+  no_start: { title: 'Protection is not complete' },
   failed: { title: 'Protection is not complete', restart: true },
   notes: { title: 'Some changes may not be undone', folder: true },
   settings: { title: 'The standard rules are in use' },
@@ -376,7 +378,7 @@ function gapOf(d) {
 /** The big light: which one, its picture (not only a colour), a headline and what it means. */
 function light() {
   const d = G.state.data, off = { tone: 'off', icon: 'power' };
-  if (S.unauth) return { ...off, title: 'Not connected', text: 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.' };
+  if (S.unauth) return { ...off, title: 'Not connected', text: `AgentWarden was restarted, so this page is no longer connected. Open it again: ${AW.onWindows() ? 'click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden' : AW.howToStart()}. You can close this tab.` };
   if (S.online === false) {
     // What the hook program does by itself while the service is gone: refuse during lockdown, and what
     // would need a question when that was chosen. The second only for Claude Code: its format is the
@@ -385,7 +387,7 @@ function light() {
     return { ...off, title: 'AgentWarden is not running', text: `${lockedDown() ? 'Lockdown was on, so your protected AI tools are still refused.'
       : !strict ? 'So nothing your AI tools do is checked or saved.'
       : ids.length === 1 ? 'Until it is back, everything that would need a question is blocked, as you chose.'
-      : 'Until it is back, Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'} Start it: Start menu > AgentWarden.` };
+      : 'Until it is back, Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'} Start it: ${AW.howToStart()}.` };
   }
   if (lockedDown()) {
     const since = AW.lockdown.since && AW.lockdown.since();
@@ -411,7 +413,7 @@ function light() {
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
-    if (gap) return say(gap.title, gap.text, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? RESTART : '');
+    if (gap) return say(gap.title, gap.text, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? restart() : '');
     if (REPAIR.test(why)) return say('Protection is not complete', why);
     const [, title, text] = /^(The activity record needs a look)\. (.+)$/.exec(why) || [];
     return say(title || 'Something needs a look', text || why || 'Look at the items below.');
@@ -420,7 +422,7 @@ function light() {
   if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
   // Whether anything can be protected here is known only once the tools are: no advice before.
   if (!G.tools.data && !G.tools.error && !G.tools.missing) return { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  if (windowsOnly()) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
+  if (notHere()) return { ...off, title: 'AI tools cannot be protected on this system', text: 'In this build AgentWarden cannot check the AI tools you already use here. Run an agent in a sandbox instead.' };
   const found = protectable(), none = noTools();
   return { ...off, title: 'Nothing is protected yet', more: none ? 'You can still see what it does: it can try harmless pretend attacks on itself.' : '',
     text: found.length ? `AgentWarden can check what ${found.length < 4 ? listed(found.map(t => toolName(t.id))) : 'your AI tools'} ${found.length === 1 ? 'does' : 'do'} on this PC, and ask you before something risky happens.`
@@ -559,7 +561,7 @@ function lightButtons(lead) {
   if (out.length) return out;
   if (found.length) return [btn('protect', 'btn-primary gd-big', 'shield', found.length === 1 ? `Protect ${toolName(found[0].id)}` : `Protect ${found.length} AI tools`, () => AW.integrations.protect(found))];
   // Nothing to protect here, but something to see.
-  if (noTools() && !windowsOnly()) return [btn('lab', 'btn-primary gd-big', 'shield', 'Try pretend attacks', openLab),
+  if (noTools() && !notHere()) return [btn('lab', 'btn-primary gd-big', 'shield', 'Try pretend attacks', openLab),
     AW.integrations && AW.integrations.refresh ? btn('look', 'btn-ghost', 'refresh', 'Check again', () => { AW.integrations.refresh(); load(G.tools).then(redraw); }) : null].filter(Boolean);
   return [];
 }
@@ -1131,7 +1133,7 @@ function drawAdjust(box) {
     h('p', { class: 'muted', style: 'margin:0' }, 'Allow: it happens and is recorded. Ask me: you decide each time. Block: it never happens.'),
     h('div', {}, (data.categories || []).map(ruleRow)),
     chipEditor({ label: 'Websites you trust', values: d.trusted_sites, id: 'gd-sites', hint: 'Your AI tools may open these without a question, also addresses that end in them, such as docs.github.com.' }),
-    area('gd-paths', 'More files and folders to protect', 'paths', 'One per line. AgentWarden treats them like passwords and keys.', 'C:\\Users\\me\\Documents\\Taxes'),
+    area('gd-paths', 'More files and folders to protect', 'paths', 'One per line. AgentWarden treats them like passwords and keys.', AW.onWindows() ? 'C:\\Users\\me\\Documents\\Taxes' : '~/Documents/Taxes'),
     area('gd-programs', 'Programs you trust', 'programs', 'One per line. Normal use of these does not ask about installing or new websites.', 'npm'),
     check('scan_content', 'Look for hidden instructions in what AI tools read', 'Websites and files can contain text that tries to give the AI orders.'),
     check('backups', 'Save a copy of a file before an AI tool changes or deletes it', 'Undo needs this.'),
@@ -1146,7 +1148,7 @@ function drawAdjust(box) {
 /** `lab`: the light has no button to the pretend attacks. */
 function honestNote(lab) {
   return h('div', { class: 'gd-note' },
-    h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + (windowsOnly() ? 'the system itself' : 'Windows') + ' sets the limits.'),
+    h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + AW.osName() + ' sets the limits.'),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: runSandbox }, 'Run in a sandbox'),
       lab ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: openLab }, 'Test your protection') : null));
@@ -1196,7 +1198,7 @@ const view = {
     slot(el, 'gd-sessions', sessionsCard());
     fillFrom(el, 'gd-tools', toolsSection);
     const rules = el.querySelector('[data-rules]');
-    rules.hidden = G.config.missing || (windowsOnly() && !on); // a level for nothing
+    rules.hidden = G.config.missing || (notHere() && !on); // a level for nothing
     // Until a tool is protected the levels are one line: there is nothing they apply to yet.
     slot(el, 'gd-level', on || (G.config.error && !G.config.data) ? levelSaid() : null);
     slot(el, 'gd-profiles', levels());
