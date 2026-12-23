@@ -576,6 +576,10 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         let cmd = format!("cd \"/{}{}\" && npx vitest run && npm ci", &web[..1].to_lowercase(), &web[2..]);
         assert!(silent(&hook(&app, "PreToolUse", run("s1", &cmd)).await), "{cmd}");
     }
+    // Each of them is looked up on disk, so a line made of very many is a question instead.
+    let many = |n: usize| (0..n).map(|i| format!("npx vitest run src/t{i}.ts")).collect::<Vec<_>>().join(" && ");
+    assert!(silent(&hook(&app, "PreToolUse", run("s1", &many(5))).await));
+    assert!(!silent(&hook(&app, "PreToolUse", run("s1", &many(21))).await));
     // A list alone fetches whatever is newest today, another program's lock file says nothing,
     // and a package or another repository in the project's folder is not the project's own.
     for cmd in ["cd nolock && npm install", "npm install && cd nolock && npm install", "pnpm install", "yarn install", "pip install -r loose.txt", "pip install -e .", "cd node_modules/evil && npm install", "cd tools/other && npm install"] {
