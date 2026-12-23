@@ -535,7 +535,9 @@ impl Walk {
             }
             // On the session's list without a copy: it is not copied a second time either.
             let not_copied = facts.known.contains_key(&norm_of(&p));
-            let why = if !backup::on_local_disk(&p) {
+            let why = if p.to_str().is_none() {
+                Some(Why::Error) // it could not be put back under its name (see `backup::listed`)
+            } else if !backup::on_local_disk(&p) {
                 Some(Why::NotLocal)
             } else if save.len() >= limits.save {
                 Some(Why::TooMany)

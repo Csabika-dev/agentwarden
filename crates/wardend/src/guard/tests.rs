@@ -1970,6 +1970,46 @@ async fn where_no_copy_can_be_kept_a_delete_asks_and_an_edit_shows_on_the_light(
     assert!(two.is_none_or(|c| c["can_restore"] == false), "{list:?}");
 }
 
+/// A file name that is no text (a lone half of a character pair on Windows, Latin-1 on Linux).
+fn odd_name() -> std::ffi::OsString {
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStringExt::from_wide(&[b'c' as u16, b'a' as u16, b'f' as u16, 0xD800, b'.' as u16, b't' as u16, b'x' as u16, b't' as u16]);
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9.txt".to_vec());
+}
+
+/// It cannot be written as JSON, and with it the notes about the whole session became an empty
+/// file: at the next start nothing the session changed could be undone.
+#[tokio::test]
+async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
+    let (app, proj) = setup("g-oddname");
+    let old = proj.join("old");
+    write(old.join("a.txt"), "A");
+    if std::fs::write(old.join(odd_name()), "ODD").is_err() {
+        return; // macOS takes no such name
+    }
+    let rm = json!({ "command": "rm -r old" });
+    let r = reason(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await);
+    assert!(r.contains("It deletes 2 files (4 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied. It saves the other 1 first."), "{r}");
+    let key = key_of(&app, "s1");
+    assert!(changes(&app, &key).await.is_empty(), "nothing was deleted yet");
+    std::fs::remove_dir_all(&old).unwrap();
+    went_on(&app, "s1", &proj, "Bash", rm, "t1").await;
+    let odd = |list: Vec<Value>| list.into_iter().find(|c| c["path"].as_str().unwrap().ends_with("caf\u{FFFD}.txt")).expect("it is listed");
+    let c = odd(changes(&app, &key).await);
+    assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(false)), "{c}");
+    // An action that names the file itself is no reason to fail either.
+    write(old.join("b.txt"), "B");
+    std::fs::write(old.join(odd_name()), "ODD").unwrap();
+    hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "rm old/*" }), "t2")).await;
+
+    of(&app).flush();
+    super::store::forget_for_test(&app);
+    let list = changes(&app, &key).await;
+    assert!(list.iter().any(|c| c["path"].as_str().unwrap().ends_with("a.txt") && c["can_restore"] == true), "still there after a restart: {list:?}");
+    assert_eq!(of(&app).state(&app)["problem"], Value::Null);
+}
+
 #[tokio::test]
 async fn a_file_whose_copy_fails_is_not_deleted_without_a_question() {
     let (app, proj) = setup("g-copyfails");
