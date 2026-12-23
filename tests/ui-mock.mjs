@@ -456,7 +456,8 @@ function others(req, p, body) {
   return null;
 }
 function protect(ids, on) {
-  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, on ? 'protected' : 'off');
+  // Codex waits for the person to approve the check in Codex itself.
+  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, !on ? 'off' : id === 'codex' ? 'needs_attention' : 'protected');
   M.st.protected = M.tools.filter(t => t.status === 'protected').map(t => t.id);
 }
 

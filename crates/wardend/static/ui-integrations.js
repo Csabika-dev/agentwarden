@@ -34,6 +34,8 @@
 .awi-more ul, .awi-dlg ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .awi-more .row { margin-top: 12px; }
 .awi-dlg .awi-plain { font-size: 14px; line-height: 21px; gap: 6px; margin: 0; }
+.awi-steps p { margin: 2px 0 0; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.awi-steps > :first-child { margin-top: 0; }
 .awi-dlg summary { cursor: pointer; font-size: 13px; color: var(--muted); width: fit-content; min-height: 24px; overflow-wrap: anywhere; }
 .awi-dlg summary:hover { color: var(--text); }
 .awi-file { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-top: 4px; }
@@ -133,6 +135,7 @@
 
   /** The name inside a sentence: without the part in brackets that tells two programs apart in the list. */
   const said = t => t.name.replace(/ \([^()]*\)$/, '');
+  const joined = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   const toggle = id => { if (open.has(id)) open.delete(id); else open.add(id); paint(); };
   function row(t) {
     const [word, cls] = STATUS[t.status] || [t.status, ''];
@@ -225,7 +228,7 @@
       const seen = new Map(); // the files the person opened or closed, kept when the list is drawn again
       const list = h('div', { class: 'stack' });
       const go = h('button', { type: 'submit', class: remove ? 'btn btn-danger' : 'btn btn-primary', disabled: true });
-      const all = tools.map(said), names = all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
+      const names = joined(tools.map(said));
       const ready = () => previews ? tools.filter((t, i) => previews[i].files) : [];
 
       // Every line that will be written, one file at a time. Open from the start only when lines
@@ -265,11 +268,11 @@
         const ok = ready();
         if (busy || !ok.length) return;
         busy = true; render();
-        const failed = [];
+        const failed = new Map(); // id of a tool: why it was not protected
         let last = null;
         try {
           if (ok.length === 1) last = await api('POST', `/api/integrations/${enc(ok[0].id)}/${remove ? 'unprotect' : 'protect'}`, { skill });
-          else for (const r of await api('POST', '/api/integrations/protect', { ids: ok.map(t => t.id), skill })) if (!r.ok) failed.push(`${(tools.find(t => t.id === r.id) || { name: r.id }).name}: ${r.error || 'not protected'}`);
+          else for (const r of await api('POST', '/api/integrations/protect', { ids: ok.map(t => t.id), skill })) if (!r.ok) failed.set(r.id, `${(tools.find(t => t.id === r.id) || { name: r.id }).name}: ${r.error || 'not protected'}`);
         } catch (err) {
           busy = false; render();
           load(true); // one of several files may have been written before the error
@@ -281,15 +284,9 @@
         // The light says it in the same moment, and the button that was pressed may be gone.
         if (AW.guard) await AW.guard.refresh();
         if (AW.focusAfter) AW.focusAfter(`[data-tool="${CSS.escape(tools[0].id)}"]`, '#gd-h');
-        const hint = ok.length === 1 ? ok[0].restart_hint : 'Close the tools and start them again so they read the changed settings.';
-        if (failed.length) toast('error', 'Some tools were not protected', failed.join(' '), 'The other tools were protected. Open "Details and limits" of a tool to see what is wrong.');
-        else if (remove) toast('ok', `Protection removed from ${names}`, 'AgentWarden no longer checks what it does.' + (skill && last && last.skill ? ' The safety skill stays for now, because another protected tool reads the same folder.' : ''));
-        else {
-          // A tool can be set up and still wait for the person (Codex wants its hooks approved).
-          const waiting = (state.list || []).filter(t => t.status === 'needs_attention' && ok.some(o => o.id === t.id));
-          if (waiting.length) toast('warn', `${waiting.map(t => t.name).join(', ')}: one more step`, waiting[0].next_step || 'Open "Details and limits" to see what is missing.');
-          if (ok.length > waiting.length) toast('ok', ok.length - waiting.length > 1 ? `${ok.length - waiting.length} tools are protected` : `${ok.find(o => !waiting.some(t => t.id === o.id)).name} is protected`, hint);
-        }
+        if (remove) toast('ok', `Protection removed from ${names}`, 'AgentWarden no longer checks what it does.' + (skill && last && last.skill ? ' The safety skill stays for now, because another protected tool reads the same folder.' : ''));
+        else nextSteps(ok.map(t => t.id).filter(id => !failed.has(id)));
+        if (failed.size) toast('error', 'Some tools were not protected', [...failed.values()].join(' '), `${failed.size < ok.length ? 'The other tools were protected. ' : ''}Open "Details and limits" of a tool to see what is wrong.`);
       }
 
       render(); preview();
@@ -312,6 +309,21 @@
         h('div', { class: 'dlg-actions dlg-sticky' },
           h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(false) }, 'Cancel'), go));
     }, true);
+  }
+
+  // What is left to do in each tool right after Protect. It stays until it is closed: without some
+  // of these steps (a restart, approving the check in Codex, trusting the folder in Gemini CLI)
+  // a tool runs none of the checks.
+  function nextSteps(ids) {
+    const list = ids.map(id => (state.list || []).find(t => t.id === id)).filter(Boolean), waits = t => t.status === 'needs_attention';
+    const waiting = list.filter(waits), others = list.filter(t => !waits(t));
+    if (!list.length) return;
+    openDialog(close => h('div', { class: 'dlg-body awi-dlg' },
+      h('h2', { id: 'dlgTitle' }, waiting.length ? `One more step in ${joined(waiting.map(said))}` : list.length > 1 ? `${list.length} AI tools are protected` : `${said(list[0])} is protected`),
+      h('div', { id: 'dlgBody', class: 'awi-steps' }, [...waiting, ...others].map(t => [
+        list.length > 1 ? h('h3', {}, said(t)) : null,
+        h('p', {}, waits(t) ? t.next_step || 'Open "Details and limits" to see what is missing.' : t.restart_hint)])),
+      h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(true) }, 'Done'))));
   }
 
   // ------------------------------------------------------------ keeping it current
