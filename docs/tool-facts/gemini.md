@@ -1,6 +1,6 @@
 # Tool facts: gemini
 
-Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so.
+Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so. Gemini CLI 0.74.1 itself was run on 2026-12-23 with `tests/gemini-real-e2e.mjs`; Antigravity was not.
 
 ## Summary
 
