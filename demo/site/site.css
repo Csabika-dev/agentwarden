@@ -38,8 +38,8 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 #log mark { background: rgba(240, 82, 75, .28); color: #fff; }
 #log pre + span { display: block; margin: 4px 0 0 14px; color: var(--muted); }
 #type { border-top: 1px solid var(--line); }
-#examples { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 2px; }
-#examples button { padding: 3px 8px; border: 1px solid #3a414d; border-radius: 4px; background: #1c2027; cursor: pointer; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+#examples { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 8px 12px 2px; }
+#examples button { padding: 1px 8px; border: 1px solid #3a414d; border-radius: 4px; background: #1c2027; cursor: pointer; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
 #examples button:hover { background: #232833; }
 #type label { display: flex; align-items: center; gap: 8px; padding: 6px 12px 8px; }
 #command { flex: 1; min-width: 0; padding: 5px 6px; border: 1px solid #3a414d; border-radius: 4px; background: transparent; outline: none; }
@@ -62,6 +62,8 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 #stories b { font-weight: 600; }
 #stories small { font-size: 12.5px; color: var(--muted); }
 
+.typing #stories small { display: none; }
+
 #noscript { position: fixed; inset: auto 12px 12px; padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
 #noscript a { color: var(--accent-strong); }
 
@@ -80,6 +82,7 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
   #left, #right { grid-area: 4 / 1; border: 0; }
   [data-view="terminal"] #right, [data-view="dashboard"] #left { visibility: hidden; }
   #stories button { min-height: 44px; }
+  .typing #stories button { min-height: 36px; }
   #go { min-height: 44px; }
   #examples button { min-height: 32px; }
 }

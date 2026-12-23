@@ -121,7 +121,7 @@ async function play(story) {
   P.drop(); // nobody answers the question of the story before
   mark(story);
   view('terminal');
-  form.hidden = true;
+  typed(false);
   try {
     if (P.locked()) {
       const { hint, until } = hands(me);
@@ -153,9 +153,12 @@ function next(end) {
   return say(`${end} That is AgentWarden.`, { button: 'Watch the video', press: () => window.open(VIDEO, '_blank', 'noopener') });
 }
 
+/** The command line, and room for its answers: the list below keeps only its titles. */
+function typed(on) { form.hidden = !on; document.body.classList.toggle('typing', on); }
+
 /** "You be the AI": what the visitor types is judged like the AI's own commands. */
 function typing(me, key, story) {
-  form.hidden = false;
+  typed(true);
   log.replaceChildren(el('p', { className: 'intro' }, 'You are the AI now. Type any command, or press one of the examples. Nothing here can break.'));
   say('Type a command. The real rules answer.');
   input.focus();
