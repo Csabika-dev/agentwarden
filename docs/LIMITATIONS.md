@@ -76,8 +76,9 @@ most for your safety:
   fingerprints are dropped.
 - Keys and passwords in an unusual form stay in the record as they were typed.
 - The record is never shortened, and most entries have no limit: every line that a program in a sandbox prints, every file it changes,
-  every connection it tries and every tool call it reports is one. A program that does this without a pause makes the record grow by
-  several megabytes a second. Only requests to the AI that cost nothing are summed up ([gateway.md](features/gateway.md)).
+  every connection that the rules allow and every tool call it reports is one. A program that does this without a pause makes the record
+  grow by several megabytes a second. Only refused connections and requests to the AI that cost nothing are summed up
+  ([gateway.md](features/gateway.md)).
 
 ## The AI parts
 
