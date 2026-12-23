@@ -68,7 +68,7 @@ async function open(kind, id) {
 
 AW.incident = { open, url };
 
-AW.hooks.overviewCards.push(sb => card('Incident report', 'file',
+AW.hooks.overviewCards.push(Object.assign(sb => card('Incident report', 'file',
   h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-incident', onclick: () => open('sandbox', sb.id) }, 'Open the report'),
-  h('p', { class: 'muted' }, 'One page about this sandbox\'s latest run, for anyone: what happened, what was blocked, what was allowed, which files changed and what to do now. You can print it or save it.')));
+  h('p', { class: 'muted' }, 'One page about this sandbox\'s latest run, for anyone: what happened, what was blocked, what was allowed, which files changed and what to do now. You can print it or save it.')), { at: 'report' }));
 })();

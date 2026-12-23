@@ -549,7 +549,7 @@
     const lim = sb.limits || {};
     const rec = pm.proposal && typeof pm.proposal === 'object' ? pm.proposal : null;
     const pname = pr ? pr.name : (pm.name ? pm.name.charAt(0).toUpperCase() + pm.name.slice(1) : 'None');
-    return card('Protection settings', 'shield', null,
+    return card('How this sandbox was set up', 'sandbox', null,
       h('dl', { class: 'kv' },
         h('dt', {}, 'Profile'), h('dd', {}, pname),
         h('dt', {}, 'Low-impact mode'), h('dd', {}, pm.low_impact
