@@ -561,9 +561,9 @@ await fetch(`${BASE}/mock/link?s=up`);
 await open('fine');
 const post = (route, body, method = 'POST') => fetch(BASE + route, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 await post('/api/guard/config', { when_off: 'block_risky' }, 'PUT');
-await post('/api/integrations/codex/protect', { skill: true });
+await post('/api/integrations/cursor/protect', { skill: true }); // not Codex, which waits for a step of the person first
 await js('location.reload()');
-await until('document.querySelector("#content")?.innerText.includes("AgentWarden is checking Claude Code and Codex")', 'two protected tools', 8000);
+await until('document.querySelector("#content")?.innerText.includes("AgentWarden is checking Claude Code and Cursor")', 'two protected tools', 8000);
 await fetch(`${BASE}/mock/link?s=down`);
 await until('document.querySelector("#content").innerText.includes("AgentWarden is not running")', 'the light without the service', 12000);
 check((await text()).includes('Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'), 'without the service: what is blocked for Claude Code is not claimed for the other tools');
