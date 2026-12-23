@@ -471,11 +471,17 @@ try {
 
   // The New sandbox form as on each system: it takes that system's paths, opens "Advanced settings" where
   // something in it is missing, and says before the start that a key is missing. Without a name it sends nothing.
+  // It offers agents only: of the programs found on this PC one that cannot run says what would help, and a
+  // server for AI models is not in the list.
+  const programs = [{ id: 'claude-code', name: 'Claude Code (npm)', kind: 'cli', path: 'C:\\npm\\claude.cmd', launchable: false, launch: null, note: 'Run "claude install" once.' },
+    { id: 'ollama', name: 'Ollama (local models)', kind: 'runtime', path: 'C:\\Ollama', launchable: false, launch: null, note: 'It runs AI models.' },
+    { id: 'node', name: 'Node.js', kind: 'runtime', path: 'C:\\node.exe', launchable: true, launch: null, note: 'For an agent written in JavaScript.' }];
+  const offers = t => /cannot run in a sandbox yet: Claude Code \(npm\)\. Run "claude install" once\./.test(t) && !/Ollama/.test(t);
   for (const [sys, good, bad] of [['windows', 'C:\\work\\shop', '/home/me/shop'], ['linux', '/home/me/shop', 'C:\\work\\shop'], ['macos', '/Users/me/shop', 'C:\\work\\shop']]) {
     const as = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
-      const r = await real(u, o);
-      if (!r.ok || !String(u.url || u).endsWith('/api/status')) return r;
-      return new Response(JSON.stringify({ ...await r.json(), os: '${sys}', api_key_configured: false }), { headers: { 'content-type': 'application/json' } });
+      const r = await real(u, o), at = String(u.url || u), say = v => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
+      if (r.ok && at.endsWith('/api/agents/detect')) return say(${JSON.stringify(programs)});
+      return r.ok && at.endsWith('/api/status') ? say({ ...await r.json(), os: '${sys}', api_key_configured: false }) : r;
     }; })()` });
     await reload();
     await until(`AW.S.status && AW.S.status.os === '${sys}'`, `the page to be on ${sys}`);
@@ -488,6 +494,7 @@ try {
     const type = (sel, v) => js(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); return 0; })(document.querySelector('#dlg ${sel}'))`);
     const seen = await form('AW.openNewSandbox()');
     check(seen?.hint && seen.closed && seen.text.indexOf('Agent') < seen.text.indexOf('Task') && seen.text.indexOf('Task') < seen.text.indexOf('Folder access'), `New sandbox on ${sys}: agent, task and folder first, the rest closed, and the missing key is said`);
+    check(offers(seen?.text) && /Node\.js/.test(seen.text), `New sandbox on ${sys}: offers what can run an agent, and says what the other one needs`);
     await press('Add folder'); await type('#nd-name', '');
     for (const [p, fits] of [[bad, false], [good, true]]) {
       await type('.grant-row input', p); await press('Create without starting');
@@ -496,6 +503,7 @@ try {
     await press('Cancel');
     const wizard = await form('AW.openProtect()');
     check(wizard?.hint && /Run an agent in a sandbox/.test(wizard.text) && !/Protect/.test(wizard.text), `the wizard on ${sys}: its name, and the missing key is said`);
+    check(offers(wizard?.text) && !/Node\.js/.test(wizard.text), `the wizard on ${sys}: offers agents only, and says what the other one needs`);
     await press('Cancel');
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: as.identifier });
   }
