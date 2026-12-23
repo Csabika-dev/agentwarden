@@ -77,8 +77,8 @@ for example one you just downloaded. When an AI tool works in that folder,
 AgentWarden asks you before it uploads something, reads passwords or keys, runs
 something it downloaded, changes Windows settings, contacts a site it does not
 know or deletes files, even where your settings would allow it. Ordinary work
-(reading files, running the tests) is not interrupted. **Trust again** takes
-the mark away, always, also when the folder no longer exists.
+(reading files, running the tests) is not interrupted. **Trust this project
+again** takes the mark away, always, also when the folder no longer exists.
 
 The mark, and a check, are refused for folders that are more than one project:
 your home folder and anything above it, a whole drive, Documents, Desktop,

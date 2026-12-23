@@ -1,0 +1,88 @@
+/* The page around the dashboard. Colours, type and corners come from the dashboard (tokens.css). */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template: auto auto minmax(0, 1fr) / 400px minmax(0, 1fr); background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: none; box-shadow: var(--focus); }
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[hidden] { display: none !important; }
+
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px 16px; min-height: 44px; padding: 6px 16px; background: var(--bg-2); border-bottom: 1px solid var(--border); }
+h1 { margin: 0; font-size: 15px; font-weight: 650; white-space: nowrap; }
+header p { margin: 0; flex: 1; color: var(--muted); }
+nav { display: flex; gap: 4px; }
+nav a { padding: 5px 8px; border-radius: var(--radius-sm); color: var(--accent-strong); text-decoration: none; }
+nav a:hover { background: var(--hover); }
+
+main { display: contents; }
+#left { grid-area: 3 / 1; display: flex; flex-direction: column; min-height: 0; padding: 0 12px; }
+#right { grid-area: 2 / 2 / 4 / 3; min-width: 0; border-left: 1px solid var(--border); }
+iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
+#switch { display: none; }
+
+/* A terminal is dark in both themes: these are the dashboard's dark colours. */
+#terminal { --ok: #3fb950; --warn: #d8a032; --danger: #ff6b64; --muted: #a3aab5; --line: #2a2f38; --focus: 0 0 0 2px #63d1c3;
+  flex: 1; min-height: 0; display: flex; flex-direction: column; background: #0e1014; color: #e7e9ed; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; font: 12.5px/1.5 var(--mono); }
+#bar { padding: 6px 12px; color: var(--muted); border-bottom: 1px solid var(--line); font: 12px/1.5 var(--font); }
+#bar span { float: right; font-family: var(--mono); }
+#log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; overflow-wrap: anywhere; }
+#log:focus-visible { box-shadow: inset var(--focus); }
+#log p { margin: 0 0 10px; }
+#log .intro { font: 14px/1.5 var(--font); }
+#log .user { padding: 5px 8px; border-radius: 4px; background: #232833; }
+#log .act b { font-weight: 650; }
+#log .answer { display: block; padding-left: 14px; color: var(--muted); white-space: pre-wrap; }
+#log .says { font-weight: 650; }
+.allowed { color: var(--ok); } .asking { color: var(--warn); } .refused { color: var(--danger); }
+#log pre { margin: 6px 0 0 14px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; font: inherit; white-space: pre-wrap; max-height: 190px; overflow-y: auto; }
+#log mark { background: rgba(240, 82, 75, .28); color: #fff; }
+#log pre + span { display: block; margin: 4px 0 0 14px; color: var(--muted); }
+#type { border-top: 1px solid var(--line); }
+#examples { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 8px 12px 2px; }
+#examples button { padding: 1px 8px; border: 1px solid #3a414d; border-radius: 4px; background: #1c2027; cursor: pointer; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+#examples button:hover { background: #232833; }
+#type label { display: flex; align-items: center; gap: 8px; padding: 6px 12px 8px; }
+#command { flex: 1; min-width: 0; padding: 5px 6px; border: 1px solid #3a414d; border-radius: 4px; background: transparent; outline: none; }
+#command:focus { box-shadow: var(--focus); }
+#type :disabled { opacity: .5; cursor: default; }
+
+/* One sentence and one button: where to look, how it ended, what comes next. */
+#strip { grid-area: 2 / 1; margin: 12px; display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 84px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--panel); }
+#hint { margin: 0; flex: 1; font-weight: 550; }
+#go { flex: none; max-width: 170px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: pointer; }
+#go:hover { background: var(--accent-strong); }
+#strip.ask { border-color: var(--warn); background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--panel); }
+
+#stories { flex: none; margin: 0; padding: 8px 0; list-style: none; }
+#stories button { display: grid; grid-template-columns: 20px 1fr; column-gap: 8px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: none; text-align: left; cursor: pointer; }
+#stories button:hover { background: var(--hover); }
+#stories button:disabled { opacity: .5; cursor: default; }
+#stories [aria-current] { background: var(--accent-soft); border-color: var(--accent); }
+#stories i { grid-row: span 2; font-style: normal; color: var(--accent-strong); text-align: center; font-variant-numeric: tabular-nums; }
+#stories b { font-weight: 600; }
+#stories small { font-size: 12.5px; color: var(--muted); }
+
+.typing #stories small { display: none; }
+
+#noscript { position: fixed; inset: auto 12px 12px; padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+#noscript a { color: var(--accent-strong); }
+
+/* Narrow screens: the AI or the dashboard, one at a time; the sentence stays. */
+@media (max-width: 899px) {
+  body { grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr); }
+  header { flex-wrap: wrap; }
+  header p { order: 3; flex-basis: 100%; font-size: 13px; }
+  h1 { flex: 1; }
+  #switch { grid-area: 2 / 1; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 12px 0; padding: 3px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); }
+  #switch button { min-height: 36px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--muted); font-weight: 600; cursor: pointer; }
+  #switch [aria-pressed="true"] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+  #switch :focus-visible { box-shadow: var(--focus); }
+  #waiting { color: var(--warn); }
+  #strip { grid-area: 3 / 1; margin: 8px 12px; min-height: 70px; }
+  #left, #right { grid-area: 4 / 1; border: 0; }
+  [data-view="terminal"] #right, [data-view="dashboard"] #left { visibility: hidden; }
+  #stories button { min-height: 44px; }
+  .typing #stories button { min-height: 36px; }
+  #go { min-height: 44px; }
+  #examples button { min-height: 32px; }
+}

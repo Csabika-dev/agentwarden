@@ -267,14 +267,26 @@ pub fn router(app: AppRef) -> Router {
         .with_state(app)
 }
 
-const NO_SESSION_PAGE: &str = "<!doctype html><meta charset=utf-8><title>AgentWarden</title>\
-<body style=\"font-family:system-ui,sans-serif;max-width:40em;margin:4em auto;line-height:1.5\">\
-<h1>AgentWarden</h1><p>This browser is not signed in to the AgentWarden dashboard.</p>\
-<p>Open AgentWarden from the <b>Dashboard</b> link that the launcher (AgentWarden.ps1) or the wardend console printed when it started. \
-That link is new every time the service starts.</p></body>";
+/// What a browser without a session gets, in the dashboard's colours: what happened, and the way
+/// back in the words of the dashboard's own banner. {open} is that way on this system.
+const NO_SESSION_PAGE: &str = r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>AgentWarden</title>
+<style>
+body { margin: 0; padding: 64px 16px; background: #f5f6f8; color: #1b1f24; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: 24px; background: #fff; border: 1px solid #dde1e7; border-radius: 8px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+svg { width: 24px; height: 24px; color: #0d7f72; }
+h1 { margin: 16px 0 8px; font-size: 20px; } p { margin: 0 0 12px; }
+details { color: #57606a; font-size: 13px; } summary { cursor: pointer; } details p { margin: 8px 0 0; }
+@media (prefers-color-scheme: dark) { body { background: #0e1014; color: #e7e9ed; } main { background: #171a20; border-color: #2a2f38; } svg { color: #3fb6a8; } details { color: #a3aab5; } }
+</style>
+<main><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>AgentWarden</div>
+<h1>This page is not signed in</h1>
+<p>AgentWarden was restarted, or it was never opened in this browser. Open it again: {open}. You can close this tab.</p>
+<details><summary>Details</summary><p>If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, open the Dashboard link it printed there. That link is new every time AgentWarden starts.</p></details></main></html>"##;
 
 fn no_session_page() -> Response {
-    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE)).into_response()
+    let open = if cfg!(windows) { "click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu &gt; AgentWarden" } else { "run setup.sh --open in AgentWarden's bin folder" };
+    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE.replace("{open}", open))).into_response()
 }
 
 async fn index(State(app): State<AppRef>, h: HeaderMap) -> Response {
@@ -325,7 +337,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 async fn status(State(app): State<AppRef>) -> Json<Value> {
-    let (seq, head) = app.audit.head();
+    let mut audit = app.audit.standing();
+    // The fingerprints outside the data folder show changes that the record's own chain cannot.
+    if crate::auditcheck::mismatch(&app) {
+        audit.state = warden_core::audit::Condition::Changed;
+    }
+    // Whoever keeps looking is not shown a state that is much older than a minute.
+    if app.audit.check_due() {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || app.audit.check());
+    }
+    let damaged = app.damaged();
     let a = app.analyzer.lock().unwrap();
     let online = a.last_seen.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
     Json(json!({
@@ -340,7 +362,8 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
             "last_error": a.report.get("last_error").cloned().unwrap_or(Value::Null),
             "config": *app.analyzer_cfg.read().unwrap(),
         },
-        "audit": { "seq": seq, "head_hash": head },
+        "audit": audit,
+        "damaged_sandboxes": damaged,
         "data_dir": app.data,
     }))
 }
@@ -489,7 +512,8 @@ fn explained(ev: &warden_core::event::Event) -> Value {
 }
 
 async fn events(State(app): State<AppRef>, Query(f): Query<Filter>) -> Json<Value> {
-    Json(Value::Array(app.audit.query(&f).iter().map(explained).collect()))
+    // On a thread that may wait: older records are read from the file.
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter().map(explained).collect()).await.unwrap()))
 }
 
 async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -506,9 +530,17 @@ async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseE
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-async fn verify(State(app): State<AppRef>) -> Json<Value> {
-    let a2 = app.clone();
-    let r = tokio::task::spawn_blocking(move || a2.audit.verify()).await.unwrap();
+#[derive(Deserialize)]
+struct VerifyQ {
+    quick: Option<String>,
+}
+
+/// Reads and checks the whole record, as a person expects who asks for it. `quick=1`, for a page
+/// that asks again and again, reads what was added since the last check, and the whole record
+/// only when it is time for that or when something does not fit. `full` says which it was.
+async fn verify(State(app): State<AppRef>, Query(q): Query<VerifyQ>) -> Json<Value> {
+    let quick = q.quick.is_some_and(|q| !matches!(q.as_str(), "0" | "false"));
+    let r = tokio::task::spawn_blocking(move || if quick { app.audit.check() } else { app.audit.check_full() }).await.unwrap();
     Json(json!(r))
 }
 
@@ -550,9 +582,9 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
             None => "all sandboxes".to_string(),
         };
         head = format!(
-            "AgentWarden activity report: {title}\nGenerated: {}\nLog integrity: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the forensic export.\n\n",
+            "AgentWarden activity report: {title}\nGenerated: {}\nActivity record: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the exported record.\n\n",
             warden_core::now_rfc3339(),
-            if verify.ok { format!("intact, {} records checked (hash chain verified)", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the hash chain does not verify".into())) }
+            if verify.ok { format!("unchanged, {} records checked", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the records do not fit each other".into())) }
         );
     }
     app.record(Draft::new("control", "audit.export", c.actor).details(json!({ "sandbox": sb, "format": if report { "report" } else { "records" } })));
@@ -663,9 +695,10 @@ struct LimitQ {
 }
 
 async fn alerts(State(app): State<AppRef>, Query(q): Query<LimitQ>) -> Json<Value> {
+    let f = Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() };
     // [feature D] Alerts about security test-lab sandboxes belong to the test report, not to the alert list.
-    Json(Value::Array(app.audit.query(&Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() }).iter()
-        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()))
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter()
+        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()).await.unwrap()))
 }
 
 #[derive(Deserialize)]
@@ -684,6 +717,15 @@ struct AlertReq {
     ai: bool,
     #[serde(default)]
     action_taken: String,
+    // The same in parts, for the page. An alert without them is shown from its explanation.
+    #[serde(default)]
+    happened: String,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    todo: String,
+    #[serde(default)]
+    technical: String,
 }
 
 fn analyzer_only(c: &Caller) -> R<()> {
@@ -695,11 +737,14 @@ fn analyzer_only(c: &Caller) -> R<()> {
 
 async fn raise_alert(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(a): Json<AlertReq>) -> R<Json<Value>> {
     analyzer_only(&c)?;
-    let mut d = Draft::new("alert", "alert.raised", "analyzer")
-        .severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium))
-        .resource(a.title.clone())
-        .details(json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
-            "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken }));
+    let mut details = json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
+        "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken });
+    for (k, v) in [("happened", a.happened), ("why", a.why), ("todo", a.todo), ("technical", a.technical)] {
+        if !v.trim().is_empty() {
+            details[k] = json!(v);
+        }
+    }
+    let mut d = Draft::new("alert", "alert.raised", "analyzer").severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium)).resource(a.title.clone()).details(details);
     if let Some(s) = &a.sandbox_id {
         d = d.sandbox(s);
     }
@@ -900,6 +945,19 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/alerts", &[("cookie", &cookie), ("x-warden", "1")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1"), ("x-warden-actor", "analyzer")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], alert).await.0, StatusCode::OK);
+        // An alert in parts: kept as sent, with keys taken out as in the explanation; one without them stays as it was.
+        let text = "It read ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 from a file.";
+        let parts = json!({ "severity": "high", "title": "t2", "explanation": text, "happened": text, "why": text, "todo": text, "technical": text }).to_string();
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1")], &parts).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], &parts).await.0, StatusCode::OK);
+        let log = std::fs::read_to_string(app.audit.path()).unwrap();
+        let alerts: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["action"] == "alert.raised").collect();
+        assert_eq!(alerts.len(), 2, "only the alert watcher's own");
+        for k in ["happened", "why", "todo", "technical"] {
+            assert!(alerts[0]["details"].get(k).is_none(), "{:?}", alerts[0]);
+            assert_eq!(alerts[1]["details"][k], alerts[1]["details"]["explanation"]);
+        }
+        assert!(!log.contains("ghp_a1B2c3"), "{:?}", alerts[1]);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("cookie", &cookie), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::OK);
 

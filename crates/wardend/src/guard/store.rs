@@ -204,7 +204,11 @@ pub enum Counted {
     Checked,
     Asked,
     Blocked,
+    /// Hidden instructions: the session is asked about more, and the light turns red.
     Injection,
+    /// A text that only talks about instructions for an AI (notes about security, a prompt in
+    /// the person's own code): counted and listed, but nothing the light should call out.
+    InjectionHint,
 }
 
 fn all() -> &'static Mutex<HashMap<PathBuf, Arc<Guard>>> {
@@ -242,14 +246,23 @@ fn problem_text(kind: &str) -> &'static str {
         "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
         "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
+        "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
+        "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
+        "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
         _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools, so they are not listed.",
     }
 }
 
-/// A problem that stays on the light after the person has looked ("Mark as seen"): only a
-/// restart mends it.
+/// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
+/// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "failed")
+    matches!(kind, "hook_file" | "failed" | "record")
+}
+
+/// Whether records do not reach the disk right now, or some never will. (A record that was
+/// found damaged at the start is `auditcheck`'s to report.)
+fn record_fails(h: &warden_core::audit::WriteHealth) -> bool {
+    h.failing_since.is_some() || h.dropped > 0
 }
 
 static STARTED: OnceLock<PathBuf> = OnceLock::new();
@@ -343,6 +356,16 @@ impl Guard {
 
     pub fn session_dir(&self, key: &str) -> PathBuf {
         self.data.join("guard").join("sessions").join(key)
+    }
+
+    /// Where a session's copies go. The session itself is saved before its first copy: were
+    /// AgentWarden stopped halfway, the copies would belong to nobody.
+    pub fn copies_dir(&self, key: &str) -> PathBuf {
+        let dir = self.session_dir(key).join("backup");
+        if !dir.exists() {
+            self.flush();
+        }
+        dir
     }
 
     // ---- settings ----
@@ -465,6 +488,15 @@ impl Guard {
         }
     }
 
+    pub fn has_problem(&self, kind: &str) -> bool {
+        self.problems.lock().unwrap().iter().any(|k| *k == kind)
+    }
+
+    /// Takes a problem off the light: what it said is no longer so.
+    pub fn mended(&self, kind: &'static str) {
+        self.problems.lock().unwrap().retain(|k| *k != kind);
+    }
+
     /// Adds one recorded check or injection to the counters, and remembers it as the latest.
     pub fn note(&self, ev: &Event, key: &str, what: &[Counted]) {
         let human = warden_core::humanize::describe(ev);
@@ -480,7 +512,7 @@ impl Guard {
                     Counted::Checked => s.today.checked += 1,
                     Counted::Asked => s.today.asked += 1,
                     Counted::Blocked => s.today.blocked += 1,
-                    Counted::Injection => s.today.injections += 1,
+                    Counted::Injection | Counted::InjectionHint => s.today.injections += 1,
                 }
             }
             if what.iter().any(|w| matches!(w, Counted::Blocked | Counted::Injection)) {
@@ -495,7 +527,7 @@ impl Guard {
                     Counted::Checked => s.checked += 1,
                     Counted::Asked => s.asked += 1,
                     Counted::Blocked => s.blocked += 1,
-                    Counted::Injection => s.injections += 1,
+                    Counted::Injection | Counted::InjectionHint => s.injections += 1,
                 }
             }
             if ev.action == "guard.check" {
@@ -540,7 +572,7 @@ impl Guard {
             ("yellow", "An AI tool is waiting for your answer.".to_string())
         } else if let Some(why) = is("yellow") {
             ("yellow", why)
-        } else if let Some(kind) = self.problems.lock().unwrap().first().copied() {
+        } else if let Some(kind) = record_fails(&app.audit.write_health()).then_some("record").or_else(|| self.problems.lock().unwrap().first().copied()) {
             problem = Some(kind);
             ("yellow", problem_text(kind).to_string())
         } else if let Some(p) = &paused {
@@ -758,6 +790,18 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_that_does_not_reach_the_disk_is_a_problem_of_the_light() {
+        let app = crate::approvals::testutil::app("g-record");
+        let fine = app.audit.write_health();
+        assert!(!record_fails(&fine));
+        assert!(record_fails(&warden_core::audit::WriteHealth { ok: false, pending: 3, failing_since: Some("2026-12-20T10:00:00Z".into()), ..fine.clone() }));
+        assert!(record_fails(&warden_core::audit::WriteHealth { ok: false, dropped: 1, ..fine.clone() }));
+        // Damage found at the start is said by the check of the record itself.
+        assert!(!record_fails(&warden_core::audit::WriteHealth { ok: false, startup_problem: Some("x".into()), ..fine }));
+        assert!(stays("record") && problem_text("record").starts_with("AgentWarden cannot write its activity record"));
+    }
 
     #[test]
     fn a_pause_ends_on_time_even_when_the_clock_was_wrong() {

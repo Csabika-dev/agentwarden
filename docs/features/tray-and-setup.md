@@ -31,7 +31,9 @@ Click the icon to open AgentWarden. Right-click it for the menu:
   nothing, and in an emergency a second is too long. Ending asks first ("What lockdown refuses is
   allowed again right away. Sandboxes stay paused"). Pausing is not offered
   during lockdown, because AgentWarden refuses it then.
-- **Start with Windows**: off until you turn it on.
+- **Start with Windows**: Setup turns it on at the first install and says so, because while AgentWarden is off
+  nothing your AI tools do is checked. Turn it off here; an update of AgentWarden keeps your choice, and
+  the uninstall removes it.
 - **Quit AgentWarden**: asks first. AgentWarden stops, so it no longer checks your AI tools until you start it again.
 
 The tray shows a **Windows notification** when something is blocked, when hidden instructions are found in

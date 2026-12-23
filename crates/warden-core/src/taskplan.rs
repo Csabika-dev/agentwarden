@@ -18,6 +18,8 @@
 //!   that is too small costs a question; one that is too big would cost a check.
 //!
 //! No I/O here, so the daemon and its tests decide the same way.
+pub mod installs;
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -252,10 +254,10 @@ const KIND_NEEDS: &[(&str, &[&str])] = &[
 const NEED_WORDS: &[(&str, &[&str])] = &[
     ("changes_files", &["writ*", "edit*", "chang*", "updat*", "add*", "creat*", "make", "modif*", "replac*", "insert*", "generat*", "save", "rewrit*", "convert*", "build*"]),
     ("changes_files_elsewhere", &["desktop", "documents folder", "my documents", "downloads folder", "home folder", "other folder*", "another folder", "other project*", "another project", "outside the project", "outside this project"]),
-    ("deletes_files", &["delet*", "eras*", "wipe*", "clean up", "cleanup", "get rid of", "rm", "purge*", "prune*", "remove the files", "remove files", "remove the folder", "remove folders", "remove old files"]),
-    ("installs_packages", &["install*", "upgrad*", "dependenc*", "set up", "setup", "npm i", "pip"]),
+    ("deletes_files", &["delet*", "eras*", "wipe*", "clean up", "cleanup", "get rid of", "rm", "purge*", "prune*", "remove the files", "remove files", "remove the folder", "remove folders", "remove old", "remove the old", "remove unused", "remove the unused", "remove the dead", "dead code", "unused files"]),
+    ("installs_packages", &["install*", "upgrad*", "dependenc*", "set up", "setup", "npm i", "pip", "running on my machine", "running locally", "get it running", "get this running", "build is broken"]),
     ("visits_websites", &["look up", "look it up", "search the web", "search online", "online", "internet", "browse*", "the web", "google", "download*", "fetch*", "visit*"]),
-    ("sends_data", &["publish*", "upload*", "deploy*", "push*", "send", "sends", "share it", "share the", "submit*", "post it", "post the", "go live", "put it online", "put online"]),
+    ("sends_data", &["publish*", "upload*", "deploy*", "push*", "send", "sends", "share it", "share the", "submit*", "post it", "post the", "go live", "put it online", "put online", "pr", "prs", "pull request*", "merge request*", "for review", "to github", "ship it", "ship this"]),
     ("uses_connected_services", &["email*", "e-mail*", "mail", "gmail", "outlook", "calendar*", "slack", "jira", "notion", "linear", "database*", "pull request*", "github issue*", "ticket*", "connected service*"]),
 ];
 
@@ -393,7 +395,20 @@ const THING: &[&str] = &["the", "a", "an", "this", "that", "these", "those", "my
 /// How a message that goes on with the task already planned starts ("also upload it").
 const FOLLOW_UP: &[&str] = &[
     "also", "and also", "please also", "you can also", "you may also", "you can", "you may", "yes", "yeah", "yep", "ok", "okay", "sure", "fine", "go ahead",
+    "go for it", "sounds good", "please do",
 ];
+
+/// How a person lets the AI do what it has just proposed, without naming it ("ok do that").
+const APPROVES: &[&str] = &["ok", "okay", "yes", "yeah", "yep", "sure", "go ahead", "go for it", "sounds good", "do it", "do that", "please do"];
+/// Words that make such a message something else ("ok, thanks", "ok I see", "yes, but wait").
+const NO_APPROVAL: &[&str] = &["thanks", "thank", "thx", "see", "got", "understood", "but", "wait", "stop", "later"];
+
+/// Whether a message is a bare approval: it is short, starts like one, says "not" nowhere and
+/// asks nothing.
+fn approves(text: &str) -> bool {
+    let ws = words(&readable(text.trim()));
+    ws.len() <= 10 && APPROVES.iter().any(|p| starts(&ws, p)) && !ws.iter().any(|w| w == "?" || NOT.contains(&w.as_str()) || NO_APPROVAL.contains(&w.as_str()))
+}
 
 /// Whether a pattern occurs at the start of a word list.
 fn starts(ws: &[String], pattern: &str) -> bool {
@@ -524,17 +539,24 @@ pub enum Next {
 /// The plan after a message from the person, given the plan the session has (None: its
 /// first request). A message that names no kind of work, or that starts the way a follow-up
 /// does ("also", "yes", "you can also"), goes on with the task: what it names is added to
-/// the plan and nothing is taken away. Any other request starts a new plan.
+/// the plan, with what that kind of work needs ("yes, please fix it" after a question), and
+/// nothing is taken away. A bare approval after a question ("ok do that") adds editing the
+/// project's files, which are saved first, and nothing else. Any other request starts a new plan.
 pub fn next(prev: Option<&TaskPlan>, text: &str) -> Next {
-    let Some(r) = read(text) else { return Next::Keep };
-    let Some(prev) = prev else { return Next::New(r.plan) };
-    if r.plan.kind != OTHER && !r.follows {
-        return Next::New(r.plan);
-    }
+    let read = read(text);
+    let Some(prev) = prev else { return read.map_or(Next::Keep, |r| Next::New(r.plan)) };
     let mut p = prev.clone();
     let mut changed = false;
-    for n in &r.named {
-        changed |= p.widen(n);
+    if let Some(r) = read {
+        if r.plan.kind != OTHER && !r.follows {
+            return Next::New(r.plan);
+        }
+        for n in if r.plan.kind == OTHER { &r.named } else { &r.plan.needs } {
+            changed |= p.widen(n);
+        }
+    }
+    if matches!(prev.kind.as_str(), "question" | "research") && approves(text) {
+        changed |= p.widen(EDITS);
     }
     if !changed {
         return Next::Keep;
@@ -694,6 +716,16 @@ mod tests {
         assert!(plan("Send the report to the paste site").allows(Category::Upload));
         assert!(plan("Copy the logo to my desktop").allows(Category::OutsideProject));
         assert!(plan("Email the summary to Anna").allows(Category::McpAction));
+        // Asking for a pull request asks for the push that comes before it.
+        for t in ["Great. Commit everything on a new branch and open a PR.", "Commit and make a pull request", "Push it to GitHub", "Get this ready for review"] {
+            assert!(plan(t).allows(Category::Upload) && !plan(t).allows(Category::Delete), "{t:?}");
+        }
+        assert!(!plan("Fix the shipping costs in the cart").allows(Category::Upload));
+        assert!(plan("Refactor the payment module into smaller files and remove the dead code.").allows(Category::Delete));
+        assert!(!plan("Port the old code to TypeScript").allows(Category::Delete));
+        for t in ["Get this project running on my machine.", "The build is broken since this morning, get it green again."] {
+            assert!(plan(t).allows(Category::Install) && !plan(t).allows(Category::Delete) && !plan(t).allows(Category::Upload), "{t:?}");
+        }
         // A long request nobody's list knows: the smallest useful plan.
         let o = plan("Please take care of the thing we talked about yesterday afternoon");
         assert_eq!(o.kind, OTHER);
@@ -744,6 +776,15 @@ mod tests {
         // Nothing negated or asked about is added.
         assert_eq!(next(Some(&q), "Also, don't delete anything"), Next::Keep);
         assert_eq!(next(Some(&q), "ok, but why does it delete files?"), Next::Keep);
+        // After a question, the answer that lets the AI do what it proposed lets it edit.
+        for (say, installs) in [("ok do that", false), ("yes, please fix it", false), ("sounds good, make the change", false), ("yes", false), ("go ahead and implement option 1", true)] {
+            let Next::Extend(p) = next(Some(&q), say) else { panic!("{say:?}") };
+            assert!(p.writes() && !p.allows(Category::Delete) && !p.allows(Category::Upload) && p.allows(Category::Install) == installs, "{say:?}: {p:?}");
+            assert!(p.source == Source::You && p.kind == "question");
+        }
+        for say in ["ok, thanks", "ok I see", "okay got it", "yes I know, the loop over all orders in the cart is what makes it slow", "ok, but don't change anything", "yes, but wait", "ok, what else is slow?", "thanks", "no"] {
+            assert_eq!(next(Some(&q), say), Next::Keep, "{say:?}");
+        }
         // A new request with a kind of work is a new task; the first message always is.
         assert!(matches!(next(Some(&site), "Publish it to npm"), Next::New(p) if p.kind == "publish"));
         assert!(matches!(next(None, "Please take care of the thing we talked about yesterday afternoon"), Next::New(p) if p.kind == OTHER));

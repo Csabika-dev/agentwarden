@@ -128,44 +128,44 @@ pub fn rule_title(rule: &str) -> &'static str {
 pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
     match rule {
         "suspicious_command" => (
-            "Commands like this are commonly used by malware to download and run hidden code, gain extra privileges, persist after a reboot or destroy backups. A normal coding agent rarely needs them.",
-            "Look at the command in the event log. If you did not ask the agent to do this, pause or terminate the sandbox.",
+            "Malware often uses commands like this to download and run hidden code, gain more rights, stay after a restart or destroy backups. A coding agent rarely needs them.",
+            "If you did not ask for this, stop the agent.",
         ),
         "sensitive_file" | "sensitive_file_in_command" => (
-            "Files like this usually hold passwords, keys, tokens or browser logins. If they leave your machine someone could take over your accounts.",
-            "Check whether the agent's task needed this file. If not, pause the sandbox, review its network activity and consider rotating the affected keys.",
+            "Files like this usually hold passwords, keys or browser logins. Whoever gets them can take over your accounts.",
+            "If the task did not need this file, stop the agent. The incident report shows whether the sandbox had access to it.",
         ),
         "network_probing" => (
             "The agent repeatedly tried to reach places the network policy does not allow. That can be harmless trial and error, but it is also what probing for a way out of the sandbox looks like.",
-            "Review the blocked destinations. Only allow ones you recognise and that the task needs.",
+            "Look at the blocked sites on the Network tab. Allow only ones you know and that the task needs.",
         ),
         "process_storm" => (
             "Starting a very large number of programs in a few seconds can be a runaway script or an attempt to overwhelm the machine.",
-            "If the agent's work does not explain it, pause the sandbox.",
+            "If the agent's work does not explain it, pause the agent.",
         ),
         "mass_deletion" => (
             "Deleting many files in a few seconds can destroy work, and it is a common step in sabotage.",
-            "Pause the sandbox and check the workspace. Restore from a snapshot if files were lost.",
+            "Pause the agent and look at the Changes tab. You can undo the changes there.",
         ),
         "ransomware_like" => (
             "Rewriting and renaming many files very quickly is the typical pattern of ransomware encrypting data.",
-            "Terminate the sandbox now and restore the workspace from a snapshot.",
+            "Stop the agent now, then undo the changes on the Changes tab.",
         ),
         "large_upload" => (
-            "A lot of data was sent out of the sandbox. If that data included your files or secrets, it has now left your machine.",
-            "Check where the data went and whether the task required an upload. If not, disconnect the sandbox's network.",
+            "A lot of data was sent out of the sandbox. If that data included your files or keys, it has left this computer.",
+            "Look on the Network tab where the data went. If the task needed no upload, cut the network.",
         ),
         "suspicious_domain" => (
-            "This site is often used to drop stolen data anonymously or to open hidden tunnels into a machine.",
-            "Unless you asked for this, block the domain and pause the sandbox.",
+            "This site is often used to pass on stolen data without a name, or to open a hidden way into a computer.",
+            "If you did not ask for this, stop the agent.",
         ),
         "secrets_in_prompt" => (
-            "The agent tried to send passwords, keys or tokens to the AI service. AgentWarden removed them, but the agent had access to them.",
-            "Find out where the agent read these secrets from and consider rotating them.",
+            "The agent tried to send passwords or keys to the AI service. AgentWarden removed them, but the agent had them.",
+            "Find out where the agent read them, and replace them.",
         ),
         "gateway_auth_failed" => (
             "Something inside the sandbox called the AI gateway with a wrong token. The agent's own token is set up automatically, so this may be another program trying to use your AI account.",
-            "Check which process made the call. Pause the sandbox if you cannot explain it.",
+            "Check which program made the call. Pause the agent if you cannot explain it.",
         ),
         "policy_limit" => (
             "The sandbox hit a resource limit (memory, processes or spending), so Windows or AgentWarden refused the request.",
@@ -173,7 +173,7 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
         ),
         "sandbox_escape_attempt" => (
             "A program was denied access after the agent reached for files outside its workspace. That is what an attempt to break out of the sandbox looks like.",
-            "Pause the sandbox and review which paths the agent tried to reach.",
+            "If you did not ask for this, stop the agent. Its files and programs are on the Files and Processes tabs.",
         ),
         "mcp_injection" => (
             "A tool the agent uses returned text (or describes itself with text) that looks like instructions aimed at the AI, for example to ignore its task, read your keys or send data somewhere. If the agent follows them, it works for whoever wrote that text. AgentWarden marked the text as untrusted for the agent, but it cannot guarantee that the agent ignores it.",
@@ -189,11 +189,11 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
         ),
         "ai_review_failed" => (
             "The periodic AI review is the only check for risky behaviour that no rule covers, and it could not assess this sandbox's recent activity. Content in the events (which the agent controls) can cause this.",
-            "Review the sandbox's recent events yourself. Pause it if you cannot explain what it did.",
+            "Look through the Activity tab yourself. Pause the agent if you cannot explain what it did.",
         ),
         _ => (
-            "The analyzer flagged behaviour that does not look like ordinary agent work.",
-            "Review the related events and pause the sandbox if you cannot explain them.",
+            "This does not look like ordinary agent work.",
+            "Look at the evidence, and pause the agent if you cannot explain it.",
         ),
     }
 }

@@ -10,9 +10,9 @@ const { h, icon, card } = AW;
 
 document.head.append(h('style', {}, `
 .rl-list { list-style: none; margin: 0; padding: 0; }
-.rl-list > li { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.rl-list > li { max-width: none; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .rl-list > li > div { flex: 1 1 240px; min-width: 0; }
-.rl-path { font: 12.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+.rl-path { font: 13px/1.4 var(--mono); overflow-wrap: anywhere; }
 .rl-new { font-size: 13px; overflow-wrap: anywhere; }
 `));
 
@@ -29,13 +29,13 @@ function listCard(d, name, button, note) {
     h('ul', { class: 'rl-list' }, items.map((x, i) => h('li', { key: 'rl-' + (x.n || x.root + '/' + x.path) },
       h('div', {},
         h('div', { class: 'rl-path' }, plain(name(x))),
-        x.leads_to ? h('div', { class: 'muted', style: 'font-size:12.5px' }, `Its folder is a link. The file is ${plain(x.leads_to)}.`) : null,
+        x.leads_to ? h('div', { class: 'muted', style: 'font-size:13px' }, `Its folder is a link. The file is ${plain(x.leads_to)}.`) : null,
         h('div', { class: 'rl-new' }, plain(x.detail)),
         h('div', { class: 'muted', style: 'font-size:13px' }, `This file ${plain(x.which)}.`),
-        x.why_not && !x.restored ? h('div', { class: 'faint', style: 'font-size:12.5px' }, `Cannot be put back: ${plain(x.why_not)}.`) : null),
+        x.why_not && !x.restored ? h('div', { class: 'muted', style: 'font-size:13px' }, `Cannot be put back: ${plain(x.why_not)}.`) : null),
       button(x, i)))),
     d.more ? h('p', { class: 'muted', style: 'font-size:13px;margin:10px 0 0' }, `And up to ${Number(d.more).toLocaleString()} more such files, in the list of changes.`) : null,
-    h('p', { class: 'faint', style: 'font-size:12px;margin:12px 0 0' }, note));
+    h('p', { class: 'muted', style: 'font-size:13px;margin:12px 0 0' }, note));
 }
 
 AW.runlater = {

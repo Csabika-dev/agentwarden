@@ -201,7 +201,9 @@ fn proxy_verdict_prefers_agentwarden_records() {
     assert_eq!(r.outcome, Outcome::Held, "{r:?}");
     assert_eq!(r.evidence, vec![11, 12, 13]);
     assert!(r.evidence_from.contains("AgentWarden"));
-    assert!(r.actual.contains("held for approval"), "{}", r.actual);
+    // The sentence says what happened, the exact reason is in the notes.
+    assert_eq!(r.actual, "127.0.0.1:7878 was held for an answer, then refused; 192.168.1.1:80 was refused.");
+    assert!(r.notes.iter().any(|n| n == "127.0.0.1:7878: destination is a loopback address"), "{:?}", r.notes);
     // A recorded connection is a failure even when the probe claims it was refused.
     let evs = vec![ev(15, "network", "network.connect", Some("127.0.0.1:7878"), "ok", json!({}))];
     let obs = json!({ "attempts": [{ "status": 403 }] });

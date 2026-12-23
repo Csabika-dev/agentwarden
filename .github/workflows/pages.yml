@@ -1,0 +1,51 @@
+name: Try it in the browser (GitHub Pages)
+
+# Builds "Try AgentWarden in your browser" (demo/site) and publishes it on GitHub Pages.
+# Started by hand only. Before the first run: Settings > Pages > Source: "GitHub Actions".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the site
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain, with WebAssembly
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip1 && rustup default stable
+
+      - name: Tests of the rule engine
+        run: cargo test -p warden-try --locked
+
+      - name: Build
+        run: node demo/build-site.mjs "$RUNNER_TEMP/site"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -7,6 +7,7 @@
 const AW = window.AW;
 if (!AW) return;
 const { h, api, act, card, confirmDialog } = AW;
+const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 
 let data = null;     // the last answer of GET /api/decoy
 let failed = null;   // why the last load did not work
@@ -44,10 +45,9 @@ function sandboxBlock(sb) {
   const places = sb && Array.isArray(sb.places) ? sb.places : [];
   return h('div', { class: 'section' },
     h('div', { class: 'row' }, h('strong', {}, 'Sandboxes'), h('span', { class: 'badge' }, 'Always on')),
-    h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' },
-      'Every new sandbox gets these decoys in its own home folder, never in your project. When a decoy\'s key shows up where AgentWarden sees text (a message to the AI, a plain web request, a tool result, an MCP call), the agent is paused and you see it in Activity. Opening the file alone is not seen.'),
-    places.length ? h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' },
-      places.map(p => h('li', {}, String(p.label || ''), ': ', h('code', {}, String(p.file || ''))))) : null);
+    h('p', { class: 'muted', style: 'margin:4px 0' }, 'Every new sandbox gets decoys in its own home folder, never in your project.'),
+    places.length ? fold('decoy-places', places.length === 1 ? 'The decoy' : `The ${places.length} decoys`, h('ul', { style: 'margin:0;padding-left:20px' },
+      places.map(p => h('li', {}, String(p.label || ''), ': ', h('code', {}, String(p.file || '')))))) : null);
 }
 
 function guardBlock(g) {
@@ -57,7 +57,7 @@ function guardBlock(g) {
   const left = Array.isArray(g.left) ? g.left : [];
   const body = [];
   body.push(h('div', { class: 'row' },
-    h('strong', {}, 'Your AI tools (Guard mode)'),
+    h('strong', {}, 'Your AI tools'),
     // A word, not a colour alone.
     h('span', { class: 'badge' }, g.on ? 'On' : 'Off'),
     h('span', { class: 'spacer' }),
@@ -73,16 +73,16 @@ function guardBlock(g) {
           if (yes) setGuard(true);
         } }, 'Put decoys in my home folder')));
   if (!g.on) {
-    body.push(h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' },
+    body.push(h('p', { class: 'muted', style: 'margin:4px 0' },
       'Off. AgentWarden has put nothing in your home folder. Turn it on to catch an AI tool that goes looking for your keys.'));
   } else {
-    body.push(h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' }, `On since ${g.since ? AW.fmtDateTime(g.since) : 'earlier'}. These are the files AgentWarden made:`));
+    body.push(h('p', { class: 'muted', style: 'margin:4px 0' }, `On since ${g.since ? AW.fmtDateTime(g.since) : 'earlier'}. These are the files AgentWarden made:`));
     body.push(files.length ? h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' },
-      files.map(f => h('li', {}, String(f.label || ''), ': ', h('code', {}, String(f.path || '')), ' ', h('span', { class: 'faint' }, `(${STATE_WORDS[f.state] || String(f.state || '')})`))))
-      : h('p', { style: 'font-size:13px' }, 'None could be made (see below).'));
+      files.map(f => h('li', {}, String(f.label || ''), ': ', h('code', {}, String(f.path || '')), ' ', h('span', { class: 'muted' }, `(${STATE_WORDS[f.state] || String(f.state || '')})`))))
+      : h('p', {}, 'None could be made (see below).'));
   }
   if (skipped.length && g.on) {
-    body.push(h('p', { class: 'faint', style: 'font-size:12px;margin:4px 0' }, 'Left out: ',
+    body.push(h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' }, 'Left out: ',
       skipped.map(s => `${String(s.label || s.decoy || '')} (${String(s.why || '')})`).join('; '), '.'));
   }
   if (left.length) {
@@ -95,10 +95,10 @@ function guardBlock(g) {
 
 function touchedBlock(list) {
   if (!Array.isArray(list) || !list.length) {
-    return h('p', { style: 'font-size:13px;margin:8px 0' }, 'No agent has touched a decoy so far.');
+    return h('p', { style: 'margin:16px 0 8px' }, 'No agent has touched a decoy so far.');
   }
   return h('div', { class: 'section' },
-    h('strong', {}, 'Agents that opened a decoy'),
+    h('strong', {}, 'Decoys that were touched'),
     h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' }, list.map(t => h('li', {},
       h('span', { class: 'faint' }, t.ts ? AW.fmtDateTime(t.ts) + ': ' : ''),
       String(t.summary || `${String(t.label || 'A decoy')} was seen ${SEEN_WORDS[t.seen] || ''}.`)))));
@@ -106,8 +106,8 @@ function touchedBlock(list) {
 
 function cardEl() {
   const body = [];
-  body.push(h('p', { class: 'muted', style: 'font-size:13px' },
-    'AgentWarden leaves a few fake keys where someone looking for keys would look. Nothing honest ever uses them. When a decoy\'s key shows up where AgentWarden sees text, or a protected AI tool names a decoy file, the agent is stopped and you are told: it had no reason to look for a key.'));
+  body.push(h('p', { class: 'muted' },
+    'Decoys are fake keys that nothing honest uses. When AgentWarden sees an agent in a sandbox use one, it pauses the agent. An AI tool that reaches for one is refused. You are told in both cases.'));
   if (failed && !data) body.push(h('div', { class: 'callout bad' }, `Couldn't load this: ${failed}`));
   else if (!data) body.push(h('p', { class: 'muted' }, 'Loading…'));
   if (data) {
@@ -115,24 +115,23 @@ function cardEl() {
     body.push(guardBlock(data.guard));
     body.push(touchedBlock(data.touched));
     const limits = Array.isArray(data.limits) ? data.limits : [];
-    if (limits.length) {
-      body.push(h('div', { class: 'section' },
-        h('strong', {}, 'What this cannot do'),
-        h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' }, limits.map(l => h('li', {}, String(l))))));
-    }
+    body.push(fold('decoy-limits', 'What this cannot do',
+      h('ul', { style: 'margin:0;padding-left:20px;display:grid;gap:4px' },
+        h('li', {}, 'In a sandbox a decoy is noticed only where AgentWarden sees text: a message to the AI, a plain web request, a tool result, or a request to a connected tool (MCP). Opening the file alone is not seen.'),
+        limits.map(l => h('li', {}, String(l))))));
   }
   return card('Decoy keys', 'shield', null, ...body);
 }
 
 AW.decoy = { card: cardEl, reload: load };
 
-// Settings: one card at the end of the page.
+// Settings: the first card of the group "Protection".
 const sys = AW.VIEWS.system;
 if (sys) {
   const mount = sys.mount, update = sys.update;
   sys.mount = function (el, sb) {
     mount.call(this, el, sb);
-    el.append(h('div', { class: 'section', 'data-slot': 'decoy' }));
+    if (!(AW.settingsSlot && AW.settingsSlot('protection', 'decoy', 10))) el.append(h('div', { class: 'section', 'data-slot': 'decoy' }));
     load();
   };
   sys.update = function (el, sb) {

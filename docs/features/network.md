@@ -25,17 +25,18 @@ Open **Connections** in the sidebar.
   number it refused, and under the site's name why it last refused.
 - **An AI tool's card** has two lists:
   - *Connections seen*: address, port, the program that connected (the tool itself or a program it
-    started, such as `git.exe` or `curl.exe`) and how often. When the address stands out, a note
-    under the address says why. When nothing had answered the connection request yet, it says "a try
-    only" instead of calling it a connection.
+    started, such as `git.exe` or `curl.exe`) and how often. The first eight are shown, and always
+    every address that stands out, with a note that says why; **Show all** lists the rest. When
+    nothing had answered the connection request yet, it says "a try only" instead of calling it a
+    connection.
   - *Sites it named before acting*: the sites the tool named in a web call or in a command. This is
     the only point where AgentWarden can step in for such a tool, and the list shows which sites
     it flagged before the tool acted, and how often (*Flagged before it acted*). That count is
     not how often you were asked: Guard mode's rules decide what happens next, and a pause,
     lockdown, the second opinion or an earlier yes can decide without a question.
-- The box at the top says whether AgentWarden is watching, how often it looks, when it last looked,
+- The first lines say whether AgentWarden is watching, how often it looks, when it last looked,
   and how many other open connections come from programs that are not under a known AI tool (those
-  are counted, never listed). It turns into a warning and says why when something is wrong: part of
+  are counted, never listed). They turn into a warning and say why when something is wrong: part of
   the connection list could not be read, the watcher has not come back from a look, the list could
   not be saved, or Guard mode's settings could not be read.
 

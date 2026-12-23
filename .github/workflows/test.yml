@@ -1,0 +1,166 @@
+# The steps of one test run, used by ci.yml (Windows and Linux) and macos.yml.
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The GitHub runner to use
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: build and test
+    runs-on: ${{ inputs.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Linux packages (OpenSSL for reqwest's native-tls)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      # Ubuntu 23.10+ refuses unprivileged user namespaces through AppArmor unless a
+      # profile allows them. A user installs the one-time fix AgentWarden prints; the CI
+      # machine switches the restriction off. The sandbox's end-to-end test must then run
+      # (AGENTWARDEN_CI_REQUIRE_SANDBOX makes it fail instead of skipping).
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces || true
+          uname -a
+
+      # A systemd user manager for the runner user, so sandboxes get their own cgroup
+      # (freeze, kill, limits). Lingering starts user@<uid>.service without a login.
+      - name: systemd user manager
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR=/run/user/$uid systemd-run --user --scope --quiet -p Delegate=yes -- cat /proc/self/cgroup || echo "no systemd user scope: the cgroup test path will report degraded"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: cargo build
+        run: cargo build --workspace --all-targets
+
+      # The whole log is kept in test.log; the summary step below adds up every
+      # "test result" line, so each job shows how many tests passed, failed and were ignored.
+      - name: cargo test
+        shell: bash
+        env:
+          AGENTWARDEN_CI_REQUIRE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: |
+          set -o pipefail
+          # macOS: the sandbox's end-to-end tests run in their own step below, one at a time.
+          skip=()
+          if [ "$RUNNER_OS" = "macOS" ]; then skip=(-- --skip macos::tests::); fi
+          # --no-fail-fast: every package's tests run even when an earlier one fails, so one
+          # run shows every failure on every system.
+          cargo test --workspace --no-fail-fast "${skip[@]}" 2>&1 | tee test.log
+
+      # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
+      # failure is easy to read in the log. It runs even when a test above failed.
+      - name: Linux sandbox end to end
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        env:
+          AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
+        run: |
+          set -o pipefail
+          cargo test -p warden-platform --test linux_sandbox -- --nocapture --test-threads=1 2>&1 | tee e2e.log
+
+      # What Seatbelt takes on this Mac, before the end-to-end tests: a minimal profile, and
+      # the start-up check's own profile (printed) with variants of it (macos::tests::seatbelt_report).
+      # Never fails the build; it is there to read when the tests below fail.
+      - name: macOS Seatbelt report
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          sw_vers; uname -m
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true; echo "minimal profile: exit $?"
+          /usr/bin/sandbox-exec -p '(version 1)(deny default)(allow process-fork)(allow process-exec)(allow file-read* file-map-executable)(allow sysctl-read)' /usr/bin/true; echo "deny default + read everything: exit $?"
+          cargo test -p warden-platform --lib macos::tests::seatbelt_report -- --nocapture --exact
+
+      # The macOS sandbox's end-to-end tests (crates/warden-platform/src/macos/tests.rs: real
+      # Seatbelt sandboxes in temporary folders) on their own, one at a time and with their
+      # output, as docs/features/macos.md asks. The Keychain test stays off: it would write
+      # to the runner's login Keychain (WARDEN_TEST_KEYCHAIN=1 turns it on). It runs even
+      # when a test above failed.
+      - name: macOS sandbox end to end
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          sw_vers
+          cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1 2>&1 | tee e2e.log
+
+      # When they failed: what Seatbelt refused (the system log names each refused operation
+      # and path), and the crash reports of programs the system stopped while loading.
+      - name: macOS sandbox refusals
+        if: ${{ failure() && runner.os == 'macOS' }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          log show --last 30m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' 2>/dev/null | tail -n 150
+          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 5
+          f=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 1)
+          [ -n "$f" ] && head -c 4000 "$f"
+          true
+
+      # setup.sh, first with stand-ins for cargo and the programs (every refusal and repair),
+      # then for real: built, installed into a temporary home, run twice and removed again.
+      # /bin/bash on macOS is the old 3.2 that a user there has.
+      - name: setup.sh with stand-ins
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: node tests/setup-unix-check.mjs /bin/bash
+
+      # Only a report for now: it had not been run on this script when the step was written.
+      - name: shellcheck of setup.sh (report)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        continue-on-error: true
+        run: shellcheck --severity=warning setup.sh tests/setup-unix-real.sh && echo "nothing to report"
+
+      - name: setup.sh for real (install, second run, uninstall)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: /bin/bash tests/setup-unix-real.sh "$RUNNER_TEMP/aw setup" 7912
+
+      - name: Test summary
+        if: always()
+        shell: bash
+        run: |
+          for f in test.log e2e.log; do
+            [ -f "$f" ] || continue
+            line=$(grep -E '^test result:' "$f" | awk '{p+=$4; f+=$6; i+=$8} END {printf "%d passed, %d failed, %d ignored", p, f, i}')
+            failed=$(grep -E '^test .* FAILED$|^    [a-z_:]+$' "$f" | sed -n '1,40p' || true)
+            echo "${{ inputs.os }} $f: $line"
+            {
+              echo "### ${{ inputs.os }}: $f"
+              echo ""
+              echo "$line"
+              if [ -n "$failed" ]; then echo ""; echo '```'; echo "$failed"; echo '```'; fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          done

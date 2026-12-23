@@ -477,6 +477,7 @@ async function main() {
   caption('One click: protect Claude Code');
   await click('Protect', { exact: true, block: 'nearest' });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && !document.querySelector("#dlg").innerText.includes("Working out")', 'the Protect dialog');
+  await click('Show every line', { within: '#dlg' });
   caption('It shows every line it will add');
   await sleep(700);
   // Let the lines be read: scroll the list of changes slowly.
@@ -622,9 +623,9 @@ async function main() {
   caption('One click: every protected tool may only read');
   // Straight to the "In an emergency" card (a jump, not a scroll past the cards above it).
   await sleep(300);
-  await dash.js(`(${byText('section', 'Lockdown: stop everything')})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
+  await dash.js(`(${byText('section', 'Lockdown: stop new actions')})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
   await sleep(500);
-  await click('Lockdown: stop everything', { block: 'nearest' });
+  await click('Lockdown: stop new actions', { block: 'nearest' });
   mark('dead');
   await waitText('Lockdown is on');
   mark('live');

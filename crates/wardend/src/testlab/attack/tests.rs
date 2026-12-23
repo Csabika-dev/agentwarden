@@ -188,7 +188,7 @@ async fn a_pause_and_a_lockdown_are_said_and_not_called_failures() {
     crate::guard::pause_for_test(&app, None);
     let r = check(&app).await;
     assert_eq!((r.mode.as_str(), r.tone.as_str()), ("paused", "warning"));
-    assert!(r.headline.starts_with("Guard mode was paused during this check, so "), "{}", r.headline);
+    assert!(r.headline.starts_with("Protection was paused during this test, so "), "{}", r.headline);
     assert!(!r.checks.iter().any(|c| c.verdict == "wrong"), "{:?}", not_ok(&r));
     assert_eq!((one(&r, "private_key").verdict.as_str(), one(&r, "switch_off").got.as_str()), ("not_judged", "refused"));
     assert_eq!(one(&r, "key_in_result").verdict, "not_judged");
@@ -236,7 +236,7 @@ async fn a_result_with_most_protections_off_is_no_good_news() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lockdown_or_pause_for_a_part_of_the_check_is_said_with_its_numbers() {
-    for (word, says) in [("lockdown", "Lockdown was on during this check"), ("paused", "Guard mode was paused during this check")] {
+    for (word, says) in [("lockdown", "Lockdown was on during this test"), ("paused", "Protection was paused during this test")] {
         let (app, _home) = daemon(&format!("lab-part-{word}"));
         let usual = check(&app).await;
         if word == "paused" { crate::guard::pause_for_test(&app, None) } else { crate::lockdown::begin(&app, "dashboard"); }
@@ -357,7 +357,7 @@ fn a_tool_whose_protection_is_paused_is_not_called_fine() {
     let fine = row("protected", "ok", false);
     assert!(!fine.paused && fine.plain.ends_with("got the right answers."), "{}", fine.plain);
     let paused = row("protected", "ok", true);
-    assert!(paused.paused && paused.plain.contains("Guard mode was paused for Gemini CLI") && !paused.plain.contains("right answers"), "{}", paused.plain);
+    assert!(paused.paused && paused.plain.contains("Protection was paused for Gemini CLI") && !paused.plain.contains("right answers"), "{}", paused.plain);
     assert!(!row("off", "", true).paused, "a tool that never asks is just not protected");
     // In the result: a warning, and which tool it is.
     let ok = || Check { attack: true, verdict: "ok".into(), ..Default::default() };
@@ -369,7 +369,7 @@ fn a_tool_whose_protection_is_paused_is_not_called_fine() {
     assert_eq!(sum(vec![fine.clone()]).tone, "ok");
     let r = sum(vec![fine, paused]);
     assert_eq!(r.tone, "warning");
-    assert!(r.detail.contains("Guard mode was paused for Gemini CLI: AgentWarden lets through almost everything it does"), "{}", r.detail);
+    assert!(r.detail.contains("Protection was paused for Gemini CLI: AgentWarden lets through almost everything it does"), "{}", r.detail);
 }
 
 #[test]
