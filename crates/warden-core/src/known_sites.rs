@@ -60,10 +60,9 @@ pub const KNOWN_SITES: &[&str] = &[
 const CLAUDE: &str = "Anthropic (Claude's own service)";
 /// Addresses a maker publishes as its own and fixed: the network, and how many bits of it count.
 ///
-/// Claude Code and the Claude app look their names up past Windows, so nothing is remembered
-/// for the connections they make most. The address itself says whose it is, and no DNS server
-/// can fake that. No other maker of the known AI tools has such a page: their services are
-/// behind the shared addresses of Cloudflare, Google or Amazon.
+/// Windows had no name for the connections that Claude Code and the Claude app make most, asked
+/// every two seconds for twelve minutes on 2026-12-23: they seem to look names up themselves.
+/// Here the address itself says whose it is, and no DNS server can change that.
 ///
 /// From https://platform.claude.com/docs/en/api/ip-addresses, "Inbound IP addresses" (what a
 /// computer connects to), read on 2026-12-23. The page's larger ranges are for the other
