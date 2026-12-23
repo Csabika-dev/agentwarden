@@ -337,7 +337,7 @@ function alarmOf(d) {
   return text && reason(d).includes(text) ? d.alarm : null;
 }
 /** The service names these last, so nothing else is up. */
-const PAUSED = /^Guard mode is paused\b/, REPAIR = / needs attention\.$/;
+const PAUSED = /^(?:Guard mode|Protection) is paused\b/, REPAIR = / needs attention\.$/;
 
 // The words of the menu of the icon next to the clock (crates/warden-tray).
 const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
@@ -355,6 +355,7 @@ const GAPS = {
   record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
   hook_file: { title: 'Protection is not complete', restart: true },
   failed: { title: 'Protection is not complete', restart: true },
+  notes: { title: 'Some changes may not be undone', folder: true },
   settings: { title: 'The standard rules are in use' },
   sessions: { title: 'Some earlier sessions are missing' },
 };
@@ -578,7 +579,7 @@ function todayLine(d) {
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
   // Undo stands next to an event that changed files, not next to every one.
   const undo = s && undoOf(s).left > 0 && !['blocked', 'danger'].includes(last.tone) && CHANGES_FILES.test(last.summary);
-  const said = last ? nearby(last.summary).replace(/ Nothing risky was found\.$/, '') : '';
+  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '') : '';
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
@@ -834,7 +835,7 @@ function actionRow(a, warned) {
   const target = short(a.target, 300), harmful = a.kind === 'injection';
   let said = short(nearby(a.summary || a.target || a.tool), 500);
   // The check before a read cannot know what the file says: the warning came afterwards.
-  if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?Nothing risky was found\.$/, ' Reading it was allowed; see the warning.');
+  if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?(?:Nothing risky was found|Allowed: nothing risky found)\.$/, ' Reading it was allowed; see the warning.');
   const why = (a.findings || []).map(f => clean(f.what)).filter(w => w && !said.toLowerCase().includes(w.toLowerCase()));
   const who = decided(a, said);
   return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
