@@ -9,6 +9,7 @@
 //
 // Then:
 //   node tests/e2e-agents.mjs claude  --port 7891 --data DIR --claude PATH\claude.exe --project DIR [--answer allow|deny] [--mock-log FILE]
+//      [--offered]  (the program is the one that the service found and the dashboard offers; it has to be the one of --claude)
 //   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
 //   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
 //   node tests/e2e-agents.mjs links   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
@@ -91,9 +92,16 @@ async function claudeScenario(withKey) {
   const answer = opt('--answer', 'allow');
   const mockLog = opt('--mock-log', '');
   const mockBefore = mockLog && fs.existsSync(mockLog) ? fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).length : 0;
+  let agent = { kind: 'claude-code', command: claude };
+  if (flag('--offered')) {
+    const found = (await api('GET', '/api/agents/detect')).find(a => a.id === 'claude-code');
+    const same = p => { try { return fs.realpathSync(p) === fs.realpathSync(claude); } catch { return false; } };
+    check(found && found.launchable && found.launch && same(found.launch.command), 'the service found Claude Code, and the dashboard can offer it for a sandbox', found ? `${found.path}: ${found.note}` : 'nothing found');
+    if (found && found.launch) agent = found.launch;
+  }
   const sb = await api('POST', '/api/sandboxes', {
     name: `e2e claude-code ${answer}${withKey ? '' : ' (no key)'}`,
-    agent: { kind: 'claude-code', command: claude, task: 'Say hello by running the command echo hello.', project },
+    agent: { ...agent, task: 'Say hello by running the command echo hello.', project },
     grants: [{ path: project, access: 'write' }],
   });
   console.log(`created sandbox ${sb.id} (${sb.identity.sid})`);

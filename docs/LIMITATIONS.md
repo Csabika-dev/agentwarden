@@ -48,7 +48,15 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 
 ### Linux and macOS
 
-- Connected tools (MCP), the attack stories, the icon next to the clock and automatic updates are Windows only.
+- Connected tools (MCP), the attack stories, the icon next to the clock, the window to choose a folder and automatic updates are
+  Windows only.
+- **AgentWarden does not start when you log in until you run `./setup.sh --autostart`.** On Windows the first setup turns that on.
+  While it is not running, nothing your AI tools do is checked. After a crash it starts again by itself only with that switched on.
+- Only a question that waits is announced with a notification. A blocked step or hidden instructions are seen in the dashboard; on
+  Windows the icon announces them too.
+- For a sandbox AgentWarden finds Claude Code by itself, and no other agent: type the command of another one. When Claude Code
+  removes an old version after an update, a sandbox made with that version cannot start any more: make a new one.
+- The Connections page has no site names from what the computer looked up, as it has on Windows.
 - Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
   place of the AI.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on

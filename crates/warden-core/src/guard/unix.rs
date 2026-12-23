@@ -44,6 +44,15 @@ impl System {
         }
     }
 
+    /// The one of three that belongs to this system.
+    pub fn pick<T>(self, windows: T, mac: T, linux: T) -> T {
+        match self {
+            System::Windows => windows,
+            System::Mac => mac,
+            System::Linux => linux,
+        }
+    }
+
     /// A text in this system's words: "every user's files on this Mac" for "… on this PC".
     /// (A computer with Linux is "this PC", as on AgentWarden's pages.)
     pub fn words(self, text: &str) -> Cow<'_, str> {

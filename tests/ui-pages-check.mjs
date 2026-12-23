@@ -1632,6 +1632,47 @@ try {
     await view(1280, false);
   }
 
+  // ------------------------------------------------------------ 3j. the words of the system
+  // On Linux and macOS no page sends a person to something that only Windows has, or explains
+  // itself with it. These are the service's own answers and the pages' own sentences; the test's
+  // files and commands have none of these words. ("Works on Windows only" is a sentence that fits.)
+  if (sandbox && !win) {
+    console.log('\n== 3j. the words of the system ==');
+    const ONLY_WINDOWS = /\bRegistry\b|HKCU|taskkill|powershell|[a-z0-9_-]\.(exe|ps1|cmd|bat)\b|\b[A-Z]:\\|%[A-Z]+%|Windows (blocks|encrypts|enforces|account|administrator)|(start|starts) with Windows|Start menu|next to the clock|installed by Setup|antivirus/i;
+    const tabs = await js('AW.TABS.map(t => t[0])'), pages = ['protection', 'guardcheck', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'];
+    const seen = async () => { // folded parts, examples in empty fields and tooltips too
+      await js('document.querySelectorAll("#content details, #dlg details").forEach(d => { d.open = true; })');
+      await sleep(400);
+      return await js('(document.querySelector("#dlg").open ? document.querySelector("#dlg") : document.body).innerText') + '\n' + await js('[...document.querySelectorAll("[placeholder], [title]")].map(e => e.placeholder || e.title).join("\\n")');
+    };
+    const bad = [], sizes = [];
+    const read = async where => { const t = await seen(), m = ONLY_WINDOWS.exec(t); sizes.push(t.length); if (m) bad.push(`${where}: "${t.slice(Math.max(0, m.index - 60), m.index + 60).replace(/\s+/g, ' ')}"`); return t; };
+    await view(1280, false);
+    for (const p of [...pages, ...tabs]) {
+      await js(pages.includes(p) ? `AW.goPage('${p}')` : `AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('${p}')`);
+      await sleep(900);
+      const t = await read(p);
+      if (p === 'system') {
+        check(/does not update itself on this system yet\. Get the new download, or the new source code with git, and run its setup\.sh/.test(t), 'Settings: how to update AgentWarden here');
+        check(/AgentWarden looks for Claude Code only/.test(t), 'Settings: which agent AgentWarden looks for here');
+      }
+      if (p === 'mcp') check(/Connected tools work on Windows only in this build/.test(t), 'Connected tools: the page says that they do not work here');
+    }
+    // The rules, with their examples: on Protection behind a button.
+    await goTo('protection');
+    await js('[...document.querySelectorAll("#content button")].find(b => b.textContent.trim() === "Adjust the rules")?.click()');
+    await until('!!document.querySelector("#gd-paths")', 'the rules');
+    const rules = await read('the rules');
+    check(rules.includes('~/.ssh/id_rsa') && rules.includes('pkill wardend') && rules.includes('programs that start when you log in'), 'the rules: the examples are from this system');
+    // The first step of the wizard: a folder is typed here, because the window for it is Windows' own.
+    await js('void AW.openProtect()');
+    await until('document.querySelector("#dlg").open', 'the wizard');
+    await read('the wizard');
+    await key('Escape'); await sleep(200);
+    check(pages.length + tabs.length > 20 && Math.min(...sizes) > 200 && !bad.length, `no word that only fits Windows on ${sizes.length} pages ${bad.slice(0, 6).join(' | ')}`);
+    await reload();
+  }
+
   // ------------------------------------------------------------ 4. lockdown
   console.log('\n== 4. lockdown ==');
   // A change made after "Undo everything", so there is something to put back during lockdown
