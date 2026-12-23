@@ -262,7 +262,7 @@ function scenario(name) {
     case 'memory': {
       const s = everyday(session('m9n8j7e6ct', 'claude-code', 'docs-site', 'Write the changelog', 20, 1));
       s.tainted = true; s.tainted_by = ['memory'];
-      s.memory = { hit: { id: 'mem1', label: 'docs-site', plain: 'On 19 December, hidden instructions for the AI were found in docs-site, in the file README.md.', cleared: false } };
+      s.memory = { hit: { id: 'mem1', label: 'docs-site', plain: 'On Dec 19, hidden instructions for the AI were found in docs-site, in the file README.md.', cleared: false } };
       sessions = [s]; Object.assign(st.today, { checked: 48 });
       more.memory = { entries: [{ id: 'mem1', kind: 'project', effect: 'taint', state: 'active', label: 'docs-site' }], tainted_this_week: 1 };
       break;
