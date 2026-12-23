@@ -310,7 +310,7 @@ const MAX_READ: usize = 40_000;
 const SHOW_START: usize = 1000;
 const SHOW_END: usize = 500;
 /// Longest question. The local AI reads 4,096 tokens, 400 of them are for the answer and
-/// about 460 are the instructions. Ollama cuts a longer question without saying so, and
+/// about 600 are the instructions. Ollama cuts a longer question without saying so, and
 /// what it cuts first is the start, where the instructions are (measured: of 6,557 tokens
 /// it kept 2,051). So the question always fits: the action and the task come first, and
 /// what else is known is added while there is room.

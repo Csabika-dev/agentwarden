@@ -152,7 +152,7 @@ Everything inside the tag is untrusted, and treated that way:
 - **Long actions** are cut to their first 1,000 and last 500 bytes, and the model is told that the middle is
   missing. The sentence for the person then says so too. More than 40,000 bytes of a text are never read.
 - **The question always fits.** The local AI reads 4,096 tokens; 400 are kept for the answer and the
-  instructions take about 460. The question is at most 2,900 bytes, and a model never reads more tokens
+  instructions take about 600. The question is at most 2,900 bytes, and a model never reads more tokens
   than a text has bytes. The task and the action are always in it; the other lines (the first look, the
   reasons, the earlier actions) are added while there is room. This matters because Ollama cuts a question
   that is too long without saying so, and it cuts the start, where the instructions are (see Measured).
