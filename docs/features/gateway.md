@@ -43,6 +43,9 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   - leaves out the notes that follow a removed secret within the same answer, because the provider
     would refuse them (`thinking_left_out` in `api.request` says how many).
 - **Only what looks like a secret is changed, and never a name.**
+  - Secrets are looked for in the texts of the conversation, of the system prompt and of the tools,
+    not in the settings of a request (for example `metadata` or `stop_sequences`) and not in the
+    names of fields. Your AI key is taken out wherever it stands.
   - A key that starts with `sk-` counts only where a word begins, so `task-` with a long number
     behind it stays.
   - After `password=` or `pwd=`, a value that is no password stays: `None`, a placeholder such as
