@@ -19,7 +19,8 @@
 #   --remove-data        with --uninstall: also delete AgentWarden's files in the data folder
 #   --force              with --uninstall: go on even if an AI tool could not be cleaned up
 #   --autostart          start AgentWarden when you log in (systemd user service, desktop
-#                        autostart entry or, on macOS, a LaunchAgent)
+#                        autostart entry or, on macOS, a LaunchAgent); again when Node.js or an
+#                        AI tool has moved to another folder
 #   --no-autostart       no longer start it when you log in
 #   --open               start the installed AgentWarden if needed and open the dashboard
 #   --stop               stop the installed AgentWarden
