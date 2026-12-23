@@ -9,7 +9,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, icon, card, openDialog, fmtDateTime, fmtAgo } = AW;
+const { h, api, icon, card, openDialog, when, fmtAt, fmtWas } = AW;
 
 document.head.append(h('style', {}, `
 .tr-badge { gap: 5px; font-variant-numeric: tabular-nums; }
@@ -102,7 +102,7 @@ function nameOf(t) {
   const s = t.kind === 'session' ? S.sessions.get(t.id) : null, tool = String(t.name || t.id);
   return s ? `${s.tool_name || tool.replace(/ session$/, '')}${s.cwd ? ' in ' + AW.base(String(s.cwd).replace(/[\\/]+$/, '')) : ''}` : tool;
 }
-const started = t => { const s = t.kind === 'session' ? S.sessions.get(t.id) : null; return s && s.started ? `Started ${fmtDateTime(s.started)}` : ''; };
+const started = t => { const s = t.kind === 'session' ? S.sessions.get(t.id) : null; return s && s.started ? ['Started ', when(s.started, fmtAt)] : null; };
 
 /** Small mark for lists: the level's icon, the number and the level in words. Null when there is nothing to say. */
 function badge(kind, id) {
@@ -120,7 +120,7 @@ function reasonLines(reasons, withRecords) {
     withRecords && Array.isArray(r.evidence) && r.evidence.length ? h('details', {},
       h('summary', {}, r.evidence.length === 1 ? 'Show the entry' : `Show the ${r.evidence.length} newest entries`),
       h('ul', { class: 'tr-records' }, r.evidence.map(ev => h('li', {},
-        ev.ts ? [h('span', { class: 'faint' }, fmtDateTime(ev.ts) + ' \u00b7 '), h('span', { class: AW.toneClass(ev) }, String(ev.summary || '')), h('span', { class: 'faint' }, ` (entry #${ev.seq})`)]
+        ev.ts ? [h('span', { class: 'faint' }, when(ev.ts), ' \u00b7 '), h('span', { class: AW.toneClass(ev) }, String(ev.summary || '')), h('span', { class: 'faint' }, ` (entry #${ev.seq})`)]
           : h('span', { class: 'muted' }, `Entry #${ev.seq} is older than what the dashboard keeps ready. It is still in the activity record: export it on the Activity page to read it.`))))) : null)));
 }
 
@@ -128,7 +128,7 @@ function facts(t) {
   const n = Number(t.sample) || 0;
   return h('p', { class: 'hint', style: 'margin:8px 0 0' },
     `Based on ${n.toLocaleString()} checked action${n === 1 ? '' : 's'}.`,
-    t.changed ? [' Level changed ', h('span', { title: fmtDateTime(t.changed) }, fmtAgo(t.changed)), '.'] : null);
+    t.changed ? [' Level changed ', when(t.changed, fmtWas), '.'] : null);
 }
 
 /** "Why this score": every reason with the records behind it. */
@@ -185,7 +185,7 @@ function list() {
   }
   const row = t => h('div', { class: 'tr-row', key: key(t.kind, t.id), title: t.kind === 'session' ? `Session ${t.id}` : null },
     h('div', {}, h('div', { class: 'tr-name' }, nameOf(t), badge(t.kind, t.id)),
-      h('div', { class: 'hint' }, [String(t.summary || ''), t.kind === 'mcp' ? `In the sandbox ${t.sandbox_name || t.sandbox || ''}.` : started(t)].filter(Boolean).join(' '))),
+      h('div', { class: 'hint' }, t.summary ? t.summary + ' ' : null, t.kind === 'mcp' ? `In the sandbox ${t.sandbox_name || t.sandbox || ''}.` : started(t))),
     blank(t) ? null : whyButton(t.kind, t.id));
   return h('div', { class: 'stack', style: 'gap:16px' }, KINDS.map(([kind, title]) => {
     const rows = S.list.filter(t => t.kind === kind), quiet = rows.filter(blank), told = rows.filter(t => !blank(t));

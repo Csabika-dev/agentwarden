@@ -76,7 +76,7 @@ function guardBlock(g) {
     body.push(h('p', { class: 'muted', style: 'margin:4px 0' },
       'Off. AgentWarden has put nothing in your home folder. Turn it on to catch an AI tool that goes looking for your keys.'));
   } else {
-    body.push(h('p', { class: 'muted', style: 'margin:4px 0' }, `On since ${g.since ? AW.fmtDateTime(g.since) : 'earlier'}. These are the files AgentWarden made:`));
+    body.push(h('p', { class: 'muted', style: 'margin:4px 0' }, 'On since ', g.since ? AW.when(g.since) : 'earlier', '. These are the files AgentWarden made:'));
     body.push(files.length ? h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' },
       files.map(f => h('li', {}, String(f.label || ''), ': ', h('code', {}, String(f.path || '')), ' ', h('span', { class: 'muted' }, `(${STATE_WORDS[f.state] || String(f.state || '')})`))))
       : h('p', {}, 'None could be made (see below).'));
@@ -100,7 +100,7 @@ function touchedBlock(list) {
   return h('div', { class: 'section' },
     h('strong', {}, 'Decoys that were touched'),
     h('ul', { style: 'margin:4px 0;padding-left:20px;font-size:13px' }, list.map(t => h('li', {},
-      h('span', { class: 'faint' }, t.ts ? AW.fmtDateTime(t.ts) + ': ' : ''),
+      h('span', { class: 'faint' }, t.ts ? [AW.when(t.ts), ': '] : null),
       String(t.summary || `${String(t.label || 'A decoy')} was seen ${SEEN_WORDS[t.seen] || ''}.`)))));
 }
 

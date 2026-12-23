@@ -21,7 +21,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { S, $, h, api, toast, icon, slot, slotDiv, openDialog, confirmDialog, chipEditor, fmtAgo, fmtBytes, fmtDateTime, fmtTime, base } = AW;
+const { S, $, h, api, toast, icon, slot, slotDiv, openDialog, confirmDialog, chipEditor, when, fmtAgo, fmtAt, fmtBytes, fmtDateTime, fmtSeconds, fmtFull, fmtWas, base } = AW;
 
 const PAGE = 'protection';
 const SESSIONS_SHOWN = 3, FILES_SHOWN = 50;
@@ -34,12 +34,14 @@ const listed = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} a
 // under it, 12 for badges.
 document.head.append(h('style', {}, `
 .gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
-.gd > * { min-width: 0; }
+.gd > *, .gd-col > * { min-width: 0; }
+/* The overview has its parts in two groups, which show only where there is room beside each other: see the end. */
+.gd-col { display: contents; }
 .gd [data-slot]:empty { display: none; }
 .gd h1 { font-size: 20px; line-height: 28px; }
 .gd h2, .gd h3 { font-size: 15px; line-height: 22px; }
 .gd h1:focus-visible, .gd h2:focus-visible, .gd h3:focus-visible, .gd li:focus-visible, .awi-tool:focus-visible { box-shadow: none; outline: 2px solid var(--accent-strong); outline-offset: 4px; }
-.gd p { max-width: 92ch; overflow-wrap: anywhere; }
+.gd p { max-width: var(--line); overflow-wrap: anywhere; }
 .gd .card { padding: 16px 20px; }
 .gd .card-head { margin-bottom: 8px; }
 .gd .card-head h2, .gd .card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; }
@@ -70,7 +72,7 @@ document.head.append(h('style', {}, `
 .gd-list > li:first-child { border-top: 0; padding-top: 0; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
 .gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
-.gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
+.gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: var(--line); }
 .gd-task { max-width: min(100%, 52ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
@@ -109,6 +111,7 @@ document.head.append(h('style', {}, `
 .gd-act:first-child { border-top: 0; }
 .gd-act time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .gd-act .gd-said { overflow-wrap: anywhere; }
+.gd-times { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* What a file or a website told the AI. */
 .gd-quote { margin-top: 8px; font-size: 13px; }
 .gd-quote pre { margin: 4px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font: 13px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
@@ -118,7 +121,7 @@ document.head.append(h('style', {}, `
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
 .gd-back svg.i { transform: rotate(180deg); } /* not the Undo arrow: going back undoes nothing */
 /* Nothing but the light is true once the page has lost its connection for good. */
-.gd-cut > [data-slot]:not([data-slot="gd-light"]), .gd-cut > .gd-set { display: none; }
+.gd-cut [data-slot]:not([data-slot="gd-light"]), .gd-cut .gd-set { display: none; }
 /* The question of a protected AI tool, in the bar above every page: index.html has its look. The bar
    scrolls, so a ring outside the question would be cut off. */
 .approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
@@ -147,6 +150,14 @@ document.head.append(h('style', {}, `
   .gd .seg { display: flex; } .gd .seg label { flex: 1 1 auto; text-align: center; } .gd .seg span { padding: 10px 12px; }
   .gd .kv { grid-template-columns: minmax(0,1fr); gap: 2px; }
   .gd .kv dd { margin-bottom: 8px; }
+}
+/* On a wide screen: what happens now on the left, what is set up once on the right. The order for the
+   keyboard and for screen readers is the one of a single column. */
+@media (min-width: 1600px) {
+  .content.page:has(> .gd-home:not(.gd-cut)) { max-width: 1400px; }
+  .gd-home:not(.gd-cut) { max-width: none; display: grid; grid-template-columns: minmax(0,1fr) 420px; gap: 16px 20px; align-items: start; }
+  .gd-home:not(.gd-cut) > h1 { grid-column: 1 / -1; }
+  .gd-home:not(.gd-cut) > .gd-col { display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
 }
 /* What fingers press follows the window. */
 @media (max-width: 820px) {
@@ -302,14 +313,6 @@ function nearby(text) {
   }
   return t;
 }
-/** "15:20", or "tomorrow at 09:10" / a full date when it is not today. */
-function clock(ts) {
-  const d = new Date(ts);
-  if (isNaN(d)) return 'later';
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(/\s/g, '\u00a0'); // "PM" stays with its time
-  const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return x.toDateString(); };
-  return d.toDateString() === day(0) ? time : d.toDateString() === day(1) ? `tomorrow at ${time}` : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
 function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
@@ -323,6 +326,9 @@ const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
 /** The AI tools on this PC that are not protected and could be. */
 const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.tools.data || []).filter(t => t.status === 'off' && AW.integrations.canProtect(t)) : []);
+
+/** Is there no AI tool on this PC at all? */
+const noTools = () => !!G.tools.data && !G.tools.data.some(t => t.installed);
 
 /** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
 const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
@@ -383,7 +389,7 @@ function light() {
   }
   if (lockedDown()) {
     const since = AW.lockdown.since && AW.lockdown.since();
-    return { tone: 'red', icon: 'lock', title: since ? `Lockdown is on since ${clock(since)}` : 'Lockdown is on', text: AW.lockdown.meaning() };
+    return { tone: 'red', icon: 'lock', title: since ? `Lockdown is on since ${fmtDateTime(since)}` : 'Lockdown is on', at: since, text: AW.lockdown.meaning() };
   }
   if (G.state.missing) return { ...off, title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
@@ -392,14 +398,16 @@ function light() {
   const why = reason(d), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
     const who = d.paused.tool ? toolName(d.paused.tool) : '';
-    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
+    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${fmtDateTime(d.paused.until)}`, at: d.paused.until,
       text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
       more: gap ? `${gap.title}. ${gap.text}` : PAUSED.test(why) ? '' : why };
   }
   if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'Something was blocked, or a warning was found. See below.' };
   if (d.light === 'yellow') {
     const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
-    if (Number(d.pending) > 0) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
+    // The answers stand next to the question, in the bar above the page. A sandbox's questions wait there too, which the service does not count here.
+    const asked = Number(d.pending), up = Math.max(asked, S.approvals.length);
+    if (asked > 0) return say('Something is waiting for you', `${up > asked ? `${up} questions are waiting for your answer.` : why || 'A question is open.'} ${up === 1 ? 'It is' : 'They are'} at the top of this page.`);
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
@@ -413,8 +421,8 @@ function light() {
   // Whether anything can be protected here is known only once the tools are: no advice before.
   if (!G.tools.data && !G.tools.error && !G.tools.missing) return { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
   if (windowsOnly()) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
-  const found = protectable(), none = G.tools.data && !G.tools.data.some(t => t.installed);
-  return { ...off, title: 'Nothing is protected yet',
+  const found = protectable(), none = noTools();
+  return { ...off, title: 'Nothing is protected yet', more: none ? 'You can still see what it does: it can try harmless pretend attacks on itself.' : '',
     text: found.length ? `AgentWarden can check what ${found.length < 4 ? listed(found.map(t => toolName(t.id))) : 'your AI tools'} ${found.length === 1 ? 'does' : 'do'} on this PC, and ask you before something risky happens.`
       : none ? 'AgentWarden did not find an AI tool it can protect on this PC. When you install one, such as Claude Code or Codex, it shows up here.'
       : 'Choose the AI tools you use. AgentWarden then checks what they do and asks you before something risky happens.' };
@@ -435,7 +443,7 @@ async function resume() {
 async function pause() {
   const ids = protectedIds();
   const choice = { minutes: 15, tool: '' };
-  const end = m => clock(Date.now() + m * 60000);
+  const end = m => fmtDateTime(Date.now() + m * 60000);
   const label = () => `Pause until ${end(choice.minutes)}`;
   const ok = await openDialog(close => {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
@@ -509,15 +517,6 @@ function focusFirst(root) {
   const el = root && root.querySelector('button, input, select, a[href], summary');
   if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
 }
-/** To the waiting question as a whole, never to one of its answers: a key held a moment too long
- *  would give that answer. */
-function goToQuestion() {
-  const el = $('#approvals [data-aid]');
-  if (!el) return;
-  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
-  el.focus({ preventScroll: true });
-  el.scrollIntoView({ block: 'nearest' });
-}
 /** Moves the focus to the heading of a part of the page that may have nothing to click. */
 function goTo(root) {
   const el = root && (root.querySelector('h2, h3') || root.firstElementChild);
@@ -527,21 +526,23 @@ function goTo(root) {
   el.scrollIntoView({ block: 'start' });
 }
 const runSandbox = () => AW.openNewSandbox();
+// [attack lab] a page of its own (ui-attacklab.js). Nothing starts by itself there.
+const openLab = () => AW.attacklab.open();
 
 // ------------------------------------------------------------------ overview: the light
-/** `lead`: nothing below asks for a decision, so the light's own button is the green one. */
-function lightButtons(l, lead) {
+const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: ('btn ' + cls).trim(), 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
+/** At most two, what helps first comes first. Open questions have their answers in the bar above this
+ *  page: no button leads there. `lead`: nothing below asks for a decision, so the first is the green one. */
+function lightButtons(lead) {
   const d = G.state.data || {};
-  const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: ('btn ' + cls).trim(), 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
   // Without the service no button can work.
   if (S.unauth || S.online === false) return [];
   // During lockdown the light shows lockdown, not what "Mark as seen" would clear, and pausing
   // or resuming is refused.
   if (lockedDown()) return [btn('unlock', '', 'unlock', 'End lockdown', AW.lockdown.end)];
   if (!G.state.data) return G.state.error && !G.state.missing ? [btn('retry', '', 'refresh', 'Try again', loadAll)] : [];
-  const out = [], first = () => (lead && !out.length && !d.paused ? 'btn-primary' : '');
-  const asked = S.approvals.length, alarm = alarmOf(d);
-  if (asked) out.push(btn('answer', first(), 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, goToQuestion));
+  const out = [], first = () => (lead && !out.length && !d.paused && !S.approvals.length ? 'btn-primary' : '');
+  const alarm = alarmOf(d);
   // Hidden instructions have their own row below, which opens them.
   const inList = alarm && alarm.kind === 'injection' && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
   if (alarm && alarm.session && !inList) out.push(btn('happened', first(), 'eye', 'See what happened', () => openSession(alarm.session, 'actions')));
@@ -551,15 +552,21 @@ function lightButtons(l, lead) {
   // What was stopped or missed while AgentWarden was off belongs to no session.
   if (seen && (alarm ? !alarm.session : (gapOf(d) || {}).activity)) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
   if (seen) out.push(btn('seen', first(), 'check', d.light === 'red' ? 'Mark as seen' : 'Got it', markSeen));
-  if (d.paused) out.push(btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume));
-  else if (protectedIds().length) out.push(btn('pause', 'btn-ghost', 'pause', 'Pause protection', pause));
-  else if (!out.length) {
-    const found = protectable();
-    if (found.length) out.push(btn('protect', 'btn-primary gd-big', 'shield', found.length === 1 ? `Protect ${toolName(found[0].id)}` : `Protect ${found.length} AI tools`, () => AW.integrations.protect(found)));
-    else if (G.tools.data && !G.tools.data.some(t => t.installed) && AW.integrations && AW.integrations.refresh) out.push(btn('look', '', 'refresh', 'Check again', () => { AW.integrations.refresh(); load(G.tools).then(redraw); }));
-  }
-  return out;
+  // Turning it back on goes before marking something as seen: that can be done afterwards.
+  if (d.paused) return [...out.slice(0, 1), btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume)];
+  if (protectedIds().length) return out.length < 2 ? [...out, pauseButton('btn-ghost')] : out; // else see pauseRow
+  const found = protectable();
+  if (out.length) return out;
+  if (found.length) return [btn('protect', 'btn-primary gd-big', 'shield', found.length === 1 ? `Protect ${toolName(found[0].id)}` : `Protect ${found.length} AI tools`, () => AW.integrations.protect(found))];
+  // Nothing to protect here, but something to see.
+  if (noTools() && !windowsOnly()) return [btn('lab', 'btn-primary gd-big', 'shield', 'Try pretend attacks', openLab),
+    AW.integrations && AW.integrations.refresh ? btn('look', 'btn-ghost', 'refresh', 'Check again', () => { AW.integrations.refresh(); load(G.tools).then(redraw); }) : null].filter(Boolean);
+  return [];
 }
+const pauseButton = cls => btn('pause', cls, 'pause', 'Pause protection', pause);
+/** While the light has two other buttons, pausing has its row with the settings: it can always be reached. */
+const pauseRow = () => h('div', { class: 'gd-row' }, h('div', { class: 'gd-row-top' },
+  h('div', {}, h('h2', {}, 'Pause'), h('div', { class: 'gd-sub' }, 'For a while nothing is stopped or asked. Protection turns itself back on.')), pauseButton('')));
 
 // The service's words for an action that changes files (warden-core/src/hz_guard.rs).
 const CHANGES_FILES = /\bwanted to (delete|change a file|run a command: .*\b(rm|rmdir|rd|del|erase|unlink|mv|move|Remove-Item|Move-Item)\b)/i;
@@ -583,17 +590,17 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, `(${fmtAgo(last.ts)})`)),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, '(', when(last.ts, fmtAgo), ')')),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
-function lightCard(lead) {
+function lightCard(buttons) {
   const l = light(), d = G.state.data, locked = lockedDown() && !S.unauth && S.online !== false;
   return h('section', { class: 'card', 'aria-label': 'Protection status' },
     h('div', { class: 'gd-top' },
       h('div', { class: 'gd-light ' + l.tone }, icon(l.icon)),
-      h('div', { role: 'status' }, h('h2', { id: 'gd-said', tabindex: '-1' }, l.title), h('p', {}, l.text), l.more ? h('p', { class: 'gd-strong' }, l.more) : null),
-      h('div', { class: 'gd-actions' }, lightButtons(l, lead))),
+      h('div', { role: 'status' }, h('h2', { id: 'gd-said', tabindex: '-1', title: l.at ? fmtFull(l.at) : null }, l.title), h('p', {}, l.text), l.more ? h('p', { class: 'gd-strong' }, l.more) : null),
+      h('div', { class: 'gd-actions' }, buttons)),
     locked && AW.lockdown.more ? AW.lockdown.more() : null,
     todayLine(d),
     d && G.state.error && S.online !== false && !S.unauth ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, `This may be out of date: ${G.state.error}`) : null);
@@ -678,7 +685,7 @@ const sessionName = s => `${toolName(s.tool, s.tool_name)}${folderName(s) ? ` in
 const sessionUrl = (key, rest) => `/api/guard/sessions/${encodeURIComponent(key)}${rest || ''}`;
 const isLive = s => !s.ended && Date.now() - new Date(s.last_seen) < 120000;
 /** "Active now", "Finished 3 min ago" when the AI tool said that it is done, or when it was last seen. */
-const whenSeen = s => (isLive(s) ? 'Active now' : s.ended ? `Finished ${fmtAgo(typeof s.ended === 'boolean' ? s.last_seen : s.ended)}` : fmtAgo(s.last_seen));
+const whenSeen = s => (isLive(s) ? 'Active now' : s.ended ? `Finished ${fmtWas(typeof s.ended === 'boolean' ? s.last_seen : s.ended)}` : fmtAgo(s.last_seen));
 /** How many changes a session made and how many can still be undone. Older services only count them all. */
 const undoOf = s => { const all = Number(s.changes) || 0; return { all, left: Number.isFinite(s.undoable) ? s.undoable : all }; };
 /** What stands out about a session, as badges, and the rest in words. */
@@ -734,7 +741,7 @@ function sessionsCard() {
     list.length ? h('ul', { class: 'gd-list gd-rows' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
         h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
-        h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
+        h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtFull(s.last_seen) }, whenSeen(s)), counts(s)),
         // What the task may do matters while the AI tool works on it.
         !i && !s.ended && AW.plan ? AW.plan.line(s) : null),
       h('div', { class: 'gd-actions' }, undoLink(s),
@@ -806,6 +813,8 @@ const excerpts = a => joined((a.kind === 'injection' && Array.isArray(a.signals)
 const quote = list => (list.length ? h('div', { class: 'gd-quote' }, 'What it says to the AI:', list.map(x => h('pre', { tabindex: '0' }, x))) : null);
 
 const mattered = a => a.kind === 'injection' || (a.rule && a.rule !== 'allow') || (a.findings || []).length > 0 || ['danger', 'warning', 'blocked'].includes(a.tone);
+/** May it share a row with others like it? Never when it mattered or a person decided. */
+const ordinary = a => !mattered(a) && !['you', 'user'].includes(a.decided_by);
 /** Who or what decided, in plain words (`decided_by` of the record), or null when the sentence
  *  above already says it. */
 function decided(a, said) {
@@ -830,20 +839,22 @@ function decided(a, said) {
     default: return null; // 'tool': the AI tool asked, which the sentence says
   }
 }
-/** `warned`: the places whose text held orders for the AI, in this session. */
-function actionRow(a, warned) {
-  const target = short(a.target, 300), harmful = a.kind === 'injection';
+/** r: one action, or several that repeat, the newest first. `warned`: the places whose text held orders for the AI, in this session. */
+function actionRow(r, warned) {
+  const a = r[0], target = short(a.target, 300), harmful = a.kind === 'injection';
   let said = short(nearby(a.summary || a.target || a.tool), 500);
   // The check before a read cannot know what the file says: the warning came afterwards.
   if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?(?:Nothing risky was found|Allowed: nothing risky found)\.$/, ' Reading it was allowed; see the warning.');
   const why = (a.findings || []).map(f => clean(f.what)).filter(w => w && !said.toLowerCase().includes(w.toLowerCase()));
   const who = decided(a, said);
-  return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
-    h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
+  const key = `a-${r[r.length - 1].ts}${a.kind}${target}`; // of the oldest: new ones join at the other end
+  return h('li', { class: 'gd-act', key },
+    when(a.ts),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
       target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, pathText(nearby(target))) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
       who ? h('div', { class: 'gd-sub' }, who) : null,
+      r.length > 1 ? AW.fold(key, AW.howOften(r).filter(Boolean).join(', '), h('ul', { class: 'gd-times' }, r.map(x => h('li', {}, when(x.ts, fmtSeconds))))) : null,
       quote(excerpts(a))),
     harmful ? h('span', { class: 'badge res-blocked' }, 'Warning')
       : a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
@@ -858,7 +869,7 @@ function actionsCard(o) {
     h('div', { class: 'card-head' }, h('h2', { id: 'gd-acts', tabindex: '-1' }, icon('activity'), 'What it did')),
     list.length ? h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Which actions to show', style: 'margin-bottom:8px' },
       choose(false, `What mattered (${key.length})`), choose(true, `Everything (${list.length})`)) : null,
-    rows.length ? h('ul', { class: 'gd-acts' }, rows.map(a => actionRow(a, warned))) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
+    rows.length ? h('ul', { class: 'gd-acts' }, AW.joinRepeats(rows, { joins: ordinary, cut: list.length >= 200 && list[list.length - 1] }).map(r => actionRow(r, warned))) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
     list.length >= 200 ? h('p', { class: 'gd-after' }, 'The last 200 actions are shown.') : null);
 }
 
@@ -929,12 +940,12 @@ function fileRow(o, f, cwd) {
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
-      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
+      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, when(last.ts, fmtAgo),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
       !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
     h('div', { class: 'gd-actions' }, undoButton(o, target, 'gd-fu-' + first.n)),
     open ? h('ul', { class: 'gd-versions' }, f.map(c => h('li', { key: 'v-' + c.n },
-      h('span', {}, `${opOf(c).name} at ${fmtTime(c.ts)}`, !c.can_restore && !c.restored && c.why_not ? h('span', { class: 'muted' }, `: ${clean(c.why_not)}`) : null),
+      h('span', {}, opOf(c).name + ' ', when(c.ts, fmtAt), !c.can_restore && !c.restored && c.why_not ? h('span', { class: 'muted' }, `: ${clean(c.why_not)}`) : null),
       undoButton(o, c, 'gd-vu-' + c.n)))) : null);
 }
 function skippedNote(o) {
@@ -1008,7 +1019,7 @@ function sessionHead(o) {
         AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
         s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, pathText(s.cwd))) : null,
-        dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
+        dt('Time', [h('span', { title: fmtFull(s.last_seen) }, isLive(s) ? 'Active now' : whenSeen(s)), ', started ', when(s.started, fmtAt)]),
         dt('In short', h('div', { class: 'gd-meta', style: 'margin:0' }, counts(s)), marks(s).some(Boolean) ? h('div', { class: 'row', style: 'margin-top:4px' }, marks(s)) : null))) : null,
   ];
 }
@@ -1132,13 +1143,13 @@ function drawAdjust(box) {
   box.replaceChildren(form);
 }
 
-function honestNote() {
+/** `lab`: the light has no button to the pretend attacks. */
+function honestNote(lab) {
   return h('div', { class: 'gd-note' },
     h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + (windowsOnly() ? 'the system itself' : 'Windows') + ' sets the limits.'),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: runSandbox }, 'Run in a sandbox'),
-      // [attack lab] the card is on the Test lab page
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: () => AW.goTab('testlab') }, 'Test your protection')));
+      lab ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: openLab }, 'Test your protection') : null));
 }
 
 // ------------------------------------------------------------------ the page
@@ -1152,16 +1163,16 @@ const view = {
       return;
     }
     toolsEl = null;
-    el.append(h('div', { class: 'gd page' },
+    el.append(h('div', { class: 'gd gd-home page' },
       h('h1', { id: 'gd-h', tabindex: '-1', class: 'same-name' }, 'Protection'),
-      slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-sessions'), slotDiv('gd-tools'),
+      h('div', { class: 'gd-col' }, slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-sessions')),
       // What is rarely touched, one row each.
-      h('section', { class: 'card gd-set', 'aria-label': 'Settings and emergency' },
+      h('div', { class: 'gd-col' }, slotDiv('gd-tools'), h('section', { class: 'card gd-set', 'aria-label': 'Settings and emergency' },
         h('div', { class: 'gd-row', 'data-rules': '' },
           h('div', { class: 'gd-row-top' }, h('div', {}, h('h2', { id: 'gd-care' }, 'How careful should AgentWarden be?'), slotDiv('gd-level')), slotDiv('gd-profiles')),
           h('div', { class: 'gd-more-body', id: 'gd-more-rules', 'data-adjust': '', hidden: true })),
-        slotDiv('gd-localai'), slotDiv('gd-lock')),
-      slotDiv('gd-note')));
+        slotDiv('gd-localai'), slotDiv('gd-pause'), slotDiv('gd-lock')),
+      slotDiv('gd-note'))));
     loadAll().then(schedule);
   },
   update(el) {
@@ -1179,7 +1190,8 @@ const view = {
     }
     const root = el.querySelector('.gd'), rows = G.state.missing ? [] : decisions(), on = protectedIds().length > 0;
     root.classList.toggle('gd-cut', !!S.unauth);
-    slot(el, 'gd-light', lightCard(!rows.length));
+    const buttons = lightButtons(!rows.length), offers = key => buttons.some(b => b.dataset.fkey === 'gd-' + key);
+    slot(el, 'gd-light', lightCard(buttons));
     slot(el, 'gd-todo', decisionsCard(rows));
     slot(el, 'gd-sessions', sessionsCard());
     fillFrom(el, 'gd-tools', toolsSection);
@@ -1192,8 +1204,9 @@ const view = {
     form.hidden = !on || !folds.has('rules');
     drawAdjust(form);
     fillFrom(el, 'gd-localai', () => AW.review && AW.review.row ? AW.review.row() : null);
+    slot(el, 'gd-pause', on && buttons.length && !G.state.data.paused && !lockedDown() && !offers('pause') ? pauseRow() : null);
     fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() && !G.state.missing ? AW.lockdown.control() : null);
-    slot(el, 'gd-note', honestNote());
+    slot(el, 'gd-note', honestNote(!offers('lab')));
   },
 };
 
