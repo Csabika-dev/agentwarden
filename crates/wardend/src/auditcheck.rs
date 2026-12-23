@@ -2,6 +2,9 @@
 //! system's own log (Windows event log, systemd journal, macOS log), at every start and on
 //! request.
 //!
+//! The same reading checks the record's own chain. For a long record, which is opened by its
+//! end, it is the first one of this run that sees all of it (`AuditLog::rest_unread`).
+//!
 //! The comparison is `warden_core::auditcheck`; reading the system's log back is
 //! `warden_platform::oslog`. This module runs both in the background, so a start never waits
 //! for them, and turns what they find into:
@@ -163,16 +166,17 @@ fn begin(app: &AppRef, at_start: bool) {
 fn run(app: &AppRef, p: &Part, at_start: bool) {
     let t = std::time::Instant::now();
     let source = p.source.read().unwrap().clone();
-    // The fingerprints first and the record's length after them: a fingerprint is never newer
-    // than the part of the record that is compared.
+    // The fingerprints first and the record after them: a fingerprint is never newer than the
+    // part of the record that is compared.
     let (found, unreadable) = match source.read() {
         Ok(f) => (f, None),
         Err(why) => (Found { anchors: vec![], limit: None, crowded: false }, Some(why)),
     };
-    let snap = app.audit.snapshot();
+    let mut seen = core::Reading::new(&found.anchors);
+    let (own, snap, read) = app.audit.check_full_with(|l| seen.see(l));
     let path = app.audit.path();
     let names = p.names.lock().unwrap().clone();
-    let v = core::check(&core::Input {
+    let input = core::Input {
         path,
         len: snap.len,
         head: Some((snap.seq, snap.hash.clone())),
@@ -188,7 +192,8 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
         started: Some(p.since),
         startup_problem: snap.startup_problem.as_deref(),
         now: Utc::now(),
-    });
+    };
+    let v = core::verdict(&input, seen, &read);
     let ms = t.elapsed().as_millis() as u64;
     let name = name_of(&v);
     let (known, already) = {
@@ -206,7 +211,14 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
         app.record(Draft::new("auditcheck", action, "daemon").severity(severity).result("error").details(details));
     } else if at_start {
         // A finding the person knows about is still said at every start, and not in passing.
-        app.record(Draft::new("auditcheck", "auditcheck.checked", "daemon").severity(if known { Severity::Medium } else { Severity::Info }).details(details));
+        let severity = match known {
+            // A broken chain makes the entry of the start itself critical (see `main`). For a
+            // record that nobody had read yet at that moment, this one stands in for it.
+            true if app.audit.rest_unread() && !own.report.ok => Severity::Critical,
+            true => Severity::Medium,
+            false => Severity::Info,
+        };
+        app.record(Draft::new("auditcheck", "auditcheck.checked", "daemon").severity(severity).details(details));
     }
     let mut n = p.now.lock().unwrap();
     if found {
@@ -249,6 +261,13 @@ pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
     } else {
         ("yellow", format!("The activity record needs a look. {}", v.sentence))
     })
+}
+
+/// Whether the last comparison says that the record was changed. Also when the person knows.
+pub fn mismatch(app: &AppRef) -> bool {
+    let Some(p) = all().lock().unwrap().get(&app.data).cloned() else { return false };
+    let n = p.now.lock().unwrap();
+    n.verdict.as_ref().is_some_and(|v| v.state == core::State::Mismatch)
 }
 
 /// "Mark as seen": what was found so far is off the light until the next start.

@@ -325,7 +325,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 async fn status(State(app): State<AppRef>) -> Json<Value> {
-    let (seq, head) = app.audit.head();
+    let mut audit = app.audit.standing();
+    // The fingerprints outside the data folder show changes that the record's own chain cannot.
+    if crate::auditcheck::mismatch(&app) {
+        audit.state = warden_core::audit::Condition::Changed;
+    }
+    // Whoever keeps looking is not shown a state that is much older than a minute.
+    if app.audit.check_due() {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || app.audit.check());
+    }
+    let damaged = app.damaged();
     let a = app.analyzer.lock().unwrap();
     let online = a.last_seen.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
     Json(json!({
@@ -340,7 +350,8 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
             "last_error": a.report.get("last_error").cloned().unwrap_or(Value::Null),
             "config": *app.analyzer_cfg.read().unwrap(),
         },
-        "audit": { "seq": seq, "head_hash": head },
+        "audit": audit,
+        "damaged_sandboxes": damaged,
         "data_dir": app.data,
     }))
 }
@@ -489,7 +500,8 @@ fn explained(ev: &warden_core::event::Event) -> Value {
 }
 
 async fn events(State(app): State<AppRef>, Query(f): Query<Filter>) -> Json<Value> {
-    Json(Value::Array(app.audit.query(&f).iter().map(explained).collect()))
+    // On a thread that may wait: older records are read from the file.
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter().map(explained).collect()).await.unwrap()))
 }
 
 async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -506,9 +518,17 @@ async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseE
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-async fn verify(State(app): State<AppRef>) -> Json<Value> {
-    let a2 = app.clone();
-    let r = tokio::task::spawn_blocking(move || a2.audit.verify()).await.unwrap();
+#[derive(Deserialize)]
+struct VerifyQ {
+    quick: Option<String>,
+}
+
+/// Reads and checks the whole record, as a person expects who asks for it. `quick=1`, for a page
+/// that asks again and again, reads what was added since the last check, and the whole record
+/// only when it is time for that or when something does not fit. `full` says which it was.
+async fn verify(State(app): State<AppRef>, Query(q): Query<VerifyQ>) -> Json<Value> {
+    let quick = q.quick.is_some_and(|q| !matches!(q.as_str(), "0" | "false"));
+    let r = tokio::task::spawn_blocking(move || if quick { app.audit.check() } else { app.audit.check_full() }).await.unwrap();
     Json(json!(r))
 }
 
@@ -550,9 +570,9 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
             None => "all sandboxes".to_string(),
         };
         head = format!(
-            "AgentWarden activity report: {title}\nGenerated: {}\nLog integrity: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the forensic export.\n\n",
+            "AgentWarden activity report: {title}\nGenerated: {}\nActivity record: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the exported record.\n\n",
             warden_core::now_rfc3339(),
-            if verify.ok { format!("intact, {} records checked (hash chain verified)", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the hash chain does not verify".into())) }
+            if verify.ok { format!("unchanged, {} records checked", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the records do not fit each other".into())) }
         );
     }
     app.record(Draft::new("control", "audit.export", c.actor).details(json!({ "sandbox": sb, "format": if report { "report" } else { "records" } })));
@@ -663,9 +683,10 @@ struct LimitQ {
 }
 
 async fn alerts(State(app): State<AppRef>, Query(q): Query<LimitQ>) -> Json<Value> {
+    let f = Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() };
     // [feature D] Alerts about security test-lab sandboxes belong to the test report, not to the alert list.
-    Json(Value::Array(app.audit.query(&Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() }).iter()
-        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()))
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter()
+        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()).await.unwrap()))
 }
 
 #[derive(Deserialize)]
