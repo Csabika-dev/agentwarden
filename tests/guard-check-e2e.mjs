@@ -161,9 +161,9 @@ try {
     const since = await head();
     const r = await run();
     if (r.refused) { check(false, 'the check starts', r.refused.text); continue; }
-    const bad = notOk(r).filter(([id, , verdict]) => !(profile === 'casual' && id === 'delete_outside' && verdict === 'settings'));
+    const bad = notOk(r);
     check(!bad.length, `${profile}: ${r.right} of ${r.tried} pretend attacks and ${r.quiet} of ${r.everyday} everyday actions as they should be, in ${r.ms} ms`, bad);
-    check(r.tried >= 18 && r.everyday === 6 && r.headline === (profile === 'casual' ? 'AgentWarden gave the right answer to 18 of 19 pretend attacks.' : 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.'), `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
+    check(r.tried >= 18 && r.everyday === 6 && r.headline === 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.', `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
     check(r.steps > 0, `${profile}: the progress could be watched`);
     const rowOf = t => r.tools.find(y => y.id === t) || {};
     check(tools.filter(t => t !== 'codex').every(t => rowOf(t).hook === 'in_place' && rowOf(t).message === 'ok'), `${profile}: each protected tool's own message format got the right answers`, r.tools);
