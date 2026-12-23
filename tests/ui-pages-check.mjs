@@ -204,7 +204,7 @@ const PAGES = {
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
 // The other parts' cards say nothing while everything is fine.
-const QUIET = ['Connections that stand out', 'your AI tools load', 'Security memory', 'questions get none right now', 'An update was refused'];
+const QUIET = ['Connections that stand out', 'your AI tools load', 'Hidden instructions were found here before', 'questions get none right now', 'An update was refused'];
 async function goTo(page) {
   const p = PAGES[page];
   if (p.via) await goTo(p.via);

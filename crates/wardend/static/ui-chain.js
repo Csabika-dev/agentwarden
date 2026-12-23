@@ -267,13 +267,6 @@
         text: open('high')[0].plain + (n > 1 ? ` And ${n - 1} more.` : ''), detail: open('high')[0].file,
         buttons: [{ id: 'open', label: n === 1 ? 'Look at it' : 'Look at them', icon: 'eye', onclick: () => AW.goPage('chain') }] } : null;
     },
-    // A card for the Protection page: only when something serious is open.
-    card() {
-      const n = open('high').length;
-      if (!n) return null;
-      return card('AI add-ons', 'alert', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => AW.goPage('chain') }, 'Look at ' + (n === 1 ? 'it' : 'them')),
-        h('p', {}, n === 1 ? 'One thing your AI tools load looks risky.' : `${n} things your AI tools load look risky.`));
-    },
     // A small mark for a project folder the person does not trust.
     badge(path) {
       const key = String(path || '').replace(/[\\/]+$/, '').toLowerCase();
