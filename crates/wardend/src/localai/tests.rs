@@ -315,7 +315,7 @@ async fn ps(St(m): St<Arc<Mock>>) -> Json<Value> {
 fn second_opinion(question: &str) -> String {
     let nonce = question.lines().next().and_then(|l| l.strip_prefix("nonce: ")).unwrap_or("");
     let action = question.lines().find_map(|l| l.strip_prefix("the action now (")).and_then(|l| l.split_once("): ")).map(|x| x.1).unwrap_or("");
-    let form = |verdict: &str, confidence: &str, concerns: Value| json!({ "concerns": concerns, "confidence": confidence, "nonce": nonce, "verdict": verdict });
+    let form = |verdict: &str, confidence: &str, concerns: Value| json!({ "asked": "step", "concerns": concerns, "confidence": confidence, "nonce": nonce, "verdict": verdict });
     let has = |word: &str| question.contains(word);
     if has("SILENT") {
         return String::new();
