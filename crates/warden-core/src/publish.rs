@@ -1283,6 +1283,19 @@ pub fn address_shown(key: &str) -> String {
     }
 }
 
+/// A destination at the start of a sentence: "github.com/owner/repo", "The folder c:/src/site".
+/// ("That" would point at whatever reason stands before it in the question.) A long one is not
+/// repeated: what cannot be undone, at the end, has to fit in.
+fn begins(place: &str) -> String {
+    if place.chars().count() > 60 {
+        return if place.starts_with("the folder ") { "The folder it goes to" } else { "The address it goes to" }.into();
+    }
+    match ["the ", "a ", "its "].iter().any(|w| place.starts_with(w)) {
+        true => place[..1].to_uppercase() + &place[1..],
+        false => place.into(),
+    }
+}
+
 /// A project's remotes as its `.git/config` names them: (name, the address keys of its `url`
 /// and `pushurl` lines). The text is only read: includes are not followed and git is not run.
 pub fn remotes_from_git_config(text: &str) -> Vec<(String, Vec<String>)> {
@@ -1593,11 +1606,14 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
             let cred = if s.credential { " The address carries a password or key, so it would be sent with someone's sign-in." } else { "" };
             match k.resolve(&s.dest) {
                 Ok(addrs) => match addrs.iter().find(|a| !k.known(a)) {
-                    Some(a) => c(format!("dest:{}", key_part(a)), format!("{tool} wants to {code} to {}. That was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", address_shown(a))),
+                    Some(a) => {
+                        let to = address_shown(a);
+                        c(format!("dest:{}", key_part(a)), format!("{tool} wants to {code} to {to}. {} was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", begins(&to)))
+                    }
                     None if s.credential => c(format!("credential:{}", key_part(&addrs.join("+"))), format!("{tool} wants to {code} to {}.{cred} {CANNOT_UNSEND}", on(&s.dest))),
                     None => None,
                 },
-                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {code} to {n}. That is not one of this project's destinations. {CANNOT_UNSEND}")),
+                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {code} to {n}. {} is not one of this project's destinations. {CANNOT_UNSEND}", begins(&n))),
                 Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to {code} to the remote \"{n}\". This project did not have that remote when the session started.{cred} {CANNOT_UNSEND}")),
                 Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. This session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
                 Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
@@ -1611,11 +1627,12 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
                 (Some("*"), _) => c(format!("rewrite:{}", key_part(&on(&s.dest))), format!("{tool} wants to {}. Every later push, yours too, could then send code somewhere else than it says.", s.what)),
                 (Some(""), d) => match k.resolve(d) {
                     Ok(addrs) if addrs.iter().all(|a| k.known(a)) => None,
-                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to make a plain push of this project go to {}. That was not one of this project's destinations when the session started.", on(d))),
+                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to make a plain push of this project go to {}. {} was not one of this project's destinations when the session started.", on(d), begins(&on(d)))),
                 },
                 (Some(name), Dest::Address(a)) if !k.known(a) => {
                     let cred = if s.credential { " The address carries a password or key." } else { "" };
-                    c(format!("dest:{}", key_part(a)), format!("{tool} wants to make this project's remote \"{name}\" lead to {}. That was not one of this project's destinations when the session started, and every later push to it, yours too, would send the code there.{cred}", address_shown(a)))
+                    let to = address_shown(a);
+                    c(format!("dest:{}", key_part(a)), format!("{tool} wants to make this project's remote \"{name}\" lead to {to}. {} was not one of this project's destinations when the session started, and every later push to it, yours too, would send the code there.{cred}", begins(&to)))
                 }
                 (Some(name), Dest::Named(n)) => c(format!("remote:{}", key_part(name)), format!("{tool} wants to make this project's remote \"{name}\" lead to {n}. AgentWarden cannot read that as an address.")),
                 _ => None,
