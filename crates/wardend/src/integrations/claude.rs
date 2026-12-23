@@ -123,8 +123,8 @@ impl Tool for ClaudeCode {
 
     /// Tried with the real program (2.1.337, with its settings folder in a temporary place):
     /// the entries written here started the check program at the start of a session, for a
-    /// prompt, before and after a shell command and at the end. The other tools are known
-    /// from their documentation only.
+    /// prompt, before and after a shell command and at the end. Each of the other tools says for
+    /// itself whether it was tried.
     fn tested(&self) -> bool {
         true
     }

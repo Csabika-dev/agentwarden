@@ -1,7 +1,7 @@
 // AgentWarden dashboard: automatic updates. Extends the dashboard only through window.AW.
-// Adds AW.update.card(): the version, what is going on in one sentence, the choice of how
-// updates are handled, "Check now", and what was refused and why. Shown in Settings; the
-// Protection page uses the card when this script is present.
+// AW.update.card(), shown in Settings: the version, what is going on in one sentence, the choice
+// of how updates are handled, "Check now", and what was refused and why. AW.update.notice(): the
+// rows about it on the Protection page.
 // Every element is built with AW.h (no innerHTML): reasons for a refusal contain text
 // from the refused release.
 (() => {
@@ -95,7 +95,7 @@ function body(d) {
   const canInstall = works && d.can_install === true;
   return [
     h('p', { style: 'margin:0 0 8px' }, h('span', { class: 'badge ' + s[1] }, icon(s[2]), s[0])),
-    h('p', { style: 'margin:0 0 8px' }, String(d.message || '')),
+    h('p', { style: 'margin:0 0 8px' }, String(d.message || '').replace(/^Updates: (.)/, (_, c) => c.toUpperCase())), // the card's title says it already
     d.error ? h('div', { class: 'callout warn', role: 'note' }, String(d.error)) : null,
     h('dl', { class: 'kv' },
       h('dt', {}, 'This version'), h('dd', {}, String(d.current || '—')),
@@ -122,9 +122,10 @@ function updateCard() {
         : h('p', { class: 'muted' }, 'Loading…'));
 }
 
-// For the Protection page: rows only while there is something to decide or to know
-// (a new version, an update under way, one that failed, or a refusal in the last week). Null
-// otherwise: the service keeps a refusal until the next install, and Settings still shows it.
+// For the Protection page: rows only while there is something to decide or to know (a new version,
+// an update under way, one that failed, or a refusal in the last week). Null otherwise: the service
+// keeps a refusal until the next install, and Settings still shows it. An update that installs by
+// itself needs no decision while it is on its way, unless it waits for something.
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const NEWS = {
   available: d => (d.latest ? `Version ${d.latest} is available` : 'A new version is available'), downloading: () => 'An update is being downloaded',
@@ -133,14 +134,16 @@ const NEWS = {
 function notice() {
   load(false);
   const d = st.data;
-  const refusedLately = d && d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
-  if (!d || !(NEWS[d.state] || refusedLately)) return null;
-  // A Protection page that does not list its decisions as rows yet gets the card.
-  if (!(AW.guard && AW.guard.protectedCount)) return updateCard();
+  if (!d) return null;
+  const onItsWay = d.mode === 'auto' && (['available', 'downloading'].includes(d.state) || (d.state === 'ready' && !d.waiting_for));
+  const news = NEWS[d.state] && !onItsWay ? NEWS[d.state](d) : null;
+  const refusedLately = d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
+  if (!news && !refusedLately) return null;
+  const message = String(d.message || ''), rest = message.startsWith(news + '.') ? message.slice(news.length + 1).trim() : message; // the title said that much
   const more = { id: 'update-open', label: 'Open Settings', onclick: () => AW.goSettings('update') };
   const can = d.can_install === true;
   return [
-    NEWS[d.state] ? { id: 'news', title: NEWS[d.state](d), text: [d.message, d.error, can ? 'Installing restarts AgentWarden for a few seconds.' : ''].filter(Boolean).join(' '),
+    news ? { id: 'news', title: news, text: [rest, d.error, can ? 'Installing restarts AgentWarden for a few seconds.' : ''].filter(Boolean).join(' '),
       buttons: [can ? { id: 'update-install', label: d.state === 'failed' ? 'Try again' : d.state === 'ready' ? 'Install now' : 'Download and install', icon: 'download', disabled: !!st.busy, onclick: install } : null, more].filter(Boolean) } : null,
     refusedLately ? { id: 'refused', title: 'An update was refused', text: `AgentWarden did not install ${d.refused.version ? 'version ' + d.refused.version : 'a release it was offered'} because ${String(d.refused.reason || 'it failed the safety checks')}. Nothing was changed.`, buttons: [NEWS[d.state] ? null : more].filter(Boolean) } : null,
   ].filter(Boolean);

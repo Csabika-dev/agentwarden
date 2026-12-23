@@ -49,6 +49,16 @@ function projectBlock(p) {
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'pub-one-' + String(p.key || '') + '-' + String(d.address || ''), onclick: () => forget(p, d) }, 'Ask again')))));
 }
 
+// Version 0.2.1 saved an address after a No too. The service leaves those out once, and for a
+// month the card says why a question comes again that somebody has already answered.
+const SAID_FOR_MS = 30 * 24 * 3600 * 1000;
+function forgottenLine() {
+  const f = data && data.forgotten, at = new Date(f ? f.ts : NaN), n = Number(f && f.removed) || 0;
+  if (n < 1 || !(Date.now() - at < SAID_FOR_MS)) return null;
+  const day = at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return h('p', { class: 'muted' }, `AgentWarden forgot ${n === 1 ? 'one saved address' : n.toLocaleString() + ' addresses'} on ${day}, because an older version also saved an address when you said No. ${n === 1 ? 'It is' : 'Each one is'} asked about once more.`);
+}
+
 // The card, or null when there is nothing to say. opts.always: also show it while the list
 // is empty (Settings does, so the person can see that this exists).
 function cardEl(opts) {
@@ -62,6 +72,7 @@ function cardEl(opts) {
   else if (!projects.length) body.push(h('p', {}, 'No places allowed yet. When you say yes to a new one, it is listed here.'));
   else body.push(h('p', {}, 'Places you said yes to. A push there no longer asks as new. Forced pushes, publishing and deleting still ask.'));
   for (const p of projects) body.push(projectBlock(p));
+  body.push(forgottenLine());
   body.push(fold('publish-limits', 'What this cannot do',
     h('p', {}, 'AgentWarden sees only the commands an AI tool reports before it runs them. It does not recognise a script or program that sends files by itself. In a sandbox, only Claude Code reports its commands: other programs there are limited by the sandbox\'s network rules alone. Once something is sent or published, AgentWarden cannot take it back.')));
   return card('Where your projects are sent', 'shield', null, ...body);

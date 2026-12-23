@@ -322,10 +322,10 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let by: Vec<(String, String)> = events(&app, "guard.check").iter().map(|e| (e.details["rule"].as_str().unwrap().to_string(), e.details["decided_by"].as_str().unwrap().to_string())).collect();
     assert_eq!(by, vec![("block".to_string(), "you".to_string()), ("allow".to_string(), "you".to_string())]);
     assert_eq!(of(&app).session(&key, |s| (s.checked, s.asked, s.blocked)), Some((2, 2, 1)));
-    // A hook that stops waiting withdraws its question.
+    // A hook that stops waiting withdraws its question (through the call the hook program makes).
     let id = ask(app.clone(), msg.clone()).await;
     let a2 = app.clone();
-    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let waiting = tokio::spawn(async move { super::hook::handle_safely(&a2, json!({ "hold": id })).await });
     card(&key).await;
     waiting.abort();
     let _ = waiting.await;
@@ -959,7 +959,7 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let missed = events(&app, "guard.missed");
     assert_eq!(missed.len(), 1);
     assert_eq!((missed[0].details["count"].as_u64(), missed[0].details["no_answer"].as_u64(), &missed[0].details["tools"]), (Some(3), Some(1), &json!(["claude-code"])));
-    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
+    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead without a check.");
     // The block comes first. Seeing it takes off the block only: what went unchecked was not
     // shown yet, and is said now, with how many there were and why.
     let (_, state) = call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
@@ -1096,9 +1096,13 @@ async fn a_search_is_checked_by_where_it_looks() {
     let (app, proj) = setup("g-grep");
     let home = home_of(&app.data).unwrap();
     let asks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "ask";
+    let blocks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "deny";
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO" }))).await));
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO", "path": "src", "glob": "*.ts" }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": ".env*" }))).await));
+    assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": "*.ts {x,.env}" }))).await));
+    // AgentWarden's keys lie below its data folder: nobody is asked about those.
+    assert!(blocks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": ".", "path": app.data }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "PRIVATE KEY", "path": home }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &home, "Grep", json!({ "pattern": "password" }))).await), "a session started in the home folder");
 }
@@ -2658,4 +2662,32 @@ fn the_hook_programs_file_can_be_written_by_several_at_once() {
     });
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("warden-guard.json")).unwrap()).unwrap();
     assert_eq!(v["port"], 7999);
+}
+
+/// Copilot's helpers (sub-agents) have session ids of their own and name the one that started them.
+#[tokio::test]
+async fn a_helper_of_a_helper_works_in_the_first_ones_session() {
+    let (app, project) = setup("guard-helpers");
+    let view = |session: &str, parent: Option<&str>| {
+        let mut p = json!({ "sessionId": session, "cwd": project, "toolName": "view", "toolArgs": { "path": "notes.txt" } });
+        if let Some(parent) = parent {
+            p["agentId"] = json!(session);
+            p["parentAgentId"] = json!(parent);
+        }
+        json!({ "tool": "copilot", "event": "preToolUse", "payload": p })
+    };
+    for (session, parent) in [("root", None), ("helper", Some("root")), ("second", Some("helper")), ("stranger", Some("never seen"))] {
+        super::hook::handle(&app, view(session, parent)).await;
+    }
+    let key = |session: &str| of(&app).find("copilot", session).expect("the session is known");
+    assert_eq!((key("helper"), key("second")), (key("root"), key("root")));
+    assert_ne!(key("stranger"), key("root"), "without a known parent it has a session of its own");
+
+    // The first session is forgotten together with its helpers: a late one opens a new session.
+    for i in 0..super::store::MAX_SESSIONS {
+        super::hook::handle(&app, view(&format!("s{i}"), None)).await;
+    }
+    assert!(of(&app).find("copilot", "root").is_none() && of(&app).find("copilot", "second").is_none());
+    super::hook::handle(&app, view("second", Some("helper"))).await;
+    assert!(of(&app).find("copilot", "second").is_some());
 }

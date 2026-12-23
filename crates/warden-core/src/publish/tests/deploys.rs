@@ -51,6 +51,13 @@ fn wiping_a_database_asks_wherever_the_client_runs() {
         "./manage.py flush",
         "docker volume rm shop_data",
         "docker volume prune -f",
+        "docker system prune -af --volumes",
+        "docker compose down -v",
+        "docker compose down --volumes --rmi all",
+        "docker compose -f docker-compose.dev.yml --env-file .env --profile dev down -v",
+        "docker-compose down -v",
+        "docker compose rm -fsv",
+        "cd infra && docker compose down -v && docker compose up -d",
     ] {
         let a = asks(cmd);
         assert!(a.len() == 1 && a[0].ends_with(CANNOT_UNDO_DATABASE), "{cmd}: {a:?}");
@@ -66,6 +73,11 @@ fn wiping_a_database_asks_wherever_the_client_runs() {
         "docker volume ls",
         "docker compose up -d",
         "docker compose down",
+        "docker compose down --remove-orphans -t 5",
+        "docker compose --dry-run down -v",
+        "docker-compose up -d",
+        "docker compose build --progress plain",
+        "docker system prune -f",
         "terraform plan",
         "terraform apply",
     ] {
