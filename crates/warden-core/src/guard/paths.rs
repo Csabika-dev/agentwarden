@@ -199,6 +199,9 @@ const SECRET_NAMES: &[&str] = &[
     "secrets.yaml", "secrets.yml", "secrets.toml", "secret.json", "token.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".bash_history", ".zsh_history", "wallet.dat",
 ];
 
+/// What a `.env` is called in a question.
+pub const ENV_FILE: &str = "a settings file that usually holds passwords and API keys";
+
 const USER_FOLDERS: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData", "AppData/Roaming", "AppData/Local"];
 
 impl Places {
@@ -641,7 +644,7 @@ impl Places {
         } else if matches!(name, ".bash_history" | ".zsh_history" | "consolehost_history.txt") {
             Some(("your command history (it often contains passwords)", Medium))
         } else if name == ".envrc" || name == ".env" || name.strip_prefix(".env.").is_some_and(|rest| !matches!(rest, "example" | "sample" | "template" | "dist" | "defaults" | "schema" | "tpl")) {
-            Some(("a settings file that usually holds passwords and API keys", Medium))
+            Some((ENV_FILE, Medium))
         } else {
             None
         };

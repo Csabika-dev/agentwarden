@@ -276,6 +276,9 @@ tool ask about because no answer came in time).
   and so are loops, pipes into `xargs` and functions of that line. Where it can tell that something is
   hidden (encoded commands, piped downloads, a command too long to read to the
   end) it says so; a script file is judged by its name, not its content.
+- **A project's `.env`** may be loaded into the project's own program without a
+  question in *casual* and *developer* ([credentials.md](credentials.md)). What
+  that program prints afterwards is not known beforehand.
 - **A command is text.** In a command, a path is compared as it is written.
   A link, a junction or a short name (`SSH~1`) inside a command is not resolved,
   and a variable the check does not know hides where a path leads (a recursive
@@ -291,8 +294,10 @@ tool ask about because no answer came in time).
   (react.dev, docs.stripe.com, postgresql.org and the like) is quiet. Sending
   something there, or running a script from there, is not.
 - **Uploads.** Sending a file asks unless the site is on *your* list of trusted
-  sites. Text sent in a request to a well-known developer site (GitHub, npm,
-  PyPI and the like) is not asked about, so data can leave that way.
+  sites. So does an address or a header that is put together from a file
+  (`https://…/?d=$(base64 file)`), and a file piped into `ssh`. Text sent in a
+  request to a well-known developer site (GitHub, npm, PyPI and the like) is not
+  asked about, so data can leave that way.
 - **Work that was never committed** cannot be copied first. `git reset --hard`,
   `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
   *casual* allows them, as it allows deletes inside the project.
