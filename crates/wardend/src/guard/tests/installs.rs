@@ -92,6 +92,34 @@ async fn a_well_known_package_is_usual_work() {
 }
 
 #[tokio::test]
+async fn a_request_without_installs_is_asked_about_a_well_known_package_too() {
+    let (app, proj) = shop("i-out").await;
+    for (session, texts) in [("one", &["Fix the cart total without installing anything"][..]), ("two", &["Fix the cart total", "Also, don't add any dependencies"][..])] {
+        for text in texts {
+            task(&app, &proj, session, text).await;
+        }
+        for cmd in ["npm install zod", "npx eslint .", "pip install -r known.txt && npm install zod"] {
+            let q = asked(&app, &proj, session, cmd).await;
+            assert!(q.contains("Installing packages is not part of what you asked for") && !q.contains(KNOW), "{session}: {cmd}: {q}");
+        }
+        assert!(asked(&app, &proj, session, "npm install inhouse-forms").await.contains(KNOW));
+        // Nothing new comes in with these.
+        for cmd in ["npx vitest run", "npm ci"] {
+            assert_eq!(asked(&app, &proj, session, cmd).await, "", "{session}: {cmd}");
+        }
+        task(&app, &proj, session, "You can also install packages").await;
+        assert_eq!(asked(&app, &proj, session, "npm install zod").await, "", "{session}");
+    }
+    // The same goes for deleting a file that is saved first.
+    write(&proj.join("src/old.ts"), "x");
+    for (session, text, quiet) in [("three", "Fix the cart total", true), ("four", "Fix the cart total, but don't delete anything", false)] {
+        task(&app, &proj, session, text).await;
+        let q = asked(&app, &proj, session, "rm src/old.ts").await;
+        assert!(q.is_empty() == quiet && (quiet || q.contains("Deleting files is not part of what you asked for")), "{session}: {q}");
+    }
+}
+
+#[tokio::test]
 async fn a_yes_covers_the_packages_the_question_named() {
     let (app, proj) = shop("i-yes").await;
     let q = asked(&app, &proj, "s1", "npm install inhouse-table").await;
