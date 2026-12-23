@@ -43,7 +43,9 @@ pub use tests::use_home;
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
 pub(crate) use backup::norm_of;
 pub(crate) use deletes::few_saved;
-pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
+pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
+/// Claude Code's time limits, for the settings writer in `integrations`.
+pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 pub use here::PROGRAM;
 use here::HOOK_FILE;
 
@@ -223,7 +225,8 @@ fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
 /// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
 /// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
-    let mut own = vec![data.to_path_buf()];
+    // (Its keys also on their own: a search through the folder above them comes to them.)
+    let mut own = vec![data.to_path_buf(), data.join("secrets")];
     if let Some(dir) = here::own_program().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         own.push(dir);
     }
@@ -266,28 +269,43 @@ pub(crate) fn context_in(app: &AppRef, tainted: bool, session_files: Vec<PathBuf
 pub(crate) fn context_for(app: &AppRef, key: &str, tainted: bool, session_files: Vec<PathBuf>, cwd: Option<&Path>) -> Context {
     let mut ctx = context_in(app, tainted, session_files, cwd);
     let first = store::of_session(app, key).session(key, |s| s.cwd.clone()).flatten().map(|f| backup::real_path(&f));
-    ctx.root = cwd.and_then(|c| project_root(&ctx.home, first.as_deref(), &backup::real_path(c)));
+    ctx.root = cwd.map(backup::real_path).and_then(|c| project_root(&ctx.home, first.as_deref(), &c).filter(|top| backup::norm_of(top) != backup::norm_of(&c)));
     ctx
 }
 
-/// The project a tool works in, when that is more than the folder it reports: Claude Code
+/// The home folder, and the project a session works in when the tool is in `cwd`: as in
+/// [`project_root`], or `cwd` itself where nothing above it says more. None: it works in the
+/// home folder, in Documents or the like, and there is no project to speak of.
+pub(crate) fn project_folder(app: &AppRef, key: &str, cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    let home = context(app, false, vec![]).home;
+    let first = store::of_session(app, key).session(key, |s| s.cwd.clone()).flatten().map(|f| backup::real_path(&f));
+    let cwd = backup::real_path(cwd);
+    let top = project_root(&home, first.as_deref(), &cwd).or_else(|| (!too_broad(&home, &cwd)).then_some(cwd))?;
+    Some((home, top))
+}
+
+/// Whether a folder holds far more than a project: a drive, the home folder, Documents.
+fn too_broad(home: &Path, d: &Path) -> bool {
+    let (h, n) = (backup::norm_of(home), backup::norm_of(d));
+    d.parent().is_none() || (!h.is_empty() && lies_in(&h, &n)) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
+}
+
+/// Whether a path is a folder or lies in it (both as [`norm_of`]).
+fn lies_in(p: &str, dir: &str) -> bool {
+    p == dir || p.starts_with(&format!("{}/", dir.trim_end_matches('/')))
+}
+
+/// The project a tool works in, which can be more than the folder it reports: Claude Code
 /// says `shop\web` after a `cd web`, and `shop\api` is still the same project. The folder the
 /// session started in, when the tool is somewhere inside it; otherwise the nearest folder
-/// above with a `.git`. Never one that holds far more than a project (a drive, the home
-/// folder, Documents, Desktop): what lies there is not "in the project".
+/// (its own first) with a `.git`. Never one that holds far more than a project
+/// ([`too_broad`]): what lies there is not "in the project".
 fn project_root(home: &Path, first: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
-    let (h, here) = (backup::norm_of(home), backup::norm_of(cwd));
-    let inside = |p: &str, dir: &str| p == dir || p.starts_with(&format!("{}/", dir.trim_end_matches('/')));
-    let broad = |d: &Path| {
-        let n = backup::norm_of(d);
-        d.parent().is_none() || (!h.is_empty() && inside(&h, &n)) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
-    };
-    let top = match first.filter(|f| !broad(f) && inside(&here, &backup::norm_of(f))) {
-        Some(f) => f.to_path_buf(),
+    match first.filter(|f| !too_broad(home, f) && lies_in(&backup::norm_of(cwd), &backup::norm_of(f))) {
+        Some(f) => Some(f.to_path_buf()),
         // At most 8 folders up, as the publish guard looks for the repository.
-        None => cwd.ancestors().take(9).take_while(|d| !broad(d)).find(|d| crate::fsafe::entry(&d.join(".git")).is_some())?.to_path_buf(),
-    };
-    (backup::norm_of(&top) != here).then_some(top)
+        None => cwd.ancestors().take(9).take_while(|d| !too_broad(home, d)).find(|d| crate::fsafe::entry(&d.join(".git")).is_some()).map(Path::to_path_buf),
+    }
 }
 
 /// The path with its folders named as they are on disk (links and short names resolved),
@@ -305,6 +323,10 @@ pub fn start(app: &AppRef, port: u16) {
     deletes::register();
     let g = store::of(app);
     g.seen_within(app.audit.head().0);
+    let dropped = g.drop_unreadable();
+    if dropped > 0 {
+        app.record(Draft::new("guard", "guard.backup", "daemon").details(json!({ "skipped": "unreadable", "sessions": dropped })));
+    }
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
     // not work at all, that is no problem to repair: the list of AI tools says it.
