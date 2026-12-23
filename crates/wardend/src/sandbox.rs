@@ -1,7 +1,7 @@
 //! Sandbox orchestration: create / start / pause / terminate / snapshot /
 //! restore / revoke / destroy, plus the per-sandbox services (proxy, gateway,
 //! filesystem monitor).
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -163,10 +163,11 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
             profile: req.profile.unwrap_or_default(),
         },
     };
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
     let sb = install(app, dir, meta)?;
     sb.save();
     let m = sb.meta.read().unwrap().clone();
-    app.record(Draft::new("sandbox", "sandbox.create", "user").sandbox(&id).resource(m.workspace.display().to_string()).permission("appcontainer")
+    app.record(Draft::new("sandbox", "sandbox.create", "user").sandbox(&id).resource(m.workspace.display().to_string()).permission(if cfg!(windows) { "appcontainer" } else { ISOLATION_LABEL })
         .details(json!({ "name": m.name, "agent": m.agent.kind, "sid": m.identity.sid, "grants": m.grants, "network": m.network, "gateway": m.gateway, "limits": m.limits })));
     Ok(sb)
 }
@@ -227,8 +228,15 @@ fn load_one(app: &AppRef, dir: &Path) -> std::result::Result<(), (String, String
     let e = match serde_json::from_slice::<SandboxMeta>(&bytes) {
         Ok(meta) => {
             let name = meta.name.clone();
+            // Every start saves a checkpoint, or notes that it could not.
+            let ran = !meta.ext.changes.checkpoints.is_empty();
+            if !ran {
+                NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(meta.id.clone());
+            }
             let sb = install(app, dir.to_path_buf(), meta).map_err(|e| (name, format!("Its settings file is fine, but AgentWarden could not set the sandbox up: {e:#}.")))?;
-            sb.set_status("stopped");
+            if ran {
+                sb.set_status("stopped");
+            }
             return Ok(());
         }
         Err(e) => e,
@@ -464,6 +472,20 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let gp = sb.gateway_port.load(Ordering::Relaxed);
     let home = ws.join("home");
     let (mut env, node) = os_env(app, ws, &home);
+    // Claude Code and command-line agents get theirs in `prepare_launch`.
+    #[cfg(not(windows))]
+    let node = match node {
+        Some(n) if !crate::agents::BRIDGED_KINDS.contains(&m.agent.kind.as_str()) => match crate::agents::node_for_sandbox(app, &m.identity, &n, &mut env) {
+            Ok(n) => Some(n),
+            Err(e) if m.agent.kind == "reference" => return Err(e.context("Node.js could not be prepared for this sandbox")),
+            Err(e) => {
+                app.record(Draft::new("tool", "tool.setup_warning", "daemon").sandbox(&m.id).severity(Severity::Low)
+                    .details(json!({ "message": format!("Node.js could not be prepared for this sandbox, so node will not work inside it: {e:#}") })));
+                None
+            }
+        },
+        n => n,
+    };
     env.extend::<Vec<(String, String)>>(vec![
         ("WARDEN_SANDBOX_ID".into(), m.id.clone()),
         ("WARDEN_WORKSPACE".into(), ws.display().to_string()),
@@ -479,6 +501,12 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         // refuses; clients must reach it directly.
         ("NO_PROXY".into(), NO_PROXY.into()),
     ]);
+    // Node looks at every folder above a script unless told to keep paths as written, and the sandbox
+    // may not even look at C:\: without this a plain "node my-agent.js" ends at once with EPERM.
+    #[cfg(windows)]
+    if m.agent.kind == "command" {
+        env.push(("NODE_OPTIONS".into(), "--preserve-symlinks --preserve-symlinks-main".into()));
+    }
     let cmdline = match m.agent.kind.as_str() {
         "reference" => {
             let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
@@ -492,6 +520,8 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             let line = format!("{} --preserve-symlinks --preserve-symlinks-main {}", crate::agents::quote_arg(&node.display().to_string()), crate::agents::quote_arg(&app.agent_dir.join("agent.mjs").display().to_string()));
             line
         }
+        #[cfg(not(windows))]
+        "command" => node.as_ref().map_or_else(|| m.agent.command.clone(), |n| crate::agents::with_node(app, &m.agent.command, n)),
         _ => m.agent.command.clone(),
     };
     let mut cmdline = cmdline;
@@ -527,6 +557,8 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             }
         }
     });
+    // From here on a change in its folders can be the agent's.
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&sb.id);
     let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd, env, limits: m.limits.clone() }, sink).map_err(undo)?;
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
@@ -1208,6 +1240,7 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         bail!("nothing was deleted, because the agent could not be stopped: {e:#}");
     }
     crate::agents::sandbox_destroyed(&sb.id); // its project drive letter, if one is left
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&sb.id);
     sb.set_status("destroyed");
     let _ = sb.connected.send(false);
     for t in sb.tasks.lock().unwrap().drain(..) {
@@ -1295,6 +1328,10 @@ fn change_of(kind: &notify::EventKind) -> Option<&'static str> {
     }
 }
 
+/// Sandboxes whose agent was never started: a change in the workspace is not the agent's, but
+/// AgentWarden's or yours.
+static NOT_STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
 pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
     use notify::{RecursiveMode, Watcher};
     let (ws, grants) = {
@@ -1348,9 +1385,10 @@ pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
             };
             let sens = sensitivity(&ps);
             // In a read-only grant the agent cannot write: the change came from someone else.
-            let by_agent = perm == "write";
+            let waiting = NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid);
+            let by_agent = perm == "write" && !waiting;
             let sev = if !by_agent { Severity::Info } else if sens.is_some() && scope != "workspace" { Severity::High } else if sens.is_some() { Severity::Medium } else { Severity::Info };
-            let attribution = if by_agent { "change observed in a folder only this sandbox (and you) can write" } else { "the sandbox can only read this folder, so the change was made by someone else (you or another program)" };
+            let attribution = if by_agent { "change observed in a folder only this sandbox (and you) can write" } else if perm == "write" { "the agent had not been started yet, so the change was made by someone else (AgentWarden, you or another program)" } else { "the sandbox can only read this folder, so the change was made by someone else (you or another program)" };
             app2.record(Draft::new("filesystem", action, "fs-monitor").sandbox(&sid).resource(ps).permission(perm).severity(sev)
                 .details(json!({ "scope": scope, "sensitive": sens, "by_agent": by_agent, "attribution": attribution })));
         }
@@ -1850,6 +1888,34 @@ mod tests {
         ] {
             assert_eq!(change_of(&kind), Some(action));
         }
+    }
+
+    /// What AgentWarden (or you) put into a new workspace is not told as the agent's doing.
+    #[test]
+    fn a_change_before_the_first_start_is_not_the_agents() {
+        let (app, sb, ws, base) = snap_env("before");
+        let ws = strip_unc(std::fs::canonicalize(ws).unwrap());
+        sb.meta.write().unwrap().workspace = ws.clone();
+        NOT_STARTED.lock().unwrap().insert(sb.id.clone());
+        start_fs_watch(&app, &sb);
+        let by_agent = |name: &str| {
+            let file = ws.join(name);
+            std::fs::write(&file, "x").unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let of_file = |e: &warden_core::event::Event| e.resource.as_deref() == Some(&*file.display().to_string());
+                if let Some(e) = app.audit.query(&warden_core::audit::Filter { category: Some("filesystem".into()), ..Default::default() }).into_iter().find(of_file) {
+                    return (e.details["by_agent"].clone(), e.permission);
+                }
+                assert!(Instant::now() < until, "no notice about {name}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert_eq!(by_agent("task.txt"), (json!(false), Some("write".into())));
+        NOT_STARTED.lock().unwrap().remove(&sb.id);
+        assert_eq!(by_agent("notes.md"), (json!(true), Some("write".into())));
+        sb.watcher.lock().unwrap().take();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// An agent that runs until it is terminated.

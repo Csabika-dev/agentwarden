@@ -1,15 +1,15 @@
-//! The service's own words around the rules' answer: the question, its reasons, what a
-//! refused AI is told, and the light. Ported from `crates/wardend/src/guard/hook.rs` and
-//! `guard/store.rs`. When they move into `warden_core::guard`, use them from there and
-//! delete them here: every function keeps its name.
+//! The service's own words around the rules' answer: what a question covers, what a refused
+//! AI is told, and the light. Ported from `crates/wardend/src/guard/hook.rs` and
+//! `guard/store.rs`; every function keeps its name. The words of a question are the core's
+//! own (`warden_core::guard::words`).
 use serde_json::{json, Value};
-use warden_core::guard::{self as core, ActionKind, Assessment, Category, Finding, GuardConfig, Rule};
+use warden_core::guard::words::{self, Loss, Question, Why};
+use warden_core::guard::{self as core, ActionKind, GuardConfig, Rule};
+use warden_core::hz_light::{self, Called};
 use warden_core::inject::Scan;
 
-use crate::check::Check;
-
-/// Reasons shown on a question; the others are counted.
-const SHOWN_REASONS: usize = 3;
+use crate::advisers::without_name;
+use crate::check::{bigger, Check, TRUST};
 
 /// One short line of text from a tool: no control or invisible characters.
 pub fn clip(s: &str, n: usize) -> String {
@@ -18,120 +18,66 @@ pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
-/// "delete your Documents folder (rm -rf ~/Documents)".
-fn what_and_where(a: &Assessment) -> String {
-    match a.findings.first() {
-        Some(f) if f.target.is_empty() => clip(&f.what, 200),
-        Some(f) => format!("{} ({})", clip(&f.what, 200), clip(&f.target, 160)),
-        None => "do something risky".into(),
-    }
-}
-
-fn sentence(s: &str) -> String {
-    let s = clip(s, 400);
-    if s.ends_with(['.', '!', '?']) { s } else { format!("{s}.") }
-}
-
 /// A sentence that may start in lower case ("this would …"), made to start a line.
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// The sentence on the question for a trust escalation.
-fn risky_line(why: &str, tool: &str) -> String {
-    match why {
-        "tool" => format!("{} has caused problems before (its trust score is low), so AgentWarden asks more often.", core::tool_name(tool)),
-        _ => "This session has caused problems already (its trust score is low), so AgentWarden asks more often.".into(),
+/// The question about an action in words (the same for a block), and the (source, key) of
+/// what a yes to it covers.
+pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)>) {
+    let loss = c.found.as_ref().and_then(|f| Some((f.scope.line()?, !f.scope.asks())));
+    let mut advice: Vec<(Rule, &str)> = c.advice.iter().map(|x| (x.floor, x.reason.as_str())).collect();
+    // The publish rules say where a push goes: the plan's own name for it would say it twice.
+    if c.advice.iter().any(|x| x.source == "publish") {
+        for ((_, text), _) in advice.iter_mut().zip(&c.advice).filter(|(_, x)| x.source == "plan") {
+            *text = without_name(text, core::tool_name(&c.action.app));
+        }
     }
+    let q = words::question(&c.action, &c.mine, cfg, &Why {
+        tainted: c.tainted,
+        trust: c.risky,
+        advice,
+        delete: loss.as_ref().map(|(line, undo)| Loss { line, undo: *undo }),
+        ..Default::default()
+    });
+    let mut covers: Vec<(String, String)> = q.shown.iter().filter_map(|i| c.advice.get(*i)).map(|x| (x.source.to_string(), x.key.clone())).collect();
+    if q.trust_shown {
+        covers.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
+    }
+    (q, covers)
 }
 
-/// Whether the question starts with what the fixed rules found ("this would …").
+/// Whether what the fixed rules found is a reason to ask (or to block).
 fn rules_decide(c: &Check) -> bool {
     c.fixed.rule >= Rule::Ask
 }
 
-/// Every reason AgentWarden has to ask about (or block) an action, the most serious first:
-/// what an adviser blocks, what the fixed rules found, a tainted session, what the other
-/// advisers ask about, and a low trust score.
-pub fn reasons(c: &Check, cfg: &GuardConfig) -> Vec<String> {
-    let mut v: Vec<String> = c.advice.iter().filter(|x| x.floor == Rule::Block).map(|x| sentence(&x.reason)).collect();
-    if rules_decide(c) {
-        v.push(format!("this would {}.", what_and_where(&c.mine)));
-        let deciding = |f: &&Finding| f.category == Category::Unexpected || core::rule_of(cfg, f.category, f.severity) >= Rule::Ask || (c.tainted && core::TAINTED_ASKS.contains(&f.category));
-        for f in c.mine.findings.iter().skip(1).filter(deciding) {
-            let line = format!("It would also {}.", clip(&f.what, 200));
-            if !v.contains(&line) {
-                v.push(line);
-            }
-        }
+/// How long a yes to this question holds: "once", for this "task" or for the "session".
+fn holds(c: &Check) -> &'static str {
+    let shown = |source: &str, key: Option<&str>| c.shown.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
+    let asks_again = rules_decide(c) || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key))) || (c.risky.is_some() && !shown(TRUST, None));
+    if asks_again {
+        "once"
+    } else if shown("plan", None) {
+        "task"
+    } else {
+        "session"
     }
-    if c.by_taint {
-        v.push("This session read text with hidden instructions earlier, so AgentWarden asks about more.".into());
-    }
-    for x in c.advice.iter().filter(|x| x.floor == Rule::Ask) {
-        let line = sentence(&x.reason);
-        if !v.contains(&line) {
-            v.push(line);
-        }
-    }
-    if let Some(why) = &c.risky {
-        v.push(risky_line(why, &c.action.app));
-    }
-    // What a delete hits comes right after what the rules found, so it is never one of
-    // "and N more". Only said for the record, it never leads the question someone else asks.
-    let asked = c.advice.iter().find(|x| x.source == "deletes").map(|x| sentence(&x.reason));
-    let deletes = asked.clone().or_else(|| c.found.as_ref().and_then(|f| f.scope.line()));
-    if let Some(line) = deletes {
-        v.retain(|l| *l != line);
-        let at = c.advice.iter().filter(|x| x.floor == Rule::Block).count() + usize::from(rules_decide(c));
-        let at = if asked.is_none() { at.max(1) } else { at };
-        v.insert(at.min(v.len()), line);
-    }
-    if v.is_empty() {
-        v.push("this looked risky.".into());
-    }
-    v
 }
 
-/// The advisers' questions whose reason is among the lines the person is shown.
-pub fn shown_advice(c: &Check, lines: &[String]) -> Vec<(String, String)> {
-    let shown = &lines[..lines.len().min(SHOWN_REASONS)];
-    c.advice.iter().filter(|x| x.floor == Rule::Ask && shown.contains(&sentence(&x.reason))).map(|x| (x.source.to_string(), x.key.clone())).collect()
-}
-
-/// The reasons as one text: at most three, then how many more there are.
-fn because(reasons: &[String], joiner: &str) -> String {
-    let mut text = reasons.iter().take(SHOWN_REASONS).cloned().collect::<Vec<_>>().join(joiner);
-    match reasons.len().saturating_sub(SHOWN_REASONS) {
-        0 => {}
-        1 => text.push_str(&format!("{joiner}And 1 more reason.")),
-        n => text.push_str(&format!("{joiner}And {n} more reasons.")),
-    }
-    text
-}
-
-/// The question on the dashboard.
-pub fn question(c: &Check, lines: &[String]) -> Value {
-    let target = core::target_of(&c.action);
-    let mut detail = format!("{}: {target}", match c.action.kind {
-        ActionKind::Shell { .. } => "Command",
-        ActionKind::Web { .. } => "Web page",
-        ActionKind::Mcp { .. } => "Connected tool",
-        _ => "File",
-    });
-    for line in because(lines, "\n").lines() {
-        detail.push('\n');
-        detail.push_str(&capital(line));
-    }
-    let title = match c.mine.findings.first() {
-        Some(f) if rules_decide(c) => clip(&f.what, 200),
-        _ => clip(lines[0].trim_end_matches('.'), 200),
-    };
+/// The question as the dashboard gets it.
+pub fn card(c: &Check, q: &Question) -> Value {
     json!({
-        "title": title, "detail": detail, "resource": target, "kind": "guard", "kind_label": format!("{}, Guard mode", core::tool_name(&c.action.app)), "can_remember": false,
-        "advice": c.shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect::<Vec<_>>(),
+        "title": q.action, "detail": q.lines(), "resource": q.target, "kind": "guard", "kind_label": format!("{}, Guard mode", core::tool_name(&c.action.app)), "can_remember": false,
+        "advice": c.shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect::<Vec<_>>(), "scope": holds(c),
     })
+}
+
+/// "read your SSH keys (~/.ssh/id_rsa)": what the action does, for the middle of a sentence.
+fn does(q: &Question) -> String {
+    if q.about.is_empty() { q.action.clone() } else { format!("{} ({})", q.action, q.about) }
 }
 
 /// What the AI and the person are told about a refused action.
@@ -143,17 +89,19 @@ pub fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> (String, String) {
         "self_protect" => "AgentWarden protects itself: this is always blocked.",
         _ => "The user's safety settings block this.",
     };
-    // What the fixed rules found, or else what made it a question (an adviser, a tainted
-    // session): never a finding the rules allow, which is not why it was stopped.
+    let (q, _) = question(c, cfg);
+    // Where the rules stop it, what it would do says why. Otherwise the first reason does (an
+    // adviser, a tainted session), without what a yes would have allowed.
     let adviser_blocks = c.advice.iter().any(|x| x.floor == Rule::Block);
-    let (for_model, for_user) = if (rules_decide(c) || c.mine.rule == Rule::Block) && !adviser_blocks {
-        let what = what_and_where(&c.mine);
-        (format!("AgentWarden blocked this action: it would {what}."), format!("AgentWarden blocked this: it would {what}."))
-    } else {
-        let lines = reasons(c, cfg);
-        (format!("AgentWarden blocked this action. {}", capital(&lines[0])), format!("AgentWarden blocked this. {}", capital(&because(&lines, " "))))
+    let why = match q.reasons.first() {
+        Some(r) if adviser_blocks || !(rules_decide(c) || c.mine.rule == Rule::Block) => format!(" {}", r.split("If you say yes,").next().unwrap_or_default().trim_end()),
+        _ => String::new(),
     };
-    (format!("{for_model} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."), for_user)
+    let what = does(&q);
+    (
+        format!("AgentWarden blocked this action: it would {what}.{why} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."),
+        format!("AgentWarden blocked this: it would {what}.{why}"),
+    )
 }
 
 /// In plain words, what a sign of prompt injection means.
@@ -196,23 +144,21 @@ pub fn warning(action: &core::Action, scan: &Scan, taints: bool) -> String {
     warning
 }
 
-/// Guard mode's light and its one sentence. `alarm`: something was blocked or found in the
-/// last 15 minutes and the person has not looked yet.
-pub fn light(q: &Value) -> Value {
-    let protected = q["protected"].as_u64().unwrap_or(0);
-    let (light, reason) = if q["lockdown"] == true {
-        ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
-    } else if q["alarm"] == true {
-        ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
-    } else if q["pending"].as_u64().unwrap_or(0) > 0 {
-        ("yellow", "An AI tool is waiting for your answer.".to_string())
-    } else if let Some(until) = q["paused"].as_str() {
-        let whom = q["paused_tool"].as_str().map(core::tool_name).unwrap_or("every AI tool");
-        ("yellow", format!("Guard mode is paused for {whom} until {until}."))
-    } else if protected == 0 {
-        ("green", "Guard mode is ready. No AI tool is protected yet.".to_string())
-    } else {
-        ("green", format!("AgentWarden is checking {protected} AI tool{}.", if protected == 1 { "" } else { "s" }))
+/// Guard mode's light, its one sentence and what it calls out. `alarms`: those of the last 15
+/// minutes that the person has not seen, the oldest first.
+pub fn light(q: &Value) -> Result<Value, String> {
+    let count = |k: &str| q[k].as_u64().unwrap_or(0) as usize;
+    let open: Vec<Called> = if q["alarms"].is_null() { vec![] } else { crate::read(&q["alarms"])? };
+    let called = hz_light::shown(&open.iter().collect::<Vec<_>>());
+    let is_red = called.is_some_and(|(c, _)| c.alarm.is_red());
+    let (light, reason) = match (called, q["paused"].as_str()) {
+        _ if q["lockdown"] == true => ("red", hz_light::LOCKDOWN.to_string()),
+        (Some((c, more)), _) if is_red => ("red", c.sentence(more)),
+        _ if count("pending") > 0 => ("yellow", hz_light::questions(count("pending"))),
+        (Some((c, more)), _) => ("yellow", c.sentence(more)),
+        (None, Some(until)) => ("yellow", hz_light::paused(q["paused_tool"].as_str(), until)),
+        _ if count("protected") == 0 => ("green", hz_light::NONE_PROTECTED.to_string()),
+        _ => ("green", hz_light::checking(count("protected"))),
     };
-    json!({ "light": light, "light_reason": reason })
+    Ok(json!({ "light": light, "light_reason": reason, "alarm": called.map(|(c, more)| c.view(more)) }))
 }

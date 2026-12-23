@@ -3179,12 +3179,12 @@ function unfinished(task, go) {
   return h('div', { class: 'callout unfinished' }, h('span', {}, task ? `You did not finish this one: “${trunc(task, 90)}”` : 'You did not finish the last one.'),
     h('button', { type: 'button', class: 'btn btn-sm', autofocus: true, 'data-first': '', onclick: go }, 'Continue where you stopped'));
 }
-/** from: values to start with. Then nothing unfinished is offered. Resolves to true when a sandbox was created. */
 /** Found on this PC, but not for a sandbox: one grey line in a form. A command-line tool says what would help. */
 function cannotRun(options) {
   const out = options.filter(o => o.disabled);
   return out.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${out.map(o => o.label).join(', ')}.`, out.map(o => (o.help ? ' ' + o.help : ''))) : null;
 }
+/** from: values to start with. Then nothing unfinished is offered. Resolves to true when a sandbox was created. */
 async function openNewSandbox(from) {
   if (S.agents == null) await loadAgents();
   const n = S.sandboxes.length + 1, offer = from ? null : sandboxDraft;

@@ -1214,7 +1214,7 @@ async fn only_the_signed_in_person_changes_what_is_normal() {
     assert!(!o["profiles"][0]["can_mark"].as_array().unwrap().iter().any(|k| k["key"].as_str().unwrap().ends_with(":keys")));
     assert_eq!(o["sessions"], json!({ "counted": 5, "not_learned": [] }));
 
-    // The security analyst reads hostile text and the hook program runs next to the AI tool: neither may change anything here.
+    // The alert watcher reads hostile text and the hook program runs next to the AI tool: neither may change anything here.
     for (method, uri, body) in [("POST", normal.clone(), personal), ("DELETE", format!("{normal}/read:personal"), ""), ("POST", format!("/api/anomaly/profiles/{id}/reset"), "{}")] {
         assert_eq!(send(&r, method, &uri, analyst, body).await.0, StatusCode::FORBIDDEN, "analyst {method} {uri}");
         assert_eq!(send(&r, method, &uri, hook, body).await.0, StatusCode::FORBIDDEN, "hook {method} {uri}");

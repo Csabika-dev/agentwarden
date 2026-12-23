@@ -35,11 +35,14 @@ pub(crate) fn flag(e: &Event, k: &str) -> bool {
 /// "run a command: npm test", from the kind of action and its target.
 pub(crate) fn doing(e: &Event) -> String {
     let target = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
+    // A search names a folder or a pattern, not one file.
+    let searches = || ds(e, "tool").is_some_and(|t| ["grep", "glob", "search"].iter().any(|w| t.to_lowercase().contains(w)));
     let verb = match ds(e, "kind").as_deref() {
         Some("shell") => "run a command",
-        Some("read") => "read",
+        Some("read") if searches() => "search files",
+        Some("read") => "read a file",
         Some("write") => "change a file",
-        Some("delete") => "delete",
+        Some("delete") => "delete a file or folder",
         Some("web") => "open a web page",
         Some("search") => "search the web for",
         Some("mcp") => "use a connected tool",
@@ -58,31 +61,51 @@ fn check(e: &Event) -> String {
     let (who, doing) = (who(e), doing(e));
     let by = ds(e, "decided_by").unwrap_or_default();
     let because = match what(e) {
-        Some(w) if flag(e, "tainted") => format!("This would {w}, and this session has read text with hidden instructions"),
-        Some(w) if flag(e, "unexpected") => format!("This would {w}, which does not fit what this session was asked to do"),
+        Some(w) if flag(e, "tainted") => format!("This would {w}, and this session read hidden instructions earlier"),
+        Some(w) if flag(e, "unexpected") => format!("This would {w}, and your request does not seem to need that"),
         Some(w) => format!("This would {w}"),
         None => "This looked risky".into(),
     };
-    match (ds(e, "rule").as_deref().unwrap_or("allow"), by.as_str()) {
+    let said = match (ds(e, "rule").as_deref().unwrap_or("allow"), by.as_str()) {
         ("block", "you") => format!("{who} wanted to {doing}. {because}. You said no, so it was blocked."),
-        ("block", "no_answer") => format!("{who} wanted to {doing}. {because}. Nobody answered AgentWarden's question in time, so it was blocked."),
+        ("block", "no_answer") => format!("{who} wanted to {doing}. {because}. Nobody answered in time, so it was blocked."),
         ("block", "self_protect") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. This is always blocked."),
-        ("block", "off") => format!("AgentWarden was not running, and {who} wanted to {doing}. {because}, so it was blocked, as you chose for when AgentWarden is off."),
+        ("block", "off") => format!("{who} wanted to {doing}. {because}. AgentWarden was not running, so it was blocked, as you chose."),
         ("block", "late") => format!("{who} wanted to {doing}. {because}. AgentWarden did not answer in time and could not check it, so it was not allowed."),
         ("block", "lockdown") => format!("Lockdown was on, so AgentWarden refused it: {who} wanted to {doing}."),
-        ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
+        ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. The second opinion (the local AI) advised against it."),
         ("block", "copy_failed") => format!("{who} wanted to {doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If {who} tries again, the question says what cannot be undone."),
-        ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
+        ("block", "copy_slow") => format!("{who} wanted to {doing}. It was blocked: saving copies for Undo took too long."),
         ("block", "format") => format!("{who} wanted to {doing}. AgentWarden could not check that step in the form {who} sent it (for example several web addresses at once), so it was not allowed."),
-        ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and your rules block that."),
-        ("ask", "test") => format!("{who} wanted to {doing}. {because}, so AgentWarden would have asked you first."),
-        ("ask", _) => format!("{who} wanted to {doing}. {because}, so AgentWarden had {who} ask you first."),
+        ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. Your rules block that."),
+        ("ask", "test") => format!("{who} wanted to {doing}. {because}. AgentWarden would have asked you first."),
+        ("ask", _) => format!("{who} asked you first: it wanted to {doing}. {because}."),
         (_, "you") => format!("{who} wanted to {doing}. {because}. You allowed it."),
-        (_, "paused") => format!("{who} wanted to {doing}. {because}. Guard mode is paused, so it was not stopped."),
+        (_, "paused") => format!("{who} wanted to {doing}. {because}. Protection was paused, so it was not stopped."),
         _ => match what(e) {
-            Some(w) => format!("{who} wanted to {doing}. AgentWarden noticed this would {w}; your rules allow that."),
-            None => format!("{who} wanted to {doing}. Nothing risky was found."),
+            Some(w) => format!("{who} wanted to {doing}. This would {w}. Your rules allow that."),
+            None => format!("{who} wanted to {doing}. Allowed: nothing risky found."),
         },
+    };
+    // A delete that went on, and every file it took had been copied.
+    let all_saved = |s: &&Value| s["can_undo"] == true && s["saved"] == s["files"] && s["rebuilt"].as_array().is_none_or(Vec::is_empty);
+    match d(e, "deletes").filter(|_| ds(e, "rule").as_deref() == Some("allow")).filter(all_saved).and_then(|s| s["files"].as_u64()) {
+        Some(1) => format!("{said} AgentWarden saved the file first, so Undo can put it back."),
+        Some(2..) => format!("{said} AgentWarden saved the files first, so Undo can put them back."),
+        _ => said,
+    }
+}
+
+/// What an AI tool read, to follow "Claude Code read".
+fn read_what(e: &Event) -> String {
+    let target = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
+    match ds(e, "kind").as_deref() {
+        _ if target.is_empty() => "something".into(),
+        Some("shell") => format!("the output of \"{target}\""),
+        Some("web") => format!("the web page {target}"),
+        Some("mcp") => format!("the answer of the connected tool \"{target}\""),
+        Some("search") => format!("the results of a web search (\"{target}\")"),
+        _ => format!("\"{target}\""),
     }
 }
 
@@ -95,7 +118,12 @@ pub fn sentence(e: &Event) -> Option<String> {
             "approval.requested" => format!("An AI tool wants to {title}. Waiting for you to allow or block it."),
             _ if e.source == "user" && flag(e, "allow") => "You allowed what the AI tool asked for.".to_string(),
             _ if e.source == "user" => "You blocked what the AI tool asked for.".to_string(),
-            _ => format!("AgentWarden refused what the AI tool asked for: {}.", clip(&ds(e, "reason").unwrap_or_else(|| "nobody answered".into()), 200)),
+            _ => match ds(e, "reason").as_deref() {
+                Some(r) if r.contains("withdrawn") => "The AI tool stopped waiting for your answer, so what it asked for was blocked.".to_string(),
+                Some(r) if r.contains("lockdown") => "Lockdown was on, so what the AI tool asked for was blocked.".to_string(),
+                Some(r) if !r.is_empty() && !r.starts_with("no answer") => format!("AgentWarden blocked what the AI tool asked for: {}.", clip(r, 200)),
+                _ => "Nobody answered in time, so what the AI tool asked for was blocked.".to_string(),
+            },
         });
     }
     if e.category != "guard" {
@@ -105,14 +133,12 @@ pub fn sentence(e: &Event) -> Option<String> {
     Some(match e.action.as_str() {
         "guard.check" => check(e),
         "guard.injection" => {
-            let from = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
-            let from = if from.is_empty() { "what it just read".to_string() } else { format!("\"{from}\"") };
-            let n = d(e, "signals").and_then(Value::as_array).map_or(0, Vec::len);
-            let signs = if n == 1 { "1 sign".to_string() } else { format!("{n} signs") };
+            let from = read_what(e);
+            let signs = plural(d(e, "signals").and_then(Value::as_array).map_or(0, Vec::len) as u64, "sign");
             if flag(e, "tainted") {
-                format!("Warning: {from}, which {who} just read, contains text that looks like hidden instructions for the AI ({signs}). AgentWarden told {who} not to follow it, and will now ask you before this session uploads, deletes, reads secrets or changes the system.")
+                format!("Warning: {who} read {from}. It looks like it has hidden instructions for the AI ({signs}). AgentWarden told {who} not to follow them. It now asks you before risky actions in this session.")
             } else {
-                format!("{who} read a text that talks about instructions for an AI ({from}). It looks harmless; AgentWarden told {who} to treat it as plain text.")
+                format!("{who} read {from}. It talks about instructions for an AI, but looks harmless. AgentWarden told {who} to treat it as plain text.")
             }
         }
         "guard.session" => {
@@ -134,17 +160,18 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some(id) => format!("for {}", clip(crate::guard::tool_name(&id), 40)),
                 None => "for every AI tool".into(),
             };
-            format!("You paused Guard mode {scope} for {time}. Actions are still recorded but not stopped, except attempts to switch AgentWarden off. It turns itself back on.")
+            format!("You paused protection {scope} for {time}. Actions are recorded but not stopped, except attempts to switch AgentWarden off. It turns itself back on.")
         }
-        "guard.resumed" if e.source == "user" => "You turned Guard mode back on.".to_string(),
-        "guard.resumed" if ds(e, "by").as_deref() == Some("lockdown") => "Lockdown started, so the pause ended: Guard mode is on again.".to_string(),
-        "guard.resumed" => "The pause is over: Guard mode is on again.".to_string(),
+        "guard.resumed" if e.source == "user" => "You turned protection back on.".to_string(),
+        "guard.resumed" if ds(e, "by").as_deref() == Some("lockdown") => "Lockdown started, so the pause ended: protection is on again.".to_string(),
+        "guard.resumed" => "The pause is over: protection is on again.".to_string(),
         "guard.config" if d(e, "problem").is_some() => match ds(e, "problem").as_deref() {
-            Some("settings") => "AgentWarden could not read your Guard mode settings, so it uses the standard ones until you save them again. Your file was kept as guard.json.bad.".to_string(),
+            Some("settings") => "AgentWarden could not read your protection settings, so it uses the standard ones until you save again. Your old file is kept as guard.json.bad.".to_string(),
             Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
-            Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
-            Some("no_start") => format!("Your AI tools cannot start AgentWarden's check program, so their actions are not being checked{}. The page AI tools says what helps.", ds(e, "error").map(|why| format!(": {}", clip(&why, 300))).unwrap_or_default()),
-            Some("failed") => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden.".to_string(),
+            Some("hook_file") => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.".to_string(),
+            Some("no_start") => format!("Your AI tools are not being checked: they cannot start AgentWarden's helper program{}. The page AI tools says what helps.", ds(e, "error").map(|why| format!(" ({})", clip(&why, 300))).unwrap_or_default()),
+            Some("failed") => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.".to_string(),
+            Some("notes") => "AgentWarden could not save its notes about what your AI tools change. Until that works again, Undo may not work for it after a restart.".to_string(),
             _ => {
                 let n = du(e, "count").unwrap_or(1);
                 let (they_are, of_them) = if n == 1 { ("it is", "it") } else { ("they are", "them") };
@@ -179,9 +206,9 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.config" => {
             let changed: Vec<String> = d(e, "changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(setting_name).collect()).unwrap_or_default();
             if changed.is_empty() {
-                "You saved the Guard mode settings (nothing changed).".to_string()
+                "You saved the protection settings (nothing changed).".to_string()
             } else {
-                format!("You changed the Guard mode settings: {}.", changed.join(", "))
+                format!("You changed the protection settings: {}.", changed.join(", "))
             }
         }
         "guard.backup" => {
@@ -220,7 +247,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             }
             s
         }
-        "guard.trust" => format!("You told AgentWarden to trust this {who} session again. It no longer asks about everything risky."),
+        "guard.trust" => format!("You cleared the warning for this {who} session. Your normal rules apply again."),
         _ => return None,
     })
 }
@@ -297,15 +324,15 @@ mod tests {
     fn checks_read_as_plain_sentences() {
         let f = json!([{ "category": "delete", "severity": "high", "what": "delete your Documents folder", "target": "~/Documents" }]);
         let s = sentence(&check_ev("block", "rules", f.clone())).unwrap();
-        assert_eq!(s, "AgentWarden blocked Claude Code: it wanted to run a command: rm -rf ~/Documents. This would delete your Documents folder, and your rules block that.");
+        assert_eq!(s, "AgentWarden blocked Claude Code: it wanted to run a command: rm -rf ~/Documents. This would delete your Documents folder. Your rules block that.");
         assert_eq!(tone(&check_ev("block", "rules", f.clone())), Some("blocked"));
         let s = sentence(&check_ev("ask", "tool", f.clone())).unwrap();
-        assert!(s.ends_with("so AgentWarden had Claude Code ask you first."), "{s}");
+        assert_eq!(s, "Claude Code asked you first: it wanted to run a command: rm -rf ~/Documents. This would delete your Documents folder.");
         assert_eq!(tone(&check_ev("ask", "tool", f.clone())), Some("warning"));
         assert!(sentence(&check_ev("block", "you", f.clone())).unwrap().contains("You said no"));
         assert!(sentence(&check_ev("block", "no_answer", f.clone())).unwrap().contains("Nobody answered"));
         assert!(sentence(&check_ev("block", "self_protect", f.clone())).unwrap().contains("always blocked"));
-        assert!(sentence(&check_ev("block", "off", f.clone())).unwrap().contains("AgentWarden was not running"));
+        assert!(sentence(&check_ev("block", "off", f.clone())).unwrap().ends_with("This would delete your Documents folder. AgentWarden was not running, so it was blocked, as you chose."));
         let late = sentence(&check_ev("block", "late", f.clone())).unwrap();
         assert!(late.ends_with("AgentWarden did not answer in time and could not check it, so it was not allowed.") && !late.contains("not running"), "{late}");
         // Who refused it is said as it was: the person's lockdown, the second opinion, a slow copy.
@@ -313,28 +340,45 @@ mod tests {
         assert_eq!(sentence(&locked).unwrap(), "Lockdown was on, so AgentWarden refused it: Claude Code wanted to run a command: rm -rf ~/Documents.");
         assert_eq!(tone(&locked), Some("info"));
         let review = sentence(&check_ev("block", "review", f.clone())).unwrap();
-        assert!(review.contains("the second opinion (the local AI) advised against it") && !review.contains("your rules"), "{review}");
-        assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().contains("took longer than Claude Code could wait"));
+        assert!(review.ends_with("The second opinion (the local AI) advised against it.") && !review.to_lowercase().contains("your rules"), "{review}");
+        assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().ends_with("It was blocked: saving copies for Undo took too long."));
         assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
         assert!(sentence(&check_ev("block", "format", f.clone())).unwrap().contains("could not check that step in the form Claude Code sent it"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
         let paused = check_ev("allow", "paused", f.clone());
-        assert!(sentence(&paused).unwrap().contains("Guard mode is paused"));
+        assert!(sentence(&paused).unwrap().ends_with("Protection was paused, so it was not stopped."));
         assert_eq!(tone(&paused), Some("warning"));
         let noticed = check_ev("allow", "rules", f.clone());
-        assert!(sentence(&noticed).unwrap().contains("your rules allow that"));
+        assert!(sentence(&noticed).unwrap().ends_with("This would delete your Documents folder. Your rules allow that."));
         assert_eq!(tone(&noticed), Some("info"));
+        // A delete that went on says whether its files were saved. One that is only asked about does not yet.
+        let deletes = |rule: &str, by: &str, d: Value| {
+            let mut e = check_ev(rule, by, f.clone());
+            e.details["deletes"] = d;
+            sentence(&e).unwrap()
+        };
+        let all = json!({ "files": 24, "saved": 24, "can_undo": true, "rebuilt": [] });
+        assert!(deletes("allow", "you", all.clone()).ends_with("You allowed it. AgentWarden saved the files first, so Undo can put them back."));
+        assert!(deletes("allow", "rule", json!({ "files": 1, "saved": 1, "can_undo": true })).ends_with("AgentWarden saved the file first, so Undo can put it back."));
+        let not = |more: Value| { let mut d = all.clone(); d.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); deletes("allow", "you", d) };
+        for s in [not(json!({ "can_undo": false })), not(json!({ "saved": 23 })), not(json!({ "files": 0, "saved": 0 })), not(json!({ "rebuilt": ["node_modules"] })), deletes("ask", "tool", all.clone()), deletes("block", "you", all)] {
+            assert!(!s.contains("saved"), "{s}");
+        }
         let quiet = ev("guard.check", "daemon", json!({ "tool_id": "codex", "kind": "read", "target": "C:\\proj\\a.txt", "rule": "allow", "decided_by": "rules", "findings": [] }));
-        assert_eq!(sentence(&quiet).unwrap(), "Codex wanted to read: C:\\proj\\a.txt. Nothing risky was found.");
+        assert_eq!(sentence(&quiet).unwrap(), "Codex wanted to read a file: C:\\proj\\a.txt. Allowed: nothing risky found.");
         assert_eq!(tone(&quiet), Some("ok"));
+        for (kind, tool, target, text) in [("read", "Grep", "src/**/*.ts", "search files: src/**/*.ts"), ("delete", "delete_file", "old.txt", "delete a file or folder: old.txt")] {
+            let e = ev("guard.check", "daemon", json!({ "tool_id": "codex", "tool": tool, "kind": kind, "target": target, "rule": "allow", "decided_by": "rules", "findings": [] }));
+            assert_eq!(sentence(&e).unwrap(), format!("Codex wanted to {text}. Allowed: nothing risky found."));
+        }
         let mut tainted = check_ev("ask", "tool", f.clone());
         tainted.details["tainted"] = json!(true);
-        assert!(sentence(&tainted).unwrap().contains("has read text with hidden instructions"));
+        assert!(sentence(&tainted).unwrap().ends_with("This would delete your Documents folder, and this session read hidden instructions earlier."));
         let mut odd = check_ev("ask", "tool", f);
         odd.details["unexpected"] = json!(true);
-        assert!(sentence(&odd).unwrap().contains("does not fit what this session was asked to do"));
+        assert!(sentence(&odd).unwrap().ends_with("and your request does not seem to need that."));
         let other = ev("guard.check", "daemon", json!({ "tool_id": "cursor", "kind": "other", "tool": "TodoWrite", "rule": "allow" }));
-        assert_eq!(sentence(&other).unwrap(), "Cursor wanted to use its \"TodoWrite\" tool. Nothing risky was found.");
+        assert_eq!(sentence(&other).unwrap(), "Cursor wanted to use its \"TodoWrite\" tool. Allowed: nothing risky found.");
     }
 
     #[test]
@@ -356,10 +400,14 @@ mod tests {
             e
         };
         let s = sentence(&inj(Severity::High, true)).unwrap();
-        assert!(s.starts_with("Warning: \"C:\\proj\\README.md\", which Claude Code just read, contains text that looks like hidden instructions for the AI (1 sign)."), "{s}");
-        assert!(s.contains("will now ask you before"));
+        assert_eq!(s, "Warning: Claude Code read \"C:\\proj\\README.md\". It looks like it has hidden instructions for the AI (1 sign). AgentWarden told Claude Code not to follow them. It now asks you before risky actions in this session.");
         assert_eq!(tone(&inj(Severity::High, true)), Some("danger"));
-        assert!(sentence(&inj(Severity::Medium, false)).unwrap().contains("It looks harmless; AgentWarden told Claude Code to treat it as plain text."));
+        assert!(sentence(&inj(Severity::Medium, false)).unwrap().ends_with("but looks harmless. AgentWarden told Claude Code to treat it as plain text."));
+        for (kind, target, text) in [("shell", "npm view x", "the output of \"npm view x\""), ("web", "https://a.example/x", "the web page https://a.example/x"), ("mcp", "github: get_issue", "the answer of the connected tool \"github: get_issue\""), ("search", "dark mode", "the results of a web search (\"dark mode\")"), ("read", "", "something")] {
+            let mut e = inj(Severity::High, true);
+            (e.details["kind"], e.details["target"]) = (json!(kind), json!(target));
+            assert!(sentence(&e).unwrap().starts_with(&format!("Warning: Claude Code read {text}. It looks like")), "{kind}");
+        }
         assert_eq!(tone(&inj(Severity::Medium, false)), Some("warning"));
 
         let s = sentence(&ev("guard.session", "daemon", json!({ "tool_id": "gemini", "project": "shop", "state": "started" }))).unwrap();
@@ -368,22 +416,22 @@ mod tests {
         assert_eq!(s, "Gemini CLI finished its session. AgentWarden checked 12 of its actions.");
 
         let s = sentence(&ev("guard.paused", "user", json!({ "minutes": 15, "tool": null }))).unwrap();
-        assert!(s.starts_with("You paused Guard mode for every AI tool for 15 minutes."), "{s}");
-        assert!(sentence(&ev("guard.paused", "user", json!({ "minutes": 60, "tool": "cursor" }))).unwrap().starts_with("You paused Guard mode for Cursor for 1 hour."));
+        assert!(s.starts_with("You paused protection for every AI tool for 15 minutes."), "{s}");
+        assert!(sentence(&ev("guard.paused", "user", json!({ "minutes": 60, "tool": "cursor" }))).unwrap().starts_with("You paused protection for Cursor for 1 hour."));
         assert!(sentence(&ev("guard.paused", "user", json!({ "minutes": 480 }))).unwrap().contains("for 8 hours"));
         assert_eq!(tone(&ev("guard.paused", "user", json!({}))), Some("warning"));
-        assert_eq!(sentence(&ev("guard.resumed", "user", json!({}))).unwrap(), "You turned Guard mode back on.");
-        assert_eq!(sentence(&ev("guard.resumed", "daemon", json!({}))).unwrap(), "The pause is over: Guard mode is on again.");
+        assert_eq!(sentence(&ev("guard.resumed", "user", json!({}))).unwrap(), "You turned protection back on.");
+        assert_eq!(sentence(&ev("guard.resumed", "daemon", json!({}))).unwrap(), "The pause is over: protection is on again.");
         assert!(sentence(&ev("guard.resumed", "daemon", json!({ "by": "lockdown" }))).unwrap().starts_with("Lockdown started, so the pause ended"));
-        assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of AgentWarden's checking failed"));
+        assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of the checking failed."));
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "hook_file", "repaired": ["guard.token"] }))).unwrap().starts_with("A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back"));
         assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("For 2 actions, what the AI tool got back was too large to check for hidden instructions."));
 
-        assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");
+        assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the protection settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
         // Something that keeps Guard mode from working as it is set.
-        assert_eq!(sentence(&ev("guard.config", "daemon", json!({ "problem": "no_start", "error": "warden-guard has no permission to run" }))).unwrap(), "Your AI tools cannot start AgentWarden's check program, so their actions are not being checked: warden-guard has no permission to run. The page AI tools says what helps.");
-        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("sessions", "its notes about 2 earlier sessions")] {
+        assert_eq!(sentence(&ev("guard.config", "daemon", json!({ "problem": "no_start", "error": "warden-guard has no permission to run" }))).unwrap(), "Your AI tools are not being checked: they cannot start AgentWarden's helper program (warden-guard has no permission to run). The page AI tools says what helps.");
+        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("notes", "could not save its notes"), ("sessions", "its notes about 2 earlier sessions")] {
             let e = ev("guard.config", "daemon", json!({ "problem": problem, "count": 2 }));
             assert!(sentence(&e).unwrap().contains(text), "{problem}");
             assert_eq!(tone(&e), Some("warning"));
@@ -412,7 +460,7 @@ mod tests {
         }
         assert_eq!(sentence(&ev("guard.restore", "user", json!({ "tool_id": "claude-code", "restored": 1, "skipped": 0 }))).unwrap(), "You put 1 file back the way it was before Claude Code changed it.");
         assert_eq!(sentence(&ev("guard.restore", "user", json!({ "tool_id": "claude-code", "restored": 3, "skipped": 2 }))).unwrap(), "You put 3 files back the way they were before Claude Code changed them. 2 could not be put back.");
-        assert!(sentence(&ev("guard.trust", "user", json!({ "tool_id": "claude-code" }))).unwrap().contains("trust this Claude Code session again"));
+        assert!(sentence(&ev("guard.trust", "user", json!({ "tool_id": "claude-code" }))).unwrap().starts_with("You cleared the warning for this Claude Code session."));
         assert_eq!(sentence(&ev("guard.unknown", "daemon", json!({}))), None);
 
         // Guard mode's own questions in AgentWarden.
@@ -420,7 +468,10 @@ mod tests {
         assert_eq!(sentence(&ask).unwrap(), "An AI tool wants to delete your Documents folder. Waiting for you to allow or block it.");
         assert_eq!(tone(&ask), Some("warning"));
         assert_eq!(tone(&ev("approval.decided", "user", json!({ "kind": "guard", "allow": true }))), Some("ok"));
-        assert!(sentence(&ev("approval.decided", "daemon", json!({ "kind": "guard", "allow": false, "reason": "no answer within 110 s" }))).unwrap().contains("no answer within 110 s"));
+        assert!(sentence(&ev("approval.decided", "daemon", json!({ "kind": "guard", "allow": false, "reason": "no answer within 110 s" }))).unwrap()== "Nobody answered in time, so what the AI tool asked for was blocked.");
+        let ended = |reason: &str| sentence(&ev("approval.decided", "daemon", json!({ "kind": "guard", "allow": false, "reason": reason }))).unwrap();
+        assert_eq!(ended("the request was withdrawn (the sandbox stopped waiting for the answer)"), "The AI tool stopped waiting for your answer, so what it asked for was blocked.");
+        assert_eq!(ended("lockdown is on: every waiting question was answered \"no\""), "Lockdown was on, so what the AI tool asked for was blocked.");
         // Not ours.
         assert_eq!(sentence(&ev("approval.requested", "daemon", json!({ "kind": "mcp" }))), None);
         let mut other = ev("guard.check", "daemon", json!({}));
