@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod day;
 mod in_variables;
+mod loading;
 mod promised;
 mod root;
 
