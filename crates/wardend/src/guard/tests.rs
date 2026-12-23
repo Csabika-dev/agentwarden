@@ -240,10 +240,10 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let by: Vec<(String, String)> = events(&app, "guard.check").iter().map(|e| (e.details["rule"].as_str().unwrap().to_string(), e.details["decided_by"].as_str().unwrap().to_string())).collect();
     assert_eq!(by, vec![("block".to_string(), "you".to_string()), ("allow".to_string(), "you".to_string())]);
     assert_eq!(of(&app).session(&key, |s| (s.checked, s.asked, s.blocked)), Some((2, 2, 1)));
-    // A hook that stops waiting withdraws its question.
+    // A hook that stops waiting withdraws its question (through the call the hook program makes).
     let id = ask(app.clone(), msg.clone()).await;
     let a2 = app.clone();
-    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let waiting = tokio::spawn(async move { super::hook::handle_safely(&a2, json!({ "hold": id })).await });
     card(&key).await;
     waiting.abort();
     let _ = waiting.await;
@@ -725,7 +725,7 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let missed = events(&app, "guard.missed");
     assert_eq!(missed.len(), 1);
     assert_eq!((missed[0].details["count"].as_u64(), missed[0].details["no_answer"].as_u64()), (Some(3), Some(1)));
-    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
+    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead without a check.");
     assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "red", "the block comes first");
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;

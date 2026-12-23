@@ -181,6 +181,11 @@ async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cw
 /// answer that says nothing. The hook program then decides as it does when no answer comes
 /// (a delete or a risky step is asked about, everything else goes on).
 pub async fn handle_safely(app: &AppRef, body: Value) -> Value {
+    // Waiting for an answer is not put into a task of its own: when the hook program goes away,
+    // this call is dropped, and the question must go with it.
+    if let Some(id) = body.get("hold").and_then(Value::as_str) {
+        return claim(app, id).await;
+    }
     caught(app, {
         let app = app.clone();
         async move { handle(&app, body).await }
@@ -213,6 +218,9 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         HookEvent::Before(action) | HookEvent::After { action, .. } => &action.session,
     };
     let g = lab::test_of(app, &tool, session).unwrap_or_else(|| of(app));
+    if let Some((helper, parent)) = d.helper(&payload) {
+        g.adopt(&tool, &helper, &parent);
+    }
     match parsed {
         HookEvent::SessionStart { session, cwd } => {
             open(app, &g, &tool, &session, cwd.as_deref()).await;
@@ -448,7 +456,7 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     let target = core::target_of(action);
     let worst = c.mine.findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Info);
     let (result, severity) = match (rule, by) {
-        (Rule::Block, "you" | "no_answer" | "copy_slow" | "copy_failed") => ("denied", Severity::Low),
+        (Rule::Block, "you" | "no_answer" | "copy_slow" | "copy_failed" | "format") => ("denied", Severity::Low),
         // The person's own emergency stop: nothing the tool did wrong.
         (Rule::Block, "lockdown") => ("blocked", Severity::Low),
         (Rule::Block, _) => ("blocked", worst.max(Severity::Medium)),
@@ -668,7 +676,11 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     let lockdown = combined.advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);
     // What would be blocked without lockdown too is not the person's emergency stop.
     let blocked_anyway = mine.rule == Rule::Block || combined.advice.iter().any(|x| x.source != "lockdown" && x.floor == Rule::Block);
+    // The dialect answers no to such a call whatever is decided here: the record must say so,
+    // and nobody is asked first.
+    let refused = d.refuses(&event, &payload).is_some();
     let plan = match rule {
+        Rule::Allow | Rule::Ask if refused => Plan::Block("format"),
         Rule::Allow => Plan::Allow("rule"),
         Rule::Block if self_protect => Plan::Block("self_protect"),
         // The person's emergency stop holds through a pause.
@@ -677,7 +689,7 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
         Rule::Block if note => Plan::Block("rule"),
         // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is
         // still recorded.
-        _ if g.paused(app, Some(&action.app)).is_some() => Plan::Allow("paused"),
+        _ if g.paused(app, Some(&action.app)).is_some() => if refused { Plan::Block("format") } else { Plan::Allow("paused") },
         Rule::Block => Plan::Block("rule"),
         Rule::Ask if d.asks_natively(&event, &payload) => Plan::AskInTool,
         // A security test never puts a question to the person, and never waits for one.
@@ -844,6 +856,11 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         Plan::Block("review") => {
             record_check(&app, &g, &c, Rule::Block, "review", false);
             Outcome { rule: Rule::Block, for_model: crate::review::REFUSED_FOR_MODEL.into(), for_user: refused.unwrap_or_default(), warning: None, output: None }
+        }
+        Plan::Block("format") => {
+            record_check(&app, &g, &c, Rule::Block, "format", false);
+            let why = d.refuses(&event, &payload).unwrap_or_default();
+            Outcome { rule: Rule::Block, for_model: why.into(), for_user: why.into(), warning: None, output: None }
         }
         Plan::Block(by) => {
             record_check(&app, &g, &c, Rule::Block, by, false);

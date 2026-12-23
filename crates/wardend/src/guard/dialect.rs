@@ -52,6 +52,17 @@ pub trait Dialect: Send + Sync {
     fn id(&self) -> &'static str;
     /// None: an event Guard mode does not handle (answer with nothing, exit 0).
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent>;
+    /// A message of a helper (sub-agent) that has a session id of its own: that id, and the id
+    /// of the session or helper that started it. None: not a helper's message, or the tool files
+    /// its helpers under the person's session itself.
+    fn helper(&self, _payload: &Value) -> Option<(String, String)> {
+        None
+    }
+    /// Why this dialect refuses a call whatever the rules say: it cannot be checked as it is
+    /// (several web addresses in one step, for example). None: an ordinary call.
+    fn refuses(&self, _event: &str, _payload: &Value) -> Option<&'static str> {
+        None
+    }
     /// Whether the tool can put a question to the person itself when a hook says "ask".
     fn asks_natively(&self, event: &str, payload: &Value) -> bool;
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply;
