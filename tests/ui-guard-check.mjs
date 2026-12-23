@@ -135,8 +135,10 @@ for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
   for (const width of [1280, 900, 390]) for (const dark of [false, true]) {
     errors.length = 0;
     await open(sc, { width, dark });
-    const t = await text();
-    if (!dark) check(t.includes(want), `${sc} at ${width}: shows "${want}"`);
+    // Waited for: a slow computer needs longer than the moment that `open` gives the page.
+    let shows = false;
+    for (let i = 0; i < 80 && !(shows = (await text()).includes(want)); i++) await sleep(100);
+    if (!dark) check(shows, `${sc} at ${width}: shows "${want}"`);
     if (!dark) { await noOverflow(`${sc} at ${width}`); await neat(`${sc} at ${width}`); }
     check(!errors.length, `${sc} at ${width}${dark ? ' dark' : ''}: no script errors ${errors.join(' | ')}`);
     await shot(`${sc}-${width}-${dark ? 'dark' : 'light'}`);
