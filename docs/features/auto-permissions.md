@@ -83,8 +83,8 @@ the name and at the place it comes from:
 | Making another registry the usual one (`npm config set registry https://…`) | always asks, and names the place |
 | Anything new after the session read hidden instructions, also a well-known package | always asks |
 
-"Always" means: also when your request called for installs. In **Strict** every install is asked about, and
-one that the task did not call for is refused.
+"Always" means: also when your request called for installs. In **Strict** every install is asked about. One
+that the task did not call for is refused, and so is one from a website that is not on the trusted list.
 
 A known name is not enough when something else decides what comes in. So in a task that did not call for
 installs, AgentWarden also asks about `pip install -r` with a list that the AI tool wrote in this session,
@@ -155,7 +155,8 @@ fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of
    It errs toward a smaller plan:
    - a need that you rule out anywhere in the request ("don't delete anything", "without installing")
      is left out, even where the kind of work would bring it. Then AgentWarden also asks about what
-     would go ahead otherwise: a well-known package, or deleting a few files that are saved first;
+     would go ahead otherwise: a well-known package, or deleting a few files that are saved first.
+     The versions the project already names (`npm ci`) still go ahead: nothing new comes in;
    - pasted code (between backticks or indented), quoted lines (`> ...`) and the middle of a long paste
      are not read, so a log or an error message you paste cannot widen the plan;
    - a request the lists do not know gets the smallest useful plan: editing files in this project;
