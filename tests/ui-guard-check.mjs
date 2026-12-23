@@ -377,6 +377,13 @@ check(/Finished /.test(t) && !t.includes('Active now'), 'a session that has ende
 await open('quiet', { query: '&old=1' });
 check(!(await text()).includes('Copies for Undo') && !errors.length, 'without the new fields nothing is claimed and nothing breaks');
 
+// The list shows what a task may do, the session's page the whole plan.
+await open('fine');
+check(await js('(() => { const p = document.querySelector("#content .gd-plan"); return !!p && p.textContent === "For this task: edit files in this project." && p.title.includes("Asked first"); })()'), 'a session in the list says in one sentence what its task may do');
+await click('Show details');
+await until('document.querySelector("#content").innerText.includes("About this session")', 'the session');
+check((await text()).includes('Asked first:') && (await text()).includes('A new request starts a new plan.'), 'the page of a session shows the whole plan');
+
 // What an AI tool read is shown as text, never as part of the page.
 await open('injection');
 await click('See what it read');

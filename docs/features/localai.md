@@ -24,14 +24,14 @@ it should be building a website. Guard mode can then mark the action as *not exp
 
 1. Install Ollama and download a model in it. AgentWarden never installs, starts, stops or configures Ollama,
    and never downloads a model.
-2. Open the **Protection** page and find the **Local AI (optional)** card.
-3. Choose a model from the list, then click **Turn on**. The list only shows models already on this PC that
+2. Open **Local AI** in the sidebar (or click **Set up** in the line *Local AI* on the Protection page).
+3. Choose a model from the list, then click **Turn on local AI**. The list only shows models already on this PC that
    write text. Models that run on Ollama's own servers ("cloud" models) are left out, and the card says so,
    because your tasks would leave this PC.
-4. Under **Try it: describe a task**, type a task and click **See what it expects** (or press Ctrl+Enter).
+4. Under **Try it: type what you would ask an AI tool**, type a task and click **See what it expects** (or press Ctrl+Enter).
    The card shows the sentence above and the risky steps that would stand out for that task. It also says
    how long the answer took. This is only a preview: it changes nothing and is not recorded.
-5. **Turn off** stops it at once, also for sessions that are already running.
+5. **Turn off local AI** stops it at once, also for sessions that are already running.
 
 If Ollama is not running, the card says so and offers **Check again**. While the card is on screen it also
 checks again by itself every 15 seconds. If the model you chose is no longer in Ollama, the card says so and

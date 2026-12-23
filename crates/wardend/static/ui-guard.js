@@ -942,6 +942,7 @@ function sessionHead(o) {
       h('div', { class: 'card-head' }, h('h2', {}, icon('clock'), 'About this session'), reportButton({ key: o.key }, 'gd-o-report')),
       h('dl', { class: 'kv', style: 'margin:0' },
         s.task ? dt('What you asked', short(s.task, 1000)) : null,
+        AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
         s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
         dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
