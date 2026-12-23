@@ -1,6 +1,6 @@
 # macOS on its own: GitHub often has no free Mac for a while and then gives the job up
 # ("The job was not acquired by Runner of type hosted"). That says nothing about the code, so
-# it does not turn the result for Windows and Linux red. Run it again from the Actions page.
+# it does not turn the result for Windows and Linux red, and macos-again.yml starts it again.
 name: CI on macOS
 
 # Every pull request is tested once; a newer push to it stops the older run.
