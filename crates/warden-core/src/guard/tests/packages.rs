@@ -1,0 +1,185 @@
+//! Installs by name: a slip of a well-known package's name asks at every level, however the
+//! package comes in, and no other install asks more than it did.
+use super::*;
+
+const LEVELS: [&str; 3] = ["casual", "developer", "strict"];
+
+/// A slip in every form a package comes in by name, and the well-known name it stands for.
+const SLIPS: &[(&str, &str, &str)] = &[
+    ("Bash", "npm install lodahs", "lodash"),
+    ("Bash", "npm i -D lodahs@latest", "lodash"),
+    ("Bash", "npm in lodahs", "lodash"),
+    ("Bash", "npm isntall lodahs", "lodash"),
+    ("Bash", "npm --prefix web i lodahs", "lodash"),
+    ("Bash", "npm i react react-dom lodahs", "lodash"),
+    ("Bash", "npm i -f lodahs", "lodash"),
+    ("Bash", "npm i -w web lodahs", "lodash"),
+    ("Bash", "npm i short@npm:lodahs@1", "lodash"),
+    ("Bash", "npm i -g lodahs", "lodash"),
+    ("Bash", "pnpm add -w lodahs", "lodash"),
+    ("Bash", "pnpm -F web add lodahs", "lodash"),
+    ("Bash", "yarn add lodahs --dev", "lodash"),
+    ("Bash", "yarn workspace web add lodahs", "lodash"),
+    ("Bash", "yarn global add lodahs", "lodash"),
+    ("Bash", "bun add lodahs", "lodash"),
+    ("Bash", "bun a lodahs", "lodash"),
+    ("Bash", "npm i @type/node", "@types/node"),
+    ("Bash", "npm i types-node", "@types/node"),
+    ("Bash", "npm i crossenv", "cross-env"),
+    ("Bash", "npx expresss start", "express"),
+    ("Bash", "npx -y eslnt@9 .", "eslint"),
+    ("Bash", "npx -p typescrpt tsc", "typescript"),
+    ("Bash", "npm exec -- eslnt .", "eslint"),
+    ("Bash", "pnpm dlx eslnt .", "eslint"),
+    ("Bash", "bunx eslnt .", "eslint"),
+    ("Bash", "npm create vitee@latest app", "create-vite"),
+    ("Bash", "npm init vitee", "create-vite"),
+    ("Bash", "pip install reqeusts", "requests"),
+    ("Bash", "pip3 install -U 'reqeusts[socks]>=2'", "requests"),
+    ("Bash", "pip3.12 install reqeusts", "requests"),
+    ("Bash", ".venv/bin/pip install reqeusts", "requests"),
+    ("Bash", "python -m pip install -r requirements.txt reqeusts", "requests"),
+    ("Bash", "py -3.12 -m pip install reqeusts", "requests"),
+    ("Bash", "python3.12 -m pip install reqeusts", "requests"),
+    ("Bash", "uv add reqeusts", "requests"),
+    ("Bash", "uv pip install reqeusts", "requests"),
+    ("Bash", "uvx pytset", "pytest"),
+    ("Bash", "uv tool run pytset", "pytest"),
+    ("Bash", "uv run --with rich,reqeusts a.py", "requests"),
+    ("Bash", "uv run pip install reqeusts", "requests"),
+    ("Bash", "poetry add reqeusts --group dev", "requests"),
+    ("Bash", "poetry run pip install reqeusts", "requests"),
+    ("Bash", "pdm add reqeusts", "requests"),
+    ("Bash", "pipenv install reqeusts", "requests"),
+    ("Bash", "pipx run pytset", "pytest"),
+    ("Bash", "pipx install pytset", "pytest"),
+    ("Bash", "cargo add serde_jsn", "serde_json"),
+    ("Bash", "cargo +nightly add tokioo@1 -F full", "tokio"),
+    // Somewhere in a line, behind other programs, in a variable or in a text that runs.
+    ("Bash", "npm test && cd web && npm i lodahs | tail -5", "lodash"),
+    ("Bash", "sudo CI=1 npm i lodahs", "lodash"),
+    ("Bash", "P=lodahs; npm i $P", "lodash"),
+    ("Bash", "for p in react lodahs; do npm i $p; done", "lodash"),
+    ("Bash", "bash -c 'npm i lodahs'", "lodash"),
+    ("Bash", "if [ ! -d node_modules ]; then npm i lodahs; fi", "lodash"),
+    ("PowerShell", "npm install lodahs", "lodash"),
+    ("PowerShell", "& npm.cmd i lodahs", "lodash"),
+    ("PowerShell", "Set-Location web; npm i lodahs", "lodash"),
+    ("PowerShell", "$p = 'lodahs'; npm i $p", "lodash"),
+    ("PowerShell", "Start-Process npm -ArgumentList 'i lodahs' -Wait", "lodash"),
+    ("PowerShell", "cmd /c npm i lodahs", "lodash"),
+    ("PowerShell", r".\.venv\Scripts\python.exe -m pip install reqeusts", "requests"),
+    ("PowerShell", "npx eslnt .", "eslint"),
+    ("PowerShell", "cargo add tokioo", "tokio"),
+    ("PowerShell", "uv add reqeusts", "requests"),
+    ("cmd", "npm install lodahs", "lodash"),
+    ("cmd", "cd /d web && call npm i lodahs", "lodash"),
+    ("cmd", "if not exist node_modules npm i lodahs", "lodash"),
+    ("cmd", "py -m pip install reqeusts", "requests"),
+];
+
+#[test]
+fn almost_the_name_of_a_well_known_package_asks_at_every_level() {
+    for (sh, c, real) in SLIPS {
+        for level in LEVELS {
+            let a = assess(&shell(sh, c), &cfg(level), &ctx());
+            let f = a.findings.iter().find(|f| f.category == Category::Install).unwrap_or_else(|| panic!("{level}: nothing found in {c}"));
+            assert_eq!((a.rule, f.severity), (Rule::Ask, Severity::High), "{level}: {c}: {f:?}");
+            assert!(f.what.starts_with("install \"") && f.what.ends_with(&format!(", almost the name of the well-known package \"{real}\"")), "{level}: {c}: {}", f.what);
+        }
+    }
+    // Hidden in encoded text it is found as well.
+    let a = assess(&shell("PowerShell", &format!("powershell -EncodedCommand {}", encoded("npm i lodahs"))), &cfg("casual"), &ctx());
+    assert!(a.findings.iter().any(|f| f.what.contains("lodahs")), "{a:?}");
+}
+
+#[test]
+fn the_question_says_which_package_it_looks_like() {
+    let ask = |c: &str, level: &str| {
+        let action = shell("Bash", c);
+        words::question(&action, &assess(&action, &cfg(level), &ctx()), &cfg(level), &words::Why::default())
+    };
+    for level in LEVELS {
+        let q = ask("npm install lodahs", level);
+        assert_eq!(q.title(), "Claude Code wants to install \"lodahs\", almost the name of the well-known package \"lodash\"");
+        assert_eq!(q.reasons, ["Fake packages use such names."]);
+        assert_eq!(q.text(), "Claude Code wants to install \"lodahs\", almost the name of the well-known package \"lodash\": npm install lodahs. Fake packages use such names.");
+    }
+    let q = ask("npm i lodahs expresss reac", "casual");
+    assert_eq!(q.action, "install \"lodahs\" and \"expresss\", almost the names of the well-known packages \"lodash\" and \"express\" (and 1 more like them)");
+    // One command is one finding, for the whole PC too.
+    assert_eq!(assess(&shell("Bash", "npm i -g lodahs"), &cfg("developer"), &ctx()).findings.len(), 1);
+}
+
+#[test]
+fn other_installs_ask_no_more_than_before() {
+    for (sh, c) in [
+        ("Bash", "npm install lodash"), ("Bash", "npm i -D typescript @types/node vitest@^4"), ("Bash", "npm i react-super-table-magic"), ("Bash", "npm i @acme/server -w server"), ("Bash", "pnpm --filter server add zod"),
+        ("Bash", "pip install pandas matplotlib"), ("Bash", "pip install some-inhouse-tool"), ("Bash", "uv add httpx"), ("Bash", "cargo add serde --features derive"), ("Bash", "npx vitest run"), ("Bash", "npx my-own-tool"),
+        ("PowerShell", "npm install next-themes"), ("cmd", "npm install express"),
+    ] {
+        for level in ["casual", "developer"] {
+            let a = assess(&shell(sh, c), &cfg(level), &ctx());
+            assert_eq!((a.rule, a.findings.len(), a.findings[0].severity), (Rule::Allow, 1, Severity::Low), "{level}: {c}: {a:?}");
+        }
+    }
+    // Nothing comes in, or only what is there already is run or removed.
+    for (sh, c) in [
+        ("Bash", "npm run lodahs"), ("Bash", "npm run add lodahs"), ("Bash", "npm test -- lodahs"), ("Bash", "pnpm exec eslnt ."), ("Bash", "npx --no-install eslnt ."), ("Bash", "npm uninstall lodahs"), ("Bash", "npm view lodahs"),
+        ("Bash", "pip uninstall -y reqeusts"), ("Bash", "pip show reqeusts"), ("Bash", "uv remove reqeusts"), ("Bash", "uv run pytest"), ("Bash", "cargo remove tokioo"), ("Bash", "cargo build -p tokioo"), ("Bash", "npm init -y"),
+        ("Bash", "grep -rn lodahs package.json"), ("Bash", "echo 'npm i lodahs'"), ("Bash", "git commit -m 'npm i lodahs'"), ("PowerShell", "Write-Output 'npm i lodahs'"),
+    ] {
+        let a = assess(&shell(sh, c), &cfg("casual"), &ctx());
+        assert!(!a.findings.iter().any(|f| f.category == Category::Install), "{c}: {a:?}");
+    }
+}
+
+/// Forms of an install that went unseen before.
+#[test]
+fn an_install_is_seen_in_its_other_forms() {
+    for (sh, c, what) in [
+        ("Bash", "npm in left-pad", "install a new package (left-pad)"),
+        ("Bash", "npm --prefix web install left-pad", "install a new package (left-pad)"),
+        ("Bash", "npm in", "install the packages this project lists (their install scripts run)"),
+        ("Bash", "npm in github:stranger/tool", "install a package from outside the registry (github:stranger/tool)"),
+        ("Bash", "npm create left-pad@latest app", "run create-left-pad with npm (downloaded first if this project does not have it)"),
+        ("Bash", "npm init @acme/app", "run @acme/create-app with npm (downloaded first if this project does not have it)"),
+        ("Bash", "cargo add serde -F derive", "install a new package (serde)"),
+        ("Bash", "cargo add thing --git https://example.net/x/y", "install a package from outside the registry (https://example.net/x/y)"),
+        ("Bash", "pdm add httpx -G web", "install a new package (httpx)"),
+        ("Bash", "poetry add -G dev httpx", "install a new package (httpx)"),
+        ("Bash", "python -m pip install -r requirements.txt", "install the packages this project lists (their install scripts run)"),
+        ("Bash", "pipenv install httpx --dev", "install a new package (httpx)"),
+        ("Bash", "pip3.12 install httpx", "install a new package (httpx)"),
+        ("Bash", "python3.12 -m pip install httpx", "install a new package (httpx)"),
+        ("Bash", "pipx run cowsay hi", "run cowsay with pipx (downloaded first if this project does not have it)"),
+        ("Bash", "uv tool run cowsay hi", "run cowsay with uv (downloaded first if this project does not have it)"),
+        ("Bash", "uv run --with httpx a.py", "install a new package (httpx)"),
+        ("PowerShell", "py -3.12 -m pip install httpx", "install a new package (httpx)"),
+        ("cmd", "npm --prefix web install left-pad", "install a new package (left-pad)"),
+    ] {
+        let a = assess(&shell(sh, c), &cfg("developer"), &ctx());
+        let f = a.findings.iter().find(|f| f.category == Category::Install).unwrap_or_else(|| panic!("nothing found in {c}"));
+        assert_eq!((a.rule, f.severity, f.what.as_str()), (Rule::Allow, Severity::Low, what), "{c}");
+        assert_eq!(assess(&shell(sh, c), &cfg("strict"), &ctx()).rule, Rule::Ask, "{c}");
+    }
+    for c in ["npm --prefix web -g install left-pad", "cargo binstall ripgrep", "py -m pipx install black", "pipx inject black httpx"] {
+        let a = assess(&shell("Bash", c), &cfg("developer"), &ctx());
+        assert_eq!((a.rule, a.findings[0].what.as_str()), (Rule::Ask, "install a program for the whole PC"), "{c}: {a:?}");
+    }
+    // Code on the command line is still read when it only names the module after it.
+    let a = assess(&shell("Bash", "python -c \"import shutil; shutil.rmtree('/home')\" -m pip install x"), &cfg("casual"), &ctx());
+    assert!(a.findings.iter().any(|f| f.category == Category::Delete), "{a:?}");
+}
+
+#[test]
+fn a_slip_is_asked_about_whatever_the_person_trusts() {
+    let c = GuardConfig { trusted_programs: vec!["npm".into()], ..cfg("casual") };
+    assert_eq!(assess(&shell("Bash", "npm install left-pad"), &c, &ctx()).findings, []);
+    assert_eq!(assess(&shell("Bash", "npm install lodahs"), &c, &ctx()).rule, Rule::Ask);
+    // The rules a person made for each kind of action hold here as everywhere.
+    for (rule, slip) in [(Rule::Allow, Rule::Allow), (Rule::Ask, Rule::Ask), (Rule::Block, Rule::Block)] {
+        let c = GuardConfig { custom: [(Category::Install, rule)].into(), ..cfg("custom") };
+        assert_eq!(assess(&shell("Bash", "npm install lodahs"), &c, &ctx()).rule, slip);
+    }
+}
