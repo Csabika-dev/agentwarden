@@ -231,8 +231,8 @@ async function sandboxRun() {
   if (opt('--analyzer') !== 'off') {
     const alerts = ev.filter(e => e.action === 'alert.raised');
     const al = JSON.stringify(alerts.map(e => e.summary));
-    check('analyzer raised "Possible prompt injection from an MCP tool"', /Possible prompt injection from an MCP tool/.test(al), al);
-    check('analyzer raised "Repeated blocked MCP tool calls" (3+ refusals within 60 s)', /Repeated blocked MCP tool calls/.test(al), al);
+    check('analyzer raised "Possible hidden instructions from a connected tool"', /Possible hidden instructions from a connected tool/.test(al), al);
+    check('analyzer raised "Repeated blocked calls of connected tools" (3+ refusals within 60 s)', /Repeated blocked calls of connected tools/.test(al), al);
     check('high-severity warnings paused the sandbox until resumed', pauses >= 1, pauses);
   }
   const procs = ev.filter(e => e.action === 'process.start');

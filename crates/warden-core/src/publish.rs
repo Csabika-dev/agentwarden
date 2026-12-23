@@ -415,14 +415,20 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         "ovsx" if sub == "publish" => package(out, "publish this extension to Open VSX".into()),
         "helm" if sub == "push" => package(out, "publish this chart to a registry".into()),
         "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", shown(&sub2))),
-        "docker" | "podman" => {
-            let ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url"]);
+        "docker" | "podman" | "docker-compose" | "podman-compose" => {
+            let mut ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url", "--env-file", "--profile", "--project-directory", "--progress", "--ansi", "--parallel"]);
+            if p.ends_with("-compose") {
+                ops.insert(0, "compose");
+            }
             let image = |n: usize| ops.get(n).map(|s| shown(s)).unwrap_or_else(|| "an image".into());
+            // `-v`, also joined with others (`-fsv`).
+            let volumes = has(args, &["--volumes"]) || args.iter().any(|a| a.strip_prefix('-').is_some_and(|o| o.contains('v') && o.chars().all(|c| c.is_ascii_alphabetic())));
             match (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or("")) {
                 ("push", _) => package(out, format!("publish the image {} to {}", image(1), image_registry(ops.get(1).copied().unwrap_or("")))),
                 ("image", "push") => package(out, format!("publish the image {} to {}", image(2), image_registry(ops.get(2).copied().unwrap_or("")))),
                 ("volume", "rm" | "remove") => database(out, format!("delete the Docker volume {}, where a database can keep its data", image(2).replace("an image", "it names"))),
-                ("volume", "prune") => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
+                ("volume", "prune") | ("system", "prune") if ops[0] == "volume" || has(args, &["--volumes"]) => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
+                ("compose", "down" | "rm") if volumes && !dry_run(args) => database(out, "delete this project's Docker volumes, where a database can keep its data".into()),
                 ("compose", "push") => package(out, "publish this project's images to their registry".into()),
                 ("buildx", "build") | ("build", _) if has(args, &["--push"]) || args.iter().any(|a| a.to_ascii_lowercase().contains("push=true")) => {
                     let tag = value(args, &["-t", "--tag"]).unwrap_or("");
@@ -986,7 +992,7 @@ fn push(args: &[String], out: &mut Vec<Step>) {
     p.credential = credential;
     out.push(p);
     if force || mirror || refs.iter().any(|r| r.starts_with('+')) {
-        let what = if refs.is_empty() { String::new() } else { format!(" of {}", shown(&refs.join(" "))) };
+        let what = if refs.is_empty() { String::new() } else { format!(" of {}", shown(&refs.iter().map(|r| r.trim_start_matches('+')).collect::<Vec<_>>().join(" "))) };
         out.push(Step::new(Kind::ForcePush, dest.clone(), what));
     }
     let deleted: Vec<&str> = refs.iter().filter(|r| delete || (r.starts_with(':') && r.len() > 1)).map(|r| r.trim_start_matches(':')).collect();
@@ -1302,9 +1308,9 @@ impl Unchecked {
         match self {
             Unchecked::Pending => "AgentWarden had not finished reading this project's git settings yet",
             Unchecked::Unreadable => "AgentWarden could not read this project's git settings",
-            Unchecked::Changed => "this project's git settings were changed after the session started",
+            Unchecked::Changed => "This project's git settings were changed after the session started",
             Unchecked::NoRepository => "AgentWarden found no git project here whose settings it could read",
-            Unchecked::Rewritten => "this project's git settings rewrite addresses or read another settings file (insteadOf, include or sshCommand)",
+            Unchecked::Rewritten => "This project's git settings rewrite addresses or read another settings file (insteadOf, include or sshCommand)",
             Unchecked::Forgotten => "AgentWarden no longer knows which git settings this session started with",
         }
     }
@@ -1456,6 +1462,8 @@ fn dest_words(d: &Dest) -> String {
 pub struct Concern {
     pub kind: Kind,
     pub key: String,
+    /// The first sentence says what the tool wants to do ("Claude Code wants to …") and nothing
+    /// else: it can be the title of the question (`guard::words`).
     pub reason: String,
 }
 
@@ -1484,13 +1492,13 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
     match s.kind {
         Kind::Push => {
             if s.inline_config {
-                return c("inline".into(), format!("{tool} wants to send code with git settings or variables written into the command itself, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
+                return c("inline".into(), format!("{tool} wants to send this project's code with git. The command carries git settings or variables of its own, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
             }
             if let Some(r) = elsewhere {
-                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({r}) to {}, and AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", on(&s.dest)));
+                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({r}) to {}. AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", on(&s.dest)));
             }
             if s.fed {
-                return c(id("fed:".into()), format!("{tool} wants to push with git, and where to or which branches comes from another command's output (xargs or find), so AgentWarden cannot tell where it goes or what it deletes. {CANNOT_UNSEND}"));
+                return c(id("fed:".into()), format!("{tool} wants to push with git. Where to, or which branches, comes from another command's output (xargs or find), so AgentWarden cannot tell where it goes or what it deletes. {CANNOT_UNSEND}"));
             }
             let cred = if s.credential { " The address carries a password or key, so it would be sent with someone's sign-in." } else { "" };
             match k.resolve(&s.dest) {
@@ -1500,9 +1508,9 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
                     None => None,
                 },
                 Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {}. That is not one of this project's destinations. {CANNOT_UNSEND}", if s.what.is_empty() { format!("send this project's code to {n}") } else { s.what.clone() })),
-                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to send this project's code to the remote \"{n}\", which this project did not have when the session started.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}, but this session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}, and {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
+                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to send this project's code to the remote \"{n}\". This project did not have that remote when the session started.{cred} {CANNOT_UNSEND}")),
+                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}. This session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
+                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}. {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
             }
         }
         Kind::Retarget => {
@@ -1513,19 +1521,19 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
                 (Some("*"), _) => c(format!("rewrite:{}", key_part(&on(&s.dest))), format!("{tool} wants to {}. Every later push, yours too, could then send code somewhere else than it says.", s.what)),
                 (Some(""), d) => match k.resolve(d) {
                     Ok(addrs) if addrs.iter().all(|a| k.known(a)) => None,
-                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to change where a plain push of this project goes, to {}. That was not one of this project's destinations when the session started.", on(d))),
+                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to make a plain push of this project go to {}. That was not one of this project's destinations when the session started.", on(d))),
                 },
                 (Some(name), Dest::Address(a)) if !k.known(a) => {
                     let cred = if s.credential { " The address carries a password or key." } else { "" };
                     c(format!("dest:{}", key_part(a)), format!("{tool} wants to make this project's remote \"{name}\" lead to {}. That was not one of this project's destinations when the session started, and every later push to it, yours too, would send the code there.{cred}", address_shown(a)))
                 }
-                (Some(name), Dest::Named(n)) => c(format!("remote:{}", key_part(name)), format!("{tool} wants to make this project's remote \"{name}\" lead to {n}, which AgentWarden cannot read as an address.")),
+                (Some(name), Dest::Named(n)) => c(format!("remote:{}", key_part(name)), format!("{tool} wants to make this project's remote \"{name}\" lead to {n}. AgentWarden cannot read that as an address.")),
                 _ => None,
             }
         }
         Kind::ForcePush => {
             let at = place(&s.dest);
-            c(id(format!("force:{}", key_part(&at))), format!("{tool} wants to force a push{} to {at}: what is there now is replaced, and work that exists only there is lost. {CANNOT_UNDO_OUTSIDE}", s.what))
+            c(id(format!("force:{}", key_part(&at))), format!("{tool} wants to force a push{} to {at}. What is there now is replaced, and work that exists only there is lost. {CANNOT_UNDO_OUTSIDE}", s.what))
         }
         Kind::DeleteRemoteBranch => {
             let at = place(&s.dest);
@@ -1534,7 +1542,11 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
         Kind::Public => c(id(format!("public:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}. Anyone can then see and copy it. {CANNOT_UNPUBLISH}", s.what)),
         Kind::Package if s.dest == Dest::Named("online".into()) => c(id(format!("online:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_TAKE_OFFLINE}", s.what)),
         Kind::Package => c(id(format!("package:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNPUBLISH}", s.what)),
-        Kind::Copy => c(id(format!("copy:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {} ({}). {CANNOT_UNSEND}", s.what, on(&s.dest))),
+        Kind::Copy => {
+            // A gist says where it is itself, in brackets.
+            let at = if s.what.ends_with(')') { String::new() } else { format!(" ({})", on(&s.dest)) };
+            c(id(format!("copy:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}{at}. {CANNOT_UNSEND}", s.what))
+        }
         Kind::RemoteDelete if s.dest == Dest::Named("database".into()) => c(id(format!("database:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_DATABASE}", s.what)),
         Kind::RemoteDelete => c(id(format!("remote-delete:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
         Kind::Rules | Kind::Alias => None,
@@ -1560,7 +1572,7 @@ fn rules_concern(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
     Some(Concern {
         kind: Kind::DeleteRemoteBranch,
         key: format!("rules:{}#{}", key_part(&at), s.id),
-        reason: format!("{tool} wants to push to {at}, and this project's git settings make a push there replace or delete branches (a mirror or push rule). {CANNOT_UNDO_OUTSIDE}"),
+        reason: format!("{tool} wants to push to {at}. This project's git settings make a push there replace or delete branches (a mirror or push rule). {CANNOT_UNDO_OUTSIDE}"),
     })
 }
 

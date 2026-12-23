@@ -33,6 +33,7 @@ pub mod hz_agents;
 pub mod hz_changes;
 pub mod hz_guard;
 pub mod hz_integrations;
+pub mod hz_light;
 pub mod hz_localai;
 pub mod hz_lab;
 pub mod hz_mcp;

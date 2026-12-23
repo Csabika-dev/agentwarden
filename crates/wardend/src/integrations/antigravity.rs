@@ -1,6 +1,6 @@
 //! Antigravity (app, `agy` in the terminal, IDE): `<home>\.gemini\config\hooks.json`.
 //!
-//! Built from docs/dev/tool-facts/gemini.md; not yet tested with the real program.
+//! Built from docs/tool-facts/gemini.md; not yet tested with the real program.
 //! What shapes this file:
 //! - The file maps names of the person's choosing to events; ours is `agentwarden`.
 //! - Field names are camelCase and time limits are in seconds (unlike Gemini CLI).
@@ -17,7 +17,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, answer, compact, file, folder, object, reason, refused, text};
+use super::payload::{action, answer, compact, file, folder, listing, object, reason, refused, search, text};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -102,6 +102,10 @@ fn kind(tool: &str, args: &Value) -> ActionKind {
         "run_command" => ActionKind::Shell { command: text(args, &["CommandLine"]).into() },
         "write_file" | "edit_file" | "write_to_file" | "replace_file_content" => file(tool, args, &FILE, |paths| ActionKind::Write { paths }),
         "read_file" | "view_file" => file(tool, args, &FILE, |paths| ActionKind::Read { paths }),
+        // Nor does the published list name a search in files or a folder's listing: earlier
+        // versions had these.
+        "grep_search" | "codebase_search" => search(args),
+        "list_dir" | "find_by_name" => listing(args),
         "search_web" => ActionKind::Web { url: text(args, &["query"]).into() },
         // Not in the published list of tools; the argument name comes from an older copy of it.
         "read_url_content" => ActionKind::Web { url: text(args, &["Url", "url"]).into() },
