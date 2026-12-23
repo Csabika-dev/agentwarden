@@ -1,14 +1,21 @@
-# The end-to-end tests (tests/all.mjs) on Linux and macOS: the real service, real sandboxes, the
-# real Claude Code program and a real browser. Only the AI models are stand-ins: no account, no
-# key, no real AI service. The page of a run shows one table per system, with every test that was
-# skipped and why. (test.yml runs the unit tests and the sandbox's own tests.)
+# The end-to-end tests (tests/all.mjs) on Linux; e2e-macos.yml starts the same steps on macOS. The
+# real service, real sandboxes, the real Claude Code program and a real browser. Only the AI models
+# are stand-ins: no account, no key, no real AI service. The page of a run shows a table of the
+# tests, with every one that was skipped and why. (test.yml runs the unit tests and the sandbox's
+# own tests.)
 name: End to end
 
 on:
   push:
-    branches: [main, guard-unix, unix-tests]
+    branches: [main, unix-tests]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      system:
+        description: Linux or macOS
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,14 +27,8 @@ concurrency:
 
 jobs:
   e2e:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux, os: ubuntu-24.04, lanes: 4 }
-          - { name: macOS, os: macos-latest, lanes: 3 }
-    runs-on: ${{ matrix.os }}
+    name: ${{ inputs.system || 'Linux' }}
+    runs-on: ${{ inputs.system == 'macOS' && 'macos-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
@@ -111,7 +112,7 @@ jobs:
           echo "CLAUDE_EXE=$claude" >> "$GITHUB_ENV"
 
       - name: End-to-end tests
-        run: node tests/all.mjs target/debug --lanes ${{ matrix.lanes }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+        run: node tests/all.mjs target/debug --lanes ${{ inputs.system == 'macOS' && 3 || 4 }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
 
       # The tests' folders are kept when something failed: their services' logs and records.
       - name: Collect the logs
@@ -127,6 +128,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: e2e-logs-${{ matrix.name }}
+          name: e2e-logs-${{ inputs.system || 'Linux' }}
           path: ${{ runner.temp }}/e2e-logs
           retention-days: 7
