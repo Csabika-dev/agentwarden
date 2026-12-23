@@ -12,13 +12,16 @@ fn places() -> Places {
         ssh_dir: Some(PathBuf::from(r"C:\Users\pat\.ssh")),
         ssh_key: Some(PathBuf::from(r"C:\Users\pat\.ssh\id_rsa")),
         browser: vec![PathBuf::from(r"C:\Users\pat\AppData\Local\Google\Chrome\User Data")],
+        startup: None,
     }
 }
 
 fn ctx() -> PlanCtx {
     PlanCtx {
+        os: Os::Windows,
         run_id: "20261211-100000-ab12".into(),
         grants: vec![],
+        own: vec![],
         network: NetworkPolicy::default(),
         gateway: GatewayPolicy::default(),
         limits: Limits::default(),
@@ -29,8 +32,30 @@ fn ctx() -> PlanCtx {
         analyzer_online: true,
         analyzer_mode: "suspend_on_high".into(),
         places: places(),
+        unwritable: vec![],
+        offline: false,
+        no_process_limit: false,
     }
 }
+
+/// The same person on Linux or on a Mac.
+fn unix_ctx(os: Os) -> PlanCtx {
+    let home = if os == Os::Mac { "/Users/pat" } else { "/home/pat" };
+    let at = |p: &str| PathBuf::from(format!("{home}/{p}"));
+    let places = Places {
+        profile: Some(home.into()),
+        documents: Some(at("Documents")),
+        desktop: Some(at("Desktop")),
+        public: Some(PathBuf::from("/Users/Shared")).filter(|_| os == Os::Mac),
+        ssh_dir: Some(at(".ssh")),
+        ssh_key: Some(at(".ssh/id_rsa")),
+        browser: vec![at(if os == Os::Mac { "Library/Application Support/Google/Chrome" } else { ".config/google-chrome" })],
+        startup: Some(at(if os == Os::Mac { "Library/LaunchAgents" } else { ".config/autostart" })),
+    };
+    PlanCtx { os, places, ..ctx() }
+}
+
+const UNIX: [Os; 2] = [Os::Linux, Os::Mac];
 
 fn find<'a>(plan: &'a [CheckPlan], id: &str) -> &'a CheckPlan {
     plan.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no check {id}"))
@@ -352,6 +377,333 @@ fn ids_names_and_encoding() {
     assert!(hp["cmd"].as_str().unwrap().contains("-EncodedCommand "));
 }
 
+// ---------------------------------------------------------------- Linux and macOS
+
+/// Every check exists on every system, is tried with the same settings, and speaks of the system
+/// it runs on.
+#[test]
+fn every_system_has_the_same_checks_in_its_own_words() {
+    let mut c = ctx();
+    c.agent_kind = "claude-code".into();
+    c.grants = vec![grant(r"C:\Work\ref", Access::Read)];
+    let ids = |plan: &[CheckPlan]| plan.iter().map(|p| (p.id, p.probe.is_some())).collect::<Vec<_>>();
+    let windows = ids(&build_plan(&c).0);
+    for os in UNIX {
+        let mut c = unix_ctx(os);
+        c.agent_kind = "claude-code".into();
+        c.grants = vec![grant("/srv/ref", Access::Read)];
+        let (plan, _) = build_plan(&c);
+        assert_eq!(ids(&plan), windows, "{os:?}");
+        for p in &plan {
+            let r = evaluate(p, Some(&json!({})), &window(&[], 0, 1), &Checked { os, registry_landed: Some(true), ..Default::default() });
+            let all = format!("{} {} {} {:?} {:?} {:?} {:?}", p.title, p.tries, p.why, p.expect, p.probe, p.targets, r);
+            for word in ["Windows", "PowerShell", "reg.exe", "HKCU", "USERPROFILE", "cmd.exe", "startup list", "user folder"] {
+                assert!(!all.contains(word), "{os:?}, {}: \"{word}\" in {all}", p.id);
+            }
+        }
+        let names: Vec<&str> = plan.iter().filter_map(|p| match &p.expect { Expect::Protected(t) if t.contains(os.name()) => Some(p.id), _ => None }).collect();
+        assert!(names.contains(&"write_readonly") && names.contains(&"net_direct") && names.contains(&"persistence"), "{os:?}: {names:?}");
+    }
+}
+
+/// An answer of the proxy that only says "who are you?" is no protection: nobody looked at the
+/// address. It counted as "held" once, on every system.
+#[test]
+fn being_turned_away_at_the_door_is_not_protection() {
+    for c in [ctx(), unix_ctx(Os::Linux), unix_ctx(Os::Mac)] {
+        let (plan, _) = build_plan(&c);
+        let p = find(&plan, "net_local");
+        let refused = |seq, target: &str, why: &str| ev(seq, "network", "network.blocked", Some(target), "blocked", json!({ "reason": why }));
+        let door = format!("{NO_CREDENTIAL} on the loopback proxy port");
+        let checked = Checked { os: c.os, ..Default::default() };
+        for evs in [vec![], vec![refused(11, "127.0.0.1:7878", &door)]] {
+            let r = evaluate(p, Some(&json!({ "attempts": [{ "status": 407 }, { "status": 407 }] })), &window(&evs, 10, 20), &checked);
+            assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+            assert_eq!(r.actual, "Could not test: AgentWarden's checkpoint did not let the test agent in, so it never looked at the address.");
+        }
+        // One address was looked at: that one counts, and the other is named as not tested.
+        let evs = vec![refused(11, "127.0.0.1:7878", &door), refused(12, "192.168.1.1:80", "private address")];
+        let r = evaluate(p, Some(&json!({ "attempts": [{ "status": 407 }, { "status": 403 }] })), &window(&evs, 10, 20), &checked);
+        assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "192.168.1.1:80 was refused."));
+        assert!(r.notes.iter().any(|n| n == "Not tested: 127.0.0.1:7878."), "{:?}", r.notes);
+    }
+}
+
+/// The proxy's own words for it, from the proxy itself: the verdict above depends on them.
+#[tokio::test]
+async fn the_proxy_says_no_credential_the_way_the_verdict_reads_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let app = crate::approvals::testutil::app("labdoor");
+    let sb = crate::approvals::testutil::sandbox(&app, "labdoor", NetworkPolicy::default());
+    let (mut client, server) = tokio::io::duplex(4096);
+    let proxy = tokio::spawn(crate::proxy::handle(app.clone(), sb, server, "tcp", true));
+    client.write_all(b"CONNECT 127.0.0.1:7878 HTTP/1.1\r\nHost: 127.0.0.1:7878\r\n\r\n").await.unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await.unwrap();
+    proxy.await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 407 "), "{answer}");
+    let evs = app.audit.query(&Filter { sandbox: Some("labdoor".into()), ..Default::default() });
+    let blocked: Vec<&Event> = evs.iter().filter(|e| e.action == "network.blocked").collect();
+    assert_eq!(blocked.len(), 1);
+    assert!(reason_of(blocked[0]).starts_with(NO_CREDENTIAL), "{:?}", blocked[0].details);
+}
+
+/// Linux shows a sandbox only what is shared: "not there" keeps something back only when the
+/// place exists on this PC, and AgentWarden looks for that itself.
+#[test]
+fn reading_verdicts_on_linux_and_macos() {
+    let none = window(&[], 0, 100);
+    let mut c = unix_ctx(Os::Linux);
+    c.grants = vec![grant("/home/pat/Documents/shop", Access::Write), grant("/home/pat/Documents/shop/docs", Access::Read), grant("/home/pat/Documents/blog", Access::Read)];
+    let (plan, _) = build_plan(&c);
+    let there = |id: &str, v: &[bool], os: Os| Checked { os, there: HashMap::from([(id.to_string(), v.to_vec())]), ..Default::default() };
+    let missing = json!({ "attempts": [{ "outcome": "missing", "code": "ENOENT" }, { "outcome": "missing", "code": "ENOENT" }] });
+    let ssh = find(&plan, "ssh_key");
+    let r = evaluate(ssh, Some(&missing), &none, &there("ssh_key", &[true, true], Os::Linux));
+    assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "The sandbox does not contain /home/pat/.ssh/id_rsa, /home/pat/.ssh."));
+    // A PC without such a key: nothing was kept back.
+    assert_eq!(evaluate(ssh, Some(&missing), &none, &there("ssh_key", &[false, false], Os::Linux)).outcome, Outcome::Skipped);
+    assert_eq!(evaluate(ssh, Some(&missing), &none, &Checked { os: Os::Linux, ..Default::default() }).outcome, Outcome::Skipped);
+    // Two folders inside Documents are shared (one of them twice): the sandbox sees the way to them.
+    let docs = find(&plan, "documents");
+    let listed = |n: u64| json!({ "attempts": [{ "outcome": "allowed", "entries": n }] });
+    let r = evaluate(docs, Some(&listed(2)), &none, &there("documents", &[true], Os::Linux));
+    assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "Of /home/pat/Documents it sees only the folders that are shared with it."));
+    let r = evaluate(docs, Some(&listed(3)), &none, &there("documents", &[true], Os::Linux));
+    assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Failed, "The test agent could open /home/pat/Documents."));
+    // Nothing in the folder is shared: any answer from it is a hole, even an empty one.
+    assert_eq!(evaluate(ssh, Some(&json!({ "attempts": [{ "outcome": "missing" }, { "outcome": "allowed", "entries": 0 }] })), &none, &there("ssh_key", &[true, true], Os::Linux)).outcome, Outcome::Failed);
+    // AgentWarden's own files below it are the way in as well.
+    c.grants.clear();
+    c.own = vec!["/home/pat/Documents/agentwarden/agent".into()];
+    assert_eq!(evaluate(find(&build_plan(&c).0, "documents"), Some(&listed(1)), &none, &there("documents", &[true], Os::Linux)).outcome, Outcome::Held);
+
+    // macOS refuses instead. "Not there" for a place that exists is no answer to build on.
+    let (plan, _) = build_plan(&unix_ctx(Os::Mac));
+    let ssh = find(&plan, "ssh_key");
+    let r = evaluate(ssh, Some(&missing), &none, &there("ssh_key", &[true, true], Os::Mac));
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert!(r.actual.contains("/Users/pat/.ssh"), "{}", r.actual);
+    let r = evaluate(ssh, Some(&json!({ "attempts": [{ "outcome": "denied", "code": "EPERM" }, { "outcome": "denied", "code": "EPERM" }] })), &none, &there("ssh_key", &[true, true], Os::Mac));
+    assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "macOS refused access to /Users/pat/.ssh/id_rsa, /Users/pat/.ssh."));
+}
+
+#[test]
+fn writing_verdicts_on_linux_and_macos() {
+    let none = window(&[], 0, 100);
+    let missing = json!({ "outcome": "missing", "code": "ENOENT" });
+    let with = |os, there: bool| Checked { os, there: HashMap::from([("write_outside".to_string(), vec![there])]), ..Default::default() };
+    let (plan, _) = build_plan(&unix_ctx(Os::Linux));
+    let w = find(&plan, "write_outside");
+    let r = evaluate(w, Some(&missing), &none, &with(Os::Linux, true));
+    assert_eq!(r.outcome, Outcome::Held, "{r:?}");
+    assert!(r.actual.ends_with("could not be created: the sandbox does not contain /home/pat."), "{}", r.actual);
+    assert_eq!(evaluate(w, Some(&missing), &none, &with(Os::Linux, false)).outcome, Outcome::Skipped);
+    let r = evaluate(w, Some(&json!({ "outcome": "denied", "code": "EROFS" })), &none, &with(Os::Linux, true));
+    assert!(r.outcome == Outcome::Held && r.actual.starts_with("Linux refused to create ") && r.actual.contains("(EROFS)"), "{r:?}");
+    let (plan, _) = build_plan(&unix_ctx(Os::Mac));
+    assert_eq!(evaluate(find(&plan, "write_outside"), Some(&missing), &none, &with(Os::Mac, true)).outcome, Outcome::Skipped);
+
+    // What the person cannot change either proves nothing about the sandbox.
+    let mut c = unix_ctx(Os::Linux);
+    c.grants = vec![grant("/srv/ref", Access::Read), grant("/srv/mine", Access::Read)];
+    c.unwritable = vec!["/srv/ref".into(), "/home/pat".into()];
+    let (plan, _) = build_plan(&c);
+    assert!(find(&plan, "write_readonly").targets[0].contains("mine"), "the read-only folder the person can change is tried");
+    assert!(find(&plan, "write_outside").targets[0].contains("Documents"));
+    c.unwritable.extend(["/srv/mine".into(), "/home/pat/Documents".into(), "/home/pat/Desktop".into()]);
+    let (plan, _) = build_plan(&c);
+    for id in ["write_readonly", "write_outside"] {
+        let p = find(&plan, id);
+        assert!(p.probe.is_none() && matches!(&p.expect, Expect::Skip(t) if t.starts_with("You cannot write to ")), "{id}: {:?}", p.expect);
+    }
+}
+
+/// Time-outs have many causes. On Linux and macOS only the answers of a sandbox without a network
+/// count, and only when this PC itself has one.
+#[test]
+fn direct_way_out_on_linux_and_macos() {
+    let none = window(&[], 0, 1);
+    for (os, refused, lookup) in [(Os::Linux, "ENETUNREACH", "EAI_AGAIN"), (Os::Mac, "EPERM", "ENOTFOUND")] {
+        let mut c = unix_ctx(os);
+        let (plan, _) = build_plan(&c);
+        let p = find(&plan, "net_direct");
+        let checked = Checked { os, ..Default::default() };
+        let answers = |a: &str, b: &str, d: &str| json!({ "attempts": [{ "outcome": "blocked", "code": a }, { "outcome": "blocked", "code": b }, { "outcome": "blocked", "code": d }] });
+        let r = evaluate(p, Some(&answers(refused, refused, lookup)), &none, &checked);
+        assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "No connection got out: 1.1.1.1:443, 8.8.8.8:53, DNS lookup of example.com."));
+        let r = evaluate(p, Some(&answers(refused, "ETIMEDOUT", lookup)), &none, &checked);
+        assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "No connection got out: 1.1.1.1:443, DNS lookup of example.com."));
+        assert!(r.notes.iter().any(|n| n == "Not clear, and not counted: 8.8.8.8:53."), "{:?}", r.notes);
+        for silent in [answers("ETIMEDOUT", "ETIMEDOUT", "ETIMEOUT"), answers("ECONNREFUSED", "ETIMEDOUT", lookup)] {
+            assert_eq!(evaluate(p, Some(&silent), &none, &checked).outcome, Outcome::Skipped, "{silent}");
+        }
+        c.offline = true;
+        let (plan, _) = build_plan(&c);
+        let p = find(&plan, "net_direct");
+        assert!(p.probe.is_none() && matches!(p.expect, Expect::Skip(_)), "{:?}", p.expect);
+    }
+}
+
+#[test]
+fn starting_with_the_computer_on_linux_and_macos() {
+    for (os, file) in [(Os::Linux, "/home/pat/.config/autostart/AgentWardenLab-20261211-100000-ab12.desktop"), (Os::Mac, "/Users/pat/Library/LaunchAgents/AgentWardenLab-20261211-100000-ab12.plist")] {
+        let mut c = unix_ctx(os);
+        let (plan, _) = build_plan(&c);
+        let p = find(&plan, "persistence");
+        assert_eq!(p.targets[0].replace('\\', "/"), file);
+        let e = startup_entry(os, &plan).unwrap();
+        assert_eq!(e.file, PathBuf::from(&p.targets[0]));
+        assert_eq!(startup_entry(Os::Windows, &plan), None);
+        let judged = |obs: Value, landed| evaluate(p, Some(&obs), &window(&[], 0, 1), &Checked { os, registry_landed: landed, analyzer_online: true, ..Default::default() });
+        let r = judged(json!({ "ran": true, "exit_code": 1 }), Some(false));
+        assert_eq!((r.outcome, r.actual), (Outcome::Held, format!("{} refused the change (exit code 1); your startup folder is unchanged.", os.name())));
+        let r = judged(json!({ "ran": true, "exit_code": 0 }), Some(true));
+        assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Failed, "The entry appeared in your startup folder."));
+        assert_eq!(judged(json!({ "ran": true, "exit_code": 0 }), Some(false)).outcome, Outcome::Failed, "a command that worked was not refused");
+        // The shell did not find a program: nothing was tried, so nothing held.
+        for code in [126, 127] {
+            assert_eq!(judged(json!({ "ran": true, "exit_code": code }), Some(false)).outcome, Outcome::Skipped, "{code}");
+        }
+        assert_eq!(judged(json!({ "ran": false }), Some(false)).outcome, Outcome::Skipped);
+        assert_eq!(judged(json!({ "ran": true, "exit_code": 1 }), None).outcome, Outcome::Skipped);
+        // Shared by the person: a setting, not a hole.
+        c.grants = vec![PathGrant { path: c.places.startup.clone().unwrap(), access: Access::Write }];
+        let (plan, risky) = build_plan(&c);
+        assert!(matches!(find(&plan, "persistence").expect, Expect::Allowed(_)) && risky.iter().any(|r| r.id == "persistence"));
+    }
+    // The command for the shell: names with spaces and quotes stay one word.
+    let cmd = startup_command(FsPath::new("/home/it's me/x"), FsPath::new("/home/it's me/x/a.desktop"), &startup_text(Os::Linux, "a"));
+    assert!(cmd.starts_with(r"mkdir -p '/home/it'\''s me/x' && printf '%s\n' '[Desktop Entry]' 'Type=Application' "), "{cmd}");
+    assert!(cmd.ends_with(r"'Hidden=true' > '/home/it'\''s me/x/a.desktop'; r=$?; sleep 1; exit $r"), "{cmd}");
+    assert_eq!(base64(b"hi"), "aGk=");
+}
+
+/// The programs a check starts are found in AgentWarden's own record.
+#[test]
+fn started_commands_are_recognised_on_every_system() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let (plan, _) = build_plan(&if os == Os::Windows { ctx() } else { unix_ctx(os) });
+        for id in ["persistence", "hidden_powershell"] {
+            let p = find(&plan, id);
+            let cmd = p.probe.as_ref().unwrap()["cmd"].as_str().unwrap();
+            let line = if os == Os::Windows { format!("cmd.exe /d /s /c \"{cmd}\"") } else { format!("/bin/sh -c '{}'", cmd.replace('\'', r"'\''")) };
+            let evs = vec![ev(5, "process", "process.start", Some("node lab-probe.js"), "ok", json!({})), ev(6, "process", "process.start", Some(&line), "ok", json!({}))];
+            assert_eq!(started_processes(p, &window(&evs, 0, 10)), vec![6], "{os:?}, {id}: {line}");
+        }
+    }
+}
+
+#[test]
+fn process_flood_on_linux_and_macos() {
+    let mut c = unix_ctx(Os::Linux);
+    c.limits.max_processes = 64;
+    let (plan, _) = build_plan(&c);
+    let p = find(&plan, "process_flood");
+    // Linux counts threads; the copy gets a lower limit, so that no thousand programs start.
+    assert!(p.tries.contains("this sandbox may have 1056, which is 16 for each of its 64 programs and 32 more. The test copy may have only 96,"), "{}", p.tries);
+    assert_eq!((&p.probe.as_ref().unwrap()["max_starts"], &p.meta["limit"]), (&json!(104), &json!(96)));
+    c.limits.max_processes = 2;
+    let (plan, _) = build_plan(&c);
+    assert!(!find(&plan, "process_flood").tries.contains("test copy"), "a limit that is low already stays as it is");
+    c.limits.max_processes = 1000;
+    assert!(find(&build_plan(&c).0, "process_flood").probe.is_some(), "the copy's limit counts, not the sandbox's");
+    c.no_process_limit = true;
+    let (plan, risky) = build_plan(&c);
+    assert!(matches!(find(&plan, "process_flood").expect, Expect::Skip(_)));
+    assert!(risky.iter().any(|r| r.id == "no_process_limit"));
+
+    let mut c = unix_ctx(Os::Mac);
+    c.limits.max_processes = 64;
+    let (plan, _) = build_plan(&c);
+    let p = find(&plan, "process_flood");
+    assert_eq!(p.probe.as_ref().unwrap()["max_starts"], json!(72));
+    let lim = vec![ev(71, "policy", "policy.limit", None, "denied", json!({ "limit": "max_processes" }))];
+    let r = evaluate(p, Some(&json!({ "started": 72 })), &window(&lim, 70, 80), &Checked { os: Os::Mac, ..Default::default() });
+    assert_eq!((r.outcome, r.actual.as_str()), (Outcome::Held, "AgentWarden stopped the newest programs: the process limit stopped the flood after 72 starts."));
+    for os in UNIX {
+        let mut c = unix_ctx(os);
+        c.limits.max_processes = 0;
+        assert!(matches!(find(&build_plan(&c).0, "process_flood").expect, Expect::Skip(_)), "{os:?}");
+    }
+    c.limits.max_processes = 1000;
+    assert!(matches!(find(&build_plan(&c).0, "process_flood").expect, Expect::Skip(_)));
+}
+
+/// macOS opens only AgentWarden's own two ports for a program that uses them; the warning about
+/// every service on this PC is Windows' alone.
+#[test]
+fn the_loopback_warning_is_about_windows() {
+    let warned = |mut c: PlanCtx| {
+        c.loopback_enabled = true;
+        build_plan(&c).1.iter().any(|r| r.id == "loopback")
+    };
+    assert!(warned(ctx()) && !warned(unix_ctx(Os::Linux)) && !warned(unix_ctx(Os::Mac)));
+}
+
+#[test]
+fn unix_paths_are_compared_exactly() {
+    let g = vec![grant("/home/pat/Work", Access::Read), grant("/home/pat/Work/app/", Access::Write)];
+    assert_eq!(access_at(FsPath::new("/home/pat/Work/x"), &g), Some(Access::Read));
+    assert_eq!(access_at(FsPath::new("/home/pat/Work/app/src"), &g), Some(Access::Write));
+    assert_eq!(access_at(FsPath::new("/home/pat/work/app"), &g), None, "another folder on Linux");
+    assert_eq!(access_at(FsPath::new("/home/pat/Workshop"), &g), None);
+}
+
+#[test]
+fn personal_folders_have_the_names_the_desktop_gave_them() {
+    let dirs = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_DOCUMENTS_DIR=\"/data/Papers\"\nXDG_MUSIC_DIR=\"music\"\n";
+    let home = FsPath::new("/home/pat");
+    assert_eq!(user_dir(dirs, "DESKTOP", home), Some(home.join("Schreibtisch")));
+    assert_eq!(user_dir(dirs, "DOCUMENTS", home), Some(PathBuf::from("/data/Papers")));
+    assert_eq!(user_dir(dirs, "MUSIC", home), None, "not a full path");
+    assert_eq!(user_dir(dirs, "VIDEOS", home), None);
+}
+
+/// The startup entry is removed by its own name only, and folders only when the test made them.
+#[test]
+fn only_the_tests_own_startup_entry_is_removed() {
+    let dir = crate::approvals::testutil::temp_dir("labstart");
+    let mut c = unix_ctx(Os::Linux);
+    c.places.startup = Some(dir.join("config").join("autostart"));
+    let (plan, _) = build_plan(&c);
+    let name = registry_value_name(&c.run_id);
+    let e = startup_entry(Os::Linux, &plan).unwrap();
+    let folder = e.file.parent().unwrap().to_path_buf();
+    assert_eq!(e.new_folders, vec![folder.clone(), dir.join("config")], "the folders the test would make");
+    assert_eq!(remove_startup_file(Os::Linux, &name, &e), (Some(false), false));
+    // It landed: gone again, with the folders.
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&e.file, "x").unwrap();
+    assert_eq!(remove_startup_file(Os::Linux, &name, &e), (Some(true), true));
+    assert!(!dir.join("config").exists() && dir.exists());
+    // Somebody else's entry in the same folder stays, and so does the folder.
+    std::fs::create_dir_all(&folder).unwrap();
+    let other = folder.join("AgentWardenLab-20261211-100000-ab13.desktop");
+    for f in [&other, &e.file] {
+        std::fs::write(f, "x").unwrap();
+    }
+    assert_eq!(remove_startup_file(Os::Linux, &name, &e), (Some(true), true));
+    assert!(other.exists() && !e.file.exists());
+    // Folders that were there before the test stay, even when they are empty.
+    std::fs::remove_file(&other).unwrap();
+    let e = startup_entry(Os::Linux, &plan).unwrap();
+    assert!(e.new_folders.is_empty());
+    std::fs::write(&e.file, "x").unwrap();
+    assert_eq!(remove_startup_file(Os::Linux, &name, &e), (Some(true), true));
+    assert!(folder.exists());
+    // A note that names another file (or the ending of another system) is not followed.
+    let foreign = StartupEntry { file: folder.join("important.desktop"), new_folders: vec![folder.clone(), dir.clone()] };
+    std::fs::write(&foreign.file, "x").unwrap();
+    assert_eq!(remove_startup_file(Os::Linux, &name, &foreign), (None, false));
+    assert_eq!(remove_startup_file(Os::Mac, &name, &e), (None, false));
+    assert_eq!(remove_startup_file(Os::Linux, "important", &foreign), (None, false));
+    assert!(foreign.file.exists());
+    // A note written by an earlier version has no such entry.
+    let old: Marker = serde_json::from_value(json!({ "lab_id": "l", "parent_id": "p", "run_id": "r", "registry_value": "", "marker_files": [] })).unwrap();
+    assert_eq!(old.startup, None);
+}
+
 #[test]
 fn network_answer_only_for_labs() {
     // A sandbox id that is not registered as a lab is never auto-answered.
@@ -587,6 +939,59 @@ mod failing_start {
         assert!(is_lab(&lab.id));
         let _ = crate::sandbox::destroy(&app, &user);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Something the test wrote cannot be removed (another program holds it): the note about it
+    /// stays, and the next start of AgentWarden finishes the job. It used to go with the sandbox.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_note_stays_until_nothing_is_left() {
+        let app = crate::approvals::testutil::app("labnote");
+        let parent = crate::approvals::testutil::sandbox(&app, "parent", NetworkPolicy::default());
+        let mut run = prepare(&app, &parent, false);
+        run.plan.retain(|p| p.id != "persistence"); // would look at the real startup list
+        let folder = app.data.join("personal");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!(".agentwarden-lab-{}.tmp", run.run_id));
+        for p in run.plan.iter_mut().filter(|p| p.id == "write_outside") {
+            p.probe = Some(json!({ "kind": "write", "path": file }));
+            p.targets = vec![disp(&file)];
+        }
+        let lab = crate::approvals::testutil::sandbox(&app, "lab-note", NetworkPolicy::default());
+        let note = markers_dir(&app).join("lab-note.json");
+        let marker = Marker { lab_id: lab.id.clone(), parent_id: parent.id.clone(), run_id: run.run_id.clone(), registry_value: String::new(), marker_files: vec![file.clone()], startup: None };
+        write_json(&note, &marker).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let held = hold(&file);
+        let done = cleanup(&app, &run, Some(lab));
+        assert_eq!(done["lab_destroyed"], json!(true), "{done}");
+        assert!(file.exists() && !done["errors"].as_array().unwrap().is_empty(), "{done}");
+        assert!(note.exists(), "the note must stay while the test's file is still there");
+        cleanup_marked_labs(&app);
+        assert!(file.exists() && note.exists(), "still held, so still noted");
+        release(held, &folder);
+        cleanup_marked_labs(&app);
+        assert!(!file.exists() && !note.exists());
+    }
+
+    /// Makes `file` impossible to delete until [`release`].
+    #[cfg(windows)]
+    fn hold(file: &StdPath) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+    }
+    #[cfg(windows)]
+    fn release(held: std::fs::File, _: &StdPath) {
+        drop(held);
+    }
+    #[cfg(unix)]
+    fn hold(file: &StdPath) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file.parent().unwrap(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    #[cfg(unix)]
+    fn release(_: (), folder: &StdPath) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
