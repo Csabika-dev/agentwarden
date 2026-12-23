@@ -2,7 +2,7 @@
 
 > Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
 > pass on GitHub's `macos-latest` machine (`.github/workflows/test.yml`). It has not been tried on
-> other Macs or macOS versions, and no CI test runs Claude Code or the reference agent in it. Two tests do
+> other Macs or macOS versions, and no CI test runs Claude Code or the built-in agent in it. Two tests do
 > not count there: the one that writes to the login Keychain is not run, and the one that finds a process
 > which detached itself completely is skipped, because CI's Mac cannot be asked which sandbox a process is in.
 > Install it with [`setup.sh`](setup-unix.md).
@@ -69,14 +69,16 @@ counterpart of the Windows named pipes: one for the network proxy, one for the A
   or accept a connection, because a listening sandbox could be reached by any program on this
   Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
   readable, as on Linux.
-- **The reference agent** talks to the sockets directly.
+- **The built-in agent** talks to the sockets directly.
 - **A plain custom command** has no bridge: its `HTTP_PROXY` names the daemon's own two ports,
   which the profile allows only after "allow loopback" for that sandbox (no administrator step on
   macOS).
 
 The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
-and `TMPDIR` are in its workspace.
+and `TMPDIR` are in its workspace. Claude Code wants its temporary folder in `/tmp`, where a sandbox may
+not write; `CLAUDE_CODE_TMPDIR` names the one in the workspace. Homebrew's Node.js runs from where it is,
+with `npm` and `npx`; of one in your home folder (nvm, fnm, volta) the sandbox gets a copy of `node` only.
 
 ## Processes, pause and stop
 

@@ -1310,6 +1310,7 @@ async fn post_check_folder(State(app): State<AppRef>, Extension(c): Extension<Ca
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(not(windows), allow(dead_code))] // the folder window exists on Windows only
 struct PickReq {
     #[serde(default)]
     title: String,

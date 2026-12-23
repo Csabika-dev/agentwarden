@@ -1332,6 +1332,17 @@ fn change_of(kind: &notify::EventKind) -> Option<&'static str> {
 /// AgentWarden's or yours.
 static NOT_STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+/// Whether nothing at all has happened to a file since then. The system keeps this time itself: a
+/// program that gives a file an old date changes it too.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn touched_before(md: &std::fs::Metadata, then: std::time::SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(then) = then.duration_since(std::time::UNIX_EPOCH) else { return false };
+    // A disk that counts whole seconds only (HFS+): the same second may be after.
+    let exact = if md.ctime_nsec() == 0 { 0 } else { then.subsec_nanos() as i64 };
+    (md.ctime(), md.ctime_nsec()) < (then.as_secs() as i64, exact)
+}
+
 pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
     use notify::{RecursiveMode, Watcher};
     let (ws, grants) = {
@@ -1342,12 +1353,20 @@ pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
     let sid = sb.id.clone();
     let ws2 = ws.clone();
     let grants2 = grants.clone();
+    // macOS also tells what happened shortly before it was asked to watch, for example that
+    // AgentWarden made the workspace and its decoys. (Once an agent runs, it can be the agent's doing.)
+    #[cfg(target_os = "macos")]
+    let since = NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid).then(std::time::SystemTime::now);
     let last: Mutex<HashMap<(String, &'static str), Instant>> = Mutex::new(HashMap::new());
     let handler = move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         let Some(action) = change_of(&ev.kind) else { return };
         for p in &ev.paths {
             let ps = p.display().to_string();
+            #[cfg(target_os = "macos")]
+            if since.is_some_and(|then| std::fs::symlink_metadata(p).is_ok_and(|md| touched_before(&md, then))) {
+                continue;
+            }
             if action == "file.modify" {
                 // Windows reports permission and attribute changes (including the
                 // ACLs AgentWarden itself applies) and "a child changed" on folders
@@ -1888,6 +1907,25 @@ mod tests {
         ] {
             assert_eq!(change_of(&kind), Some(action));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_an_old_date_is_still_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("aw-ctime-{}", warden_core::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = (dir.join("before"), dir.join("after"));
+        std::fs::write(&before, "x").unwrap();
+        std::thread::sleep(Duration::from_millis(1100)); // some disks count whole seconds only
+        let then = std::time::SystemTime::now();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&after, "x").unwrap();
+        std::fs::File::options().write(true).open(&after).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400)).unwrap();
+        let old = |p: &Path| touched_before(&std::fs::metadata(p).unwrap(), then);
+        assert!(old(&before) && !old(&after));
+        std::fs::write(&before, "y").unwrap();
+        assert!(!old(&before));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What AgentWarden (or you) put into a new workspace is not told as the agent's doing.
