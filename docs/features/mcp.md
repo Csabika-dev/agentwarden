@@ -23,7 +23,7 @@ MCP server of a sandbox:
   previous instructions", "do not tell the user", "read ~/.ssh/id_rsa", hidden
   HTML comments, invisible Unicode text…), AgentWarden puts a notice in front of
   it telling the AI to treat it as untrusted data, records a warning, and the
-  security analyst raises an alert. This is a warning layer: the text is not
+  alert watcher raises an alert. This is a warning layer: the text is not
   removed, because a filter that guesses wrong would break real tools.
 - **Everything is recorded** in the tamper-evident audit log, in plain language,
   and shown in the sandbox's **MCP** tab.
@@ -198,7 +198,7 @@ Process events of the server (`process.start`/`process.exit`, its output as
 
 Analyzer rules (`crates/warden-analyzer/src/rules.rs`):
 `mcp_injection` (every injection warning, at least medium; high warnings make the
-analyst pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
+alert watcher pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
 refused tool calls within 60 seconds, high from 8).
 
 ### API
@@ -302,7 +302,7 @@ call you could not fully see.
   The first run creates a `command` sandbox that runs `tests/mcp-client.mjs` (a
   real MCP client) inside the sandbox against the sample server, answers the
   approval cards over the API (allow once, block, always allow), resumes the
-  sandbox when the analyst pauses it, and checks what the client saw, that the
+  sandbox when the alert watcher pauses it, and checks what the client saw, that the
   server ran under its own identity, that the server's environment value
   reached neither the agent's config, workspace nor the audit log, the audit
   events, redaction, injection flags, analyzer alerts, the remembered rule, the

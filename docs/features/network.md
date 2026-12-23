@@ -214,7 +214,7 @@ noisy one shows), how many audit records were written and how many wait, and the
 the list with `save_error`.
 
 There is no route that changes anything, so there is nothing an AI tool, the hook program or the
-security analyst could change here.
+alert watcher could change here.
 
 ### When something looks wrong
 

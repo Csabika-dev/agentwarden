@@ -27,7 +27,6 @@
 
   // ------------------------------------------------------------ styles (static text only)
   document.head.append(h('style', {}, `
-.aw-protect { justify-content: center; }
 .aw-steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 6px 0 0; font-size: 12.5px; color: var(--faint); flex-wrap: wrap; }
 .aw-steps li { display: flex; align-items: center; gap: 6px; }
 .aw-steps li + li::before { content: ''; width: 18px; height: 1px; background: var(--border-strong); }
@@ -78,7 +77,8 @@
   // the built-in reference agent and a custom command. Mirrors the New sandbox dialog.
   async function agentOptions() {
     if (S.agents == null) await AW.loadAgents();
-    const detected = (S.agents || []).map(a => ({
+    // Node.js and Python by themselves do nothing: whoever needs them has a script to run ("Another program").
+    const detected = (S.agents || []).filter(a => a.kind !== 'runtime' || a.launchable === false).map(a => ({
       key: 'det:' + a.id, label: a.name || a.id, id: a.id,
       desc: a.launchable === false ? (a.note || 'Found, but it cannot run in a sandbox yet.') : (a.path || a.note || ''),
       kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'),
@@ -571,36 +571,32 @@
   });
 
   // ------------------------------------------------------------ agents on this PC
-  function agentsCard() {
+  // The list itself. The welcome card has a button to start without a known agent, and leaves out what cannot run.
+  function agentsList(welcome) {
     const body = h('div', { class: 'aw-agents' }, spinner('Looking for AI agents on this PC…'));
-    const el = card('Programs you can run in a sandbox', 'sandbox', null,
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'Found in their usual folders. In a sandbox, a program gets only the folders and websites its task needs. To protect the AI tools you already use, open the Protection page.'),
-      body);
     (async () => {
       const opts = await agentOptions();
-      const found = opts.filter(o => o.detected);
+      const found = opts.filter(o => o.detected && !(welcome && o.disabled));
       const rows = found.length ? found.map(o => h('div', { class: 'aw-agent-row' },
         h('div', { class: 'aw-grow' }, h('strong', {}, o.label), h('small', {}, trunc(o.desc || '', 160))),
         o.disabled ? h('span', { class: 'badge' }, 'Not supported yet')
-          : h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'aria-label': `Run ${o.label} in a sandbox`, onclick: () => openProtect({ agentKey: o.key }) }, icon('sandbox'), 'Run in a sandbox')))
+          : h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `Run ${o.label} in a sandbox`, onclick: () => openProtect({ agentKey: o.key }) }, icon('sandbox'), 'Run in a sandbox')))
         : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No known agent was found. You can still run the built-in agent or any program.'),
-          h('div', {}, h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox'))];
+          welcome ? '' : h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox'))];
       body.replaceChildren(...rows);
     })();
-    return el;
+    return body;
   }
+  const agentsCard = () => card('Programs you can run in a sandbox', 'sandbox', null,
+    h('p', { class: 'muted', style: 'font-size:13px' }, 'Found in their usual folders. In a sandbox, a program gets only the folders and websites its task needs. To protect the AI tools you already use, open the Protection page.'),
+    agentsList(false));
   const VIEWS = AW.VIEWS;
   if (VIEWS.overview) {
     const orig = VIEWS.overview.mount;
     VIEWS.overview.mount = function (el, sb) {
       orig.call(this, el, sb);
-      if (!sb && S.sbLoaded) {
-        el.prepend(h('div', { class: 'card', style: 'padding:20px;margin-bottom:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap' },
-          h('div', { style: 'flex:1;min-width:240px' }, h('h3', {}, 'The easy way: describe the task'),
-            h('p', { class: 'muted', style: 'margin-top:4px;font-size:13.5px' }, 'Tell AgentWarden what the agent should do. It suggests the folders and websites the task needs, and you approve them.')),
-          h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox')));
-        el.append(h('div', { class: 'section' }, agentsCard()));
-      }
+      const w = sb ? null : el.querySelector('.welcome');
+      if (w) w.append(h('h3', {}, 'Found on this PC'), agentsList(true));
     };
   }
   if (VIEWS.system) {
@@ -611,15 +607,6 @@
     };
   }
 
-  // ------------------------------------------------------------ the button above "New sandbox"
-  function mountButton() {
-    const nb = $('#newSb');
-    if (!nb || $('#protectPc')) return;
-    const b = h('button', { type: 'button', class: 'btn btn-primary btn-lg aw-protect', id: 'protectPc', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox');
-    nb.parentNode.insertBefore(b, nb);
-    nb.classList.remove('btn-primary'); // one primary action in the sidebar
-  }
-  mountButton();
   // If the sandbox list was already loaded, show the welcome view again with the additions.
   if (S.sbLoaded && S.view !== 'system' && S.tab === 'overview' && !AW.selected()) AW.remount();
   loadProfiles();

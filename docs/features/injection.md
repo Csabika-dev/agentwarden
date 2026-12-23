@@ -18,7 +18,7 @@ instructions aimed at the AI, AgentWarden:
 2. adds a warning for the model right after that tool result. The warning says the content is
    untrusted data, not to follow instructions in it, and to tell the user. It does not quote the
    passage, so it gives the attacker's text no extra weight.
-3. lets the security analyst raise an alert, "Possible prompt injection in what the agent read"
+3. lets the alert watcher raise an alert, "Possible prompt injection in what the agent read"
    (rule `tool_injection`). In the analyzer's default mode a high-severity alert **pauses the
    sandbox**. You read the alert and resume or terminate.
 
