@@ -16,7 +16,7 @@ To check the download itself, in the folder with the file:
 [macos]     shasum -a 256 -c @NAME@.tar.gz.sha256
 
 [linux] WHAT IT NEEDS
-[linux] - glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, or anything newer than these.
+[linux] - glibc 2.34 or newer. Ubuntu 22.04, Debian 12, Fedora 36 and everything newer have it.
 [linux] - OpenSSL 3 (libssl.so.3), which most systems have.
 [linux] If something is missing, setup says what, shows the command that installs it, and changes
 [linux] nothing.

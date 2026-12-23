@@ -37,6 +37,21 @@ for (const n of unixPrograms) writeFileSync(join(src, 'crates', 'wardend', 'src'
 script(join(src, 'setup.sh'), readFileSync(join(repo, 'setup.sh'), 'utf8'));
 for (const d of ['agent', 'skills']) cpSync(join(repo, d), join(src, d), { recursive: true, filter: f => !/node_modules/.test(f) });
 
+// ---- every folder the service makes in its data folder is one that --remove-data deletes. (A run
+// of the real programs finds only those it happens to make.)
+{
+  const deletes = readFileSync(join(repo, 'setup.sh'), 'utf8').match(/^delete_data\(\) \{[^}]*^\}/m)[0].split(/[\s;\\]+/);
+  const rust = d => readdirSync(d, { recursive: true }).map(String).filter(f => f.endsWith('.rs') && !/tests?\.rs$|[\\/]tests?[\\/]/.test(f)).map(f => readFileSync(join(d, f), 'utf8').split(/#\[cfg\(test\)\]\s+(?:pub(?:\(\w+\))? )?mod \w+ \{/)[0]);
+  const made = new Set();
+  for (const code of ['wardend', 'warden-analyzer', 'warden-secrets'].flatMap(c => rust(join(repo, 'crates', c, 'src')))) {
+    const names = Object.fromEntries([...code.matchAll(/const (\w+): &str = "([^"]+)";/g)].map(m => [m[1], m[2]]));
+    for (const [, name, by] of code.matchAll(/\b(?:data|data_dir)\.join\((?:"([^"]+)"|([A-Z]+))\)/g)) made.add(name ?? names[by]);
+  }
+  for (const n of ['agent', 'home', undefined]) made.delete(n);   // folders of the unit tests
+  const forgotten = [...made].filter(n => !deletes.some(d => d === n || (d.endsWith('*') && n.startsWith(d.slice(0, -1)))));
+  check(made.size > 20 && forgotten.length === 0, 'setup.sh knows everything that the service puts into its data folder', `${[...made].sort().join(' ')}\nforgotten: ${forgotten.join(' ')}`);
+}
+
 // ---- stand-ins
 const bin = join(root, 'stand-ins'), state = join(root, 'state');
 mkdirSync(join(state, 'ps'), { recursive: true });
@@ -417,7 +432,7 @@ try {
     ['bash: ./wardend: cannot execute binary file: Exec format error', /made for another processor.*\n.*linux-arm64 for aarch64/],
     ['./wardend: Bad CPU type in executable', /made for another processor.*\n.*macos-x64 for one with an Intel chip/, 'Darwin'],
     ['wardend: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory', /OpenSSL 3 is missing \(libssl\.so\.3\)\.\n.*sudo apt install libssl3/],
-    ["wardend: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.35' not found (required by wardend)", /older than they need \(glibc 2\.35/],
+    ["wardend: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.35' not found (required by wardend)", /older than they need \(glibc 2\.34/],
     ['something new', /It said: something new \(code 1\)\n.*from its source code/],
   ]) {
     r = setup(P, { ...noCargo, AW_T_OS: os, AW_T_SAYS: says }, down);

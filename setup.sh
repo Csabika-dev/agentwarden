@@ -449,7 +449,7 @@ delete_data() {
   (
     own_data && cd -- "$DATA" || exit 1
     rm -rf -- audit logs sandboxes snapshots guard integrations chain memory netwatch publish review anomaly \
-      taskplan decoy runlater auditcheck testlab runtime helpers jobs update
+      taskplan decoy vault runlater auditcheck testlab runtime helpers jobs update
     rm -f -- guard.json guard.json.bad* analyzer.json analyzer.state update.json update-state.json update.log \
       mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
       wardend.log wardend.previous.log wardend-login.log wardend.run.json
@@ -674,7 +674,7 @@ check_download() {
       elif command -v dnf > /dev/null 2>&1; then fix="Install it with: sudo dnf install openssl-libs"
       elif command -v pacman > /dev/null 2>&1; then fix="Install it with: sudo pacman -S openssl"
       else fix="Install OpenSSL 3 with your system's package manager."; fi ;;
-    *GLIBC*) why="This Linux is older than they need (glibc 2.35, as in Ubuntu 22.04, Debian 12 or Fedora 36)." ;;
+    *GLIBC*) why="This Linux is older than they need (glibc 2.34; Ubuntu 22.04, Debian 12 and Fedora 36 have it)." ;;
     *"No such file"* | *"required file not found"* | *": not found"*) why="They need glibc, and this Linux has another C library." ;;
     *"ermission denied"*) why="No program may be started from this folder." fix="Unpack the download in your home folder, with tar, and run setup there." ;;
   esac
