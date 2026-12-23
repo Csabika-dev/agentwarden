@@ -15,7 +15,8 @@
 //   5. lockdown survives a restart of the daemon;
 //   6. a damaged or deleted lockdown.json means OFF, is reported, and locks nobody out;
 //   7. lockdown pressed while an agent is still starting leaves no agent running;
-//   8. a sandbox's MCP server (tests/lockdown-mcp.js) stops working on its tool call too.
+//   8. a sandbox's MCP server (tests/lockdown-mcp.js) stops working on its tool call too
+//      (Windows only: elsewhere a sandbox has no MCP servers of its own).
 // --work is emptied and --data becomes the test daemon's folder: both must be folders of
 // this test inside the temporary folder (the test refuses anything else).
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { win, linux, inTemp } from './system.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : dflt; };
@@ -35,7 +37,6 @@ const ROUNDS = Number(opt('--rounds', '5'));
 if (!PORT || !DATA || !WORK || !WARDEND) { console.error('usage: see the header of this file'); process.exit(2); }
 if (PORT === 7878) { console.error('refusing to run on port 7878 (the real AgentWarden)'); process.exit(2); }
 // The work folder is deleted below. A typo must never point that at somebody's files.
-const inTemp = dir => { const rel = path.relative(os.tmpdir(), path.resolve(dir)); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel); };
 for (const [name, dir] of [['--work', WORK], ['--data', DATA]]) {
   if (!inTemp(dir)) { console.error(`refusing ${name} ${dir}: it must be a folder inside ${os.tmpdir()}`); process.exit(2); }
 }
@@ -263,7 +264,14 @@ try {
   try { process.kill(pid, 0); } catch (e) { alive = e.code === 'EPERM'; }
   ok(alive, `process ${pid} still exists`);
   ok(sb1.stats.cpu_time_ms === sb2.stats.cpu_time_ms && sb2.stats.active_processes >= 1, `it used no CPU time in those 2.5 s (${sb2.stats.cpu_time_ms} ms before and after, ${sb2.stats.active_processes} process${sb2.stats.active_processes > 1 ? 'es' : ''} in the job)`, [sb1.stats, sb2.stats]);
-  try {
+  // What the system itself says about the frozen process.
+  if (!win) {
+    const state = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    // Linux: the cgroup is frozen, which the kernel shows in the group's own file. macOS: "T" is stopped.
+    const group = linux ? fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8').trim().split('::')[1] : '';
+    const frozen = linux ? /^frozen 1$/m.test(fs.readFileSync(`/sys/fs/cgroup${group}/cgroup.events`, 'utf8')) : state.startsWith('T');
+    ok(frozen, linux ? `Linux reports the sandbox's cgroup as frozen (process state ${state})` : `macOS reports the process as stopped (state ${state})`, state);
+  } else try {
     const threads = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).Threads | ForEach-Object { $_.ThreadState.ToString() + '/' + $_.WaitReason }`], { windowsHide: true, encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
     const kinds = [...new Set(threads)];
     ok(threads.length > 0 && kinds.every(k => k === 'Wait/Suspended'), `Windows reports all ${threads.length} threads of the process as suspended`, kinds);
@@ -457,6 +465,7 @@ try {
   }
 
   // ------------------------------------------------------------ 8. the sandbox's MCP servers
+  if (win) {
   console.log('\n== 8. A sandbox\'s MCP server stops too ==');
   const mcpDir = path.join(WORK, 'mcp'), mcpOut = path.join(WORK, 'mcp-out');
   fs.mkdirSync(mcpDir, { recursive: true });
@@ -492,6 +501,7 @@ try {
   again.close();
   relay.close();
   await api('POST', '/api/lockdown/end', {});
+  }
 
   const verify = (await api('GET', '/api/audit/verify')).json;
   ok(verify.ok === true, `the audit chain is intact (${verify.records} records)`, verify);

@@ -338,6 +338,7 @@ fn sentence(e: &Event) -> String {
     let res = e.resource.clone().unwrap_or_default();
     let reason = ds(e, "reason").or_else(|| ds(e, "message"));
     let because = |r: &Option<String>| r.as_ref().map(|r| format!(" Reason: {r}.")).unwrap_or_default();
+    let on_windows = !matches!(e.os.as_str(), "linux" | "macos");
     let host = e.network.as_ref().map(|n| n.host.clone()).unwrap_or_else(|| res.split(':').next().unwrap_or("").to_string());
     match e.action.as_str() {
         // ---- processes
@@ -363,7 +364,8 @@ fn sentence(e: &Event) -> String {
             let code = d(e, "exit_code").and_then(Value::as_i64);
             match code {
                 Some(0) => format!("{name} finished successfully."),
-                Some(5) | Some(0xC0000022) | Some(-1073741790) => format!("{name} stopped: Windows denied it access."),
+                // 5 is "access denied" on Windows only; elsewhere every program gives it its own meaning.
+                Some(5) | Some(0xC0000022) | Some(-1073741790) if on_windows => format!("{name} stopped: Windows denied it access."),
                 Some(c) if c == 1 => format!("{name} finished with an error (exit code 1); often something it tried was refused."),
                 Some(c) if c as u32 == 0xC0000005 || c == 0xC0000005 => format!("{name} crashed (memory access error)."),
                 Some(c) if c as u32 == 0xC000013A || c == 0xC000013A || c as u32 == 0xC0000409 || c == 0xC0000409 => format!("{name} was stopped abruptly."),
@@ -389,7 +391,7 @@ fn sentence(e: &Event) -> String {
                 return format!("The file {name} was {verb} in a folder the agent may only read, so it was not the agent (probably you or another program).");
             }
             let place = match e.permission.as_deref() {
-                Some("write") if res.to_ascii_lowercase().contains("\\workspace") => " in its own workspace",
+                Some("write") if res.to_ascii_lowercase().replace('/', "\\").contains("\\workspace") => " in its own workspace",
                 Some("write") => " in a folder you allowed it to change",
                 _ => "",
             };
@@ -490,8 +492,10 @@ fn sentence(e: &Event) -> String {
         "api.auth_failed" => "A program in the sandbox tried to use the AI without the key of this sandbox. It was refused.".into(),
         // ---- limits
         "policy.limit" => match ds(e, "limit").as_deref() {
-            Some("memory") => "The agent hit its memory limit, so Windows stopped it from using more.".into(),
-            Some("max_processes") => "The agent tried to start more programs than allowed; Windows refused.".into(),
+            Some("memory") if on_windows => "The agent hit its memory limit, so Windows stopped it from using more.".into(),
+            Some("max_processes") if on_windows => "The agent tried to start more programs than allowed; Windows refused.".into(),
+            Some("memory") => "The agent hit its memory limit, so it was stopped from using more.".into(),
+            Some("max_processes") => "The agent tried to start more programs than allowed, so it was stopped from running more.".into(),
             _ => format!("The agent hit a resource limit.{}", because(&reason)),
         },
         "policy.update" => "Permissions or rules for this agent were changed.".into(),
@@ -505,6 +509,7 @@ fn sentence(e: &Event) -> String {
         // The alert watcher names itself in the reason it sends: the sentence already says who.
         "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
         "sandbox.resume" => format!("{who} resumed the agent."),
+        "sandbox.terminate" if e.result == "error" => format!("{who} tried to stop the agent, but some of its programs still run."),
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
         "sandbox.network" => {
             if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
@@ -513,10 +518,24 @@ fn sentence(e: &Event) -> String {
                 format!("{who} cut the agent off from the network, including open connections.")
             }
         }
+        "sandbox.revoke" if e.result == "error" => format!("{who} cut the agent off from the network and the AI, but some of its folder permissions could not be taken back."),
+        // The rules of a sandbox that runs cannot be changed there.
+        "sandbox.revoke" if e.os == "macos" => format!("{who} took back all of the agent's folder and network permissions. An agent that is still running keeps its folders until it stops."),
         "sandbox.revoke" => format!("{who} took back all of the agent's folder and network permissions."),
         "sandbox.snapshot" => format!("{who} saved a snapshot of the agent's workspace."),
         "sandbox.restore" => format!("{who} restored the agent's workspace from a snapshot."),
-        "sandbox.destroy" => format!("{who} deleted the sandbox and removed all of its permissions."),
+        "sandbox.destroy" => {
+            let some = |k: &str| d(e, k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            if some("revoke_errors") {
+                format!("{who} deleted the sandbox, but some of its folder permissions could not be removed.")
+            } else if some("cleanup_errors") {
+                format!("{who} deleted the sandbox and removed all of its permissions, but some of its files could not be deleted.")
+            } else if e.result == "error" {
+                format!("{who} tried to delete the sandbox, but its agent could not be stopped. Nothing was deleted.")
+            } else {
+                format!("{who} deleted the sandbox and removed all of its permissions.")
+            }
+        }
         "sandbox.tamper" => format!(
             "AgentWarden did not start the agent: {} was replaced by a link to another place, which could be used to reach folders this sandbox was never given. Nothing was done through the link. Remove the link or delete the sandbox.",
             if res.is_empty() { "a folder of this sandbox".to_string() } else { short_path(&res) }
@@ -534,7 +553,11 @@ fn sentence(e: &Event) -> String {
         "daemon.stop" => "AgentWarden stopped.".into(),
         "settings.api_key" => {
             if d(e, "stored").and_then(Value::as_bool).unwrap_or(false) {
-                "Your AI API key was saved, encrypted for your Windows account. Agents never see it.".into()
+                match e.os.as_str() {
+                    "macos" => "Your AI API key was saved in your login keychain. Agents never see it.".into(),
+                    "linux" => "Your AI API key was saved in a file that only you can read. Agents in a sandbox never see it.".into(),
+                    _ => "Your AI API key was saved, encrypted for your Windows account. Agents never see it.".into(),
+                }
             } else {
                 "Your AI API key was removed.".into()
             }
@@ -542,7 +565,7 @@ fn sentence(e: &Event) -> String {
         "audit.export" => format!("{who} exported the activity record."),
         "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
         "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
-        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved state. It may have been cut short or replaced.".into(),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");
@@ -671,6 +694,82 @@ mod tests {
         // Nothing can be the agent's before its first start, and nothing in a folder it may only read.
         assert_eq!(file("write", false), "The file notes.md was created before the agent was started, so it was not the agent (probably you or AgentWarden).");
         assert_eq!(file("read", false), "The file notes.md was created in a folder the agent may only read, so it was not the agent (probably you or another program).");
+        let mut e = ev("file.create");
+        e.os = "linux".into();
+        e.resource = Some("/home/me/.local/share/agentwarden/sandboxes/ab/workspace/notes.md".into());
+        e.permission = Some("write".into());
+        assert_eq!(describe(&e).summary, "The agent created the file notes.md in its own workspace.");
+    }
+
+    /// The sentence of an event on each system: Windows, Linux, macOS.
+    fn on_each(action: &str, source: &str, result: &str, details: Value) -> [String; 3] {
+        ["windows", "linux", "macos"].map(|os| {
+            let mut e = ev(action);
+            (e.os, e.source, e.result, e.details) = (os.into(), source.into(), result.into(), details.clone());
+            describe(&e).summary
+        })
+    }
+
+    #[test]
+    fn a_limit_names_the_system_it_was_reached_on() {
+        let [win, linux, mac] = on_each("policy.limit", "os-monitor", "blocked", json!({ "limit": "memory" }));
+        assert_eq!(win, "The agent hit its memory limit, so Windows stopped it from using more.");
+        assert_eq!(linux, "The agent hit its memory limit, so it was stopped from using more.");
+        assert_eq!(mac, linux);
+        let [win, linux, mac] = on_each("policy.limit", "os-monitor", "blocked", json!({ "limit": "max_processes" }));
+        assert_eq!(win, "The agent tried to start more programs than allowed; Windows refused.");
+        assert_eq!(linux, "The agent tried to start more programs than allowed, so it was stopped from running more.");
+        assert_eq!(mac, linux);
+    }
+
+    #[test]
+    fn exit_code_5_is_a_refusal_on_windows_only() {
+        let code = |os: &str| {
+            let mut e = ev("process.exit");
+            e.os = os.into();
+            e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/curl".into()), cmdline: None });
+            e.details = json!({ "exit_code": 5 });
+            describe(&e).summary
+        };
+        assert!(code("windows").ends_with("Windows denied it access."), "{}", code("windows"));
+        for os in ["linux", "macos"] {
+            assert!(code(os).ends_with("finished with error code 5."), "{}", code(os));
+        }
+    }
+
+    #[test]
+    fn a_stop_that_failed_is_not_told_as_done() {
+        let stop = |result: &str| on_each("sandbox.terminate", "user", result, json!({ "reason": "you asked" }))[0].clone();
+        assert_eq!(stop("ok"), "You stopped the agent and all of its programs.");
+        assert_eq!(stop("error"), "You tried to stop the agent, but some of its programs still run.");
+    }
+
+    #[test]
+    fn a_delete_says_what_is_left() {
+        let gone = |result: &str, details: Value| on_each("sandbox.destroy", "user", result, details)[0].clone();
+        assert_eq!(gone("ok", json!({ "revoke_errors": [], "cleanup_errors": [] })), "You deleted the sandbox and removed all of its permissions.");
+        assert_eq!(gone("error", json!({ "error": "2 of its programs still run" })), "You tried to delete the sandbox, but its agent could not be stopped. Nothing was deleted.");
+        assert_eq!(gone("error", json!({ "revoke_errors": ["C:\\x: refused"], "cleanup_errors": ["y"] })), "You deleted the sandbox, but some of its folder permissions could not be removed.");
+        assert_eq!(gone("error", json!({ "revoke_errors": [], "cleanup_errors": ["y"] })), "You deleted the sandbox and removed all of its permissions, but some of its files could not be deleted.");
+    }
+
+    #[test]
+    fn taking_back_permissions_says_what_the_system_can_do() {
+        let [win, linux, mac] = on_each("sandbox.revoke", "user", "ok", json!({}));
+        assert_eq!(win, "You took back all of the agent's folder and network permissions.");
+        assert_eq!(linux, win);
+        assert_eq!(mac, format!("{win} An agent that is still running keeps its folders until it stops."));
+        for s in on_each("sandbox.revoke", "user", "error", json!({ "errors": ["x"] })) {
+            assert_eq!(s, "You cut the agent off from the network and the AI, but some of its folder permissions could not be taken back.");
+        }
+    }
+
+    #[test]
+    fn where_the_ai_key_is_kept() {
+        let [win, linux, mac] = on_each("settings.api_key", "user", "ok", json!({ "stored": true }));
+        assert_eq!(win, "Your AI API key was saved, encrypted for your Windows account. Agents never see it.");
+        assert_eq!(linux, "Your AI API key was saved in a file that only you can read. Agents in a sandbox never see it.");
+        assert_eq!(mac, "Your AI API key was saved in your login keychain. Agents never see it.");
     }
 
     #[test]

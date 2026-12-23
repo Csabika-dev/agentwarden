@@ -650,7 +650,7 @@ pub fn check_file(path: &Path) -> FileCheck {
         r.consume(3); // a mark some editors put in front; it belongs to no record
     }
     if start.starts_with(b"AgentWarden activity report") {
-        return not("This is the readable report, which has no fingerprints. Use \"Export forensic log\" for a file that can be checked.".into());
+        return not("This is the readable report, which has no fingerprints. Use \"Export the record\" for a file that can be checked.".into());
     }
     let mut first = vec![];
     if let Err(e) = r.read_until(b'\n', &mut first) {

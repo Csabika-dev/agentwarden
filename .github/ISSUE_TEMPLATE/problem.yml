@@ -1,0 +1,49 @@
+name: Something does not work
+description: A question that should not come, a step that was missed, a page that looks wrong, or anything else.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. **Please leave out keys, passwords and private file names.** Is it a way past the protection that
+        [the limits](https://github.com/Csabika-dev/agentwarden/blob/main/docs/LIMITATIONS.md) do not name? Then report it
+        [privately](https://github.com/Csabika-dev/agentwarden/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: If AgentWarden asked, or did not ask, about a command, add the command and the words of the question.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of AgentWarden
+      description: It is on the Settings page.
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: AI tool
+      placeholder: Claude Code 2.1, or "a sandbox"
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from the log, if there are any
+      description: The file is wardend.log in AgentWarden's data folder. Look through the lines before you paste them.
+      render: text

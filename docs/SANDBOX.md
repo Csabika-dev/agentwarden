@@ -37,7 +37,7 @@ looked at, by design.
 
 ## Alerts
 
-A separate program, the security analyst (`warden-analyzer`), reads the activity record while the agent works. The agent
+A separate program, the alert watcher (`warden-analyzer`), reads the activity record while the agent works. The agent
 cannot touch it. **Fixed rules** notice, for example, when a key file is opened, a PowerShell command is encoded or a program
 is set to start with Windows. They also notice contact with a site often used for leaks, and many refused attempts in a row.
 Each alert links to the records it is based on.
