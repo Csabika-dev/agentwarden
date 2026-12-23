@@ -11,24 +11,37 @@
   if (!AW) return;
   const { h, api, toast, icon, openDialog, S } = AW;
   const enc = encodeURIComponent;
-  const fold = (AW.guard && AW.guard.fold) || ((id, label, ...body) => h('details', {}, h('summary', {}, label), ...body));
+  const pathText = (AW.guard && AW.guard.pathText) || String;
 
   document.head.append(h('style', {}, `
 .awi-list { list-style: none; margin: 0; padding: 0; }
-.awi-list > .awi-tool { max-width: none; }
-.awi-tool { border-top: 1px solid var(--border); padding: 7px 0; font-size: 14px; }
-.awi-tool:first-child { border-top: 0; padding-top: 2px; }
+.awi-tool { border-top: 1px solid var(--border); padding: 6px 0; font-size: 14px; }
+.awi-tool:first-child { border-top: 0; padding-top: 0; }
 .awi-tool:last-child { padding-bottom: 0; }
-.awi-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
-.awi-head strong { font-weight: 600; }
-.awi-title { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
-.awi-head .row { gap: 8px; flex-wrap: wrap; }
+/* The buttons stand on the right in every row, however long the name is. Where there is no room for
+   that they come last, under what is said about the tool. */
+.awi-head { display: grid; grid-template: "name buttons" auto "said said" auto / minmax(0,1fr) auto; gap: 0 16px; align-items: center; }
+.awi-head strong { font-weight: 600; overflow-wrap: anywhere; }
+.awi-title { grid-area: name; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+.awi-said { grid-area: said; }
+.awi-head .row { grid-area: buttons; gap: 8px; flex-wrap: wrap; }
+@container gd (width <= 480px) {
+  .awi-top { flex-wrap: wrap; }
+  .awi-top .gd-more { order: 1; flex-basis: 100%; }
+  .awi-tool { padding: 10px 0; }
+  .awi-head { grid-template: "name" auto "said" auto "buttons" auto / minmax(0,1fr); }
+  .awi-head .row { margin-top: 8px; }
+  .awi-head .btn-ghost { border-color: var(--border-strong); }
+}
 .awi-head .btn-ghost { color: var(--muted); }
 .awi-head [aria-expanded] svg.i { width: 14px; height: 14px; transition: transform .15s; }
 .awi-head [aria-expanded="true"] svg.i { transform: rotate(90deg); }
 .awi-tool p, .awi-more p { margin: 2px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
 .awi-tool p.awi-next { color: var(--text); }
 .awi-more { margin: 8px 0 4px; padding: 10px 14px; background: var(--panel-2); border-radius: var(--radius-sm); }
+.awi-more.awi-missing { margin: 0 0 12px; }
+.awi-top .gd-more { margin-right: 8px; font-size: 13px; }
+.awi-top .gd-more:last-child { margin-right: 0; }
 .awi-more h3, .awi-dlg h3 { margin: 12px 0 0; font-size: 13px; line-height: 19px; font-weight: 600; }
 .awi-more > :first-child { margin-top: 0; }
 .awi-more ul, .awi-dlg ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
@@ -99,6 +112,7 @@
   // ------------------------------------------------------------ the section
   const sections = new Set(); // every element section() handed out that is still on the page
   const open = new Set();     // ids of the tools whose details are open, kept across repaints
+  const MISSING = '?missing'; // in `open`: the names of the tools that were not found
 
   function paint() {
     for (const el of sections) {
@@ -113,51 +127,56 @@
     const title = h('h2', {}, icon('shield'), 'AI tools on this PC');
     if (!list) {
       return [h('div', { class: 'card-head' }, title), state.err
-        ? h('div', { class: 'callout bad', role: 'alert' }, h('p', {}, 'The list of AI tools could not be loaded. ', state.err), h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Try again'))
+        ? h('div', { class: 'callout bad', role: 'alert' }, h('p', {}, 'The list of AI tools could not be loaded: ', state.err), h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Try again'))
         : h('p', { class: 'muted' }, 'Looking for AI tools on this PC…')];
     }
     // A tool whose check went missing gets its row even if it no longer looks installed.
     const shown = t => t.installed || t.status === 'needs_attention';
     const found = list.filter(shown), missing = list.filter(t => !shown(t));
     const left = list.filter(canProtect), any = list.some(hasHooks);
+    // On a system where no tool can be checked, the light at the top of the page says so and why.
+    const nowhere = list.length > 0 && list.every(t => t.can_protect === false), more = open.has(MISSING);
     return [
-      // While nothing is protected, the big button at the top of the page protects them all.
-      h('div', { class: 'card-head' }, title, any && left.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog(left, false) }, 'Protect all') : null),
+      h('div', { class: 'card-head awi-top' }, title,
+        missing.length ? h('button', { type: 'button', class: 'gd-more', 'data-fkey': 'awi-missing', 'aria-expanded': String(more), 'aria-controls': 'awi-missing', onclick: () => toggle(MISSING) }, icon('chevron'), `Not found on this PC (${missing.length})`) : null,
+        // While nothing is protected, the big button at the top of the page protects them all.
+        any && left.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog(left, false) }, 'Protect all') : null),
+      missing.length ? h('div', { class: 'awi-more awi-missing', id: 'awi-missing', hidden: !more }, more ? [
+        h('p', {}, missing.map(t => t.name).join(', '), '.'),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-sm', title: 'Look at the tools\' settings again', onclick: () => load(true) }, icon('refresh'), 'Check again'))] : null) : null,
       !any && left.length ? h('p', { class: 'muted', style: 'margin:0 0 8px;font-size:13px' }, 'AgentWarden checks what a protected tool wants to do, before it happens. Protecting adds a few lines to the tool\'s settings. You see them first and can remove them again.') : null,
       state.err ? h('div', { class: 'callout warn' }, 'This list may be out of date: ', state.err) : null,
-      found.length ? h('ul', { class: 'awi-list' }, found.map(row)) : h('p', { class: 'muted', style: 'margin:0' }, 'AgentWarden did not find any AI tool it knows on this PC.'),
-      missing.length ? fold('tools-missing', `Not found on this PC (${missing.length})`,
-        h('p', {}, missing.map(t => t.name).join(', '), '.'),
-        h('button', { type: 'button', class: 'btn btn-sm', title: 'Look at the tools\' settings again', onclick: () => load(true) }, icon('refresh'), 'Check again')) : null];
+      found.length ? h('ul', { class: 'awi-list' }, found.map(t => row(t, nowhere))) : h('p', { class: 'muted', style: 'margin:0' }, 'AgentWarden did not find any AI tool it knows on this PC.')];
   }
 
   /** The name inside a sentence: without the part in brackets that tells two programs apart in the list. */
   const said = t => t.name.replace(/ \([^()]*\)$/, '');
   const toggle = id => { if (open.has(id)) open.delete(id); else open.add(id); paint(); };
-  function row(t) {
+  function row(t, nowhere) {
     const [word, cls] = STATUS[t.status] || [t.status, ''];
     const checks = (t.checks || []).filter(c => c !== FROM_DOCS);
     const fromDocs = t.built_from_docs || (t.checks || []).includes(FROM_DOCS);
-    const broken = t.status === 'needs_attention', isOpen = open.has(t.id), said = underName(t);
+    const broken = t.status === 'needs_attention', isOpen = open.has(t.id), said = nowhere ? '' : underName(t);
     const remove = () => h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog([t], true) }, hasHooks(t) ? 'Remove protection' : 'Remove safety skill');
     return h('li', { class: 'awi-tool', key: 't-' + t.id, 'data-tool': t.id, tabindex: '-1' },
       h('div', { class: 'awi-head' },
         h('div', { class: 'awi-title' }, h('strong', {}, t.name), h('span', { class: 'badge ' + cls }, word)),
-        h('div', { class: 'row' },
+        said ? h('div', { class: 'awi-said', key: 'said' }, h('p', {}, said),
+          broken && t.next_step ? h('p', { class: 'awi-next' }, h('strong', {}, 'Next step: '), t.next_step) : null) : null,
+        h('div', { class: 'row', key: 'buttons' },
           canProtect(t) ? h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `${broken ? 'Protect again' : 'Protect'}: ${t.name}`, onclick: () => changeDialog([t], false) }, broken ? 'Protect again' : 'Protect') : null,
           // The next step of a tool that needs attention can be to remove the protection.
           broken ? remove() : null,
           h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'aria-expanded': String(isOpen), 'aria-controls': 'awi-more-' + t.id, 'aria-label': `Details and limits: ${t.name}`, onclick: () => toggle(t.id) }, icon('chevron'), 'Details and limits'))),
-      said ? h('p', {}, said) : null,
-      broken && t.next_step ? h('p', { class: 'awi-next' }, h('strong', {}, 'Next step: '), t.next_step) : null,
       h('div', { class: 'awi-more', id: 'awi-more-' + t.id, hidden: !isOpen }, isOpen ? [
+        nowhere ? h('p', {}, underName(t)) : null,
         t.status === 'protected' ? h('p', {}, t.level === 'full' ? 'AgentWarden checks each action before it happens and reads the result afterwards.' : 'AgentWarden checks actions before they happen, except where the tool leaves a gap.') : null,
         fromDocs && t.status !== 'not_supported' ? h('p', {}, FROM_DOCS) : null,
         t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
         hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
         checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
         (t.limits || []).length ? [h('h3', {}, 'What AgentWarden cannot do here'), h('ul', {}, t.limits.map(l => h('li', {}, l)))] : null,
-        (t.files || []).length ? [h('h3', {}, 'Files AgentWarden writes for this tool'), h('ul', {}, t.files.map(f => h('li', { class: 'awi-path' }, f)))] : null,
+        (t.files || []).length ? [h('h3', {}, 'Files AgentWarden writes for this tool'), h('ul', {}, t.files.map(f => h('li', { class: 'awi-path' }, pathText(f))))] : null,
         !broken && (hasHooks(t) || t.skill) ? h('div', { class: 'row' }, remove()) : null] : null));
   }
 
@@ -212,7 +231,7 @@
     if (after === null) view = before === null ? null : whole(before, '-');
     else if (before === null) view = whole(after, '+');
     else { const lines = diff(before, after); view = lines ? diffView(lines) : whole(after, '+'); }
-    return h('div', { class: 'awi-file' }, h('div', { class: 'awi-path' }, f.path), view);
+    return h('div', { class: 'awi-file' }, h('div', { class: 'awi-path' }, pathText(f.path)), view);
   }
 
   // Protecting (or removing protection from) one tool or several: first in plain words what
