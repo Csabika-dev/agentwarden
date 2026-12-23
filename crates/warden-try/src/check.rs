@@ -4,6 +4,7 @@
 //! `demo/site/pretend.js` does it.
 use serde::Deserialize;
 use serde_json::{json, Value};
+use warden_core::envfile;
 use warden_core::event::Severity;
 use warden_core::guard::words::LowTrust;
 use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category, Context, GuardConfig, Rule};
@@ -107,6 +108,23 @@ impl Ask {
     pub fn strict(&self) -> bool {
         self.config.profile == "strict"
     }
+
+    /// The project's own settings files (`.env`) an action shows, as what a yes to them is kept
+    /// by, when that yes holds for the rest of the session (`settings_files` in the service).
+    fn settings_files(&self, seen: &Action, fixed: &Assessment, disk: &Disk) -> Vec<String> {
+        if self.session.tainted || !matches!(self.config.profile.as_str(), "casual" | "developer") {
+            return vec![];
+        }
+        let project = norm(&self.session.cwd);
+        let files: Vec<String> = envfile::shown(seen, fixed, true).unwrap_or_default().iter().map(|f| norm(&disk::full(&self.session.cwd, f))).collect();
+        if !files.iter().all(|f| disk::inside(f, &project) && matches!(disk.get(f), Some(disk::Kind::File { .. }))) {
+            return vec![];
+        }
+        let mut keys: Vec<String> = files.iter().map(|f| envfile::key(f)).collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
 }
 
 /// One action on its way through the check.
@@ -126,6 +144,10 @@ pub struct Check {
     pub risky: Option<LowTrust>,
     /// What a delete would hit, and what is copied first.
     pub found: Option<Found>,
+    /// The settings files a yes covers for the rest of the session.
+    pub env: Vec<String>,
+    /// The person said yes to all of them before, so the rules' question is answered.
+    pub allowed_before: bool,
 }
 
 /// The source of a yes to a question that only a low trust score asked.
@@ -167,10 +189,16 @@ pub fn check(ask: &Ask) -> Value {
     let ctx = ask.context();
     let fixed = core::assess(&seen, cfg, &ctx);
     let mut mine = fixed.clone();
+    let said_yes = |source: &str, key: &str| ask.session.yes.iter().any(|(s, k)| s == source && k == key);
+    // The project's own `.env`: one yes answers the rules' question for the session.
+    let env = if fixed.rule == Rule::Ask { ask.settings_files(&seen, &fixed, &disk) } else { vec![] };
+    let allowed_before = !env.is_empty() && env.iter().all(|k| said_yes(envfile::SOURCE, k));
+    if allowed_before {
+        mine.rule = Rule::Allow;
+    }
     // A yes to one kind of bigger step holds for the session.
-    let quiet = |kind: &String| ask.session.yes.iter().any(|(s, k)| s == TRUST && k == kind);
     let low = ask.session.risky.as_deref().map(|whose| if whose == "tool" { LowTrust::Tool } else { LowTrust::Session });
-    let risky = low.filter(|_| mine.rule == Rule::Allow && !bigger(&mine).iter().all(quiet));
+    let risky = low.filter(|_| mine.rule == Rule::Allow && !bigger(&mine).iter().all(|kind| said_yes(TRUST, kind)));
     if risky.is_some() {
         mine.rule = Rule::Ask;
     }
@@ -195,7 +223,7 @@ pub fn check(ask: &Ask) -> Value {
         Rule::Block => (Rule::Block, "rule"),
         Rule::Ask => (Rule::Ask, "you"),
     };
-    let mut c = Check { action, fixed, mine, advice, shown: vec![], tainted: ask.session.tainted, risky, found };
+    let mut c = Check { action, fixed, mine, advice, shown: vec![], tainted: ask.session.tainted, risky, found, env, allowed_before };
     let (q, covers) = words::question(&c, cfg);
     c.shown = covers;
 
@@ -274,6 +302,9 @@ fn record_check(ask: &Ask, c: &Check, rule: Rule, by: &str) -> Value {
     }
     if let Some(f) = &c.found {
         details["deletes"] = disk::summary(&f.scope);
+    }
+    if c.allowed_before {
+        details["allowed_before"] = json!(true);
     }
     draft("guard", "guard.check", "daemon", Some(target), result, severity, details)
 }

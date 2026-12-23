@@ -67,6 +67,10 @@ Every record has a sentence a person can read next to the exact technical data, 
 Encoded PowerShell commands are decoded, so you see what they really say. You can search the record, filter it by
 sandbox, kind and severity, and export it. **Readable report** downloads the whole story as text.
 
+When an agent does the same thing again and again, those entries of the same five minutes share one row. It says how often
+and opens to show each of them. What was blocked, asked about or noticed, and what you did yourself, always has a row of its
+own. The record and its export are not changed by this.
+
 Each record holds the fingerprint (hash) of the one before it, so an entry that is changed or removed later breaks the
 chain. The sentences are not stored; they are worked out when you read them. How AgentWarden checks the record against the
 system's own log, and what that cannot show, is in [record-check.md](features/record-check.md).

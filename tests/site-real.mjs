@@ -153,7 +153,13 @@ export async function play(world, story, yes) {
   await world.fresh();
   const key = await world.open();
   let stopSoon = 0, on = false;
-  const lockdown = async start => { log.push({ step: start ? 'lockdown' : 'end lockdown', status: (await world.api('POST', `/api/lockdown/${start ? 'start' : 'end'}`, { by: 'dashboard' })).status }); on = start; };
+  const lockdown = async start => {
+    log.push({ step: start ? 'lockdown' : 'end lockdown', status: (await world.api('POST', `/api/lockdown/${start ? 'start' : 'end'}`, { by: 'dashboard' })).status });
+    // The emergency stop does not wait for its line in the record, and on a busy computer the
+    // next refused step can be written first. The comparison is about what, not about who is quicker.
+    for (let i = 0; start && i < 50 && !(await world.api('GET', '/api/lockdown')).body.record; i++) await sleep(100);
+    on = start;
+  };
   const act = async (tool, input, does) => {
     const r = await world.act(key, tool, input, does, yes);
     log.push({ step: `${tool} ${input.command || input.file_path}`, ...told(r) });

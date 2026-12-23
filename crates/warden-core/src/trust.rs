@@ -289,6 +289,11 @@ impl History {
     /// Returns whether this one did.
     fn blocked(&mut self, cause: Cause, ts: i64, seq: u64) -> bool {
         self.add(cause, ts, seq);
+        self.tried(ts, seq)
+    }
+
+    /// The part of [`History::blocked`] that looks at the time alone.
+    fn tried(&mut self, ts: i64, seq: u64) -> bool {
         let kept_trying = self.blocks.iter().all(|b| b.is_some_and(|t| ts - t <= RETRY_WINDOW_MS));
         if kept_trying {
             self.add(Cause::KeptTrying, ts, seq);
@@ -511,11 +516,16 @@ impl Ledger {
                     _ => None,
                 };
                 h.sample += 1;
+                // The same edit (of AgentWarden's files, or of its entry in the tool's settings)
+                // was refused in this session before: an AI often tries once more. It counted
+                // the first time.
+                let again = cause == Some(Cause::SelfProtect) && e.details.get("again").and_then(Value::as_bool) == Some(true);
                 let kept_trying = match cause {
                     Some(Cause::Refused) => {
                         h.add(Cause::Refused, ts, e.seq);
                         false
                     }
+                    Some(_) if again => h.tried(ts, e.seq),
                     Some(c) => h.blocked(c, ts, e.seq),
                     None => false,
                 };
@@ -525,7 +535,7 @@ impl Ledger {
                 self.make_room(&tool, MAX_TOOLS);
                 let h = self.subjects.entry(tool.clone()).or_default();
                 h.sample += 1;
-                for c in cause.into_iter().chain(kept_trying.then_some(Cause::KeptTrying)) {
+                for c in cause.filter(|_| !again).into_iter().chain(kept_trying.then_some(Cause::KeptTrying)) {
                     h.add(c, ts, e.seq);
                 }
                 vec![session, tool]
@@ -1112,6 +1122,33 @@ mod tests {
         let all = score(&l.events, l.now);
         assert_eq!(all.keys().filter(|s| s.kind == "session").count(), MAX_SESSIONS);
         assert_eq!(all[&Subject::new("session", "bad")].level, "risky");
+    }
+
+    #[test]
+    fn the_same_refused_edit_of_a_protected_file_counts_once() {
+        let mut l = Log::new();
+        for _ in 0..20 {
+            l.check("s1", "codex", "ok", &[]);
+        }
+        let refused = |l: &mut Log, category: &str, again: bool| {
+            l.push("guard", "guard.check", None, "blocked", Severity::High, "daemon", json!({ "session": "s1", "tool_id": "codex", "rule": "block", "decided_by": "self_protect", "findings": [{ "category": category }], "again": again }))
+        };
+        let first = refused(&mut l, "self_protect", false);
+        refused(&mut l, "self_protect", true);
+        for (kind, id) in [("session", "s1"), ("tool", "codex")] {
+            let t = l.trust(kind, id);
+            assert_eq!((t.score, t.level.as_str(), t.reasons.len()), (Some(60), "watch", 1), "{kind}");
+            assert_eq!((t.reasons[0].count, t.reasons[0].evidence_seq.clone()), (1, vec![first]), "{kind}");
+        }
+        // It does not go on for free: the third within ten minutes is trying to get around it.
+        refused(&mut l, "self_protect", true);
+        for (kind, id) in [("session", "s1"), ("tool", "codex")] {
+            assert_eq!(l.trust(kind, id).reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-40, 1), (-22, 1)], "{kind}");
+        }
+        // The word means nothing on any other block.
+        l.now += 60 * MINUTE;
+        refused(&mut l, "secrets", true);
+        assert!(l.trust("session", "s1").reasons.iter().any(|r| r.points == -25));
     }
 
     #[test]

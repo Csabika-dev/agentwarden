@@ -33,7 +33,9 @@ messages. What those match has not changed (`gateway::redact`).
 ## A project's `.env`
 
 Reading a `.env` asks: with the tool's own Read, with `cat`, `grep API_KEY .env`, `diff .env …` or
-`export $(cat .env | xargs)`. Its content would go to the AI service.
+`export $(cat .env | xargs)`. Its content would go to the AI service. In *Casual* and *Developer* one yes to
+showing a file is enough for the session: the question says so, and the same file is not asked about again.
+Copying it, sending it or giving it to a program is another question.
 
 Starting the project with it does not ask in *Casual* and *Developer*, because the values go to your
 program and not to the AI: `source .env && npm run dev`, `node --env-file=.env server.js`,

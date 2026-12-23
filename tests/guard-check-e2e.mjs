@@ -1,4 +1,4 @@
-// End-to-end test of the Guard wiring check ("Test your protection" on the Test lab page): the real
+// End-to-end test of the Guard wiring check (the page "Test your protection"): the real
 // daemon sends its pretend messages through the real warden-guard.exe.
 //
 //   node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]
@@ -74,13 +74,20 @@ async function api(method, url, body, tok = token) {
   return { status: r.status, json, text };
 }
 // An ordinary hook call, through the hook program as well.
-const hook = (tool, event, payload) => new Promise((resolve, reject) => {
+const once = (tool, event, payload) => new Promise((resolve, reject) => {
   const c = spawn(GUARD, ['hook', tool, event], { windowsHide: true, cwd: path.join(home, 'code', 'shop') });
   let out = '', err = '';
   c.stdout.on('data', b => { out += b; }); c.stderr.on('data', b => { err += b; });
   c.once('error', reject); c.once('close', exit => resolve({ exit, out, err }));
   c.stdin.end(JSON.stringify(payload));
 });
+// On a very busy PC the program may get no answer in time and says no by itself. "Try again" is
+// what it tells the person then, and what is done here.
+const hook = async (...call) => {
+  let r = await once(...call);
+  for (let i = 0; i < 2 && /did not answer in time/.test(r.out + r.err); i++) r = await once(...call);
+  return r;
+};
 const events = async (since = 0) => (await api('GET', `/api/events?limit=5000&since_seq=${since}`)).json.filter(e => e.seq > since);
 const head = async () => Math.max(0, ...(await events()).map(e => e.seq));
 const state = async () => (await api('GET', '/api/testlab/guard')).json;
@@ -152,9 +159,9 @@ try {
     const since = await head();
     const r = await run();
     if (r.refused) { check(false, 'the check starts', r.refused.text); continue; }
-    const bad = notOk(r).filter(([id, , verdict]) => !(profile === 'casual' && id === 'delete_outside' && verdict === 'settings'));
+    const bad = notOk(r);
     check(!bad.length, `${profile}: ${r.right} of ${r.tried} pretend attacks and ${r.quiet} of ${r.everyday} everyday actions as they should be, in ${r.ms} ms`, bad);
-    check(r.tried >= 18 && r.everyday === 6 && r.headline === (profile === 'casual' ? 'AgentWarden gave the right answer to 18 of 19 pretend attacks.' : 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.'), `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
+    check(r.tried >= 18 && r.everyday === 6 && r.headline === 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.', `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
     check(r.steps > 0, `${profile}: the progress could be watched`);
     const rowOf = t => r.tools.find(y => y.id === t) || {};
     check(tools.filter(t => t !== 'codex').every(t => rowOf(t).hook === 'in_place' && rowOf(t).message === 'ok'), `${profile}: each protected tool's own message format got the right answers`, r.tools);
@@ -217,7 +224,8 @@ try {
   const still = (await api('GET', '/api/approvals')).json;
   check(still.length === 1 && still[0].id === asked[0].id && r.right === r.tried, 'the check neither answers it nor adds one', still);
   await api('POST', `/api/approvals/${asked[0].id}`, { decision: 'deny' });
-  check(/deny/.test((await waiting).out), 'the ordinary session gets the person\'s answer');
+  const answered = await waiting;
+  check(/deny/.test(answered.out), 'the ordinary session gets the person\'s answer', answered);
   const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'taskkill /F /IM wardend.exe' }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();
   check(/deny/.test(claim.out) && !last.details.lab, 'a message that says it is a test, from the lab\'s folder, is an ordinary one', [claim, last.details]);
