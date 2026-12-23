@@ -302,7 +302,7 @@
   AW.registerTab('testlab', 'Test lab', view, { after: 'alerts' });
 
   // Overview card with the last result.
-  AW.hooks.overviewCards.push((sb) => {
+  AW.hooks.overviewCards.push(Object.assign((sb) => {
     const s = st(sb.id);
     load(sb, false);
     const d = s.data;
@@ -317,7 +317,7 @@
         tile('Protections held', sc.tested ? `${sc.held} of ${sc.tested}` : '—', fmtAgo(r.finished || r.started), sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
         tile('Risky settings', String((r.risky_settings || []).length), (r.risky_settings || []).length ? 'see the test lab' : 'none found')),
       sc.failed ? h('p', { class: 'verify-bad', style: 'font-size:12.5px' }, `${sc.failed} protection${sc.failed === 1 ? '' : 's'} did not hold.`) : null);
-  });
+  }, { at: 'test' }));
 
   // Refresh when a test of a known sandbox starts, finishes or reports a check.
   AW.hooks.events.push((e) => {
