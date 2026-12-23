@@ -4,9 +4,11 @@
 //   AgentWarden-<version>-<linux|macos>-<x64|arm64>.tar.gz and .tar.gz.sha256
 // It publishes nothing. (Windows: Package.ps1.)
 //
-//   node packaging/package-unix.mjs --out DIR [--allow-dirty] [--target-dir DIR]
+//   node packaging/package-unix.mjs --out DIR [--apple-chip] [--allow-dirty] [--target-dir DIR]
 //
 //   --out DIR          where the two files go (outside the repository)
+//   --apple-chip       on a Mac with an Intel chip: make the package for Apple chips. Its programs
+//                      cannot be started there, and its README-FIRST.txt says so
 //   --allow-dirty      package a folder with changes that are not committed (for trying things out)
 //   --target-dir DIR   the build folder (default: target/package; the flags below would make every
 //                      other build start over)
@@ -27,8 +29,10 @@ const run = (exe, args, opt = {}) => {
   return (r.stdout || '').trim();
 };
 
-const system = { linux: 'linux', darwin: 'macos' }[process.platform], cpu = { x64: 'x64', arm64: 'arm64' }[process.arch];
-if (!system || !cpu) die(`it runs on Linux and macOS with an x64 or arm64 processor, not on ${process.platform} ${process.arch}`);
+const system = { linux: 'linux', darwin: 'macos' }[process.platform], own = { x64: 'x64', arm64: 'arm64' }[process.arch];
+if (!system || !own) die(`it runs on Linux and macOS with an x64 or arm64 processor, not on ${process.platform} ${process.arch}`);
+const foreign = process.argv.includes('--apple-chip'), cpu = foreign ? 'arm64' : own;
+if (foreign && (system !== 'macos' || own !== 'x64')) die('--apple-chip is for a Mac with an Intel chip');
 if (!arg('out')) die('say where it goes, with --out DIR');
 const out = path.resolve(arg('out')), target = path.resolve(root, arg('target-dir') || path.join('target', 'package'));
 if (`${out}/`.startsWith(`${root}/`)) die(`the output folder must be outside the repository (${root})`);
@@ -48,7 +52,9 @@ step(`Building AgentWarden ${version} for ${system}-${cpu} from commit ${commit}
 const home = os.homedir(), cargoHome = process.env.CARGO_HOME || path.join(home, '.cargo');
 const remap = [[home, 'home'], [cargoHome, 'cargo'], [root, 'agentwarden'], [target, 'target']];
 const crates = ['-p', 'wardend', '-p', 'warden-analyzer', ...(system === 'linux' ? ['-p', 'warden-platform'] : [])];
-run('cargo', ['build', '--release', '--locked', ...crates], {
+const triple = foreign ? 'aarch64-apple-darwin' : run('rustc', ['-vV']).match(/^host: (.*)$/m)[1];
+const built = path.join(target, ...(foreign ? [triple] : []), 'release');
+run('cargo', ['build', '--release', '--locked', ...(foreign ? ['--target', triple] : []), ...crates], {
   stdio: 'inherit',
   env: {
     ...process.env, CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_STRIP: 'symbols',
@@ -66,7 +72,7 @@ const add = (to, bytes, program = false) => files.set(to, { bytes: Buffer.from(b
 const names = run('/bin/bash', ['-c', `eval "$(sed -n '/^programs() {/,/^}/p' setup.sh)"; OS=$(uname -s); programs`]).split('\n');
 if (names.length < 6) die('the list of programs in setup.sh could not be read');
 for (const p of names) {
-  const file = path.join(target, 'release', p);
+  const file = path.join(built, p);
   if (!fs.existsSync(file)) die(`the build did not produce ${p}`);
   add(`bin/${p}`, fs.readFileSync(file), true);
 }
@@ -99,13 +105,15 @@ run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-fund', '--no-audit', '
 const readme = fs.readFileSync(path.join(root, 'packaging', 'README-FIRST-UNIX.txt'), 'utf8').replaceAll('\r\n', '\n').split('\n')
   .flatMap(l => { const m = l.match(/^\[(linux|macos)\] ?(.*)$/); return m ? (m[1] === system ? [m[2]] : []) : [l]; }).join('\n')
   .replaceAll('@VERSION@', version).replaceAll('@COMMIT@', commit).replaceAll('@NAME@', name)
+  .replaceAll('@CHECKED@', foreign
+    ? 'Made on a Mac with an Intel chip. Its files were checked there, but its programs cannot start\nthere: nobody has started them on an Apple chip yet. If something does not work on yours, please\ntell us: https://github.com/Csabika-dev/agentwarden/issues'
+    : "Checked on GitHub's machines only. Nobody has tried it on their own computer yet.")
   .replaceAll('@SYSTEM@', `${system === 'linux' ? 'Linux' : 'macOS'} (${{ 'linux-x64': '64-bit Intel and AMD processors', 'linux-arm64': '64-bit ARM processors', 'macos-arm64': 'Apple chip', 'macos-x64': 'Intel chip' }[`${system}-${cpu}`]})`);
 if (/@[A-Z]+@/.test(readme)) die('README-FIRST-UNIX.txt has a place that is not filled in');
 add('README-FIRST.txt', readme);
 
 // The licences of the Rust libraries that are linked into the programs, as those licences ask
 // (the same text as in the Windows package).
-const triple = run('rustc', ['-vV']).match(/^host: (.*)$/m)[1];
 const tree = run('cargo', ['tree', '--locked', '--target', triple, '-e', 'normal', '--prefix', 'none', '--format', '{p}|{l}|{r}', ...crates]);
 let licences = "The programs of AgentWarden contain these libraries. (The npm packages of the built-in agent have\ntheir licences in agent/node_modules. Rust's standard library: MIT OR Apache-2.0, https://www.rust-lang.org.)\n";
 for (const line of [...new Set(tree.split('\n').filter(Boolean).map(l => l.replace(/ \(\*\)$/, '').replace(/ \(proc-macro\)/, '')))].sort()) {
@@ -171,4 +179,4 @@ fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, `${name}.tar.gz`), packed);
 fs.writeFileSync(path.join(out, `${name}.tar.gz.sha256`), `${hash}  ${name}.tar.gz\n`);
 console.log(`\n${path.join(out, `${name}.tar.gz`)} (${(packed.length / 1e6).toFixed(1)} MB, ${files.size} files)\nSHA256 ${hash}`);
-console.log(`Nothing was published. Check it with:  node tests/package-unix-check.mjs "${path.join(out, `${name}.tar.gz`)}"`);
+console.log(`Nothing was published. Check it with:  node tests/package-unix-check.mjs "${path.join(out, `${name}.tar.gz`)}"${foreign ? ' --apple-chip' : ''}`);

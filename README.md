@@ -180,6 +180,6 @@ AI model. On Windows these scripts, which start a sandbox and an AI tool, are ru
 
 [Features](docs/FEATURES.md) · [Install](docs/INSTALL.md) · [What a sandbox enforces](docs/SANDBOX.md) ·
 [What works on which system](docs/PLATFORMS.md) · [Security reviews](docs/SECURITY-REVIEW.md) ·
-[Report a security problem](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Report a security problem](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [What changed in each version](CHANGELOG.md)
 
 No licence has been chosen yet. <!-- LICENCE -->
