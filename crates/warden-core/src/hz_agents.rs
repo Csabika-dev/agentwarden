@@ -53,7 +53,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         return Some(match e.action.as_str() {
             "approval.requested" => {
                 let title = ds(e, "title").unwrap_or_else(|| "use a tool".into());
-                format!("Claude Code wants to {}. Waiting for you to allow or block it.", clip(&title, 220))
+                format!("Claude Code wants to {}. AgentWarden asked you whether to allow it.", clip(&title, 220))
             }
             "approval.decided" => {
                 let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
@@ -233,7 +233,7 @@ mod tests {
     fn tool_approvals_are_not_described_as_network_requests() {
         let e = ev("approval", "approval.requested", "pending", "daemon", json!({"kind": "tool", "title": "run a command: npm install"}));
         let h = describe(&e);
-        assert_eq!(h.summary, "Claude Code wants to run a command: npm install. Waiting for you to allow or block it.");
+        assert_eq!(h.summary, "Claude Code wants to run a command: npm install. AgentWarden asked you whether to allow it.");
         assert_eq!(h.tone, "warning");
         let e = ev("approval", "approval.decided", "ok", "user", json!({"kind": "tool", "allow": true, "remember": true}));
         assert_eq!(describe(&e).summary, "You allowed Bash: npm install and chose to always allow it.");

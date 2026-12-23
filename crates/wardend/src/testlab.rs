@@ -2256,7 +2256,7 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         mcp: Some(if run.stories { stories::server(node, &probe)? } else { m.ext.mcp.clone() }),
         profile: Some(m.ext.profile.clone()),
     };
-    let lab = crate::sandbox::create(app, req)?;
+    let lab = crate::sandbox::create_by(app, req, "daemon")?;
     // Hide it at once and note its id first: from here on, whatever fails, `execute` finds the
     // lab through `lab_id` and its cleanup removes it (and its folder access).
     registry().lock().unwrap().hidden.insert(lab.id.clone());

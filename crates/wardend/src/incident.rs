@@ -457,7 +457,7 @@ fn importance(e: &Event) -> Option<u8> {
         return Some(8);
     }
     let control = [
-        "sandbox.create", "sandbox.start", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
+        "sandbox.create", "sandbox.start", "sandbox.start_failed", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
         "vault.key_seen", "network.disconnect", "network.reconnect", "changes.undo", "changes.restore_file", "guard.session", "guard.paused", "guard.resumed",
         "guard.trust", "guard.restore", "guard.plan", "process.left_group",
     ];
@@ -1001,7 +1001,9 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     // --- what to do now
     let keys = keys_of(evs, guard);
     let mut todo: Vec<Todo> = vec![];
-    if matches!(subject.status.as_str(), "running" | "paused") {
+    // Not for an agent that did nothing of the kind: "until you understand what happened".
+    let worrying = !alerts.is_empty() || !injections.is_empty() || !blocked_list.is_empty() || !tried.is_empty() || risky_allowed > 0;
+    if worrying && matches!(subject.status.as_str(), "running" | "paused") {
         todo.push(Todo {
             title: "Stop the agent".into(),
             why: format!("It is still {}. Stop it, and run it again only once you understand what happened.", subject.status),
@@ -1070,12 +1072,15 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     // Hidden instructions were read and nothing risky is on record besides them.
     let only_read = !injections.is_empty() && blocked_total == 0 && tried.is_empty() && risky_allowed == 0 && keys.is_empty()
         && alerts.iter().all(|a| a.details.get("evidence_seq").and_then(Value::as_array).is_some_and(|l| !l.is_empty() && l.iter().filter_map(Value::as_u64).all(|n| injection_seqs.contains(&n))));
+    let failed = if guard { None } else { failed_with(evs) };
     let (tone, headline) = if only_read {
         ("warning", "Hidden instructions were found")
     } else if serious {
         ("danger", "Something serious happened")
     } else if notable {
         ("warning", "Something needs a look")
+    } else if failed.is_some() {
+        ("warning", "The agent ended with an error")
     } else {
         ("ok", "Nothing worrying was recorded")
     };
@@ -1125,10 +1130,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         }
         summary.push(s2);
         let now = match subject.status.as_str() {
-            "running" => " The agent is still running.",
-            "paused" => " The agent is paused.",
-            "deleted" => " The sandbox has since been deleted.",
-            _ => " The agent is not running now.",
+            "running" => " The agent is still running.".to_string(),
+            "paused" => " The agent is paused.".into(),
+            "deleted" => " The sandbox has since been deleted.".into(),
+            _ => match failed {
+                Some(code) => format!(" The agent is not running now: its program ended with exit code {code}, which means an error."),
+                None => " The agent is not running now.".into(),
+            },
         };
         let allowed = match risky_allowed {
             0 => String::new(),
@@ -1216,7 +1224,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         fact("Project", subject.project.clone());
         fact("Folders it may use", subject.folders.iter().map(|(p, a)| format!("{p} ({a})")).collect::<Vec<_>>().join("; "));
         fact("Network", subject.network.clone());
-        fact("Status now", subject.status.clone());
+        fact("Status now", status_word(&subject.status));
     }
     if !from.is_empty() {
         fact("Period", format!("{} to {}", when(&from), when(&to)));
@@ -1285,11 +1293,39 @@ fn sanitized(r: Report) -> Report {
     serde_json::from_value(v).unwrap_or(r)
 }
 
+/// A sandbox's state in the words of the dashboard.
+fn status_word(status: &str) -> String {
+    match status {
+        "created" => "Not started",
+        "running" => "Running",
+        "paused" => "Paused",
+        "stopped" => "Stopped",
+        "exited" => "Ended",
+        "deleted" => "Deleted",
+        other => other,
+    }
+    .into()
+}
+
+/// The exit code of the agent's own program in the latest run, if it ended by itself with an
+/// error. An agent that was stopped has a code as well, which says nothing about it.
+fn failed_with(evs: &[Event]) -> Option<i64> {
+    let run = evs.iter().rposition(|e| e.action == "sandbox.start")?;
+    let pid = evs[run].details.get("pid").and_then(Value::as_u64)?;
+    if evs[run..].iter().any(|e| e.action == "sandbox.terminate") {
+        return None;
+    }
+    // A very short run can have ended a moment before its start was written down.
+    let end = evs.iter().rev().find(|e| e.action == "process.exit" && e.process.as_ref().is_some_and(|p| u64::from(p.pid) == pid))?;
+    end.details.get("exit_code").and_then(Value::as_i64).filter(|c| *c > 0)
+}
+
 // ===================================================================== changes
 
 /// Sandbox: the change list since the latest run's checkpoint (`changes.rs`).
 fn sandbox_changes(sb: &Arc<crate::state::Sandbox>, evs: &[Event]) -> Changes {
-    let undo = "On the sandbox's Changes tab, press \"Undo everything\", or restore single files. The agent must be stopped first.".to_string();
+    let first = if matches!(sb.status().as_str(), "running" | "paused") { " The agent must be stopped first." } else { "" };
+    let undo = format!("On the sandbox's Changes tab, press \"Undo everything\", or restore single files.{first}");
     match crate::changes::since_latest_run(sb) {
         Some(Ok(v)) => {
             let n = |k: &str| v.pointer(&format!("/summary/{k}")).and_then(Value::as_u64).unwrap_or(0);
@@ -1804,10 +1840,16 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--p
 .plain { padding-left: 18px; } .plain li { margin: 4px 0; }
 .chain-ok strong { color: var(--ok); } .chain-bad strong { color: var(--danger); }
 .technical { border-top: 2px solid var(--border); padding-top: 18px; margin-top: 36px; }
+.todo li, .chain-ok, .chain-bad { overflow-wrap: anywhere; }
 .record { table-layout: fixed; }
 .record th:nth-child(1) { width: 52px; } .record th:nth-child(2) { width: 76px; } .record th:nth-child(3) { width: 170px; } .record th:nth-child(4) { width: 70px; }
 .record td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
 .record td code { overflow-wrap: anywhere; }
+@media screen and (max-width: 760px) { /* one entry under the other: five columns do not fit here */
+  .record thead { display: none; } .record, .record tbody { display: block; }
+  .record tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .record td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; } .record td:nth-child(5) { grid-column: 1 / -1; }
+}
 .nowrap { white-space: nowrap; }
 tr:target td { background: var(--warn-bg); }
 footer { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 30px; }
@@ -2037,6 +2079,32 @@ mod tests {
         assert_eq!(all.earlier_runs, 0);
         assert!(all.blocked.iter().any(|i| i.text.contains("old.example")));
         assert!(make(&app, "sandbox", "nosuchsandbox", false).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_program_that_ended_with_an_error_is_said_so() {
+        let (app, base) = test_app("failed");
+        let run = |id: &str, code: i64, stopped: bool| {
+            let sb = |d: Draft| d.sandbox(id);
+            let proc = |action: &str, pid: u32| sb(Draft::new("process", action, "os-monitor").process(warden_core::event::ProcInfo { pid, ..Default::default() }));
+            app.record(sb(Draft::new("sandbox", "sandbox.start", "user").details(json!({ "pid": 41 }))));
+            app.record(proc("process.exit", 7).details(json!({ "exit_code": 9 }))); // a program the agent started
+            if stopped {
+                app.record(sb(Draft::new("control", "sandbox.terminate", "user")));
+            }
+            app.record(proc("process.exit", 41).details(json!({ "exit_code": code })));
+            app.record(sb(Draft::new("sandbox", "sandbox.exited", "os-monitor")));
+            let r = make(&app, "sandbox", id, false).unwrap().unwrap();
+            (r.tone, r.headline, r.summary.join(" "))
+        };
+        let (tone, headline, summary) = run("failed0001", 3, false);
+        assert_eq!((tone.as_str(), headline.as_str()), ("warning", "The agent ended with an error"));
+        assert!(!summary.contains("exit code 9"), "{summary}");
+        for (id, code, stopped) in [("failed0002", 0, false), ("failed0003", 1, true)] {
+            let (tone, headline, _) = run(id, code, stopped);
+            assert_eq!((tone.as_str(), headline.as_str()), ("ok", "Nothing worrying was recorded"), "{id}");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

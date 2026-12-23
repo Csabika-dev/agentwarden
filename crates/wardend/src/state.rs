@@ -79,6 +79,9 @@ pub struct SandboxMeta {
     pub snapshots: Vec<SnapInfo>,
     #[serde(default)]
     pub usage: Usage,
+    /// The last run ended by itself: nobody stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_alone: bool,
     /// Settings of the add-on features (agents, MCP, changes, setup). Each feature owns its part.
     #[serde(default)]
     pub ext: SandboxExt,
@@ -175,7 +178,8 @@ pub struct Pending {
     pub created: String,
     pub created_at: Instant,
     pub written: crate::asks::Written,
-    pub tx: Option<oneshot::Sender<bool>>,
+    /// The answer, or why the question was taken back before anybody answered it.
+    pub tx: Option<oneshot::Sender<Result<bool, String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
