@@ -1045,6 +1045,7 @@ async fn copies_removed_to_make_room_are_said() {
         let f = proj.join(format!("f{i}.txt"));
         std::fs::write(&f, "old").unwrap();
         tool_does(&app, &format!("s{i}"), &proj, "Write", json!({ "file_path": f, "content": "new" }), || std::fs::write(&f, "new").unwrap()).await;
+        hook(&app, "SessionEnd", json!({ "session_id": format!("s{i}"), "cwd": proj })).await;
     }
     let removed: Vec<Event> = events(&app, "guard.backup").into_iter().filter(|e| e.details["skipped"] == "room").collect();
     assert_eq!(removed.len(), 1);
@@ -1055,19 +1056,27 @@ async fn copies_removed_to_make_room_are_said() {
 }
 
 /// The copies of all sessions together do not fill the disk: the oldest session's go first,
-/// and never those of the session that is changing files.
+/// and never those of a session that is still running.
 #[tokio::test]
 async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
     let (app, proj) = setup("g-total");
     super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 2500));
     let old = "x".repeat(1000);
-    let change = |session: &'static str, name: &'static str| {
-        let (app, proj, old, f) = (app.clone(), proj.clone(), old.clone(), proj.join(name));
+    // Changes files that hold 1000 bytes each.
+    let change = |session: &'static str, names: &'static [&'static str]| {
+        let (app, proj, old) = (app.clone(), proj.clone(), old.clone());
         async move {
-            std::fs::write(&f, old).unwrap();
-            tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            for f in names.iter().map(|n| proj.join(n)) {
+                std::fs::write(&f, &old).unwrap();
+                tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            }
         }
     };
+    let over = |session: &'static str| {
+        let (app, proj) = (app.clone(), proj.clone());
+        async move { hook(&app, "SessionEnd", json!({ "session_id": session, "cwd": proj })).await }
+    };
+    // How many changes a session has, and how many of them can still be undone.
     let undo = |session: &'static str| {
         let app = app.clone();
         async move {
@@ -1076,27 +1085,43 @@ async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
         }
     };
     let copies = |app: AppRef| async move { call(&app, "GET", "/api/guard/state", None).await.1["copies"].clone() };
-    change("s0", "a.txt").await;
-    change("s1", "b.txt").await;
+    let bytes = |app: AppRef| async move { copies(app).await["bytes"].as_u64().unwrap() };
+    change("s0", &["a.txt"]).await;
+    over("s0").await;
+    change("s1", &["b.txt"]).await;
+    over("s1").await;
     assert_eq!(copies(app.clone()).await, json!({ "bytes": 2000, "limit_bytes": 2500 }));
-    change("s2", "c.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s0").await, undo("s1").await, undo("s2").await), (Some(2000), (1, 0), (1, 1), (1, 1)));
+    change("s2", &["c.txt"]).await;
+    over("s2").await;
+    assert_eq!((bytes(app.clone()).await, undo("s0").await, undo("s1").await, undo("s2").await), (2000, (1, 0), (1, 1), (1, 1)));
     assert_eq!(changes(&app, &key_of(&app, "s0")).await[0]["why_not"], "its copy was removed to make room for newer sessions");
     assert!(!of(&app).session_dir(&key_of(&app, "s0")).join("backup").exists());
-    // One session with more than that keeps all of its own.
-    for name in ["d.txt", "e.txt", "f.txt"] {
-        change("s3", name).await;
-    }
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s1").await, undo("s2").await, undo("s3").await), (Some(3000), (1, 0), (1, 0), (3, 3)));
-    // What was kept to undo an Undo counts, and goes the same way.
+
+    // One session with more than that keeps all of its own, also while another one works.
+    change("s3", &["d.txt", "e.txt", "f.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s1").await, undo("s2").await, undo("s3").await), (3000, (1, 0), (1, 0), (3, 3)));
+    change("s4", &["g.txt"]).await;
+    over("s4").await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s4").await), (4000, (3, 3), (1, 1)));
+
+    // What was kept to undo an Undo counts. Once the session is over, it goes the same way.
     let key = key_of(&app, "s3");
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 3);
-    assert_eq!(copies(app.clone()).await["bytes"], 3009);
-    change("s4", "g.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s3").await), (Some(1000), (3, 0)));
+    assert_eq!((bytes(app.clone()).await, undo("s4").await), (3009, (1, 0)));
+    over("s3").await;
+    change("s5", &["h.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s5").await), (1000, (3, 0), (1, 1)));
     assert!(changes(&app, &key).await.iter().all(|c| c["restored"] == true && c["can_restore"] == false));
     assert_eq!(std::fs::read_to_string(proj.join("d.txt")).unwrap(), old, "the files themselves stay as they are");
-    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 4);
+
+    // Nobody said that s5 is over, and it was not heard of for hours: it is.
+    super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 1500));
+    change("s6", &["i.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await), (2000, (1, 1)));
+    of(&app).session(&key_of(&app, "s5"), |s| s.last_seen = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339());
+    change("s6", &["j.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await, undo("s6").await), (2000, (1, 0), (2, 2)));
+    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
