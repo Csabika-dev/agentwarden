@@ -16,6 +16,7 @@ use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
+use crate::packages::{self, Does};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Sh {
@@ -2915,17 +2916,19 @@ impl Look<'_> {
                 if matches!(p, "perl" | "ruby") && args.iter().any(|a| a.starts_with("-i") || (a.starts_with('-') && !a.starts_with("--") && a.contains('p') && a.contains('i'))) {
                     ops.iter().skip(1).for_each(|o| self.write_path(o));
                 }
-                if let Some(code) = value_of(&args, &["-c", "-e", "-p", "--eval", "-r", "--print", "eval"]) {
+                // `python -m pip install -r x`, `py -3.12 -m pip install x`. (After `-c` it is only an argument of the code.)
+                let module = l_args.iter().take(3).position(|a| a == "-m").filter(|m| l_args[..*m].iter().all(|a| a.starts_with('-') && !a.contains('c'))).map(|m| m + 1);
+                if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| matches!(a.as_str(), "pip" | "pipx" | "uv" | "poetry" | "pdm" | "pipenv"))) {
+                    self.installer(&l_args[m], &args[m + 1..], &l_args[m + 1..], &whole, quiet);
+                } else if let Some(code) = value_of(&args, &["-c", "-e", "-p", "--eval", "-r", "--print", "eval"]) {
                     self.inline_code(code);
                     // What it reads from the environment: `os.environ['K']`.
                     let l = code.to_ascii_lowercase();
                     if ["environ", "getenv", "env."].iter().any(|m| l.contains(m)) || p == "perl" || p == "ruby" {
                         self.vars.named_in(code).iter().for_each(|v| self.word(v, Sending::Nothing, false));
                     }
-                } else if l_args.first().is_some_and(|a| a == "-m") && l_args.get(1).is_some_and(|a| a == "pip") {
-                    self.installer("pip", &l_args[2..], &whole, quiet);
                 } else if p == "bun" {
-                    self.installer(p, &l_args, &whole, quiet);
+                    self.installer(p, &args, &l_args, &whole, quiet);
                 } else if ops.is_empty() || ops == ["-"] {
                     flow.runs_input = Some(Sh::Bash);
                 }
@@ -3237,7 +3240,7 @@ impl Look<'_> {
                 }
             }
             _ => {
-                if !self.installer(p, &l_args, &whole, quiet) {
+                if !self.installer(p, &args, &l_args, &whole, quiet) {
                     self.system(p, &l_args, &whole);
                 }
             }
@@ -3611,19 +3614,33 @@ impl Look<'_> {
         sends
     }
 
-    /// Package managers and installers. True: `p` is one.
-    fn installer(&mut self, p: &str, l: &[String], whole: &str, quiet: bool) -> bool {
+    /// Package managers and installers. True: `p` is one. `l`: `args` in small letters.
+    fn installer(&mut self, p: &str, args: &[String], l: &[String], whole: &str, quiet: bool) -> bool {
         let s = sub(l);
-        let global = has(l, &["-g", "--global", "--location=global", "global"]);
+        // (`poetry add -G dev x` names a group.)
+        let global = args.iter().any(|a| a == "-g") || has(l, &["--global", "--location=global", "global"]);
         let big = "install a program for the whole PC";
         // What is new here has a name; without one, the project's own list is installed.
-        let small = installs_what(p, l);
+        let small = installs_what(p, args);
         let small = small.as_str();
-        let runs = format!("run {} with {p} (downloaded first if this project does not have it)", l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
+        let run = |tool: &str| format!("run {tool} with {p} (downloaded first if this project does not have it)");
+        let runs = run(l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
         // Tools the project already has: these never download one.
         if matches!((p, s.as_str()), ("pnpm" | "yarn", "exec")) || (p == "npx" && has(l, &["--no-install", "--no"])) {
             return true;
         }
+        // A name that is almost the one of a well-known package: asked about at every level, also
+        // where the profile and the task allow installs, and however the package comes in.
+        let slips = packages::slips(p, args);
+        if !slips.is_empty() {
+            self.hit(Category::Install, High, packages::install_of(&slips), whole);
+        }
+        // The forms without a line of their own below.
+        let other = packages::does(p, args).map(|does| match does {
+            Does::Installs(_) if global => (Medium, big.to_string()),
+            Does::Installs(words) => (Low, installs_what(p, &words)),
+            Does::Runs(tool) => (Low, run(&tool)),
+        });
         let (level, what) = match (p, s.as_str()) {
             ("npm" | "pnpm" | "yarn" | "bun", "install" | "i" | "add" | "ci" | "update" | "up" | "upgrade") | ("yarn", "global") => if global { (Some(Medium), big) } else { (Some(Low), small) },
             ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") | ("npx" | "bunx" | "pnpx" | "uvx", _) => (Some(Low), runs.as_str()),
@@ -3638,7 +3655,7 @@ impl Look<'_> {
                 let wide = global || (p == "go" && s == "install") || (p == "dotnet" && s == "tool") || (p == "uv" && s == "tool");
                 if !installs { (None, "") } else if wide { (Some(Medium), big) } else { (Some(Low), small) }
             }
-            ("cargo", "install") | ("gem" | "pipx", "install") => (Some(Medium), big),
+            ("cargo", "install" | "binstall") | ("gem" | "pipx", "install") | ("pipx", "inject") => (Some(Medium), big),
             ("cargo" | "gem" | "pipx", _) => (None, ""),
             ("winget" | "choco" | "chocolatey" | "scoop" | "brew" | "apt" | "apt-get" | "dnf" | "yum" | "pacman" | "zypper" | "apk" | "snap" | "flatpak", _) => {
                 if l.iter().any(|a| matches!(a.as_str(), "uninstall" | "remove" | "purge" | "-r" | "-rns")) {
@@ -3660,7 +3677,12 @@ impl Look<'_> {
             }
             ("install-module" | "install-package" | "install-script" | "add-appxpackage" | "add-windowscapability" | "enable-windowsoptionalfeature" | "dism", _) => (Some(Medium), big),
             ("code" | "cursor" | "codium", _) if has(l, &["--install-extension"]) => (Some(Medium), "install an editor extension"),
+            _ if other.is_some() => (None, ""),
             _ => return false,
+        };
+        let (level, what) = match &other {
+            Some((l, w)) if level.is_none() => (Some(*l), w.as_str()),
+            _ => (level, what),
         };
         if let Some(level) = level.filter(|lv| !(quiet && *lv == Low)) {
             self.hit(Category::Install, level, what, whole);

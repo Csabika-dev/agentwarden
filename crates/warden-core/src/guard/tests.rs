@@ -9,6 +9,7 @@ mod day;
 mod in_variables;
 mod loading;
 mod long;
+mod packages;
 mod promised;
 mod root;
 mod searches;

@@ -223,7 +223,7 @@ fn thresholds(profile: &str, c: Category) -> (Option<Severity>, Option<Severity>
         ("strict", RunDownload | Disguised) => (Some(L), Some(M)),
         ("strict", _) => (Some(L), None),
         (_, Secrets | System | Upload | RunDownload | Disguised) => (Some(M), None),
-        ("casual", Delete) => (Some(H), None),
+        ("casual", Delete | Install) => (Some(H), None),
         ("casual", _) => (None, None),
         // "developer", and what "custom" falls back to.
         (_, Delete | Install | OutsideProject) => (Some(M), None),

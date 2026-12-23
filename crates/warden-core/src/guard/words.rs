@@ -9,6 +9,7 @@
 use super::shell::{TO_A_COMPUTER, TO_A_REGISTRY, TO_A_SERVICE};
 use super::{clip, rule_of, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, TAINTED_ASKS};
 use crate::event::Severity;
+use crate::packages;
 use crate::taskplan::NOT_ASKED_FOR;
 
 /// Reasons shown on a question. The others are only counted, and a yes does not cover them.
@@ -201,6 +202,10 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     // A delete that cannot be undone: right after the line that says what is deleted.
     if named.is_some_and(|f| f.category == Category::Delete) {
         lines.add(warning.clone().unwrap_or_default(), None);
+    }
+    // (The title names the package and the one it looks like.)
+    if deciding.iter().any(|f| f.category == Category::Install && packages::is_slip(&f.what)) {
+        lines.add("Fake packages use such names.".into(), None);
     }
     also.into_iter().for_each(|line| lines.add(line, None));
     lines.add(warning.clone().unwrap_or_default(), None);
