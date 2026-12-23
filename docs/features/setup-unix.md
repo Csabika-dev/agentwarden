@@ -34,7 +34,7 @@ packages named in `Cargo.lock`), and the first build takes several minutes.
 
 | Option | What it does |
 |---|---|
-| `--autostart`, `--no-autostart` | Start AgentWarden when you log in, or no longer. Off until you ask for it: AgentWarden does not start again after a restart, and until you start it, nothing your AI tools do is checked. Setup says so after a first install. |
+| `--autostart`, `--no-autostart` | Start AgentWarden when you log in, or no longer. Off until you ask for it: AgentWarden does not start again after a restart, and until you start it, nothing your AI tools do is checked. Setup says so after a first install. `--autostart` once more, in another terminal, takes over the programs that this one finds (see [Limits](#limits)). |
 | `--open` | Start the installed AgentWarden if needed, print the dashboard's address and open it. |
 | `--stop` | Stop it. |
 | `--no-browser` | Do not open the dashboard. |
@@ -43,8 +43,8 @@ packages named in `Cargo.lock`), and the first build takes several minutes.
 | `--uninstall --remove-data` | Also delete AgentWarden's own files in the data folder, by name, if setup made that folder. Any other file there stays, and setup names it. |
 | `--uninstall --force` | Remove AgentWarden even if an AI tool could not be cleaned up. |
 
-A copy of `setup.sh` is installed with the programs, so `--open`, `--stop` and `--uninstall` work without
-the download or the source folder.
+A copy of `setup.sh` is installed with the programs, so `--open`, `--stop`, `--autostart`, `--no-autostart` and
+`--uninstall` work without the download or the source folder.
 
 ## What happens
 
@@ -97,14 +97,14 @@ be cleaned up, nothing is removed unless you add `--force`.
 - On macOS, only AgentWarden itself ends a sandbox's processes. If it crashes or is killed (setup does that when it
   does not stop within 15 seconds, and says so), an agent can go on running with nothing watching it. Restarting
   the Mac ends it. On Linux, the sandbox ends with AgentWarden.
-- **After a log-in with `--autostart`** AgentWarden gets the program folders of the system, not those of your terminal. On a Mac
-  it does not find Node.js from Homebrew or nodejs.org then, on Linux not Node.js from a version manager such as nvm. The
-  built-in agent and the security test say so and do not start. Guard mode works, and so does a sandbox. Until the next log-in, `--stop`
-  and then `--open`, typed in your terminal, bring Node.js back.
-- On Linux, start at login does not work from a program folder (`--install-dir`) with a `$`, a quotation mark, an apostrophe or a
-  backslash in its path.
-- An AgentWarden that you opened by hand and that still runs when you log in again keeps running. When you stop it, the one of the
-  log-in takes its place within half a minute: stop that one too.
+- **After a log-in with `--autostart`** AgentWarden finds Node.js and the AI tools in the folders (`PATH`) of the terminal in which
+  setup ran last. If they move, for example with a new version of Node.js from nvm, run `setup.sh --autostart` again. Folders that
+  every user of the computer may write to, such as `/tmp`, are left out. An API key that only your terminal knows
+  (`ANTHROPIC_API_KEY`) is not known after a log-in: save it in the dashboard. On Linux without systemd, your desktop decides where
+  programs are looked for.
+- On Linux, systemd starts nothing from a program folder (`--install-dir`) with a `$`, a quotation mark, an apostrophe or a
+  backslash in its path. Setup says so, and AgentWarden runs only when you open it.
+- An AgentWarden that you opened by hand and that still runs when you log in again keeps running, and the log-in starts no second one.
 - The dashboard's address signs you in until AgentWarden starts again. Setup prints it in your terminal. It is in no log, and not in
   the system's journal, which other users may read.
 - Someone else on the computer who reads the process list in the moment before your browser uses its code could sign in

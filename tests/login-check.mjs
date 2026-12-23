@@ -40,8 +40,9 @@ if (!mac) {
 }
 const uid = Number(run('id', ['-u', user]).out), home = mac ? os.homedir() : `/home/${user}`;
 // Node.js where a version manager puts it: on the PATH of this user's terminal, and nowhere else.
-const tools = path.join(home, '.nvm', 'versions', 'node', 'v24.0.0', 'bin');
-const terminal = { HOME: home, USER: user, LOGNAME: user, SHELL: '/bin/bash', TERM: 'dumb', PATH: `${tools}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, ...(mac ? { TMPDIR: process.env.TMPDIR } : { XDG_RUNTIME_DIR: `/run/user/${uid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${uid}/bus` }) };
+const nodeIn = version => path.join(home, '.nvm', 'versions', 'node', version, 'bin'), pathWith = tools => `${tools}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+const tools = nodeIn('v24.0.0');
+const terminal = { HOME: home, USER: user, LOGNAME: user, SHELL: '/bin/bash', TERM: 'dumb', PATH: pathWith(tools), ...(mac ? { TMPDIR: process.env.TMPDIR } : { XDG_RUNTIME_DIR: `/run/user/${uid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${uid}/bus` }) };
 /// A command as this user types it in a terminal.
 const as = (command, ...more) => {
   const a = ['-i', ...Object.entries(terminal).map(([k, v]) => `${k}=${v}`), '/bin/bash', '-c', command, 'bash', ...more];
@@ -187,8 +188,8 @@ try {
     run('sudo', ['useradd', '-m', '-G', 'adm', 'awother']);
     const theirs = run('sudo', ['-u', 'awother', 'journalctl', '--no-pager', '-q', '-o', 'cat', `_UID=${uid}`]).out;
     const link = theirs.match(/http:\S+auth\?t=[0-9a-f]+/g)?.at(-1);
-    const answer = link && run('sudo', ['-u', 'awother', 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}, cookie: %{header_json}', link]).out;
-    check(/AgentWarden daemon listening/.test(theirs) && !link, "another user who may read the system's journal finds no link there that signs in", link ? `it is there, and it signs that user in: ${/303/.test(answer) && /warden_session=/.test(answer)}` : 'that user cannot read the journal here');
+    const answer = link && run('sudo', ['-u', 'awother', 'curl', '-s', '-o', '/dev/null', '-D', '-', link]).out;
+    check(/AgentWarden daemon listening/.test(theirs) && !link, "another user who may read the system's journal finds no link there that signs in", link ? `it is there, and it signs that user in: ${/^HTTP\S* 303/.test(answer) && /^set-cookie: \w+=\w/im.test(answer)}` : 'that user cannot read the journal here');
   }
 
   // ---- a second setup
@@ -202,12 +203,22 @@ try {
   check(managedPid() === pidNow() && running().length === 1, 'and there is one', `${manager()}\n${running().join('\n')}`);
 
   // ---- stopped on purpose
+  const wait = mac ? 40 : 12;   // longer than systemd and launchd wait before they start it again
+  const staysOff = async (what, more = '') => {
+    await sleep(wait * 1000);
+    check(running().length === 0 && !(await answers()), `${what} (looked after ${wait} s)`, `${more}\n${manager()}\n${running().join('\n')}`);
+    await logOut();
+    await logIn();
+    check(await until(60, answers) !== null, 'until the next login', manager());
+  };
   const off = setup(bin, '--stop');
-  await sleep(mac ? 40000 : 12000);
-  check(off.code === 0 && running().length === 0 && !(await answers()), `stopped with setup.sh it stays off (looked after ${mac ? 40 : 12} s)`, `${off.out}\n${manager()}\n${running().join('\n')}`);
-  await logOut();
-  await logIn();
-  check(await until(60, answers) !== null, 'until the next login', manager());
+  check(off.code === 0, 'setup.sh --stop', off.out);
+  await staysOff('stopped with setup.sh it stays off');
+  // One that does not react: setup has to end it, which systemd and launchd take for a crash.
+  run('sudo', ['kill', '-STOP', String(pidNow())]);
+  const hard = setup(bin, '--stop');
+  check(hard.code === 0 && /did not stop by itself/.test(hard.out), 'one that hangs is ended', hard.out);
+  await staysOff('and it stays off too', hard.out);
 
   // ---- opened by hand, and still there at the next login (nothing ends it at a logout on Linux)
   setup(bin, '--stop');
@@ -215,14 +226,25 @@ try {
   const hand = pidNow();
   await logOut();
   const two = await logIn();
-  await sleep(mac ? 5000 : 17000);
-  note(`one that was opened by hand still runs at a login (${running().length} running, by hand ${pidNow() === hand}):\n${two.out.split('\n')[0]}\n${manager()}`);
-  check(running().length === 1 && pidNow() === hand && await answers(), 'the one that runs goes on, and no second one stays', running().join('\n'));
+  await sleep(wait * 1000);
+  check(running().length === 1 && pidNow() === hand && await answers(), 'one that was opened by hand goes on at a login, and no second one stays', `${two.out}\n${running().join('\n')}`);
+  const now = manager(), its = mac ? read(path.join(data, 'wardend-login.log')) : run('sudo', ['journalctl', '--no-pager', '-q', '-o', 'cat', '-n', '30', `_UID=${uid}`]).out;
+  check((mac ? [/state = not running/, /runs = 1\b/, /last exit code = 0\b/] : [/MainPID=0\b/, /Result=success/, /NRestarts=0\b/, /ActiveState=inactive/]).every(re => re.test(now)) && /Nothing to start at login: an AgentWarden runs already/.test(its), `${mac ? 'launchd' : 'systemd'} tried it once, and it said why it ends`, `${now}\n${its}`);
+  const stopHand = setup(bin, '--stop');
+  await staysOff('when that one is stopped, none takes its place', stopHand.out);
+
+  // ---- a new version of Node.js, in another folder
+  const newer = nodeIn('v25.0.0');
+  as('mkdir -p "$2" && mv "$1/node" "$2/node"', tools, newer);
+  terminal.PATH = pathWith(newer);
+  const told = setup(bin, '--autostart'), same2 = pidNow();
+  check(told.code === 0 && /already starts when you log in/.test(told.out) && await answers() && pidNow() === same2, 'setup.sh --autostart once more, the installed copy, in a terminal that finds the new one', told.out);
   setup(bin, '--stop');
-  note(`after it was stopped, 35 s later: ${await until(35, async () => pidNow() !== hand && await answers())} s until the login's own one took over\n${manager()}`);
+  await logOut();
+  await logIn();
+  check(await until(60, answers) !== null && await securityTest() === '200', 'and at the next login the security test finds it', `${read(entry)}\n${manager()}`);
 
   // ---- another port
-  await until(5, () => false);
   const moved = setup(dir, '--port', String(port + 1), '--no-browser');
   at = port + 1;
   check(moved.code === 0 && await answers(), 'setup.sh --port: it answers on the new port', moved.out);
@@ -255,6 +277,11 @@ try {
   for (const name of ['100% %h', 'a$b ${HOME}', "it's", 'a "b"', 'a\\b', 'größe 1;2']) {
     root = path.join(home, name); bin = `${root}/bin`; data = `${root}/bin-data`; at = port;
     const odd = setup(dir, ...P, '--install-dir', bin, '--autostart');
+    if (!mac && /["'\\$]/.test(name)) {
+      check(odd.code === 1 && await answers() && read(entry) === null && /systemd starts no program from a folder with .+--install-dir/.test(odd.out) && /AgentWarden itself is installed/.test(odd.out), `in a folder named ${name} it runs, and setup says that it cannot start at login there, and why`, odd.out);
+      check(setup(bin, '--uninstall', '--remove-data').code === 0 && running().length === 0, 'and it can be removed');
+      continue;
+    }
     if (!check(odd.code === 0 && await answers(), `installed in a folder named ${name}`, odd.out)) continue;
     const line = (read(entry) ?? '').split('\n').filter(l => /ExecStart|wardend<\/string>/.test(l)).join('\n');
     setup(bin, '--stop');

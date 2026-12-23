@@ -285,14 +285,34 @@ own_pids() {
   done
 }
 
+# Whether systemd or launchd runs the process $1 as the one of the login.
+of_login() {
+  case $OS in
+    Darwin) launchctl print "gui/$(id -u)/dev.agentwarden.daemon" 2>/dev/null | grep -q "^[[:space:]]*pid = $1\$" ;;
+    *) [ "$(systemctl --user show --property MainPID agentwarden.service 2>/dev/null)" = "MainPID=$1" ] ;;
+  esac
+}
+
+# Until the next login they start it no more.
+end_login() {
+  case $OS in
+    Darwin) launchctl bootout "gui/$(id -u)/dev.agentwarden.daemon" ;;
+    *) systemctl --user stop agentwarden.service ;;
+  esac > /dev/null 2>&1
+}
+
 end_programs() {   # end_programs NAME SECONDS: asks them to stop, then ends what is left
-  local pid until=$((SECONDS + $2))
+  local pid login until=$((SECONDS + $2))
   for pid in $(own_pids "$1"); do kill -TERM "$pid" 2>/dev/null; done
   while [ -n "$(own_pids "$1")" ]; do
     if [ "$SECONDS" -ge "$until" ]; then
       for pid in $(own_pids "$1"); do
         warn "Ending $1 (process $pid), which did not stop by itself."
+        login=no
+        of_login "$pid" && login=yes
         kill -KILL "$pid" 2>/dev/null
+        # To systemd and launchd this is a crash, after which they start it again.
+        [ $login = no ] || end_login
       done
       if [ "$OS" = Darwin ] && [ "$1" = wardend ]; then
         warn "An agent that it ran in a sandbox may still be running, unwatched. Restarting the Mac ends it."
@@ -416,6 +436,43 @@ autostart_file() { [ ! -x "$BIN/wardend" ] || "$BIN/wardend" --autostart-entry; 
 add_autostart() {
   "$BIN/wardend" --data "$DATA" --port "$PORT" --install-autostart || return 1
   AUTOSTART=yes
+}
+
+# Start at login, as it was asked for. An entry names the port, the data folder and the program
+# folders (PATH) of this terminal, where Node.js may be: so one that is there is written again.
+set_autostart() {   # needs moved: yes when the port or the data folder is another one now
+  case $WANT_AUTOSTART in
+    yes | again)
+      if [ $moved = yes ] || [ -z "$(autostart_file)" ]; then
+        step "Setting up start at login"
+        add_autostart
+      else
+        add_autostart > /dev/null && { [ $WANT_AUTOSTART = again ] ||
+          say "AgentWarden already starts when you log in. From the next log-in on it finds the programs that this terminal finds."; }
+      fi || { warn "Start at login could not be set up (see above). AgentWarden itself is installed."; return 1; } ;;
+    no)
+      # macOS ends the AgentWarden that it started at login together with its login item. It is
+      # stopped here first, so that it is really gone when it is started again.
+      if [ "$OS" = Darwin ] && [ -n "$(autostart_file)" ] && [ -n "$(own_pids wardend)" ]; then
+        step "Restarting AgentWarden without start at login"
+        stop_daemon || die "The running AgentWarden could not be stopped."
+      fi
+      remove_autostart ;;
+  esac
+}
+
+# The installed copy of setup has nothing to install, but start at login needs no download.
+only_autostart() {
+  local moved=no code=0 was_running=no
+  [ -z "$(own_pids wardend)" ] || was_running=yes
+  set_autostart || code=1
+  if [ $was_running = yes ] && ! running; then
+    start_daemon
+    wait_running 60 || { did_not_start; exit 1; }
+  fi
+  if [ -n "$(autostart_file)" ]; then AUTOSTART=yes; else AUTOSTART=no; fi
+  write_marker installed
+  return $code
 }
 
 # Leaves another copy's entry alone, and says so.
@@ -824,7 +881,13 @@ at_exit() {
 install() {
   local changed=yes moved=no was_running=no first=no code=0
   say "Installing AgentWarden"
-  [ "$HERE" != "$BIN" ] || die "This is the installed copy of setup. To update or repair AgentWarden, run the setup.sh of the newer download or of the source code."
+  if [ "$HERE" = "$BIN" ]; then
+    if [ -n "$WANT_AUTOSTART" ] && [ "$OLD_STATE" = installed ] && [ "$PORT" = "$OLD_PORT" ] && [ "$DATA" = "$OLD_DATA" ]; then
+      only_autostart
+      return
+    fi
+    die "This is the installed copy of setup. To update or repair AgentWarden, run the setup.sh of the newer download or of the source code."
+  fi
   if ! is_download && { [ ! -f "$HERE/Cargo.toml" ] || [ ! -d "$HERE/crates" ]; }; then
     die "Run setup.sh in the unpacked download or in AgentWarden's source code: next to it is neither the folder bin nor Cargo.toml."
   fi
@@ -881,8 +944,7 @@ install() {
     fi
     swap_files || die "The programs could not be put in place in $BIN. Run setup again."
     write_marker installed || die "$BIN cannot be written to."
-    # An entry for start at login names the port and the data folder.
-    if [ $moved = yes ] && [ -n "$(autostart_file)" ] && [ "$WANT_AUTOSTART" != no ]; then WANT_AUTOSTART=yes; fi
+    if [ -z "$WANT_AUTOSTART" ] && [ -n "$(autostart_file)" ]; then WANT_AUTOSTART=again; fi
   fi
 
   if [ $changed = yes ] || [ $was_running = no ]; then
@@ -895,23 +957,7 @@ install() {
     exit 1
   fi
 
-  case $WANT_AUTOSTART in
-    yes)
-      if [ $moved = no ] && [ -n "$(autostart_file)" ]; then
-        say "AgentWarden already starts when you log in."
-      else
-        step "Setting up start at login"
-        add_autostart || { warn "Start at login could not be set up (see above). AgentWarden itself is installed."; code=1; }
-      fi ;;
-    no)
-      # macOS ends the AgentWarden that it started at login together with its login item. It is
-      # stopped here first, so that it is really gone when it is started again below.
-      if [ "$OS" = Darwin ] && [ -n "$(autostart_file)" ]; then
-        step "Restarting AgentWarden without start at login"
-        stop_daemon || die "The running AgentWarden could not be stopped."
-      fi
-      remove_autostart || code=1 ;;
-  esac
+  set_autostart || code=1
   if ! running; then
     start_daemon
     wait_running 60 || { did_not_start; exit 1; }
@@ -943,12 +989,12 @@ install() {
     esac
   fi
   say "Open it again:  $(quoted "$BIN/setup.sh") --open"
-  [ "$AUTOSTART" = yes ] || [ $first = yes ] || say "Start at login: $(quoted "$HERE/setup.sh") --autostart"
+  [ "$AUTOSTART" = yes ] || [ $first = yes ] || say "Start at login: $(quoted "$BIN/setup.sh") --autostart"
   say "Remove it:      $(quoted "$BIN/setup.sh") --uninstall"
   if [ "$AUTOSTART" = no ] && [ $first = yes ]; then
     warn ""
     warn "AgentWarden does not start again after a restart. Until you start it, nothing your AI tools do is checked."
-    warn "To start it when you log in: $(quoted "$HERE/setup.sh") --autostart"
+    warn "To start it when you log in: $(quoted "$BIN/setup.sh") --autostart"
   fi
   return $code
 }

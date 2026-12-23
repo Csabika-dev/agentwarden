@@ -16,6 +16,8 @@ pub struct Agent {
     pub label: String,
     /// The program and its arguments (absolute program path).
     pub program: Vec<String>,
+    /// What the program finds in its environment besides what launchd gives every program.
+    pub env: Vec<(String, String)>,
     /// Where launchd writes the program's output (optional).
     pub log: Option<PathBuf>,
     /// Restart the program when it crashes (not when it quits normally).
@@ -63,6 +65,13 @@ pub fn plist(a: &Agent) -> Result<String> {
         s.push_str(&format!("    <string>{}</string>\n", xml(p)));
     }
     s.push_str("  </array>\n");
+    if !a.env.is_empty() {
+        s.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n");
+        for (k, v) in &a.env {
+            s.push_str(&format!("    <key>{}</key>\n    <string>{}</string>\n", xml(k), xml(v)));
+        }
+        s.push_str("  </dict>\n");
+    }
     s.push_str("  <key>RunAtLoad</key>\n  <true/>\n");
     // Only in the person's graphical session, never at the login window or over SSH.
     s.push_str("  <key>LimitLoadToSessionType</key>\n  <string>Aqua</string>\n");
@@ -89,7 +98,8 @@ pub fn plist_path(dir: &Path, label: &str) -> PathBuf {
 }
 
 /// Writes (or replaces) the LaunchAgent file in `dir`, atomically, readable by the user
-/// only for writing (0644 like every LaunchAgent). Running it twice gives the same file.
+/// only for writing (0644 like every LaunchAgent). Running it twice gives the same file, which is
+/// not touched the second time: macOS tells the person about a new login item.
 pub fn install(dir: &Path, a: &Agent) -> Result<PathBuf> {
     let text = plist(a)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -98,6 +108,9 @@ pub fn install(dir: &Path, a: &Agent) -> Result<PathBuf> {
         if md.file_type().is_symlink() {
             bail!("{} is a link; refusing to write through it", path.display());
         }
+    }
+    if std::fs::read(&path).is_ok_and(|there| there == text.as_bytes()) {
+        return Ok(path);
     }
     let tmp = dir.join(format!(".{}.plist.tmp-{}", a.label, std::process::id()));
     std::fs::write(&tmp, text.as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
@@ -209,7 +222,7 @@ mod tests {
     }
 
     fn agent() -> Agent {
-        Agent { label: LABEL.into(), program: vec!["/Users/me/Applications/AgentWarden/warden-tray".into(), "--data".into(), "/Users/me/A & B <c>".into()], log: Some("/Users/me/Library/Logs/AgentWarden/tray.log".into()), keep_alive_on_crash: true }
+        Agent { label: LABEL.into(), program: vec!["/Users/me/Applications/AgentWarden/warden-tray".into(), "--data".into(), "/Users/me/A & B <c>".into()], env: vec![("PATH".into(), "/Users/me/<my> tools:/usr/bin".into())], log: Some("/Users/me/Library/Logs/AgentWarden/tray.log".into()), keep_alive_on_crash: true }
     }
 
     #[test]
@@ -218,6 +231,7 @@ mod tests {
         assert!(p.starts_with("<?xml"));
         assert!(p.contains("<string>dev.agentwarden.tray</string>"));
         assert!(p.contains("<string>/Users/me/A &amp; B &lt;c&gt;</string>"));
+        assert!(p.contains("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>/Users/me/&lt;my&gt; tools:/usr/bin</string>\n  </dict>\n"));
         assert!(p.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(p.contains("<key>SuccessfulExit</key>\n    <false/>"));
         assert!(p.contains("<string>Aqua</string>"));

@@ -94,7 +94,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         }
         state::make_data_dir(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
-        let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
+        let l = autostart::Launch::this_program(&data, a.port)?;
         let port = a.port;
         let busy = |stopped: bool| {
             // A daemon that launchd was just asked to stop may take a moment to let go.
@@ -111,7 +111,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         let done = match autostart::mac::install(&dir, &l, Some(data.join("wardend-login.log")), &ld)? {
             autostart::mac::Installed::Started(p) => format!("AgentWarden starts when you log in ({}); launchd has started it now too.", p.display()),
             autostart::mac::Installed::AtNextLogin(p) => format!(
-                "AgentWarden starts when you log in ({}). A daemon is already running (data folder {} or port {port}), so launchd was not asked to start a second one now.",
+                "AgentWarden starts when you log in ({}). A daemon is already running (data folder {} or port {port}), and it goes on as it is.",
                 p.display(),
                 data.display()
             ),
@@ -133,10 +133,11 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
         }
         state::make_data_dir(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
-        let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
+        let l = autostart::Launch::this_program(&data, a.port)?;
         let before = replaced(&t.entries(), &me);
+        let now = if state::data_dir_in_use(&data) { String::new() } else { format!(" Start it now with: systemctl --user start {}", autostart::UNIT) };
         let done = match autostart::install(&t, &l, &autostart::real_systemctl)? {
-            autostart::Installed::Systemd(p) => format!("AgentWarden starts at login as a systemd user service ({}). Start it now with: systemctl --user start {}", p.display(), autostart::UNIT),
+            autostart::Installed::Systemd(p) => format!("AgentWarden starts at login as a systemd user service ({}).{now}", p.display()),
             autostart::Installed::Xdg(p) => format!("AgentWarden starts when your desktop session starts ({}).", p.display()),
         };
         Ok(done + &before)
@@ -275,6 +276,8 @@ async fn main() -> anyhow::Result<()> {
     // files of the daemon that is already running, nor start a second analyzer.
     // The lock is held for the life of the process (released by the OS on exit),
     // and the port is bound before the tokens are generated and written.
+    #[cfg(not(windows))]
+    autostart::leave_if_one_runs(&data);
     let _instance_lock = state::lock_data_dir(&data)?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = tokio::net::TcpListener::bind(addr).await

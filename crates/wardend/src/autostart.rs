@@ -14,6 +14,7 @@
 //! Every function takes the folders it writes to, so tests use temporary ones (safety
 //! rule: no test touches the real autostart).
 use anyhow::{bail, Context, Result};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const UNIT: &str = "agentwarden.service";
@@ -39,11 +40,69 @@ impl Target {
     }
 }
 
-/// How to start the daemon: the program and its arguments.
+/// How to start the daemon: the program, its arguments, and what it finds in its environment.
 #[derive(Debug, Clone)]
 pub struct Launch {
     pub exe: PathBuf,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// In the environment of a daemon that systemd or launchd started at login. (Not an option: an
+/// older version, which an entry may start after a downgrade, would refuse it.)
+pub const AT_LOGIN: &str = "WARDEN_AT_LOGIN";
+
+impl Launch {
+    /// This program, for a login. systemd and launchd find programs only in the system's own
+    /// folders; Node.js and AI tools are often somewhere else (nvm, npm, Homebrew). So the entry
+    /// names the folders of the terminal in which it is made.
+    pub fn this_program(data: &Path, port: u16) -> Result<Self> {
+        let exe = std::env::current_exe()?;
+        let mut env = vec![(AT_LOGIN.to_string(), "1".to_string())];
+        env.extend(std::env::var_os("PATH").and_then(|p| lasting_path(&p)).map(|p| ("PATH".to_string(), p)));
+        Ok(Self { args: daemon_args(data, port, &exe), env, exe })
+    }
+}
+
+/// The folders of a PATH that may stand in a file that is read at every login from now on.
+fn lasting_path(path: &OsStr) -> Option<String> {
+    let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
+    // Also the folder behind a link: the one of the version manager fnm ends with its terminal.
+    let real = folders.iter().filter_map(|d| std::fs::canonicalize(d).ok());
+    let mut keep: Vec<&str> = vec![];
+    let all: Vec<PathBuf> = folders.iter().cloned().chain(real).collect();
+    for d in all.iter().filter(|d| d.is_absolute() && !anyone_may_write(d)) {
+        if let Some(s) = d.to_str().filter(|s| !s.contains(char::is_control) && !keep.contains(s)) {
+            keep.push(s);
+        }
+    }
+    (!keep.is_empty()).then(|| keep.join(":"))
+}
+
+/// Whether the folder, or one above it, is open to every user of the computer, as /tmp is. It is
+/// gone after a restart, and then somebody else could make it, with programs in it.
+fn anyone_may_write(folder: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let open = |p: &Path| p.ancestors().any(|a| std::fs::metadata(a).is_ok_and(|m| m.mode() & 0o002 != 0));
+        open(folder) || std::fs::canonicalize(folder).is_ok_and(|real| open(&real))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
+/// Ends a daemon that was started at login while one that was opened by hand still runs. Nothing is
+/// wrong then, and one is enough: after an error, systemd and launchd would try again and again.
+#[cfg(not(windows))]
+pub fn leave_if_one_runs(data: &Path) {
+    if std::env::var_os(AT_LOGIN).is_some() && crate::state::data_dir_in_use(data) {
+        println!("Nothing to start at login: an AgentWarden runs already with the data folder {}.", data.display());
+        std::process::exit(0);
+    }
 }
 
 /// The daemon's arguments at login. The agent folder is named when it is next to the program:
@@ -57,10 +116,15 @@ pub fn daemon_args(data: &Path, port: u16, exe: &Path) -> Vec<String> {
     args
 }
 
-/// One argument for a systemd unit's ExecStart (systemd.service(5), "Command lines"):
-/// double quotes, backslash escapes, `%` and `$` doubled so they are not specifiers or
-/// variables.
+/// One argument for a systemd unit's ExecStart (systemd.service(5), "Command lines"): as
+/// [`unit_word`], and `$` doubled so that it is not a variable.
 fn unit_quote(s: &str) -> String {
+    unit_word(s).replace('$', "$$")
+}
+
+/// One word of a systemd unit: double quotes, backslash escapes, and `%` doubled so that it is
+/// not a specifier.
+fn unit_word(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
         match c {
@@ -69,7 +133,6 @@ fn unit_quote(s: &str) -> String {
                 o.push(c);
             }
             '%' => o.push_str("%%"),
-            '$' => o.push_str("$$"),
             '\n' | '\r' => o.push(' '),
             c => o.push(c),
         }
@@ -101,6 +164,8 @@ fn desktop_quote(s: &str) -> String {
 
 pub fn unit_text(l: &Launch) -> String {
     let exec: Vec<String> = std::iter::once(l.exe.display().to_string()).chain(l.args.iter().cloned()).map(|a| unit_quote(&a)).collect();
+    // systemd.exec(5): here `$` stands for itself.
+    let env: String = l.env.iter().map(|(k, v)| format!("Environment={}\n", unit_word(&format!("{k}={v}")))).collect();
     format!(
         "# Written by AgentWarden (wardend --install-autostart). Remove with: wardend --uninstall-autostart\n\
          [Unit]\n\
@@ -108,6 +173,7 @@ pub fn unit_text(l: &Launch) -> String {
          \n\
          [Service]\n\
          Type=simple\n\
+         {env}\
          ExecStart={}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
@@ -118,6 +184,8 @@ pub fn unit_text(l: &Launch) -> String {
     )
 }
 
+/// (Without `env`: the desktop session starts it, with the program folders of that session, and
+/// does not start it again.)
 pub fn desktop_text(l: &Launch) -> String {
     let exec: Vec<String> = std::iter::once(l.exe.display().to_string()).chain(l.args.iter().cloned()).map(|a| desktop_quote(&a)).collect();
     format!(
@@ -167,6 +235,11 @@ pub fn install(t: &Target, l: &Launch, systemctl: Systemctl) -> Result<Installed
     let unit = t.systemd_dir.join(UNIT);
     let desktop = t.xdg_dir.join(DESKTOP);
     if systemctl(&["is-system-running"]) || systemctl(&["show-environment"]) {
+        // It refuses the first three in a program's path, however they are written, and takes the
+        // doubled `$` there for two.
+        if l.exe.to_string_lossy().contains(['"', '\'', '\\', '$']) {
+            bail!("systemd starts no program from a folder with a quotation mark, an apostrophe, a backslash or a $ in its path: {}. Install AgentWarden in another folder (setup.sh --install-dir)", l.exe.display());
+        }
         write_new(&unit, &unit_text(l))?;
         if !systemctl(&["daemon-reload"]) || !systemctl(&["enable", UNIT]) {
             let _ = std::fs::remove_file(&unit);
@@ -287,7 +360,7 @@ pub mod mac {
 
     pub fn agent(l: &Launch, log: Option<PathBuf>) -> launchd::Agent {
         let program = std::iter::once(l.exe.display().to_string()).chain(l.args.iter().cloned()).collect();
-        launchd::Agent { label: LABEL.into(), program, log, keep_alive_on_crash: true }
+        launchd::Agent { label: LABEL.into(), program, env: l.env.clone(), log, keep_alive_on_crash: true }
     }
 
     /// What launchd is asked to do. Passed in, so tests use stand-ins and never the real
@@ -313,12 +386,16 @@ pub mod mac {
         AtNextLogin(PathBuf),
     }
 
-    /// Writes the LaunchAgent into `dir` and loads it. An earlier copy of the login item is
-    /// stopped first, so installing twice (for example with another --port) replaces it
-    /// instead of failing on a label that is still loaded. A file launchd refuses is removed
-    /// again, so "starts at login" is never claimed for a file launchd will not run.
+    /// Writes the LaunchAgent into `dir` and loads it. A daemon that runs is left alone, also
+    /// one that launchd started: the file counts from the next login on. An earlier copy of the
+    /// login item is unloaded first, so installing twice (for example with another --port)
+    /// replaces it instead of failing on a label that is still loaded. A file launchd refuses is
+    /// removed again, so "starts at login" is never claimed for a file launchd will not run.
     pub fn install(dir: &Path, l: &Launch, log: Option<PathBuf>, ld: &Launchd) -> Result<Installed> {
         let path = launchd::install(dir, &agent(l, log))?;
+        if (ld.busy)(false) {
+            return Ok(Installed::AtNextLogin(path));
+        }
         let stopped = (ld.unload)(LABEL).context("could not stop the earlier login item (the new file is in place and is used from the next login)")?;
         if (ld.busy)(stopped) {
             return Ok(Installed::AtNextLogin(path));
@@ -385,18 +462,19 @@ mod tests {
         };
         let idle = |_: bool| false;
         let ld = mac::Launchd { load: &load, unload: &unload, busy: &idle };
-        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--data".into(), "/Users/me/Library/Application Support/AgentWarden".into(), "--port".into(), "7878".into()] };
+        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--data".into(), "/Users/me/Library/Application Support/AgentWarden".into(), "--port".into(), "7878".into()], env: vec![("PATH".into(), "/Users/me/.nvm/versions/node/v24.0.0/bin:/usr/bin".into())] };
         let r = mac::install(&dir, &l, Some(PathBuf::from("/Users/me/aw.log")), &ld).unwrap();
         let p = dir.join("dev.agentwarden.daemon.plist");
         assert_eq!(r, mac::Installed::Started(p.clone()));
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("<string>/Applications/AgentWarden/wardend</string>\n    <string>--data</string>\n    <string>/Users/me/Library/Application Support/AgentWarden</string>"), "{text}");
         assert!(text.contains("<key>RunAtLoad</key>"));
+        assert!(text.contains("<key>PATH</key>\n    <string>/Users/me/.nvm/versions/node/v24.0.0/bin:/usr/bin</string>"), "{text}");
         assert!(*loaded.borrow());
 
         // Installing again (another port): the loaded job is stopped and the new one started;
         // the file stays.
-        let l2 = Launch { exe: l.exe.clone(), args: vec!["--data".into(), "/d".into(), "--port".into(), "7979".into()] };
+        let l2 = Launch { exe: l.exe.clone(), args: vec!["--data".into(), "/d".into(), "--port".into(), "7979".into()], env: vec![] };
         assert_eq!(mac::install(&dir, &l2, None, &ld).unwrap(), mac::Installed::Started(p.clone()));
         assert!(std::fs::read_to_string(&p).unwrap().contains("<string>7979</string>"));
         assert!(*loaded.borrow());
@@ -435,13 +513,13 @@ mod tests {
             *loads.borrow_mut() += 1;
             Ok(())
         };
-        let unload = |_: &str| Ok(false);
+        let unload = |_: &str| -> Result<bool> { panic!("the one that runs was stopped") };
         let asked = RefCell::new(vec![]);
         let busy = |stopped: bool| {
             asked.borrow_mut().push(stopped);
             true
         };
-        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--port".into(), "7878".into()] };
+        let l = Launch { exe: PathBuf::from("/Applications/AgentWarden/wardend"), args: vec!["--port".into(), "7878".into()], env: vec![] };
         let r = mac::install(&dir, &l, None, &mac::Launchd { load: &load, unload: &unload, busy: &busy }).unwrap();
         let p = dir.join("dev.agentwarden.daemon.plist");
         assert_eq!(r, mac::Installed::AtNextLogin(p.clone()));
@@ -458,7 +536,45 @@ mod tests {
     }
 
     fn launch() -> Launch {
-        Launch { exe: PathBuf::from("/opt/Agent Warden/wardend"), args: vec!["--data".into(), "/home/me/aw 100%$HOME".into()] }
+        Launch { exe: PathBuf::from("/opt/Agent Warden/wardend"), args: vec!["--data".into(), "/home/me/aw 100%$HOME".into()], env: vec![(AT_LOGIN.into(), "1".into()), ("PATH".into(), "/home/me/100% $HOME/\"q\" \\b:/usr/bin".into())] }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_path_of_the_terminal_without_what_does_not_last() {
+        use std::os::unix::fs::PermissionsExt;
+        // Not in the usual folder for temporary files: everybody may write there.
+        let base = std::fs::canonicalize(std::env::current_exe().unwrap().parent().unwrap()).unwrap().join(format!("aw-path-{}", std::process::id()));
+        let at = |n: &str| base.join(n).display().to_string();
+        for d in ["nvm/bin", "fnm/node-v24/bin", "open/bin"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        crate::testdir::remove_after_test(&base);
+        assert!(!anyone_may_write(&base), "this test needs a source folder that not everybody may write to");
+        crate::testdir::link_folder(&base.join("this-terminal"), &base.join("fnm/node-v24"));
+        crate::testdir::link_folder(&base.join("to-open"), &base.join("open/bin"));
+        std::fs::set_permissions(base.join("open"), std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let terminal = [at("nvm/bin"), at("this-terminal/bin"), at("open/bin"), at("to-open"), at("not there yet"), String::new(), ".".into(), "node_modules/.bin".into(), at("nvm/bin"), at("a\nb")];
+        let expected = [at("nvm/bin"), at("this-terminal/bin"), at("not there yet"), at("fnm/node-v24/bin")];
+        assert_eq!(lasting_path(OsStr::new(&terminal.join(":"))).unwrap(), expected.join(":"));
+        assert_eq!(lasting_path(OsStr::new(".:")), None);
+        assert!(anyone_may_write(Path::new("/tmp/aw-not-there/bin")));
+    }
+
+    /// systemd refuses such a unit, or looks for the program in another folder.
+    #[test]
+    fn a_folder_that_systemd_starts_nothing_from_is_named_and_nothing_is_written() {
+        for c in ['"', '\'', '\\', '$'] {
+            let t = tmp("odd");
+            let mut l = launch();
+            l.exe = PathBuf::from(format!("/home/me/a{c}b/wardend"));
+            let said = install(&t, &l, &|_| true).unwrap_err().to_string();
+            assert!(said.contains(&format!("/home/me/a{c}b/wardend")) && said.contains("--install-dir"), "{said}");
+            assert!(!t.systemd_dir.exists());
+            // A desktop session can.
+            assert_eq!(install(&t, &l, &|_| false).unwrap(), Installed::Xdg(t.xdg_dir.join(DESKTOP)));
+            let _ = std::fs::remove_dir_all(t.xdg_dir.parent().unwrap());
+        }
     }
 
     #[test]
@@ -481,6 +597,7 @@ mod tests {
         assert_eq!(desktop_quote("a $b \"c\" %d"), "\"a \\\\$b \\\\\"c\\\\\" %%d\"");
         let u = unit_text(&launch());
         assert!(u.contains("ExecStart=\"/opt/Agent Warden/wardend\" \"--data\" \"/home/me/aw 100%%$$HOME\""), "{u}");
+        assert!(u.contains("\nEnvironment=\"WARDEN_AT_LOGIN=1\"\nEnvironment=\"PATH=/home/me/100%% $HOME/\\\"q\\\" \\\\b:/usr/bin\"\nExecStart="), "{u}");
         assert!(u.contains("WantedBy=default.target"));
         assert!(desktop_text(&launch()).contains("Exec=\"/opt/Agent Warden/wardend\""));
     }
@@ -488,7 +605,7 @@ mod tests {
     #[test]
     fn an_entry_says_which_program_it_starts() {
         for exe in ["/opt/a b/wardend", "/home/me/100% $HOME `x` \"q\" \\ & <i> 'j'/wardend"] {
-            let l = Launch { exe: PathBuf::from(exe), args: vec!["--data".into(), "/d".into()] };
+            let l = Launch { exe: PathBuf::from(exe), args: vec!["--data".into(), "/d".into()], env: launch().env };
             for text in [unit_text(&l), desktop_text(&l), warden_platform::macos::launchd::plist(&mac::agent(&l, None)).unwrap()] {
                 assert_eq!(program_of(&text), Some(PathBuf::from(exe)), "{text}");
             }
@@ -510,7 +627,7 @@ mod tests {
         let (a, b) = (copy("a"), copy("b"));
         let run = |_: &[&str]| true;
         let none = |_: &[&str]| false;
-        let of = |exe: &Path| Launch { exe: exe.to_path_buf(), args: vec![] };
+        let of = |exe: &Path| Launch { exe: exe.to_path_buf(), args: vec![], env: vec![] };
         for systemctl in [&run as Systemctl, &none] {
             install(&t, &of(&b), systemctl).unwrap();
             assert_eq!((entry_of(&t.entries(), &a), entry_of(&t.entries(), &b).is_some()), (None, true));

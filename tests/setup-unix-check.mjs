@@ -3,7 +3,7 @@
 // macOS: install, second run, update, another port, uninstall, a path with a space, missing
 // cargo, a missing sandbox helper, a tool that cannot be cleaned up, an uninstall without a
 // running AgentWarden, folders that hold the person's own files, two copies, an AgentWarden
-// started by hand, another program on AgentWarden's port, an uninstall that was interrupted, a folder
+// started by hand, one that does not stop, another program on AgentWarden's port, an uninstall that was interrupted, a folder
 // with an apostrophe, and a download: ready programs in bin/, for this computer or for another one.
 // The real programs are tried by the "setup.sh for real" step of CI, and the real download by
 // tests/package-unix-check.mjs.
@@ -63,6 +63,10 @@ script(join(bin, 'pkg-config'), '#!/bin/sh\n[ -z "$AW_T_NO_OPENSSL" ]\n');
 script(join(bin, 'apt-get'), '#!/bin/sh\nexit 1\n');
 script(join(bin, 'sudo'), `#!/bin/sh\necho used > "${unix(join(state, 'sudo'))}"\n`);
 script(join(bin, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${unix(join(state, 'opened'))}"\n`);
+// systemd and launchd: whose process id is in the file "login", that one they started at login.
+for (const [name, answer] of [['systemctl', 'MainPID=%s'], ['launchctl', '\\tpid = %s']]) {
+  script(join(bin, name), `#!/bin/sh\ncase "$*" in *MainPID*|print*) printf '${answer}\\n' "$(cat "${unix(join(state, 'login'))}" 2>/dev/null)" ;; *) echo "${name} $*" >> "${unix(join(state, 'manager'))}" ;; esac\n`);
+}
 // The programs this test started and that still run: "PID ARGUMENTS", as ps prints them, or for one
 // process (-p) its arguments, or "USER PROGRAM".
 script(join(bin, 'ps'), `#!/bin/sh
@@ -102,7 +106,7 @@ entry="$HOME/.config/autostart/agentwarden.desktop"
 case "$*" in
   *--autostart-entry*) grep -sqF "\\"$0\\"" "$entry" && echo "$entry"; exit 0 ;;
   *--install-autostart*)
-    mkdir -p "$HOME/.config/autostart" && echo "Exec=\\"$0\\" $*" > "$entry"
+    mkdir -p "$HOME/.config/autostart" && { echo "Exec=\\"$0\\" $*"; echo "PATH=$PATH"; } > "$entry"
     echo "AgentWarden starts when your desktop session starts."; exit 0 ;;
   *--uninstall-autostart*)
     # As the real one: only this copy's entry. On macOS, launchd ends what it had started.
@@ -171,7 +175,7 @@ server.listen(Number(arg('--port')), '127.0.0.1', () => {
   writeFileSync(join(data, 'secrets', 'api.token'), token);
   console.log('stand-in daemon on ' + arg('--port'));
 });
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGTERM', () => { if (!conf.deaf) process.exit(0); });
 // Never outlives the test, however long that takes on a busy computer.
 setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(0); } }, 2000);
 `);
@@ -283,7 +287,7 @@ try {
   check(link && link[1] === readFileSync(join(data, 'secrets', 'api.token'), 'utf8'), 'the printed address signs in', r.out);
   check(/Sandboxes: this system can run them/.test(r.out), 'the sandbox probe is reported', r.out);
   const noStart = /AgentWarden does not start again after a restart\. Until you start it, nothing your AI tools do is checked\.\nTo start it when you log in: (.+ --autostart)$/m;
-  check(r.out.match(noStart)?.[1] === `'${unix(join(src, 'setup.sh'))}' --autostart`, 'a first install says that nothing starts after a restart, what that means, and the command', r.out);
+  check(r.out.match(noStart)?.[1] === `'${unix(join(progs, 'setup.sh'))}' --autostart`, 'a first install says that nothing starts after a restart, what that means, and the command', r.out);
   check(/--release --locked -p wardend -p warden-analyzer -p warden-platform/.test(readFileSync(join(state, 'cargo.log'), 'utf8')), 'cargo builds what is needed, locked');
 
   if (r.code !== 0) throw new Error('nothing was installed');   // later runs without --port would take 7878
@@ -293,7 +297,7 @@ try {
   const pidsBefore = readdirSync(join(state, 'ps')).join();
   r = setup(['--no-browser']);
   check(r.code === 0 && /up to date and running \(port 7912\)\. No program was changed/.test(r.out), 'a second run keeps the port and says so', r.out);
-  check(!noStart.test(r.out) && r.out.includes(`\nStart at login: '${unix(join(src, 'setup.sh'))}' --autostart\n`), 'and names the command for start at login in one line', r.out);
+  check(!noStart.test(r.out) && r.out.includes(`\nStart at login: '${unix(join(progs, 'setup.sh'))}' --autostart\n`), 'and names the command for start at login in one line', r.out);
   check(stamp(join(home, '.local')) === before && readdirSync(join(state, 'ps')).join() === pidsBefore, 'a second run changes no file and restarts nothing', r.out);
 
   // ---- update: a new build, a program that no longer exists, autostart
@@ -304,13 +308,29 @@ try {
   check(!existsSync(join(progs, 'warden-gone')), 'a program this version no longer has is gone');
   check(r.out.includes('  One-time fix, as administrator:\n  printf \'a \\n "b"\' | sudo tee /etc/x'), 'the one-time fix is shown exactly, on lines of its own', r.out);
   check(existsSync(join(home, '.config', 'autostart', 'agentwarden.desktop')) && /autostart=yes/.test(readFileSync(join(progs, 'install.conf'), 'utf8')), '--autostart sets it up', r.out);
-  r = setup(['--no-browser', '--autostart'], { AW_T_BUILD: '2' });
-  check(r.code === 0 && /already starts when you log in/.test(r.out) && /No program was changed/.test(r.out), 'and once is enough', r.out);
+  // The entry holds the PATH of the terminal that it was made in, where Node.js may be.
+  const login = join(home, '.config', 'autostart', 'agentwarden.desktop'), itsPath = () => readFileSync(login, 'utf8').match(/^PATH=(.*)$/m)[1];
+  const terminal = folder => ({ AW_T_BUILD: '2', AW_T_PATH: `${unix(bin)}:${folder}:$PATH` });
+  r = setup(['--no-browser', '--autostart'], terminal('/node 24/bin'));
+  check(r.code === 0 && /already starts when you log in\. From the next log-in on it finds the programs that this terminal finds\./.test(r.out) && /No program was changed/.test(r.out) && itsPath().includes(':/node 24/bin:'), 'once is enough, and again in another terminal it gets the PATH of that one', r.out);
+  r = setup(['--no-browser'], terminal('/node 25/bin'));
+  check(r.code === 0 && /No program was changed/.test(r.out) && itsPath().includes(':/node 24/bin:'), 'a second run of setup alone leaves the entry as it is', r.out + itsPath());
+  r = setup(['--no-browser'], { ...terminal('/node 25/bin'), AW_T_BUILD: '3' });
+  check(r.code === 0 && itsPath().includes(':/node 25/bin:') && !/node 24/.test(itsPath()) && !/log in/.test(r.out), 'an update writes it again', r.out + itsPath());
 
   // ---- another port: the login entry follows
-  r = setup(['--no-browser', '--port', '7913'], { AW_T_BUILD: '2' });
+  r = setup(['--no-browser', '--port', '7913'], { AW_T_BUILD: '3' });
   check(r.code === 0 && await reaches(7913, data) && !(await reaches(7912, data)), 'another port: the daemon moves', r.out);
-  check(/7913/.test(readFileSync(join(home, '.config', 'autostart', 'agentwarden.desktop'), 'utf8')), 'the login entry names the new port');
+  check(/7913/.test(readFileSync(login, 'utf8')), 'the login entry names the new port');
+
+  // ---- start at login from the installed copy
+  const marked = () => readFileSync(join(progs, 'install.conf'), 'utf8').match(/^autostart=(.*)$/m)[1], runs = readFileSync(join(data, 'secrets', 'wardend.pid'), 'utf8');
+  r = setup(['--no-autostart'], {}, progs);
+  check(r.code === 0 && !existsSync(login) && marked() === 'no', 'the installed copy takes start at login away', r.out);
+  r = setup(['--autostart'], {}, progs);
+  check(r.code === 0 && existsSync(login) && marked() === 'yes' && /7913/.test(readFileSync(login, 'utf8')) && readFileSync(join(data, 'secrets', 'wardend.pid'), 'utf8') === runs && await reaches(7913, data), 'and sets it up again, while AgentWarden goes on', r.out);
+  r = setup(['--autostart', '--port', '7912'], {}, progs);
+  check(r.code === 1 && /installed copy of setup/.test(r.out) && /7913/.test(readFileSync(login, 'utf8')), 'but it cannot move the installation', r.out);
 
   // ---- stop and open, from the installed copy
   r = setup(['--stop'], {}, progs);
@@ -435,7 +455,28 @@ try {
   r = setup([...P, '--autostart'], { AW_T_OS: 'Darwin' });
   r = setup([...P, '--no-autostart'], { AW_T_OS: 'Darwin' });
   check(r.code === 0 && /is up to date and running/.test(r.out) && await reaches(7912, join(g, 'data')) && /autostart=no/.test(readFileSync(join(g, 'bin', 'install.conf'), 'utf8')), 'macOS: after --no-autostart AgentWarden runs, as setup says', r.out);
+  r = setup([...P, '--autostart'], { AW_T_OS: 'Darwin' });
+  r = setup(['--no-autostart'], { AW_T_OS: 'Darwin' }, join(g, 'bin'));
+  check(r.code === 0 && await reaches(7912, join(g, 'data')) && /autostart=no/.test(readFileSync(join(g, 'bin', 'install.conf'), 'utf8')), 'and after that of the installed copy too', r.out);
   r = setup(['--uninstall', '--remove-data'], { AW_T_OS: 'Darwin' });
+
+  // ---- one that does not stop is ended. For systemd and launchd that is a crash, after which they
+  // start it again: so they are told, if it was theirs. (Git Bash cannot ask a program to stop.)
+  if (!win) for (const [os, its, told] of [['Linux', true, /^systemctl --user stop agentwarden\.service$/m], ['Linux', false, /^$/], ['Darwin', true, /^launchctl bootout gui\/\d+\/dev\.agentwarden\.daemon$/m]]) {
+    newHome(`home deaf ${os} ${its}`);
+    daemon({ deaf: true });
+    r = setup(P, { AW_T_OS: os });
+    const its_data = os === 'Darwin' ? join(home, 'Library', 'Application Support', 'AgentWarden', 'data') : join(home, '.local', 'share', 'agentwarden', 'data');
+    const manager = join(state, 'manager');
+    writeFileSync(join(state, 'login'), its ? readFileSync(join(its_data, 'secrets', 'wardend.pid'), 'utf8').trim() : '4');
+    rmSync(manager, { force: true });
+    r = setup(['--stop'], { AW_T_OS: os });
+    const said = existsSync(manager) ? readFileSync(manager, 'utf8') : '';
+    check(r.code === 0 && /Ending wardend \(process \d+\), which did not stop by itself/.test(r.out) && told.test(said) && !(await reaches(7912, its_data)), `${os}: one ${its ? 'of the login' : 'opened by hand'} that does not stop is ended${its ? ', and is not started again' : ''}`, `${r.out}\n${said}`);
+    rmSync(join(state, 'login'));
+    daemon({});
+    r = setup(['--uninstall', '--remove-data'], { AW_T_OS: os });
+  }
 
   // ---- two copies: each one's start at login is its own
   newHome('home h');

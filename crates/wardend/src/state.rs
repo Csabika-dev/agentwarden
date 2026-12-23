@@ -374,7 +374,7 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
 
 /// Whether another process holds the data folder's lock (a daemon runs with this data
 /// folder). Nothing is created: a folder without a lock file is not in use.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 pub fn data_dir_in_use(data: &Path) -> bool {
     let p = data.join("secrets").join("wardend.lock");
     let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };

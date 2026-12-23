@@ -51,7 +51,7 @@ ok "the programs are in $root/bin"
 [ -z "$(ls "$HOME/Library/LaunchAgents" "$XDG_CONFIG_HOME/systemd/user" "$XDG_CONFIG_HOME/autostart" 2>/dev/null)" ] || bad "something was set to start at login"
 ok "nothing starts at login"
 grep -q '^AgentWarden does not start again after a restart\. Until you start it, nothing your AI tools do is checked\.$' "$top/install.txt" &&
-  grep -qF "To start it when you log in: '$repo/setup.sh' --autostart" "$top/install.txt" || bad "setup.sh does not say so, or not how to change it"
+  grep -qF "To start it when you log in: '$root/bin/setup.sh' --autostart" "$top/install.txt" || bad "setup.sh does not say so, or not how to change it"
 ok "and setup.sh says what that means"
 
 link=$(sed -n 's/^Dashboard: //p' "$top/install.txt")
@@ -78,7 +78,12 @@ diff "$top/daemon-before.txt" "$top/daemon-after.txt" || bad "the second run res
 [ -s "$top/daemon-after.txt" ] || bad "no running wardend was found"
 ok "the second run changed no file and restarted nothing"
 
-echo "=== 3. stopping while an agent runs and a dashboard page is open"
+echo "=== 3. a second one at login, stopping while an agent runs and a dashboard page is open"
+# systemd and launchd start one that ended with an error again and again.
+said=$(WARDEN_AT_LOGIN=1 "$root/bin/wardend" --data "$root/data" --port "$port" 2>&1) || bad "at login, while another one runs, it ends with an error: $said"
+case $said in *"runs already with the data folder $root/data"*) ;; *) bad "it does not say why it ends: $said" ;; esac
+"$root/bin/wardend" --data "$root/data" --port "$port" > "$top/twice.txt" 2>&1 && bad "a second one that somebody starts by hand ends without an error"
+ok "a second one at login ends by itself, without an error"
 # The agent ignores the hang-up of its terminal and the polite request to end. On macOS only
 # wardend itself ends a sandbox's processes; the open page keeps its connection for longer than
 # a stop takes.
