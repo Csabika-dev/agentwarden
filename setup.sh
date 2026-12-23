@@ -333,7 +333,7 @@ start_daemon() {
   local log="$DATA/wardend.log"
   make_data || return 1
   [ -f "$log" ] && mv -f -- "$log" "$DATA/wardend.previous.log"
-  ( umask 077 && : > "$log" )   # the log holds the dashboard link, which signs in
+  ( umask 077 && : > "$log" )   # nobody else needs to read it
   # The whole subshell writes to the log and becomes the daemon, so that nothing keeps setup's own
   # output open (./setup.sh | tee would otherwise never end).
   ( cd -- "$BIN" && exec nohup "$BIN/wardend" --data "$DATA" --agent-dir "$BIN/agent" --port "$PORT" ) >> "$log" 2>&1 < /dev/null &
