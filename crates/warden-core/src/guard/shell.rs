@@ -101,6 +101,8 @@ struct Split {
     inner: Vec<String>,
     /// Here-documents: the command they are fed to (its index) and their text.
     docs: Vec<(usize, String)>,
+    /// What its lists in braces may still become.
+    room: Room,
 }
 
 /// `$( ... )` and, for Bash, backtick commands inside a quoted text.
@@ -151,18 +153,84 @@ impl Next {
     }
 }
 
-/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`; and `f{1..3}`: `f1`, `f2`, `f3`.
-fn braces(w: &str) -> Vec<String> {
-    let list = (!w.starts_with(['$', '@'])).then(|| w.find('{').and_then(|a| w[a..].find('}').map(|b| (a, a + b)))).flatten();
-    let parts: Option<Vec<String>> = match list {
-        Some((a, b)) if w[a + 1..b].contains(',') => Some(w[a + 1..b].split(',').take(2000).map(str::to_string).collect()),
-        Some((a, b)) => brace_range(&w[a + 1..b]),
-        None => None,
-    };
-    match (list, parts) {
-        (Some((a, b)), Some(parts)) => parts.iter().map(|part| format!("{}{}{}", &w[..a], part, &w[b + 1..])).collect(),
-        _ => vec![w.to_string()],
+/// What the lists in braces of one line may still become.
+pub(super) struct Room {
+    pub words: usize,
+    pub letters: usize,
+    /// A word would have become more than that: it was left as it is.
+    pub over: bool,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room { words: 20_000, letters: 1_000_000, over: false }
     }
+}
+
+/// Every word Bash makes of one with lists in braces, in its order: `a/{b,c}` is `a/b` and `a/c`,
+/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `at`: the word's first `{`
+/// outside quotes. One in quotes opens no list: `node -e '{ f(a, b) }'` is one word.
+pub(super) fn braces(whole: &str, at: Option<usize>, room: &mut Room) -> Vec<String> {
+    let Some(at) = at.filter(|_| !whole.starts_with(['$', '@'])) else { return vec![whole.to_string()] };
+    let mut out = vec![];
+    // The words still to look at, the next one last, and from where on each may hold a list.
+    let mut todo = vec![(whole.to_string(), at)];
+    while let Some((w, from)) = todo.pop() {
+        let Some((a, b, parts)) = first_list(&w, from) else {
+            out.push(w);
+            continue;
+        };
+        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|p| p.len()).sum::<usize>();
+        if room.over || parts.len() > room.words || letters > room.letters {
+            room.over = true;
+            return vec![whole.to_string()];
+        }
+        room.words -= parts.len();
+        room.letters -= letters;
+        todo.extend(parts.iter().rev().map(|part| (format!("{}{part}{}", &w[..a], &w[b + 1..]), a)));
+    }
+    out
+}
+
+/// The first list (`{a,b}`) or range (`{1..3}`) of a word from `from` on: where its brackets are,
+/// and what each word gets in their place.
+fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
+    // The longest range that can be one: three numbers.
+    const RANGE: usize = 70;
+    let c = w.as_bytes();
+    // The open brackets: where each is, and where its own commas are (None: `${...}`, no list).
+    let mut open: Vec<(usize, Option<Vec<usize>>)> = vec![];
+    let mut first: Option<(usize, usize, Vec<usize>)> = None;
+    for i in from..c.len() {
+        match c[i] {
+            b'{' => open.push((i, (i == 0 || c[i - 1] != b'$').then(Vec::new))),
+            b',' => {
+                if let Some((_, Some(commas))) = open.last_mut() {
+                    commas.push(i);
+                }
+            }
+            b'}' => {
+                let Some((a, Some(commas))) = open.pop() else { continue };
+                // Of a list inside another one, Bash works out the outer one first.
+                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && brace_range(&w[a + 1..i]).is_some())) {
+                    first = Some((a, i, commas));
+                }
+            }
+            _ => {}
+        }
+        // Nothing is open that could hold the one found.
+        if open.is_empty() && first.is_some() {
+            break;
+        }
+    }
+    let (a, b, commas) = first?;
+    let parts = if commas.is_empty() {
+        brace_range(&w[a + 1..b])?
+    } else {
+        let starts = [a].into_iter().chain(commas.iter().copied());
+        starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| w[s + 1..e].to_string()).collect()
+    };
+    Some((a, b, parts))
 }
 
 /// `1..3`, `01..10..3`, `a..e`: the words Bash makes of them, at most 32 (None otherwise).
@@ -216,6 +284,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut redirect: Option<bool> = None;
     // The word held a backslash in front of a letter (Bash).
     let mut escaped = false;
+    // Where the word's first `{` outside quotes is.
+    let mut list_at = None;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
     // Here-documents announced on this line: (command index, end marker).
@@ -227,6 +297,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             if in_word {
                 let mut w = std::mem::take(&mut word);
                 let m = std::mem::take(&mut mark);
+                let list_at = std::mem::take(&mut list_at);
                 counted = (0, 0);
                 in_word = false;
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
@@ -240,7 +311,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
-                        let all = braces(&w);
+                        let all = braces(&w, list_at, &mut out.room);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
                     }
@@ -558,6 +629,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     table = closing(&near).map_or(0, |e| i + near[..e].chars().count());
                     word.push(ch);
                 } else if word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty()) {
+                    list_at.get_or_insert(word.len());
                     word.push(ch);
                     in_word = true;
                 } else {
@@ -2253,12 +2325,13 @@ impl Look<'_> {
         if depth > 6 {
             return self.hit(Category::Disguised, Medium, WRAPPED, cmd);
         }
-        if cmd.chars().nth(MAX_COMMAND).is_some() {
-            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", cmd);
-        }
+        let whole = cmd;
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
         let sp = split(&cmd, sh);
+        if cmd.len() < whole.len() || sp.room.over {
+            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", whole);
+        }
         let functions = functions_of(&sp.segs, sh);
         let runs = depth == 0 && sh == Sh::Bash && !self.careful && lower.contains(".env") && !lower.contains("environ") && !lower.contains("/proc/") && sp.inner.is_empty() && sp.docs.is_empty()
             && names_no_value(&cmd) && sp.segs.iter().all(|s| only_runs(&s.words, 0));

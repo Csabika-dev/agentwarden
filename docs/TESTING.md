@@ -88,6 +88,8 @@ and, where it needs one, its own service. Your AgentWarden, your AI tools and th
 tests, `--only guard,mcp` picks some.
 
 - The tests with the real Claude Code are skipped, and the table says so, when it is not installed.
+- The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
+  the program. Otherwise they are skipped, and the table says so.
 - The large Guard mode test needs a debug build of `warden-guard.exe` (`cargo build`). With a release build it is skipped too.
 - Not part of it, because they need finished packages or builds of two versions: `package-check`, `upgrade-check`, `update-e2e`.
 
