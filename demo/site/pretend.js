@@ -90,6 +90,7 @@ const heard = new Set();   // functions the page around the dashboard wants call
 let trust = [];            // the trust scores, worked out from the record
 let paused = null;         // { until, tool }
 let wholeCheck = null;     // when the whole record was last checked
+let checkedSeq = 0;        // and the last entry that was there then
 let alarms = [];           // what the light calls out and the person has not seen: { seq, ts, session, kind, tool_name, text }
 let last = null;           // the last check, for the light
 let noted = 0;             // finished actions that may have changed files
@@ -390,12 +391,12 @@ const at = () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minut
 /** What the log file would take on the disk. */
 const logBytes = () => new TextEncoder().encode(`${lines.join('\n')}\n`).length;
 /** Here the whole record is always read: it is short. */
-function verify() { wholeCheck = now(); return { ...ask('verify', { lines: lines.join('\n') }), full: true, checked: wholeCheck, bytes: logBytes() }; }
+function verify() { wholeCheck = now(); checkedSeq = events.length; return { ...ask('verify', { lines: lines.join('\n') }), full: true, checked: wholeCheck, bytes: logBytes() }; }
 /** Method and path -> the answer. `$` stands for one part of the path. */
 const ROUTES = {
   'GET /api/status': () => {
     const s = fixed.answers['/api/status'], e = events[events.length - 1];
-    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { ...s.audit, seq: e.seq, head_hash: e.hash, bytes: logBytes(), checked: wholeCheck || events[0].ts } };
+    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { ...s.audit, seq: e.seq, head_hash: e.hash, bytes: logBytes(), checked: wholeCheck || events[0].ts, checked_seq: checkedSeq || fixed.first_records.length } };
   },
   'GET /api/sandboxes': () => [],
   'GET /api/alerts': () => [],

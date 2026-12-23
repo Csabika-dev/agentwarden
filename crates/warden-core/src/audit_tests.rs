@@ -484,10 +484,16 @@ fn one_reading_answers_all_who_waited_for_it() {
     let d = Dir::with(300);
     let log = d.open();
     let turn = lock(&log.turn);
+    // On a busy PC it takes a while until all of them run at all.
+    let ready = Arc::new(std::sync::Barrier::new(5));
     let asked: Vec<_> = (0..4).map(|_| {
-        let log = log.clone();
-        std::thread::spawn(move || log.check_full())
+        let (log, ready) = (log.clone(), ready.clone());
+        std::thread::spawn(move || {
+            ready.wait();
+            log.check_full()
+        })
     }).collect();
+    ready.wait();
     std::thread::sleep(Duration::from_millis(200));
     d.change(100);
     drop(turn);
