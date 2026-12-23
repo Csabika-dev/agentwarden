@@ -18,6 +18,9 @@ pub struct Stat {
     pub starttime: u64,
     /// Resident set size in pages.
     pub rss_pages: u64,
+    /// Where its command line begins and ends in its memory: the same as its parent's until it
+    /// starts a program of its own, then another place. (0, 0) when this user may not look.
+    pub args: (u64, u64),
 }
 
 /// /proc/<pid>/stat. The command name is in parentheses and may itself contain spaces and
@@ -29,6 +32,7 @@ pub fn stat(s: &str) -> Option<Stat> {
     let rest: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
     // rest[0] is field 3 (state); field n is rest[n - 3].
     let f = |n: usize| rest.get(n - 3).copied();
+    let place = |n: usize| f(n).and_then(|v| v.parse().ok()).unwrap_or(0);
     Some(Stat {
         comm,
         state: f(3)?.chars().next()?,
@@ -37,6 +41,7 @@ pub fn stat(s: &str) -> Option<Stat> {
         stime: f(15)?.parse().ok()?,
         starttime: f(22)?.parse().ok()?,
         rss_pages: f(24)?.parse().ok()?,
+        args: (place(48), place(49)),
     })
 }
 
@@ -165,7 +170,8 @@ mod tests {
         let s = "4242 (we ird) (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 98765 1000000 250 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
         let st = stat(s).unwrap();
         assert_eq!(st.comm, "we ird) (x)");
-        assert_eq!((st.state, st.ppid, st.utime, st.stime, st.starttime, st.rss_pages), ('S', 1, 7, 3, 98765, 250));
+        assert_eq!((st.state, st.ppid, st.utime, st.stime, st.starttime, st.rss_pages, st.args), ('S', 1, 7, 3, 98765, 250, (0, 0)));
+        assert_eq!(stat(&format!("{s} 11 12 13 140001 140032 140032 140099 0")).unwrap().args, (140001, 140032));
         assert!(stat("garbage").is_none());
     }
 

@@ -97,9 +97,10 @@ characters that cannot be seen is refused too.
   shown, but ignores, "not trusted" marks and what the check remembers are gone
   after a restart. Free disk space or repair the folder's permissions; the
   message goes away with the next successful write.
-- **"… was damaged and has been started again".** One of the files below was
-  not readable at start. It was renamed to `<name>.bad-<time>`, nothing was
-  deleted. Marks and ignores have to be made again.
+- **"… could not be read and has been started again".** One of the files below
+  was not readable at start. It was renamed to `<name>.bad-<time>` (one that
+  another program had open: before the next save), nothing was deleted. Marks
+  and ignores have to be made again.
 - **A finding on a file you wrote yourself.** "Show the file's text" writes out
   what cannot be seen. If that is what you meant to write, ignore the finding
   with a reason.
@@ -156,8 +157,9 @@ characters that cannot be seen is refused too.
 - File and folder names are shown and recorded with characters that cannot be
   seen written out (`⟦U+202E⟧`), so a name cannot be made to look like another.
 - A project marked "not trusted" works through `crate::advise`: the check
-  registers an adviser that answers "ask" for the risky kinds of action. It can
-  only make an answer stricter and reads memory only.
+  registers an adviser that answers "ask" for the risky kinds of action, and for
+  every package that is new in the project. It can only make an answer stricter
+  and reads memory only.
 
 ### Files
 

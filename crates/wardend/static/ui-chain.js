@@ -100,7 +100,7 @@
     if (!r) return;
     AW.openDialog(close => h('div', { class: 'dlg-body' },
       h('h2', {}, 'Text of ' + AW.base(r.path)),
-      h('p', { class: 'muted mono' }, r.path),
+      h('p', { class: 'path' }, r.path),
       h('p', { class: 'faint' }, 'Shown as text only; the file is not opened with any program. Characters you would not see are written out, like ⟦U+200B⟧. Keys and passwords AgentWarden recognises are replaced.'),
       h('pre', { class: 'json', tabindex: '0' }, r.text),
       h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))), true);

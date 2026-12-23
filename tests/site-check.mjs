@@ -159,9 +159,8 @@ async function visit({ name, width, height, theme, yes }) {
     await wait(`(document.querySelector('#log').innerText.match(/id_ed25519/g) || []).length >= 2 && !document.querySelector('#command').disabled`, 'the second answer');
     const said = await terminal();
     check(/Blocked\. AgentWarden blocked this/.test(said) && !(await js(waiting)), `${name}: in Strict the same command is blocked without a question`, said.slice(-400));
-    // The answer gets the room that the examples below it leave. The letters of a Linux without a
-    // desktop are about a tenth wider, and there it is 95 pixels.
-    check(await js(`document.querySelector('#log').clientHeight > ${process.platform === 'win32' ? 130 : 90}`), `${name}: there is room to read the answer`, await js(`document.querySelector('#log').clientHeight`));
+    // The answer gets the room that the examples below it leave.
+    check(await js(`document.querySelector('#log').clientHeight > 130`), `${name}: there is room to read the answer`, await js(`document.querySelector('#log').clientHeight`));
     await shot('you');
     await js(`document.querySelector('#app').contentWindow.Pretend.fetch('/api/guard/config', { method: 'PUT', body: JSON.stringify({ config: { profile: 'casual' } }) }).then(r => r.ok)`);
 

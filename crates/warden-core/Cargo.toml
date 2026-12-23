@@ -13,3 +13,8 @@ uuid.workspace = true
 chrono.workspace = true
 regex.workspace = true
 tokio = { version = "1", features = ["sync"] }
+
+# macOS: both ways to write an accented letter (deletes.rs). Already in Cargo.lock, for the names
+# in web addresses.
+[target.'cfg(target_os = "macos")'.dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }

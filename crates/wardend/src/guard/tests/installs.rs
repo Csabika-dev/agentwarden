@@ -92,6 +92,34 @@ async fn a_well_known_package_is_usual_work() {
 }
 
 #[tokio::test]
+async fn a_request_without_installs_is_asked_about_a_well_known_package_too() {
+    let (app, proj) = shop("i-out").await;
+    for (session, texts) in [("one", &["Fix the cart total without installing anything"][..]), ("two", &["Fix the cart total", "Also, don't add any dependencies"][..])] {
+        for text in texts {
+            task(&app, &proj, session, text).await;
+        }
+        for cmd in ["npm install zod", "npx eslint .", "pip install -r known.txt && npm install zod"] {
+            let q = asked(&app, &proj, session, cmd).await;
+            assert!(q.contains("Installing packages is not part of what you asked for") && !q.contains(KNOW), "{session}: {cmd}: {q}");
+        }
+        assert!(asked(&app, &proj, session, "npm install inhouse-forms").await.contains(KNOW));
+        // Nothing new comes in with these.
+        for cmd in ["npx vitest run", "npm ci"] {
+            assert_eq!(asked(&app, &proj, session, cmd).await, "", "{session}: {cmd}");
+        }
+        task(&app, &proj, session, "You can also install packages").await;
+        assert_eq!(asked(&app, &proj, session, "npm install zod").await, "", "{session}");
+    }
+    // The same goes for deleting a file that is saved first.
+    write(&proj.join("src/old.ts"), "x");
+    for (session, text, quiet) in [("three", "Fix the cart total", true), ("four", "Fix the cart total, but don't delete anything", false)] {
+        task(&app, &proj, session, text).await;
+        let q = asked(&app, &proj, session, "rm src/old.ts").await;
+        assert!(q.is_empty() == quiet && (quiet || q.contains("Deleting files is not part of what you asked for")), "{session}: {q}");
+    }
+}
+
+#[tokio::test]
 async fn a_yes_covers_the_packages_the_question_named() {
     let (app, proj) = shop("i-yes").await;
     let q = asked(&app, &proj, "s1", "npm install inhouse-table").await;
@@ -358,4 +386,39 @@ async fn strict_and_a_misled_session_ask_about_every_install() {
     let q = asked(&app, &proj, "s3", "npm install inhouse-table").await;
     assert!(q.contains("AgentWarden does not know this package. Check the name before you say yes.") && !q.contains("rest of this task"), "{q}");
     assert!(!asked(&app, &proj, "s3", "npm install zod").await.contains(KNOW));
+}
+
+/// A key, or a name and a password, in the address of a package: the tool's question, the card on
+/// the dashboard (a notification repeats it) and the record name the place and nothing of the login.
+#[tokio::test]
+async fn a_login_in_an_address_is_in_no_question_and_in_no_record() {
+    const KEY: &str = "0123456789abcdef0123456789abcdef01234567";
+    let secret = |text: &str| [KEY, "sam.keller", "hunter2"].into_iter().any(|s| text.contains(s));
+    let (app, proj) = shop("i-login").await;
+    let key = key_of(&app, "s1");
+    for (n, (command, from)) in [
+        (format!("pip install git+https://{KEY}@github.com/me/private-tool.git"), "github.com/me/private-tool"),
+        ("pip install git+https://sam.keller:hunter2hunter2@git.acme.example/x".into(), "git.acme.example/x"),
+        ("npm install zod --registry https://sam.keller:hunter2hunter2@npm.acme.example/".into(), "npm.acme.example"),
+    ].into_iter().enumerate() {
+        let mut m = message("s1", &proj, "Bash", json!({ "command": command }));
+        m["tool_use_id"] = json!(format!("toolu_a{n}"));
+        let q = printed(&hook(&app, "PreToolUse", m.clone()).await).to_string();
+        assert!(q.contains(&format!("install a package from {from}")) && !secret(&q), "{q}");
+        // Where the tool itself cannot ask.
+        (m["tool_use_id"], m["permission_mode"]) = (json!(format!("toolu_b{n}")), json!("bypassPermissions"));
+        let r = hook(&app, "PreToolUse", m).await;
+        let (a2, id) = (app.clone(), r["hold"]["id"].as_str().unwrap_or_else(|| panic!("no hold: {r}")).to_string());
+        let waiting = tokio::spawn(async move { crate::guard::hook::handle(&a2, json!({ "hold": id })).await });
+        let shown = card(&key).await;
+        let listed = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap().to_string();
+        assert!(listed.contains(from) && !secret(&listed), "{listed}");
+        assert!(crate::asks::decide(&app, &shown, false, false));
+        let said = waiting.await.unwrap().to_string();
+        assert!(!secret(&said), "{said}");
+    }
+    let kept: Vec<String> = app.audit.query(&Filter { limit: Some(500), ..Default::default() }).iter().map(|e| serde_json::to_string(e).unwrap()).collect();
+    assert!(kept.iter().any(|e| e.contains("npm.acme.example")) && !kept.iter().any(|e| secret(e)), "{kept:?}");
+    let (_, one) = call(&app, "GET", &format!("/api/guard/sessions/{key}"), None).await;
+    assert!(!secret(&one.to_string()), "{one}");
 }

@@ -270,8 +270,11 @@ pub fn start(app: &AppRef) {
         }
         // Off. Never locked out by a broken file.
         unusable => {
-            // Sets a file with damaged content aside and records `health.file_damaged`.
-            let _: LockFile = crate::follow::load(app, &path);
+            // Sets a file with damaged content aside and records `health.file_damaged`. For one that
+            // another program still has open, this start has waited long enough.
+            if matches!(unusable, Lock::Damaged(_)) {
+                let _: LockFile = crate::follow::load(app, &path);
+            }
             if path.exists() {
                 let _ = std::fs::rename(&path, path.with_file_name(format!("lockdown.json.bad-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"))));
             }
@@ -475,12 +478,12 @@ fn freeze_agent(app: &AppRef, sw: &Switch, sb: &Arc<Sandbox>) -> (&'static str, 
             if was_running {
                 locked(&sw.froze).insert(sb.id.clone());
             }
-            ("frozen", true, "Frozen. Network and AI access are cut.".into())
+            ("frozen", true, "Paused. Network and AI access are cut.".into())
         }
         // `pause` fails closed: an agent that cannot be frozen is stopped instead.
-        Err(_) if sb.status() == "stopped" => ("stopped", true, "It could not be frozen, so it was stopped instead.".into()),
+        Err(_) if sb.status() == "stopped" => ("stopped", true, "It could not be paused, so it was stopped instead.".into()),
         Err(_) if !alive(sb) => ("idle", true, "It ended by itself.".into()),
-        Err(e) => ("failed", false, format!("It could not be frozen or stopped ({e:#}). Its network and AI access are cut; stop it yourself.")),
+        Err(e) => ("failed", false, format!("It could not be paused or stopped ({e:#}). Its network and AI access are cut; stop it yourself.")),
     }
 }
 

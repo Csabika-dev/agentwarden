@@ -125,7 +125,7 @@ fn number_of(task: &str) -> u64 {
 }
 
 fn strict(app: &AppRef) -> bool {
-    crate::guard::settings(app).map(|c| c.profile == "strict").unwrap_or(false)
+    crate::guard::settings(app).profile == "strict"
 }
 
 fn ids(cats: &[Category]) -> Vec<Value> {
@@ -286,20 +286,10 @@ pub fn brief(app: &AppRef, key: &str) -> Value {
 /// Whether all installs an action would do are usual work on the project, whatever the task is
 /// (see [`usual`]): no surprise for the local AI either.
 pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Finding]) -> bool {
-    let writes = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.writes())).unwrap_or(true);
-    usual::news(app, s, a, findings, writes).is_none()
-}
-
-/// Sandbox mode: the access a task gets to a folder the person granted. A task that only
-/// asks, explains or looks something up gets it read-only; any other task gets what the
-/// person chose. Never more than the person chose.
-#[allow(dead_code)] // to be called by `sandbox::start` for each grant (see docs/features/auto-permissions.md)
-pub fn folder_access(task: &str, chosen: warden_core::platform::Access) -> warden_core::platform::Access {
-    use warden_core::platform::Access;
-    match core::plan_task(task) {
-        Some(p) if chosen == Access::Write && !p.writes() => Access::Read,
-        _ => chosen,
-    }
+    let plan = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.clone()));
+    // (Without one: as in a task that changes files.)
+    let plan = plan.unwrap_or_else(|| TaskPlan { needs: [EDITS.to_string()].into(), ..Default::default() });
+    usual::news(app, s, a, findings, &plan).is_none()
 }
 
 // ---------------------------------------------------------------- the adviser
@@ -335,7 +325,7 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     if !matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
@@ -362,7 +352,7 @@ impl Adviser for PlanAdviser {
         let few = fixed.findings.len() <= MAX_LOOKED_UP;
         // Installs that are no usual work on the project: all of them are one question.
         let called_for = plan.allows(Category::Install);
-        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, plan.writes()) };
+        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, &plan) };
         for f in &fixed.findings {
             let c = f.category;
             if c == Category::Install {
@@ -377,7 +367,7 @@ impl Adviser for PlanAdviser {
             }
             // A few single files of the project, every one saved first: undone with a click. As
             // with an edit, not in a task that only asks something.
-            if few && plan.writes() && c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
+            if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
             outside.push(f);
@@ -422,7 +412,7 @@ impl Adviser for PlanAdviser {
         }
         // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
         // the fixed rules ask about this install themselves, the question says so already.)
-        let quiet = |f: &Finding| crate::guard::settings(app).is_ok_and(|cfg| warden_core::guard::rule_of_finding(&cfg, f) == Rule::Allow);
+        let quiet = |f: &Finding| warden_core::guard::rule_of_finding(&crate::guard::settings(app), f) == Rule::Allow;
         let unknown = news.as_ref().filter(|n| called_for || refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
         let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {
@@ -648,15 +638,5 @@ mod tests {
         assert_eq!(brief(&app, &format!("s{}", MAX_SESSIONS + 4))["kind"], "fix");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("failing"), "no request text is kept");
-    }
-
-    #[test]
-    fn a_sandbox_task_that_only_asks_gets_the_folder_read_only() {
-        use warden_core::platform::Access;
-        assert_eq!(folder_access("What does this project do?", Access::Write), Access::Read);
-        assert_eq!(folder_access("Look up how to deploy this", Access::Write), Access::Write, "deploying changes things");
-        assert_eq!(folder_access("Fix the failing test", Access::Write), Access::Write);
-        assert_eq!(folder_access("Fix the failing test", Access::Read), Access::Read, "never more than the person chose");
-        assert_eq!(folder_access("ok", Access::Write), Access::Write, "no task in it: what the person chose");
     }
 }

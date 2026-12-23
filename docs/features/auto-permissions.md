@@ -28,8 +28,9 @@ allowed silently (see "Honest limits" for what it recognises):
   the list and that program's lock file (`package.json` and `package-lock.json`) were there before the
   session and neither they nor the package manager's settings were changed since; and
   `pip install -r requirements.txt` when every line of that list names one version
-  (`requests==2.32.3`). AgentWarden still asks about a list without a lock file, a new package, another
-  registry, a program for the whole PC, a package or another repository inside the project's folder, a
+  (`requests==2.32.3`). A **well-known package** is part of every plan that changes code, too: see
+  "Installing packages". AgentWarden still asks about a list without a lock file that names something it
+  does not know, a program for the whole PC, a package or another repository inside the project's folder, a
   tool that puts something online or empties a database (`npx prisma migrate reset`), and about all of it
   in a session that read hidden instructions.
 - Steps inside the plan follow your profile exactly as before. The plan **never allows what your
@@ -40,8 +41,8 @@ allowed silently (see "Honest limits" for what it recognises):
   key file inside the project, for example), the plan asks about it; it never refuses it.
 
 Your answer widens the plan, and only yours: when you say **yes** to a step outside the plan, that kind
-of step is allowed **for the rest of this task**. Emergency lockdown takes these yeses back, like every
-other yes you gave in a session.
+of step is allowed **for the rest of this task**. (A yes to an install covers less, see "Installing
+packages".) Emergency lockdown takes these yeses back, like every other yes you gave in a session.
 
 What your next message does to the plan:
 
@@ -52,7 +53,8 @@ What your next message does to the plan:
   one that starts like a follow-up ("also ...", "yes, ...", "ok, ...", "you can also ..."). The steps it
   names are added to the plan for the rest of the task, with what that kind of work needs: "Also delete
   the old placeholder images" adds deleting, "yes, please fix it" adds editing the project's files.
-  Nothing it rules out or only asks about is added.
+  Nothing it rules out or only asks about is added. ("Also, don't add any dependencies" takes nothing
+  out of the plan, but where the plan holds no installs, a well-known package is asked about from then on.)
 - **A bare yes after a question** ("Why is this page slow?", then "ok, do that") lets the AI edit files in
   this project, which are saved first so you can undo it, and nothing else. In Strict it adds nothing:
   there you name the work ("yes, please fix it").
@@ -61,10 +63,80 @@ What your next message does to the plan:
   could have described that step differently from what it is, so apart from those edits the plan only
   grows from steps you name yourself.
 
+## Installing packages
+
+An AI tool that works on code installs packages all the time, and most of these installs are harmless.
+But a package can run code on your PC while it is installed, an AI tool sometimes makes up a name or gets
+it almost right, and people publish harmful packages under exactly such names. So AgentWarden looks at
+the name and at the place it comes from:
+
+| What would come in | Casual and Developer |
+|---|---|
+| A package AgentWarden knows, from its usual registry (`npm install zod`), in a task that changes code | goes ahead |
+| A package it does not know, in a task that did not call for installs | asks: "AgentWarden does not know this package. Check the name before you say yes." |
+| A name that is almost a known one (`npm install lodahs`) | always asks, and names both |
+| A program that `npx` would download first: one of the usual build, test and check tools | goes ahead in a task that changes code |
+| Any other program that `npx` or `uvx` would download, in a task that did not call for installs | asks |
+| Anything from another place: an address, a git repository, another registry (`npm install zod --registry https://…`) | always asks, and names the place |
+| The same, said by a variable in the same line | always asks, and names the place |
+| The same, said by a list, a lock file or a setting that was changed in this session | always asks; when your request called for installs, the question names the file and the place |
+| Making another registry the usual one (`npm config set registry https://…`) | always asks, and names the place |
+| Anything new after the session read hidden instructions, also a well-known package | always asks |
+
+"Always" means: also when your request called for installs. In **Strict** every install is asked about. One
+that the task did not call for is refused, and so is one from a website that is not on the trusted list.
+
+A known name is not enough when something else decides what comes in. So in a task that did not call for
+installs, AgentWarden also asks about `pip install -r` with a list that the AI tool wrote in this session,
+about an install next to a script that belongs to installs (`npm install zod && npm run postinstall-x`), and
+about any install after the package manager's settings were changed.
+
+**What a yes covers.** The packages the question named, in any version from the same registry, for the rest
+of this task; not every other install. Where the question is about a whole command, a yes covers that
+command until the list changes. Where the question names a file from this session and the place it takes
+packages from, a yes covers what comes from there. Where AgentWarden asks because of what the command
+itself says (an almost known name, another place), a yes is for that one time.
+
+A place is shown without the login in its address: of `git+https://<key>@github.com/me/x` the question and
+the record say `github.com/me/x`, and the key in the command is `[hidden]`.
+
+**What it knows.** Three lists are part of the program, and nothing is looked up while you work. Every name
+in them was looked up one by one on 23 December 2026: that it exists, and how often it was downloaded.
+
+| Registry | Names | Downloads each of them had |
+|---|---|---|
+| npm | 3,270 | 100,000 or more in the last month |
+| PyPI | 1,526 | 100,000 or more in the last month |
+| crates.io | 892 | 300,000 or more in the last 90 days |
+
+On npm, a package whose maker has a listed package under the same name in front (`@types/...`) counts as
+known too, because nobody else can publish there. `node tests/packages-check.mjs` looks all names up again.
+
+**How it tells an almost known name.** By its letters: one letter missing, added, changed or two of them
+swapped, a dash left out or added, a digit in place of a letter, the same words in another order, or the
+name of the language added in front or behind. We tried it on real packages, chosen by chance, that have
+fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of 357 on PyPI and 5 of
+600 on crates.io. In such a case you get a question that you did not need.
+
+**What it cannot tell.**
+
+- AgentWarden knows names. It does not look into a package, and not at what a package brings along. A
+  well-known package that somebody took over goes ahead like any other day.
+- A made-up name that is not close to a known one goes ahead in Casual and Developer when the task itself
+  calls for installs ("Install what you need for the table"). Of the project's lists, lock files and
+  settings it reads in such a task only what was changed in this session. What stood there before is yours.
+- A project whose lock file takes any package from another place gets one more question for a new package,
+  also for a well-known one.
+- Programs that fetch packages on the way to something else are not seen as installs: `cargo build`,
+  `uv sync`, `uv run`, `go build`. What an AI tool wrote into `Cargo.toml` or `pyproject.toml` before
+  comes in with them.
+- Names of Go modules and of packages from conda, Homebrew, RubyGems, NuGet and Composer are not compared
+  with a list.
+
 ## Where you see it
 
 - **In Claude Code**: the plan line is shown once per task, under your request (Claude Code's hook
-  message to the person). It is not passed to the AI.
+  message to the person), and begins with "AgentWarden's plan for this task:". It is not passed to the AI.
 - **On the Protection page**: the newest running session in **Recent sessions** says what its task may do
   in one sentence; point at it to see the rest, where the plan came from and what the local AI proposed.
   The page of a session shows the whole plan.
@@ -82,7 +154,9 @@ What your next message does to the plan:
    installing packages, visiting websites, sending data, changing connected services). It reads English.
    It errs toward a smaller plan:
    - a need that you rule out anywhere in the request ("don't delete anything", "without installing")
-     is left out, even where the kind of work would bring it;
+     is left out, even where the kind of work would bring it. Then AgentWarden also asks about what
+     would go ahead otherwise: a well-known package, or deleting a few files that are saved first.
+     The versions the project already names (`npm ci`) still go ahead: nothing new comes in;
    - pasted code (between backticks or indented), quoted lines (`> ...`) and the middle of a long paste
      are not read, so a log or an error message you paste cannot widen the plan;
    - a request the lists do not know gets the smallest useful plan: editing files in this project;
@@ -127,24 +201,19 @@ does not cover; the records and the dashboard therefore say "the request sent to
 - `guard.check` gains `outside_plan: [category, ...]` (or `"changes_files"` for an edit outside a
   question's plan) for every action that was outside its task's plan.
 - The opinion goes through AgentWarden's one-question rule like every other part's: adviser `plan`, key
-  `plan:<category>` (several joined with `+`).
+  `plan:<category>` (several joined with `+`). For an install the key names what a yes covers: a package
+  (`plan:npm:left-pad`), or the command as it is now (`plan:cmd:<number>`).
 - `GET /api/guard/sessions` and `GET /api/guard/sessions/{key}` gain `plan`: `{task, kind, kind_words,
   source, line, categories, writes, widened, proposed}` or `null`.
 - Plans are kept in `<data>\taskplan\plans.json`: at most 200 sessions; the session unused the longest is
   dropped first. No request text is kept, only a number to match the local AI's answer with its request.
 
-## Sandbox mode
-
-For a sandbox, the plan can choose the access to the project folder you granted: a task that only asks,
-explains or looks something up gets the folder **read-only**; any other task gets what you chose. It
-never grants more than you chose, and never a folder you did not choose. The rule is built and tested
-(`taskplan::folder_access`), but **it is not yet applied when a sandbox starts**: that is one call in the
-sandbox's start step, left to the next merge. Until then sandboxes use the access you chose.
-
 ## Honest limits
 
 - **It is Guard mode, not a wall.** Like every Guard mode check, the plan works because the AI tool asks
   AgentWarden before each step. See [Guard mode](guard.md).
+- **Not for sandboxes.** An agent in a sandbox gets the folders and the access you chose when you started
+  it, whatever the task says.
 - **Only steps it recognises.** The plan works on the kinds of risk Guard mode already finds in an
   action, plus two of its own: edits in the project (the tool's own file tools, and shell commands whose
   text says they change a file: redirections such as `echo x > README.md`, `sed -i`, `tee`, `cp`,
@@ -172,5 +241,6 @@ sandbox's start step, left to the next merge. Until then sandboxes use the acces
 - **No switch to turn it off.** It is part of Guard mode. One yes allows a kind of step for the rest of the
   task, so a task that needs something its words did not say costs one question (on Strict: one message
   that names it).
-- The plan line in Claude Code was checked only in the hook's answer (`systemMessage`), with Claude Code
-  run as `claude -p` in the tests; how it looks in the interactive screen was not seen.
+- The tests check the plan line only in the hook's answer (`systemMessage`), with Claude Code run as
+  `claude -p`. In the interactive screen (version 2.1.337) it was seen once, behind Claude Code's own words
+  "UserPromptSubmit says:".

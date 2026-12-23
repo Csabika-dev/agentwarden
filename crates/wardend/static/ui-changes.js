@@ -15,7 +15,7 @@
 .chg-created { color: var(--ok); } .chg-modified { color: var(--warn); } .chg-deleted { color: var(--danger-strong); }
 .chg-folder { margin-top: 14px; }
 .chg-folder > .chg-fhead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--border); }
-.chg-folder > .chg-fhead h4 { margin: 0; font-size: 14px; }
+.chg-folder > .chg-fhead h3 { margin: 0; font-size: 14px; color: var(--muted); }
 .chg-row { display: grid; grid-template-columns: 86px minmax(0,1fr) auto auto; gap: 8px; align-items: center; padding: 5px 6px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .chg-row[aria-current="true"] { background: var(--accent-soft); }
 .chg-row .chg-path { background: none; border: 0; color: var(--text); text-align: left; cursor: pointer; font: 12.5px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 0; }
@@ -218,7 +218,7 @@
       const counts = [r.created ? `${r.created} new` : null, r.modified ? `${r.modified} changed` : null, r.deleted ? `${r.deleted} deleted` : null].filter(Boolean).join(' · ');
       const folders = [r.folders_created ? plural(r.folders_created, 'new folder', 'new folders') : null, r.folders_deleted ? plural(r.folders_deleted, 'deleted folder', 'deleted folders') : null].filter(Boolean).join(', ');
       return h('div', { class: 'chg-folder', key: 'f-' + r.key },
-        h('div', { class: 'chg-fhead' }, icon('folder'), h('h4', {}, r.label), h('code', { class: 'faint', style: 'font-size:12px', title: r.path }, pathEnd(r.path)),
+        h('div', { class: 'chg-fhead' }, icon('folder'), h('h3', {}, r.label), h('code', { class: 'faint', style: 'font-size:12px', title: r.path }, pathEnd(r.path)),
           h('span', { class: 'spacer' }), h('span', { class: 'muted', style: 'font-size:12.5px' }, counts || 'no changes')),
         r.error ? h('div', { class: 'callout bad', style: 'margin-top:6px' }, `Couldn't compare this folder: ${r.error}`) : null,
         r.gone ? h('div', { class: 'callout warn', style: 'margin-top:6px' }, 'This whole folder was deleted or moved away. Undo everything creates it again in the same place and puts the saved files back.') : null,

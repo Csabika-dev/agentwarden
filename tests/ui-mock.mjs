@@ -317,6 +317,13 @@ function scenario(name) {
       Object.assign(st.today, { checked: 1240, asked: 4 });
       break;
     }
+    case 'deleted': {
+      const s = everyday(session('d3l3t3d7hj', 'claude-code', 'webshop', 'Tidy up my old photos', 20, 4));
+      sessions = [s];
+      Object.assign(st.today, { checked: 12, asked: 1 });
+      st.last = { seq: 5, ts: ago(4), tone: 'neutral', session: s.key, summary: 'Claude Code wanted to run a command: rm -rf "C:/Users/samantha/OneDrive - University/Pictures/2019/old-photos" ~/Documents/work/drafts/2019/unused. This would delete 11 files in Pictures. You allowed it. AgentWarden saved the files first, so Undo can put them back.' };
+      break;
+    }
     case 'long': {
       const longName = 'a-really-long-project-name-that-someone-chose-for-their-thesis-about-distributed-systems-and-consensus';
       const s = session('l0n9g8n7am', 'claude-code', longName, 'Please go through every single chapter of my thesis and fix the citations, then regenerate the bibliography, rebuild the PDF with latexmk, compare it with the previous version and write a summary of every change into CHANGES.md, keeping the formatting exactly as it is in the university template which you can find in the template folder'.repeat(2), 60, 4);

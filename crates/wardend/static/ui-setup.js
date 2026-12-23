@@ -435,7 +435,7 @@
             const sb = r && r.sandbox;
             await AW.refreshSandboxes();
             if (sb && sb.id) { S.tab = 'overview'; AW.selectSandbox(sb.id); AW.renderChrome(); AW.remount(); }
-            if (r && r.start_error) toast('error', 'The sandbox was created, but the agent did not start', r.start_error, 'Check the command, then select Start agent.');
+            if (r && r.start_error) toast('error', 'The sandbox was created, but the agent did not start', r.start_error, AW.startHelp(((sb && sb.agent) || {}).kind));
             else if (r && r.started) toast('ok', `Started in a sandbox: “${(sb && sb.name) || body.name}”`, `Watch what it does live in this view. ${otherSites}`.trim());
             else toast('ok', `Created “${(sb && sb.name) || body.name}”`, 'Select Start agent when you are ready.');
           } catch (e) {

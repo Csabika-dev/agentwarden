@@ -54,9 +54,10 @@ No Rust, no compiler and no administrator rights needed. Which download fits you
    ```
 
    `README-FIRST.txt` and `setup.sh` are plain text: look into them first if you like. Setup copies the programs into your home
-   folder, starts AgentWarden and opens the dashboard. It downloads nothing and never runs `sudo`. To start AgentWarden when you
-   log in as well, run `./setup.sh --autostart`.
-4. Go on with the [first steps](#first-steps).
+   folder, starts AgentWarden and opens the dashboard. It downloads nothing and never runs `sudo`.
+4. **AgentWarden does not start again after a restart.** Until you start it, nothing your AI tools do is checked. To start it when
+   you log in, run `./setup.sh --autostart` in the same folder.
+5. Go on with the [first steps](#first-steps).
 
 **Linux** needs glibc 2.34 and OpenSSL 3: Ubuntu 22.04, Debian 12, Fedora 36 or newer. If something is missing, setup names the
 command that installs it and changes nothing. Ubuntu 23.10 and later let no program make a sandbox until an administrator allows it

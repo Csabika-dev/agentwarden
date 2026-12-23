@@ -215,7 +215,7 @@ pub fn run(app: &AppRef, part: &Part, root: &Path, caps: Caps) -> Report {
             continue;
         }
         let (mut list, failed) = match fsafe::list(&at, caps.entries) {
-            Ok(l) => l,
+            Ok((l, failed)) => (l, failed.len()),
             // Deleted since it was found: there is nothing to leave out.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {

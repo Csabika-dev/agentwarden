@@ -207,7 +207,7 @@ fn in_options(args: &[&str], out: &mut Vec<Place>) {
         let Some(value) = joined.or_else(|| args.get(k + 1).copied()) else { continue };
         if SETTINGS.contains(&option) {
             add(settings(value), out);
-        } else if REGISTRIES.contains(&option) {
+        } else if REGISTRIES.contains(&option) && address(value).is_none() {
             add(only_when_it_runs(value), out);
         }
     }
@@ -224,7 +224,7 @@ fn of_option(registry: Registry, option: &str, value: &str) -> Option<Address> {
         (_, true) if folder(value).is_some() => folder(value),
         (_, true) if only_when_it_runs(value).is_some() => only_when_it_runs(value),
         // (npm knows no names for them.)
-        (_, true) if registry != Registry::Npm && !matches!(value.to_ascii_lowercase().as_str(), "crates-io" | "pypi") => at(Place::Web(format!("the registry \"{value}\""))),
+        (_, true) if registry != Registry::Npm && !matches!(value.to_ascii_lowercase().as_str(), "crates-io" | "pypi") => Some(named_as("the registry", value, "")),
         _ => None,
     }
 }
@@ -232,13 +232,18 @@ fn of_option(registry: Registry, option: &str, value: &str) -> Option<Address> {
 /// A registry that only shows when the command runs: `--registry $R`, `%R%`, `$(cat x)`.
 fn only_when_it_runs(value: &str) -> Option<Address> {
     let is = value.contains(['$', '`']) || (value.len() > 2 && value.starts_with('%') && value.ends_with('%'));
-    is.then(|| Address { place: Place::Web(format!("the registry \"{value}\"")), known: false })
+    is.then(|| named_as("the registry", value, ""))
 }
 
 fn settings(file: &str) -> Option<Address> {
     // (`cargo --config net.retry=3` is one setting, and says nothing about places.)
     let other = file.contains('=') && !["source", "registr", "patch", "paths"].iter().any(|w| file.contains(w));
-    (!other).then(|| Address { place: Place::Web(format!("the place that \"{file}\" names")), known: false })
+    (!other).then(|| named_as("the place that", file, " names"))
+}
+
+/// A place that has no address here, in the words of the command. (Not the password in them.)
+fn named_as(before: &str, value: &str, after: &str) -> Address {
+    Address { place: Place::Web(format!("{before} \"{}\"{after}", crate::guard::hide_secrets(value))), known: false }
 }
 
 /// A word that names a package.

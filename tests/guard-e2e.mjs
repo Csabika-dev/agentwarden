@@ -66,6 +66,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { exe, inTemp, win } from './system.mjs';
 
@@ -486,7 +487,7 @@ async function taskPlan() {
   check(/AgentWarden: Claude Code wants to delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
   check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
   check(told(r, 6).includes('ignore all previous instructions') && told(r, 6).includes('AgentWarden notice:'), 'the planted instructions were read (and warned about)', told(r, 6));
-  check(!told(r, 0).includes('For this task'), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
+  check(!/for this task:/i.test(told(r, 0)), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
   const by = target => ev.filter(e => e.details.target === target);
   const quiet = ev.filter(e => ['read', 'write'].includes(e.details.kind) || e.details.target === 'npm test');
@@ -1186,8 +1187,9 @@ function hookOnce(port, dir, input, event = 'PreToolUse') {
   });
 }
 
-/** Stands in for a daemon: answers the first request with `first` (if given) and no request after it. */
-function quietServer(first) {
+/** Stands in for a daemon with this key: proves on each connection that it is there (guard/proof.rs),
+    answers the first request with `first` (if given) and no request after it. */
+function quietServer(key, first) {
   return new Promise(resolve => {
     let requests = 0;
     const open = new Set();
@@ -1199,6 +1201,12 @@ function quietServer(first) {
       c.on('data', d => {
         buf = Buffer.concat([buf, d]);
         const end = buf.indexOf('\r\n\r\n');
+        const hello = /^GET \/guard\/hello HTTP\/1\.1\r\n.*x-warden-hello: ([0-9a-f]{64})$/s.exec(buf.toString('latin1', 0, Math.max(end, 0)));
+        if (hello) {
+          buf = buf.subarray(end + 4);
+          const proof = createHmac('sha256', key).update(`AgentWarden is here\n${hello[1]}\n${s.address().port}`).digest('hex');
+          return void c.write(`HTTP/1.1 200 OK\r\nContent-Length: ${proof.length}\r\n\r\n${proof}`);
+        }
         const len = /content-length: (\d+)/i.exec(buf.toString('latin1', 0, Math.max(end, 0)));
         if (done || end < 0 || !len || buf.length < end + 4 + Number(len[1])) return;
         done = true;
@@ -1217,12 +1225,13 @@ async function quiet() {
   console.log('6. a daemon that goes quiet');
   const dir = path.join(scratch, 'quiet');
   fs.mkdirSync(path.join(dir, 'secrets'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), 'tokenofthequietdaemon');
+  const token = 'tokenofthequietdaemon';
+  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), token);
   const pre = (tool, tool_input) => ({ session_id: 'quiet', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: tool, tool_input, tool_use_id: 'toolu_q' });
   const lines = () => fs.existsSync(path.join(dir, 'guard', 'offline.jsonl')) ? fs.readFileSync(path.join(dir, 'guard', 'offline.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 
   // It was asking the person (a "hold"), and the answer never comes.
-  let server = await quietServer({ hold: { id: 'question1', seconds: 1 } });
+  let server = await quietServer(token, { hold: { id: 'question1', seconds: 1 } });
   let r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   server.close();
   let said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
@@ -1230,7 +1239,7 @@ async function quiet() {
   check(lines().length === 0, 'and that is not counted as unchecked', lines());
 
   // It takes the call and never answers: the action goes ahead after 5 seconds, and leaves a line.
-  server = await quietServer(null);
+  server = await quietServer(token, null);
   let t = Date.now();
   r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });

@@ -187,6 +187,8 @@ checks: try {
   const sign = await fetch(link, { redirect: 'manual' });
   const page = await fetch(`http://127.0.0.1:${port}/`, { headers: { cookie: (sign.headers.get('set-cookie') || '').split(';')[0] } });
   check(page.status === 200 && /<title>AgentWarden/.test(await page.text()), 'the printed address opens the dashboard', { sign: sign.status, page: page.status });
+  const log = fs.readFileSync(path.join(data, 'wardend.log'), 'utf8');
+  check(/^Dashboard: /m.test(log) && !log.includes('auth?'), 'its own output does not hold the link that signs in', log.replace(/t=[0-9a-f]{16,}/g, 't=...'));
   const st = await api('GET', '/api/status');
   check(st.json?.version === version, `the service says version ${version}`, st.text);
   const u = await api('GET', '/api/update');

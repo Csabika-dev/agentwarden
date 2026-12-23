@@ -165,13 +165,13 @@ fn taint_from_memory(app: &AppRef, g: &Guard, key: &str) {
 /// An action that a tainted session would be asked about, in the first moments of the
 /// session, waits a little for that answer, so a project known to hold hidden instructions
 /// is not missed by being quick. Once per session, and never long.
-async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig) {
+async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, seen: &Action, action: &Action, cfg: &GuardConfig) {
     let waits = !g.is_test() && g.session(key, |s| !s.memory_seen && !s.tainted && !std::mem::replace(&mut s.memory_waited, true)).unwrap_or(false);
     if !waits || from_part(app, "memory", || crate::memory::is_running(app)) != Some(true) {
         return;
     }
-    let ctx = super::context_for(app, key, true, vec![], cwd);
-    if core::assess(action, cfg, &ctx).rule <= core::assess(action, cfg, &core::Context { tainted: false, ..ctx }).rule {
+    let (named, ctx) = (as_named(action), super::context_for(app, key, true, vec![], action.cwd.as_deref()));
+    if core::assess_both(seen, &named, cfg, &ctx).rule <= core::assess_both(seen, &named, cfg, &core::Context { tainted: false, ..ctx }).rule {
         return;
     }
     for _ in 0..MEMORY_WAITS {
@@ -291,7 +291,8 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
             if planned.as_ref().is_some_and(|p| p.new_task) {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
-            let line = planned.map(|p| p.line);
+            // The tool shows the line among its own, so it says whose it is.
+            let line = planned.map(|p| p.line.replacen("For this task:", "AgentWarden's plan for this task:", 1));
             // The local AI (if it is on) works out what this task normally needs. No model is
             // asked for a security test.
             if !g.is_test() {
@@ -353,20 +354,31 @@ fn fits(exp: &Expectation, action: &Action, findings: &[Finding]) -> bool {
 /// too: its relative paths start there, and they are compared with the session's own files,
 /// the home folder and AgentWarden's folders, which are all named as they are on disk.
 fn on_disk(action: &Action) -> Action {
-    let real = |paths: &[String]| -> Vec<String> {
+    with_full_paths(action, super::backup::real_path)
+}
+
+/// The same action with its files by the full names the tool gave them, links not followed. A
+/// link's own name can be what tells: `~/.kube` that leads to `dotfiles/kube`.
+fn as_named(action: &Action) -> Action {
+    with_full_paths(action, Path::to_path_buf)
+}
+
+/// The same action with `name` applied to the full path of each of its files.
+fn with_full_paths(action: &Action, name: impl Fn(&Path) -> std::path::PathBuf) -> Action {
+    let full = |paths: &[String]| -> Vec<String> {
         paths.iter().map(|p| {
             let path = match &action.cwd {
                 Some(cwd) if !p.starts_with('~') => cwd.join(p),
                 _ => std::path::PathBuf::from(p),
             };
-            if path.is_absolute() { super::backup::real_path(&path).to_string_lossy().into_owned() } else { p.clone() }
+            if path.is_absolute() { name(&path).to_string_lossy().into_owned() } else { p.clone() }
         })
         .collect()
     };
     let kind = match &action.kind {
-        ActionKind::Read { paths } => ActionKind::Read { paths: real(paths) },
-        ActionKind::Write { paths } => ActionKind::Write { paths: real(paths) },
-        ActionKind::Delete { paths } => ActionKind::Delete { paths: real(paths) },
+        ActionKind::Read { paths } => ActionKind::Read { paths: full(paths) },
+        ActionKind::Write { paths } => ActionKind::Write { paths: full(paths) },
+        ActionKind::Delete { paths } => ActionKind::Delete { paths: full(paths) },
         other => other.clone(),
     };
     Action { kind, cwd: action.cwd.as_deref().map(super::backup::real_path), ..action.clone() }
@@ -401,9 +413,10 @@ pub(super) fn in_place(action: &Action) -> Action {
 
 /// The fixed rules' answer (a tainted session is part of them: `assess` asks about more
 /// then), and the same made stricter, never looser, by what Guard core knows besides: the
-/// local AI's expectation and a low trust score. `cwd`: the folder as the tool named it.
-fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
-    let fixed = core::assess(action, cfg, &super::context_for(app, key, tainted, made, cwd));
+/// local AI's expectation and a low trust score. `action`: as [`on_disk`] names it; `given`: as
+/// the tool did.
+fn decide(app: &AppRef, key: &str, action: &Action, given: &Action, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
+    let fixed = core::assess_both(action, &as_named(given), cfg, &super::context_for(app, key, tainted, made, given.cwd.as_deref()));
     let mut why = Stricter::default();
     let mut a = fixed.clone();
     if a.findings.is_empty() || a.rule == Rule::Block {
@@ -725,13 +738,13 @@ fn time_to_answer(app: &AppRef, tool: &str, event: &str, named: Option<u64>) -> 
 #[allow(clippy::too_many_arguments)]
 async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action, limit: Option<u64>, unread: bool) -> Value {
     let arrived = Instant::now();
-    let cfg = g.config();
+    let cfg = super::protected::rules(app, &g, action.cwd.as_deref()).await;
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     g.session(&key, |s| said::note_scheduled(s, &payload));
     let seen = on_disk(&action);
-    wait_for_memory(app, &g, &key, &seen, action.cwd.as_deref(), &cfg).await;
+    wait_for_memory(app, &g, &key, &seen, &action, &cfg).await;
     let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
-    let (fixed, mut mine, mut why) = if unread { (payload::unread(), payload::unread(), Stricter::default()) } else { decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made) };
+    let (fixed, mut mine, mut why) = if unread { (payload::unread(), payload::unread(), Stricter::default()) } else { decide(app, &key, &seen, &action, &cfg, tainted, made) };
     let view = view_of(&g, &key);
     // A tool that names no session would share one with all its other runs: no yes is kept there.
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
@@ -1078,7 +1091,7 @@ fn answered_in_tool(app: &AppRef, g: &Guard, key: &str, call: &str) {
 #[allow(clippy::too_many_arguments)]
 async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: &str, payload: &Value, action: Action, output: String, failed: bool) -> Value {
     let arrived = Instant::now();
-    let cfg = g.config();
+    let cfg = super::protected::rules(app, &g, action.cwd.as_deref()).await;
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     answered_in_tool(app, &g, &key, &call_of(payload, &action));
     if matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. }) {
@@ -1130,7 +1143,8 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             // Where it was found, for security memory: a file by its full path (and whether
             // this session changed it), a page by its address. What a command printed is not evidence.
             match &seen.kind {
-                ActionKind::Read { paths } if paths.len() == 1 && !paths[0].contains(['*', '?']) && Path::new(&paths[0]).is_absolute() => {
+                // (Linux and macOS have files that are called `read?me.md`.)
+                ActionKind::Read { paths } if paths.len() == 1 && Path::new(&paths[0]).is_absolute() && (!paths[0].contains(['*', '?']) || Path::new(&paths[0]).is_file()) => {
                     let path = &paths[0];
                     details["source"] = json!("file");
                     details["path"] = json!(path);

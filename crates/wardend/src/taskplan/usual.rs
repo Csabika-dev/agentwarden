@@ -25,6 +25,7 @@ use warden_core::packages::place::{self, Place};
 use warden_core::packages::{known, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
 use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
+use warden_core::taskplan::TaskPlan;
 
 use crate::advise::SessionView;
 use crate::guard::{id_of, real_path, Changed};
@@ -44,13 +45,13 @@ const MAX_PLACES: usize = 6;
 const MISLED: &str = "This session read hidden instructions earlier, so AgentWarden asks before anything new comes in.";
 
 /// What of an action's installs is not usual work and was not said yes to. None: no question.
-pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding], writes: bool) -> Option<Asked<'a>> {
+pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding], plan: &TaskPlan) -> Option<Asked<'a>> {
     let installs: Vec<&Finding> = findings.iter().filter(|f| f.category == Category::Install).collect();
     if installs.is_empty() {
         return None;
     }
-    let look = if s.tainted { None } else { Look::new(app, s, a) };
-    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map_or(Judged::Other, |l| l.judge(f, writes)))).collect();
+    let look = if s.tainted { None } else { Look::new(app, s, a).map(|l| Look { ruled_out: plan.rules_out(Category::Install), ..l }) };
+    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map_or(Judged::Other, |l| l.judge(f, plan.writes())))).collect();
     asked(judged, &said(app, s), |list| this_command(s, a, look.as_ref(), list))
 }
 
@@ -137,6 +138,8 @@ struct Look {
     decides: bool,
     /// The session read hidden instructions.
     misled: bool,
+    /// The person's request says that nothing is to be installed.
+    ruled_out: bool,
 }
 
 impl Look {
@@ -153,11 +156,11 @@ impl Look {
         // The home folder or a drive is no project.
         let (home, top) = crate::guard::project_folder(app, &s.key, cwd)?;
         let (started, changed) = crate::guard::changed_since(app, &s.key)?;
-        let cfg = crate::guard::settings(app).unwrap_or_default();
+        let cfg = crate::guard::settings(app);
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
-        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides, misled: s.tainted };
+        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides, misled: s.tainted, ruled_out: false };
         let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&id_of(&real_path(p)));
         (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
     }
@@ -178,7 +181,7 @@ impl Look {
                 _ => Judged::Other,
             };
         }
-        let (mut unknown, mut written): (Vec<Named>, bool) = (vec![], false);
+        let (mut unknown, mut other): (Vec<Named>, bool) = (vec![], false);
         for s in steps {
             let comes = match &s.what {
                 Install::Tool(t) if self.has_tool(t) && (writes || s.looks) => Some(New::default()),
@@ -199,10 +202,10 @@ impl Look {
             if !new.names.is_empty() && self.at.install_scripts {
                 return Judged::Other;
             }
-            written |= new.written;
+            other |= new.written || (self.ruled_out && !new.names.is_empty());
             unknown.extend(new.names.into_iter().filter(|n| !known(n.registry, &n.name)));
         }
-        match written {
+        match other {
             _ if !unknown.is_empty() => Judged::Unknown(unknown),
             true => Judged::Other,
             false => Judged::Usual,
