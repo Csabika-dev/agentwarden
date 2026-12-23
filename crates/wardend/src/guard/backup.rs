@@ -89,6 +89,12 @@ impl FileRec {
         self.copy || self.kept_present == Some(true)
     }
 
+    /// A new file that the tool was seen to have made. One it only announced can be someone else's:
+    /// the person may have said no to the tool, and then made a file of that name themselves.
+    pub fn made(&self) -> bool {
+        !self.existed && matches!(self.after, Some(Now::File { .. }))
+    }
+
     /// What its versions take on the disk.
     pub fn kept_bytes(&self) -> u64 {
         (if self.copy { self.size } else { 0 }) + (if self.kept_present == Some(true) { self.kept_size } else { 0 })
@@ -727,7 +733,11 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     let path = pretty(p);
     let norm = id_of(&path); // as `key_of`
     let _mine = Copying::wait_for(g, key, &norm);
+    let present = std::fs::symlink_metadata(p).is_ok();
     let (there, used) = g.session(key, |s| {
+        // Listed as new, never seen to be made by the tool, and there is a file now: it may be the
+        // person's own, so it is saved like any other.
+        s.files.retain(|f| !present || f.norm != norm || f.restored.is_some() || f.existed || f.made());
         let there = s.files.iter().find(|f| f.norm == norm && f.restored.is_none()).map(|f| (f.existed && !f.copy, f.size));
         (there, s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>())
     })?;
@@ -1077,6 +1087,9 @@ fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(Strin
     let now = now_at(&f.path);
     if now == Now::Other {
         return Err("there is a link or a folder in its place now".into());
+    }
+    if !force && !f.existed && f.after.is_none() {
+        return Err("AgentWarden did not see the AI tool make this file, so it may be yours".into());
     }
     if !force && f.after.is_some_and(|after| after != now) {
         let last = if f.restored.is_some() { "it was put back" } else { "the AI tool changed it" };

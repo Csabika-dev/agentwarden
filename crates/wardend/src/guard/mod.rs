@@ -35,6 +35,7 @@ mod dialect;
 mod here;
 mod hook;
 mod lab;
+mod said;
 mod store;
 mod trial;
 #[cfg(test)]
