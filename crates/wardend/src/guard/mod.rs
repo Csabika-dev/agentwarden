@@ -32,6 +32,7 @@ mod deletes;
 mod dialect;
 mod hook;
 mod lab;
+mod said;
 mod store;
 #[cfg(test)]
 mod tests;

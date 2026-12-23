@@ -757,7 +757,7 @@ pub fn facts(g: &super::store::Guard, key: &str, data: &Path) -> Facts {
     let mut f = g
         .session(key, |s| Facts {
             started: chrono::DateTime::parse_from_rfc3339(&s.started).ok().map(SystemTime::from),
-            known: s.files.iter().map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
+            known: s.files.iter().filter(|f| f.existed || f.made()).map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
             gone: s.files.iter().filter(|f| f.restored.is_none() && f.after == Some(backup::Now::Missing)).count(),
             used: s.files.iter().filter(|f| f.copy).map(|f| f.size).sum(),
             ..Default::default()

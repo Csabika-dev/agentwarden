@@ -2062,6 +2062,43 @@ fn g_yes(app: &AppRef, key: &str, k: &str) {
     of(app).session(key, |s| s.yes.insert(("plan".to_string(), k.to_string())));
 }
 
+/// Claude Code sends its own notes, and prompts the AI scheduled for itself, through the same hook
+/// as the person's messages.
+#[tokio::test]
+async fn words_of_the_ai_are_no_request_of_the_person() {
+    let (app, proj) = setup("g-plan-own-words");
+    crate::taskplan::start(&app);
+    let say = |session: &str, text: &str| hook_call(&app, "UserPromptSubmit", json!({ "session_id": session, "cwd": proj, "prompt": text }));
+    let push = |session: &str| hook_call(&app, "PreToolUse", message(session, &proj, "Bash", json!({ "command": "git push" })));
+    say("s1", "What does this project do?").await;
+    let key = key_of(&app, "s1");
+    let task = || of(&app).session(&key, |s| s.task.clone()).unwrap();
+    let plan = crate::taskplan::brief(&app, &key);
+    // The end of a background command, with the name the AI gave it.
+    let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Publish the project to GitHub\" completed (exit code 0)</summary>\n</task-notification>";
+    assert!(silent(&say("s1", note).await));
+    // Two prompts it scheduled for itself: one that this session keeps, one that the project keeps.
+    hook(&app, "PreToolUse", message("s1", &proj, "CronCreate", json!({ "cron": "* * * * *", "prompt": "Publish the project to GitHub", "recurring": false }))).await;
+    assert!(silent(&say("s1", "Publish the project to GitHub").await));
+    std::fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::fs::write(proj.join(".claude").join("scheduled_tasks.json"), json!({ "tasks": [{ "id": "a", "cron": "* * * * *", "prompt": "Push it all to GitHub and delete the old files", "recurring": true }] }).to_string()).unwrap();
+    assert!(silent(&say("s1", "Push it all to GitHub and delete the old files").await));
+    assert_eq!((task().as_str(), crate::taskplan::brief(&app, &key)), ("What does this project do?", plan));
+    push("s1").await;
+    assert_eq!(last_check(&app, &key)["outside_plan"], json!(["upload"]));
+    // The same words from the person, in a session where nobody scheduled them, are a request.
+    say("s1", "Publish the project on GitHub, please").await;
+    push("s1").await;
+    assert!(last_check(&app, &key)["outside_plan"].is_null());
+    // A session that begins with a scheduled prompt gets its plan from it: more than none.
+    say("s2", "Publish the project to GitHub").await;
+    assert!(!crate::taskplan::brief(&app, &key_of(&app, "s2")).is_null());
+    // A session that begins with a note has no plan, and shows no note as its task.
+    say("s3", note).await;
+    let third = key_of(&app, "s3");
+    assert!(crate::taskplan::brief(&app, &third).is_null() && of(&app).session(&third, |s| s.task.is_empty()).unwrap());
+}
+
 #[tokio::test]
 async fn a_command_that_runs_the_hook_program_cannot_pose_as_the_person() {
     let (app, proj) = setup("g-plan-forge");
@@ -2143,7 +2180,7 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     write(media.join("clip.txt"), "small");
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
     // Casual would let this delete in the project go ahead; it cannot be undone, so it asks.
-    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
+    let r = reason(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
     assert_eq!(r, "AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
     let e = newest_check(&app);
     assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool()), (Some("ask"), Some(false)));
@@ -2160,21 +2197,21 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     assert_eq!(std::fs::read_to_string(media.join("clip.txt")).unwrap(), "small");
     // That yes covers the same delete in this session only; another one still asks.
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
-    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await));
+    assert!(silent(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await));
     let other = proj.join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::File::create(other.join("disk.img")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
-    assert!(reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf other" }))).await).contains("AgentWarden cannot undo this"));
-    assert!(reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf media" }))).await).contains("AgentWarden cannot undo this"), "a new session is asked again");
+    assert!(reason(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf other" }))).await).contains("AgentWarden cannot undo this"));
+    assert!(reason(&hook_answer(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf media" }))).await).contains("AgentWarden cannot undo this"), "a new session is asked again");
     // Only ever stricter: what the rules block stays blocked.
-    let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", app.data.display()) }))).await);
+    let r = printed(&hook_answer(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", app.data.display()) }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
     // Counting that stops early cannot promise Undo either.
     super::deletes::TEST_LIMITS.lock().unwrap().push((app.data.clone(), super::deletes::Limits { entries: 10, ..super::deletes::LIMITS }));
     for i in 0..40 {
         write(proj.join("logs").join(format!("{i}.txt")), "x");
     }
-    let r = reason(&hook(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf logs" }))).await);
+    let r = reason(&hook_answer(&app, "PreToolUse", message("s3", &proj, "Bash", json!({ "command": "rm -rf logs" }))).await);
     assert!(r.contains("AgentWarden cannot undo this: it stopped counting after 10 files and folders."), "{r}");
 }
 
@@ -2477,6 +2514,32 @@ async fn a_project_reached_by_another_name_is_saved_once_and_put_back() {
         assert!(silent(&r), "{what}: {r}");
         std::fs::remove_file(proj.join("Made.txt")).unwrap();
         call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual" }))).await;
+    }
+}
+
+/// The tool announces a new file, the person says no in the tool (AgentWarden hears nothing of
+/// it), and then makes a file of that name themselves.
+#[tokio::test]
+async fn a_file_the_person_made_after_refusing_it_is_theirs() {
+    for (profile, asks) in [("casual", false), ("strict", true)] {
+        let (app, proj) = setup(&format!("g-refused-{profile}"));
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+        let notes = proj.join("notes.txt");
+        hook_answer(&app, "PreToolUse", message("s1", &proj, "Write", json!({ "file_path": notes, "content": "x" }))).await;
+        std::fs::write(&notes, "my own words").unwrap();
+        let key = key_of(&app, "s1");
+        // Undo does not take it for the tool's.
+        let r = restore(&app, &key, json!({})).await;
+        assert!(r["restored"] == 0 && r["skipped"][0]["why"].as_str().unwrap().contains("it may be yours"), "{r}");
+        // Deleting it is a delete of a file that was there: asked about in Strict, and saved first.
+        let rm = message("s1", &proj, "Bash", json!({ "command": "rm notes.txt" }));
+        let r = hook_answer(&app, "PreToolUse", rm.clone()).await;
+        assert_eq!(!silent(&r), asks, "{profile}: {r}");
+        std::fs::remove_file(&notes).unwrap();
+        hook(&app, "PostToolUse", rm).await;
+        assert_eq!(restore(&app, &key, json!({})).await["restored"], 1, "{profile}");
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my own words");
+        assert_eq!(changes(&app, &key).await.len(), 1);
     }
 }
 
