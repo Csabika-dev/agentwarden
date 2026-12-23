@@ -60,6 +60,8 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
 - [Tests on Windows, Ubuntu and macOS](TESTING.md#what-ci-proves-and-what-not) with GitHub Actions. (Dec 21)
 - [A Windows download](features/tray-and-setup.md#the-download), so that Rust and a compiler are not needed. (Dec 22)
+- [Downloads for Linux and macOS](INSTALL.md#linux-and-macos), built on GitHub's machines. Each one is installed, updated and
+  removed there, without Rust, before it is published. (Dec 23)
 - The [video](https://youtu.be/Eo_7oKUtc90), made by [one command](DEMO_SCRIPT.md#make-the-whole-video-in-one-command). (Dec 22)
 - Version 0.2.1: Undo appears as soon as a delete has finished. (Dec 22 and 23)
 

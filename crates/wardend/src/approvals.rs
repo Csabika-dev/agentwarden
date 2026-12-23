@@ -19,6 +19,7 @@ use tokio::sync::{oneshot, watch};
 use warden_core::event::{Draft, Severity};
 use warden_core::policy::{exact_host_rule, Decision};
 
+use crate::asks::Written;
 use crate::state::{AppRef, Pending, Sandbox};
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
@@ -73,7 +74,7 @@ impl Drop for Guard<'_> {
 }
 
 enum Role {
-    Leader(String, oneshot::Receiver<bool>),
+    Leader(String, oneshot::Receiver<bool>, Written),
     Follower(watch::Receiver<Option<bool>>),
     Refused(usize),
 }
@@ -103,13 +104,13 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
                     Role::Refused(n)
                 } else {
                     let (tx, rx) = oneshot::channel();
-                    let id = warden_core::short_id();
+                    let (id, written) = (warden_core::short_id(), Written::default());
                     g.insert(
                         id.clone(),
-                        Pending { id: id.clone(), sandbox_id: sandbox_id.into(), host: host_lc.clone(), port, created: warden_core::now_rfc3339(), created_at: Instant::now(), tx: Some(tx) },
+                        Pending { id: id.clone(), sandbox_id: sandbox_id.into(), host: host_lc.clone(), port, created: warden_core::now_rfc3339(), created_at: Instant::now(), written: written.clone(), tx: Some(tx) },
                     );
                     shared().lock().unwrap().insert(id.clone(), watch::channel(None).0);
-                    Role::Leader(id, rx)
+                    Role::Leader(id, rx, written)
                 }
             }
         }
@@ -150,9 +151,10 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
                 Err("denied by user (or approval timed out / sandbox disconnected)".into())
             }
         }
-        Role::Leader(id, rx) => {
+        Role::Leader(id, rx, written) => {
             let _guard = Guard { app, id: id.clone() };
             app.record(requested);
+            written.done();
             let sb = app.sandbox(sandbox_id);
             let mut conn = sb.as_ref().map(|s| s.connected.subscribe());
             let disconnected = async {
@@ -217,6 +219,7 @@ pub fn list(app: &AppRef) -> Vec<Value> {
 /// accepted once. Returns false if no such pending approval.
 pub fn decide(app: &AppRef, id: &str, allow: bool, remember: bool) -> bool {
     let Some(p) = app.approvals.lock().unwrap().remove(id) else { return false };
+    p.written.wait();
     let Pending { sandbox_id: sid, host, port, tx, .. } = p;
     let sb = app.sandbox(&sid);
     // A late click must never reopen a door the user (or the analyzer) closed.
@@ -275,6 +278,7 @@ fn settle_by_policy(app: &AppRef, sb: &Sandbox) {
         ids.into_iter().filter_map(|(id, a)| g.remove(&id).map(|p| (p, a))).collect()
     };
     for (mut p, allow) in settled {
+        p.written.wait();
         app.record(
             Draft::new("approval", "approval.decided", "daemon").sandbox(&p.sandbox_id).resource(format!("{}:{}", p.host, p.port)).result(if allow { "ok" } else { "denied" })
                 .details(json!({ "allow": allow, "reason": "answered by a remembered rule" })),
@@ -296,6 +300,7 @@ pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
     };
     let n = gone.len();
     for mut p in gone {
+        p.written.wait();
         app.record(
             Draft::new("approval", "approval.decided", "daemon").sandbox(&p.sandbox_id).resource(format!("{}:{}", p.host, p.port)).result("denied").severity(Severity::Low)
                 .details(json!({ "allow": false, "reason": reason })),

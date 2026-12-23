@@ -13,7 +13,7 @@
 //!   (for example adding a per-tool rule); this module stores nothing itself.
 #![allow(dead_code)] // the feature modules (agents, mcp, setup) are the callers
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -52,6 +52,23 @@ pub struct Answer {
     pub by_user: bool,
 }
 
+/// Whether a question stands in the activity record yet. It can be seen, and so answered, a moment
+/// before that. The answer waits here, so the record always has the question before its answer.
+#[derive(Clone, Default)]
+pub struct Written(Arc<(Mutex<bool>, Condvar)>);
+
+impl Written {
+    pub fn done(&self) {
+        *self.0 .0.lock().unwrap() = true;
+        self.0 .1.notify_all();
+    }
+
+    /// Not for ever: a record that cannot be written must not hold an answer back.
+    pub fn wait(&self) {
+        let _ = self.0 .1.wait_timeout_while(self.0 .0.lock().unwrap(), Duration::from_secs(3), |done| !*done);
+    }
+}
+
 struct Pending {
     spec: AskSpec,
     /// [Guard mode] The opinions the question carries, `{source, key}` (see `ask_advised`).
@@ -60,6 +77,7 @@ struct Pending {
     scope: Option<&'static str>,
     created: String,
     created_at: Instant,
+    written: Written,
     tx: Option<oneshot::Sender<(bool, bool)>>,
 }
 
@@ -141,6 +159,7 @@ pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, Strin
     }
     let id = format!("ask-{}", warden_core::short_id());
     let (tx, rx) = oneshot::channel();
+    let written = Written::default();
     {
         let mut g = store().lock().unwrap();
         let open = g.values().filter(|p| p.spec.sandbox_id == spec.sandbox_id).count();
@@ -150,11 +169,12 @@ pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, Strin
                 .details(json!({ "kind": spec.kind, "pending": open, "limit": MAX_PENDING_PER_SANDBOX, "message": "too many requests are waiting for approval; this one was denied" })));
             return Answer { allow: false, remember: false, by_user: false };
         }
-        g.insert(id.clone(), Pending { spec: spec.clone(), advice, scope, created: warden_core::now_rfc3339(), created_at: Instant::now(), tx: Some(tx) });
+        g.insert(id.clone(), Pending { spec: spec.clone(), advice, scope, created: warden_core::now_rfc3339(), created_at: Instant::now(), written: written.clone(), tx: Some(tx) });
     }
     let mut guard = PendingGuard { app, id: id.clone(), spec: &spec, armed: true };
     app.record(Draft::new("approval", "approval.requested", "daemon").sandbox(&spec.sandbox_id).resource(spec.resource.clone()).result("pending").severity(Severity::Medium)
         .details(json!({ "id": id, "kind": spec.kind, "title": spec.title, "detail": clip(&spec.detail, 2000) })));
+    written.done();
     let res = tokio::time::timeout(spec.timeout, rx).await;
     guard.armed = false;
     let removed = store().lock().unwrap().remove(&id);
@@ -188,6 +208,7 @@ pub fn list() -> Vec<Value> {
 /// Answers an open ask. False if there is no such ask (expired or already answered).
 pub fn decide(app: &AppRef, id: &str, allow: bool, remember: bool) -> bool {
     let Some(mut p) = store().lock().unwrap().remove(id) else { return false };
+    p.written.wait();
     // An answer that arrives after the sandbox was revoked or stopped allows nothing and
     // saves no rule (the same rule as network approvals).
     let closed = if crate::testlab::is_lab(&p.spec.sandbox_id) { None } else { closed_reason(app, &p.spec.sandbox_id) };
@@ -212,6 +233,7 @@ pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
     };
     let n = gone.len();
     for (id, mut p) in gone {
+        p.written.wait();
         app.record(Draft::new("approval", "approval.decided", "daemon").sandbox(sandbox_id).resource(p.spec.resource.clone()).result("denied").severity(Severity::Low)
             .details(json!({ "id": id, "kind": p.spec.kind, "allow": false, "reason": reason })));
         if let Some(tx) = p.tx.take() {
@@ -273,6 +295,41 @@ mod tests {
         assert_eq!((&open_for("askadv2")[0]["advice"], &open_for("askadv2")[0]["scope"]), (&json!([]), &Value::Null));
         assert!(decide(&app, &id, false, false));
         t.await.unwrap();
+    }
+
+    /// A question can be seen, and answered, a moment before it stands in the record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_record_has_a_question_before_its_answer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let app = testutil::app("asks-order");
+        testutil::sandbox(&app, "askorder1", Default::default());
+        let over = Arc::new(AtomicBool::new(false));
+        // Says yes to everything the moment it can be seen, in both lists.
+        let (a2, o2) = (app.clone(), over.clone());
+        let fast = std::thread::spawn(move || {
+            while !o2.load(Ordering::Relaxed) {
+                for a in open_for("askorder1") {
+                    decide(&a2, a["id"].as_str().unwrap(), true, false);
+                }
+                for a in crate::approvals::list(&a2) {
+                    crate::approvals::decide(&a2, a["id"].as_str().unwrap(), true, false);
+                }
+            }
+        });
+        for n in 0..100 {
+            assert!(ask(&app, spec("askorder1")).await.allow);
+            let site = format!("n{n}.example");
+            let asked = Draft::new("approval", "approval.requested", "proxy").sandbox("askorder1").resource(format!("{site}:443"));
+            assert_eq!(crate::approvals::ask(&app, "askorder1", &site, 443, asked).await, Ok(()));
+        }
+        over.store(true, Ordering::Relaxed);
+        fast.join().unwrap();
+        let mut all = app.audit.query(&warden_core::audit::Filter { sandbox: Some("askorder1".into()), category: Some("approval".into()), limit: Some(1000), ..Default::default() });
+        all.sort_by_key(|e| e.seq);
+        assert_eq!(all.len(), 400);
+        for pair in all.chunks(2) {
+            assert_eq!([&*pair[0].action, &*pair[1].action], ["approval.requested", "approval.decided"], "record {}", pair[0].seq);
+        }
     }
 
     #[tokio::test]

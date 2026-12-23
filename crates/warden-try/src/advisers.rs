@@ -2,16 +2,21 @@
 //! them (`crates/wardend/src/main.rs`): what a delete hits, lockdown, files that run later,
 //! where code is sent, and the plan of the task. The parts that need a longer history of a
 //! real computer (what is usual, what was seen before) have nothing to say here.
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::Severity;
 use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category, Finding, Rule};
+use warden_core::packages::{known, Named, Registry};
 use warden_core::publish::{self, Changes, Concern, Known, Unchecked};
 use warden_core::runlater;
+use warden_core::taskplan::asked::{self, Asked, Judged};
+use warden_core::taskplan::installs::{self, Install};
 use warden_core::taskplan::{self, TaskPlan, EDITS};
 
 use crate::check::{self, Ask};
-use crate::disk::{full, inside, norm, Found};
+use crate::disk::{full, inside, norm, Disk, Found, Kind};
 
 /// One opinion.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,9 +32,9 @@ pub struct Advice {
 
 /// Asks every adviser. Questions the person already said yes to are left out; the strictest
 /// opinion comes first.
-pub fn ask_all(ask: &Ask, a: &Action, fixed: &Assessment, found: Option<&Found>, sent: &mut Sent) -> Vec<Advice> {
+pub fn ask_all(ask: &Ask, a: &Action, fixed: &Assessment, found: Option<&Found>, sent: &mut Sent, disk: &Disk) -> Vec<Advice> {
     let quiet = |x: &Advice| ask.session.yes.iter().any(|(s, k)| s == x.source && *k == x.key);
-    let all = [deletes(found), lockdown(ask, a, fixed), runs_later(ask, a, fixed), publishes(ask, a, fixed, sent), plan(ask, a, fixed)];
+    let all = [deletes(found), lockdown(ask, a, fixed), runs_later(ask, a, fixed), publishes(ask, a, fixed, sent), plan(ask, a, fixed, disk)];
     let mut advice: Vec<Advice> = all.into_iter().flatten().filter(|x| x.floor == Rule::Block || !quiet(x)).collect();
     advice.sort_by_key(|x| std::cmp::Reverse(x.floor));
     advice
@@ -240,17 +245,58 @@ pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
     reason.split_once(". ").filter(|_| named).map_or(reason, |(_, rest)| rest)
 }
 
-/// Without the two exceptions of the service (a tool the project has already, a few single files
-/// that are saved first): they need a real disk, and no story does either after a request.
-fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
+/// What of an action's installs is not usual work on the project (`taskplan/usual.rs`).
+fn news<'a>(ask: &Ask, disk: &Disk, a: &Action, findings: &'a [Finding], writes: bool) -> Option<Asked<'a>> {
+    let judged = findings.iter().filter(|f| f.category == Category::Install).map(|f| (f, judge(ask, disk, a, f, writes).unwrap_or(Judged::Other)));
+    let said = ask.session.yes.iter().filter(|(s, _)| s == "plan").flat_map(|(_, k)| parts(k)).map(str::to_string).collect();
+    asked::asked(judged, &said, |_| format!("cmd:{}", &warden_core::chain::fingerprint(&[&core::target_of(a), &ask.session.cwd])[..16]))
+}
+
+/// As far as the list of files tells: once the session changed a list, a lock file or a setting,
+/// every install is a question. None: nothing is certain enough.
+fn judge(ask: &Ask, disk: &Disk, a: &Action, f: &Finding, writes: bool) -> Option<Judged> {
+    let ActionKind::Shell { command } = &a.kind else { return None };
+    let at = installs::places(&a.tool, command, Path::new(&ask.session.cwd)).filter(|_| !ask.session.tainted && !ask.strict() && f.severity == Severity::Low)?;
+    let project = norm(&ask.session.cwd);
+    let mine = |p: &Path| inside(&norm(&p.to_string_lossy()), &project);
+    let decides = |p: &str| installs::decides(p.rsplit('/').next().unwrap_or(p), false);
+    let changed = disk.under(&project).any(|(p, k)| decides(p) && matches!(k, Kind::File { time, .. } if time >= ask.session.started))
+        || core::announced_changes(a, &ask.config, &ask.context()).iter().any(|c| decides(&norm(&c.path.to_string_lossy())));
+    let steps: Vec<_> = at.steps.iter().filter(|s| s.target == f.target).collect();
+    if steps.is_empty() || !at.dirs.iter().chain(&at.runs).all(|d| mine(d)) {
+        return None;
+    }
+    let mut new: Vec<Named> = vec![];
+    for s in steps {
+        let there = |name: &str| disk.get(&s.dir.join(name).to_string_lossy()).is_some();
+        match &s.what {
+            Install::Tool(t) if there(&format!("node_modules/.bin/{t}")) && (writes || s.looks) => {}
+            Install::Tool(t) if writes && s.first && !changed => new.push(Named { registry: Registry::Npm, name: t.clone() }),
+            Install::Package(t) if writes && s.first && !changed && !known(Registry::Npm, t) => new.push(Named { registry: Registry::Npm, name: t.clone() }),
+            Install::Fetch(x) if writes && s.first && !changed && s.works_in().is_some_and(|d| mine(&d)) && (!x.names.is_empty() || x.locks.iter().any(|l| there(l))) => {
+                new.extend(x.names.iter().map(|n| Named { registry: x.registry, name: n.clone() }));
+            }
+            _ => return None,
+        }
+    }
+    new.retain(|n| !known(n.registry, &n.name));
+    Some(if new.is_empty() { Judged::Usual } else { Judged::Unknown(new) })
+}
+
+/// Without one exception of the service (a few single files that are saved first): no story does
+/// that after a request.
+fn plan(ask: &Ask, a: &Action, fixed: &Assessment, disk: &Disk) -> Option<Advice> {
     let plan = ask.session.plan.as_ref().filter(|_| fixed.rule != Rule::Block)?;
     // What lies outside the plan. Categories no plan can hold are the fixed rules' to
     // decide: the plan only asks about them where the rules would let them pass quietly.
     let mut outside: Vec<&Finding> = vec![];
+    // Installs that are no usual work on the project: all of them are one question.
+    let news = if plan.allows(Category::Install) { None } else { news(ask, disk, a, &fixed.findings, plan.writes()) };
     for f in &fixed.findings {
         let c = f.category;
         let known = matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c);
-        if !known && (taskplan::plannable(c) || fixed.rule == Rule::Allow) {
+        let usual = c == Category::Install && !news.as_ref().is_some_and(|n| std::ptr::eq(n.finding, f));
+        if !known && !usual && (taskplan::plannable(c) || fixed.rule == Rule::Allow) {
             outside.push(f);
         }
     }
@@ -266,7 +312,13 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     if outside.is_empty() && !edits {
         return None;
     }
-    let mut key_parts: Vec<String> = outside.iter().map(|f| id_of(f.category)).collect();
+    let mut key_parts: Vec<String> = vec![];
+    for f in &outside {
+        match &news {
+            Some(n) if f.category == Category::Install => key_parts.extend(n.parts.iter().cloned()),
+            _ => key_parts.push(id_of(f.category)),
+        }
+    }
     if edits {
         key_parts.push(EDITS.into());
     }
@@ -282,33 +334,44 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
             None => {}
         }
     }
-    let mut named: Vec<&str> = in_plans.iter().map(|c| words_of(*c)).collect();
+    // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
+    // the fixed rules ask about this install themselves, the question says so already.)
+    let unknown = news.as_ref().filter(|n| refuse || core::rule_of_finding(&ask.config, n.finding) == Rule::Allow).map_or("", |n| n.unknown.as_str());
+    let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
     if edits {
         named.push("changing files in this project");
     }
-    if named.is_empty() {
+    reason.push_str(if refuse { unknown.split(" Check the name").next().unwrap_or_default() } else { unknown });
+    if named.is_empty() && unknown.is_empty() {
         reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
-    } else {
+    } else if !named.is_empty() {
+        reason.push_str(if unknown.is_empty() { "" } else { " " });
         reason.push_str(&plan.not_asked_for(&named));
     }
     if refuse {
         // The words to say are ones the planner adds to this task's plan.
         let need = in_plans.first().and_then(|c| taskplan::need_of(*c)).unwrap_or(EDITS);
         reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", taskplan::ask_for(need)));
-    } else {
-        reason.push_str(" If you say yes, it is allowed for the rest of this task.");
+    } else if fixed.rule == Rule::Allow {
+        // (What the fixed rules ask about they ask about every time.)
+        let covers = match &news {
+            Some(n) if key_parts == n.parts => n.covers,
+            Some(_) => "all of it is allowed for the rest of this task",
+            None => "it is allowed for the rest of this task",
+        };
+        reason.push_str(&format!(" If you say yes, {covers}."));
     }
     Some(Advice { source: "plan", floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")) })
 }
 
-/// What a plan question's key covers: "plan:delete+upload" -> ["delete", "upload"].
+/// What a plan question's key covers: "plan:delete+npm:left-pad" -> ["delete", "npm:left-pad"].
 fn parts(key: &str) -> impl Iterator<Item = &str> {
     key.strip_prefix("plan:").unwrap_or_default().split('+').filter(|x| !x.is_empty())
 }
 
 /// What a check found outside the plan, for its record.
 pub fn outside_plan(advice: &[Advice]) -> Vec<String> {
-    advice.iter().filter(|a| a.source == "plan").flat_map(|a| parts(&a.key)).map(str::to_string).collect()
+    asked::kinds(advice.iter().filter(|a| a.source == "plan").flat_map(|a| parts(&a.key)))
 }
 
 /// The person said yes to a question that carried these pairs: every plan question among

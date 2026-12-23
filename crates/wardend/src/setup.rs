@@ -396,7 +396,7 @@ const BROAD_DOMAINS: &[&str] = &[
 /// sandboxes made in Advanced settings.
 const MESSAGE_DROP_DOMAINS: &[&str] = &[
     "telegram.org", "telegram.me", "t.me", "discord.com", "discordapp.com", "discord.gg", "discordapp.net",
-    "devtunnels.ms", "loca.lt", "localtunnel.me", "localxpose.io", "loclx.io", "pagekite.me", "tunnelmole.net", "pinggy.io", "pinggy.link",
+    "devtunnels.ms", "localxpose.io", "loclx.io", "pagekite.me", "tunnelmole.net", "pinggy.io", "pinggy.link",
     "bore.pub", "playit.gg", "zrok.io", "ngrok.dev", "ngrok-free.dev",
 ];
 
