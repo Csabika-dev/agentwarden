@@ -5,7 +5,7 @@ name: End to end on macOS
 
 on:
   push:
-    branches: [main, unix-tests]
+    branches: [main, release-candidate]
   pull_request:
   workflow_dispatch:
 
