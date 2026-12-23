@@ -12,8 +12,9 @@
 // own handle. Nothing reaches the internet: the AI models are the stand-ins in this folder.
 //
 // Tests marked "claude" run the real Claude Code (CLAUDE_EXE, or .local\bin\claude.exe) with such a
-// stand-in. Without it they are skipped, and the table says so. guard-e2e needs a debug build of
-// warden-guard.exe (a release build ignores the test variables it uses).
+// stand-in. Without it they are skipped, and the table says so. Two tests depend on the build, so
+// a complete run takes two: guard needs a debug build of warden-guard.exe (a release build ignores
+// the test variables it uses), record-load a release build (its limits are for real speed).
 //
 // Not in here, because they need finished packages: package-check, upgrade-check, update-e2e.
 // Exit code 0 = everything that ran has passed.
@@ -100,7 +101,7 @@ const TESTS = [
     await t.service(['--no-analyzer']);
     return t.run('e2e-agents.mjs', ['cli', '--port', t.port, '--data', t.data, '--project', t.project]);
   } },
-  { name: 'record-load', minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
+  { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },
   { name: 'decoy-card', minutes: 0, run: t => t.run('ui-decoy-check.mjs', []) },
   { name: 'setup-decoys', minutes: 0, run: t => t.run('setup-decoy-check.mjs', []) },
@@ -204,7 +205,7 @@ const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((lo
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
 const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
-  : t.debug && !debugBuild() ? 'needs a debug build of warden-guard.exe' : '');
+  : t.debug && !debugBuild() ? 'needs a debug build of warden-guard.exe' : t.release && debugBuild() ? 'needs a release build' : '');
 async function one(t, index) {
   const reason = why(t);
   if (reason) { results.set(t.name, { skipped: reason }); return; }

@@ -8,7 +8,7 @@ This page covers two parts of AgentWarden that a sandbox talks to:
   guard) uses to ask AgentWarden "may I?".
 
 Other parts of the gateway (the key vault, the model list, beta and server-tool refusals, secret
-redaction) are described in [agents.md](agents.md) and the [README](../../README.md).
+redaction) are described in [agents.md](agents.md) and [SANDBOX.md](../SANDBOX.md).
 
 ## What it does
 
