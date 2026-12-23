@@ -21,8 +21,8 @@ What is new in each version, in plain words. The full list of commits is on
   itself. Both could widen what a task was allowed to do. Now only your own words can.
 - **A file you made yourself could be taken for the AI's.** You refuse a new file, then make one of that name yourself: a
   later delete of it was not asked about, and it was not saved first. Now it is.
-- **The spending limit of a sandbox could be passed.** Text that called itself an image was hardly counted, so a program
-  in a sandbox could spend far more than its limit. Now only real pictures count as pictures.
+- **The spending limit of a sandbox could be passed.** Text that called itself an image was hardly counted. In a test with
+  a limit of $1, 20 such requests went through that would have cost $73. Now none does: only real pictures count as pictures.
 - **AgentWarden could be ended by a few unusual commands**, for example with `.Kill()` on its process. Now every way we
   know is blocked, for the programs, the service and the entry that starts it.
 - **A command nested very deeply could end the program that answers.** The step was then not checked. Now such a command
@@ -38,6 +38,7 @@ What is new in each version, in plain words. The full list of commits is on
   [how to install](docs/INSTALL.md#linux-and-macos).
 - **Fake package names.** AgentWarden knows thousands of well-known packages from npm, PyPI and crates.io. Installing one
   is quiet. A name that only looks like one (`reqeusts`) is always asked about, and the question says what it looks like.
+  So is a package from another place than the registry, such as an address or somebody's GitHub page.
 - **Site names on the Connections page:** on Windows a connection shows its site first (`github.com`), with the address
   and the program beside it. AgentWarden asks Windows only about sites it already knows and never reads which ones you
   visited.
@@ -61,8 +62,8 @@ What is new in each version, in plain words. The full list of commits is on
 - **The Casual level asks before a delete outside the project,** and before every delete that cannot be undone.
 - **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
-  was up to four times too high), and a PDF as the provider counts it. A long conversation is no longer refused while its
-  budget still has room for the next answer.
+  was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
+  before, it was one. A long conversation that Claude sums up for itself is no longer refused halfway.
 - **One key is one line in the record.** An AI program sends its whole conversation again with every request; a removed
   key was recorded each time and lowered the sandbox's trust score each time.
 - **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
