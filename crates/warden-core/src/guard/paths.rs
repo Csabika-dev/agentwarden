@@ -760,8 +760,8 @@ impl Places {
         self.own(p) && (format!("{p}/").contains("/secrets/") || p.ends_with(".token"))
     }
 
-    /// A log of AgentWarden's, which lies beside its keys: earlier versions wrote the link that
-    /// signs in to the dashboard into it.
+    /// A log of AgentWarden's, which lies beside its keys. The link that signs in to the dashboard
+    /// is in it on Windows, and wherever an earlier version ran.
     pub fn own_log(&self, p: &str) -> bool {
         let folder = parent(p).trim_end_matches("/**");
         OWN_LOGS.iter().any(|l| glob(file_name(p), l)) && self.own.iter().any(|o| file_name(o) == "secrets" && parent(o) == folder)

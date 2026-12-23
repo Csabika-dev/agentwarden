@@ -85,9 +85,13 @@ pub(super) async fn rules(app: &AppRef, g: &Guard, cwd: Option<&Path>) -> GuardC
         return cfg;
     }
     let home = super::home_of(app);
-    let full = |p: &String| match p.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home.join(rest.trim_start_matches(['/', '\\'])),
-        _ => cwd.map_or_else(|| PathBuf::from(p), |dir| dir.join(p)),
+    // As the rules read an entry.
+    let full = |p: &String| {
+        let p = p.trim_matches('\'');
+        match p.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home.join(rest.trim_start_matches(['/', '\\'])),
+            _ => cwd.map_or_else(|| PathBuf::from(p), |dir| dir.join(p)),
+        }
     };
     let given: Vec<PathBuf> = cfg.protected_paths.iter().map(full).filter(|p| p.is_absolute()).collect();
     let looks: Vec<_> = given.iter().map(|p| g.names.look(p)).collect();
