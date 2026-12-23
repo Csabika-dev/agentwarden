@@ -14,7 +14,8 @@ export const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\mse
  */
 export async function launch({ debugPort, profile, width, height, scale = 1, edge = EDGE }) {
   if (!edge) throw new Error('Microsoft Edge was not found');
-  const proc = spawn(edge, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
+  // The scale is given twice: the one set below counts for single pictures, recorded frames have this one.
+  const proc = spawn(edge, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `--force-device-scale-factor=${scale}`,
     `--window-size=${Math.round(width * scale)},${Math.round(height * scale)}`, '--hide-scrollbars', '--mute-audio', '--no-first-run',
     '--disable-extensions', '--disable-sync', '--no-default-browser-check', '--disable-features=Translate,msEdgeShopping', 'about:blank'],
   { stdio: 'ignore', windowsHide: true });
