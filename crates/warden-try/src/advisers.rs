@@ -234,6 +234,15 @@ fn words_of(c: Category) -> &'static str {
     taskplan::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
 }
 
+/// A plan's reason without the sentence that only names a push ("Claude Code wants to …", for
+/// the question's title), for when the publish rules name it better.
+pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
+    let named = reason.strip_prefix(tool).is_some_and(|r| r.starts_with(" wants to "));
+    reason.split_once(". ").filter(|_| named).map_or(reason, |(_, rest)| rest)
+}
+
+/// Without the two exceptions of the service (a tool the project has already, a few single files
+/// that are saved first): they need a real disk, and no story does either after a request.
 fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     let plan = ask.session.plan.as_ref().filter(|_| fixed.rule != Rule::Block)?;
     // What lies outside the plan. Categories no plan can hold are the fixed rules' to
@@ -268,6 +277,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     if fixed.rule == Rule::Allow {
         // The fixed rules have nothing to say, so the question has to say what this is.
         match outside.first() {
+            Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", core::tool_name(&a.app), f.what)),
             Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
             Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
             None => {}
@@ -288,7 +298,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let need = in_plans.first().and_then(|c| taskplan::need_of(*c)).unwrap_or(EDITS);
         reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", taskplan::ask_for(need)));
     } else {
-        reason.push_str(" A yes allows it for the rest of this task.");
+        reason.push_str(" If you say yes, it is allowed for the rest of this task.");
     }
     Some(Advice { source: "plan", floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")) })
 }

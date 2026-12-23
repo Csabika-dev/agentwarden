@@ -335,9 +335,15 @@ function openTerminal(cwd) {
   t.onData(d => screen.write(d));
   g.done = new Promise(r => t.onExit(({ exitCode }) => { g.code = exitCode; r(exitCode); }));
   g.key = s => { if (g.code === null) t.write(s); };
-  /** Types like a person: pasted text would be treated differently. */
-  g.type = async s => { for (const c of s) { g.key(c); await sleep(8); } await sleep(600); g.key('\r'); };
-  g.until = async (what, ms = 15000) => {
+  /** Types like a person: pasted text would be treated differently. Enter comes once the text stands there. */
+  g.type = async s => {
+    for (const c of s) { g.key(c); await sleep(8); }
+    await g.until(() => screen.text().includes(s), 5000);
+    await sleep(600);
+    g.key('\r');
+  };
+  /** Long, because each step starts PowerShell several times: on a busy PC that takes its time. */
+  g.until = async (what, ms = 60000) => {
     for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) {
       if (typeof what === 'function' ? await what() : what.test(screen.text())) return true;
       if (g.code !== null) return false;
@@ -349,7 +355,7 @@ function openTerminal(cwd) {
   g.hooks = async what => {
     for (let i = 0; i < 3; i++) {
       await g.type('/hooks');
-      if (await g.until(what, 6000)) return true;
+      if (await g.until(what, 10000)) return true;
       g.key('\x1b');
       await sleep(800);
       for (let j = 0; j < 8; j++) { g.key('\x7f'); await sleep(20); } // and what was half typed is taken out
@@ -485,10 +491,10 @@ async function terminal() {
   const made = path.join(second, 'made.txt'), checked = async what => (await guardEvents()).some(e => e.action === 'guard.check' && e.summary.includes(what));
   const g = openTerminal(second);
   if (!g) return;
-  check(await g.until(/Do you trust the files in this folder\?/, 20000), 'Gemini CLI asks whether the person trusts the folder', g.tail());
+  check(await g.until(/Do you trust the files in this folder\?/), 'Gemini CLI asks whether the person trusts the folder', g.tail());
   await sleep(500);
   g.key('\r'); // the first answer: "Trust folder"
-  check(await g.until(/Type your message/, 20000), 'after "Trust folder" it starts again', g.tail());
+  check(await g.until(/Type your message/), 'after "Trust folder" it starts again', g.tail());
   await sleep(3000); // it takes commands only a moment after it shows the prompt
   check(await g.hooks(/agentwarden-pre[^\n]*enabled[\s\S]*agentwarden-post[^\n]*enabled/), '/hooks lists both checks as enabled', g.tail());
   g.key('\x1b');
@@ -507,7 +513,7 @@ async function terminal() {
   check(/AgentWarden blocked[^[]*\[agentwarden-pre\]/.test(g.text()), "and Gemini CLI's window tells the person so (not only the model)", g.tail());
   await sleep(1000);
   await g.type('/quit');
-  await Promise.race([g.done, sleep(8000)]);
+  await Promise.race([g.done, sleep(30000)]);
   check(g.code === 0, '/quit ends it as usual', g.code);
   await g.close();
 }
@@ -518,18 +524,18 @@ async function dontTrust() {
   fs.mkdirSync(third, { recursive: true });
   const g = openTerminal(third);
   if (!g) return;
-  await g.until(/Do you trust the files in this folder\?/, 20000);
+  await g.until(/Do you trust the files in this folder\?/);
   await sleep(500);
   g.key('3'); // "Don't trust"
   await sleep(300);
   if (/Do you trust the files/.test(g.text())) g.key('\r');
-  check(await g.until(/Type your message/, 20000), 'after "Don\'t trust" Gemini CLI works on', g.tail());
+  check(await g.until(/Type your message/), 'after "Don\'t trust" Gemini CLI works on', g.tail());
   await sleep(3000);
   check(await g.hooks(/No hooks configured/), 'without any of the checks: AgentWarden sees nothing of what it does there', g.tail());
   g.key('\x1b');
   await sleep(500);
   await g.type('/quit');
-  await Promise.race([g.done, sleep(8000)]);
+  await Promise.race([g.done, sleep(30000)]);
   await g.close();
 }
 

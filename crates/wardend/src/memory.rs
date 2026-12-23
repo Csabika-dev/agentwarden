@@ -61,7 +61,7 @@ const IDLE: Duration = Duration::from_secs(2);
 const SAVE_RETRY: Duration = Duration::from_secs(30);
 const GIT_CONFIG_BYTES: u64 = 64 * 1024;
 /// What a session that starts in a remembered project is asked about: the same list as for
-/// a session that read a prompt injection (EVENT-BRIEF, Guard core 6).
+/// a session that read a prompt injection (docs/features/guard.md).
 const RISKY: [Category; 6] = [Category::Secrets, Category::Delete, Category::System, Category::Upload, Category::RunDownload, Category::UnknownSite];
 
 /// What a session met. Guard core reads it to start the session tainted and to show why.

@@ -222,9 +222,9 @@ alert watcher could change here.
 |---|---|---|
 | "Not watching connections outside sandboxes right now" | The last look failed, or the watcher has not come back from one (the reason is given). Sandboxes are not affected. | `GET /api/network/status`: `last_error`, `last_look_age_s`. If it stays, restart AgentWarden. |
 | "Part of this computer's list of connections could not be read" | One of the two tables (IPv4 or IPv6) failed. Connections of that kind are not seen. | Same route, `problems`. |
-| "Guard mode's settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started (it kept it as `guard.json.bad`), so the standard settings apply. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
+| "The protection settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started (it kept it as `guard.json.bad`), so the standard settings apply. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
 | "This list could not be saved" | Disk full, folder read-only, or another program holds the file. The page still works. | Free space; the next save clears the notice. |
-| "… flagged connections are listed below but not yet in the audit log" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
+| "… flagged connections are listed below but not yet in the activity record" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
 | `questions.odd_address` grows quickly | A harmless way of writing an address is being read as a trick. | Report the command; meanwhile a yes covers that spelling for the session. |
 
 ## What Windows shows an ordinary user

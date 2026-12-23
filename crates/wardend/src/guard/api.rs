@@ -46,7 +46,7 @@ async fn put_config(State(app): State<AppRef>, Json(b): Json<Value>) -> R {
     let mut merged = serde_json::to_value(g.config()).unwrap_or_default();
     for (k, v) in new {
         if merged.get(k).is_none() {
-            return Err(fail(StatusCode::BAD_REQUEST, format!("\"{}\" is not a Guard mode setting.", super::store::clip(k, 40))));
+            return Err(fail(StatusCode::BAD_REQUEST, format!("\"{}\" is not a protection setting.", super::store::clip(k, 40))));
         }
         merged[k] = v.clone();
     }
@@ -57,7 +57,7 @@ async fn put_config(State(app): State<AppRef>, Json(b): Json<Value>) -> R {
 
 async fn pause(State(app): State<AppRef>, Json(b): Json<Value>) -> R {
     let minutes = b.get("minutes").and_then(Value::as_u64).filter(|m| PAUSE_CHOICES.contains(m));
-    let Some(minutes) = minutes else { return Err(fail(StatusCode::BAD_REQUEST, "Guard mode can be paused for 15 minutes, 1 hour or 8 hours.")) };
+    let Some(minutes) = minutes else { return Err(fail(StatusCode::BAD_REQUEST, "Protection can be paused for 15 minutes, 1 hour or 8 hours.")) };
     let tool = match b.get("tool").filter(|t| !t.is_null()) {
         None => None,
         Some(t) => match t.as_str().filter(|id| super::dialect(id).is_some()) {
