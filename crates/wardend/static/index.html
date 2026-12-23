@@ -24,6 +24,7 @@
   --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --shadow: 0 10px 30px rgba(0,0,0,.4);
   --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
+  --line: 92ch; /* how long a line of text gets at most: a good 100 letters */
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -113,7 +114,7 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .approval { display: flex; align-items: flex-start; gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
 .approval + .approval { border-top: 1px solid var(--border-strong); }
 .approval > svg.i { color: var(--warn); width: 20px; height: 20px; margin-top: 1px; }
-.approval .what { flex: 1 1 360px; min-width: 0; max-width: 92ch; }
+.approval .what { flex: 1 1 360px; min-width: 0; max-width: var(--line); }
 .approval .what strong { font-weight: 600; overflow-wrap: anywhere; }
 .approval .ask-title { font-size: 15px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
 .approval .ask-why { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -171,7 +172,7 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .page h1 { font-size: 20px; line-height: 28px; }
 .page p, .page li, .page .hint { overflow-wrap: anywhere; }
 /* Text keeps a readable width. A list with a class of its own is a list of rows and fills its card. */
-.page p, .page .hint, .page ul:not([class]) > li, .page ul.plain > li { max-width: 92ch; }
+.page p, .page .hint, .page ul:not([class]) > li, .page ul.plain > li { max-width: var(--line); }
 .page .page-lead { margin: -10px 0 0; color: var(--muted); }
 .page .toolbar { margin-bottom: -4px; }
 /* Settings: a group is a title, one line that says what it is for, and its cards. */
@@ -228,6 +229,13 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .callout.warn { border-left-color: var(--warn); }
 .callout.bad { border-left-color: var(--danger); }
 .callout.plain { border-left-color: var(--border-strong); }
+/* A wide screen has room for lines nobody can follow back to their start: about 90 letters there, on every page.
+   A notice keeps its width, only its text ends sooner. The ones named here have buttons at their right end. */
+@media (min-width: 1600px) {
+  :root { --line: 72ch; }
+  #content p, #content .hint, #content :is(ul, ol):not([class]) > li { max-width: var(--line); text-wrap: pretty; }
+  #content .callout:not(.key-hint, .rec-check, .unfinished) { padding-right: max(14px, calc(100% - var(--line))); }
+}
 
 /* Badges */
 .badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 12px; font-weight: 600; border: 1px solid var(--border-strong); color: var(--muted); background: var(--panel-2); white-space: nowrap; text-transform: none; }
@@ -477,7 +485,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .lab-list > li:last-child { padding-bottom: 0; }
 .lab-head { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .lab-head strong { font-weight: 600; }
-.lab-list p { margin: 4px 0 0; max-width: 92ch; }
+.lab-list p { margin: 4px 0 0; max-width: var(--line); }
 .stack > [data-slot]:empty { display: none; }
 .key-hint { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .key-hint span { flex: 1 1 240px; }
@@ -498,7 +506,7 @@ td.wrap { overflow-wrap: anywhere; }
 .alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
 .card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
 .tab-head > .grow { min-width: 240px; }
-.tab-head p { margin-top: 2px; font-size: 13px; color: var(--muted); max-width: 92ch; }
+.tab-head p { margin-top: 2px; font-size: 13px; color: var(--muted); max-width: var(--line); }
 
 .sb-header { padding-bottom: 0; }
 .sb-title h1 { overflow-wrap: anywhere; }
@@ -528,7 +536,7 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 .now-light.bad { color: var(--danger-strong); background: var(--danger-soft); border-radius: 6px; }
 .now-light.off { color: var(--muted); border-style: dashed; }
 .now-text h2 { font-size: 20px; line-height: 1.3; }
-.now-text p { margin-top: 4px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
+.now-text p { margin-top: 4px; color: var(--muted); max-width: var(--line); overflow-wrap: anywhere; }
 .now-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 480px) {
   .card.welcome { padding: 18px; }

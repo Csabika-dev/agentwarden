@@ -8,7 +8,9 @@ and what did the tools do. It belongs to [Guard mode](guard.md).
 From top to bottom: the light, what needs a decision, the last sessions, the AI tools, and then one
 row each for the level, the local AI and lockdown. A card that has nothing to say is not shown. Until
 a tool is protected the page stays short: one big button, and those rows without their details. On a
-PC without any AI tool that button leads to the pretend attacks of the [Test lab](testlab.md).
+PC without any AI tool that button leads to the pretend attacks of the [Test lab](testlab.md). From a window width of 1600 px on there
+are two columns: what happens now (the light, what needs a decision, the sessions) on the left, what is
+set up once on the right. The order for the keyboard and for screen readers stays the same.
 
 - **The light.** One picture and one sentence: *Lockdown is on since 09:39* (red padlock; it wins over
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
