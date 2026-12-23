@@ -227,6 +227,7 @@ fn thresholds(profile: &str, c: Category) -> (Option<Severity>, Option<Severity>
         (_, Secrets | System | Upload | RunDownload | Disguised) => (Some(M), None),
         // (Bigger deletes inside the project: see `rule_of_finding`.)
         ("casual", Delete) => (Some(M), None),
+        ("casual", Install) => (Some(H), None),
         ("casual", _) => (None, None),
         // "developer", and what "custom" falls back to.
         (_, Delete | Install | OutsideProject) => (Some(M), None),
