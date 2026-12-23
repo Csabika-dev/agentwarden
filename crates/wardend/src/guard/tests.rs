@@ -2274,3 +2274,31 @@ fn the_hook_programs_file_can_be_written_by_several_at_once() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("warden-guard.json")).unwrap()).unwrap();
     assert_eq!(v["port"], 7999);
 }
+
+/// Copilot's helpers (sub-agents) have session ids of their own and name the one that started them.
+#[tokio::test]
+async fn a_helper_of_a_helper_works_in_the_first_ones_session() {
+    let (app, project) = setup("guard-helpers");
+    let view = |session: &str, parent: Option<&str>| {
+        let mut p = json!({ "sessionId": session, "cwd": project, "toolName": "view", "toolArgs": { "path": "notes.txt" } });
+        if let Some(parent) = parent {
+            p["agentId"] = json!(session);
+            p["parentAgentId"] = json!(parent);
+        }
+        json!({ "tool": "copilot", "event": "preToolUse", "payload": p })
+    };
+    for (session, parent) in [("root", None), ("helper", Some("root")), ("second", Some("helper")), ("stranger", Some("never seen"))] {
+        super::hook::handle(&app, view(session, parent)).await;
+    }
+    let key = |session: &str| of(&app).find("copilot", session).expect("the session is known");
+    assert_eq!((key("helper"), key("second")), (key("root"), key("root")));
+    assert_ne!(key("stranger"), key("root"), "without a known parent it has a session of its own");
+
+    // The first session is forgotten together with its helpers: a late one opens a new session.
+    for i in 0..super::store::MAX_SESSIONS {
+        super::hook::handle(&app, view(&format!("s{i}"), None)).await;
+    }
+    assert!(of(&app).find("copilot", "root").is_none() && of(&app).find("copilot", "second").is_none());
+    super::hook::handle(&app, view("second", Some("helper"))).await;
+    assert!(of(&app).find("copilot", "second").is_some());
+}

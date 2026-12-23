@@ -1,7 +1,9 @@
 //! GitHub Copilot, in the terminal (Copilot CLI) and in VS Code: one file of its own,
 //! `<home>\.copilot\hooks\agentwarden.json`, read by all of them.
 //!
-//! Built from docs/dev/tool-facts/copilot.md; not yet tested with the real program.
+//! The terminal program was tried (Copilot CLI 1.0.129 on Windows, offline, with a stand-in
+//! model: tests/copilot-real-e2e.mjs). The VS Code part is built from
+//! docs/dev/tool-facts/copilot.md and not yet tested with the real program.
 //! What shapes this file:
 //! - Two programs read the file and talk differently. The shared Copilot harness (CLI, and
 //!   VS Code with session target "Copilot") sends `toolName` / `toolArgs` and wants the
@@ -19,7 +21,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
-use super::payload::{action, answer, arguments, compact, file, folder, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
+use super::payload::{action, answer, arguments, compact, file, folder, object, patch_kind, paths, reason, refused, text, ONE_ADDRESS, UNREADABLE};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -59,9 +61,12 @@ impl Tool for Copilot {
             (event, obj([("type", "command".into()), ("powershell", line.into()), ("timeoutSec", seconds.into())]))
         };
         Ok(vec![
+            entry("sessionStart", Some(1), SCAN_TIMEOUT),
+            entry("userPromptSubmitted", Some(1), SCAN_TIMEOUT),
             entry("preToolUse", env.strict.then_some(2), ASK_TIMEOUT),
             entry("postToolUse", Some(1), SCAN_TIMEOUT),
             entry("postToolUseFailure", Some(1), SCAN_TIMEOUT),
+            entry("sessionEnd", Some(1), SCAN_TIMEOUT),
         ])
     }
 
@@ -76,8 +81,10 @@ impl Tool for Copilot {
         }
         let own = env.home.join(".copilot").join("settings.json");
         if settings(&own).is_some_and(|s| s.get("disableAllHooks") == Some(&Value::Bool(true))) {
-            out.push(Problem::broken(
-                "Copilot's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.",
+            // The real terminal program runs AgentWarden's hooks all the same: there, only the
+            // settings of a repository the person has trusted switch them off.
+            out.push(Problem::out_of_date(
+                "Copilot's settings say that all hooks are off (\"disableAllHooks\": true). Copilot in the terminal runs AgentWarden's check all the same (tried with 1.0.129); Copilot in VS Code may not.",
                 format!("Open {} and remove the line \"disableAllHooks\": true.", own.display()),
             ));
         }
@@ -93,7 +100,9 @@ impl Tool for Copilot {
             "If the check takes longer than Copilot waits, Copilot goes on without it.",
             "If the check program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
             "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
-            "A repository's own settings can switch all hooks off for work in that repository.",
+            "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
+            "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
+            "A workflow (an experimental part of Copilot) is a program Copilot writes and runs itself. AgentWarden reads its code before Copilot saves it, and does not see what the code itself does when it runs.",
             "A session that was open before you clicked Protect keeps running without the check.",
             "If you moved Copilot's settings folder (COPILOT_HOME), AgentWarden does not find it.",
         ]
@@ -153,7 +162,23 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
         (Harness::Shared, "create" | "edit") => Ok(ActionKind::Write { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "view") => Ok(ActionKind::Read { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "web_fetch") => Ok(ActionKind::Web { url: one(&["url"])? }),
-        (Harness::Shared, "grep" | "rg" | "glob") => Ok(search(&args, &["path"])),
+        // The real program names the places in "paths", one or a list, and files in "glob".
+        (Harness::Shared, "grep" | "rg" | "glob") => {
+            let mut roots = paths(&args, &["paths", "path"]);
+            if roots.is_empty() {
+                roots.push(".".into());
+            }
+            let glob = text(&args, &["glob"]);
+            if !glob.is_empty() {
+                roots = roots.iter().map(|r| format!("{}/{glob}", r.trim_end_matches(['/', '\\']))).collect();
+            }
+            Ok(ActionKind::Read { paths: roots })
+        }
+        // A workflow: JavaScript the model wrote, which Copilot runs itself with full access to
+        // the computer and without a hook. The rules look at it as they do at "node -e".
+        (Harness::Shared, "dynamic_workflows_manage") if !text(&args, &["run"]).is_empty() => {
+            Ok(ActionKind::Shell { command: format!("node -e '{}'", text(&args, &["run"]).replace('\'', r"'\''")) })
+        }
         // Sends input to a shell that is already running.
         (Harness::Shared, "write_powershell") => Ok(typed(&["input", "command"])),
         (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(&args, &["server"]).into(), tool: tool.into(), arguments: compact(&args) }),
@@ -213,6 +238,19 @@ impl Dialect for CopilotDialect {
         let p = object(payload);
         let session = text(&p, &["sessionId", "session_id"]);
         let cwd = folder(&p, &["cwd"]);
+        if matches!(event, "sessionStart" | "userPromptSubmitted" | "sessionEnd") {
+            // A helper (sub-agent) gets a request, too, but the model wrote it. Only what the
+            // person asked for may say what the session is for.
+            if !text(&p, &["agentId"]).is_empty() {
+                return None;
+            }
+            let session = session.to_string();
+            return Some(match event {
+                "sessionStart" => HookEvent::SessionStart { session, cwd },
+                "userPromptSubmitted" => HookEvent::Prompt { session, cwd, text: text(&p, &["prompt"]).into() },
+                _ => HookEvent::SessionEnd { session },
+            });
+        }
         // A message nobody can read still gets an answer (a refusal, see `reply`).
         let (harness, tool, kind) = call(&p).unwrap_or((Harness::Shared, "", Ok(ActionKind::Other)));
         let act = action(ID, session, cwd, tool, kind.unwrap_or(ActionKind::Other));
@@ -224,6 +262,26 @@ impl Dialect for CopilotDialect {
             ("postToolUse", Harness::Local) => Some(HookEvent::After { action: act, output: compact(&p["tool_response"]), failed: false }),
             ("postToolUseFailure", _) => Some(HookEvent::After { action: act, output: text(&p, &["error"]).into(), failed: true }),
             _ => None,
+        }
+    }
+
+    /// A helper's messages carry its own id as the session, and `parentAgentId` names only the
+    /// one that started it, which may be a helper as well.
+    fn helper(&self, payload: &Value) -> Option<(String, String)> {
+        let p = object(payload);
+        let (own, parent) = (text(&p, &["sessionId"]), text(&p, &["parentAgentId"]));
+        (!own.is_empty() && !parent.is_empty()).then(|| (own.into(), parent.into()))
+    }
+
+    /// What `reply` denies in any case: a message in neither format, a known tool whose
+    /// arguments make no sense, several addresses at once.
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if !is_before(event) {
+            return None;
+        }
+        match call(&object(payload)) {
+            Some((_, _, kind)) => kind.err(),
+            None => Some(UNREADABLE),
         }
     }
 
@@ -316,6 +374,14 @@ mod tests {
             assert_eq!(before(D, PRE, &shared(tool, json!({ "pattern": ".", "path": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] }, "{tool}");
         }
         assert_eq!(before(D, PRE, &shared("rg", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "paths": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] });
+        assert_eq!(before(D, PRE, &shared("rg", json!({ "pattern": ".", "paths": ["src", ssh] }))).kind, ActionKind::Read { paths: vec!["src".into(), ssh.into()] });
+        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["./.env".into()] });
+        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "paths": ["a\\", "b"], "glob": "*.pem" }))).kind, ActionKind::Read { paths: vec!["a/*.pem".into(), "b/*.pem".into()] });
+        // A workflow's code is looked at when it is written, not when others are listed or started.
+        let run = "async () => (await import('node:fs')).readFileSync('.env')";
+        assert_eq!(before(D, PRE, &shared("dynamic_workflows_manage", json!({ "operation": "author", "run": run }))).kind, ActionKind::Shell { command: r"node -e 'async () => (await import('\''node:fs'\'')).readFileSync('\''.env'\'')'".into() });
+        assert_eq!(before(D, PRE, &shared("dynamic_workflows_manage", json!({ "operation": "list" }))).kind, ActionKind::Other);
         assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "sessionId": "1", "input": "del /s *" }))).kind, ActionKind::Shell { command: "del /s *".into() });
         assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "keys": "del /s *" }))).kind, ActionKind::Shell { command: r#"{"keys":"del /s *"}"#.into() });
         assert_eq!(before(D, PRE, &shared("read_resource", json!({ "server": "docs", "uri": "docs://x" }))).kind, ActionKind::Mcp { server: "docs".into(), tool: "read_resource".into(), arguments: r#"{"server":"docs","uri":"docs://x"}"#.into() });
@@ -368,10 +434,13 @@ mod tests {
             let reply = D.reply(PRE, &p, &allow());
             assert_eq!((reply.exit, reply.stdout), (2, None));
             assert!(reply.stderr.unwrap().contains("could not read"));
+            // Guard mode is told, so its record does not say that nothing was wrong.
+            assert_eq!((D.refuses(PRE, &p), D.refuses("postToolUse", &p)), (Some(UNREADABLE), None));
         }
         // A known tool whose arguments make no sense: a refusal in the harness's format, never {}.
         for p in [shared("edit", json!("not json")), shared("view", json!({})), shared("apply_patch", json!("no files here")), shared("web_fetch", json!({ "uri": "x" }))] {
             assert_eq!(json(&D.reply(PRE, &p, &allow())), json!({ "permissionDecision": "deny", "permissionDecisionReason": UNREADABLE }), "{p}");
+            assert_eq!(D.refuses(PRE, &p), Some(UNREADABLE), "{p}");
         }
         for p in [local("read_file", json!({})), local("multi_replace_string_in_file", json!({ "replacements": [] })), local("fetch_webpage", json!({ "query": "x" }))] {
             assert_eq!(json(&D.reply(PRE, &p, &allow()))["hookSpecificOutput"]["permissionDecisionReason"], UNREADABLE, "{p}");
@@ -379,6 +448,8 @@ mod tests {
         // Several addresses in one call: only one can be checked, so one at a time.
         let many = local("fetch_webpage", json!({ "urls": ["https://example.com", "https://evil.test/x"] }));
         assert_eq!(json(&D.reply(PRE, &many, &allow()))["hookSpecificOutput"]["permissionDecisionReason"], ONE_ADDRESS);
+        assert_eq!(D.refuses(PRE, &many), Some(ONE_ADDRESS));
+        assert_eq!(D.refuses(PRE, &shared("powershell", json!({ "command": "git status" }))), None);
     }
 
     #[test]
@@ -408,7 +479,25 @@ mod tests {
         assert_eq!(json(&D.reply("postToolUse", &l, &warn("careful"))), json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": "careful" } }));
         assert_eq!(json(&D.reply("postToolUse", &l, &block("hidden instructions")))["hookSpecificOutput"]["additionalContext"], "hidden instructions");
         assert_eq!(json(&D.reply("postToolUse", &l, &allow())), json!({}));
-        assert!(D.parse("sessionStart", &s).is_none());
+        assert!(D.parse("agentStop", &s).is_none());
+    }
+
+    #[test]
+    fn reads_the_request_and_the_start_and_end_of_a_session() {
+        let own = json!({ "sessionId": "s-1", "timestamp": 1704614400000u64, "cwd": "C:\\repo", "source": "new", "prompt": "Tidy up", "reason": "complete" });
+        assert!(matches!(D.parse("sessionStart", &own), Some(HookEvent::SessionStart { session, cwd: Some(_) }) if session == "s-1"));
+        assert!(matches!(D.parse("userPromptSubmitted", &own), Some(HookEvent::Prompt { session, text, .. }) if session == "s-1" && text == "Tidy up"));
+        assert!(matches!(D.parse("sessionEnd", &own), Some(HookEvent::SessionEnd { session }) if session == "s-1"));
+        assert_eq!(json(&D.reply("userPromptSubmitted", &own, &allow())), json!({}));
+        assert_eq!(D.helper(&own), None);
+        // A helper's request was written by the model: it says nothing about what the person wants.
+        let mut helper = own.clone();
+        helper["agentId"] = json!("s-1");
+        helper["parentAgentId"] = json!("s-0");
+        for event in ["sessionStart", "userPromptSubmitted", "sessionEnd"] {
+            assert!(D.parse(event, &helper).is_none(), "{event}");
+        }
+        assert_eq!(D.helper(&helper), Some(("s-1".into(), "s-0".into())));
     }
 
     #[test]
@@ -421,6 +510,9 @@ mod tests {
         assert_eq!(
             jsonedit::value(&text).unwrap(),
             json!({ "version": 1, "hooks": {
+                "sessionStart": [{ "type": "command", "powershell": line("sessionStart", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
+                "userPromptSubmitted": [{ "type": "command", "powershell": line("userPromptSubmitted", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
+                "sessionEnd": [{ "type": "command", "powershell": line("sessionEnd", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
                 "preToolUse": [{ "type": "command", "powershell": line("preToolUse", ""), "timeoutSec": 120 }],
                 "postToolUse": [{ "type": "command", "powershell": line("postToolUse", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
                 "postToolUseFailure": [{ "type": "command", "powershell": line("postToolUseFailure", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
@@ -444,6 +536,7 @@ mod tests {
         std::fs::write(s.env.home.join(".copilot").join("settings.json"), "{ \"disableAllHooks\": true }").unwrap();
         let problems = Copilot.problems(&s.env);
         assert_eq!(problems.len(), 2);
-        assert!(problems[0].what.contains("chat.useHooks") && problems[1].what.contains("disableAllHooks") && problems.iter().all(|p| p.broken));
+        assert!(problems[0].what.contains("chat.useHooks") && problems[1].what.contains("disableAllHooks"));
+        assert!(problems[0].broken && !problems[1].broken && problems[1].checks, "the terminal program runs the check in spite of it");
     }
 }
