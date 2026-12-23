@@ -34,6 +34,8 @@ What is new in each version, in plain words. The full list of commits is on
   is asked about.
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused.
+- **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
+  computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
 
 ### New
 
