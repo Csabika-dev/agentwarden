@@ -1806,7 +1806,7 @@ async fn two_runs_never_copy_the_same_file() {
     // The other run is at the file, and cannot save it: so this delete cannot be undone.
     let d = proj.join("d.txt");
     std::fs::write(&d, "mine").unwrap();
-    let norm = super::backup::norm_of(&super::backup::pretty(&d));
+    let norm = g.session(&key, |s| s.files[0].norm.replace("a.bin", "d.txt")).unwrap();
     let file = (key.clone(), norm.clone());
     g.copying.lock().unwrap().insert(file.clone());
     let (app2, msg) = (app.clone(), message("s1", &proj, "Bash", json!({ "command": "rm d.txt" })));
