@@ -102,7 +102,7 @@ be cleaned up, nothing is removed unless you add `--force`.
 | Test | What it does | Where it runs |
 |---|---|---|
 | `node tests/setup-unix-check.mjs` | `setup.sh` with stand-ins for cargo and the programs: install, second run, update, another port, start at login, uninstall, folders with spaces, missing cargo, packages or sandbox helper, a tool that cannot be cleaned up, a daemon that cannot start, folders that hold your own files, two copies, an AgentWarden started by hand | CI (Linux, macOS), and Git Bash on Windows |
-| `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, stopping ends a running agent and an AgentWarden started by hand, uninstall leaves only the data. Needs `curl` and Node.js | CI (Ubuntu 24.04, macOS) |
+| `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, stopping ends a running agent and an AgentWarden started by hand, uninstall gives a protected Claude Code its settings back byte for byte and leaves only the data. Needs `curl` and Node.js | CI (Ubuntu 24.04, macOS) |
 | `node tests/package-unix-check.mjs FILE` | A download, without Rust on the PATH: nothing private or superfluous in it, install, update over an older version, the dashboard, an agent in a sandbox that cannot read your file, stop, start again, remove. A download that fails is not published | The machine that made the download ([packages.yml](../../.github/workflows/packages.yml)), and Ubuntu 24.04 |
 
 They pass on GitHub's machines. That is not the same as somebody's own computer: nobody has tried
