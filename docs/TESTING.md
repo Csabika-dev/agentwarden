@@ -137,6 +137,7 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
 | `tests/docs-check.mjs` | Links, anchors and pictures of these documents |
+| `tests/site-check.mjs` | The page to try in the browser: every story, on a wide screen and a phone's. GitHub runs it on Ubuntu. On Windows it can also compare the page with the real program, answer by answer |
 | `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, Windows Defender finds nothing in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
 | `tests/mac-key-e2e.mjs` | macOS: the AI key in a Keychain of its own, for the service only; what the page says when macOS does not let AgentWarden read it |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
