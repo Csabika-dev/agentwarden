@@ -59,8 +59,7 @@ screen, and prints cleanly: plain colours, the technical record on a new page, n
 
 ## How it works
 
-- `crates/wardend/src/incident.rs` reads the audit log **file** (not only the in-memory window),
-  so older events count too.
+- `crates/wardend/src/incident.rs` reads the whole audit log **file**, so older events count too.
   - A sandbox report takes the events with that `sandbox_id`.
   - A Guard report takes the events with that `details.session`. It also includes Guard pause
     and resume events in force during the session (`guard.paused`, `guard.resumed`).

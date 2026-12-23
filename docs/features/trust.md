@@ -235,8 +235,8 @@ servers that are no longer in their sandbox's settings are not listed.
   held against them go first, the quietest first; only when every one of them has an
   incident does the quietest of those go. A destroyed sandbox loses its score (its
   records stay in the audit log).
-- The records behind a reason are shown in full only while the daemon still has them
-  in memory (the newest 50,000 records); older ones are listed by number.
+- The records behind a reason are shown in full only while they are among the newest
+  50,000 records; older ones are listed by number.
 - Until the log has been read once after a start there are no scores, the dashboard
   says so, and Guard mode asks about every risky action. That takes longer with a long
   log.
