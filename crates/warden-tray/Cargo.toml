@@ -9,6 +9,7 @@ name = "warden-tray"
 path = "src/main.rs"
 
 [dependencies]
+warden-core = { path = "../warden-core" }
 serde_json.workspace = true
 chrono.workspace = true
 

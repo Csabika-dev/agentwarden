@@ -389,7 +389,7 @@ for (const [sc, title, said, buttons] of [
 }
 // Whether a tool was tried with the real program is the service's to say, tool by tool.
 await open('fine');
-for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
+for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
   await js(`[...document.querySelectorAll('[data-tool="${id}"] button')].find(b => b.textContent.trim() === 'Details and limits').click()`);
   await until(`!!document.querySelector('[data-tool="${id}"] .awi-more p')`, `the details of ${id}`);
   const d = await js(`document.querySelector('[data-tool="${id}"] .awi-more').innerText`), list = d.indexOf('What AgentWarden found');
@@ -399,7 +399,20 @@ for (const [id, said, never] of [['cursor', "Built from the tool's documentation
 await open('long');
 let lit = await lightSays();
 check(lit.buttons.includes('Open Activity') && !lit.buttons.includes('See what happened') && lit.text.endsWith('And 12 more.'), 'what belongs to no session is found in Activity');
-check((await js('document.querySelector("#approvals").innerText')).includes('Allow in this session'), 'a yes that holds for the session says so');
+const yes = await js('document.querySelector("#approvals").innerText');
+check(yes.includes('Allow in this session') && yes.split(/ this session\./).length === 2, 'a yes that holds for the session says so, once');
+// An older check that still does its work: a newer one is offered in the row of its tool. That is no gap.
+await open('fine', { query: '&offer=1' });
+const inTools = () => js('document.querySelector("[data-slot=gd-tools]").innerText');
+check((await lightSays()).title === 'Protection is on' && !(await text()).includes('Needs your decision') && (await inTools()).includes("AgentWarden's question waits 20 seconds"), 'a newer check is offered in the row of its tool, and nothing turns yellow');
+await click('Update the check');
+await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the dialog of the newer check');
+const newer = await js('(() => { const d = document.querySelector("#dlg"); return { title: d.querySelector("h2").innerText, go: d.querySelector("button[type=submit]").innerText, boxes: d.querySelectorAll("input").length, open: d.querySelectorAll("details[open]").length, old: d.querySelectorAll(".awi-diff .del").length, says: d.querySelector(".awi-plain").innerText }; })()');
+check(newer.title === 'Update the check for Claude Code' && newer.go === 'Update the check' && !newer.boxes && !newer.open && newer.old === 1 && newer.says.startsWith('AgentWarden replaces its own lines'), `its dialog says what happens, and asks nothing else (${JSON.stringify(newer)})`);
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('/^The check for Claude Code is up to date/.test(document.querySelector("#dlg").innerText)', 'the newer check to be written');
+await click('Done');
+check(!(await inTools()).includes('Update the check') && await js('document.activeElement.dataset.tool') === 'claude-code', 'then the offer is gone, and the focus is on the row of the tool');
 // "Mark as seen" takes off only what the light shows. What waited behind it comes next.
 await open('trouble');
 lit = await lightSays();
@@ -489,6 +502,18 @@ await click('Protect 3 AI tools');
 await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the Protect dialog');
 check((await js('document.querySelector("#dlg").innerText')).includes('takes exactly these lines out again') && !(await js('[...document.querySelectorAll("#dlg details")].some(d => d.open)')), 'the Protect dialog starts with plain sentences, the lines are one click away');
 await key('Escape');
+
+// After Protect: what is left to do in each tool, the one that waits first, until it is closed.
+await click('Protect 3 AI tools');
+await until('document.querySelector("#dlg .btn-primary:not(:disabled)")?.textContent === "Protect 3 tools"', 'the button that protects');
+await click('Protect 3 tools');
+await until('/^One more step in Codex/.test(document.querySelector("#dlg").innerText)', 'what is left to do after Protect');
+t = await js('document.querySelector("#dlg").innerText');
+check(t.indexOf('/hooks and approve') > 0 && t.indexOf('/hooks and approve') < t.indexOf('Claude Code normally picks the change up') && t.includes('Start a new chat to be sure'), 'after Protect each tool says its own next step, the one that waits first');
+await sleep(5000);
+check(await js('document.querySelector("#dlg").open') && await js('document.activeElement.textContent') === 'Done', 'it stays until it is closed, with the keyboard on Done');
+await click('Done');
+check(!(await js('document.querySelector("#dlg").open')), 'and Done closes it');
 
 // Trouble: one card, one row each, one green button in it, nothing about AgentWarden's own port.
 await open('trouble');

@@ -12,6 +12,7 @@
 //   &flaky=1        every second GET /api/guard/state fails, as with a service that is busy
 //   &nosave=1       settings cannot be saved
 //   &newer=1        four quiet sessions that are newer than those of the state
+//   &offer=1        Claude Code's check is an older one that still does its work, and a newer one is there
 //   &ask=1          a sandbox has a question too, which the light does not count (use with sandboxes=1)
 //   &old=1          leaves out the fields that older services do not send
 //   &late=<file>    this script of the dashboard comes 1.5 seconds late, after the answers of the service
@@ -53,12 +54,12 @@ const TOOLS = [
   { id: 'claude-code', name: 'Claude Code', best_level: 'full', restart_hint: "Claude Code normally picks the change up at once. Type /hooks in Claude Code to see AgentWarden's entries.",
     limits: ['A file you mention with @ goes into the conversation without a check.', "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare."], files: ['C:\\Users\\sam\\.claude\\settings.json', 'C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md'] },
   { id: 'codex', name: 'Codex', best_level: 'partial', restart_hint: "If Codex is open, close it and start it again: it then asks you to review AgentWarden's hooks. Until you approve them, Codex skips the check.",
-    checks: ['Codex was found on this PC.', 'Tried with the real Codex 0.180.0 in a Windows terminal. The desktop app and the editor extension use the same settings, but were not tried.', 'Codex 0.180.0 was found.'],
+    checks: ['Codex was found on this PC.', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI. The desktop app and the editor extension use the same settings, but were not tried.', 'Codex 0.180.0 was found.'],
     limits: ["Codex's built-in web search runs on OpenAI's servers and is neither checked nor looked at.", 'Codex skips the check until you approve it in /hooks, and again after every change to it.'], files: ['C:\\Users\\sam\\.codex\\hooks.json'] },
-  { id: 'gemini', name: 'Gemini CLI', best_level: 'partial', limits: [], files: [] },
+  { id: 'gemini', name: 'Gemini CLI', best_level: 'partial', checks: ['Tried with the real Gemini CLI 0.74.1 in a Windows terminal, with a stand-in for the AI.'], limits: [], files: [] },
   { id: 'cursor', name: 'Cursor / Grok Build (app and cursor-agent)', best_level: 'partial', built_from_docs: true, checks: ['Cursor was found on this PC.', FROM_DOCS], restart_hint: 'Cursor reads the changed file by itself. Start a new chat to be sure.',
     limits: ['If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).'], files: ['C:\\Users\\sam\\.cursor\\hooks.json'] },
-  { id: 'copilot', name: 'GitHub Copilot (VS Code and terminal)', best_level: 'partial', limits: [], files: [] },
+  { id: 'copilot', name: 'GitHub Copilot (VS Code and terminal)', best_level: 'partial', checks: ['Tried with the real Copilot CLI 1.0.129 in a Windows terminal, with a stand-in for the AI. The part for VS Code is built from its documentation and was not tried.'], limits: [], files: [] },
   { id: 'antigravity', name: 'Antigravity', best_level: 'partial', built_from_docs: true, limits: [], files: [] },
   { id: 'grok', name: 'Grok Build in the terminal (grok)', best_level: 'partial', built_from_docs: true, limits: [], files: [] },
   { id: 'claude-desktop', name: 'Claude desktop app (ordinary chat)', best_level: 'none', limits: ['It has no place where AgentWarden could check an action.'], files: [] },
@@ -67,16 +68,17 @@ const toolName = id => TOOLS.find(t => t.id === id).name;
 const tool = (id, status, extra = {}) => {
   const t = TOOLS.find(x => x.id === id);
   return { icon: id, installed: status !== 'not_installed', status: t.best_level === 'none' ? 'not_supported' : status, checks: t.built_from_docs ? [FROM_DOCS] : [], skill: status === 'protected', ...t,
-    level: status === 'protected' ? t.best_level : 'none',
+    level: status === 'protected' ? t.best_level : 'none', update: null,
     next_step: status === 'needs_attention' ? "Open Codex, type /hooks and approve AgentWarden's entries. Until then Codex skips the check." : status === 'off' ? 'Click Protect to let AgentWarden check what it does.' : null, ...extra };
 };
 /** What Protect would write, in the shape of POST /api/integrations/<id>/preview. */
 function preview(t, body) {
-  const own = '    "PreToolUse": [\n      { "matcher": "*", "hooks": [{ "type": "command", "command": "warden-guard.exe claude-code", "timeout": 120 }] }\n    ]';
-  const before = '{\n  "model": "opus",\n  "theme": "dark"\n}\n', after = `{\n  "model": "opus",\n  "theme": "dark",\n  "hooks": {\n${own}\n  }\n}\n`;
+  const own = seconds => `    "PreToolUse": [\n      { "matcher": "*", "hooks": [{ "type": "command", "command": "warden-guard.exe claude-code", "timeout": ${seconds} }] }\n    ]`;
+  const written = seconds => `{\n  "model": "opus",\n  "theme": "dark",\n  "hooks": {\n${own(seconds)}\n  }\n}\n`;
+  const without = '{\n  "model": "opus",\n  "theme": "dark"\n}\n', now = t.update ? written(30) : body.remove ? written(150) : without;
   const [settings, skill] = [t.files[0] || `C:\\Users\\sam\\.${t.id}\\hooks.json`, t.files[1]];
-  const files = [t.id === 'claude-code' ? { path: settings, before: body.remove ? after : before, after: body.remove ? before : after } : { path: settings, before: body.remove ? after : null, after: body.remove ? null : after }];
-  if (skill && body.skill) files.push({ path: skill, before: body.remove ? '# Working safely\n' : null, after: body.remove ? null : '# Working safely\n\nAsk before you delete, upload or install something.\n' });
+  const files = [t.id === 'claude-code' ? { path: settings, before: now, after: body.remove ? without : written(150) } : { path: settings, before: body.remove ? now : null, after: body.remove ? null : written(150) }];
+  if (skill && body.skill && (body.remove || !t.skill)) files.push({ path: skill, before: body.remove ? '# Working safely\n' : null, after: body.remove ? null : '# Working safely\n\nAsk before you delete, upload or install something.\n' });
   return { files };
 }
 
@@ -320,7 +322,7 @@ function scenario(name) {
       Object.assign(st, alarmed('blocked', 'run a command: powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…', '', 12)); st.pending = 1;
       Object.assign(st.today, { checked: 123456, asked: 12, blocked: 3, injections: 1 });
       st.last = { seq: 5, ts: ago(4), tone: 'warning', summary: s.actions[1].summary, session: s.key };
-      approvals = [question('ask-gd2', s.key, 'run a command: ' + 'powershell -NoProfile -Command "Get-ChildItem -Recurse C:\\Users\\samantha | Where-Object { $_.Length -gt 1MB }" '.repeat(3), 'Command: ' + 'x'.repeat(3000), { can_remember: true, scope: 'session', expires_in_s: 100 })];
+      approvals = [question('ask-gd2', s.key, 'run a command: ' + 'powershell -NoProfile -Command "Get-ChildItem -Recurse C:\\Users\\samantha | Where-Object { $_.Length -gt 1MB }" '.repeat(3), 'Command: ' + 'x'.repeat(3000) + '\nThis session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session.', { can_remember: true, scope: 'session', expires_in_s: 100 })];
       break;
     }
     // Everything at once, from every part that can ask for a decision.
@@ -378,6 +380,7 @@ let current = 'fine', M, opts = new URLSearchParams(), second = 'off', link = 'u
 function use(name, query) {
   current = name; opts = query; M = scenario(name); stateAsked = 0;
   if (opts.get('newer') === '1') M.sessions.unshift(...['api', 'blog', 'docs', 'tools'].map((p, i) => session(`n${i}e2w3e4r5`, 'claude-code', p, 'Tidy the imports', 20, i)));
+  if (opts.get('offer') === '1') M.tools.find(t => t.id === 'claude-code').update = "Where Claude Code cannot ask you itself, AgentWarden's question waits 20 seconds for your answer. Update the check, and it waits 2 minutes.";
   if (opts.get('ask') === '1') M.approvals.push({ id: 'ask-net', sandbox_id: 'sb1', kind: 'network', host: 'pypi.org', port: 443, title: 'Connect to pypi.org', detail: '', created: ago(0), expires_in_s: 110 });
   const ai = opts.get('ai');
   if (ai && ai !== 'off') M.cfg.local_ai = { enabled: true, model: 'gemma4:12b' };
@@ -500,7 +503,8 @@ function others(req, p, body) {
   return null;
 }
 function protect(ids, on) {
-  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, on ? 'protected' : 'off');
+  // Codex waits for the person to approve the check in Codex itself.
+  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, !on ? 'off' : id === 'codex' ? 'needs_attention' : 'protected');
   M.st.protected = M.tools.filter(t => t.status === 'protected').map(t => t.id);
   if (!M.st.alarm && !M.st.problem && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
 }

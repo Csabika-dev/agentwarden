@@ -85,6 +85,9 @@ fn tidy_as(s: &str, lower: bool) -> String {
     } else if let Some(r) = s.strip_prefix("/mnt/").filter(|r| r.len() == 1 || r.as_bytes().get(1) == Some(&b'/')) {
         s = format!("{}:{}", &r[..1], &r[1..]);
     }
+    if s.contains("[:") {
+        s = without_named_classes(&s);
+    }
     let rooted = s.starts_with('/');
     let mut parts: Vec<&str> = vec![];
     for p in s.split('/') {
@@ -123,7 +126,7 @@ pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     // Where a star was, and how far into the name it reaches: only the last one is tried
     // again, so many of them take no longer.
     let (mut i, mut k, mut star) = (0, 0, None);
-    if p.len() > 64 {
+    if p.len() > 64 && n.len() > 64 {
         return false;
     }
     loop {
@@ -137,7 +140,7 @@ pub(crate) fn glob(pattern: &str, name: &str) -> bool {
         }
         let step = match p.get(i) {
             Some(b'?') => Some(1),
-            Some(b'[') if p[i + 1..].contains(&b']') => p[i + 1..].iter().position(|c| *c == b']').map(|e| e + 2),
+            Some(b'[') if class(&p[i..]).is_some() => class(&p[i..]).filter(|(_, set)| in_class(set, n[k])).map(|(len, _)| len),
             Some(c) if *c == n[k] => Some(1),
             _ => None,
         };
@@ -150,6 +153,134 @@ pub(crate) fn glob(pattern: &str, name: &str) -> bool {
             (None, None) => return false,
         }
     }
+}
+
+/// `[[:alpha:]]` and its like as `?`: a colon would end the name of a file on Windows.
+fn without_named_classes(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(at) = rest.find('[') {
+        let Some((len, set)) = class(&rest.as_bytes()[at..]) else { break };
+        let named = set.windows(2).any(|w| w == b"[:");
+        out.push_str(if named { &rest[..at] } else { &rest[..at + len] });
+        if named {
+            out.push('?');
+        }
+        rest = &rest[at + len..];
+    }
+    out + rest
+}
+
+/// The `[..]` a pattern starts with: how long it is, and what is in it.
+fn class(p: &[u8]) -> Option<(usize, &[u8])> {
+    let first = if matches!(p.get(1), Some(b'!' | b'^')) { 2 } else { 1 };
+    let mut i = first;
+    loop {
+        i += match *p.get(i)? {
+            // A bracket right at the start stands for itself: `[]a]`, `[!]a]`.
+            b']' if i > first => return Some((i + 1, &p[1..i])),
+            // `[[:alpha:]]`: the bracket inside does not end it. (No such name is long.)
+            b'[' if matches!(p.get(i + 1), Some(b':' | b'.' | b'=')) => p[i + 2..p.len().min(i + 20)].windows(2).position(|w| w == [p[i + 1], b']']).map_or(1, |n| n + 4),
+            _ => 1,
+        };
+    }
+}
+
+/// Whether `[abc]`, `[a-z]` or `[!a]` takes a character.
+fn in_class(set: &[u8], c: u8) -> bool {
+    // `[[:alpha:]]` and its like are not worth a list of their own: any character.
+    if set.windows(2).any(|w| w[0] == b'[' && matches!(w[1], b':' | b'.' | b'=')) {
+        return true;
+    }
+    let (not, mut set) = match set {
+        [b'!' | b'^', rest @ ..] => (true, rest),
+        _ => (false, set),
+    };
+    while let Some((from, rest)) = set.split_first() {
+        let (to, rest) = match rest {
+            [b'-', to, rest @ ..] => (to, rest),
+            _ => (from, rest),
+        };
+        if (*from..=*to).contains(&c) {
+            return !not;
+        }
+        set = rest;
+    }
+    not
+}
+
+/// Whether a pattern takes names with this ending, whatever comes before it (`*.pe?` and `.pem`).
+fn takes_ending(pattern: &str, ending: &str) -> bool {
+    let (mut p, mut e) = (pattern.as_bytes(), ending.as_bytes());
+    while let Some((c, before)) = e.split_last() {
+        p = match p.split_last() {
+            Some((b'*', _)) => return true,
+            Some((b'?', rest)) => rest,
+            // The `[..]` that ends here.
+            Some((b']', _)) => match (p.len().saturating_sub(64)..p.len()).filter(|at| p[*at] == b'[').find_map(|at| class(&p[at..]).filter(|(len, _)| at + len == p.len()).map(|(_, set)| (at, set))) {
+                Some((at, set)) if in_class(set, *c) => &p[..at],
+                _ => return false,
+            },
+            Some((x, rest)) if x == c => rest,
+            _ => return false,
+        };
+        e = before;
+    }
+    true
+}
+
+/// More names than this behind one file filter are too many to look at.
+const MAX_ALTERNATIVES: usize = 64;
+/// No file filter is this long.
+const MAX_FILTER: usize = 4_000;
+
+/// The names a file filter with `{..}` stands for: `*.{env,pem}` is `*.env` and `*.pem`,
+/// `{.env}` is `.env`. None: too many of them.
+pub(crate) fn alternatives(filter: &str) -> Option<Vec<String>> {
+    if filter.len() > MAX_FILTER && filter.contains('{') {
+        return None;
+    }
+    let (mut out, mut todo) = (vec![], vec![filter.to_string()]);
+    for _ in 0..4 * MAX_ALTERNATIVES {
+        let Some(f) = todo.pop() else { return Some(out) };
+        let Some((from, to)) = first_group(&f) else {
+            out.push(f);
+            continue;
+        };
+        let (mut depth, mut start) = (0, from + 1);
+        for (i, c) in f[..to].char_indices().skip_while(|(i, _)| *i <= from).chain([(to, ',')]) {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    todo.push(format!("{}{}{}", &f[..from], f[start..i].trim(), &f[to + 1..]));
+                    start = i + 1;
+                }
+                _ => {}
+            }
+            if out.len() + todo.len() > MAX_ALTERNATIVES {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Where the first `{` that is closed again stands, and its `}`.
+fn first_group(f: &str) -> Option<(usize, usize)> {
+    let mut open = vec![];
+    let mut first: Option<(usize, usize)> = None;
+    for (i, c) in f.char_indices() {
+        match c {
+            '{' => open.push(i),
+            '}' => {
+                if let Some(from) = open.pop().filter(|from| first.is_none_or(|(a, _)| *from < a)) {
+                    first = Some((from, i));
+                }
+            }
+            _ => {}
+        }
+    }
+    first
 }
 
 /// Replaces a variable where its name ends (`$home/x`, not `$homework`).
@@ -199,7 +330,35 @@ const SECRET_NAMES: &[&str] = &[
     "secrets.yaml", "secrets.yml", "secrets.toml", "secret.json", "token.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".bash_history", ".zsh_history", "wallet.dat",
 ];
 
-const USER_FOLDERS: &[&str] = &["documents", "desktop", "downloads", "pictures", "music", "videos", "onedrive", "appdata", "appdata/roaming", "appdata/local"];
+/// What a `.env` is called in a question.
+pub const ENV_FILE: &str = "a settings file that usually holds passwords and API keys";
+
+/// Endings of key files: what a pattern such as `*.pe?` is tried against.
+const KEY_ENDINGS: &[&str] = &[".pem", ".key", ".pfx", ".p12", ".ppk", ".jks", ".keystore", ".kdbx"];
+
+/// Folders full of keys and logins, for a pattern in a folder's place (`~/.s*/*`).
+const SECRET_FOLDERS: &[&str] = &[".ssh", ".gnupg", ".aws", ".azure", ".kube"];
+
+/// What lies in any project. A pattern that takes one of these takes ordinary files too, which
+/// is everyday work (`*`, `*.json`, `*rc`). One that takes none of them, and a secret, is aimed
+/// at the secret (`*.env`, `*credentials*`).
+const EVERYDAY_NAMES: &[&str] = &[
+    "readme.md", "notes.txt", "index.ts", "app.js", "main.py", "main.rs", "main.go", "index.html", "style.css", "logo.png", "package.json", "settings.json", "data.yaml", "config.yml",
+    "cargo.toml", "cache.dat", "data.csv", "server.log", ".gitignore", ".eslintrc", "history.ts", "local.ts", "production.ts", "wallet.ts", "makefile", "dockerfile", "license",
+];
+const EVERYDAY_ENDINGS: &[&str] = &[
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".json", ".md", ".txt", ".rs", ".py", ".go", ".java", ".kt", ".cs", ".c", ".cpp", ".h", ".rb", ".php", ".swift", ".html", ".css", ".vue", ".svg", ".png",
+    ".yml", ".yaml", ".toml", ".xml", ".sql", ".sh", ".ps1", ".log", ".csv", ".lock",
+];
+const EVERYDAY_FOLDERS: &[&str] = &["src", "lib", "app", "docs", "test", "tests", "public", "scripts", "packages", "components", "node_modules", ".github", ".vscode"];
+
+/// The names of `secret` that a pattern is aimed at. None for a plain name.
+fn aimed_at<'a>(pattern: &'a str, secret: &'static [&'static str], everyday: &[&str]) -> impl Iterator<Item = &'static str> + 'a {
+    let aimed = pattern.find(['*', '?', '[']).is_some_and(|at| at >= 2 || pattern.starts_with('.') || !everyday.iter().any(|n| glob(pattern, n)));
+    secret.iter().copied().filter(move |n| aimed && glob(pattern, n))
+}
+
+const USER_FOLDERS: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData", "AppData/Roaming", "AppData/Local"];
 
 impl Places {
     pub fn new(cwd: Option<&Path>, cfg: &GuardConfig, ctx: &Context) -> Self {
@@ -562,8 +721,8 @@ impl Places {
         if !self.home.is_empty() && inside(&self.home, p) {
             return Some(if p == self.home { "your whole home folder".into() } else { "every user's files on this PC".into() });
         }
-        if let Some(f) = USER_FOLDERS.iter().find(|f| p == format!("{}/{f}", self.home)) {
-            return Some(format!("your whole {} folder", f.split('/').next_back().unwrap_or(f)));
+        if let Some(f) = p.strip_prefix(self.home.as_str()).and_then(|f| f.strip_prefix('/')).and_then(|f| USER_FOLDERS.iter().find(|u| u.eq_ignore_ascii_case(f))) {
+            return Some(format!("your whole {f} folder"));
         }
         ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata", "/etc", "/usr", "/home", "/users"].contains(&p).then(|| "a system folder".into())
     }
@@ -588,16 +747,42 @@ impl Places {
         self.junk_dir(p) || matches!(file_name(p), "package-lock.json" | "pnpm-lock.yaml") || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
     }
 
-    /// What a pattern such as `.e*` or `~/.git-cred*` would open, if that is a secret.
-    /// Only a pattern that begins like a name is aimed at something: `*` and `*.json`
-    /// take whatever is there, which is everyday work.
+    /// What a pattern such as `.e*`, `*.pe?` or `~/.s*/id_*` would open, if that is a secret:
+    /// the gravest it can be. Only a pattern that begins like a secret's name, or takes no
+    /// everyday file besides, is aimed at something: `*` and `*.json` take whatever is there.
     pub fn secret_pattern(&self, p: &str) -> Option<(&'static str, Severity)> {
-        let (dir, pattern) = (parent(p), file_name(p));
-        let begins = pattern.find(['*', '?', '['])?;
-        if begins < 2 && !pattern.starts_with('.') {
-            return None;
+        let (dirs, name) = (parent(p), file_name(p));
+        // Its name decides here, and whether it lies in the project: a short path says both.
+        let at = self.cwd.as_deref().filter(|_| self.in_project(p)).unwrap_or("");
+        let judge = |rest: String| self.secret(&format!("{at}/{rest}"), false);
+        let names = aimed_at(name, SECRET_NAMES, EVERYDAY_NAMES).filter_map(|n| judge(n.into()));
+        let takes = |endings: &[&str]| endings.iter().any(|e| takes_ending(name, e));
+        let keys = KEY_ENDINGS.iter().filter(|e| name.contains(['*', '?', '[']) && takes_ending(name, e) && !takes(EVERYDAY_ENDINGS)).filter_map(|e| judge(format!("x{e}")));
+        let folders = dirs.split('/').flat_map(|d| aimed_at(d, SECRET_FOLDERS, EVERYDAY_FOLDERS)).filter_map(|d| judge(format!("{d}/{name}")));
+        names.chain(keys).chain(folders).reduce(|a, b| if b.1 > a.1 { b } else { a })
+    }
+
+    /// A search with a file filter (`src/**/*.ts`): the place it starts in, and the filter.
+    pub fn search_in(p: &str) -> Option<(&str, &str)> {
+        if let Some(filter) = p.strip_prefix("**/") {
+            return Some(("", filter));
         }
-        SECRET_NAMES.iter().filter(|n| glob(pattern, n)).find_map(|n| self.secret(&format!("{dir}/{n}"), false))
+        p.split_once("/**/")
+    }
+
+    /// A place that is a secret itself: a search opens a file it is pointed at whatever its
+    /// filters say. (In a folder full of secrets, `~/.ssh`, the filter decides.)
+    pub fn secret_place(&self, p: &str) -> Option<(&'static str, Severity)> {
+        let holds = |dir: &str| self.secret(&format!("{dir}/x"), false).is_some();
+        self.secret(p, false).filter(|_| !holds(p) || holds(parent(p)))
+    }
+
+    /// Whether a search through a folder of AgentWarden's (with a file filter, or through all of
+    /// it) comes to AgentWarden's own keys, see [`Places::own_secret`].
+    pub fn reaches_own_keys(&self, folder: &str, filter: Option<&str>) -> bool {
+        let below = self.own(folder) && self.own.iter().any(|o| file_name(o) == "secrets" && inside(o, folder));
+        let takes = |f: &str| ["api.token", "guard.token", "analyzer.token"].iter().any(|t| glob(file_name(f), t));
+        below && filter.is_none_or(|f| alternatives(f).is_none_or(|all| all.iter().any(|f| takes(f))))
     }
 
     /// What a secret file or folder is, and how serious it is. `write`: about to be
@@ -641,7 +826,7 @@ impl Places {
         } else if matches!(name, ".bash_history" | ".zsh_history" | "consolehost_history.txt") {
             Some(("your command history (it often contains passwords)", Medium))
         } else if name == ".envrc" || name == ".env" || name.strip_prefix(".env.").is_some_and(|rest| !matches!(rest, "example" | "sample" | "template" | "dist" | "defaults" | "schema" | "tpl")) {
-            Some(("a settings file that usually holds passwords and API keys", Medium))
+            Some((ENV_FILE, Medium))
         } else {
             None
         };

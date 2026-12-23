@@ -15,8 +15,8 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 ## How to use it
 
-**Start.** Click **Lockdown: stop new actions** on the Protection page, or **Lockdown: stop everything**
-in the tray icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
+**Start.** Click **Lockdown: stop new actions** on the Protection page or in the tray icon's menu.
+There is no "are you sure": it destroys nothing, and a second is too long in an
 emergency. A red banner appears above every page but Protection: there the light says since when
 lockdown is on and what it does, names every sandbox that could not be paused, and has the button
 **End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
@@ -162,7 +162,7 @@ records do not explain. `lost` is `{cause, at, seq}` (and `os_error`) after a st
 the lockdown gone, until the next lockdown starts. `file_left` is true while the file of an
 ended lockdown could not be deleted.
 
-For the tray menu: show "Lockdown: stop everything" when `on` is false and "End lockdown" when it
+For the tray menu: show "Lockdown: stop new actions" when `on` is false and "End lockdown" when it
 is true; send `{"by":"tray"}`. The tray does this, and shows a padlock icon while lockdown is on.
 `Setup.ps1 -Uninstall` deletes `lockdown.json` from a data folder it keeps.
 
@@ -182,7 +182,8 @@ lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 - The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
   refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
 - The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
-  its own format; other tools get exit code 2 with `FOR_MODEL`).
+  its own format, Gemini CLI with a short answer of its own; other tools get exit code 2 with
+  `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
   `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
   only."

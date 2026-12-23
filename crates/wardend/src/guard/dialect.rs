@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
-use warden_core::guard::{Action, Rule};
+use warden_core::guard::{search_paths, Action, ActionKind, Rule};
 
 /// What a tool's hook message means, in one shape for every tool.
 #[derive(Debug, Clone)]
@@ -46,12 +46,60 @@ pub struct HookReply {
     pub exit: i32,
 }
 
+/// A search in files, from the arguments of the tool's call: it opens every file its file
+/// filters take, in every place it names (without one, the folder the tool works in).
+pub fn search(input: &Value) -> ActionKind {
+    let (places, filters) = searched(input);
+    ActionKind::Read { paths: search_paths(&places, &filters) }
+}
+
+/// A tool that lists names (what lies in a folder, which files a pattern takes) opens none of
+/// the files: only its places count.
+pub fn listing(input: &Value) -> ActionKind {
+    ActionKind::Read { paths: search_paths(&searched(input).0, &[]) }
+}
+
+/// The places and the file filters among a search tool's arguments, told apart by what their
+/// names say (`path`, `dir_path`, `TargetDirectories`; `glob`, `include_pattern`, `Includes`).
+/// Not by a list for each tool: some do not document theirs, and a place nobody reads is a
+/// search nobody checks.
+fn searched(input: &Value) -> (Vec<String>, Vec<String>) {
+    let (mut places, mut filters) = (vec![], vec![]);
+    for (name, value) in input.as_object().into_iter().flatten() {
+        let name = name.to_ascii_lowercase();
+        let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        let list = if says(&["exclude", "ignore"]) {
+            continue; // only makes the search smaller
+        } else if says(&["glob", "include"]) || (says(&["file", "path"]) && says(&["pattern", "filter"])) {
+            &mut filters
+        } else if says(&["path", "dir", "folder", "file", "root", "cwd"]) {
+            &mut places
+        } else {
+            continue;
+        };
+        let texts = value.as_array().map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+        list.extend(texts.iter().filter_map(Value::as_str).filter(|s| !s.trim().is_empty()).map(String::from));
+    }
+    (places, filters)
+}
+
 /// One AI tool's hook format: reads its messages, writes its answers. No I/O.
 pub trait Dialect: Send + Sync {
     /// Integration id, as in the hook command line: `warden-guard.exe hook <id> <event>`.
     fn id(&self) -> &'static str;
     /// None: an event Guard mode does not handle (answer with nothing, exit 0).
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent>;
+    /// A message of a helper (sub-agent) that has a session id of its own: that id, and the id
+    /// of the session or helper that started it. None: not a helper's message, or the tool files
+    /// its helpers under the person's session itself.
+    fn helper(&self, _payload: &Value) -> Option<(String, String)> {
+        None
+    }
+    /// Why this dialect refuses a call whatever the rules say: it cannot be checked as it is
+    /// (several web addresses in one step, for example). None: an ordinary call.
+    fn refuses(&self, _event: &str, _payload: &Value) -> Option<&'static str> {
+        None
+    }
     /// Whether the tool can put a question to the person itself when a hook says "ask".
     fn asks_natively(&self, event: &str, payload: &Value) -> bool;
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply;

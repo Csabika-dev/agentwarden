@@ -1120,7 +1120,7 @@ function drawAdjust(box) {
     check('backups', 'Save a copy of a file before an AI tool changes or deletes it', 'Undo needs this.'),
     h('div', { class: 'field' }, h('label', { for: 'gd-off' }, 'When AgentWarden is not running'),
       h('select', { class: 'input', id: 'gd-off', value: d.when_off, onchange: ev => { d.when_off = ev.target.value; } },
-        h('option', { value: 'allow' }, 'AI tools work normally, without checks'), h('option', { value: 'block_risky' }, 'Block everything that would need a question'))),
+        h('option', { value: 'allow' }, 'AI tools work normally, without checks'), h('option', { value: 'block_risky' }, 'Block everything that would need a question (Claude Code only)'))),
     err, note,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes')));
   box.replaceChildren(form);
@@ -1215,7 +1215,7 @@ function question(a) {
   const same = `this would ${action}`.toLowerCase();
   reasons = reasons.filter(r => !r.toLowerCase().startsWith(same))
     .map(r => r.replace(/^You marked this project (\(.*?\)) as not trusted\b.*$/, 'Asked because you marked this project $1 as not trusted.'));
-  if (a.scope === 'session') reasons.push('If you allow it, the same step is not asked about again in this session.');
+  if (a.scope === 'session' && !reasons.some(r => /rest of this session/i.test(r))) reasons.push('If you allow it, the same step is not asked about again in this session.');
   else if (a.scope === 'task' && !reasons.some(r => /rest of this task/i.test(r))) reasons.push('If you allow it, that holds for the rest of this task.');
   return { action, target, reasons };
 }
