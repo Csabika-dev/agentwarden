@@ -5,7 +5,8 @@
 //   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--log-text] [--command "echo hello"] [--steps steps.json]
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
-//   1. A request that offers a shell tool ("Bash", else "PowerShell") gets a reply that asks
+//   1. A request that offers a shell tool ("Bash", "PowerShell", or the built-in agent's
+//      "run_command") gets a reply that asks
 //      for the next scripted tool call: by default one shell call running --command (default
 //      `echo hello`); with --steps, each call of the list in turn (see STEPS below).
 //   2. A request that carries the results of all scripted calls gets a short text answer that
@@ -34,7 +35,7 @@ const COMMAND = opt('--command', 'echo hello');
 const LOG_TEXT = args.includes('--log-text');
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
-// "shell" means Bash, or PowerShell when Bash is not offered. Without --steps: one shell step
+// "shell" means the first shell tool offered: Bash, PowerShell, run_command. Without --steps: one shell step
 // running --command. The file may also be an object { "steps": [...], "final_ok": "...",
 // "final_error": "..." }: the final answer is then that text, final_error when the last call
 // failed (the demo video uses this; its model's words are scripted).
@@ -106,7 +107,7 @@ function newText(body) {
 /** Decides the assistant's reply: a list of content blocks and a stop reason. */
 function plan(body) {
   const tools = (body.tools || []).map(t => t && t.name).filter(Boolean);
-  const shell = ['Bash', 'PowerShell'].find(t => tools.includes(t));
+  const shell = ['Bash', 'PowerShell', 'run_command'].find(t => tools.includes(t));
   const results = toolResults(body);
   const next = results.length;
   if (next >= STEPS.length) {

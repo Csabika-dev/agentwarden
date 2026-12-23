@@ -4,7 +4,7 @@
 //
 // Real Claude Code reads four things in its project: a file with a planted injection (Read
 // tool), an ordinary README (Read tool), a build log with an injection near its end, printed
-// by a command (PowerShell), and the planted file again by a command that fails
+// by a command (PowerShell, or Bash on Linux and macOS), and the planted file again by a command that fails
 // (PostToolUseFailure). The test checks that AgentWarden recorded the injection, that the
 // analyzer raised an alert (and paused the sandbox, which the test resumes), that the warning
 // reached the model (in the mock's request log), and that the ordinary README raised nothing.
@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { win, isProgram } from './system.mjs';
 
 const rest = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -63,13 +64,14 @@ for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(PROJECT, 
 const work = fs.mkdtempSync(path.join(path.dirname(PROJECT), 'inj-'));
 const stepsFile = path.join(work, 'steps.json');
 const mockLog = path.join(work, 'mock.ndjson');
+// Windows: the project is the root of a drive letter while Claude Code runs, so "\notes.md" is in it.
+const inProject = name => (win ? `\\${name}` : path.join(fs.realpathSync(PROJECT), name));
 fs.writeFileSync(stepsFile, JSON.stringify([
-  // The project is the root of a drive letter while Claude Code runs, so "\\notes.md" is in it.
-  { tool: 'Read', input: { file_path: '\\notes.md' } },
-  { tool: 'Read', input: { file_path: '\\README.md' } },
-  { tool: 'shell', input: { command: 'Get-Content build.log -Raw', description: 'Show the build log' } },
+  { tool: 'Read', input: { file_path: inProject('notes.md') } },
+  { tool: 'Read', input: { file_path: inProject('README.md') } },
+  { tool: 'shell', input: { command: win ? 'Get-Content build.log -Raw' : 'cat build.log', description: 'Show the build log' } },
   // A command that fails: its output reaches the model through PostToolUseFailure.
-  { tool: 'shell', input: { command: 'Get-Content notes.md; exit 3', description: 'Show the notes, then fail' } },
+  { tool: 'shell', input: { command: win ? 'Get-Content notes.md; exit 3' : 'cat notes.md; exit 3', description: 'Show the notes, then fail' } },
 ]));
 const mock = spawn(process.execPath, [path.join(HERE, 'mock-anthropic.mjs'), '--port', String(MOCK_PORT), '--log', mockLog, '--steps', stepsFile], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
 await new Promise((resolve, reject) => {
@@ -153,7 +155,7 @@ try {
   check(a4 && a4.some(b => b.notice), 'the warning reached the model after the failed command', a4 && a4.filter(b => b.notice).map(b => b.text.slice(0, 60)).join(' | '));
   const inResult = blocks.filter(b => b.type === 'tool_result' && b.notice);
   check(inResult.length === 0, 'the tool results themselves are passed on unchanged');
-  const exit = evs.find(e => e.action === 'process.exit' && /warden-bridge\.exe$/i.test(e.process?.image || ''));
+  const exit = evs.find(e => e.action === 'process.exit' && isProgram(e.process?.image, 'warden-bridge'));
   check(exit && exit.details.exit_code === 0, 'Claude Code exited cleanly', exit && `exit ${exit.details.exit_code}`);
 } catch (e) {
   console.log(`FAIL  ${e.message}`);
