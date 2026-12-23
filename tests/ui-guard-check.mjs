@@ -411,6 +411,9 @@ for (const [sc, title, said, buttons] of [
   const l = await lightSays();
   check(l.title === title && l.text === said && l.buttons.join(', ') === buttons, `${sc}: what the light says and offers (${JSON.stringify(l)})`);
 }
+// The question of a sandbox stands in the same bar, so the light counts it too.
+await open('questions', { query: '&ask=1' });
+check((await lightSays()).text === '3 questions are waiting for your answer. They are at the top of this page.' && await js('document.querySelectorAll("#approvals [data-aid]").length') === 3 && await js('document.querySelector("[data-fkey=pill-appr]").textContent') === '3 questions for you', 'the light, the bar and the row at the top count the same questions');
 // Two buttons at most. "Pause protection" gives way to what the light is about, and then has its row with the settings:
 // while protection is on it can be reached, in one place.
 for (const sc of Object.keys(EXPECT)) {
