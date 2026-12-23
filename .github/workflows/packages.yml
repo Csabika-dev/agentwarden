@@ -4,7 +4,8 @@
 #
 # Before a release: push its commit as the branch release-candidate. When the run is green, the
 # files are at the bottom of its page, under their final names, and go into the release when it is
-# made (docs/features/updates.md, "For the publisher").
+# made (docs/features/updates.md, "For the publisher"). A name that ends in "-unchecked" is the file
+# from before its check: only for a look.
 # For a release that exists already: Actions > Linux and macOS packages > Run workflow, with its
 # tag. Everything is built from that tag, with that tag's own scripts, and the files are added to
 # the release when every check has passed.
@@ -124,28 +125,38 @@ jobs:
       - name: Make the package
         run: node packaging/package-unix.mjs --out "$RUNNER_TEMP/package"
 
-      # What the programs ask of the system. README-FIRST.txt and setup.sh name the same.
+      # What the programs ask of the system: at most the glibc or the macOS that README-FIRST.txt,
+      # docs/INSTALL.md and setup.sh promise.
       - name: What the programs need
         run: |
+          case $RUNNER_OS-$RUNNER_ARCH in Linux-*) most=2.34 ;; macOS-ARM64) most=11.0 ;; macOS-X64) most=10.12 ;; esac
+          failed=0
           for p in target/package/release/{wardend,warden-analyzer,warden-bridge,warden-guard,warden-mcp,warden-verify,warden-sandbox-init}; do
             [ -f "$p" ] || continue
             echo "== ${p##*/} $(wc -c < "$p")"
             if [ "$RUNNER_OS" = macOS ]; then
-              otool -L "$p" | tail -n +2; vtool -show-build "$p" | grep -E 'minos|version'
+              otool -L "$p" | tail -n +2
+              # The older kind of entry has no "minos", and the newer one a "version" of the linker.
+              needs=$(vtool -show-build "$p" | awk '$1 == "minos" { m = $2 } $1 == "version" { v = $2 } END { print m ? m : v }')
             else
               readelf -d "$p" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | xargs
-              readelf -V "$p" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1
+              needs=$(readelf -V "$p" | sed -n 's/.*GLIBC_\([0-9][0-9.]*\).*/\1/p' | sort -Vu | tail -n 1)
+            fi
+            echo "needs ${needs:-unknown} (at most $most)"
+            if [ -z "$needs" ] || [ "$(printf '%s\n' "$needs" "$most" | sort -V | tail -n 1)" != "$most" ]; then
+              echo "::error::${p##*/} needs ${RUNNER_OS/Linux/glibc} ${needs:-(unknown)}; the documents promise $most"
+              failed=1
             fi
           done
+          exit $failed
 
-      # Kept also when the check fails, for a look. The last job takes them only when every check
-      # has passed.
+      # For a look, also when the check fails.
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}
+          name: ${{ matrix.name }}-unchecked
           path: ${{ runner.temp }}/package/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
       # Each sandbox gets a cgroup (freeze, limits) where a user's systemd runs, as on a desktop.
       - name: systemd user manager
@@ -161,6 +172,14 @@ jobs:
         run: |
           set -o pipefail
           node tests/package-unix-check.mjs "$RUNNER_TEMP"/package/*.tar.gz --older "$RUNNER_TEMP/older" --sudo-fix | tee "$RUNNER_TEMP/check.txt"
+
+      # Only now under its final name: whoever fetches it by that name gets a checked one.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -225,6 +244,17 @@ jobs:
           node-version: 24
       - name: Make the package
         run: node packaging/package-unix.mjs --apple-chip --out "$RUNNER_TEMP/package"
+      # For a look, also when the check fails.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64-from-intel-unchecked
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 3
+      - name: Check the package, without starting its programs
+        run: |
+          set -o pipefail
+          node tests/package-unix-check.mjs "$RUNNER_TEMP"/package/*.tar.gz --apple-chip | tee "$RUNNER_TEMP/check.txt"
       # The files have their final names; the artifact's name says where they come from.
       - uses: actions/upload-artifact@v7
         with:
@@ -232,10 +262,6 @@ jobs:
           path: ${{ runner.temp }}/package/*
           if-no-files-found: error
           retention-days: 7
-      - name: Check the package, without starting its programs
-        run: |
-          set -o pipefail
-          node tests/package-unix-check.mjs "$RUNNER_TEMP"/package/*.tar.gz --apple-chip | tee "$RUNNER_TEMP/check.txt"
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -258,6 +284,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: "{linux,macos}-{x64,arm64}"
           path: packages
           merge-multiple: true
       # Without --clobber: a file that is already there is never replaced, and the job fails.
