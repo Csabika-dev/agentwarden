@@ -673,6 +673,7 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "decoy.js" => include_str!("../static/ui-decoy.js"),
         "runlater.js" => include_str!("../static/ui-runlater.js"),
         "publish.js" => include_str!("../static/ui-publish.js"),
+        "notify.js" => include_str!("../static/ui-notify.js"),
         "auditcheck.js" => include_str!("../static/ui-auditcheck.js"),
         "plan.js" => include_str!("../static/ui-plan.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
