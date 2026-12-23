@@ -2,7 +2,7 @@
 
 > Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
 > pass on GitHub's `macos-latest` machine (`.github/workflows/test.yml`). It has not been tried on
-> other Macs or macOS versions, and no CI test runs Claude Code or the reference agent in it. Two tests do
+> other Macs or macOS versions, and no CI test runs Claude Code or the built-in agent in it. Two tests do
 > not count there: the one that writes to the login Keychain is not run, and the one that finds a process
 > which detached itself completely is skipped, because CI's Mac cannot be asked which sandbox a process is in.
 > Install it with [`setup.sh`](setup-unix.md).
@@ -69,14 +69,16 @@ counterpart of the Windows named pipes: one for the network proxy, one for the A
   or accept a connection, because a listening sandbox could be reached by any program on this
   Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
   readable, as on Linux.
-- **The reference agent** talks to the sockets directly.
+- **The built-in agent** talks to the sockets directly.
 - **A plain custom command** has no bridge: its `HTTP_PROXY` names the daemon's own two ports,
   which the profile allows only after "allow loopback" for that sandbox (no administrator step on
   macOS).
 
 The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
-and `TMPDIR` are in its workspace.
+and `TMPDIR` are in its workspace. Claude Code wants its temporary folder in `/tmp`, where a sandbox may
+not write; `CLAUDE_CODE_TMPDIR` names the one in the workspace. Homebrew's Node.js runs from where it is,
+with `npm` and `npx`; of one in your home folder (nvm, fnm, volta) the sandbox gets a copy of `node` only.
 
 ## Processes, pause and stop
 
@@ -137,6 +139,11 @@ user of the Mac can change, and files of other users, are reported and left unch
 - **AI API key**: kept in your login Keychain as a generic password (service `AgentWarden`),
   written through Security.framework, so the key never appears on a command line. The data
   folder holds only the item's random account name. Sandboxes cannot reach the Keychain.
+  macOS gives a saved key without a question only to the very program that saved it. So only
+  `wardend` reads it, once, and keeps it in memory; the alert watcher gets it through a pipe that
+  only these two hold. **After an update macOS asks you in a window** whether the new `wardend` may read
+  it: choose **Always Allow**. Until then everything that needs no key works, and the pages say
+  what they wait for. If you choose Deny, or do not want to answer, save the key again under Settings.
 - **macOS log**: high and critical events go to Unified Logging through `syslog`. See them in
   Console, or with `log show --predicate 'process == "wardend"' --last 1h`.
 - **Connections view**: programs from libproc, TCP connections from `lsof` (part of macOS). No
@@ -224,4 +231,5 @@ layout and its length check, the daemon's LaunchAgent install and removal with a
 `launchctl`, the folder refusal list) are tested on every OS. On CI (`.github/workflows/test.yml`)
 the end-to-end tests run in a step of their own on `macos-latest`, one at a time and with their
 output (`cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1`). The Keychain test writes to the real login Keychain and runs only with
-`WARDEN_TEST_KEYCHAIN=1`.
+`WARDEN_TEST_KEYCHAIN=1`. `tests/mac-key-e2e.mjs` does the same with the real programs and a Keychain of its own,
+on CI's Mac: save, replace and remove the key, restart, and the window after an update. Nobody answers that window there.

@@ -2,26 +2,27 @@
 
 ## What it does
 
-`setup.sh` is the Linux and macOS counterpart of `Setup.ps1`. From AgentWarden's source folder:
+`setup.sh` is the Linux and macOS counterpart of `Setup.ps1`. It is the same file in the
+[download](../INSTALL.md#linux-and-macos), where the programs are ready beside it, and in the source code,
+where it builds them first.
 
-```bash
-./setup.sh                 # build, install and start; run it again to update or repair
-./setup.sh --uninstall     # remove it, keep settings and records
-```
+| | |
+|---|---|
+| `./setup.sh` | Install AgentWarden and start it. Run it again to update or repair. |
+| `./setup.sh --uninstall` | Remove it. Settings and records stay. |
 
 It installs for your user only. It never runs `sudo`. When something is missing it stops before it
 changes anything and prints the command for your system (`apt`, `dnf`, `pacman` or `brew`).
 
-**You need** Rust 1.91 or newer, and:
+**What it needs:**
 
-| System | Also needed |
-|---|---|
-| Linux | a C compiler and linker, `pkg-config`, OpenSSL's development files (Debian, Ubuntu: `sudo apt install build-essential pkg-config libssl-dev`) |
-| macOS | Apple's command-line tools (`xcode-select --install`) |
+| System | The download | To build from the source code: Rust 1.91 or newer, and |
+|---|---|---|
+| Linux | glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 36) and OpenSSL 3 | a C compiler and linker, `pkg-config`, OpenSSL's development files (Debian, Ubuntu: `sudo apt install build-essential pkg-config libssl-dev`) |
+| macOS | nothing else | Apple's command-line tools (`xcode-select --install`) |
 
-There are no ready-made programs to download for Linux or macOS: setup builds from the source code,
-which takes several minutes the first time. Only `cargo` downloads anything (the Rust packages named in
-`Cargo.lock`).
+With the download, setup fetches nothing. From the source code, only `cargo` downloads anything (the Rust
+packages named in `Cargo.lock`), and the first build takes several minutes.
 
 ## Where it puts things
 
@@ -43,11 +44,12 @@ which takes several minutes the first time. Only `cargo` downloads anything (the
 | `--uninstall --force` | Remove AgentWarden even if an AI tool could not be cleaned up. |
 
 A copy of `setup.sh` is installed with the programs, so `--open`, `--stop` and `--uninstall` work without
-the source folder.
+the download or the source folder.
 
 ## What happens
 
-**Install.** Setup checks the tools, builds, and checks that every program was built, including
+**Install.** In the download, setup checks that nothing is missing and that the programs start on this
+computer. In the source code it checks the tools, builds, and checks that every program was built, including
 `warden-sandbox-init`, which AgentWarden needs next to itself for Linux sandboxes. It copies the files to a
 staging folder, stops a running AgentWarden, renames the new files into place and starts it. If that is
 interrupted, AgentWarden is started again, and the next run completes the setup. When nothing changed, a
@@ -69,6 +71,10 @@ arguments of every program.
 23.10 and later refuse them until an administrator allows AgentWarden's helper once; setup shows the exact
 command and does not run it ([linux.md](linux.md)).
 
+**The saved API key on macOS.** After an update the programs are not the ones that saved the key, so macOS may ask in a
+window whether `wardend` may read it. Setup then says so: choose "Always Allow" there, or save the key again
+([macos.md](macos.md)).
+
 **Uninstall.** While AgentWarden still runs: its entries are taken out of every AI tool, a lockdown is ended
 and Guard mode's decoy files are removed. Then start at login, the program and its files go. If another copy of
 AgentWarden is the one that starts at login, that stays as it is, and setup says so. If a tool cannot
@@ -76,10 +82,10 @@ be cleaned up, nothing is removed unless you add `--force`.
 
 ## Limits
 
-- Updates are not automatic: get the new source code and run `./setup.sh` again.
-- Guard mode and the tray icon are Windows only in this build, so on Linux and macOS setup installs the
-  sandbox, the dashboard and the alert watcher.
-- The built-in reference agent needs an npm package. Setup prints the command and does not run npm.
+- Updates are not automatic: get the new download, or the new source code, and run its `./setup.sh`.
+- There is no icon next to the clock. `./setup.sh --open` opens the dashboard.
+- The built-in agent needs an npm package. The download has it. From the source code, setup prints the command
+  and does not run npm.
 - If AgentWarden cannot start, `--uninstall --force` leaves Guard mode's decoy files and names them; delete
   them by hand. (On Windows, setup deletes unchanged ones itself.)
 - An agent that runs in a sandbox is stopped when setup updates, stops or removes AgentWarden, and on macOS also
@@ -97,8 +103,9 @@ be cleaned up, nothing is removed unless you add `--force`.
 |---|---|---|
 | `node tests/setup-unix-check.mjs` | `setup.sh` with stand-ins for cargo and the programs: install, second run, update, another port, start at login, uninstall, folders with spaces, missing cargo, packages or sandbox helper, a tool that cannot be cleaned up, a daemon that cannot start, folders that hold your own files, two copies, an AgentWarden started by hand | CI (Linux, macOS), and Git Bash on Windows |
 | `bash tests/setup-unix-real.sh NEW_FOLDER PORT` | The real build, installed into a temporary home: the dashboard answers, a second run changes nothing, stopping ends a running agent and an AgentWarden started by hand, uninstall leaves only the data. Needs `curl` and Node.js | CI (Ubuntu 24.04, macOS) |
+| `node tests/package-unix-check.mjs FILE` | A download, without Rust on the PATH: nothing private or superfluous in it, install, update over an older version, the dashboard, an agent in a sandbox that cannot read your file, stop, start again, remove. A download that fails is not published | The machine that made the download ([packages.yml](../../.github/workflows/packages.yml)), and Ubuntu 24.04 |
 
-Both pass on CI's Ubuntu 24.04 and macOS machines. That is not the same as somebody's own computer: nobody has tried
+They pass on GitHub's machines. That is not the same as somebody's own computer: nobody has tried
 `setup.sh` on one yet.
 
 Start at login itself is not tried by these tests; its files are tested in `crates/wardend/src/autostart.rs`.

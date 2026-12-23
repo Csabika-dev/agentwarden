@@ -3,7 +3,7 @@
 Status: **works on CI's Ubuntu 24.04.** The logic (mount plan, seccomp program, parsers, journald
 encoding, quoting) is tested on every system, and the end-to-end test of the sandbox passes in
 `.github/workflows/test.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels,
-and no CI test runs Claude Code or the reference agent in it. See [Tests](#tests) for what CI leaves out.
+and no CI test runs Claude Code or the built-in agent in it. See [Tests](#tests) for what CI leaves out.
 Install it with [`setup.sh`](setup-unix.md).
 
 No root is needed and nothing system-wide is changed. Everything is per user.
@@ -131,16 +131,16 @@ matching `sysctl.d` fix.
 
 ## Agents on Linux
 
-- **Reference agent and custom commands:** run with `/bin/sh -c` inside the sandbox. PATH is
+- **Built-in agent and custom commands:** run with `/bin/sh -c` inside the sandbox. PATH is
   `/usr/local/bin:/usr/bin:/bin` plus Node.js's folder.
 - **Claude Code:** choose the native `claude` program (an ELF file). AgentWarden passes it the hooks,
   model and MCP configuration on the command line, as on Windows. The hooks reach the daemon over
   the gateway socket. Claude Code's Bash tool stays on, because `/bin/bash` is in the sandbox; on
   Windows it is replaced by its PowerShell tool. No drive letter is mapped: the project is mounted
   at its own path.
-- **Node.js:** a copy of the `node` program is granted, as on Windows. `npm` and `npx` work if
-  Node.js is installed under `/usr`. Otherwise they do not work in the sandbox in this build: they
-  are links into `lib/node_modules`, which is not copied.
+- **Node.js:** one under `/usr` or `/opt` runs from there, with `npm` and `npx`. Of one in your home
+  folder (nvm, fnm, volta) the sandbox gets a copy of the `node` program. `npm` and `npx` do not work then
+  in this build: they are links into `lib/node_modules`, which is not copied.
 
 ## Other Linux pieces
 
@@ -171,7 +171,7 @@ matching `sysctl.d` fix.
   `/dev`, `/proc` or `/sys`; a link is never followed, except the system's own links at the top of
   the disk (`/bin`, `/lib`, ... into `/usr`, owned by root); a file is opened with `O_NOFOLLOW` and
   `O_NONBLOCK`, so a link or a named pipe cannot redirect or hold the daemon.
-- **The reference agent** sends the sandbox's proxy credential on the proxy socket (it takes it from
+- **The built-in agent** sends the sandbox's proxy credential on the proxy socket (it takes it from
   `HTTP_PROXY`), which the socket asks for.
 - **Updates** tell processes apart by their `/proc` start time.
 

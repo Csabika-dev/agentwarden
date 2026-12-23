@@ -1,4 +1,4 @@
-// AgentWarden reference agent.
+// AgentWarden's built-in agent.
 //
 // Runs inside a sandbox with no network of its own (a Windows AppContainer, Linux
 // namespaces, macOS Seatbelt). The only ways out are two named pipes (on Linux and

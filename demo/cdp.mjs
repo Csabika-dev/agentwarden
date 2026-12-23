@@ -10,6 +10,9 @@ export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge',
   ...['Google Chrome', 'Chromium', 'Microsoft Edge'].map(a => `/Applications/${a}.app/Contents/MacOS/${a}`)].find(p => fs.existsSync(p));
+/** macOS: Chrome looks for its own password in the Keychain at every start. With the home folder of a
+ *  test there is no Keychain, and macOS would ask for one in a window. */
+export const NO_KEYCHAIN = process.platform === 'darwin' ? ['--use-mock-keychain'] : [];
 /** What to say when there is none. */
 export const NO_BROWSER = process.platform === 'win32' ? 'Microsoft Edge was not found' : 'neither Chrome nor Chromium was found';
 
@@ -22,7 +25,7 @@ export async function launch({ debugPort, profile, width, height, scale = 1, edg
   // The scale is given twice: the one set below counts for single pictures, recorded frames have this one.
   const proc = spawn(edge, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `--force-device-scale-factor=${scale}`,
     `--window-size=${Math.round(width * scale)},${Math.round(height * scale)}`, '--hide-scrollbars', '--mute-audio', '--no-first-run',
-    '--disable-extensions', '--disable-sync', '--no-default-browser-check', '--disable-features=Translate,msEdgeShopping', 'about:blank'],
+    '--disable-extensions', '--disable-sync', '--no-default-browser-check', '--disable-features=Translate,msEdgeShopping', ...NO_KEYCHAIN, 'about:blank'],
   { stdio: 'ignore', windowsHide: true });
   let wsUrl;
   for (let i = 0; i < 80 && !wsUrl; i++) {

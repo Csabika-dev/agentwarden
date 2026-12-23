@@ -2,7 +2,10 @@
 //! DPAPI (CurrentUser scope): only this Windows user account can decrypt it. On macOS
 //! it is a generic password in the user's login Keychain (service "AgentWarden"),
 //! written through Security.framework (the security-framework crate), so the key never
-//! appears on a command line; the data folder only holds the item's account name.
+//! appears on a command line; the data folder only holds the item's account name. macOS gives
+//! it without a question only to the very program that saved it. AgentWarden is another program
+//! after every update, and its alert watcher always is: so wardend alone reads the key, once,
+//! and hands it to the watcher (`key_line`).
 //!
 //! On Linux the key is stored as plain text in a file only this user can read
 //! (0600, in a 0700 folder). That is weaker than DPAPI or the Keychain: any program running
@@ -17,7 +20,8 @@ fn key_path(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets").join("anthropic.key")
 }
 
-/// Order: env ANTHROPIC_API_KEY, then the encrypted store.
+/// Order: env ANTHROPIC_API_KEY, then the encrypted store. On macOS this can take for as long as
+/// the person needs to answer a window: see `api_key_now`.
 pub fn load_api_key(data_dir: &Path) -> Option<String> {
     if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
         if !k.trim().is_empty() {
@@ -25,6 +29,69 @@ pub fn load_api_key(data_dir: &Path) -> Option<String> {
         }
     }
     load_stored(data_dir)
+}
+
+/// What looking for the key came to. (No `Debug`: the key must not get into a log by accident.)
+pub enum Key {
+    Here(String),
+    /// None is saved, or it cannot be read: `key_problem` says which.
+    Missing,
+    /// macOS asks the person in a window whether this program may have it.
+    Waiting,
+}
+
+/// As `load_api_key`, but it never waits for the person.
+pub fn api_key_now(data_dir: &Path) -> Key {
+    #[cfg(target_os = "macos")]
+    if !env_key_set() {
+        return keychain::now(data_dir);
+    }
+    load_api_key(data_dir).map_or(Key::Missing, Key::Here)
+}
+
+/// Whether there is a key to use. It never waits, and on macOS it does not read the key for that.
+pub fn has_api_key(data_dir: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return env_key_set() || keychain::usable(data_dir);
+    #[cfg(not(target_os = "macos"))]
+    load_api_key(data_dir).is_some()
+}
+
+/// Why the saved key cannot be used right now, in a sentence for the person. macOS only.
+pub fn key_problem(data_dir: &Path) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    if !env_key_set() {
+        return keychain::problem(data_dir);
+    }
+    let _ = data_dir;
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn env_key_set() -> bool {
+    std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty())
+}
+
+/// How wardend tells its alert watcher the key on macOS: one line in the pipe that only the two of
+/// them hold. "api-key" alone means that there is none.
+pub fn key_line(key: Option<&str>) -> String {
+    match key {
+        Some(k) => format!("api-key {k}\n"),
+        None => "api-key\n".into(),
+    }
+}
+
+/// The longest line that `from_key_line` takes, without its end.
+pub const KEY_LINE_MAX: usize = 1024;
+
+/// The key in such a line. `None`: it is not one, and means nothing.
+pub fn from_key_line(line: &[u8]) -> Option<Option<String>> {
+    let line = std::str::from_utf8(line).ok().filter(|l| l.len() <= KEY_LINE_MAX)?;
+    if line == "api-key" {
+        return Some(None);
+    }
+    let key = line.strip_prefix("api-key ").filter(|k| !k.is_empty() && !k.contains(|c: char| c.is_whitespace() || c.is_control()))?;
+    Some(Some(key.to_string()))
 }
 
 #[cfg(target_os = "macos")]
@@ -197,14 +264,203 @@ mod unix_tests {
     }
 }
 
+/// One reading of the key for everybody who needs it. macOS may ask the person first, for as long
+/// as they take, and would ask again at every reading. So it is read once, on a thread of its own;
+/// a "no" counts until there is a new key or the program starts again.
+#[cfg(any(target_os = "macos", test))]
+mod once {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// What the store said.
+    pub enum Read {
+        Key(String),
+        Refused,
+        /// The person deleted it in macOS's own program for passwords.
+        Gone,
+    }
+
+    #[derive(Clone)]
+    pub enum Known {
+        Unread,
+        Asking(Instant),
+        Key(String),
+        Refused,
+        Gone,
+    }
+
+    #[derive(Default)]
+    pub struct Once {
+        /// The number changes with every saved or removed key: an answer to an older question is
+        /// then of no use any more.
+        state: Mutex<(u64, Known)>,
+        changed: Condvar,
+    }
+
+    impl Default for Known {
+        fn default() -> Self {
+            Known::Unread
+        }
+    }
+
+    /// A normal reading takes milliseconds. After this long, macOS is asking the person.
+    pub const ASKS_AFTER: Duration = Duration::from_secs(2);
+
+    impl Once {
+        /// What is known; the first call starts the reading.
+        pub fn now(self: &Arc<Self>, read: impl FnOnce() -> Read + Send + 'static) -> Known {
+            let mut s = self.state.lock().unwrap();
+            if matches!(s.1, Known::Unread) {
+                s.1 = Known::Asking(Instant::now());
+                let (me, question) = (self.clone(), s.0);
+                std::thread::spawn(move || {
+                    let known = match read() {
+                        Read::Key(k) => Known::Key(k),
+                        Read::Refused => Known::Refused,
+                        Read::Gone => Known::Gone,
+                    };
+                    let mut s = me.state.lock().unwrap();
+                    if s.0 == question {
+                        s.1 = known;
+                    }
+                    me.changed.notify_all();
+                });
+            }
+            s.1.clone()
+        }
+
+        /// The key, however long the person takes.
+        pub fn wait(self: &Arc<Self>, read: impl FnOnce() -> Read + Send + 'static) -> Option<String> {
+            self.now(read);
+            let mut s = self.state.lock().unwrap();
+            while matches!(s.1, Known::Asking(_)) {
+                s = self.changed.wait(s).unwrap();
+            }
+            match &s.1 {
+                Known::Key(k) => Some(k.clone()),
+                _ => None,
+            }
+        }
+
+        /// A new key, or none. Whoever still waits for the old one goes on with it at once.
+        pub fn set(&self, key: Option<&str>) {
+            let mut s = self.state.lock().unwrap();
+            *s = (s.0 + 1, key.map_or(Known::Unread, |k| Known::Key(k.to_string())));
+            self.changed.notify_all();
+        }
+
+        pub fn known(&self) -> Known {
+            self.state.lock().unwrap().1.clone()
+        }
+
+        pub fn problem(&self) -> Option<&'static str> {
+            match self.known() {
+                Known::Refused => Some("macOS did not let AgentWarden read the saved API key. Save the key again. Or restart AgentWarden, and choose \"Always Allow\" when macOS asks."),
+                Known::Asking(since) if since.elapsed() >= ASKS_AFTER => Some("macOS asks you in a window whether wardend, AgentWarden's service, may read the saved API key. Choose \"Always Allow\" there."),
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod once_tests {
+    use super::once::{Known, Once, Read, ASKS_AFTER};
+    use super::{from_key_line, key_line, KEY_LINE_MAX};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+
+    /// Like the Keychain with its window open: the reading ends when the test answers.
+    fn window(reads: &Arc<AtomicUsize>) -> (mpsc::Sender<Read>, impl FnOnce() -> Read + Send + 'static) {
+        let (answer, asked) = mpsc::channel();
+        let reads = reads.clone();
+        (answer, move || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            asked.recv().unwrap_or(Read::Gone)
+        })
+    }
+
+    #[test]
+    fn the_key_is_read_once_for_everybody() {
+        let (once, reads) = (Arc::new(Once::default()), Arc::new(AtomicUsize::new(0)));
+        let (answer, read) = window(&reads);
+        assert!(matches!(once.now(read), Known::Asking(_)), "whoever may not wait goes on");
+        let waiting: Vec<_> = (0..4).map(|_| { let once = once.clone(); std::thread::spawn(move || once.wait(|| panic!("a second reading"))) }).collect();
+        answer.send(Read::Key("sk-1".into())).unwrap();
+        for w in waiting {
+            assert_eq!(w.join().unwrap().as_deref(), Some("sk-1"));
+        }
+        assert!(matches!(once.now(|| panic!("a second reading")), Known::Key(k) if k == "sk-1"));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(once.problem().is_none());
+    }
+
+    #[test]
+    fn a_refusal_counts_until_there_is_a_new_key() {
+        let once = Arc::new(Once::default());
+        assert_eq!(once.wait(|| Read::Refused), None);
+        assert_eq!(once.wait(|| panic!("macOS would ask again")), None);
+        assert!(once.problem().unwrap().starts_with("macOS did not let AgentWarden read the saved API key. Save the key again."));
+        once.set(Some("sk-2"));
+        assert_eq!(once.wait(|| panic!("it is known")).as_deref(), Some("sk-2"));
+        assert!(once.problem().is_none());
+    }
+
+    #[test]
+    fn a_new_key_does_not_wait_for_the_window_about_the_old_one() {
+        let (once, reads) = (Arc::new(Once::default()), Arc::new(AtomicUsize::new(0)));
+        let (answer, read) = window(&reads);
+        once.now(read);
+        let waiting = { let once = once.clone(); std::thread::spawn(move || once.wait(|| panic!("a second reading"))) };
+        once.set(Some("sk-new"));
+        assert_eq!(waiting.join().unwrap().as_deref(), Some("sk-new"));
+        // The person answers the old window at last: too late to count.
+        answer.send(Read::Key("sk-old".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(matches!(once.known(), Known::Key(k) if k == "sk-new"));
+        // Removed: nobody gets the copy in memory any more.
+        once.set(None);
+        assert_eq!(once.wait(|| Read::Gone), None);
+        assert!(once.problem().is_none(), "no key is no problem");
+    }
+
+    #[test]
+    fn an_open_window_is_said_after_a_moment() {
+        let (once, reads) = (Arc::new(Once::default()), Arc::new(AtomicUsize::new(0)));
+        let (_answer, read) = window(&reads);
+        once.now(read);
+        assert!(once.problem().is_none(), "a normal reading is no news");
+        let until = Instant::now() + ASKS_AFTER + Duration::from_secs(5);
+        while once.problem().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(once.problem().unwrap().contains("Always Allow"));
+    }
+
+    #[test]
+    fn the_line_to_the_watcher_has_one_form() {
+        for key in [Some("sk-ant-api03-abc_DEF-123"), None] {
+            let line = key_line(key);
+            assert_eq!(from_key_line(line.strip_suffix('\n').unwrap().as_bytes()), Some(key.map(String::from)));
+        }
+        for other in [&b""[..], b"api-key ", b"api-key two words", b"api-key x\r", b"API-KEY sk-1", b"api-keysk-1", b"key sk-1", b"\xff\xfe", format!("api-key {}", "x".repeat(KEY_LINE_MAX)).as_bytes()] {
+            assert_eq!(from_key_line(other), None, "{other:?}");
+        }
+    }
+}
+
 /// macOS: the user's login Keychain. The data folder keeps only a small marker file with
 /// the item's account name (never the key), so several data folders (tests, a second
 /// copy) never share or overwrite each other's key.
 #[cfg(target_os = "macos")]
 mod keychain {
+    use super::once::{Known, Once, Read};
+    use super::Key;
     use anyhow::{Context, Result};
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
 
     pub const SERVICE: &str = "AgentWarden";
     const NOT_FOUND: i32 = -25300; // errSecItemNotFound
@@ -226,27 +482,69 @@ mod keychain {
         Ok(format!("anthropic-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
     }
 
-    pub fn load(data_dir: &Path) -> Option<String> {
-        let a = account(data_dir)?;
-        let v = get_generic_password(SERVICE, &a).ok()?;
-        String::from_utf8(v).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    /// What this process knows about the key of each data folder.
+    fn once(data_dir: &Path) -> Arc<Once> {
+        static KNOWN: Mutex<Vec<(PathBuf, Arc<Once>)>> = Mutex::new(Vec::new());
+        let mut all = KNOWN.lock().unwrap();
+        if let Some((_, o)) = all.iter().find(|(d, _)| d == data_dir) {
+            return o.clone();
+        }
+        let o = Arc::new(Once::default());
+        all.push((data_dir.to_path_buf(), o.clone()));
+        o
     }
 
+    fn read(account: String) -> impl FnOnce() -> Read + Send + 'static {
+        move || match get_generic_password(SERVICE, &account) {
+            Ok(v) => String::from_utf8(v).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map_or(Read::Gone, Read::Key),
+            Err(e) if e.code() == NOT_FOUND => Read::Gone,
+            Err(_) => Read::Refused,
+        }
+    }
+
+    pub fn load(data_dir: &Path) -> Option<String> {
+        once(data_dir).wait(read(account(data_dir)?))
+    }
+
+    pub fn now(data_dir: &Path) -> Key {
+        let Some(a) = account(data_dir) else { return Key::Missing };
+        match once(data_dir).now(read(a)) {
+            Known::Key(k) => Key::Here(k),
+            Known::Unread | Known::Asking(_) => Key::Waiting,
+            Known::Refused | Known::Gone => Key::Missing,
+        }
+    }
+
+    pub fn usable(data_dir: &Path) -> bool {
+        account(data_dir).is_some() && !matches!(once(data_dir).known(), Known::Refused | Known::Gone)
+    }
+
+    pub fn problem(data_dir: &Path) -> Option<&'static str> {
+        account(data_dir).and_then(|_| once(data_dir).problem())
+    }
+
+    /// A new item every time: macOS lets only the program that made an item read it without a
+    /// question, and the old one may be from before an update.
     pub fn store(data_dir: &Path, key: &str) -> Result<()> {
-        let a = match account(data_dir) {
-            Some(a) => a,
-            None => new_account()?,
-        };
-        set_generic_password(SERVICE, &a, key.trim().as_bytes()).map_err(|e| anyhow::anyhow!("storing the key in the Keychain failed: {}", e.message().unwrap_or_else(|| format!("{e:?}"))))?;
+        let (old, a, key) = (account(data_dir), new_account()?, key.trim());
+        set_generic_password(SERVICE, &a, key.as_bytes()).map_err(|e| anyhow::anyhow!("storing the key in the Keychain failed: {}", e.message().unwrap_or_else(|| format!("{e:?}"))))?;
         let m = marker(data_dir);
-        std::fs::create_dir_all(m.parent().unwrap())?;
-        std::fs::write(&m, &a).with_context(|| format!("writing {}", m.display()))?;
+        let noted = std::fs::create_dir_all(m.parent().unwrap()).and_then(|_| std::fs::write(&m, &a)).with_context(|| format!("writing {}", m.display()));
+        if noted.is_err() {
+            let _ = delete_generic_password(SERVICE, &a);
+            return noted;
+        }
+        if let Some(old) = old {
+            let _ = delete_generic_password(SERVICE, &old);
+        }
+        once(data_dir).set(Some(key));
         Ok(())
     }
 
     pub fn delete(data_dir: &Path) -> Result<()> {
         let Some(a) = account(data_dir) else {
             let _ = std::fs::remove_file(marker(data_dir));
+            once(data_dir).set(None);
             return Ok(());
         };
         match delete_generic_password(SERVICE, &a) {
@@ -255,6 +553,7 @@ mod keychain {
             Err(e) => anyhow::bail!("removing the key from the Keychain failed: {}", e.message().unwrap_or_else(|| format!("{e:?}"))),
         }
         std::fs::remove_file(marker(data_dir))?;
+        once(data_dir).set(None);
         Ok(())
     }
 }

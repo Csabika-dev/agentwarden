@@ -84,7 +84,7 @@ function sha(file) {
   return shaCache.get(key);
 }
 const PROGRAMS = ['wardend.exe', 'warden-analyzer.exe', 'warden-bridge.exe', 'warden-mcp.exe'];
-// The reference agent's scripts: the new version's differ by one comment line.
+// The built-in agent's scripts: the new version's differ by one comment line.
 const agentNew = path.join(scratch, 'agent-new');
 fs.mkdirSync(agentNew, { recursive: true });
 for (const f of ['agent.mjs', 'lab-probe.js']) fs.writeFileSync(path.join(agentNew, f), fs.readFileSync(path.join(REPO, 'agent', f), 'utf8') + `\n// ${newVer}\n`);
