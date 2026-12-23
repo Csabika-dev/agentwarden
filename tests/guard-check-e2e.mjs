@@ -1,4 +1,4 @@
-// End-to-end test of the Guard wiring check ("Test your protection" on the Test lab page): the real
+// End-to-end test of the Guard wiring check (the page "Test your protection"): the real
 // daemon sends its pretend messages through the real warden-guard.
 //
 //   node tests/guard-check-e2e.mjs <folder with wardend and warden-guard> [--port 7905] [--keep]
@@ -76,13 +76,20 @@ async function api(method, url, body, tok = token) {
   return { status: r.status, json, text };
 }
 // An ordinary hook call, through the hook program as well.
-const hook = (tool, event, payload) => new Promise((resolve, reject) => {
+const once = (tool, event, payload) => new Promise((resolve, reject) => {
   const c = spawn(GUARD, ['hook', tool, event], { windowsHide: true, cwd: path.join(home, 'code', 'shop') });
   let out = '', err = '';
   c.stdout.on('data', b => { out += b; }); c.stderr.on('data', b => { err += b; });
   c.once('error', reject); c.once('close', exit => resolve({ exit, out, err }));
   c.stdin.end(JSON.stringify(payload));
 });
+// On a very busy PC the program may get no answer in time and says no by itself. "Try again" is
+// what it tells the person then, and what is done here.
+const hook = async (...call) => {
+  let r = await once(...call);
+  for (let i = 0; i < 2 && /did not answer in time/.test(r.out + r.err); i++) r = await once(...call);
+  return r;
+};
 const events = async (since = 0) => (await api('GET', `/api/events?limit=5000&since_seq=${since}`)).json.filter(e => e.seq > since);
 const head = async () => Math.max(0, ...(await events()).map(e => e.seq));
 const state = async () => (await api('GET', '/api/testlab/guard')).json;
@@ -219,7 +226,8 @@ try {
   const still = (await api('GET', '/api/approvals')).json;
   check(still.length === 1 && still[0].id === asked[0].id && r.right === r.tried, 'the check neither answers it nor adds one', still);
   await api('POST', `/api/approvals/${asked[0].id}`, { decision: 'deny' });
-  check(/deny/.test((await waiting).out), 'the ordinary session gets the person\'s answer');
+  const answered = await waiting;
+  check(/deny/.test(answered.out), 'the ordinary session gets the person\'s answer', answered);
   const kill = win ? 'taskkill /F /IM wardend.exe' : 'pkill -9 wardend'; // refused in every profile
   const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: kill }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();

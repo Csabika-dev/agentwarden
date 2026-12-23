@@ -3,6 +3,7 @@
 // No dependencies. Point AgentWarden's gateway at it with WARDEN_UPSTREAM=http://127.0.0.1:<port>.
 //
 //   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--log-text] [--command "echo hello"] [--steps steps.json]
+//                                 [--wrong-form 1]
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
 //   1. A request that offers a shell tool ("Bash", "PowerShell", or the built-in agent's
@@ -13,6 +14,8 @@
 //      quotes them, and stop_reason end_turn.
 //   3. Anything else (background calls such as title generation, requests without tools)
 //      gets a one-word text answer.
+// With --wrong-form N, the first N replies that ask for a tool call end with the stop reason
+// schema_enforcement_failed, and what they ask for must not be run.
 // Streaming (SSE) and non-streaming replies, POST /v1/messages/count_tokens and GET /v1/models
 // are supported. Every request is appended to --log as one JSON line (method, path, query,
 // anthropic-beta, model, stream, tool names, whether a tool result was present, and `blocks`:
@@ -34,6 +37,7 @@ const PORT = Number(opt('--port', '0'));
 const LOG = opt('--log', '');
 const COMMAND = opt('--command', 'echo hello');
 const LOG_TEXT = args.includes('--log-text');
+let wrongForm = Number(opt('--wrong-form', '0'));
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
 // "shell" means the first shell tool offered: Bash, PowerShell, run_command. Without --steps: one shell step
@@ -121,6 +125,10 @@ function plan(body) {
   if (!shell) return { content: [{ type: 'text', text: 'OK' }], stop: 'end_turn', kind: 'background' };
   const step = STEPS[next];
   const name = step.tool === 'shell' ? shell : step.tool;
+  if (wrongForm > 0) {
+    wrongForm--;
+    return { content: [{ type: 'tool_use', id: toolId(next), name, input: { command: 'echo must-not-run' } }], stop: 'schema_enforcement_failed', kind: 'wrong_form' };
+  }
   return {
     content: [
       { type: 'text', text: step.say || (next === 0 ? 'I will run a quick command.' : `Next step: ${name}.`) },
