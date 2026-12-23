@@ -243,6 +243,13 @@ tool ask about because no answer came in time).
 
 - `cargo test -p warden-core guard` (the decision, the table test, sentences).
 - `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
+- `node tests/guard-day.mjs <folder with wardend.exe>` answers two questions: how often does
+  AgentWarden interrupt ordinary work, and does it notice what it is there for? It tells an
+  AgentWarden of its own about 340 ordinary and 199 risky actions (`tests/guard-day.json`; none of
+  them is run), prints the numbers for each profile, and fails when a goal is missed or an answer is
+  not the one in the list. After a change that is meant, `--update` writes the new answers.
+  `cargo test -p warden-core guard::tests::day` holds the rules alone against the same list
+  (`GUARD_DAY_UPDATE=1` writes those).
 - `node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe>`
   runs the **real Claude Code** (`claude -p`) with its settings folder, the home
   folder and AgentWarden's data in a temporary folder, and a mock in place of
