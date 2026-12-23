@@ -19,6 +19,9 @@ What is new in each version, in plain words. The full list of commits is on
   missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end.
+- **Deleting or sending in a roundabout way went unnoticed:** a packing program that removes the files it packed, a
+  command that `git` is told to run for you, or a command that hands your computer to somebody else. Now each is asked
+  about like the plain command.
 - **Words of the AI could count as your request.** Claude Code passes on two more things the way it passes on what you
   type: its note that a background command has finished, with a name the AI chose, and prompts the AI scheduled for
   itself. Both could widen what a task was allowed to do. Now only your own words can.
@@ -81,7 +84,12 @@ What is new in each version, in plain words. The full list of commits is on
 
 ### Fixed
 
-- The incident report no longer lists a stopped theft under "What got through".
+- The incident report no longer lists a stopped theft under "What got through". It counts a step you refused in the AI
+  tool's own window as refused (it said "allowed"), a step you allowed once instead of twice, and the files that a command
+  deleted (it said "No files were changed").
+- On Linux, a program that failed in a sandbox could be recorded as if it had worked.
+- A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
+- In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.
 - A newer Claude Code that sends feature names AgentWarden does not know keeps working in a sandbox; before, every request

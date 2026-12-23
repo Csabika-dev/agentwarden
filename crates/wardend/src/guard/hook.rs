@@ -256,7 +256,8 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
             if planned.as_ref().is_some_and(|p| p.new_task) {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
-            let line = planned.map(|p| p.line);
+            // The tool shows the line among its own, so it says whose it is.
+            let line = planned.map(|p| p.line.replacen("For this task:", "AgentWarden's plan for this task:", 1));
             // The local AI (if it is on) works out what this task normally needs. No model is
             // asked for a security test.
             if !g.is_test() {

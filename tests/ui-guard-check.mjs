@@ -420,6 +420,11 @@ await open('long');
 t = await js('document.querySelector("#content .gd-latest").innerText');
 check(t.includes('…') && t.includes('Nobody answered in time, so it was blocked.'), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
+// Of a deleted folder its name matters, and the button beside the line says that there are copies.
+await open('deleted');
+t = await js('document.querySelector("#content .gd-latest").innerText');
+check(t.includes('old-photos"') && t.includes('unused') && t.includes('You allowed it.') && !t.includes('samantha'), 'the latest event names the deleted folders, without the long way to them', t);
+check(t.includes('Undo') && !t.includes('saved the files first'), 'Undo stands next to it, and the copies are not told twice', t);
 
 // The light speaks in the service's sentences, which the icon next to the clock uses too.
 const lightSays = () => js('(() => { const top = document.querySelector("#gd-said").closest(".gd-top"); return { title: top.querySelector("h2").innerText, text: [...top.querySelectorAll("p")].map(p => p.innerText).join(" ").replace(/\\u00a0/g, " "), buttons: [...top.querySelectorAll("button")].map(b => b.textContent.trim()), green: top.querySelectorAll(".btn-primary").length }; })()');

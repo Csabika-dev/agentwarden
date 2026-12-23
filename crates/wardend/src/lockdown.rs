@@ -475,12 +475,12 @@ fn freeze_agent(app: &AppRef, sw: &Switch, sb: &Arc<Sandbox>) -> (&'static str, 
             if was_running {
                 locked(&sw.froze).insert(sb.id.clone());
             }
-            ("frozen", true, "Frozen. Network and AI access are cut.".into())
+            ("frozen", true, "Paused. Network and AI access are cut.".into())
         }
         // `pause` fails closed: an agent that cannot be frozen is stopped instead.
-        Err(_) if sb.status() == "stopped" => ("stopped", true, "It could not be frozen, so it was stopped instead.".into()),
+        Err(_) if sb.status() == "stopped" => ("stopped", true, "It could not be paused, so it was stopped instead.".into()),
         Err(_) if !alive(sb) => ("idle", true, "It ended by itself.".into()),
-        Err(e) => ("failed", false, format!("It could not be frozen or stopped ({e:#}). Its network and AI access are cut; stop it yourself.")),
+        Err(e) => ("failed", false, format!("It could not be paused or stopped ({e:#}). Its network and AI access are cut; stop it yourself.")),
     }
 }
 
