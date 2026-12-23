@@ -81,7 +81,7 @@ impl Tool for Cursor {
         if cfg!(windows) {
             out.extend([
                 "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
-                "If the check program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
+                "If AgentWarden's helper program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
                 "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
                 "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
                 "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",

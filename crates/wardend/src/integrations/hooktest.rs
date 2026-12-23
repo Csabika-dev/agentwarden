@@ -400,6 +400,6 @@ fn cursor_gets_no_answer_when_the_check_program_is_gone() {
         let ran = run(&s, &mut powershell(&["-NoProfile", "-NonInteractive"], &script), b"", 0);
         assert_eq!((ran.started, ran.code, ran.stdout.as_str()), (false, Some(0), ""), "{}", gone.display());
     }
-    let limit = cursor::Cursor.limits().into_iter().find(|l| l.contains("check program is missing")).expect("the limits say what happens then");
+    let limit = cursor::Cursor.limits().into_iter().find(|l| l.contains("helper program is missing")).expect("the limits say what happens then");
     assert!(limit.contains("refuse every step") && limit.contains("Remove protection") && limit.contains("hooks.json"), "{limit}");
 }

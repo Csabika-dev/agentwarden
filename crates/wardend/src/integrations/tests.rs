@@ -780,7 +780,7 @@ fn the_preview_shows_every_file_and_hides_secrets() {
     // written can still be looked at and taken out.
     let missing = NotUsable::not_ready("is missing next to wardend", "Install AgentWarden again");
     let Err(Fail(_, why)) = preview(&s.env, Err(&missing), "claude-code", true, false) else { panic!() };
-    assert_eq!(why, format!("AgentWarden's check program ({}) is missing next to wardend. Install AgentWarden again, then click Protect.", crate::guard::PROGRAM));
+    assert_eq!(why, format!("AgentWarden's helper program ({}) is missing next to wardend. Install AgentWarden again, then click Protect.", crate::guard::PROGRAM));
     assert!(preview(&s.env, Err(&missing), "claude-code", true, true).is_ok());
     assert_eq!(hide_secrets("{ \"password\": \"a\\\"b\", \"tokens\": 5, \"name\": \"x\" }"), "{ \"password\": \"[hidden]\", \"tokens\": 5, \"name\": \"x\" }");
     // A password inside an address, under a name that says nothing.
