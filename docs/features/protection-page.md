@@ -1,7 +1,7 @@
 # Protection page
 
 The page a person sees first: is AgentWarden watching my AI tools, does anything need me,
-and what did the tools do. It belongs to Guard mode (see `docs/dev/EVENT-BRIEF.md`).
+and what did the tools do. It belongs to [Guard mode](guard.md).
 
 ## What it does
 
@@ -114,7 +114,7 @@ for a question), *Check*, *Paused* or *Lockdown*.
   only when the state changed, or on a `guard` / `integration` event (at most every 2 s; an
   `approval` event only looks at the state). No event says that a command has finished, so the
   state's `changes_noted` grows when one that may have changed files has: that is what brings *Undo changes* after a slow delete. It stops after a 401, like the rest of the dashboard.
-- Routes used: everything under `/api/guard/...` and `GET /api/integrations` from the event brief.
+- Routes used: everything under `/api/guard/...` and `GET /api/integrations`.
   A route that answers 404 hides its part of the page; other errors are shown in place with the
   service's message, and the last good data stays. After a failed undo the file list is loaded
   again, since part of it may have been done.
@@ -160,7 +160,7 @@ node tests/ui-guard-check.mjs --port 7895 --out %TEMP%\aw-ui-check
 
 It starts `tests/ui-mock.mjs` itself when nothing answers on that port.
 
-`tests/ui-mock.mjs` serves the real `index.html` and `ui-*.js` and answers the brief's routes in
+`tests/ui-mock.mjs` serves the real `index.html` and `ui-*.js` and answers the routes above in
 these states: `first` (nothing protected; `one`, `none` and `mac` are other first starts), `fine`,
 `quiet` (three finished sessions), `decision` and `questions` (waiting questions), `blocked`, `stopped`,
 `injection` (also a tool that needs attention), `memory`, `unanswered`, `missed`, `gap`, `copies`,
@@ -231,6 +231,6 @@ hook answered). Then it stops what it started, by its own handles, and deletes t
   back to before the first change of the session; earlier versions are under "Show its changes".
 - Times are shown in the browser's local time and language format.
 - Without the integrations part, *Nothing is protected yet* asks to choose AI tools, but the
-  plain list cannot protect anything: choosing is done in part I's section.
+  plain list cannot protect anything: choosing is done in that part's section.
 - Choosing profiles quickly on a very slow service could, in theory, show "Saved" for a card
   while an earlier choice is still being saved; the cards then show what is stored.
