@@ -3,7 +3,9 @@
 // macOS: install, second run, update, another port, uninstall, a path with a space, missing
 // cargo, a missing sandbox helper, a tool that cannot be cleaned up, an uninstall without a
 // running AgentWarden, folders that hold the person's own files, two copies, an AgentWarden
-// started by hand. The real programs are tried by the "setup.sh for real" step of CI.
+// started by hand, and a download: ready programs in bin/, for this computer or for another one.
+// The real programs are tried by the "setup.sh for real" step of CI, and the real download by
+// tests/package-unix-check.mjs.
 //
 //   node tests/setup-unix-check.mjs [bash program]     (default: bash; port 7912 and 7913)
 //
@@ -29,7 +31,9 @@ const script = (path, text) => { mkdirSync(dirname(path), { recursive: true }); 
 const src = join(root, 'source code');
 mkdirSync(join(src, 'crates', 'wardend', 'src', 'bin'), { recursive: true });
 writeFileSync(join(src, 'Cargo.toml'), '[workspace.package]\nversion = "0.1.0"\n');
-for (const n of ['warden-bridge', 'warden-guard', 'warden-mcp']) writeFileSync(join(src, 'crates', 'wardend', 'src', 'bin', `${n}.rs`), '');
+// setup.sh lists the programs itself; a new one must be in that list too.
+const unixPrograms = readdirSync(join(repo, 'crates', 'wardend', 'src', 'bin')).map(f => f.replace(/\.rs$/, '')).filter(n => n !== 'warden-release');   // the publisher's own tool
+for (const n of unixPrograms) writeFileSync(join(src, 'crates', 'wardend', 'src', 'bin', `${n}.rs`), '');
 script(join(src, 'setup.sh'), readFileSync(join(repo, 'setup.sh'), 'utf8'));
 for (const d of ['agent', 'skills']) cpSync(join(repo, d), join(src, d), { recursive: true, filter: f => !/node_modules/.test(f) });
 
@@ -63,15 +67,19 @@ if [ "$1" = --version ]; then echo "cargo \${AW_T_CARGO:-1.95.0} (stand-in)"; ex
 echo "$@" >> "${unix(join(state, 'cargo.log'))}"
 [ -z "$AW_T_BUILD_FAILS" ] || { echo "error: stand-in build failure"; exit 101; }
 mkdir -p "$CARGO_TARGET_DIR/release"
-for p in wardend warden-analyzer warden-bridge warden-guard warden-mcp warden-sandbox-init; do
+for p in wardend warden-analyzer warden-sandbox-init ${unixPrograms.join(' ')}; do
   [ "$p" = "$AW_T_MISSING" ] && continue
   [ "$AW_T_OS" = Darwin ] && [ "$p" = warden-sandbox-init ] && continue
   { cat "${unix(join(root, 'program.sh'))}"; echo "# build \${AW_T_BUILD:-1}"; } > "$CARGO_TARGET_DIR/release/$p"
 done
 `);
-// Every program. wardend: the start-at-login commands, or the daemon's API in node.
+// Every program. wardend: its version, the start-at-login commands, or the daemon's API in node.
 script(join(root, 'program.sh'), `#!/bin/sh
 case $0 in */wardend) ;; *) exit 0 ;; esac
+if [ "$1" = --version ]; then
+  [ -z "$AW_T_SAYS" ] || { echo "$AW_T_SAYS" >&2; exit 1; }
+  echo "wardend 0.2.0"; exit 0
+fi
 entry="$HOME/.config/autostart/agentwarden.desktop"
 case "$*" in
   *--autostart-entry*) grep -sqF "\\"$0\\"" "$entry" && echo "$entry"; exit 0 ;;
@@ -221,7 +229,7 @@ try {
   // ---- install (the source folder and the home folder have a space in their names)
   r = setup(P);
   check(r.code === 0 && /AgentWarden 0\.1\.0 is installed and running \(port 7912\)/.test(r.out), 'install', r.out);
-  check(['wardend', 'warden-analyzer', 'warden-bridge', 'warden-guard', 'warden-mcp', 'warden-sandbox-init', 'setup.sh', 'agent', 'skills', 'install.conf'].every(f => existsSync(join(progs, f))), 'every program is there, the sandbox helper next to wardend', tree(progs).join('\n'));
+  check(['wardend', 'warden-analyzer', ...unixPrograms, 'warden-sandbox-init', 'setup.sh', 'agent', 'skills', 'install.conf'].every(f => existsSync(join(progs, f))), 'every program is there, the sandbox helper next to wardend', tree(progs).join('\n'));
   check(!existsSync(join(progs, '.new')) && !existsSync(join(progs, '.old')), 'no staging folder is left');
   check(await reaches(7912, data), 'the dashboard answers');
   const link = r.out.match(/http:\/\/127\.0\.0\.1:7912\/auth\?t=(\w+)/);
@@ -391,6 +399,47 @@ try {
   const opened = existsSync(openedFile) ? readFileSync(openedFile, 'utf8') : '';
   check(r.code === 0 && /^http:\/\/127\.0\.0\.1:7912\/auth\?c=onetimecode\d+$/m.test(opened) && !opened.includes(readFileSync(join(i, 'secrets', 'api.token'), 'utf8')), 'the token is not on the browser\'s command line', opened + r.out);
   r = setup(['--uninstall', '--remove-data']);
+
+  // ---- a download: the programs are ready in bin/, and there is no cargo and nothing to build
+  newHome('home j');
+  daemon({});
+  const down = join(root, 'Downloads (1)', 'AgentWarden-0.2.0'), noCargo = { AW_T_PATH: `${unix(few)}:/usr/bin:/bin` };
+  const j = join(home, '.local', 'share', 'agentwarden');
+  // An older version is installed from the source code first.
+  r = setup(P, { AW_T_BUILD: '1' });
+  writeFileSync(join(j, 'data', 'my-setting.json'), 'kept');
+  for (const p of ['wardend', 'warden-analyzer', 'warden-sandbox-init', ...unixPrograms]) script(join(down, 'bin', p), readFileSync(join(root, 'program.sh'), 'utf8') + '# the download\n');
+  for (const f of ['setup.sh', 'agent', 'skills']) cpSync(join(src, f), join(down, f), { recursive: true });
+  for (const t of ['ps']) cpSync(join(bin, t), join(few, t));
+  rmSync(join(state, 'cargo.log'), { force: true });
+  const untouched = stamp(join(home, '.local'));
+  for (const [says, answer, os = 'Linux'] of [
+    ['bash: ./wardend: cannot execute binary file: Exec format error', /made for another processor.*\n.*linux-arm64 for aarch64/],
+    ['./wardend: Bad CPU type in executable', /made for another processor.*\n.*macos-x64 for one with an Intel chip/, 'Darwin'],
+    ['wardend: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory', /OpenSSL 3 is missing \(libssl\.so\.3\)\.\n.*sudo apt install libssl3/],
+    ["wardend: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.35' not found (required by wardend)", /older than they need \(glibc 2\.35/],
+    ['something new', /It said: something new \(code 1\)\n.*from its source code/],
+  ]) {
+    r = setup(P, { ...noCargo, AW_T_OS: os, AW_T_SAYS: says }, down);
+    check(r.code === 1 && /do not run here\. Nothing was changed/.test(r.out) && answer.test(r.out), `programs that do not run here: "${says.slice(0, 60)}"`, r.out);
+  }
+  rmSync(join(down, 'bin', 'warden-bridge')); rmSync(join(down, 'skills'), { recursive: true });
+  r = setup(P, noCargo, down);
+  check(r.code === 1 && /not complete: bin\/warden-bridge skills missing\. Unpack it again/.test(r.out), 'a download with something missing is refused, and all of it is named', r.out);
+  check(stamp(join(home, '.local')) === untouched && !existsSync(join(home, 'Library')) && await reaches(7912, join(j, 'data')), 'the installed version was not touched and still runs');
+  cpSync(join(down, 'bin', 'warden-mcp'), join(down, 'bin', 'warden-bridge')); cpSync(join(src, 'skills'), join(down, 'skills'), { recursive: true });
+  r = setup(['--no-browser'], noCargo, down);
+  check(r.code === 0 && /AgentWarden 0\.2\.0 is installed and running \(port 7912\)/.test(r.out) && !/Building|Rust|cargo/i.test(r.out) && !existsSync(join(state, 'cargo.log')), 'the download updates it without building', r.out);
+  check(['wardend', 'warden-bridge', 'warden-sandbox-init'].every(p => /# the download/.test(readFileSync(join(j, 'bin', p), 'utf8'))) && readFileSync(join(j, 'data', 'my-setting.json'), 'utf8') === 'kept' && await reaches(7912, join(j, 'data')), 'its programs run, and the data is kept', r.out);
+  const had = stamp(join(home, '.local'));
+  r = setup(['--no-browser'], noCargo, down);
+  check(r.code === 0 && /AgentWarden 0\.2\.0 is up to date/.test(r.out) && stamp(join(home, '.local')) === had, 'and a second run changes nothing', r.out);
+  r = setup(['--uninstall', '--remove-data'], noCargo, down);
+  check(r.code === 0 && !existsSync(join(j, 'bin')) && tree(join(j, 'data')).join() === 'my-setting.json', 'the download can remove it too', r.out + tree(home).join('\n'));
+  mkdirSync(join(root, 'alone'));
+  cpSync(join(src, 'setup.sh'), join(root, 'alone', 'setup.sh'));
+  r = setup(P, noCargo, join(root, 'alone'));
+  check(r.code === 1 && /Run setup\.sh in the unpacked download or in AgentWarden's source code/.test(r.out), 'setup.sh alone says where to run it', r.out);
 
   check(!existsSync(join(state, 'sudo')), 'sudo was never run');
 } catch (e) {
