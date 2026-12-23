@@ -30,6 +30,7 @@ mod vault;
 mod netwatch;
 mod chain;
 mod memory;
+mod notify;
 mod decoy;
 mod runlater;
 mod publish;
@@ -317,6 +318,7 @@ async fn main() -> anyhow::Result<()> {
     decoy::start(&app);
     runlater::start(&app);
     publish::start(&app);
+    notify::start(&app); // Linux and macOS: the system's own notification when a question waits
     taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request
     trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
