@@ -5,6 +5,9 @@
 #
 # Started by hand for a release that exists already: Actions > Linux and macOS packages > Run
 # workflow, with its tag. Everything is built from that tag, with that tag's own scripts.
+#
+# GitHub often has no free Mac and cancels the job after 15 minutes, before its first step. Then
+# choose "Re-run failed jobs", as often as it takes: the packages that are finished are kept.
 name: Linux and macOS packages
 
 on:
