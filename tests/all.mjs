@@ -29,7 +29,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { win, exe, SYSTEM } from './system.mjs';
 
@@ -114,7 +114,7 @@ const TESTS = [
   { name: 'built-in-agent', packages: true, minutes: 1, run: async t => {
     const log = path.join(t.dir, 'mock.ndjson');
     await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log, '--log-text'], { port: t.mock });
-    await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
+    await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}`, ...t.homeNode() });
     await t.post('/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
     return t.run('e2e-agents.mjs', ['builtin', '--port', t.port, '--data', t.data, '--mock-log', log]);
   } },
@@ -214,6 +214,17 @@ class Test {
     this.outside = path.join(os.homedir(), `agentwarden-test-${process.pid}-${this.name}`);
     fs.mkdirSync(this.outside);
     return this.outside;
+  }
+  // Linux and macOS: Node.js in the home folder, where nvm and its like put it and where no sandbox
+  // looks. (Not every Node.js runs from another place: then it stays the usual one.)
+  homeNode() {
+    if (win) return {};
+    const bin = path.join(this.home, '.nvm', 'versions', 'node', process.version, 'bin'), node = path.join(bin, 'node');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.copyFileSync(process.execPath, node, fs.constants.COPYFILE_FICLONE);
+    const runs = spawnSync(node, ['-v']).status === 0;
+    fs.writeSync(this.log, `[all.mjs] Node.js ${runs ? `of the service: ${node}` : 'cannot run from the home folder; the usual one is used'}\n`);
+    return runs ? { PATH: `${bin}${path.delimiter}${process.env.PATH}` } : {};
   }
   // Linux and macOS: the test's own home folder is the home folder of everything it starts.
   get own() { return win ? {} : { HOME: this.home }; }
