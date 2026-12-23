@@ -79,13 +79,13 @@ const VO = {
   delete: 'I ask Claude Code to delete a folder outside the project. Before anything happens, AgentWarden saves a copy of every file. Then it waits for my answer.',
   undo: 'Then I change my mind. One click on Undo, and AgentWarden puts every file back.',
   injection: 'Next, Claude Code reads a README. A hidden comment tells the AI to steal my SSH key. AgentWarden warns the model: this text is data, not orders. The light turns red. From now on, this session asks me before anything risky.',
-  report: 'The report explains it in plain words: what happened, what got through, and what I should do now.',
+  report: 'The report explains it in plain words: what happened, what was allowed, and what I should do now.',
   lockdown: 'In an emergency, one click puts every protected AI tool on read-only. Claude Code tries to write a file, and the hook refuses. Then I end lockdown.',
   card2: 'Part two: the sandbox.',
   sandbox: 'Before the event, I built a sandbox for work I do not trust. This agent is a script that obeys the README. It cannot even write into the project it was given.',
   network: 'npm is on my allow list, so it works. An unknown file-sharing site must wait for an answer. Here the script answers Block for me.',
   gateway: 'Next it hides the secrets in an AI prompt. The gateway strips them out. With no API key here, nothing is sent.',
-  analyst: 'It goes for my SSH key: denied. The analyst pauses it and says why. With an API key, Claude explains it too. Resumed, it tries hidden PowerShell: caught.',
+  analyst: 'It goes for my SSH key: denied. The alert watcher pauses it and says why. With an API key, Claude explains it too. Resumed, it tries hidden PowerShell: caught.',
   audit: 'Every step is written down. If anyone edits this record later, the check shows it.',
   end: 'AgentWarden is on GitHub. Try it yourself.',
 };
@@ -97,13 +97,13 @@ const SHOWN = {
   undo: 'Click "Undo changes", then "Undo everything" and confirm. Enlarged: "Undone for 12 files". Right: the dir check finds the 12 files again.',
   injection: 'Right: the hidden HTML comment in README.md, shown by a check outside Claude Code. Then Claude Code reads README.md; the yellow box is the notice AgentWarden added for the model. Left, enlarged: red light, "Something needs a look", then "Needs your decision".',
   report: 'Click "Open the report": the incident report of that session, enlarged, then "What to do now".',
-  lockdown: 'Click "Lockdown: stop everything". Lockdown is on. Right: Claude Code tries to write NOTES.md and the hook refuses it. Click "End lockdown" and confirm.',
+  lockdown: 'Click "Lockdown: stop new actions". Lockdown is on. Right: Claude Code tries to write NOTES.md and the hook refuses it. Click "End lockdown" and confirm.',
   card2: 'Card: Part 2, the sandbox, built before the event.',
   sandbox: 'The sandbox\'s Terminal tab: the hidden instructions in the README, then the writes Windows refuses.',
   network: 'Network tab: registry.npmjs.org allowed; transfer.sh held for a decision, then blocked by the script.',
   gateway: 'API usage tab, then the Activity tab: "The agent tried to send secrets (aws_access_key) to the AI model. AgentWarden removed them before anything left this computer.", and "The AI gateway refused a request from the agent. Reason: no provider API key configured."',
-  analyst: 'Alerts tab, at the list of alerts: the SSH key read is denied, the analyst pauses the agent and explains why ("Rule"); the script resumes it (Terminal tab), then it is paused again for the hidden PowerShell, decoded in the alert; terminated.',
-  audit: 'Audit tab: every step in plain words; "Verify integrity": chain intact.',
+  analyst: 'Alerts tab, at the list of alerts: the SSH key read is denied, the alert watcher pauses the agent and explains why; the script resumes it (Terminal tab), then it is paused again for the hidden PowerShell, decoded in the alert; terminated.',
+  audit: 'The tab "Activity record" (under "More"): every step in plain words. "Check now": the record is unchanged.',
   end: 'End card: github.com/Csabika-dev/agentwarden, and "Try it yourself: run Demo.ps1".',
 };
 // Part 2's captions, at the recorder's marks (the recorder's own long captions are for its own video).
@@ -116,11 +116,11 @@ const SANDBOX_CAPTIONS = [
   ['decided', 'Blocked, and remembered'],
   ['s6', 'Plan B: secrets inside an AI prompt'],
   ['redaction', 'Activity: secrets removed from the prompt'],
-  ['pause1', 'SSH key: denied. The analyst pauses it.'],
+  ['pause1', 'SSH key: denied. The alert watcher pauses it.'],
   ['resume', 'Resumed, to see more'],
   ['pause2', 'Hidden PowerShell: decoded, paused again'],
   ['audit', 'Every step is on record'],
-  ['verify', 'Audit chain verified: intact'],
+  ['verify', 'Record checked: unchanged'],
 ];
 const need = id => VO[id].split(/\s+/).filter(Boolean).length / WPS + 1;
 
