@@ -103,7 +103,7 @@ async function run(name, model, requests, budget = 50, network = undefined) {
   const events = (await api('GET', `/api/events?sandbox=${sb.id}&limit=1000`)).sort((a, b) => a.seq - b.seq);
   const now = await api('GET', `/api/sandboxes/${sb.id}`);
   const of = action => events.filter(e => e.action === action);
-  return { model: now.agent.model, cost: now.usage.cost_usd, answers, arrived: arrived.slice(before), requests: of('api.request').map(e => e.details), refused: of('api.blocked').map(e => e.details.reason), responses: of('api.response').map(e => e.details), removed: of('api.redaction').map(e => e.details.redacted) };
+  return { ports: sb.loopback_enabled, model: now.agent.model, cost: now.usage.cost_usd, answers, arrived: arrived.slice(before), requests: of('api.request').map(e => e.details), refused: of('api.blocked').map(e => e.details.reason), responses: of('api.response').map(e => e.details), removed: of('api.redaction').map(e => e.details.redacted) };
 }
 
 const NEWER = 'claude-opus-9'; // no such model yet
@@ -186,6 +186,7 @@ try {
     check(address.status === 200 && /"text":"ok"/.test(address.text), 'a program that knows only ANTHROPIC_BASE_URL reaches the AI gateway', address);
     check(proxy.status === 403 && /^Blocked by AgentWarden: loopback/.test(proxy.text), 'one that knows only HTTP_PROXY reaches the proxy, which opens nothing on this computer, whatever is allowed', proxy);
     check(direct.status === 0 && d.arrived.length === 1, 'and the program itself reaches nothing else here', { direct, arrived: d.arrived.length });
+    check(d.ports === true, 'nobody has to allow this first, and the page does not offer it', d.ports);
   }
 } catch (e) {
   check(false, 'the test ran to its end', String(e?.stack || e));

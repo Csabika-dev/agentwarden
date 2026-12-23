@@ -2136,7 +2136,7 @@ fn prepare(app: &AppRef, parent: &Arc<Sandbox>, stories: bool) -> Run {
     let m = parent.meta.read().unwrap().clone();
     let run_id = format!("{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &warden_core::short_id()[..4]);
     let (analyzer_online, analyzer_mode) = analyzer_state(app);
-    let loopback_enabled = app.loopback.read().unwrap().exempt.contains(&m.identity.sid.to_ascii_lowercase());
+    let loopback_enabled = app.loopback_enabled(&m.identity);
     let places = discover_places();
     let grants: Vec<PathGrant> = m.grants.iter().filter(|g| g.path.is_dir()).cloned().collect();
     let ctx = PlanCtx {

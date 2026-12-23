@@ -244,8 +244,9 @@ fn shell_reaches_only_its_own_channel() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The two that the daemon names for this start. An address in another variable opens nothing.
 #[test]
-fn loopback_ports_only_after_they_are_turned_on() {
+fn a_sandbox_connects_to_its_own_ports_and_no_other() {
     require_seatbelt();
     let base = tmp("loop");
     let mine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -256,20 +257,19 @@ fn loopback_ports_only_after_they_are_turned_on() {
     let iso = MacIsolator::new();
     let id = iso.create_identity("t-loop").unwrap();
     iso.grant(&id, &base, Access::Write).unwrap();
-    let env = [("HTTP_PROXY", format!("http://sb:secret@127.0.0.1:{p}"))];
+    let env = |ports: String| [("WARDEN_SANDBOX_PORTS", ports), ("HTTP_PROXY", format!("http://sb:secret@127.0.0.1:{q}"))];
     let cmd = format!("/usr/bin/nc -z -w 2 127.0.0.1 {p}; echo \"mine=$?\"; /usr/bin/nc -z -w 2 127.0.0.1 {q}; echo \"theirs=$?\"");
-    let run = launch(&iso, &id, &cmd, &base, &env, limits());
-    assert!(run.wait_exit(20));
-    assert!(!run.output().contains("mine=0"), "{}", run.output());
-    assert!(!iso.loopback_enabled(&id));
-    iso.request_loopback(&id).unwrap();
-    assert!(iso.loopback_enabled(&id));
-    let run = launch(&iso, &id, &cmd, &base, &env, limits());
+    assert!(iso.loopback_enabled(&id), "nobody has to allow it");
+    let run = launch(&iso, &id, &cmd, &base, &env(p.to_string()), limits());
     assert!(run.wait_exit(20));
     let out = run.output();
     assert!(out.contains("mine=0"), "its own proxy port should be reachable:\n{out}");
     assert!(out.contains("theirs=") && !out.contains("theirs=0"), "another port was reachable:\n{out}");
     assert!(wait_for(3, || mine.accept().is_ok()));
+    // A start for which none is named reaches none.
+    let run = launch(&iso, &id, &cmd, &base, &env(String::new()), limits());
+    assert!(run.wait_exit(20));
+    assert!(run.output().contains("mine=") && !run.output().contains("mine=0"), "{}", run.output());
     assert!(theirs.accept().is_err());
     let _ = std::fs::remove_dir_all(&base);
 }

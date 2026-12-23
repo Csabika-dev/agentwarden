@@ -203,8 +203,6 @@ mod imp {
     #[derive(Default)]
     struct IdState {
         grants: Vec<Grant>,
-        /// The daemon's own per-sandbox proxy and gateway ports over TCP.
-        tcp: bool,
         running: Vec<Weak<MacAgent>>,
     }
 
@@ -403,9 +401,9 @@ mod imp {
                 Capability::new("process", "Process monitoring", iff(Partial), "Process starts (including a program replacing itself, exec) and exits, with path, parent and full command line, from kqueue process events and a 100 ms scan (no admin). A process that starts and ends between two scans can be missed, and exit codes are known only for the first process and for processes seen before their parent collected them. Endpoint Security would see every process but needs an Apple entitlement."),
                 Capability::new("process", "Terminal output capture", iff(Working), "The agent's terminal (a pseudo-terminal) is captured line by line; colour and cursor codes are removed."),
                 Capability::new("process", "Pause / resume / terminate", if works { if p.membership { Working } else { Partial } } else { Unsupported }, pause_detail),
-                Capability::new("network", "Network isolation", iff(Working), "The profile refuses every network operation: internet, local network, other programs on this Mac (127.0.0.1), DNS lookups, and listening for connections. The only exceptions are connections to this sandbox's own AgentWarden channels: its two sockets, and for Claude Code and command-line agents AgentWarden's own two ports for this sandbox on 127.0.0.1."),
-                Capability::new("network", "Proxy enforcement (Unix socket)", iff(Working), "The only way out is AgentWarden itself: this sandbox's own sockets, allowed by exact path, and for Claude Code and command-line agents the daemon's own proxy and AI gateway ports for this sandbox (they require the sandbox's credential and token). A sandbox can never listen on a port, so nothing can reach it past the proxy."),
-                Capability::new("network", "TCP proxy for third-party agents", iff(Working), "No administrator rights needed: Claude Code and command-line agents always get exactly this sandbox's two AgentWarden ports on 127.0.0.1 (proxy and AI gateway, which require the sandbox's own credential and token); for other agents, turning it on allows the same two ports from the next start. Connect only, nothing else on 127.0.0.1."),
+                Capability::new("network", "Network isolation", iff(Working), "The profile refuses every network operation: internet, local network, other programs on this Mac (127.0.0.1), DNS lookups, and listening for connections. The only exceptions are connections to this sandbox's own AgentWarden channels: its two sockets, and AgentWarden's own two ports for this sandbox on 127.0.0.1."),
+                Capability::new("network", "Proxy enforcement (Unix socket)", iff(Working), "The only way out is AgentWarden itself: this sandbox's own sockets, allowed by exact path, and the daemon's own proxy and AI gateway ports for this sandbox (they require the sandbox's credential and token). A sandbox can never listen on a port, so nothing can reach it past the proxy."),
+                Capability::new("network", "TCP proxy for third-party agents", iff(Working), "Every sandbox gets exactly its two AgentWarden ports on 127.0.0.1 (proxy and AI gateway, which require the sandbox's own credential and token); no administrator step is needed. Connect only, nothing else on 127.0.0.1."),
                 Capability::new("logging", "Unified Logging mirror", Working, "High and critical events are written to the macOS log through syslog (Console, or: log show --predicate 'process == \"wardend\"')."),
                 Capability::new("secrets", "Keychain key storage", Working, "The AI API key is kept in your login Keychain (generic password, service \"AgentWarden\"); sandboxes cannot reach the Keychain."),
                 Capability::new("monitoring", "Screen snapshots", Unsupported, "Sandboxed agents are headless; screen capture is not in this build."),
@@ -470,10 +468,10 @@ mod imp {
             if let Err(e) = &p.seatbelt {
                 bail!("refusing to start: the macOS sandbox does not work on this Mac ({e})");
             }
-            let (grants, tcp) = {
+            let grants: Vec<_> = {
                 let mut ids = self.ids.lock().unwrap();
                 let st = ids.entry(id.name.clone()).or_default();
-                (st.grants.iter().map(|g| (g.real.clone(), g.access)).collect::<Vec<_>>(), st.tcp)
+                st.grants.iter().map(|g| (g.real.clone(), g.access)).collect()
             };
             let mut read = vec![];
             let mut write = vec![];
@@ -488,7 +486,7 @@ mod imp {
                     Access::Write => write.push(path.clone()),
                 }
             }
-            let ch = channels(&spec.env, tcp);
+            let ch = channels(&spec.env);
             let sockets: Vec<PathBuf> = ch.sockets.iter().filter_map(|s| real_socket(s)).collect();
             let pty = sys::openpty()?;
             let nonce = random_hex(12);
@@ -592,15 +590,13 @@ mod imp {
             Ok(a as Arc<dyn RunningAgent>)
         }
 
-        fn loopback_enabled(&self, id: &Identity) -> bool {
-            self.ids.lock().unwrap().get(&id.name).is_some_and(|s| s.tcp)
+        fn loopback_enabled(&self, _id: &Identity) -> bool {
+            // Every sandbox may connect to its own proxy and gateway (see the TCP proxy capability).
+            probe().seatbelt.is_ok()
         }
 
-        fn request_loopback(&self, id: &Identity) -> Result<()> {
-            // No administrator step on macOS: the profile of the next start names the
-            // sandbox's own two ports.
-            self.ids.lock().unwrap().entry(id.name.clone()).or_default().tcp = true;
-            Ok(())
+        fn request_loopback(&self, _id: &Identity) -> Result<()> {
+            bail!("not needed on macOS: HTTP(S)_PROXY on 127.0.0.1 already works inside the sandbox")
         }
     }
 

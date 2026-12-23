@@ -1012,6 +1012,8 @@ pub fn workspace_paths(m: &SandboxMeta) -> Vec<PathBuf> {
 /// Last chance to change how the agent is launched: command line, working folder
 /// and environment. Called by sandbox::start right before launch.
 pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline: &mut String, cwd: &mut PathBuf, env: &mut Vec<(String, String)>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    sandbox_ports(env, sb, &m.gateway_token)?;
     let kind = m.agent.kind.as_str();
     if !BRIDGED_KINDS.contains(&kind) {
         return Ok(());
@@ -1049,8 +1051,6 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         path.push_str(&g.display().to_string());
     }
     set_env(env, "PATH", path);
-    #[cfg(target_os = "macos")]
-    sandbox_ports(env, sb, &m.gateway_token)?;
     let head = format!("{} run --gateway-pipe {} --proxy-pipe {}", quote_arg(&bridge.display().to_string()), quote_arg(&sb.gateway_pipe()), quote_arg(&sb.proxy_pipe()));
     match kind {
         "claude-code" => {
@@ -1131,12 +1131,12 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
 }
 
 /// macOS: a sandbox shares this Mac's 127.0.0.1, and its profile may connect only to its own
-/// sockets and to ports the daemon names. Claude Code and command-line agents speak HTTP to
-/// a proxy and an API address, so they get the daemon's own per-sandbox proxy and gateway
-/// ports (`WARDEN_SANDBOX_PORTS`, proxy first): those listen outside the sandbox and ask for
-/// the proxy credential in HTTP_PROXY and the gateway token, as on every system. The
-/// sandbox never listens on a port itself: a listening sandbox could be reached by any
-/// program on this Mac, past the proxy.
+/// sockets and to ports the daemon names. Programs speak HTTP to a proxy and an API address, so
+/// every sandbox gets the daemon's own per-sandbox proxy and gateway ports
+/// (`WARDEN_SANDBOX_PORTS`, proxy first): those listen outside the sandbox and ask for the proxy
+/// credential in HTTP_PROXY and the gateway token, as on every system. The sandbox never
+/// listens on a port itself: a listening sandbox could be reached by any program on this Mac,
+/// past the proxy.
 #[cfg(target_os = "macos")]
 fn sandbox_ports(env: &mut Vec<(String, String)>, sb: &Sandbox, token: &str) -> Result<()> {
     use std::sync::atomic::Ordering;
@@ -1675,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_bridged_agents_connect_to_the_daemons_ports_and_never_listen() {
+    fn on_a_mac_agents_connect_to_the_daemons_ports_and_never_listen() {
         let env = sandbox_port_env("t0k:en", 50100, 50101);
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("WARDEN_SANDBOX_PORTS"), Some("50100,50101"));
@@ -1683,7 +1683,7 @@ mod tests {
         assert_eq!(get("HTTPS_PROXY"), get("HTTP_PROXY"));
         assert_eq!(get("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:50101"));
         // The profile these give: connect to exactly the two ports, never listen or accept.
-        let ch = warden_platform::macos::launchspec::channels(&env, false);
+        let ch = warden_platform::macos::launchspec::channels(&env);
         assert_eq!(ch.connect_ports, vec![50100, 50101]);
         let spec = warden_platform::macos::profile::ProfileSpec {
             read: vec![],

@@ -239,11 +239,12 @@ itself recorded as an `audit.export` event. `warden-verify <file>` checks it wit
 | `WARDEN_GATEWAY_PIPE` | named pipe speaking HTTP/1.1 to the AI API gateway (Anthropic Messages API shape, `/v1/messages`) |
 | `WARDEN_PROXY_PIPE` | named pipe speaking HTTP proxy protocol (`CONNECT host:443` and absolute-URI HTTP) |
 | `ANTHROPIC_API_KEY` | a per-sandbox gateway token — **not** the real key |
-| `ANTHROPIC_BASE_URL`, `HTTP(S)_PROXY` | TCP equivalents (only reachable after the loopback exemption). `HTTP(S)_PROXY` is `http://warden:<gateway token>@127.0.0.1:<port>`: the TCP proxy requires that sandbox's own credential (`Proxy-Authorization: Basic`, 407 otherwise) |
-
-The loopback exemption opens all of 127.0.0.1 to that sandbox, not just its own proxy and gateway
-ports. The daemon API stays protected by its tokens (see Authentication); other local services
-that trust loopback callers do not get that protection. `"loopback_enabled"` in `Sandbox` is
-refreshed in the background (every 30 s, and several times after a loopback request), so it can
-lag the real state by up to that long.
+| `ANTHROPIC_BASE_URL`, `HTTP(S)_PROXY` | TCP equivalents (on Windows only reachable after the loopback exemption). `HTTP(S)_PROXY` is `http://warden:<gateway token>@127.0.0.1:<port>`: the TCP proxy requires that sandbox's own credential (`Proxy-Authorization: Basic`, 407 otherwise) |
 | `WARDEN_MODEL` | model to use |
+
+The loopback exemption (Windows) opens all of 127.0.0.1 to that sandbox, not just its own proxy and
+gateway ports. The daemon API stays protected by its tokens (see Authentication); other local services
+that trust loopback callers do not get that protection. `"loopback_enabled"` in `Sandbox` is
+refreshed in the background there (every 30 s, and several times after a loopback request), so it can
+lag the real state by up to that long. On Linux and macOS there is no exemption: a sandbox reaches its
+own two ports on 127.0.0.1 from its first start, and no others. `"loopback_enabled"` is true there.

@@ -488,6 +488,16 @@ impl App {
         let _ = std::fs::write(self.data.join("analyzer.json"), serde_json::to_string_pretty(&c).unwrap_or_default());
     }
 
+    /// Whether this sandbox may use its proxy's and gateway's ports on 127.0.0.1. On Windows as the
+    /// last check found it; on Linux and macOS every one may, and asking starts nothing.
+    pub fn loopback_enabled(&self, id: &Identity) -> bool {
+        if cfg!(windows) {
+            self.loopback.read().unwrap().exempt.contains(&id.sid.to_ascii_lowercase())
+        } else {
+            self.iso.loopback_enabled(id)
+        }
+    }
+
     /// Re-checks the loopback exemption of every sandbox. Blocking (starts
     /// processes): call it from `spawn_blocking` or a plain thread only.
     pub fn refresh_loopback(&self) {
@@ -530,7 +540,7 @@ impl App {
                 "proxy_tcp": if pp > 0 { format!("127.0.0.1:{pp}") } else { String::new() },
                 "gateway_tcp": if gp > 0 { format!("127.0.0.1:{gp}") } else { String::new() },
             },
-            "loopback_enabled": self.loopback.read().unwrap().exempt.contains(&m.identity.sid.to_ascii_lowercase()),
+            "loopback_enabled": self.loopback_enabled(&m.identity),
             "pid": agent.as_ref().map(|a| a.pid()),
             "stats": agent.as_ref().map(|a| a.stats()),
             "usage": m.usage, "snapshots": m.snapshots, "ext": m.ext,

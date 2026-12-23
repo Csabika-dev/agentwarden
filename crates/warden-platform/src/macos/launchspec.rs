@@ -10,13 +10,9 @@ pub const CHANNEL_VARS: &[&str] = &["WARDEN_PROXY_PIPE", "WARDEN_GATEWAY_PIPE", 
 pub const CHANNEL_PREFIX: &str = "WARDEN_CHANNEL_";
 /// Comma-separated 127.0.0.1 ports of the daemon's own per-sandbox proxy and AI gateway
 /// (outside the sandbox; they require the sandbox's credential and token) that the sandbox
-/// may connect to. Set by the daemon for agents started through warden-bridge. Connect
-/// only: a profile never lets a sandbox listen or be connected to.
+/// may connect to. Set by the daemon at every start. Connect only: a profile never lets a
+/// sandbox listen or be connected to.
 pub const AGENTWARDEN_PORTS_VAR: &str = "WARDEN_SANDBOX_PORTS";
-/// Variables whose URL, when it points to 127.0.0.1 / localhost, names an AgentWarden
-/// port the sandbox may connect to (the daemon's per-sandbox proxy and gateway ports,
-/// which require the sandbox's own credential).
-pub const PORT_URL_VARS: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ANTHROPIC_BASE_URL"];
 
 pub const DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -32,28 +28,9 @@ fn push<T: PartialEq>(v: &mut Vec<T>, x: T) {
     }
 }
 
-/// The port of `http://127.0.0.1:PORT/...` (with or without credentials), or None when
-/// the URL does not point to this computer's loopback address.
-pub fn loopback_port(url: &str) -> Option<u16> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    let (host, port) = if let Some(r) = hostport.strip_prefix('[') {
-        let (h, p) = r.split_once(']')?;
-        (h, p.strip_prefix(':')?)
-    } else {
-        hostport.rsplit_once(':')?
-    };
-    if !matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1") {
-        return None;
-    }
-    port.parse::<u16>().ok().filter(|p| *p != 0)
-}
-
 /// The channels named in a launch's environment: sockets, and the daemon's own ports named
-/// in [`AGENTWARDEN_PORTS_VAR`]. `tcp` also allows the daemon's own loopback ports named in
-/// the proxy and gateway URLs. Never a port to listen on.
-pub fn channels(env: &[(String, String)], tcp: bool) -> Channels {
+/// in [`AGENTWARDEN_PORTS_VAR`]. Never a port to listen on.
+pub fn channels(env: &[(String, String)]) -> Channels {
     let mut c = Channels::default();
     for (k, v) in env {
         let is_channel = CHANNEL_VARS.contains(&k.as_str()) || k.strip_prefix(CHANNEL_PREFIX).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
@@ -62,11 +39,6 @@ pub fn channels(env: &[(String, String)], tcp: bool) -> Channels {
         }
         if k == AGENTWARDEN_PORTS_VAR {
             for p in v.split(',').filter_map(|p| p.trim().parse::<u16>().ok()).filter(|p| *p != 0) {
-                push(&mut c.connect_ports, p);
-            }
-        }
-        if tcp && PORT_URL_VARS.contains(&k.as_str()) {
-            if let Some(p) = loopback_port(v) {
                 push(&mut c.connect_ports, p);
             }
         }
@@ -229,24 +201,9 @@ mod tests {
             ("OTHER_URL", "http://127.0.0.1:7878"),
             ("WARDEN_SANDBOX_PORTS", "50200, 50201,0,x"),
         ]);
-        let c = channels(&e, true);
+        let c = channels(&e);
         assert_eq!(c.sockets, vec![PathBuf::from("/run/aw/sb1-proxy.sock"), PathBuf::from("/run/aw/mcp.sock")]);
-        assert_eq!(c.connect_ports, vec![50111, 50112, 50200, 50201]);
-        let c = channels(&e, false);
-        assert_eq!(c.connect_ports, vec![50200, 50201], "the ports the daemon named for a bridged agent, nothing from the URLs");
-    }
-
-    #[test]
-    fn loopback_ports_only_for_this_computer() {
-        assert_eq!(loopback_port("http://127.0.0.1:8080"), Some(8080));
-        assert_eq!(loopback_port("http://u:p@localhost:8080/x"), Some(8080));
-        assert_eq!(loopback_port("http://[::1]:9/"), Some(9));
-        assert_eq!(loopback_port("http://127.0.0.1"), None);
-        assert_eq!(loopback_port("http://127.0.0.1:0"), None);
-        assert_eq!(loopback_port("http://example.com:8080"), None);
-        assert_eq!(loopback_port("http://127.0.0.1.evil.com:8080"), None);
-        assert_eq!(loopback_port("http://evil.com:1@127.0.0.1:80"), Some(80));
-        assert_eq!(loopback_port("http://127.0.0.1:80@evil.com:90"), None);
+        assert_eq!(c.connect_ports, vec![50200, 50201], "the ports the daemon named, nothing from the URLs");
     }
 
     #[test]
