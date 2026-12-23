@@ -202,7 +202,7 @@ fn every_tool_can_be_protected_and_put_back() {
         let expected = if tool.id() == "codex" { "needs_attention" } else { "protected" };
         assert_eq!(entry["status"], expected, "{}", tool.id());
         assert_eq!(entry["skill"], true);
-        let tried = ["claude-code", "codex"].contains(&tool.id());
+        let tried = ["claude-code", "codex", "gemini"].contains(&tool.id());
         assert_eq!(entry["built_from_docs"], !tried);
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
@@ -261,10 +261,11 @@ fn notices_when_protection_stops_working() {
     assert!(doc["hooks"]["AfterTool"].is_array());
     let (state, next, checks) = status(Some(&program));
     assert_eq!(state, "needs_attention");
-    assert!(next.contains("Click Protect") && checks.contains("1 of 2 entries"), "{next} {checks}");
-    // Protect repairs it.
+    assert!(next.contains("Click Protect") && checks.contains("4 of 5 entries"), "{next} {checks}");
+    // Protect repairs it. (What was missing now stands last, which changes nothing.)
     protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
+    assert_eq!(jsonedit::value(&std::fs::read_to_string(&file).unwrap()).unwrap(), doc);
+    assert_eq!(status(Some(&program)).0, "protected");
 
     // 2. A setting switches hooks off.
     std::fs::write(&file, good.replacen('{', "{\n  \"hooksConfig\": { \"enabled\": false },", 1)).unwrap();
