@@ -13,7 +13,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: try-login-${{ inputs.from }}
+  group: try-login-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   login:
@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x64 }
-          - { os: ubuntu-22.04, name: linux-x64 }
-          - { os: macos-15-intel, name: macos-x64 }
+          - { os: ubuntu-24.04, name: linux-x64-unchecked }
+          - { os: ubuntu-22.04, name: linux-x64-unchecked }
+          - { os: macos-15-intel, name: macos-x64-unchecked }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -35,7 +35,7 @@ jobs:
       # The finished package of another run, with this branch's setup.sh: nothing has to be built.
       - env:
           GH_TOKEN: ${{ github.token }}
-          FROM: ${{ inputs.from || '51434326789' }}
+          FROM: ${{ inputs.from || '51443873342' }}
         run: gh run download "$FROM" --repo "$GITHUB_REPOSITORY" -n ${{ matrix.name }} -D "$RUNNER_TEMP/p"
       - run: node tests/login-check.mjs "$RUNNER_TEMP"/p/*.tar.gz --throwaway --setup setup.sh
   unit:
