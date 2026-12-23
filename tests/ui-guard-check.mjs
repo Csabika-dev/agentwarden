@@ -420,7 +420,8 @@ await until('document.querySelector("#dlg").open && document.querySelector("#dlg
 const newer = await js('(() => { const d = document.querySelector("#dlg"); return { title: d.querySelector("h2").innerText, go: d.querySelector("button[type=submit]").innerText, boxes: d.querySelectorAll("input").length, open: d.querySelectorAll("details[open]").length, old: d.querySelectorAll(".awi-diff .del").length, says: d.querySelector(".awi-plain").innerText }; })()');
 check(newer.title === 'Update the check for Claude Code' && newer.go === 'Update the check' && !newer.boxes && !newer.open && newer.old === 1 && newer.says.startsWith('AgentWarden replaces its own lines'), `its dialog says what happens, and asks nothing else (${JSON.stringify(newer)})`);
 await js('document.querySelector("#dlg button[type=submit]").click()');
-await until('document.querySelector("#toasts").innerText.includes("The check for Claude Code is up to date")', 'the newer check to be written');
+await until('/^The check for Claude Code is up to date/.test(document.querySelector("#dlg").innerText)', 'the newer check to be written');
+await click('Done');
 check(!(await inTools()).includes('Update the check') && await js('document.activeElement.dataset.tool') === 'claude-code', 'then the offer is gone, and the focus is on the row of the tool');
 // A question and the light come together: nothing waits under a green light. (The page stays open, the
 // service has a question from now on, and says so with an event.)
@@ -517,6 +518,18 @@ await click('Protect 3 AI tools');
 await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the Protect dialog');
 check((await js('document.querySelector("#dlg").innerText')).includes('takes exactly these lines out again') && !(await js('[...document.querySelectorAll("#dlg details")].some(d => d.open)')), 'the Protect dialog starts with plain sentences, the lines are one click away');
 await key('Escape');
+
+// After Protect: what is left to do in each tool, the one that waits first, until it is closed.
+await click('Protect 3 AI tools');
+await until('document.querySelector("#dlg .btn-primary:not(:disabled)")?.textContent === "Protect 3 tools"', 'the button that protects');
+await click('Protect 3 tools');
+await until('/^One more step in Codex/.test(document.querySelector("#dlg").innerText)', 'what is left to do after Protect');
+t = await js('document.querySelector("#dlg").innerText');
+check(t.indexOf('/hooks and approve') > 0 && t.indexOf('/hooks and approve') < t.indexOf('Claude Code normally picks the change up') && t.includes('Start a new chat to be sure'), 'after Protect each tool says its own next step, the one that waits first');
+await sleep(5000);
+check(await js('document.querySelector("#dlg").open') && await js('document.activeElement.textContent') === 'Done', 'it stays until it is closed, with the keyboard on Done');
+await click('Done');
+check(!(await js('document.querySelector("#dlg").open')), 'and Done closes it');
 
 // Trouble: one card, one row each, one green button in it, nothing about AgentWarden's own port.
 await open('trouble');

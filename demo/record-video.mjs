@@ -76,7 +76,11 @@ ws.onmessage = (m) => {
 const send = (method, params = {}) => new Promise((r) => { const id = nextId++; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
 const js = (expr) => send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }).then((r) => r?.result?.value);
 const click = (selector, text) => js(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(e => e.textContent.trim().startsWith(${JSON.stringify(text)}) || e.textContent.includes(${JSON.stringify(text)})); if (el) { el.click(); return true; } return false; })()`);
-const tab = (name) => click('[role="tab"]', name);
+// Two things can happen in the same moment (the prompt with the secrets, and their removal): what a
+// tab shows stays on the screen long enough to be read before the next one takes its place.
+const HOLD_MS = 2600;
+let shownAt = 0;
+const tab = async (name) => { await sleep(Math.max(0, shownAt + HOLD_MS - Date.now())); await click('[role="tab"]', name); shownAt = Date.now(); };
 
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
@@ -153,7 +157,7 @@ while (!done) {
       await sleep(700);
       mark("audit");
       await sleep(1200);
-      await click("button", "Verify integrity");
+      await click("button", "Check now");
       caption("Stopped. Every step is in the activity record, in plain language. Checked: unchanged.", "verify");
       endAt = Date.now() + 9000;
     }

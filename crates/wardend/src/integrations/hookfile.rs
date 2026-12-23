@@ -182,7 +182,7 @@ impl Layout {
 }
 
 /// One `{type: "command", …}` entry, the usual shape.
-pub fn command_entry<const N: usize>(command: String, more: [(&str, J); N]) -> J {
+pub fn command_entry<'a>(command: String, more: impl IntoIterator<Item = (&'a str, J)>) -> J {
     let J::Obj(mut pairs) = obj([("type", "command".into()), ("command", command.into())]) else { unreachable!() };
     pairs.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
     J::Obj(pairs)

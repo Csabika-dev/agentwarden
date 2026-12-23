@@ -1121,7 +1121,7 @@ function drawAdjust(box) {
     check('backups', 'Save a copy of a file before an AI tool changes or deletes it', 'Undo needs this.'),
     h('div', { class: 'field' }, h('label', { for: 'gd-off' }, 'When AgentWarden is not running'),
       h('select', { class: 'input', id: 'gd-off', value: d.when_off, onchange: ev => { d.when_off = ev.target.value; } },
-        h('option', { value: 'allow' }, 'AI tools work normally, without checks'), h('option', { value: 'block_risky' }, 'Block everything that would need a question'))),
+        h('option', { value: 'allow' }, 'AI tools work normally, without checks'), h('option', { value: 'block_risky' }, 'Block everything that would need a question (Claude Code only)'))),
     err, note,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes')));
   box.replaceChildren(form);
