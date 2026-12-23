@@ -7,6 +7,7 @@ use super::*;
 mod in_variables;
 mod promised;
 mod root;
+mod searches;
 
 const HOME: &str = r"C:\Users\me";
 const PROJECT: &str = r"C:\Users\me\code\shop";
@@ -15,7 +16,7 @@ const DATA: &str = r"C:\Users\me\AppData\Local\AgentWarden";
 fn ctx() -> Context {
     Context {
         home: HOME.into(),
-        own_paths: vec![DATA.into(), r"C:\Users\me\.claude\settings.json".into(), r"C:\Program Files\AgentWarden".into()],
+        own_paths: vec![DATA.into(), format!(r"{DATA}\secrets").into(), r"C:\Users\me\.claude\settings.json".into(), r"C:\Program Files\AgentWarden".into()],
         own_port: 7878,
         own_pid: 0,
         tainted: false,
