@@ -352,6 +352,17 @@ for (let i = 0; i < 25; i++) {
 }
 check(on && agree, 'light and lockdown agree on the protected tools, also when a request fails');
 
+// A long latest event is cut in the middle, never at the end: that says how it ended.
+await open('stopped');
+t = await js('document.querySelector("#content .gd-latest").innerText');
+check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
+check(!t.includes('Undo'), 'no Undo next to something that was blocked');
+
+// Where Guard mode does not work, the page offers nothing that would do nothing.
+await open('mac');
+t = await text();
+check(t.includes('Protection of AI tools works on Windows only') && !t.includes('How careful') && !t.includes('Windows sets the limits') && t.includes('the system itself sets the limits'), 'on a Mac: no choice of a level, and no word about Windows setting limits');
+
 // First start: one big button, and the rules, local AI and emergency are one line each.
 await open('first');
 t = await text();

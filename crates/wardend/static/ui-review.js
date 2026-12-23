@@ -35,6 +35,7 @@ document.head.append(h('style', {}, `
 .aw-rv-modes .agent-opt .box small { color: var(--muted); font-size: 13px; line-height: 19px; margin-top: 2px; max-width: 92ch; }
 .aw-rv ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .aw-rv .aw-rv-log { list-style: none; padding: 0; gap: 0; font-size: 13px; line-height: 19px; }
+.aw-rv-log > li { max-width: none; }
 .aw-rv-log li { display: grid; grid-template-columns: 96px minmax(0,1fr); gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .aw-rv-log li:first-child { border-top: 0; } .aw-rv-log li:last-child { padding-bottom: 0; }
 .aw-rv-log time { color: var(--muted); }

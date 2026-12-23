@@ -15,6 +15,7 @@
 
   document.head.append(h('style', {}, `
 .awi-list { list-style: none; margin: 0; padding: 0; }
+.awi-list > .awi-tool { max-width: none; }
 .awi-tool { border-top: 1px solid var(--border); padding: 7px 0; font-size: 14px; }
 .awi-tool:first-child { border-top: 0; padding-top: 2px; }
 .awi-tool:last-child { padding-bottom: 0; }
