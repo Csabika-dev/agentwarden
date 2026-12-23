@@ -122,8 +122,10 @@ node -e '
 ' "$port" "$top/stranger.txt" &
 stranger=$!
 for _ in $(seq 1 100); do curl -s "$base/hello" > /dev/null && break; sleep 0.2; done
-said=$("$BASH" "$root/bin/setup.sh" --open --no-browser 2>&1) && bad "--open took it for AgentWarden: $said"
+# RUST_BACKTRACE adds a long list of functions to the reason: many Rust developers have it set.
+said=$(RUST_BACKTRACE=1 "$BASH" "$root/bin/setup.sh" --open --no-browser 2>&1) && bad "--open took it for AgentWarden: $said"
 case $said in *"AgentWarden did not start"*"cannot listen on 127.0.0.1:$port"*) ;; *) bad "--open does not say why it failed: $said" ;; esac
+grep -q '^Stack backtrace:' "$root/data/wardend.log" || bad "RUST_BACKTRACE did nothing, so this proves nothing"
 said=$("$BASH" "$root/bin/setup.sh" --uninstall 2>&1) && bad "--uninstall took its word about the AI tools: $said"
 [ -x "$root/bin/wardend" ] || bad "--uninstall removed the programs: $said"
 got=$(grep -v '^GET /hello ' "$top/stranger.txt")
