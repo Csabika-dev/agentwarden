@@ -16,6 +16,9 @@
 //!   cannot be told from the other one;
 //! - `GET /api/auditcheck/try`: one changed character in a copy in memory, caught.
 //!
+//! Every place that says something about the record (the page, both exports, the incident report)
+//! asks [`with_comparison`] for it, so that none calls it unchanged while the light is red.
+//!
 //! That the person knows about a finding is kept in no file of this part, because whoever can
 //! change the record can change such a file too. It counts when the record holds their answer
 //! and the system's log the fingerprint that was written together with it.
@@ -35,9 +38,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, Local, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use warden_core::audit::{Check, Condition, Standing, VerifyReport};
 use warden_core::auditcheck::{self as core, Anchor, Verdict};
 use warden_core::event::{Draft, Severity};
 
@@ -121,6 +125,11 @@ fn part(app: &AppRef) -> Arc<Part> {
     all().lock().unwrap().entry(app.data.clone()).or_insert_with(|| Arc::new(Part {
         names: Mutex::new(vec![core::log_id(&app.data)]), since: Utc::now(), source: RwLock::new(Arc::new(SystemLog)), busy: AtomicBool::new(false), now: Mutex::default(),
     })).clone()
+}
+
+/// The part of this data folder, if it was asked for anything yet.
+fn there(app: &AppRef) -> Option<Arc<Part>> {
+    all().lock().unwrap().get(&app.data).cloned()
 }
 
 /// Starts this part's background work: the check of this start. `given` is the data folder as
@@ -253,7 +262,7 @@ fn older_files(data: &Path, log: &Path) -> bool {
 /// What turns the light red (a mismatch) or yellow (unclear), until the person knows about it
 /// or has marked it as seen. The next start says it again.
 pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
-    let p = all().lock().unwrap().get(&app.data)?.clone();
+    let p = there(app)?;
     let n = p.now.lock().unwrap();
     let (v, _) = n.open().filter(|(_, name)| n.seen.as_ref() != Some(name))?;
     Some(if v.state == core::State::Mismatch {
@@ -263,16 +272,141 @@ pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
     })
 }
 
-/// Whether the last comparison says that the record was changed. Also when the person knows.
-pub fn mismatch(app: &AppRef) -> bool {
-    let Some(p) = all().lock().unwrap().get(&app.data).cloned() else { return false };
+/// The record's state for the page, without reading anything: what its own chain says, and what
+/// the comparison knows beyond that. Also when the person knows about it.
+pub fn standing(app: &AppRef) -> Standing {
+    let mut s = app.audit.standing();
+    let Some(p) = there(app) else { return s };
     let n = p.now.lock().unwrap();
-    n.verdict.as_ref().is_some_and(|v| v.state == core::State::Mismatch)
+    s.state = match (s.state, n.verdict.as_ref().map(|v| v.state)) {
+        (Condition::Changed, _) if !s.only_from_start => Condition::Changed,
+        (_, Some(core::State::Mismatch)) => Condition::Changed,
+        (_, Some(core::State::Unclear)) => Condition::Unclear,
+        // Nothing is claimed before the first comparison of this start is finished.
+        (_, None) if n.error.is_none() => Condition::Checking,
+        (Condition::Intact, None | Some(core::State::Unconfirmed)) if !app.audit.begun_here() => Condition::Unconfirmed,
+        (chain, _) => chain,
+    };
+    s
+}
+
+// ---------------------------------------------------------------- what a report says
+
+/// What AgentWarden calls its record in a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Called {
+    Unchanged,
+    /// The comparison of this start is not finished.
+    NotComparedYet,
+    /// It fits by itself, but there is nothing outside to compare it with.
+    NotConfirmed,
+    /// Something does not fit that can have a harmless reason.
+    NeedsALook,
+    Changed,
+    /// Entries do not reach the disk.
+    NotComplete,
+}
+
+impl Called {
+    /// As in "Activity record: unchanged."
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::NotComparedYet => "not compared yet",
+            Self::NotConfirmed => "not confirmed",
+            Self::NeedsALook => "needs a look",
+            Self::Changed => "changed or damaged",
+            Self::NotComplete => "not complete",
+        }
+    }
+
+    /// ok | warning | danger, as in an incident report.
+    pub fn tone(self) -> &'static str {
+        match self {
+            Self::Unchanged => "ok",
+            Self::Changed | Self::NotComplete => "danger",
+            _ => "warning",
+        }
+    }
+}
+
+/// A check of the record together with what the comparison with the fingerprints outside knows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Told {
+    /// `ok` only when neither of the two found anything.
+    #[serde(flatten)]
+    pub report: VerifyReport,
+    pub state: Called,
+    /// The same for a person, in a sentence or two. It ends up in files that are read later.
+    pub says: String,
+}
+
+/// "Dec 20, 2026, 16:20".
+fn date(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local).format("%b %-d, %Y, %H:%M").to_string()
+}
+
+/// What to say about the record after a check of its own chain. That alone does not know about
+/// entries that were removed while the daemon was stopped; the comparison does.
+pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
+    let source = warden_platform::oslog::name();
+    let (verdict, broke_off, known) = there(app).map_or((None, false, false), |p| {
+        let n = p.now.lock().unwrap();
+        (n.verdict.clone(), n.error.is_some(), n.verdict.is_some() && n.open().is_none())
+    });
+    let now = !r.ok && !r.only_from_start();
+    let h = app.audit.write_health();
+    let behind = h.failing_since.is_some() || h.pending > 0 || h.dropped > 0;
+    let all = match r.records {
+        1 => "The one entry fits".to_string(),
+        n => format!("All {n} entries fit together"),
+    };
+    let unsure = "So AgentWarden cannot say whether entries were changed or removed while it was stopped.";
+    let (state, says) = match verdict {
+        Some(v) if v.state == core::State::Mismatch || (v.state == core::State::Unclear && !now) => {
+            if !now {
+                (r.ok, r.first_bad_seq, r.reason) = (false, v.from_seq, Some(v.sentence.clone()));
+            }
+            let state = if v.state == core::State::Mismatch { Called::Changed } else { Called::NeedsALook };
+            (state, if known { format!("{} It was marked as known here.", v.sentence) } else { v.sentence })
+        }
+        _ if now && behind => (Called::NotComplete, format!("New entries do not reach the disk{}. Those that are not written yet are lost when AgentWarden stops.", h.last_error.map(|e| format!(" ({e})")).unwrap_or_default())),
+        _ if !r.ok => (Called::Changed, match (r.first_bad_seq, &r.reason) {
+            (Some(n), _) => format!("Something is wrong from entry #{n} on: entries were changed, removed, added or moved."),
+            (None, why) => format!("It is not as AgentWarden left it{}.", why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),
+        }),
+        None if broke_off => (Called::NotConfirmed, format!("{all}, but the comparison with the fingerprints in {source} broke off because of a fault in AgentWarden. {unsure}")),
+        None => (Called::NotComparedYet, format!("{all}, but they have not been compared yet with the fingerprints in {source}. {unsure} Try again in a moment.")),
+        Some(v) if v.state == core::State::Unconfirmed && !app.audit.begun_here() => (Called::NotConfirmed, format!("{} {unsure}", v.sentence)),
+        Some(v) => (Called::Unchanged, match (v.back_to.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()), v.begins) {
+            (Some(t), _) => format!("{all} and match the fingerprints that AgentWarden keeps in {source}, back to {}.", date(t.to_utc())),
+            (None, Some(t)) => format!("{all}. The record begins on {}.", date(t)),
+            (None, None) => format!("{all}."),
+        }),
+    };
+    Told { report: r, state, says }
+}
+
+/// How long a report waits for a comparison that is under way. Longer than it takes for a
+/// record of a usual length.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
+
+/// Reads and checks the whole record for a person, an export or a report. Blocking.
+pub fn full(app: &AppRef) -> (Told, Check) {
+    let c = app.audit.check_full();
+    if let Some(p) = there(app) {
+        let t = std::time::Instant::now();
+        while p.busy.load(Ordering::SeqCst) && t.elapsed() < PATIENCE {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    (with_comparison(app, c.report.clone()), c)
 }
 
 /// "Mark as seen": what was found so far is off the light until the next start.
 pub fn seen(app: &AppRef) {
-    let Some(p) = all().lock().unwrap().get(&app.data).cloned() else { return };
+    let Some(p) = there(app) else { return };
     let mut n = p.now.lock().unwrap();
     n.seen = n.verdict.as_ref().and_then(name_of);
 }

@@ -862,6 +862,14 @@ try {
     // Nobody changed anything while new entries wait for a full disk: that is said differently.
     ['disk-full', { state: 'changed' }, { ok: false, first_bad_seq: 199988, reason: 'audit log writes have been failing since 2026-12-23T10:00:00Z (no space): 12 record(s) from #199988 exist only in memory and are not on disk yet' }, 'AgentWarden is running,Activity record not complete',
       { want: ['The record is not complete', 'The entries from #199988 on wait in memory and are lost when it stops.', 'Check that the disk is not full'], not: ['was changed', 'unchanged'] }],
+    // Only the comparison with the system's own log knows these two. Neither may be called unchanged.
+    ['needs-a-look', { state: 'unclear' }, null, 'AgentWarden is running,Activity record needs a look',
+      { want: ['The record needs a look', 'Settings shows what was compared.', '200,000 entries (189 MB), checked', 'Check now'], not: ['unchanged', 'damaged'] }],
+    ['not-confirmed', { state: 'unconfirmed', checked_seq: 199000 }, null, 'AgentWarden is running',
+      { want: ['The entries fit together', 'AgentWarden cannot say whether entries were changed or removed while it was stopped.'], not: ['unchanged', 'damaged'], settings: 'Not confirmed' }],
+    // The number is today's and the check is older: it says how far that check went.
+    ['longer-since', { state: 'intact', checked_seq: 199000 }, null, 'AgentWarden is running',
+      { want: ['The record is unchanged', '200,000 entries (189 MB), the first 199,000 checked', 'ago, 1,000 written since.'], not: ['(189 MB), checked'], settings: 'Unchanged' }],
   ]) {
     await withState(url => (url.includes('/verify') ? verify : { audit: { seq: 200000, bytes: 198000000, head_hash: 'x', checked: new Date().toISOString(), ...audit } }), async () => {
       await reload();
@@ -872,11 +880,11 @@ try {
       await view(1280, false);
       await goTo('settings');
       const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
-      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.settings || words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
       // The card below it compared the record earlier: it must not go on saying "Unchanged" in green.
       const compared = (await js('document.querySelector("[data-slot=auditcheck]").innerText') || '').replace(/\s+/g, ' ');
       const late = compared.includes('Not any more: The record was unchanged at this check, but something is wrong with it now.');
-      check(name === 'checking' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
+      check(audit.state !== 'changed' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
     }, ['*/api/status*', '*/api/audit/verify*']);
   }
   // A sandbox that could not be opened after a crash keeps its row in the list, which says why and

@@ -471,6 +471,20 @@ fn an_exported_file() {
     let (r, t) = run(&short.replacen("\"sandbox\":null", "\"sandbox\":\"demo\"", 1));
     assert!(r == FileResult::FitsInPart && t.starts_with("UNCHANGED: ") && t.contains("Nothing protects the file's first line"), "{t}");
 
+    // What AgentWarden knew about its record when it was exported comes first, for one sandbox's
+    // records as well, and cannot steer the window it is shown in.
+    let with = |old: &str, sandbox: Option<&str>, events: &[Event], new: &str| run(&export(&w, sandbox, events).replacen(old, new, 1));
+    let bad = r#""ok":false,"state":"changed","says":"The newest entries are missing.\u001b[2J""#;
+    for (sandbox, events) in [(None, &w.events[..]), (Some("sb1"), &some[..])] {
+        let (r, t) = with("\"ok\":true", sandbox, events, bad);
+        assert!(r == FileResult::FitsInPart && t.starts_with("HAVE A LOOK: ") && t.contains("when this was exported: The newest entries are missing.[2J\n") && !t.contains("INTACT") && !t.contains("UNCHANGED"), "{t}");
+    }
+    let (r, t) = run(&full.replacen("\"ok\":true", "\"ok\":false", 1).replacen("\"reason\":null", "\"reason\":\"it does not fit\"", 1));
+    assert!(r == FileResult::FitsInPart && t.starts_with("HAVE A LOOK: ") && t.contains("it does not fit"), "of an earlier version: {t}");
+    let (r, t) = with("\"ok\":true", None, &w.events, r#""ok":true,"state":"not_compared_yet","says":"Not compared yet.""#);
+    assert!(r == FileResult::FitsInPart && t.starts_with("INTACT: ") && t.contains("Not compared yet."), "{t}");
+    assert_eq!(with("\"ok\":true", None, &w.events, r#""ok":true,"state":"unchanged","says":"x""#).0, FileResult::Fits);
+
     for junk in ["", "hello\n", "{\"a\":1}\n", "AgentWarden activity report: all sandboxes\n"] {
         let (r, t) = run(junk);
         assert_eq!(r, FileResult::NotARecord, "{junk:?}: {t}");

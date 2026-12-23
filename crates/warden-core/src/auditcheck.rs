@@ -127,6 +127,9 @@ pub struct Verdict {
     /// When the person said that they know about this finding: from their answer in the
     /// record, with the fingerprint in the system's log that was written together with it.
     pub known: Option<String>,
+    /// The time of the record's first entry.
+    #[serde(skip)]
+    pub begins: Option<DateTime<Utc>>,
 }
 
 /// What a check needs. The record's file is read up to `len`.
@@ -316,7 +319,7 @@ pub fn check(i: &Input) -> Verdict {
 pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> Verdict {
     let mut v = Verdict {
         state: State::Mismatch, kind: None, sentence: String::new(), notes: vec![], records: 0, matched: 0, mismatched: 0,
-        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None,
+        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None, begins: seen.first_ts,
     };
     let r = match read {
         Ok(r) => r,
@@ -424,7 +427,8 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         // once; what they know about becomes a note.
         let new = end == 0 || first_ts.zip(i.started).is_some_and(|(f, s)| f + Duration::seconds(60) >= s);
         let why = i.unreadable.map(|w| w.trim_end_matches('.'));
-        let began = first_ts.map_or("now".into(), |f| day(local(f), now));
+        // With its date where the sentence can end up in a file that is read later.
+        let began = first_ts.map_or("now".into(), when);
         let mut open: Vec<(&'static str, String, String)> = vec![];
         if let Some(last) = earlier.iter().max_by_key(|a| (a.time, a.seq)) {
             open.push(("started_over", format!("gone:{}:{}", last.seq, last.hash), gone(&earlier, first_ts, &when)
@@ -468,10 +472,9 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             v.sentence = format!("The record is unchanged since {}.", day(local(t), now));
             v.state = State::Intact;
         } else if let (true, None) = (new, why) {
-            v.sentence = if first_ts.is_some() {
-                format!("The record is new: it begins {began}. There is no older fingerprint to compare it with yet.")
-            } else {
-                "The record is new and still empty.".into()
+            v.sentence = match first_ts {
+                Some(f) => format!("The record is new: it begins {}. There is no older fingerprint to compare it with yet.", day(local(f), now)),
+                None => "The record is new and still empty.".into(),
             };
             v.state = State::New;
         } else {
@@ -658,6 +661,16 @@ pub fn check_file(path: &Path) -> FileCheck {
     }
     let header = serde_json::from_slice::<serde_json::Value>(&first).ok().filter(|v| v["export"] == "agentwarden-forensic-log");
     let part = header.as_ref().is_some_and(|h| !h["sandbox"].is_null());
+    // What the export's first line says about the record it was made from.
+    let chain = header.as_ref().map(|h| &h["chain_verification"]);
+    let troubled = chain.is_some_and(|c| c["ok"] != true);
+    // Not compared, or not with a clear result: exports of earlier versions do not say so.
+    let doubted = !troubled && chain.and_then(|c| c["state"].as_str()).is_some_and(|s| s != "unchanged");
+    let said = chain.filter(|_| troubled || doubted).map(|c| {
+        // The file can come from anybody: nothing in it may steer the window it is shown in.
+        let words: String = c["says"].as_str().or(c["reason"].as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(600).collect();
+        format!("AgentWarden said about its record when this was exported: {}", if words.is_empty() { "there was a problem." } else { words.as_str() })
+    });
     let from = if part { ScanFrom::Picked } else { ScanFrom::Genesis };
     let body: Box<dyn BufRead> = if header.is_some() { Box::new(r) } else { Box::new(std::io::Cursor::new(first).chain(r)) };
     let (mut begin, mut last_ts) = (None::<(u64, String)>, String::new());
@@ -691,14 +704,13 @@ pub fn check_file(path: &Path) -> FileCheck {
     }
     let (b, b_ts) = begin.unwrap_or_default();
     let (e, e_hash) = s.last.clone().unwrap_or_default();
+    let said = said.map(|s| format!("\n{s}")).unwrap_or_default();
     if part {
         return FileCheck { result: FileResult::FitsInPart, text: format!(
-            "UNCHANGED: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
-            n_of(s.records, "record", "records")) };
+            "{}: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.{said}\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
+            if troubled { "HAVE A LOOK" } else { "UNCHANGED" }, n_of(s.records, "record", "records")) };
     }
-    // What the export's first line says about the record it was made from.
-    let chain = header.as_ref().map(|h| &h["chain_verification"]);
-    if let Some(c) = chain.filter(|c| c["ok"] == true) {
+    if let Some(c) = chain.filter(|_| !troubled) {
         let (n, h) = (c["records"].as_u64().unwrap_or(0), c["head_hash"].as_str().unwrap_or(""));
         if n > e {
             return broken(format!("NOT COMPLETE: the export was made with {}, but the file ends at #{e}. The newest {} missing.", n_of(n, "record", "records"), n_of(n - e, "record is", "records are")));
@@ -707,16 +719,13 @@ pub fn check_file(path: &Path) -> FileCheck {
             return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added."));
         }
     }
-    let mut text = format!("INTACT: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).\nFingerprint of the last one: {e_hash}\nTo be sure that none is missing, compare that number and fingerprint with record #{e} in AgentWarden's own activity list, or with what the sender tells you.", n_of(s.records, "record", "records"));
-    let mut result = FileResult::Fits;
-    if chain.is_none_or(|c| c["ok"] != true) {
-        result = FileResult::FitsInPart;
-        text += if header.is_none() {
-            "\nThis file does not say how many records it had, so records missing at its end cannot be noticed."
-        } else {
-            "\nWhen it was exported, AgentWarden already reported a problem with the record: see \"reason\" in the file's first line. So how many records it must have is not known."
-        };
+    // The records can fit together although AgentWarden knew that others are gone: that comes first.
+    let mut text = format!("{}: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).{said}\nFingerprint of the last one: {e_hash}\nTo be sure that none is missing, compare that number and fingerprint with record #{e} in AgentWarden's own activity list, or with what the sender tells you.",
+        if troubled { "HAVE A LOOK" } else { "INTACT" }, n_of(s.records, "record", "records"));
+    if header.is_none() {
+        text += "\nThis file does not say how many records it had, so records missing at its end cannot be noticed.";
     }
+    let result = if header.is_none() || troubled || doubted { FileResult::FitsInPart } else { FileResult::Fits };
     FileCheck { result, text: format!("{text}\n{NOT_PROOF}") }
 }
 

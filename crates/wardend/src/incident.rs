@@ -20,7 +20,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use warden_core::audit::VerifyReport;
+use crate::auditcheck::Told;
 use warden_core::event::{Event, Severity};
 use warden_core::humanize::{bytes, describe};
 use warden_core::policy::NetMode;
@@ -156,6 +156,15 @@ pub struct Record {
     pub chain_head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_problem: Option<String>,
+    /// "unchanged", "needs a look", ...: what the record is called at the top of this part.
+    #[serde(default)]
+    pub chain_state: String,
+    /// ok | warning | danger.
+    #[serde(default)]
+    pub chain_tone: String,
+    /// What was checked and what came out, for the person.
+    #[serde(default)]
+    pub chain_says: String,
     /// Events of this sandbox or session in the period covered.
     pub total: usize,
     pub rows: Vec<Row>,
@@ -797,7 +806,7 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
 // ===================================================================== building
 
 /// Builds the report from the events (oldest first). Pure, apart from the clock.
-pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Coverage, changes: Changes, chain: &VerifyReport) -> Report {
+pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Coverage, changes: Changes, chain: &Told) -> Report {
     let guard = kind == "guard";
     let earlier_runs = cover.earlier_runs;
     let alerts: Vec<&Event> = evs.iter().filter(|e| e.action == "alert.raised").collect();
@@ -1141,10 +1150,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         })
         .collect();
     let record = Record {
-        chain_ok: chain.ok,
-        chain_records: chain.records,
-        chain_head: chain.head_hash.clone(),
-        chain_problem: chain.reason.clone(),
+        chain_ok: chain.report.ok,
+        chain_records: chain.report.records,
+        chain_head: chain.report.head_hash.clone(),
+        chain_problem: chain.report.reason.clone(),
+        chain_state: chain.state.words().into(),
+        chain_tone: chain.state.tone().into(),
+        chain_says: chain.says.clone(),
         total: evs.len() + cover.output + cover.left_out,
         omitted: evs.len() + cover.output + cover.left_out - rows.len(),
         rows,
@@ -1432,7 +1444,7 @@ fn valid_id(kind: &str, id: &str) -> bool {
 /// Reads, builds and sanitizes one report. Blocking (reads the audit log and folders).
 pub fn make(app: &AppRef, kind: &str, id: &str, all_runs: bool) -> Result<Option<Report>, String> {
     let found = read_events(app.audit.path(), kind, id, MAX_EVENTS).map_err(|e| format!("cannot read the audit log: {e}"))?;
-    let chain = app.audit.verify();
+    let (chain, _) = crate::auditcheck::full(app);
     let evs = found.evs;
     let r = if kind == "sandbox" {
         if evs.is_empty() && app.sandbox(id).is_none() {
@@ -1655,14 +1667,11 @@ pub fn html(r: &Report) -> String {
     let rec = &r.record;
     o.push_str("<section class=\"technical\"><h2>Technical record</h2>");
     o.push_str(&format!(
-        "<p class=\"{}\"><strong>Activity record: {}</strong> {}</p>",
-        if rec.chain_ok { "chain-ok" } else { "chain-bad" },
-        if rec.chain_ok { "unchanged." } else { "changed or damaged." },
-        esc(&if rec.chain_ok {
-            format!("All {} records AgentWarden has were checked when this report was made; none was changed, removed or reordered. Fingerprint of the last one: {}.", rec.chain_records, rec.chain_head)
-        } else {
-            format!("{} Treat the list below with care.", rec.chain_problem.clone().unwrap_or_else(|| "The fingerprints of the records do not fit together.".into()))
-        })
+        "<p class=\"chain-{}\"><strong>Activity record: {}.</strong> {} {}</p>",
+        esc(&rec.chain_tone),
+        esc(&rec.chain_state),
+        esc(&rec.chain_says),
+        esc(&if rec.chain_ok { format!("Fingerprint of the newest entry when this report was made: {}.", rec.chain_head) } else { "Treat the list below with care.".into() })
     ));
     o.push_str(&format!(
         "<p class=\"muted small\">{} {}. Times are local; the number is the record's place in the activity record.</p>",
@@ -1739,7 +1748,7 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--p
 .how::before { content: "How: "; font-weight: 600; }
 .keys { padding-left: 18px; }
 .plain { padding-left: 18px; } .plain li { margin: 4px 0; }
-.chain-ok strong { color: var(--ok); } .chain-bad strong { color: var(--danger); }
+.chain-ok strong { color: var(--ok); } .chain-warning strong { color: var(--warn); } .chain-danger strong { color: var(--danger); }
 .technical { border-top: 2px solid var(--border); padding-top: 18px; margin-top: 36px; }
 .record { table-layout: fixed; }
 .record th:nth-child(1) { width: 52px; } .record th:nth-child(2) { width: 76px; } .record th:nth-child(3) { width: 170px; } .record th:nth-child(4) { width: 70px; }
@@ -1985,7 +1994,7 @@ mod tests {
         inj.network = None;
         inj.details = json!({ "tool": "Read", "target": "C:\\p\\notes.md", "kinds": ["override"] });
         evs[199] = inj;
-        let chain = VerifyReport { ok: true, records: 200, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        let chain = unchanged(200);
         let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
         assert_eq!(r.timeline.len(), TIMELINE_MAX);
         assert_eq!(r.timeline_omitted, 200 - TIMELINE_MAX);
@@ -1999,6 +2008,11 @@ mod tests {
         assert_eq!(r.got_through_total, 199);
         assert!(r.summary[2].starts_with("Nothing was blocked."), "{}", r.summary[2]);
         assert!(html(&r).contains("Only the most serious are listed here, out of 199."));
+    }
+
+    fn unchanged(records: u64) -> Told {
+        let report = warden_core::audit::VerifyReport { ok: true, records, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        Told { report, state: crate::auditcheck::Called::Unchanged, says: "All entries fit together.".into() }
     }
 
     fn proc(action: &str, pid: u32, ppid: Option<u32>, cmd: &str) -> Draft {
@@ -2044,7 +2058,7 @@ mod tests {
         // Still held: AgentWarden paused it first. Ended without an error: nobody can say it was
         // refused, so it is not in that list.
         let evs = read_events(app.audit.path(), "sandbox", id, 100).unwrap().evs;
-        let (subject, chain) = (Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, app.audit.verify());
+        let (subject, chain) = (Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, unchanged(evs.len() as u64));
         let held: Vec<Event> = evs.iter().filter(|e| e.seq <= key + 2).cloned().collect();
         let r = build("sandbox", id, &subject, &held, Coverage::default(), Changes::default(), &chain);
         assert!(r.tried[0].text.ends_with("AgentWarden paused the agent before the command finished."), "{:?}", r.tried);
@@ -2105,8 +2119,7 @@ mod tests {
         assert!(found.evs.windows(2).all(|w| w[0].seq < w[1].seq));
         let (start, earlier_runs) = latest_run(&found.evs);
         let cover = Coverage { earlier_runs, output: found.output.run, left_out: found.left_out.run };
-        let chain = app.audit.verify();
-        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &chain);
+        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &unchanged(66));
         assert_eq!(r.tone, "danger");
         assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")));
         assert_eq!(r.blocked_total, 1);
@@ -2140,7 +2153,7 @@ mod tests {
             e.network = Some(net(&format!("site{i}.example"), None));
             evs.push(e);
         }
-        let chain = VerifyReport { ok: true, records: 1, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        let chain = unchanged(1);
         let t = std::time::Instant::now();
         let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
