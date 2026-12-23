@@ -17,6 +17,8 @@ const LATEST = 'https://github.com/Csabika-dev/agentwarden/releases/latest';
 const ONLY_REAL = 'This needs a real computer, so only the real AgentWarden can do it. You can download it for free.';
 /** How long a question waits for an answer (seconds), as for Claude Code. */
 const PATIENCE = 120;
+/** How long the light calls something out (ms), and what the copies for Undo may take (bytes). */
+const CALLED_FOR = 15 * 60000, MOST_COPIES = 2 * 1024 ** 3;
 const LOCKED = 'Lockdown is on, so this is switched off. End lockdown first.';
 
 const net = globalThis.fetch.bind(globalThis);
@@ -87,8 +89,7 @@ const streams = new Set(); // open EventSources
 const heard = new Set();   // functions the page around the dashboard wants called
 let trust = [];            // the trust scores, worked out from the record
 let paused = null;         // { until, tool }
-let seen = 0;              // the record's number when the person last pressed "Mark as seen"
-let alarm = null;          // the last blocked action or warning: { seq, time }
+let alarms = [];           // what the light calls out and the person has not seen: { seq, ts, session, kind, tool_name, text }
 let last = null;           // the last check, for the light
 let noted = 0;             // finished actions that may have changed files
 const today = { checked: 0, asked: 0, blocked: 0, injections: 0 };
@@ -207,11 +208,12 @@ function run(end, does) {
 /** Counts a check or a warning, in its session and for today. */
 function count(s, e, what) {
   for (const [k, n] of Object.entries(what)) { s[k] += n; today[k] += n; }
-  if (what.blocked || what.injections) alarm = { seq: e.seq, time: Date.now() };
+  const { alarm } = ask('alarm', { line: lines[e.seq - 1], cwd: s.cwd });
+  if (alarm) alarms.push({ seq: e.seq, ts: e.ts, session: s.key, ...alarm });
   last = { seq: e.seq, session: s.key, summary: e.summary, tone: e.tone, ts: e.ts };
-  if (e.action !== 'guard.check') return;
-  const d = e.details;
-  s.actions.push({ ts: e.ts, tool: d.tool, kind: d.kind, target: d.target, rule: d.rule, decided_by: d.decided_by, findings: d.findings, summary: e.summary, tone: e.tone });
+  const d = e.details, row = { ts: e.ts, tool: d.tool, target: d.target, summary: e.summary, tone: e.tone };
+  s.actions.push(e.action === 'guard.check' ? { ...row, kind: d.kind, rule: d.rule, decided_by: d.decided_by, findings: d.findings }
+    : { ...row, kind: 'injection', rule: 'allow', decided_by: 'rule', findings: [], signals: d.signals });
 }
 
 /** A yes to a new address makes it known for the project. */
@@ -247,7 +249,7 @@ function close(id, how, details) {
   return true;
 }
 const listed = p => ({
-  id: p.id, sandbox_id: p.box, kind: p.q.kind, title: p.q.title, detail: p.q.detail, kind_label: p.q.kind_label, can_remember: p.q.can_remember, advice: p.q.advice,
+  id: p.id, sandbox_id: p.box, kind: p.q.kind, title: p.q.title, detail: p.q.detail, kind_label: p.q.kind_label, can_remember: p.q.can_remember, advice: p.q.advice, scope: p.q.scope,
   created: p.created, expires_in_s: Math.max(0, Math.floor(PATIENCE - (Date.now() - p.at) / 1000)),
 });
 
@@ -264,8 +266,16 @@ function state() {
   const p = stillPaused();
   const pending = questions.size;
   const until = p && new Date(p.until).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  const light = ask('light', { protected: 1, lockdown: lock.on, alarm: !!alarm && alarm.seq > seen && Date.now() - alarm.time < 15 * 60000, pending, paused: until, paused_tool: p && p.tool });
-  return { ...light, paused: p, profile: config.profile, protected: [TOOL], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, changes_noted: noted };
+  alarms = alarms.filter(a => Date.now() - Date.parse(a.ts) < CALLED_FOR);
+  const light = ask('light', { protected: 1, lockdown: lock.on, alarms, pending, paused: until, paused_tool: p && p.tool });
+  const copies = { bytes: sessions.flatMap(s => [...s.kept.values()]).reduce((n, k) => n + (k.first?.size || 0) + (k.present?.size || 0), 0), limit_bytes: MOST_COPIES };
+  return { ...light, paused: p, profile: config.profile, protected: [TOOL], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, changes_noted: noted, copies };
+}
+/** The person has looked. Only what the light is about goes off it: an open question or lockdown stays. */
+function markSeen() {
+  const { alarm, light_reason: said } = state();
+  if (alarm && said.includes(alarm.text)) alarms = [];
+  return state();
 }
 
 function lockdown() {
@@ -301,10 +311,10 @@ function endLockdown() {
 const inKey = f => f.norm.replaceAll('/', '\\');
 const changes = s => ask('changes', { files: s.files, disk: disk() });
 function summary(s) {
-  const t = trust.find(x => x.kind === 'session' && x.id === s.key);
+  const t = trust.find(x => x.kind === 'session' && x.id === s.key), list = changes(s);
   return {
-    key: s.key, tool: s.tool, tool_name: 'Claude Code', cwd: s.cwd, project: 'shop', task: s.task, started: s.started, last_seen: s.last_seen, checked: s.checked, asked: s.asked, blocked: s.blocked,
-    injections: s.injections, tainted: s.tainted, tainted_by: s.tainted_by, changes: changes(s).length,
+    key: s.key, tool: s.tool, tool_name: 'Claude Code', cwd: s.cwd, project: 'shop', task: s.task, started: s.started, last_seen: s.last_seen, ended: null, checked: s.checked, asked: s.asked, blocked: s.blocked,
+    injections: s.injections, tainted: s.tainted, tainted_by: s.tainted_by, changes: list.length, undoable: list.filter(c => !c.restored && c.can_restore).length,
     memory: { checked: true, hit: null }, trust: t ? brief(t) : null, expected: null, plan: ask('plan', { plan: s.plan, strict: config.profile === 'strict' }),
   };
 }
@@ -397,7 +407,7 @@ const ROUTES = {
   'GET /api/guard/state': state,
   'GET /api/guard/config': settings,
   'PUT /api/guard/config': (_, _q, body) => setConfig(body),
-  'POST /api/guard/seen': () => { seen = events.length; return state(); },
+  'POST /api/guard/seen': markSeen,
   'POST /api/guard/pause': (_, _q, body) => {
     if (![15, 60, 480].includes(body.minutes)) throw new Refusal(400, 'Guard mode can be paused for 15 minutes, 1 hour or 8 hours.');
     paused = { until: new Date(Date.now() + body.minutes * 60000).toISOString(), tool: body.tool || null };
@@ -498,7 +508,7 @@ const scripts = typeof document === 'undefined' || document.readyState !== 'load
 const api = globalThis.Pretend = {
   ready, open, prompt, act, fetch: pretendFetch,
   /** Before a story: the files are back, and what happened before counts as seen. */
-  fresh() { freshFiles(); seen = events.length; },
+  fresh() { freshFiles(); alarms = []; },
   /** Whoever asked is gone (another story began): its questions end unanswered. */
   drop() { for (const id of [...questions.keys()]) close(id, 'no_answer', { allow: false, reason: 'the request was withdrawn (the sandbox stopped waiting for the answer)' }); },
   hear(f) { heard.add(f); return () => heard.delete(f); },

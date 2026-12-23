@@ -144,6 +144,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
             Some("failed") => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden.".to_string(),
+            Some("notes") => "AgentWarden could not save its notes about what your AI tools change. Until that works again, Undo may not work for it after a restart.".to_string(),
             _ => {
                 let n = du(e, "count").unwrap_or(1);
                 let (they_are, of_them) = if n == 1 { ("it is", "it") } else { ("they are", "them") };
@@ -381,7 +382,7 @@ mod tests {
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
         // Something that keeps Guard mode from working as it is set.
-        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("sessions", "its notes about 2 earlier sessions")] {
+        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("notes", "could not save its notes"), ("sessions", "its notes about 2 earlier sessions")] {
             let e = ev("guard.config", "daemon", json!({ "problem": problem, "count": 2 }));
             assert!(sentence(&e).unwrap().contains(text), "{problem}");
             assert_eq!(tone(&e), Some("warning"));

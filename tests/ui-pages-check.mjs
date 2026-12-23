@@ -633,9 +633,9 @@ try {
   // daemon's real state with the light the daemon gives then (crates/wardend/src/guard/store.rs).
   check(missed.problem === 'missed' && missed.problem_stays === false, `the state names the problem, which looking clears (${missed.problem}, ${missed.problem_stays})`);
   // Only a restart mends it, so "Mark as seen" (which would change nothing) is not offered.
-  await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity." }, async () => {
+  await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: 'Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.' }, async () => {
     await reload();
-    await look('failed', 'protection', { want: [['Protection is not complete', 'Something needs a look', 'Something is waiting for you'], "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
+    await look('failed', 'protection', { want: [['Protection is not complete', 'Something needs a look', 'Something is waiting for you'], 'Part of the checking failed.'], not: ['Protection is on', 'Mark as seen'] });
   });
   await api('POST', '/api/guard/seen', {});
 
