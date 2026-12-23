@@ -526,7 +526,8 @@ impl Places {
     pub fn change_folder(&self, to: Option<String>, certain: bool) {
         let before = self.here();
         let new = match to {
-            Some(dir) if is_absolute(&dir) => Base::At(dir),
+            // (No folder has a name this long: thousands of `cd a` one after the other.)
+            Some(dir) if is_absolute(&dir) && dir.len() < 4096 => Base::At(dir),
             _ => Base::Unknown,
         };
         *self.base.borrow_mut() = new;
