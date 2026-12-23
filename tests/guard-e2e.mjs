@@ -1236,7 +1236,9 @@ async function quiet() {
   fs.rmSync(key); fs.rmSync(file);
   const back = await until(async () => fs.existsSync(key) && fs.existsSync(file), 6000);
   check(back && fs.readFileSync(key, 'utf8') === before[0] && JSON.parse(fs.readFileSync(file, 'utf8')).port === before[1], 'removed while it runs, they are back within seconds', back);
-  const light = (await api('GET', '/api/guard/state')).json;
+  // (The files are there a moment before the warning is.)
+  let light;
+  await until(async () => (light = (await api('GET', '/api/guard/state')).json).problem !== null, 3000);
   check(light.light === 'yellow' && light.problem === 'put_back' && /AgentWarden put it back/.test(light.light_reason), 'and the light says so', light);
   await seenAll();
 }

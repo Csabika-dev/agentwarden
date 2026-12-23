@@ -1,10 +1,14 @@
 //! Plain-language sentences for AgentWarden's own health events.
 //!
 //! - `health.file_damaged`: one of AgentWarden's own files could not be read and was set
-//!   aside. details: file, error, kept_as
+//!   aside. details: file, error, kept_as; for the settings file of a sandbox (`sandbox.json`)
+//!   also the sandbox's folder, and its name if the file still says it
 //! - `health.job_gap`: a background job was away so long that older records had already
 //!   left memory. details: job, from, to, records
 use crate::event::Event;
+
+/// The settings file of a sandbox: without it only that sandbox is closed, nothing else.
+const SANDBOX: &str = "sandbox.json";
 
 /// A text detail without control characters (file and job names are AgentWarden's own, but
 /// the sentence still must not carry anything odd).
@@ -14,6 +18,13 @@ fn text(e: &Event, key: &str) -> String {
 
 pub fn sentence(e: &Event) -> Option<String> {
     match e.action.as_str() {
+        "health.file_damaged" if text(e, "file") == SANDBOX => {
+            let path = |key: &str| crate::hz_guard::clip(e.details.get(key).and_then(|v| v.as_str()).unwrap_or(""), 200);
+            let (name, folder) = (crate::hz_guard::clip(&path("name"), 60), path("folder"));
+            let which = if name.is_empty() { "a sandbox".into() } else { format!("the sandbox \"{name}\"") };
+            let files = if folder.is_empty() { "Its files are still there.".into() } else { format!("Its files are still in {folder}.") };
+            Some(format!("AgentWarden could not open {which}, because its settings file is damaged. {files}"))
+        }
         "health.file_damaged" => {
             let file = text(e, "file");
             Some(match e.details.get("kept_as").and_then(|v| v.as_str()) {
@@ -51,6 +62,14 @@ mod tests {
         };
         let s = describe(&ev("health.file_damaged", json!({ "file": "memory.json", "kept_as": "memory.json.bad-20261220-101500" }))).summary;
         assert!(s.contains("memory.json") && s.contains("kept as"), "{s}");
+        // Without its settings file a sandbox stays closed: nothing was "started afresh".
+        let sandbox = |more: serde_json::Value| {
+            let mut d = json!({ "file": "sandbox.json", "error": "EOF", "kept_as": "sandbox.json.bad" });
+            d.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            describe(&ev("health.file_damaged", d)).summary
+        };
+        assert_eq!(sandbox(json!({ "name": "Web\n demo", "folder": "C:\\data\\sandboxes\\k3m9x2p0qa" })), "AgentWarden could not open the sandbox \"Web demo\", because its settings file is damaged. Its files are still in C:\\data\\sandboxes\\k3m9x2p0qa.");
+        assert_eq!(sandbox(json!({ "name": "" })), "AgentWarden could not open a sandbox, because its settings file is damaged. Its files are still there.");
         let s = describe(&ev("health.job_gap", json!({ "job": "anomaly", "records": 1 }))).summary;
         assert!(s.contains("1 older record."), "{s}");
     }

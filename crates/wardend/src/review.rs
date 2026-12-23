@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{Action, Assessment, Rule};
+use warden_core::guard::{Action, Assessment, Category, Rule};
 use warden_core::review::{self, addresses_reviewer, describe, time_for_review, Ask, Mode, Opinion, Question, Verdict};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
@@ -302,11 +302,15 @@ fn question(st: &Shared, s: &SessionView, a: &Action, fixed: &Assessment, advice
         secrets.set(secrets.get() + found);
         text
     };
+    // What the action does, and what the other checks know about it. Not what the local AI's
+    // first look and the task plan concluded, "this task does not need it": whether the person
+    // asked for this is the question here, and a model that reads the answer repeats it.
     let because: Vec<String> = fixed
         .findings
         .iter()
+        .filter(|f| f.category != Category::Unexpected)
         .map(|f| format!("{}: {}", serde_json::to_value(f.category).ok().and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default(), f.what))
-        .chain(advice.iter().map(|x| x.reason.clone()))
+        .chain(advice.iter().filter(|x| x.source != crate::taskplan::SOURCE).map(|x| x.reason.clone()))
         .collect();
     let expected = crate::localai::expectation(&s.key).map(|e| e.summary);
     let nonce = nonce();
@@ -370,7 +374,7 @@ fn record_opinion(app: &AppRef, s: &SessionView, model: &str, v: &Verdict, opini
     // Fixed words only: nothing the model wrote and nothing of the action goes into the log.
     let details = json!({
         "session": s.key, "tool_id": s.tool_id, "model": model, "ms": started.elapsed().as_millis() as u64,
-        "verdict": v.level.id(), "confidence": v.confidence.id(), "concerns": v.concerns.iter().map(|c| c.id()).collect::<Vec<_>>(),
+        "asked": v.asked.id(), "verdict": v.level.id(), "confidence": v.confidence.id(), "concerns": v.concerns.iter().map(|c| c.id()).collect::<Vec<_>>(),
         "outcome": opinion.id(), "mode": mode.id(), "clipped": q.clipped, "addressed": q.addressed, "redacted": secrets,
     });
     let (result, severity) = match opinion {
@@ -459,7 +463,7 @@ fn status_json(app: &AppRef) -> Value {
         "modes": Mode::ALL.iter().map(|m| json!({ "id": m.id(), "name": m.name(), "plain": m.plain() })).collect::<Vec<_>>(),
         "local_ai": { "enabled": ai.enabled, "model": ai.model },
         "ready": ready,
-        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model on the Protection page first."),
+        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model first, on the page \"Local AI\"."),
         "since_start": { "looked": t.looked, "warned": t.warned, "refused": t.refused, "without": t.without },
         "trouble": trouble,
         "limits": { "longest_seconds": review::LONGEST.as_secs(), "reserve_seconds": review::RESERVE.as_secs() },

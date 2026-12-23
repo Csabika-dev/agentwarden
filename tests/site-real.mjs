@@ -183,5 +183,5 @@ export const shell = command => globalThis.shellOf(command);
 /** What matters about one action's answer. */
 export const told = r => ({
   goes: r.goes, asked: r.asked, by: r.by, title: r.question ? r.question.title : null, detail: r.question ? r.question.detail : null,
-  advice: r.question ? r.question.advice : null, for_model: r.for_model || null, for_user: r.for_user || null, warning: r.warning || null,
+  advice: r.question ? r.question.advice : null, scope: r.question ? r.question.scope : null, for_model: r.for_model || null, for_user: r.for_user || null, warning: r.warning || null,
 });

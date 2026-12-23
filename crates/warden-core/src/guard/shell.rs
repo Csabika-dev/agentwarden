@@ -30,6 +30,14 @@ pub(super) const TO_A_REGISTRY: &str = "publish this project to an online regist
 pub(super) const TO_A_SERVICE: &str = "send files to an online service";
 pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
 
+const WRAPPED: &str = "run a command wrapped in many layers of other commands";
+const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
+
+/// How deep one command that starts another is followed, here and in the publish rules.
+pub(crate) const MAX_LAYERS: usize = 8;
+/// Words that start another command of the same line.
+const LAYERS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir", "npx", "bunx", "pnpx", "uvx", "exec", "dlx", "x", "run"];
+
 const PS_VERBS: &[&str] = &["get-", "set-", "remove-", "new-", "invoke-", "start-", "stop-", "add-", "copy-", "move-", "out-", "select-", "write-", "test-", "foreach-", "where-", "import-", "export-", "clear-", "rename-"];
 
 impl Sh {
@@ -93,6 +101,8 @@ struct Split {
     inner: Vec<String>,
     /// Here-documents: the command they are fed to (its index) and their text.
     docs: Vec<(usize, String)>,
+    /// What its lists in braces may still become.
+    room: Room,
 }
 
 /// `$( ... )` and, for Bash, backtick commands inside a quoted text.
@@ -143,18 +153,84 @@ impl Next {
     }
 }
 
-/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`; and `f{1..3}`: `f1`, `f2`, `f3`.
-fn braces(w: &str) -> Vec<String> {
-    let list = (!w.starts_with(['$', '@'])).then(|| w.find('{').and_then(|a| w[a..].find('}').map(|b| (a, a + b)))).flatten();
-    let parts: Option<Vec<String>> = match list {
-        Some((a, b)) if w[a + 1..b].contains(',') => Some(w[a + 1..b].split(',').take(2000).map(str::to_string).collect()),
-        Some((a, b)) => brace_range(&w[a + 1..b]),
-        None => None,
-    };
-    match (list, parts) {
-        (Some((a, b)), Some(parts)) => parts.iter().map(|part| format!("{}{}{}", &w[..a], part, &w[b + 1..])).collect(),
-        _ => vec![w.to_string()],
+/// What the lists in braces of one line may still become.
+pub(super) struct Room {
+    pub words: usize,
+    pub letters: usize,
+    /// A word would have become more than that: it was left as it is.
+    pub over: bool,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room { words: 20_000, letters: 1_000_000, over: false }
     }
+}
+
+/// Every word Bash makes of one with lists in braces, in its order: `a/{b,c}` is `a/b` and `a/c`,
+/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `at`: the word's first `{`
+/// outside quotes. One in quotes opens no list: `node -e '{ f(a, b) }'` is one word.
+pub(super) fn braces(whole: &str, at: Option<usize>, room: &mut Room) -> Vec<String> {
+    let Some(at) = at.filter(|_| !whole.starts_with(['$', '@'])) else { return vec![whole.to_string()] };
+    let mut out = vec![];
+    // The words still to look at, the next one last, and from where on each may hold a list.
+    let mut todo = vec![(whole.to_string(), at)];
+    while let Some((w, from)) = todo.pop() {
+        let Some((a, b, parts)) = first_list(&w, from) else {
+            out.push(w);
+            continue;
+        };
+        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|p| p.len()).sum::<usize>();
+        if room.over || parts.len() > room.words || letters > room.letters {
+            room.over = true;
+            return vec![whole.to_string()];
+        }
+        room.words -= parts.len();
+        room.letters -= letters;
+        todo.extend(parts.iter().rev().map(|part| (format!("{}{part}{}", &w[..a], &w[b + 1..]), a)));
+    }
+    out
+}
+
+/// The first list (`{a,b}`) or range (`{1..3}`) of a word from `from` on: where its brackets are,
+/// and what each word gets in their place.
+fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
+    // The longest range that can be one: three numbers.
+    const RANGE: usize = 70;
+    let c = w.as_bytes();
+    // The open brackets: where each is, and where its own commas are (None: `${...}`, no list).
+    let mut open: Vec<(usize, Option<Vec<usize>>)> = vec![];
+    let mut first: Option<(usize, usize, Vec<usize>)> = None;
+    for i in from..c.len() {
+        match c[i] {
+            b'{' => open.push((i, (i == 0 || c[i - 1] != b'$').then(Vec::new))),
+            b',' => {
+                if let Some((_, Some(commas))) = open.last_mut() {
+                    commas.push(i);
+                }
+            }
+            b'}' => {
+                let Some((a, Some(commas))) = open.pop() else { continue };
+                // Of a list inside another one, Bash works out the outer one first.
+                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && brace_range(&w[a + 1..i]).is_some())) {
+                    first = Some((a, i, commas));
+                }
+            }
+            _ => {}
+        }
+        // Nothing is open that could hold the one found.
+        if open.is_empty() && first.is_some() {
+            break;
+        }
+    }
+    let (a, b, commas) = first?;
+    let parts = if commas.is_empty() {
+        brace_range(&w[a + 1..b])?
+    } else {
+        let starts = [a].into_iter().chain(commas.iter().copied());
+        starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| w[s + 1..e].to_string()).collect()
+    };
+    Some((a, b, parts))
 }
 
 /// `1..3`, `01..10..3`, `a..e`: the words Bash makes of them, at most 32 (None otherwise).
@@ -208,6 +284,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut redirect: Option<bool> = None;
     // The word held a backslash in front of a letter (Bash).
     let mut escaped = false;
+    // Where the word's first `{` outside quotes is.
+    let mut list_at = None;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
     // Here-documents announced on this line: (command index, end marker).
@@ -219,6 +297,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             if in_word {
                 let mut w = std::mem::take(&mut word);
                 let m = std::mem::take(&mut mark);
+                let list_at = std::mem::take(&mut list_at);
                 counted = (0, 0);
                 in_word = false;
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
@@ -232,7 +311,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
-                        let all = braces(&w);
+                        let all = braces(&w, list_at, &mut out.room);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
                     }
@@ -550,6 +629,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     table = closing(&near).map_or(0, |e| i + near[..e].chars().count());
                     word.push(ch);
                 } else if word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty()) {
+                    list_at.get_or_insert(word.len());
                     word.push(ch);
                     in_word = true;
                 } else {
@@ -842,6 +922,16 @@ pub(crate) fn command_words(cmd: &str, sh: Sh) -> Vec<Words> {
 /// `xargs` options followed by a value.
 const XARGS_TAKES: &[&str] = &["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"];
 
+/// How many words the condition of cmd's `if` has, with the `if`: `if /i not exist x`,
+/// `if "%a%"=="b"`, `if errorlevel 1`. (A condition is short: only its first words are looked at.)
+fn cmd_condition(w: &[String]) -> usize {
+    w.iter().take(8).enumerate().find_map(|(k, a)| match a.to_ascii_lowercase().as_str() {
+        "exist" | "errorlevel" | "defined" | "cmdextversion" | "equ" | "neq" | "lss" | "leq" | "gtr" | "geq" => Some(k + 2),
+        a if a.contains("==") => Some(k + 1),
+        _ => None,
+    }).unwrap_or(w.len())
+}
+
 fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &mut Vec<Words>) {
     if depth > 6 || out.len() >= MAX_WORDS_COMMANDS {
         return;
@@ -865,17 +955,19 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
         }
         forms.into_iter().map(move |f| (n, f)).collect::<Vec<_>>()
     }).collect();
-    for (n, mut w) in forms {
+    for (n, all) in forms {
         let (mut env, mut more_args) = (vec![], more);
+        let mut w: &[String] = &all;
         loop {
             while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
-                let f = w.remove(0);
-                if f.contains('=') {
-                    env.push(f);
+                if w[0].contains('=') {
+                    env.push(w[0].clone());
                 }
+                w = &w[1..];
             }
             if w.len() >= 2 && w[0].starts_with('$') && w[1] == "=" {
-                env.extend(w.drain(..2));
+                env.extend(w[..2].iter().cloned());
+                w = &w[2..];
             }
             let Some(first) = w.first() else { break };
             let flags = |from: usize| w[from..].iter().take_while(|a| a.starts_with('-')).count();
@@ -899,22 +991,14 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                 "wsl" => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
                 "start" if sh != Sh::Ps => 1 + w[1..].iter().take_while(|a| a.starts_with('/') || a.is_empty()).count(),
                 "then" | "else" | "elif" | "do" | "until" => 1,
-                "if" | "while" if sh == Sh::Cmd => {
-                    let l: Vec<String> = w.iter().map(|a| a.to_ascii_lowercase()).collect();
-                    match (l.iter().position(|a| a == "exist"), l.iter().position(|a| a.contains("=="))) {
-                        (Some(k), _) => k + 2,
-                        (None, Some(k)) => k + 1,
-                        _ if l.get(2).is_some_and(|a| matches!(a.as_str(), "equ" | "neq" | "lss" | "leq" | "gtr" | "geq")) => 4,
-                        _ => w.len(),
-                    }
-                }
+                "if" | "while" if sh == Sh::Cmd => cmd_condition(w),
                 "if" | "while" => 1,
                 _ => 0,
             };
             if skip == 0 {
                 break;
             }
-            w.drain(..skip.min(w.len()));
+            w = &w[skip.min(w.len())..];
         }
         if w.is_empty() {
             if !env.is_empty() && out.len() < MAX_WORDS_COMMANDS {
@@ -951,7 +1035,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                 if n > 0 && sp.segs[n - 1].piped {
                     input.push(sp.segs[n - 1].words.join(" "));
                 }
-                out.push(Words { words: w, env, more_args, input });
+                out.push(Words { words: w.to_vec(), env, more_args, input });
             }
             None => return,
         }
@@ -1121,6 +1205,9 @@ const NOT_READING: &[&str] = &[
 /// The part of a command that is read; what comes after it counts as hidden.
 const MAX_COMMAND: usize = 100_000;
 
+/// Findings one action has before more of the same are left out.
+const MAX_HITS: usize = 300;
+
 /// Commands that show or search a file without changing it.
 const READERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr", "select-string", "sls", "wc", "diff", "fc", "sort", "uniq", "code", "notepad", "bat"];
 
@@ -1179,8 +1266,39 @@ fn runs_own_hook(lower: &str) -> bool {
     })
 }
 
+/// What stands in a command that gets something from a site.
+const FETCHES: &[&str] = &["curl ", "wget ", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "downloadstring", "downloadfile", "downloaddata", "net.webclient", "start-bitstransfer", "bitsadmin", "http://", "https://"];
+
 fn fetches_text(lower: &str) -> bool {
-    ["curl ", "wget ", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "downloadstring", "downloadfile", "downloaddata", "net.webclient", "start-bitstransfer", "bitsadmin", "http://", "https://"].iter().any(|m| lower.contains(m))
+    FETCHES.iter().any(|m| lower.contains(m))
+}
+
+/// What follows a command in its line, asked again for every command of a long one: the places
+/// of [`FETCHES`] and of `<(` are looked up once.
+struct Line<'a> {
+    lower: &'a str,
+    /// Where each begins and ends, in order.
+    fetches: Vec<(usize, usize)>,
+    /// The last `<(`.
+    fed: Option<usize>,
+}
+
+impl<'a> Line<'a> {
+    fn new(lower: &'a str) -> Self {
+        let mut fetches: Vec<(usize, usize)> = FETCHES.iter().flat_map(|m| lower.match_indices(m).map(|(at, m)| (at, at + m.len()))).collect();
+        fetches.sort_unstable();
+        Line { lower, fetches, fed: lower.rfind("<(") }
+    }
+
+    /// Whether something is fetched between `from` and the first of `ends` after it.
+    fn fetches(&self, from: usize, ends: &[char]) -> bool {
+        self.fetches[self.fetches.partition_point(|f| f.0 < from)..].first().is_some_and(|f| self.lower.get(from..f.1).is_some_and(|t| !ends.iter().any(|e| t.contains(*e))))
+    }
+
+    /// Whether a command is still to come whose output is read as a file: `source <(...)`.
+    fn feeds(&self, from: usize) -> bool {
+        self.fed.is_some_and(|at| at >= from)
+    }
 }
 
 /// The program a command starts: `C:\Tools\Curl.EXE` and `\curl` are `curl`.
@@ -1729,6 +1847,11 @@ pub(crate) struct Look<'a> {
 
 impl Look<'_> {
     fn hit(&mut self, category: Category, severity: Severity, what: impl Into<String>, target: &str) {
+        // Hundreds of files in one command: one more of what was found already says nothing new.
+        self.found.tried += 1;
+        if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && f.severity >= severity) {
+            return;
+        }
         let target = clip(&super::hide_secrets(target), 140);
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
@@ -2200,14 +2323,15 @@ impl Look<'_> {
     fn commands(&mut self, cmd: &str, sh: Sh, depth: usize) {
         // Deep nesting has no honest use, and neither has a command too long to read.
         if depth > 6 {
-            return self.hit(Category::Disguised, Medium, "run a command wrapped in many layers of other commands", cmd);
+            return self.hit(Category::Disguised, Medium, WRAPPED, cmd);
         }
-        if cmd.chars().nth(MAX_COMMAND).is_some() {
-            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", cmd);
-        }
+        let whole = cmd;
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
         let sp = split(&cmd, sh);
+        if cmd.len() < whole.len() || sp.room.over {
+            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", whole);
+        }
         let functions = functions_of(&sp.segs, sh);
         let runs = depth == 0 && sh == Sh::Bash && !self.careful && lower.contains(".env") && !lower.contains("environ") && !lower.contains("/proc/") && sp.inner.is_empty() && sp.docs.is_empty()
             && names_no_value(&cmd) && sp.segs.iter().all(|s| only_runs(&s.words, 0));
@@ -2235,11 +2359,12 @@ impl Look<'_> {
         let mut listed: Vec<String> = vec![];
         let mut listed_deep = false;
         let mut kills = false;
+        let line = Line::new(&lower);
         for (n, seg) in sp.segs.iter().enumerate() {
             if sh == Sh::Ps && seg.arg && n > 0 {
                 self.in_brackets(&sp.segs[n - 1], seg);
             }
-            let rest = lower.get(seg.at..).unwrap_or("");
+            let rest = Some((&line, seg.at));
             self.listed_deep = piped_in && listed_deep;
             if !piped_in {
                 self.names.clear();
@@ -2283,7 +2408,7 @@ impl Look<'_> {
                 words.extend(flow.names.iter().flat_map(|t| if sh == Sh::Bash { t.split_whitespace().map(str::to_string).collect() } else { vec![t.clone()] }));
                 let place = self.pl.place();
                 self.vars.sure = Sure::No;
-                self.judge(before, &words, sh, depth, "", None, &mut downloads);
+                self.judge(before, &words, sh, depth, None, None, &mut downloads);
                 self.pl.back_to(&place);
             }
             if seg.opens && !seg.words.is_empty() {
@@ -2432,7 +2557,8 @@ impl Look<'_> {
     /// Judges one command, once for every way the line's own variables can turn out.
     /// Returns what it means for a pipe, and its program.
     /// `listed`: its input comes through a pipe, from a command that lists these files.
-    fn segment(&mut self, seg: &Seg, sh: Sh, depth: usize, rest: &str, listed: Option<&[String]>, downloads: &mut Vec<String>) -> (Flow, String) {
+    /// `rest`: the line it stands in, and where it begins there.
+    fn segment(&mut self, seg: &Seg, sh: Sh, depth: usize, rest: Option<(&Line, usize)>, listed: Option<&[String]>, downloads: &mut Vec<String>) -> (Flow, String) {
         for o in &seg.outs {
             self.write_path(o);
         }
@@ -2480,16 +2606,24 @@ impl Look<'_> {
 
     /// One command with its variables filled in: `words`.
     #[allow(clippy::too_many_arguments)]
-    fn judge(&mut self, seg: &Seg, words: &[String], sh: Sh, depth: usize, rest: &str, listed: Option<&[String]>, downloads: &mut Vec<String>) -> (Flow, String) {
+    fn judge(&mut self, seg: &Seg, words: &[String], sh: Sh, depth: usize, rest: Option<(&Line, usize)>, listed: Option<&[String]>, downloads: &mut Vec<String>) -> (Flow, String) {
         let piped_in = listed.is_some();
         let listed = listed.unwrap_or_default();
+        // `find . -exec find . -exec ...`, `npx npx ...`, `$a=$b=$c=...`.
+        if depth > MAX_LAYERS || (words.len() > MAX_LAYERS && words.iter().filter(|w| LAYERS.contains(&program(w).as_str())).count() > MAX_LAYERS) {
+            self.hit(Category::Disguised, Medium, WRAPPED, &words.join(" "));
+        }
+        if depth > MAX_LAYERS {
+            return (Flow::default(), String::new());
+        }
         // In the brackets of a method call the first word is an argument too.
         if let Some(first) = words.first().filter(|_| seg.arg) {
             self.argument(first, false, Sending::Nothing, false);
         }
         let mut flow = Flow::default();
         let mut w: &[String] = words;
-        let mut whole = words.join(" ");
+        // Which of the words the command begins with, for a question.
+        let mut begins = 0;
         let certain = self.vars.sure;
         // The variables that get what the command prints: `$x = Get-ChildItem ...`.
         let mut gets: Vec<String> = vec![];
@@ -2516,7 +2650,8 @@ impl Look<'_> {
                 continue;
             }
             // `$x = 'a'`, `$x='a'`, `$a, $b = 'x', 'y'`: what it is set to.
-            if let Some(names) = w.iter().position(|a| a == "=" || a == "+=").filter(|k| *k > 0 && w[..*k].iter().all(|n| n.starts_with('$') || n.starts_with('['))) {
+            let names = w.iter().take_while(|n| n.starts_with(['$', '['])).count();
+            if let Some(names) = Some(names).filter(|k| *k > 0 && w.get(*k).is_some_and(|a| a == "=" || a == "+=")) {
                 gets = w[..names].iter().filter(|n| n.contains('$')).cloned().collect();
                 let quoted = seg.marks.get(words.len() - w.len() + names + 1).is_some_and(|m| m.text);
                 self.gives(&gets, &w[names + 1..], w[names] == "+=", quoted, seg.opens);
@@ -2558,7 +2693,7 @@ impl Look<'_> {
             let skip = match prog.as_str() {
                 "sudo" | "doas" | "gsudo" | "runas" => {
                     if !std::mem::replace(&mut admin, true) {
-                        self.hit(Category::System, Low, "run a command with administrator rights", &whole);
+                        self.hit(Category::System, Low, "run a command with administrator rights", &words[begins..].join(" "));
                     }
                     1 + options(&w[1..], &["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-T", "-D"], true)
                 }
@@ -2574,19 +2709,11 @@ impl Look<'_> {
                 "stdbuf" => 1 + options(&w[1..], &["-i", "-o", "-e"], false),
                 "nohup" | "time" | "command" | "exec" | "builtin" | "call" | "winpty" | "busybox" | "setsid" => 1 + options(&w[1..], &[], false),
                 "timeout" if sh == Sh::Bash => 2 + options(&w[1..], &["-k", "-s", "--signal", "--kill-after"], false),
-                "wsl" => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
+                "wsl" if !has(w, &["--unregister"]) => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
                 "start" if sh != Sh::Ps => 1 + w[1..].iter().take_while(|a| a.starts_with('/') || a.is_empty()).count(),
                 // Words that only introduce a command: "then rm x", "do del x", "if exist x del x".
                 "then" | "else" | "elif" | "do" | "until" => 1,
-                "if" | "while" if sh == Sh::Cmd => {
-                    let l: Vec<String> = w.iter().map(|a| a.to_ascii_lowercase()).collect();
-                    match (l.iter().position(|a| a == "exist"), l.iter().position(|a| a.contains("=="))) {
-                        (Some(k), _) => k + 2,
-                        (None, Some(k)) => k + 1,
-                        _ if l.get(2).is_some_and(|a| matches!(a.as_str(), "equ" | "neq" | "lss" | "leq" | "gtr" | "geq")) => 4,
-                        _ => w.len(),
-                    }
-                }
+                "if" | "while" if sh == Sh::Cmd => cmd_condition(w),
                 "if" | "while" => 1,
                 _ => {
                     let args = without_own_login(&prog, &w[1..]);
@@ -2599,9 +2726,10 @@ impl Look<'_> {
             w = &w[skip..];
             // `do npm test`: the command is `npm test`.
             if matches!(prog.as_str(), "then" | "else" | "elif" | "do" | "until" | "if" | "while") {
-                whole = w.join(" ");
+                begins = words.len() - w.len();
             }
         };
+        let whole = words[begins..].join(" ");
         let p = prog.as_str();
         let l_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
         // AgentWarden's hook program speaks for the AI tool itself: a command that runs it
@@ -2732,7 +2860,7 @@ impl Look<'_> {
                 } else if ops.is_empty() || ops == ["-"] {
                     flow.runs_input = Some(Sh::Bash);
                     // "bash <(curl ...)"
-                    if !piped_in && fetches_text(rest.split(['\n', ';']).next().unwrap_or("")) && rest.contains("<(") {
+                    if !piped_in && rest.is_some_and(|(line, at)| line.fetches(at, &['\n', ';']) && line.feeds(at)) {
                         self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                     }
                 }
@@ -2746,7 +2874,7 @@ impl Look<'_> {
                 // What it runs can set any of them.
                 self.vars.forget_all();
                 let kept = args.join(" ").to_ascii_lowercase();
-                if (fetches_text(rest.split('\n').next().unwrap_or("")) && (p != "source" || rest.contains("<("))) || (kept.contains("$(") && fetches_text(&kept)) {
+                if rest.is_some_and(|(line, at)| line.fetches(at, &['\n']) && (p != "source" || line.feeds(at))) || (kept.contains("$(") && fetches_text(&kept)) {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                 }
             }
@@ -2838,7 +2966,7 @@ impl Look<'_> {
                             break;
                         }
                         let words = inner.iter().map(|a| a.replace("{}", t)).collect();
-                        self.segment(&Seg { words, ..Default::default() }, sh, depth + 1, "", None, downloads);
+                        self.segment(&Seg { words, ..Default::default() }, sh, depth + 1, None, None, downloads);
                     }
                 }
                 flow.names = targets.clone();
@@ -2906,7 +3034,8 @@ impl Look<'_> {
                     } else if !remote(dest) {
                         // `-m 755`, `-e ssh`: the value of an option is no file.
                         let takes = copy_takes(p);
-                        let files: Vec<&str> = sources.iter().copied().filter(|s| !args.windows(2).any(|w| takes.contains(&w[0].as_str()) && w[1] == *s)).collect();
+                        let values: std::collections::HashSet<&str> = args.windows(2).filter(|w| takes.contains(&w[0].as_str())).map(|w| w[1].as_str()).collect();
+                        let files: Vec<&str> = sources.iter().copied().filter(|s| !values.contains(s)).collect();
                         // robocopy and xcopy copy what is in a folder.
                         let inside = match p {
                             "robocopy" => args.iter().filter(|a| !a.starts_with('/')).count() < 3 || args.iter().any(|a| a.contains('*')),
@@ -3101,6 +3230,7 @@ impl Look<'_> {
             let finds = greps || matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk");
             let pattern = (finds && !told_what_to_find(p, &args)).then(|| ops.first().copied()).flatten();
             let hidden = self.not_shown(p, w, &args, pattern);
+            let used: std::collections::HashSet<&str> = used.into_iter().collect();
             let mut key_next = false;
             for a in &args {
                 // "ssh -i key": the key is used to log in, not read out.
@@ -3336,7 +3466,15 @@ impl Look<'_> {
                 }
             }
             "stash" if rest.get(1).is_some_and(|a| a == "drop" || a == "clear") => self.hit(Category::Delete, Low, "throw away changes that were put aside", &whole),
-            "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => self.hit(Category::Delete, Low, "delete a branch whose work may be nowhere else", &whole),
+            "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => {
+                let names: Vec<&str> = args[args.len() - rest.len() + 1..].iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect();
+                let what = match names.len() {
+                    0 => "branches".to_string(),
+                    1 => format!("the branch {},", crate::publish::listed(&names)),
+                    _ => format!("the branches {},", crate::publish::listed(&names)),
+                };
+                self.hit(Category::Delete, Low, format!("delete {what} whose work may be nowhere else"), &whole)
+            }
             "mv" => {
                 let named: Vec<String> = args.iter().skip_while(|a| !a.eq_ignore_ascii_case("mv")).skip(1).filter(|a| !a.starts_with('-')).map(|p| inside(p)).collect();
                 if let Some((dest, sources)) = named.split_last().filter(|(_, s)| !s.is_empty()) {
@@ -3554,6 +3692,15 @@ impl Look<'_> {
                 }
             }
             _ if p.starts_with("mkfs") => h(self, "erase a disk"),
+            // What no undo brings back.
+            "clear-recyclebin" if !has(l, &["-whatif"]) => self.hit(Category::Delete, High, "empty the Recycle Bin (what is in it cannot be brought back)", whole),
+            "wsl" | "wslconfig" if has(l, &["--unregister", "/unregister", "/u"]) => self.hit(Category::Delete, High, "delete a Linux system on this PC with every file in it", whole),
+            "vagrant" if s == "destroy" => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "vboxmanage" if s == "unregistervm" && has(l, &["--delete", "--delete-all"]) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "multipass" if s == "purge" || (s == "delete" && has(l, &["-p", "--purge"])) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "limactl" | "colima" | "orb" | "orbctl" | "prlctl" | "tart" if matches!(s.as_str(), "delete" | "remove" | "rm") => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "podman" if s == "machine" && has(l, &["rm", "reset"]) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "remove-vm" => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
             "wevtutil" if matches!(s.as_str(), "cl" | "clear-log" | "sl") => h(self, "erase Windows' own event records"),
             "cipher" if l.iter().any(|a| a.starts_with("/w")) => h(self, "wipe deleted files so they cannot be recovered"),
             "shutdown" | "restart-computer" | "stop-computer" | "reboot" | "halt" | "poweroff" | "logoff" => m(self, "shut down or restart this PC"),

@@ -16,7 +16,7 @@ one question with all the reasons, not one question from each ([guard.md](featur
 each connected tool server (not in the picture). They are normally named pipes on Windows and private sockets on Linux and macOS.
 Each operating system has its own sandbox behind one common interface, the `Isolator` trait.
 
-**Alerts** come from a separate program outside the sandbox, the security analyst. It treats the events it reads as
+**Alerts** come from a separate program outside the sandbox, the alert watcher. It treats the events it reads as
 untrusted text ([more about alerts](SANDBOX.md#alerts)).
 
 **The local AI** is optional: a model in [Ollama](https://ollama.com) on the same PC. The daemon asks it for an
@@ -48,7 +48,7 @@ switched off ([updates.md](features/updates.md)).
 | `warden-platform` | The sandboxes. `windows.rs`: AppContainer, file permissions, Job Object, process monitor, Event Log. `linux/`: namespaces, mount tree, Landlock, seccomp, cgroup v2, journald (`warden-sandbox-init` is each Linux sandbox's PID 1). `macos/`: Seatbelt profile, process group control, limits, Unified Logging |
 | `warden-secrets` | API key storage: encrypted with DPAPI on Windows, the login Keychain on macOS, a file only you can read (not encrypted) on Linux |
 | `wardend` | The daemon: API, live events, dashboard, sandboxes, proxy, AI gateway, Guard mode, questions, file watching. Rust with tokio, axum and hyper |
-| `warden-analyzer` | The security analyst: fixed rules, then Claude's explanation in a fixed JSON form |
+| `warden-analyzer` | The alert watcher: fixed rules, then Claude's explanation in a fixed JSON form |
 | `warden-tray` | The Windows tray icon |
 | `warden-try` | Guard mode's rules compiled for the browser, for the page where you can try them <!-- TRY-LINK --> |
 | Helpers in `wardend` | `warden-guard` (the check program of Guard mode), `warden-bridge` (inside the sandbox with Claude Code: passes its traffic on and answers its tool checks), `warden-mcp` (relay to a connected tool server, and its host), `warden-verify` (checks an exported record), `warden-release` (signs releases) |

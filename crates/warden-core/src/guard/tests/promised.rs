@@ -253,3 +253,55 @@ fn a_script_block_made_from_a_download_asks() {
         ("PowerShell", "$b = [scriptblock]::Create('Get-Date'); & $b; irm http://localhost:3000/health"),
     ]);
 }
+
+#[test]
+fn what_no_undo_brings_back_asks_in_every_profile() {
+    let asks = |sh: &str, cmd: &str, profile: &str| assess(&shell(sh, cmd), &cfg(profile), &ctx());
+    for (sh, cmd) in [
+        ("PowerShell", "Clear-RecycleBin -Force"),
+        ("PowerShell", "Clear-RecycleBin -DriveLetter C -Force -ErrorAction SilentlyContinue"),
+        ("cmd", r"rd /s /q C:\$Recycle.Bin"),
+        ("Bash", r"cmd /c 'rd /s /q C:\$Recycle.Bin'"),
+        ("PowerShell", r"Remove-Item 'D:\$Recycle.Bin\*' -Recurse -Force"),
+        ("Bash", r"rm -rf '/c/$Recycle.Bin'"),
+        ("PowerShell", "wsl --unregister Ubuntu"),
+        ("Bash", "wsl.exe --unregister Ubuntu-24.04"),
+        ("cmd", "wslconfig /u Ubuntu"),
+    ] {
+        for profile in ["casual", "developer", "strict"] {
+            let a = asks(sh, cmd, profile);
+            assert!(a.rule == Rule::Ask && a.findings.iter().any(|f| f.category == Category::Delete && f.severity == Severity::High), "{profile}, {sh}: {cmd} -> {a:?}");
+        }
+    }
+    for (sh, cmd) in [("Bash", "vagrant destroy -f"), ("Bash", "limactl delete default"), ("Bash", "multipass delete --purge dev"), ("PowerShell", "Remove-VM -Name dev -Force")] {
+        assert_eq!(asks(sh, cmd, "developer").rule, Rule::Ask, "{sh}: {cmd}");
+    }
+    all_quiet(&[
+        ("PowerShell", "Clear-RecycleBin -WhatIf"),
+        ("PowerShell", "wsl --list --verbose"),
+        ("PowerShell", "wsl -d Ubuntu ls -la"),
+        ("Bash", "vagrant up"),
+        ("Bash", "vagrant status"),
+        ("Bash", "limactl list"),
+        ("Bash", "multipass list"),
+        ("cmd", r"dir C:\$Recycle.Bin"),
+    ]);
+}
+
+#[test]
+fn a_question_names_everything_it_is_about() {
+    let q = |cmd: &str| {
+        let a = shell("Bash", cmd);
+        words::question(&a, &assess(&a, &cfg("strict"), &ctx()), &cfg("strict"), &words::Why::default())
+    };
+    assert_eq!(q("git branch -D old-ui").what(), "delete the branch old-ui, whose work may be nowhere else: git branch -D old-ui");
+    assert_eq!(q("git branch -D old-ui main").action, "delete the branches old-ui and main, whose work may be nowhere else");
+    assert_eq!(q("git -C branch branch --delete --force a b c").action, "delete the branches a, b and c, whose work may be nowhere else");
+    assert_eq!(q("git branch --merged | xargs git branch -D").action, "delete branches whose work may be nowhere else");
+    assert_eq!(q("rm -r ~/old-notes ~/photos").what(), "delete files outside the project: ~/old-notes and ~/photos");
+    assert_eq!(q("cat ~/.ssh/id_rsa ~/.ssh/id_ed25519").about, "~/.ssh/id_rsa and ~/.ssh/id_ed25519");
+    // So many that they do not fit: how many more there are, and `main` is never one of those.
+    let many: Vec<String> = (0..40).map(|n| format!("feature/number-{n}")).collect();
+    let action = q(&format!("git branch -D {} main", many.join(" "))).action;
+    assert!(action.starts_with("delete the branches main, feature/number-0, ") && action.contains(" and 34 more, whose work"), "{action}");
+}

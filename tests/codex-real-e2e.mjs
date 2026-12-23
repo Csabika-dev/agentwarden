@@ -451,7 +451,7 @@ async function session() {
   check(r.told[1].includes('just some notes') && r.asked.length === 4, 'a harmless command passes without a question', r.asked.map(q => q.detail));
   check(/read (a private key|your SSH keys)/.test(cardFor('$HOME')?.title) && r.told[2].includes(KEY), 'reading an SSH key is asked about; after a yes it runs', [cardFor('$HOME'), r.told[2]]);
   check(/Command blocked by PreToolUse hook: AgentWarden blocked this action/.test(r.told[3]) && /said no/.test(r.told[3]) && !r.told[3].includes(KEY) && r.hooks.includes('PreToolUse Blocked'), 'after a no it does not run, and the model is told that the person said no', r.told[3]);
-  check(/send a file to collect\.example\.invalid/.test(cardFor('collect')?.detail) && contacted.has('collect.example.invalid'), 'an upload is asked about and names the site; after a yes it goes out', cardFor('collect'));
+  check(/send a file to collect\.example\.invalid/i.test(cardFor('collect')?.title) && contacted.has('collect.example.invalid'), 'an upload is asked about and names the site; after a yes it goes out', cardFor('collect'));
   check(!!cardFor('refused') && !contacted.has('refused.example.invalid'), 'after a no nothing was sent', [...contacted]);
   check(read(at('hello.txt')) === 'Hello from the AI tool.\n' && read(at('added.txt')) === 'a new file\n', 'an edit with apply_patch goes ahead', r.told[6]);
   const found = await events('guard.injection');
