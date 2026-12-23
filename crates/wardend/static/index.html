@@ -91,6 +91,7 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 .sb-item .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-item .cost { font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .sb-item .sub { grid-column: 2 / -1; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-lost { grid-template-columns: 16px minmax(0,1fr); column-gap: 4px; } .sb-lost svg.i { color: var(--warn); } .sb-lost .name { font-weight: 400; }
 .sb-empty { padding: 2px 10px 6px; color: var(--muted); font-size: 13px; }
 .nav-btn { width: 100%; min-height: 36px; margin-bottom: 1px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
 .nav-btn:hover { background: var(--hover); color: var(--text); }
@@ -314,6 +315,7 @@ dialog.wide { width: min(860px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgba(5,7,10,.62); }
 .dlg-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; flex-wrap: wrap; }
+.dlg-path { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); overflow-wrap: anywhere; user-select: all; }
 .dlg-sticky { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--border); padding: 12px 22px; margin: 0 -22px -20px; }
 
 /* Toasts */
@@ -479,9 +481,6 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .stack > [data-slot]:empty { display: none; }
 .key-hint { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .key-hint span { flex: 1 1 240px; }
-.sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
-.sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
-.sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
 .alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
 .card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
 .tab-head > .grow { min-width: 240px; }
@@ -1415,7 +1414,7 @@ function renderBrand() {
   $('#menuBtn').replaceChildren(icon('chevron'), 'Menu');
   $('#menuBtn').onclick = () => setMenu(!menuOpen());
   $('#menu').addEventListener('click', ev => {
-    if (!menuOpen() || !ev.target.closest('.nav-btn, .sb-item')) return;
+    if (!menuOpen() || !ev.target.closest('.nav-btn, .sb-item:not(.sb-lost)')) return;
     setMenu(false);
     landOnTitle(); // the button that was pressed is hidden now
   });
@@ -1499,8 +1498,36 @@ function renderTitle() {
   document.title = (n ? `(${n}) Question${n === 1 ? '' : 's'} for you` : pageName()) + ' · AgentWarden';
   $('#menuName').textContent = pageName();
 }
+// A sandbox that could not be opened keeps its place in the list, before the others: it must not
+// be missing without a word. Why, and where its files are, comes up on a click.
+function lostRow(d) {
+  return h('li', { key: 'lost-' + d.id }, h('button', { type: 'button', class: 'sb-item sb-lost', 'data-fkey': 'lost-' + d.id, onclick: () => showLost(d) },
+    icon('alert'), h('span', { class: 'name' }, d.name || 'A sandbox without a name'), h('span', { class: 'sub' }, 'Could not be opened')));
+}
+function showLost(d) {
+  const folder = String(d.folder || ''), reason = String(d.reason || 'AgentWarden could not read its settings file.');
+  // A broken file was set aside ("It is kept as …"). In every other case the next start tries again.
+  const next = / kept as /.test(reason) ? 'To go on, create' : 'AgentWarden tries again at its next start. To go on without it, create';
+  return openDialog(close => h('div', { class: 'dlg-body' },
+    h('h2', {}, `${d.name ? `“${d.name}”` : 'A sandbox'} could not be opened`),
+    h('div', { id: 'dlgBody', class: 'stack' },
+      h('p', {}, reason),
+      h('p', {}, 'AgentWarden deleted nothing. Everything is still in this folder, the files of the agent under “workspace”:'),
+      h('code', { class: 'dlg-path' }, folder),
+      h('p', { class: 'muted' }, next + ' a new sandbox and take the files you need from there. When you delete the folder, the row in the menu goes too.')),
+    h('div', { class: 'dlg-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => copyPath(folder) }, 'Copy the path'),
+      h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
+}
+/** Copies a path. The page never opens a file or a folder by itself. */
+async function copyPath(path) {
+  try {
+    await navigator.clipboard.writeText(path);
+    toast('ok', 'Path copied', onWindows() ? 'Paste it into the address bar of a File Explorer window.' : '');
+  } catch (_) { toast('error', "Couldn't copy the path", path); }
+}
 const renderSidebar = gated(() => {
-  const ul = $('#sbList');
+  const ul = $('#sbList'), lost = (S.status && S.status.damaged_sandboxes) || [];
   const items = S.sandboxes.map(sb => {
     const cost = Number((sb.usage || {}).cost_usd) || 0;
     const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && alertIsNew(a)).length;
@@ -1514,7 +1541,7 @@ const renderSidebar = gated(() => {
       cost > 0 ? h('span', { class: 'cost', title: 'Spent on AI so far' }, fmtCost(cost)) : null,
       h('span', { class: 'sub' }, `${capital(sb.status || 'unknown')} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
   });
-  if (typeof damagedRows === 'function') items.push(...damagedRows());
+  items.unshift(...lost.map(lostRow));
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet' : 'Loading…'));
   const place = p => p.main ? ['main', p.order] : NAV[p.id] || ['look', 100 + p.order];
   const navBtn = p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
@@ -1704,13 +1731,6 @@ document.addEventListener('keydown', ev => {
 }, true);
 function moreButton(name, fkey, cls) {
   return h('button', { key: fkey, type: 'button', class: cls, 'data-fkey': fkey, 'data-menu': '', 'aria-expanded': openMenu === name ? 'true' : 'false', 'aria-controls': name + 'Menu', onclick: () => toggleMenu(name) }, 'More', icon('chevron', 'turn'));
-}
-// Rows for the sandbox list: a sandbox whose settings file cannot be read is named there with its
-// folder, so that it does not disappear without a word.
-function damagedRows() {
-  const list = S.status && S.status.damaged_sandboxes;
-  return (Array.isArray(list) ? list : []).map(d => h('li', { key: 'damaged-' + d.id, class: 'sb-damaged', title: String(d.reason || '') },
-    icon('alert'), h('span', {}, `${d.name ? `“${d.name}”` : 'One sandbox'} could not be opened because its settings file is damaged. Its files are still in `, h('code', {}, String(d.folder || '')), '.')));
 }
 function controlBar(sb) {
   const st = sb.status, active = isActive(sb), cut = (sb.network || {}).connected === false;
@@ -3238,7 +3258,7 @@ const AW = window.AW = {
   chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
-  question, focusAfter, announce, settingsSlot, goSettings,
+  question, focusAfter, announce, settingsSlot, goSettings, copyPath,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form

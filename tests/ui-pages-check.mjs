@@ -730,6 +730,38 @@ try {
       check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
     }, ['*/api/status*', '*/api/audit/verify*']);
   }
+  // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
+  // where its files are. (When the service calls one damaged: crates/wardend/src/sandbox/load_tests.rs.)
+  const lost = ['Shop helper', ''].map((name, i) => ({ id: 'lost' + i, name, folder: path.join(data, 'sandboxes', 'lost' + i), reason: i ? 'Its settings file could not be read: Access is denied.' : 'Its settings file ends in the middle. It is kept as sandbox.json.bad.', ts: new Date().toISOString() }));
+  const listed = () => js('[...document.querySelectorAll("#sbList li")].map(l => l.textContent.replace(/\\s+/g, " ").trim()).join(" | ")');
+  await withState({ damaged_sandboxes: lost }, async () => {
+    await reload();
+    await until('document.querySelectorAll("#sbList .sb-lost").length === 2', 'the rows of the damaged sandboxes');
+    check((await listed()) === 'Shop helperCould not be opened | A sandbox without a nameCould not be opened', `damaged sandboxes stand in the list (${await listed()})`);
+    for (const w of [1280, 390]) {
+      await view(w, false);
+      errors.length = 0;
+      if (w === 390) await js('document.querySelector("#menuBtn").click()');
+      await js('document.querySelector("[data-fkey=lost-lost0]").focus(), document.activeElement.click()');
+      await until('document.querySelector("#dlg").open', 'what is known about a damaged sandbox');
+      const said = (await js('document.querySelector("#dlg").innerText') || '').replace(/\s+/g, ' ');
+      for (const t of ['“Shop helper” could not be opened', lost[0].reason, 'AgentWarden deleted nothing.', lost[0].folder, 'Copy the path']) check(said.includes(t), `damaged sandbox ${w}: says "${t}"`);
+      check(await js('document.querySelector("#dlg").scrollWidth <= document.querySelector("#dlg").clientWidth'), `damaged sandbox ${w}: nothing wider than the dialog`);
+      await shot('sandbox-lost-' + w);
+      await key('Escape');
+      check(await js('!document.querySelector("#dlg").open && document.activeElement.dataset.fkey === "lost-lost0"'), `damaged sandbox ${w}: after Escape the focus is on its row again`);
+      check(!errors.length, `damaged sandbox ${w}: no script errors ${errors.join(' | ')}`);
+    }
+    // Only a file that was set aside stays broken; anything else can be over at the next start.
+    const advice = [];
+    for (const l of lost) {
+      await js(`document.querySelector("[data-fkey=lost-${l.id}]").click()`);
+      advice.push(/tries again at its next start/.test(await js('document.querySelector("#dlg").innerText') || ''));
+      await key('Escape');
+    }
+    check(advice.join() === 'false,true', `damaged sandboxes: a new start is suggested only where it can help (${advice})`);
+  }, '*/api/status*');
+  await until('!document.querySelector("#sbList .sb-lost")', 'the rows to go once the folders are gone');
   await reload();
   await goTo('record');
   check(await js('performance.getEntriesByType("resource").some(r => /\\/api\\/events\\?.*all=true/.test(r.name))'), 'the Activity page asks for the whole record, not only for the newest part');

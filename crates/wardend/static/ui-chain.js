@@ -106,15 +106,6 @@
       h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))), true);
   }
 
-  async function copyPath(path) {
-    try {
-      await navigator.clipboard.writeText(path);
-      AW.toast('ok', 'Path copied', 'Paste it into the address bar of a File Explorer window to go to the file.');
-    } catch (_) {
-      AW.toast('error', 'Couldn\'t copy the path', path);
-    }
-  }
-
   async function trust(p, untrusted) {
     if (untrusted) {
       const yes = await AW.confirmDialog({
@@ -142,7 +133,7 @@
         f.ignored ? h('div', { class: 'muted' }, 'You ignored this ' + fmtAgo(f.ignored.ts) + ': ' + f.ignored.reason) : null,
         h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-show-' + f.id, onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),
-          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => copyPath(f.file) }, icon('file'), 'Copy path'),
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => AW.copyPath(f.file) }, icon('file'), 'Copy path'),
           f.ignored ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => unignore(f) }, 'Stop ignoring')
             : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => ignore(f) }, f.rule === 'changed' ? 'I made this change' : 'Ignore…'))));
   }
