@@ -1,4 +1,4 @@
-// AgentWarden reference agent.
+// AgentWarden's built-in agent.
 //
 // Runs inside a sandbox with no network of its own (a Windows AppContainer, Linux
 // namespaces, macOS Seatbelt). The only ways out are two named pipes (on Linux and
@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 const MODEL = process.env.WARDEN_MODEL || "claude-opus-5-6";
 const MAX_TOKENS = 16000;
 const MAX_TURNS = 30;
+const MAX_ASK_AGAIN = 2; // how often one step is asked for again when the answer has a wrong form
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 const READ_CAP = 100 * 1024; // read_file returns at most this many bytes
@@ -976,6 +977,7 @@ async function main() {
 
   const messages = [{ role: "user", content: task.text }];
   let useFallbacks = true;
+  let askedAgain = 0;
   const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
@@ -1012,6 +1014,20 @@ async function main() {
     for (const b of response.content) {
       if (b.type === "fallback") log(`turn=${turn} fallback ${b.from?.model} -> ${b.to?.model}`);
     }
+
+    // The provider could not keep the answer to the form our tools ask for (`strict`). Such an
+    // answer is thrown away: none of its tool calls runs, it does not join the conversation,
+    // and the same request is sent again.
+    if (response.stop_reason === "schema_enforcement_failed") {
+      if (askedAgain >= MAX_ASK_AGAIN) {
+        log(`turn=${turn} stopping: the AI's answer had a wrong form ${askedAgain + 1} times in a row; none of these answers was used`);
+        return { code: 2, outcome: response.stop_reason, turns: turn, totals, startedAt };
+      }
+      askedAgain++;
+      log(`turn=${turn} the AI's answer had a wrong form and was not used; asking again`);
+      continue;
+    }
+    askedAgain = 0;
 
     const content = sanitizeAssistantContent(response.content);
     const texts = content.filter((b) => b.type === "text").map((b) => b.text).filter((t) => t.trim());
@@ -1053,7 +1069,8 @@ async function main() {
     }
 
     // Terminal: end_turn, max_tokens, stop_sequence, or anything else.
-    if (response.stop_reason === "max_tokens") log(`turn=${turn} WARNING: hit max_tokens (${MAX_TOKENS}); output may be incomplete`);
+    const finished = response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence";
+    if (response.stop_reason === "max_tokens") log(`turn=${turn} WARNING: hit max_tokens (${MAX_TOKENS}); the answer was cut off and the task may not be done`);
     else if (response.stop_reason !== "end_turn") log(`turn=${turn} stopping on stop_reason=${response.stop_reason}`);
     const final = texts.join("\n").trim();
     if (final) {
@@ -1062,7 +1079,7 @@ async function main() {
     } else {
       log(`final answer: (no text)`);
     }
-    return { code: 0, outcome: response.stop_reason, turns: turn, totals, startedAt };
+    return { code: finished ? 0 : 2, outcome: response.stop_reason, turns: turn, totals, startedAt };
   }
 
   log(`stopping: reached the ${MAX_TURNS}-turn cap`);
