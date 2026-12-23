@@ -303,7 +303,8 @@ fs.mkdirSync(out, { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
 
 const results = new Map(), running = new Set();
-// Some tests print a line per check, some only how many there were.
+// Some tests print a line per check, some only how many there were. One that says neither gets no
+// number in the table: "0" would look as if nothing had been checked.
 const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((log.match(/(\d+) (?:checks )?passed/) || [])[1] || 0);
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
@@ -331,7 +332,7 @@ async function one(t, index) {
   // The copy of the programs is by far the largest part of a test's folder.
   if (code === 0) fs.rmSync(path.join(test.dir, 'bin'), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   const r = results.get(t.name);
-  console.log(`${code === 0 ? 'passed' : 'FAILED'}  ${t.name}  ${r.checks} checks, ${r.seconds} s${code === 0 ? '' : `  (${typeof code === 'number' ? `exit code ${code}` : code})`}`);
+  console.log(`${code === 0 ? 'passed' : 'FAILED'}  ${t.name}  ${r.checks ? `${r.checks} checks, ` : ''}${r.seconds} s${code === 0 ? '' : `  (${typeof code === 'number' ? `exit code ${code}` : code})`}`);
 }
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { for (const t of running) await t.end().catch(() => {}); process.exit(130); });
 
@@ -347,7 +348,7 @@ for (const t of chosen) {
   if (r.skipped) { console.log(`${t.name.padEnd(20)} skipped: ${r.skipped}`); continue; }
   if (r.code !== 0) bad++;
   checks += r.checks;
-  console.log(`${t.name.padEnd(20)} ${(r.code === 0 ? 'passed' : 'FAILED').padEnd(8)} ${String(r.checks).padStart(6)} ${`${r.seconds} s`.padStart(6)}`);
+  console.log(`${t.name.padEnd(20)} ${(r.code === 0 ? 'passed' : 'FAILED').padEnd(8)} ${String(r.checks || '').padStart(6)} ${`${r.seconds} s`.padStart(6)}`);
   for (const l of r.failed.slice(0, 12)) console.log(`    ${l.trim().slice(0, 300)}`);
 }
 const ran = chosen.filter(t => !results.get(t.name).skipped).length;
@@ -357,7 +358,7 @@ if (summary) {
   const cell = s => String(s).replaceAll('|', '\\|').replaceAll('<', '&lt;');
   const rows = chosen.map(t => {
     const r = results.get(t.name);
-    return r.skipped ? `| ${t.name} | skipped: ${cell(r.skipped)} | | |` : `| ${t.name} | ${r.code === 0 ? 'passed' : '**FAILED**'} | ${r.checks} | ${r.seconds} s |`;
+    return r.skipped ? `| ${t.name} | skipped: ${cell(r.skipped)} | | |` : `| ${t.name} | ${r.code === 0 ? 'passed' : '**FAILED**'} | ${r.checks || ''} | ${r.seconds} s |`;
   });
   const lost = chosen.filter(t => results.get(t.name).code).map(t => { const r = results.get(t.name); return [`${t.name}: ${r.failed.length ? '' : typeof r.code === 'number' ? `exit code ${r.code}` : r.code}`, ...r.failed.slice(0, 12).map(l => `  ${l.trim().slice(0, 300)}`)].join('\n'); });
   fs.appendFileSync(summary, [`### End to end on ${SYSTEM}: ${total}`, '', '| Test | Result | Checks | Time |', '|---|---|---:|---:|', ...rows, '', ...(lost.length ? ['```', ...lost, '```', ''] : [])].join('\n') + '\n');
