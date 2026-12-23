@@ -47,7 +47,7 @@
 //! hooks through a shell only wait for console programs and read their output.
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -93,6 +93,9 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// own start. The daemon keeps ten seconds free before the tool gives up: a daemon that hangs
 /// must not use them up, because after its limit the tool would just go on.
 const LATE: Duration = Duration::from_secs(6);
+/// How long this program looks where the protected places really are, all together. A disk in the
+/// network that stopped answering can keep a look for minutes.
+const LOOK: Duration = Duration::from_millis(300);
 /// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
 
@@ -327,13 +330,21 @@ impl Daemon {
         Some(refuse(tool, event, input, warden_core::lockdown::FOR_MODEL, warden_core::lockdown::FOR_USER))
     }
 
-    /// The person's settings. None: there are none yet, or they cannot be used.
+    /// The person's settings, with what they protected also under its real name. None: there are
+    /// none yet, or they cannot be used.
     fn settings(&self) -> Option<GuardConfig> {
-        validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()
+        let mut cfg = validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()?;
+        let real = real_places(&cfg.protected_paths, &self.home_folder());
+        cfg.protected_paths.extend(real);
+        Some(cfg)
+    }
+
+    fn home_folder(&self) -> PathBuf {
+        test_var("WARDEN_HOME").map(PathBuf::from).or_else(|| self.home.clone()).or_else(here::home_folder).unwrap_or_default()
     }
 
     fn context(&self) -> Context {
-        let home = test_var("WARDEN_HOME").map(PathBuf::from).or_else(|| self.home.clone()).or_else(here::home_folder).unwrap_or_default();
+        let home = self.home_folder();
         // A home folder behind a link (/home is one to /var/home on some systems) is known by
         // both names, as in the daemon.
         let real = if cfg!(windows) { home.clone() } else { std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone()) };
@@ -430,6 +441,43 @@ impl Daemon {
             let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
+}
+
+/// Where the protected places that are links really are, as the daemon looks them up
+/// (`guard/protected.rs`). On a Mac `~/Dropbox` leads into `~/Library/CloudStorage`: a tool can
+/// name a file there by either, and the rules compare names as text.
+fn real_places(given: &[String], home: &Path) -> Vec<String> {
+    let full = |p: &String| {
+        let p = p.trim_matches('\'');
+        match p.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home.join(rest.trim_start_matches(['/', '\\'])),
+            _ => PathBuf::from(p),
+        }
+    };
+    // (A name without a folder is another place in each project, and a computer in the network is
+    // not asked at all.)
+    let places: Vec<PathBuf> = given.iter().map(full).filter(|p| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\")).collect();
+    if places.is_empty() {
+        return vec![];
+    }
+    let (found, all) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for p in places {
+            let Ok(real) = std::fs::canonicalize(&p) else { continue };
+            let real = real.to_string_lossy();
+            // As a tool would write it, not in the long form Windows answers with.
+            let real = match real.strip_prefix(r"\\?\") {
+                Some(shared) if shared.starts_with(r"UNC\") => format!(r"\{}", &shared[3..]),
+                Some(local) => local.to_string(),
+                None => real.into_owned(),
+            };
+            if Path::new(&real) != p && found.send(real).is_err() {
+                return; // nobody waits any more
+            }
+        }
+    });
+    let until = Instant::now() + LOOK;
+    std::iter::from_fn(|| all.recv_timeout(until.saturating_duration_since(Instant::now())).ok()).collect()
 }
 
 /// What a message says about the action it announces.
@@ -775,6 +823,34 @@ mod tests {
             assert!(d.without_daemon(tool, event, message.to_string().as_bytes(), false).is_none(), "{tool}: {message}");
         }
         assert!(kept(&d).len() == harmless.len() && kept(&d).iter().all(|l| l["unchecked"] == "no_answer"));
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_protected_folder_that_is_a_link_is_protected_by_its_real_name_too() {
+        let d = daemon("linked");
+        let (disk, link) = (d.data.join("disk2").join("private"), d.data.join("private"));
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::write(disk.join("tax.txt"), "x").unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&disk).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        // (The temp folder can have a second name itself.)
+        let real = real_places(&["~/private".into(), "notes.txt".into(), "~/not-there".into(), r"\\192.0.2.1\share".into()], &d.data);
+        assert!(real.len() == 1 && Path::new(&real[0]).ends_with("disk2/private") && !real[0].contains('?'), "{real:?}");
+        assert_eq!(real_places(&real, &d.data), Vec::<String>::new(), "it is where its name says");
+
+        std::fs::write(d.data.join("guard.json"), json!({ "when_off": "block_risky", "protected_paths": [&link] }).to_string()).unwrap();
+        for folder in [link.as_path(), Path::new(&real[0])] {
+            let read = pre("Read", json!({ "file_path": folder.join("tax.txt") }));
+            let out = said(&d.without_daemon("claude-code", "PreToolUse", &read, true).unwrap_or_else(|| panic!("{} was let through", folder.display())));
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(out["systemMessage"].as_str().unwrap().contains("a file you marked as protected"), "{out}");
+        }
+        assert!(d.without_daemon("claude-code", "PreToolUse", &pre("Read", json!({ "file_path": d.data.join("disk2").join("other.txt") })), true).is_none());
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap(); // the link alone
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
