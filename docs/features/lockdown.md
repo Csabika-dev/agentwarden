@@ -15,8 +15,8 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 ## How to use it
 
-**Start.** Click **Lockdown: stop new actions** on the Protection page, or **Lockdown: stop everything**
-in the tray icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
+**Start.** Click **Lockdown: stop new actions** on the Protection page or in the tray icon's menu.
+There is no "are you sure": it destroys nothing, and a second is too long in an
 emergency. A red banner appears above every page. On the Protection page the light then says since when
 lockdown is on and what it does, names every sandbox that could not be paused, and has the button
 **End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
@@ -162,7 +162,7 @@ records do not explain. `lost` is `{cause, at, seq}` (and `os_error`) after a st
 the lockdown gone, until the next lockdown starts. `file_left` is true while the file of an
 ended lockdown could not be deleted.
 
-For the tray menu: show "Lockdown: stop everything" when `on` is false and "End lockdown" when it
+For the tray menu: show "Lockdown: stop new actions" when `on` is false and "End lockdown" when it
 is true; send `{"by":"tray"}`. The tray does this, and shows a padlock icon while lockdown is on.
 `Setup.ps1 -Uninstall` deletes `lockdown.json` from a data folder it keeps.
 
