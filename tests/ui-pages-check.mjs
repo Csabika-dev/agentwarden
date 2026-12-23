@@ -638,7 +638,7 @@ try {
     await reload();
     await look('record-changed', 'protection', { want: [finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
     await view(1280, false);
-    await js('document.querySelector("[data-fkey=ac-known]").click()');
+    await js('[...document.querySelectorAll("#content button")].find(b => b.textContent.trim() === "I know about this").click()');
     await until('document.querySelector("#dlg").open', 'the question about a known change');
     check(/goes on saying here what is wrong/.test(await js('document.querySelector("#dlg").innerText') || ''), 'a known change: the question says what it does');
     await key('Escape');
@@ -760,14 +760,17 @@ try {
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
   const bar = await js('document.querySelector("#approvals").innerText') || '';
   check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
-  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Open the report', 'Answer',
+  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
     'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
-  check(await sessionBadges() > 0, 'trouble: the sessions show their trust badges');
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; const decide = t.indexOf("Needs your decision"); return decide > t.indexOf("Something needs a look") && decide < t.indexOf("Recent sessions"); })()'), 'trouble: the light, what needs a decision, then the sessions');
   await view(1280, false);
   await goTo('protection');
   errors.length = 0;
+  // The newest sessions are shown; the others come with one click.
+  await js('(() => { const all = [...document.querySelectorAll("#content button")].find(b => /^Show all \\d+ sessions/.test(b.textContent.trim())); if (all) all.click(); })()');
+  await until('[...document.querySelectorAll("#content button")].some(b => b.textContent.includes("Open the report"))', 'a session with a report');
+  check(await sessionBadges() > 0, 'trouble: a session whose score says something shows it');
   await js('[...document.querySelectorAll("#content button")].find(b => b.textContent.includes("Open the report")).click()');
   await until('document.querySelector("#dlg").open', 'the incident report dialog');
   const report = await js('document.querySelector("#dlg").innerText');
@@ -827,7 +830,7 @@ try {
   await openOne(keyOf('Share the greeting'), 'the refused upload');
   await js('document.querySelector("[data-fkey=gd-all-true]").click()');
   await sleep(200);
-  check((await text()).includes('Blocked on the second opinion of your local AI.'), 'a refusal by the second opinion says so');
+  check(/second opinion (of your local AI|\(the local AI\) advised against it)/.test(await text()), 'a refusal by the second opinion says so');
   await shotsOf('trouble-session-review');
   await openOne(keyOf('Back in the shop: upload the report'), 'the session memory warned');
   let t = await text();
@@ -954,7 +957,7 @@ try {
   await openOne(calmKey, 'the session lockdown refused');
   await js('document.querySelector("[data-fkey=gd-all-true]") && document.querySelector("[data-fkey=gd-all-true]").click()');
   await sleep(200);
-  check((await text()).includes('Refused because lockdown was on.'), 'the session says lockdown refused it');
+  check(/Refused because lockdown was on|Lockdown was on, so AgentWarden refused it/.test(await text()), 'the session says lockdown refused it');
   await shotsOf('after-lockdown-session');
   errors.length = 0;
   await js('void AW.incident.open("guard", ' + JSON.stringify(calmKey) + ')'); // its promise ends when the dialog closes
