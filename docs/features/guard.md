@@ -80,15 +80,22 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    everything the rules would ask about. Harmless steps go on, and are counted
    as not checked.
 
-The light: **red** when something was blocked or hidden instructions were found
-in the last 15 minutes and you have not looked yet (a text that only talks about
-instructions for an AI, such as notes about security, is counted and listed but
-does not turn it red); **yellow** when a question
-waits for you, when actions went unchecked, when something keeps Guard mode
-from working as you set it (your settings could not be read, the hook program
-could not be set up or a file it needs was missing, copies of changed files could not be kept, the activity
-record cannot be written), when Guard mode is paused, or when a protected tool
-needs attention; **green** otherwise.
+The light: **red** when AgentWarden blocked something or found hidden
+instructions in the last 15 minutes and you have not looked yet (a text that
+only talks about instructions for an AI, such as notes about security, is
+counted and listed but does not turn it red); **yellow** when a question waits
+for you, when nobody answered one in time, when actions went unchecked, when
+something keeps Guard mode from working as you set it (your settings could not
+be read, the hook program could not be set up or a file it needs was missing,
+copies of changed files could not be kept, the activity record cannot be
+written), when Guard mode is paused, or when a protected tool needs attention;
+**green** otherwise.
+
+The sentence next to it says which tool and what: "Claude Code was stopped: it
+wanted to read your SSH keys. And 1 more." What you decided yourself (your own
+"no", your lockdown) never turns the light red. "Mark as seen" takes off what
+the light shows at that moment; what waits behind it comes next. Actions that
+went unchecked stay on the light until you have seen them, also after a restart.
 
 ## How it works
 
@@ -166,8 +173,10 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
   if there are more, the folder itself is on the list as "not fully copied".
-  Copies are kept for the 20 newest sessions that have any; when older ones are
-  removed, the audit log says so.
+  Copies are kept for the 20 newest sessions that have any, and for all of them
+  together 2 GB on the disk. The oldest session's copies go first, and never
+  those of the session that is changing files; the activity record says so each
+  time. Such a session still lists its changes, and says that the copies are gone.
 - **A pause** ends by the clock and by the time the PC has been running,
   whichever comes first, so a wrong clock cannot stretch it. A saved pause that
   cannot be right is dropped at the next start.
@@ -229,15 +238,25 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 
 API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time an action
 that may have changed files has finished: a reason to fetch the sessions again, not a count of changes; it starts at 0
-with the service), `GET`/`PUT
+with the service. `alarm` is what the light calls out, or null: `{kind: "blocked"|"injection"|"unanswered",
+tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
+sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
+`copies` is `{bytes, limit_bytes}` of all sessions together), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
 `guard.config` (also for a problem with the settings or the hook program),
 `guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
-went ahead unchecked, by reason, and `asked`: those the hook program had the
-tool ask about because no answer came in time).
+went ahead unchecked, by reason, with the `tools`, and `asked`: those the hook
+program had the tool ask about because no answer came in time).
+
+A session has `ended` (the time its tool said it was over, or null: also null
+again once it goes on), `changes`, and `undoable`: how many of the changes Undo
+can still put back (0 after "undo everything"). Its actions are the checked
+ones, and `kind: "injection"` for hidden instructions it read, with the
+`signals` found there (short pieces, keys and passwords hidden). A question in
+`/api/approvals` has `scope`: how long a yes holds, `once`, `task` or `session`.
 
 ## Testing
 
@@ -315,8 +334,8 @@ tool ask about because no answer came in time).
   `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
   script or a build is copied only if the command names it. At most 300 files of
   a deleted folder are copied. Copies are short-lived (the 20 newest sessions
-  with copies, 200 sessions in all): many short or scripted sessions push out
-  older ones. A delete is asked about when its files cannot be saved
+  with copies, at most 2 GB in total, 200 sessions in all): many short or
+  scripted sessions push out older ones. A delete is asked about when its files cannot be saved
   ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and
   turns the light yellow when the disk is full or AgentWarden's own folder
   cannot be written. Copying waits no longer than the tool waits for its

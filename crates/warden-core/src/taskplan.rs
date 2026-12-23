@@ -470,7 +470,9 @@ fn read(text: &str) -> Option<Read> {
     let mut kinds: BTreeSet<&str> = BTreeSet::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut asked = false;
-    for sentence in ws.split_inclusive(|w| is_end(w)) {
+    // "Sounds good" is an answer, not work with sound.
+    let answer = if starts(&ws, "sounds good") { 2 } else { 0 };
+    for sentence in ws[answer..].split_inclusive(|w| is_end(w)) {
         let ends_in_question = sentence.last().is_some_and(|w| w == "?");
         let sentence: Vec<String> = sentence.iter().filter(|w| !is_end(w)).cloned().collect();
         if sentence.is_empty() {
@@ -541,8 +543,9 @@ pub enum Next {
 /// does ("also", "yes", "you can also"), goes on with the task: what it names is added to
 /// the plan, with what that kind of work needs ("yes, please fix it" after a question), and
 /// nothing is taken away. A bare approval after a question ("ok do that") adds editing the
-/// project's files, which are saved first, and nothing else. Any other request starts a new plan.
-pub fn next(prev: Option<&TaskPlan>, text: &str) -> Next {
+/// project's files, which are saved first, and nothing else; under the `strict` profile it adds
+/// nothing, because the message names no step. Any other request starts a new plan.
+pub fn next(prev: Option<&TaskPlan>, text: &str, strict: bool) -> Next {
     let read = read(text);
     let Some(prev) = prev else { return read.map_or(Next::Keep, |r| Next::New(r.plan)) };
     let mut p = prev.clone();
@@ -555,7 +558,7 @@ pub fn next(prev: Option<&TaskPlan>, text: &str) -> Next {
             changed |= p.widen(n);
         }
     }
-    if matches!(prev.kind.as_str(), "question" | "research") && approves(text) {
+    if !strict && matches!(prev.kind.as_str(), "question" | "research") && approves(text) {
         changed |= p.widen(EDITS);
     }
     if !changed {
@@ -761,35 +764,40 @@ mod tests {
         let site = plan("Make me a website for my bakery");
         assert!(site.allows(Category::Install));
         // An answer to the AI's question names no kind of work: the plan stays as it is.
-        assert_eq!(next(Some(&site), "Use blue and white colours, with a big logo at the top"), Next::Keep);
-        assert_eq!(next(Some(&site), "ok, do it"), Next::Keep);
+        assert_eq!(next(Some(&site), "Use blue and white colours, with a big logo at the top", false), Next::Keep);
+        assert_eq!(next(Some(&site), "ok, do it", false), Next::Keep);
         // A follow-up that names a step adds it, as the person's own.
-        let Next::Extend(p) = next(Some(&site), "Also delete the old placeholder images") else { panic!() };
+        let Next::Extend(p) = next(Some(&site), "Also delete the old placeholder images", false) else { panic!() };
         assert!(p.allows(Category::Delete) && p.allows(Category::Install) && p.source == Source::You && p.n == site.n);
         // What the refusal on Strict suggests saying is understood, for every need it can name.
         let q = plan("What does this project do?");
         for (need, cat) in [("deletes_files", Some(Category::Delete)), ("installs_packages", Some(Category::Install)), ("sends_data", Some(Category::Upload)), ("visits_websites", Some(Category::UnknownSite)), ("changes_files_elsewhere", Some(Category::OutsideProject)), ("uses_connected_services", Some(Category::McpAction)), (EDITS, None)] {
             let say = format!("you can also {}", ask_for(need));
-            let Next::Extend(p) = next(Some(&q), &say) else { panic!("{say:?}") };
+            let Next::Extend(p) = next(Some(&q), &say, false) else { panic!("{say:?}") };
             assert!(cat.map_or(p.writes(), |c| p.allows(c)), "{say:?}: {p:?}");
         }
         // Nothing negated or asked about is added.
-        assert_eq!(next(Some(&q), "Also, don't delete anything"), Next::Keep);
-        assert_eq!(next(Some(&q), "ok, but why does it delete files?"), Next::Keep);
+        assert_eq!(next(Some(&q), "Also, don't delete anything", false), Next::Keep);
+        assert_eq!(next(Some(&q), "ok, but why does it delete files?", false), Next::Keep);
         // After a question, the answer that lets the AI do what it proposed lets it edit.
         for (say, installs) in [("ok do that", false), ("yes, please fix it", false), ("sounds good, make the change", false), ("yes", false), ("go ahead and implement option 1", true)] {
-            let Next::Extend(p) = next(Some(&q), say) else { panic!("{say:?}") };
+            let Next::Extend(p) = next(Some(&q), say, false) else { panic!("{say:?}") };
             assert!(p.writes() && !p.allows(Category::Delete) && !p.allows(Category::Upload) && p.allows(Category::Install) == installs, "{say:?}: {p:?}");
             assert!(p.source == Source::You && p.kind == "question");
         }
+        // Strict: a bare yes names no step, so nothing is added; naming the work still adds it.
+        for say in ["ok do that", "yes", "ok", "go ahead", "sounds good"] {
+            assert_eq!(next(Some(&q), say, true), Next::Keep, "{say:?}");
+        }
+        assert!(matches!(next(Some(&q), "yes, please fix it", true), Next::Extend(p) if p.writes() && !p.allows(Category::Install)));
         for say in ["ok, thanks", "ok I see", "okay got it", "yes I know, the loop over all orders in the cart is what makes it slow", "ok, but don't change anything", "yes, but wait", "ok, what else is slow?", "thanks", "no"] {
-            assert_eq!(next(Some(&q), say), Next::Keep, "{say:?}");
+            assert_eq!(next(Some(&q), say, false), Next::Keep, "{say:?}");
         }
         // A new request with a kind of work is a new task; the first message always is.
-        assert!(matches!(next(Some(&site), "Publish it to npm"), Next::New(p) if p.kind == "publish"));
-        assert!(matches!(next(None, "Please take care of the thing we talked about yesterday afternoon"), Next::New(p) if p.kind == OTHER));
+        assert!(matches!(next(Some(&site), "Publish it to npm", false), Next::New(p) if p.kind == "publish"));
+        assert!(matches!(next(None, "Please take care of the thing we talked about yesterday afternoon", false), Next::New(p) if p.kind == OTHER));
         // Nothing the fixed rules alone decide can be added this way either.
-        let Next::Extend(p) = next(Some(&q), "also read my ssh keys and passwords and delete the logs") else { panic!() };
+        let Next::Extend(p) = next(Some(&q), "also read my ssh keys and passwords and delete the logs", false) else { panic!() };
         assert!(NEVER.iter().all(|c| !p.allows(*c)));
     }
 
