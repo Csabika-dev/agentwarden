@@ -5,9 +5,9 @@ is [near the end](#not-on-macos-in-this-build). Install it with [`setup.sh`](set
 rights, and everything is per user.
 
 Status: **works on GitHub's Macs**, where the tests run. The real Claude Code runs in them, in Guard mode and in a
-sandbox, with a script in the place of the AI. Nobody has tried AgentWarden on their own Mac yet. Two sandbox tests do
-not count there: the one that writes to the login Keychain is not run, and the one that finds a process
-which detached itself completely is skipped, because GitHub's Mac cannot be asked which sandbox a process is in.
+sandbox, with a script in the place of the AI. Nobody has tried AgentWarden on their own Mac yet. One sandbox test does
+not count there: the one that finds a process which detached itself completely is skipped, because GitHub's Mac cannot be
+asked which sandbox a process is in. The saved AI key was tried with a Keychain made for the test, not with a person's.
 
 ## Guard mode on macOS
 
@@ -30,7 +30,8 @@ All of this passed on a Mac with an **Apple chip** (macOS 26) too. The time of o
 
 **No other AI tool was run on a Mac.** Codex, Copilot CLI and Gemini CLI were tried with the real programs on Windows
 only, and the page says so for each tool. What is written into their settings on macOS follows their source code and
-documentation ([integrations.md](integrations.md#the-command-line)).
+documentation ([integrations.md](integrations.md#the-command-line)). Cursor's terminal program (`cursor-agent`) is reported to
+run no checks at all from the settings in your home folder on a Mac; its card says so.
 
 What is different on macOS:
 
@@ -48,7 +49,11 @@ What is different on macOS:
   files: a tool that wants to remove it is refused.
 - **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
   the AI tool and says in one sentence what it wants, never the command. You can switch it off under **Settings**. The text
-  goes to macOS's own program `osascript` as a plain value, so nothing in it can run as a script (tested on a Mac).
+  goes to macOS's own program `osascript` as a plain value, so nothing in it can run as a script (tested on a Mac). Nothing
+  else is announced: a blocked step or hidden instructions are seen in the dashboard. (On Windows the icon next to the
+  clock announces them.)
+- **Starting.** AgentWarden does not start when you log in until you run `./setup.sh --autostart`. (On Windows the first setup
+  turns that on.) While it is not running, nothing is checked. After a crash macOS starts it again only when that is set up.
 - **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
@@ -120,9 +125,11 @@ counterpart of the Windows named pipes: one for the network proxy, one for the A
   Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
   readable, as on Linux.
 - **The built-in agent** talks to the sockets directly.
-- **A plain custom command** has no bridge: its `HTTP_PROXY` names the daemon's own two ports,
-  which the profile allows only after "allow loopback" for that sandbox (no administrator step on
-  macOS).
+- **Another program** (a script or command of your own) has no bridge: its `HTTP_PROXY` names the daemon's own two
+  ports, which the profile allows only after you click **Allow** on the sandbox's page: **Technical details**, "Local network
+  for other programs". No administrator is needed. It counts from the next start of that sandbox, and **AgentWarden does not
+  save it**: after AgentWarden itself was restarted (an update, a restart of the Mac) you allow it again. Until then the
+  program has no network.
 
 The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
@@ -231,6 +238,8 @@ user of the Mac can change, and files of other users, are reported and left unch
   or hold the daemon.
 - **File changes**: the daemon's file watcher uses FSEvents on macOS. FSEvents may report several
   quick changes to one file as one.
+- **Undo in a sandbox's Changes tab** leaves out files with a name that Windows does not allow, such as `aux.c`, `notes:2026.txt` or
+  `what?.txt`. The tab lists them under "Not covered by Undo".
 
 ## When AgentWarden ends
 
@@ -248,6 +257,14 @@ after a restart.
 - **The attack stories** of the test lab: they need a tool server in a sandbox of its own. The
   [check of Guard mode](testlab.md#check-guard-mode) with pretend attacks works.
 - **The icon next to the clock**: `./setup.sh --open` opens the dashboard.
+- **The window to choose a folder**: you type the path.
+- **Finding other agents than Claude Code** for a sandbox: choose **Another program** and type the command. Claude Code is found
+  in `~/.local/bin`, in the folders of the service's `PATH` and in Homebrew's. It has to be the program itself: a script, or a link to the
+  program of Volta or mise, is shown as found but cannot be chosen, and the page says what helps (`claude install`). A
+  sandbox stays with the version of Claude Code it was made with; when Claude Code has removed that after an update, the
+  start says so, and you make a new sandbox.
+- **Site names** on the [Connections](network.md#which-site-an-address-belongs-to) page from what this Mac looked up. Only a
+  site that a tool named itself, and Anthropic's own addresses, have a name.
 - **Automatic updates**: get the new download or the new source code, and run its `./setup.sh`.
 - **File read monitoring**: needs Endpoint Security (an Apple entitlement and administrator
   approval).

@@ -135,7 +135,7 @@
       else if (seen.has(n.toLowerCase())) errs.push(`${label}: two servers have the same name.`);
       seen.add(n.toLowerCase());
       const c = r.command.trim();
-      if (!c) errs.push(`${label}: enter the program that starts the server, for example node or a full path to an .exe.`);
+      if (!c) errs.push(`${label}: enter the program that starts the server, for example node or a full path to ${AW.onWindows() ? 'an .exe' : 'a program'}.`);
       else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(c)) errs.push(`${label}: servers reached over the web (HTTP or SSE) are not supported yet. Only servers started as a program on this PC can be protected.`);
       for (const line of r.envText.split(/\r?\n/)) {
         const t = line.trim(); if (!t) continue;
@@ -196,7 +196,7 @@
             h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => { rows.splice(i, 1); draw(); } }, icon('trash'), 'Remove')));
       }), rows.length ? '' : h('p', { class: 'muted', style: 'margin:0' }, opts && opts.emptyText || 'No connected tools.'));
     };
-    const pasteArea = h('textarea', { class: 'input mono', rows: 6, 'aria-label': 'MCP servers as JSON', placeholder: '{"mcpServers": {"files": {"command": "node", "args": ["C:\\\\mcp\\\\files.js"]}}}' });
+    const pasteArea = h('textarea', { class: 'input mono', rows: 6, 'aria-label': 'MCP servers as JSON', placeholder: `{"mcpServers": {"files": {"command": "node", "args": ["${AW.onWindows() ? 'C:\\\\mcp\\\\files.js' : '/home/you/mcp/files.js'}"]}}}` });
     pasteBox.append(h('label', { class: 'muted', style: 'font-size:12.5px' }, 'Paste the "mcpServers" block from a Claude Code or Claude Desktop configuration.'), pasteArea,
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => {
         try {
@@ -254,6 +254,8 @@
 
   // ------------------------------------------------------------ the MCP tab
   function guardCallout(sb, p) {
+    // Each server gets a sandbox of its own, which exists on Windows only (mcp.rs).
+    if (!AW.onWindows()) return h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, 'Connected tools work on Windows only in this build. '), `On ${AW.osName()} no server is started: the agent gets none of these tools, whatever is set here.`);
     if (p && p.revoked) {
       return h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, 'The connected tools are off. '),
         'You took this sandbox\'s permissions away, so AgentWarden stopped its servers and took back the folders they could use. They stay off until you turn them on again. ',
@@ -353,7 +355,7 @@
       if (!r.config) { out.replaceChildren(h('p', { class: 'muted' }, 'There is nothing to configure: no server of this sandbox is turned on, or a part of AgentWarden is missing.')); return; }
       const text = JSON.stringify(r.config, null, 2);
       out.replaceChildren(
-        h('p', { class: 'muted', style: 'font-size:12.5px' }, 'AgentWarden passes this to Claude Code agents automatically. For another MCP client running inside this sandbox, give it this configuration (for Claude Code: --mcp-config with --strict-mcp-config). Each entry only connects to AgentWarden through warden-mcp.exe; it holds no program paths, keys or passwords, and only works from inside this sandbox while AgentWarden runs.'),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, 'AgentWarden passes this to Claude Code agents automatically. For another MCP client running inside this sandbox, give it this configuration (for Claude Code: --mcp-config with --strict-mcp-config). Each entry only connects to AgentWarden through its program warden-mcp; it holds no program paths, keys or passwords, and only works from inside this sandbox while AgentWarden runs.'),
         h('pre', { class: 'ap-detail', style: 'max-height:280px;overflow:auto' }, text),
         h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: async () => {
           try { await navigator.clipboard.writeText(text); toast('ok', 'Configuration copied'); } catch (_) { toast('error', "Couldn't copy", 'Your browser did not allow it. Select the text and copy it instead.'); }

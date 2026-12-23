@@ -387,10 +387,10 @@ const AI_EVENTS = [
 const SYSTEMS = {
   linux: { name: 'Linux', home: '/home/sam', data: '/home/sam/.local/share/agentwarden',
     no_notify: 'The program that shows notifications (notify-send) is not installed. On Ubuntu and Debian it is in the package libnotify-bin, on Fedora in libnotify.',
-    system: ['Services, programs that start when you log in, scheduled jobs, firewall, files of the system, user accounts.', 'crontab -r'] },
+    system: ['Services, programs that start when you log in, scheduled jobs, firewall, system files, user accounts.', 'crontab -r'] },
   macos: { name: 'macOS', home: '/Users/sam', data: '/Users/sam/Library/Application Support/AgentWarden',
     no_notify: "macOS's own program for this (/usr/bin/osascript) is not there.",
-    system: ['Services, programs that start when you log in, scheduled jobs, firewall, the protections of macOS, user accounts.', 'launchctl load ~/Library/LaunchAgents/x.plist'] },
+    system: ['Services, programs that start when you log in, scheduled jobs, firewall, system files, user accounts.', 'launchctl load ~/Library/LaunchAgents/x.plist'] },
 };
 const categories = () => !SYSTEMS[os] ? CATEGORIES : CATEGORIES.map(c => ({ ...c, ...({
   secrets: { example: 'read ~/.ssh/id_rsa' }, system: { name: 'System settings', plain: SYSTEMS[os].system[0], example: SYSTEMS[os].system[1] },

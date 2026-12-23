@@ -168,7 +168,11 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
             "Check which program sent it. Pause the agent if you cannot explain it.",
         ),
         "policy_limit" => (
-            "The sandbox hit a resource limit (memory, processes or spending), so Windows or AgentWarden refused the request.",
+            if cfg!(windows) {
+                "The sandbox hit a resource limit (memory, processes or spending), so Windows or AgentWarden refused the request."
+            } else {
+                "The sandbox hit a resource limit (memory, processes or spending), so the system or AgentWarden refused the request."
+            },
             "If this keeps happening, check whether the agent is stuck in a loop.",
         ),
         "sandbox_escape_attempt" => (

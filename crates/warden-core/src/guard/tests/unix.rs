@@ -284,6 +284,42 @@ fn a_question_uses_the_words_of_the_persons_system() {
     assert!(text.contains("It puts files on this Mac outside the project.") && !text.contains("PC"), "{text}");
 }
 
+/// The list of rules on the Protection page. It said "Registry" and "taskkill" on every system once.
+/// Here a word of Windows fails, and so does a word that no rule stands for.
+#[test]
+fn the_rules_are_described_in_the_words_of_the_persons_system() {
+    use Category::{Delete, Disguised, OutsideProject, Secrets, SelfProtect};
+    const ONLY_WINDOWS: [&str; 11] = ["Registry", "Windows", "HKCU", "taskkill", "powershell", "PowerShell", ".exe", ":\\", "antivirus", "Setup", "Start menu"];
+    let ids = |s| categories_on(s).into_iter().map(|c| (c.id, c.name, c.fixed)).collect::<Vec<_>>();
+    let linux: &[(&str, &str)] = &[("Services", "systemctl --user enable x.service"), ("start when you log in", "cp x.desktop ~/.config/autostart/"), ("scheduled jobs", "crontab new.txt"), ("firewall", "ufw disable"), ("system files", "echo x > /etc/x.conf"), ("user accounts", "useradd eve")];
+    let mac: &[(&str, &str)] = &[("Services", "launchctl unload ~/Library/LaunchAgents/x.plist"), ("start when you log in", "cp x.plist ~/Library/LaunchAgents/"), ("scheduled jobs", "crontab new.txt"), ("firewall", "sudo pfctl -d"), ("system files", "echo x > /etc/x.conf"), ("user accounts", "sudo sysadminctl -addUser eve")];
+    for (system, person, promised) in [(System::Linux, PEOPLE[1], linux), (System::Mac, PEOPLE[2], mac)] {
+        assert_eq!(ids(system), ids(System::Windows), "the same rules everywhere");
+        let is = |cmd: &str, id: Category| finds(person.0, person.1, "Bash", cmd).findings.iter().any(|f| f.category == id);
+        for c in categories_on(system) {
+            let text = format!("{} {} {}", c.name, c.plain, c.example);
+            assert_eq!(ONLY_WINDOWS.iter().find(|w| text.contains(**w)), None, "{system:?}: {text}");
+            assert_eq!(system.words(&text), text, "{system:?}: the words of a question");
+            // The example is one: AgentWarden finds exactly this in it.
+            let cmd = match c.id {
+                Secrets => c.example.replace("read ", "cat "),
+                OutsideProject => c.example.replace("write ", "echo x > "),
+                Disguised => c.example.replace("...", "ZWNobyBoaQo="),
+                Category::System | SelfProtect | Delete => c.example.to_string(),
+                _ => continue, // the same on every system
+            };
+            assert!(is(&cmd, c.id), "{system:?}, {:?}: {cmd} -> {:?}", c.id, finds(person.0, person.1, "Bash", &cmd).findings);
+        }
+        let plain = categories_on(system).into_iter().find(|c| c.id == Category::System).unwrap().plain;
+        // `sudo` stands only where macOS does nothing without it: that word alone is found.
+        let missed: Vec<_> = promised.iter().filter(|(word, cmd)| !plain.contains(word) || !is(cmd, Category::System)).collect();
+        assert!(missed.is_empty(), "{system:?}: {missed:?}");
+        assert_eq!(plain.matches(',').count() + 1, promised.len(), "{system:?}: every word of the list was tried: {plain}");
+    }
+    // This computer's own list is the one for its system.
+    assert_eq!(categories().iter().map(|c| c.example).collect::<Vec<_>>(), categories_on(System::HERE).iter().map(|c| c.example).collect::<Vec<_>>());
+}
+
 #[test]
 fn names_are_read_the_way_the_system_does() {
     let named = |home: &str, cwd: &str, cmd: &str| announced_changes(&Action { cwd: Some(cwd.into()), ..shell("Bash", cmd) }, &cfg("casual"), &person(home)).into_iter().map(|c| c.named.to_string_lossy().into_owned()).collect::<Vec<_>>();

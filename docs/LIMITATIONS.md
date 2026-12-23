@@ -48,7 +48,11 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 
 ### Linux and macOS
 
-- Connected tools (MCP), the attack stories, the icon next to the clock and automatic updates are Windows only.
+[What is not the same as on Windows](PLATFORMS.md#what-is-not-the-same-as-on-windows) has every difference in one line. What matters
+most for your safety:
+
+- **AgentWarden does not start when you log in until you run `./setup.sh --autostart`.** On Windows the first setup turns that on.
+  While it is not running, nothing your AI tools do is checked. After a crash it starts again by itself only with that switched on.
 - Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
   place of the AI.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
