@@ -6,7 +6,7 @@
   'use strict';
   const AW = window.AW;
   if (!AW) return;
-  const { h, api, act, icon, card, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+  const { h, api, act, icon, card, slot, slotDiv, when, fmtWas } = AW;
   const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
   const some = (n, one, many) => `${Number(n || 0).toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -130,7 +130,7 @@
         h('div', {}, h('strong', {}, 'What you can do: '), f.do),
         f.excerpt ? h('pre', { class: 'json', 'aria-label': 'From the file' }, f.excerpt) : null,
         h('div', { class: 'muted' }, where + ': ', h('span', { class: 'path' }, f.file)),
-        f.ignored ? h('div', { class: 'muted' }, 'You ignored this ' + fmtAgo(f.ignored.ts) + ': ' + f.ignored.reason) : null,
+        f.ignored ? h('div', { class: 'muted' }, 'You ignored this ', when(f.ignored.ts, fmtWas), ': ' + f.ignored.reason) : null,
         h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-show-' + f.id, onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => AW.copyPath(f.file) }, icon('file'), 'Copy path'),
@@ -146,7 +146,7 @@
     else if (!d) status = h('p', { class: 'muted' }, 'Loading…');
     else if (d.scanning) status = h('p', { class: 'muted' }, 'Checking… This reads files only and takes a few seconds.');
     else if (!d.last_scan) status = h('p', { class: 'muted' }, 'Not checked yet.');
-    else status = h('p', { class: 'muted', title: fmtDateTime(d.last_scan) }, `Last checked ${fmtAgo(d.last_scan)}: ${some(s.files, 'file', 'files')} read, ${s.items ? some(s.items, 'connected tool, start-up command or skill', 'connected tools, start-up commands and skills') + ' found' : 'no connected tools, start-up commands or skills found'}.`);
+    else status = h('p', { class: 'muted' }, 'Last checked ', when(d.last_scan, fmtWas), `: ${some(s.files, 'file', 'files')} read, ${s.items ? some(s.items, 'connected tool, start-up command or skill', 'connected tools, start-up commands and skills') + ' found' : 'no connected tools, start-up commands or skills found'}.`);
     const stopped = d && (d.scopes || []).filter(x => x.stopped);
     // The buttons are in the card's body, where they wrap on a narrow screen.
     return card('What your AI tools load', 'search', null,
@@ -201,7 +201,7 @@
         h('div', { class: 'row' }, h('strong', {}, p.name), p.state === 'untrusted' ? h('span', { class: 'badge sev sev-medium' }, 'Not trusted') : null,
           p.high ? h('span', { class: 'badge sev sev-high' }, p.high + ' serious') : null, p.medium ? h('span', { class: 'badge sev sev-medium' }, p.medium + ' worth a look') : null),
         h('div', { class: 'path' }, p.path),
-        h('div', { class: 'hint' }, !p.last_scan ? 'Not checked yet' : 'Checked ' + fmtAgo(p.last_scan) + (p.stopped ? ', not completely' : '')
+        h('div', { class: 'hint' }, !p.last_scan ? 'Not checked yet' : ['Checked ', when(p.last_scan, fmtWas)], (p.last_scan && p.stopped ? ', not completely' : '')
           + (p.thorough ? '' : '. That was the quick look when an AI tool started here; "Check again" looks further.')),
         // On a line of their own, so they wrap below the name on a narrow screen.
         h('div', { class: 'row', style: 'margin-top:4px' },

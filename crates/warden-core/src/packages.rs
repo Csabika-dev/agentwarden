@@ -1,0 +1,656 @@
+//! The packages everybody knows (npm, PyPI, crates.io), and names that only look like one of them.
+//!
+//! An AI tool sometimes makes up the name of a package or gets it almost right, and people
+//! publish harmful packages under exactly such names. AgentWarden cannot look into a package.
+//! What it can say, without asking anybody: this name is one that real projects install every
+//! day, this one it does not know, and this one is a slip away from a famous one.
+//!
+//! - **The lists** (`packages/npm.txt`, `pypi.txt`, `crates.txt`) hold names people install by
+//!   name. Each was looked up at its registry: it is there, and it had at least the downloads
+//!   that stand at the top of its list. `tests/packages-check.mjs` looks all of them up again.
+//! - **A known name is no promise.** A famous package can be taken over as well. It only means
+//!   that the name is neither a slip nor an invention.
+//! - **Almost a known name** is worked out from the letters alone. The rules for it were measured
+//!   with real packages that are less known (`packages/lesser.txt`, see the tests).
+//!
+//! No I/O here, so the service, the hook program and the browser version know the same names.
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// Where a package comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Registry {
+    Npm,
+    Pypi,
+    Crates,
+}
+
+/// The well-known names of one registry, ready to be compared.
+struct List {
+    /// The name as the registry compares it, and as it is written.
+    names: HashMap<String, &'static str>,
+    /// Without what separates its parts (`crossenv`).
+    bare: HashMap<String, &'static str>,
+    /// Its parts in the order of the alphabet (`dom react`).
+    parts: HashMap<String, &'static str>,
+    /// Without the words that only say which language it is for (`node-`, `python-`).
+    stems: HashMap<String, &'static str>,
+    /// The npm scopes these packages are in: `@types`.
+    scopes: HashSet<&'static str>,
+}
+
+/// Two names are compared letter by letter when the longer one has at least this many letters:
+/// `ws`, `vue` and `d3` have too many neighbours.
+const COMPARED: usize = 5;
+/// No registry takes a longer name.
+const LONGEST: usize = 214;
+/// Programs people start with `npx` that come with a package of another name (`rsbuild` with
+/// `@rsbuild/core`), and look like a known one by chance. No slips, and not known either:
+/// nobody says what a package of this name would hold.
+const PROGRAMS: &[&str] = &["dotenvx", "openapi", "rsbuild", "vue-cli-service"];
+
+impl Registry {
+    fn text(self) -> &'static str {
+        match self {
+            Registry::Npm => include_str!("packages/npm.txt"),
+            Registry::Pypi => include_str!("packages/pypi.txt"),
+            Registry::Crates => include_str!("packages/crates.txt"),
+        }
+    }
+
+    fn list(self) -> &'static List {
+        static LISTS: [OnceLock<List>; 3] = [const { OnceLock::new() }; 3];
+        LISTS[self as usize].get_or_init(|| {
+            let mut l = List { names: HashMap::new(), bare: HashMap::new(), parts: HashMap::new(), stems: HashMap::new(), scopes: HashSet::new() };
+            for name in self.text().lines().map(str::trim).filter(|n| !n.is_empty() && !n.starts_with('#')) {
+                let n = self.normal(name);
+                l.bare.entry(bare(&n)).or_insert(name);
+                if let Some(p) = in_order(&n) {
+                    l.parts.entry(p).or_insert(name);
+                }
+                for s in self.stems(&n) {
+                    l.stems.entry(s).or_insert(name);
+                }
+                l.scopes.extend(name.split_once('/').map(|(scope, _)| scope).filter(|s| s.starts_with('@')));
+                l.names.insert(n, name);
+            }
+            l
+        })
+    }
+
+    /// The name in the form the registry compares: PyPI does not tell `Flask_Login` from
+    /// `flask-login`, crates.io not `serde_json` from `serde-json`. npm takes it as it is.
+    fn normal(self, name: &str) -> String {
+        match self {
+            Registry::Npm => name.to_string(),
+            Registry::Pypi => name.to_ascii_lowercase().split(['-', '_', '.']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-"),
+            Registry::Crates => name.to_ascii_lowercase().replace('_', "-"),
+        }
+    }
+
+    /// The name without a word that only says which language it is for: `python-requests` and
+    /// `requests-py` for `requests`.
+    fn stems(self, name: &str) -> Vec<String> {
+        let (before, after): (&[&str], &[&str]) = match self {
+            Registry::Npm => (&["node-", "js-", "npm-"], &[".js", "-js", "js", "-node", "-npm"]),
+            Registry::Pypi => (&["python-", "python3-", "py-", "py"], &["-python", "-python3", "-py", "py"]),
+            Registry::Crates => (&["rust-"], &["-rs", "-rust"]),
+        };
+        let cut = before.iter().filter_map(|b| name.strip_prefix(b)).chain(after.iter().filter_map(|a| name.strip_suffix(a)));
+        cut.filter(|s| bare(s).len() >= COMPARED).map(str::to_string).collect()
+    }
+}
+
+/// Whether this is a well-known package, by its exact name (as its registry compares names).
+pub fn known(registry: Registry, name: &str) -> bool {
+    registry.list().names.contains_key(&registry.normal(name))
+}
+
+/// The well-known package this name could be mistaken for. None for a name that is well known
+/// itself, and for one that looks like none of them.
+pub fn looks_like(registry: Registry, name: &str) -> Option<&'static str> {
+    let l = registry.list();
+    // npm takes no new name with a capital letter: `Lodash` is a slip like any other.
+    let n = registry.normal(name).to_ascii_lowercase();
+    let letters = bare(&n);
+    if name.len() > LONGEST || letters.len() + 1 < COMPARED || known(registry, name) || (registry == Registry::Npm && PROGRAMS.contains(&name)) {
+        return None;
+    }
+    if let Some(same) = l.names.get(&n) {
+        return Some(same);
+    }
+    // A scope belongs to one account: nobody else can put a package there.
+    if n.split_once('/').is_some_and(|(scope, _)| l.scopes.contains(scope)) {
+        return None;
+    }
+    // A sign left out or added: `crossenv`, `types-node`. A digit that looks like a letter.
+    if let Some(same) = l.bare.get(&letters).or_else(|| l.bare.get(&look(&letters))) {
+        return Some(same);
+    }
+    // One letter missing, added or changed, or two next to each other swapped. The same first
+    // letter comes first: that is where people slip the least.
+    let mut near: Vec<&'static str> = l.names.iter().filter(|(k, _)| one_slip(&n, k) && letters.len().max(bare(k).len()) >= COMPARED).map(|(_, name)| *name).collect();
+    near.sort_by_key(|k| (k.chars().next() != n.chars().next(), k.len(), *k));
+    if let Some(k) = near.first() {
+        return Some(k);
+    }
+    // The same words in another order: `form-hook-react`.
+    if let Some(same) = in_order(&n).and_then(|p| l.parts.get(&p)) {
+        return Some(same);
+    }
+    // For another language, or for the same one said twice: `python-requests`, `node-express`.
+    let mut stems = registry.stems(&n);
+    stems.push(n);
+    stems.iter().find_map(|s| l.names.get(s).or_else(|| l.stems.get(s))).copied()
+}
+
+/// Only its letters and digits.
+fn bare(name: &str) -> String {
+    name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// With letters for the digits (and pairs of letters) that look like them: `l0dash`, `nurnpy`.
+fn look(bare: &str) -> String {
+    let digits: String = bare.chars().map(|c| match c { '0' => 'o', '1' => 'l', '3' => 'e', '4' => 'a', '5' => 's', '7' => 't', c => c }).collect();
+    digits.replace("rn", "m").replace("vv", "w")
+}
+
+/// Its parts in the order of the alphabet. None: it has only one.
+fn in_order(name: &str) -> Option<String> {
+    let mut parts: Vec<&str> = name.split(['@', '/', '-', '_', '.']).filter(|p| !p.is_empty()).collect();
+    parts.sort_unstable();
+    (parts.len() > 1).then(|| parts.join(" "))
+}
+
+/// Whether one letter more, less or changed, or two swapped, makes `b` of `a`.
+fn one_slip(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a == b || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Equal => a[1..] == b[1..] || (a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..]),
+        std::cmp::Ordering::Greater => a[1..] == *b,
+        std::cmp::Ordering::Less => *a == b[1..],
+    }
+}
+
+// ---------------------------------------------------------------- the names in a command
+
+/// A package a command names, without its version.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Named {
+    pub registry: Registry,
+    pub name: String,
+}
+
+/// What the words after a package manager's command are.
+#[derive(Clone, Copy, PartialEq)]
+enum Words {
+    /// Packages, all of them: `npm install a b`.
+    Packages,
+    /// The first is a package that is run, the others are for it: `npx a b`.
+    Tool,
+    /// The same, and the package is called `create-a`: `npm create a`.
+    Creates,
+    /// A command that is there already: only options name packages (`uv run --with a b.py`).
+    Runs,
+}
+
+/// Options whose next word is no package. (After an option that is not in here it is looked at
+/// as if it were one.) Short ones by their letter case: `npm i -f x` forces, `pnpm -F x` filters.
+const NPM_VALUES: &[&str] = &[
+    "--registry", "--tag", "--prefix", "-C", "--dir", "--cwd", "--workspace", "--filter", "-F", "--cache", "--userconfig", "--loglevel", "--omit", "--include", "--save-prefix", "--node-options",
+    "--script-shell", "--call", "--shell",
+];
+const PYPI_VALUES: &[&str] = &[
+    "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-t", "--target", "--prefix", "--root", "--python", "--group", "-G",
+    "--extra", "--extras", "--source", "--platform", "--python-version", "--abi", "--implementation", "--proxy", "--timeout", "--cert", "--upgrade-strategy", "--cache-dir", "--log", "--report",
+    "--config-settings", "-C", "--src", "--package", "--index", "--default-index", "--index-strategy", "--marker", "--branch", "--tag", "--rev", "--directory", "--project", "--env-file", "--with-requirements",
+];
+const CRATES_VALUES: &[&str] = &[
+    "-F", "--features", "--rename", "--branch", "--tag", "--rev", "--registry", "--target", "-p", "--package", "--manifest-path", "--color", "--config", "--version", "--vers", "--root", "--profile", "--bin",
+    "--example", "--index", "-j", "--jobs", "-Z",
+];
+
+/// npm takes its own slips and any beginning of a command: `npm isntall`, `npm in`.
+pub(crate) const NPM_INSTALLS: &[&str] = &["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "cit"];
+/// And of what runs a package that is not there yet.
+pub(crate) const NPM_RUNS: &[&str] = &["exec", "exe", "x", "dlx"];
+/// And of what runs `create-x` for `x`.
+pub(crate) const NPM_CREATES: &[&str] = &["create", "creat", "crea", "cre", "init", "innit"];
+
+impl Registry {
+    fn values(self) -> &'static [&'static str] {
+        match self {
+            Registry::Npm => NPM_VALUES,
+            Registry::Pypi => PYPI_VALUES,
+            Registry::Crates => CRATES_VALUES,
+        }
+    }
+
+    /// Whether the value of this option is a package: `npx -p a b`, `uvx --from a b`,
+    /// `uv run --with a,b c.py`.
+    fn names_one(self, option: &str) -> bool {
+        matches!(option, "--from" | "--with" | "--spec") || (self == Registry::Npm && matches!(option, "-p" | "--package"))
+    }
+
+    /// The name in a word like `lodash@^4`, `requests[socks]>=2` or `serde@1`, and what comes
+    /// after it. None: an address, a path, a variable, anything that is no name in a registry.
+    fn name_in(self, word: &str) -> Option<(&str, &str)> {
+        // `short@npm:real@1` brings in `real`.
+        let w = word.rsplit_once("npm:").filter(|_| self == Registry::Npm).map_or(word, |(_, real)| real);
+        if w.contains("://") || w.contains("git+") {
+            return None;
+        }
+        let end = match self {
+            // The first sign belongs to a scope.
+            Registry::Npm => w.char_indices().skip(1).find(|(_, c)| *c == '@').map(|(i, _)| i),
+            Registry::Pypi => w.find(['[', '=', '<', '>', '~', '!', ';', '@', ' ', '^']),
+            Registry::Crates => w.find('@'),
+        };
+        let (name, version) = w.split_at(end.unwrap_or(w.len()));
+        let plain = |p: &str| p.starts_with(|c: char| c.is_ascii_alphanumeric()) && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '~'));
+        let whole = match name.strip_prefix('@').and_then(|n| n.split_once('/')) {
+            Some((scope, rest)) if self == Registry::Npm => plain(scope) && plain(rest),
+            _ => plain(name),
+        };
+        let file = [".tgz", ".gz", ".tar", ".whl", ".zip", ".txt", ".toml", ".py", ".json"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
+        (whole && !file && name.len() <= LONGEST).then_some((name, version))
+    }
+
+    /// The name in a word that is nothing but a name and perhaps a version or extras:
+    /// `next@latest`, `@types/node@^22.1`, `uvicorn[standard]==0.34.0`. For decisions that let
+    /// something pass: another package behind the name (`x@npm:y`), an address or a folder is None.
+    pub fn plain_name(self, word: &str) -> Option<&str> {
+        if word.contains(':') {
+            return None;
+        }
+        let (name, rest) = self.name_in(word)?;
+        let version = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_' | '^' | '~' | '<' | '>' | '=' | '!' | '*' | ','));
+        let ok = match self {
+            Registry::Npm | Registry::Crates => rest.is_empty() || rest.strip_prefix('@').is_some_and(|v| !v.is_empty() && version(v)),
+            Registry::Pypi => match rest.strip_prefix('[') {
+                Some(r) => r.split_once(']').is_some_and(|(extras, v)| extras.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_' | '.')) && version(v)),
+                None => version(rest.strip_prefix('@').unwrap_or(rest)),
+            },
+        };
+        ok.then_some(name)
+    }
+}
+
+/// The first of these commands in the words, and what comes after it. What stands before it can
+/// only be options with their values: `npm run add x` runs something of the project's own.
+fn command<'a>(args: &[&'a str], commands: &[&str]) -> Option<(String, Vec<&'a str>)> {
+    let mut value = false;
+    for (k, w) in args.iter().enumerate() {
+        if w.starts_with(['-', '+']) {
+            value = w.starts_with('-') && !w.contains('=');
+            continue;
+        }
+        let l = w.to_ascii_lowercase();
+        if commands.contains(&l.as_str()) {
+            return Some((l, args[k + 1..].to_vec()));
+        }
+        if !std::mem::take(&mut value) || matches!(l.as_str(), "run" | "run-script" | "test" | "start") {
+            return None;
+        }
+    }
+    None
+}
+
+/// `pip3.12` for `pip`, `python3` for `python`.
+fn versioned(program: &str, of: &str) -> bool {
+    program.strip_prefix(of).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// What a command of a package manager names, and how. `program`: its plain name in small letters.
+fn asks<'a>(program: &str, args: &[&'a str]) -> Option<(Registry, Words, Vec<&'a str>)> {
+    use Words::*;
+    let py = |words: Words| move |(_, rest): (String, Vec<&'a str>)| (Registry::Pypi, words, rest);
+    match program {
+        "npx" | "bunx" | "pnpx" => Some((Registry::Npm, Tool, args.to_vec())),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let (c, rest) = command(args, &[NPM_INSTALLS, NPM_RUNS, NPM_CREATES, &["global", "workspace", "a", "c"]].concat())?;
+            match c.as_str() {
+                // `yarn global add x`, `yarn workspace web add x`.
+                "global" => asks(program, &rest),
+                "workspace" => asks(program, rest.get(1..)?),
+                "a" => (program == "bun").then_some((Registry::Npm, Packages, rest)),
+                "c" => (program == "bun").then_some((Registry::Npm, Creates, rest)),
+                c if NPM_INSTALLS.contains(&c) => Some((Registry::Npm, Packages, rest)),
+                c if NPM_RUNS.contains(&c) => Some((Registry::Npm, Tool, rest)),
+                _ => Some((Registry::Npm, Creates, rest)),
+            }
+        }
+        "uvx" => Some((Registry::Pypi, Tool, args.to_vec())),
+        "uv" => {
+            let (c, rest) = command(args, &["add", "pip", "tool", "run"])?;
+            match c.as_str() {
+                "add" => Some((Registry::Pypi, Packages, rest)),
+                "run" => Some((Registry::Pypi, Runs, rest)),
+                "pip" => command(&rest, &["install"]).map(py(Packages)),
+                _ => command(&rest, &["install", "run"]).map(|(c, rest)| (Registry::Pypi, if c == "run" { Tool } else { Packages }, rest)),
+            }
+        }
+        "poetry" | "pdm" | "rye" | "pipenv" | "conda" | "mamba" => {
+            let (c, rest) = command(args, &["add", "install", "i", "self", "tools", "run"])?;
+            match c.as_str() {
+                "run" => Some((Registry::Pypi, Runs, rest)),
+                "self" | "tools" => command(&rest, &["add", "install"]).map(py(Packages)),
+                "add" => Some((Registry::Pypi, Packages, rest)),
+                // `poetry install x` brings in the project's list, `conda install x` is another registry.
+                _ => matches!(program, "pipenv" | "rye").then_some((Registry::Pypi, Packages, rest)),
+            }
+        }
+        "pipx" => {
+            let (c, rest) = command(args, &["install", "run", "inject"])?;
+            Some((Registry::Pypi, if c == "run" { Tool } else { Packages }, rest))
+        }
+        "cargo" => command(args, &["add", "install", "binstall"]).map(|(_, rest)| (Registry::Crates, Packages, rest)),
+        p if versioned(p, "pip") => command(args, &["install", "download"]).map(py(Packages)),
+        // `python -m pip install x`, `py -3.12 -m pip install x`.
+        p if versioned(p, "python") || p == "py" => {
+            let m = args.iter().take(4).position(|a| *a == "-m")?;
+            let module = args.get(m + 1).filter(|m| matches!(**m, "pip" | "pipx" | "uv" | "poetry" | "pdm" | "pipenv"))?;
+            asks(module, &args[m + 2..])
+        }
+        _ => None,
+    }
+}
+
+/// The packages a command would bring in by name. `program`: its plain name in small letters.
+///
+/// This is for a look at the names, so it takes too many rather than too few: the word after an
+/// option it does not know may be a name. An address, a path or a variable is none.
+pub fn named<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<Named> {
+    let mut out = vec![];
+    collect(program, &args.iter().map(AsRef::as_ref).collect::<Vec<_>>(), 0, &mut out);
+    out
+}
+
+/// The names go to `out`. Returns the first word that is no option, whether a name or not.
+fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Named>) -> Option<String> {
+    let (registry, words, rest) = asks(program, args)?;
+    let mut first = None;
+    // `cargo add x --git …`: `x` is what lies at the address, not what the registry has.
+    if registry == Registry::Crates && rest.iter().any(|w| matches!(w.split('=').next(), Some("--git" | "--path"))) {
+        return first;
+    }
+    let add = |word: &str, out: &mut Vec<Named>| {
+        for (name, _) in word.split(',').filter_map(|w| registry.name_in(w)) {
+            let n = Named { registry, name: name.to_string() };
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    };
+    let (mut k, mut told) = (0, false);
+    while let Some(w) = rest.get(k) {
+        k += 1;
+        if w.starts_with('-') && w.len() > 1 {
+            let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
+            let value = joined.or(rest.get(k).copied());
+            // `npx -p a b` runs `b` of the package `a`, `uvx --with a b` brings in both.
+            if words != Words::Packages && registry.names_one(option) {
+                value.into_iter().for_each(|v| add(v, out));
+                told |= option != "--with";
+                k += usize::from(joined.is_none());
+            // (`npm -w web` names a workspace, `pnpm -w` takes no value.)
+            } else if joined.is_none() && (registry.values().contains(&option) || (option == "-w" && matches!(program, "npm" | "npx"))) {
+                k += 1;
+            }
+            continue;
+        }
+        first.get_or_insert_with(|| w.to_string());
+        match words {
+            Words::Packages => {
+                add(w, out);
+                continue;
+            }
+            Words::Tool if !told => add(w, out),
+            Words::Creates if !told => add(&created(w), out),
+            _ => {}
+        }
+        // What is run can be a package manager itself: `uv run pip install x`.
+        if depth < 3 && words != Words::Creates {
+            collect(&plain_program(w), &rest[k..], depth + 1, out);
+        }
+        break;
+    }
+    first
+}
+
+/// What a command does with packages.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Does {
+    /// Brings these in, as they are named. None: what the project lists.
+    Installs(Vec<String>),
+    /// Runs this, and downloads it first if it is not there.
+    Runs(String),
+}
+
+/// What a command does with packages, for the forms the rules have no line of their own for
+/// (`npm in x`, `npm create x`, `pnpm --filter web add x`, `pdm add x`, `python3.12 -m pip install x`).
+pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let (_, words, rest) = asks(program, &args)?;
+    let mut names = vec![];
+    let first = collect(program, &args, 0, &mut names);
+    let names: Vec<String> = names.into_iter().map(|n| n.name).collect();
+    match words {
+        // With an address among them, all words: the address is what matters.
+        Words::Packages if names.is_empty() || rest.iter().any(|w| w.contains(':')) => Some(Does::Installs(rest.iter().map(|w| w.to_string()).collect())),
+        Words::Packages => Some(Does::Installs(names)),
+        Words::Runs => (!names.is_empty()).then_some(Does::Installs(names)),
+        Words::Tool | Words::Creates => names.into_iter().next().or(first).map(Does::Runs),
+    }
+}
+
+/// The package `npm create x` runs: `create-x`, for a scope `@scope/create` or `@scope/create-x`.
+fn created(word: &str) -> String {
+    match word.strip_prefix('@') {
+        Some(scoped) => match scoped.split_once('/') {
+            Some((scope, name)) => format!("@{scope}/create-{name}"),
+            None => format!("@{}/create", scoped.split('@').next().unwrap_or_default()),
+        },
+        None => format!("create-{word}"),
+    }
+}
+
+/// `C:\Tools\npm.CMD` and `.venv/bin/pip` by their plain names.
+fn plain_program(word: &str) -> String {
+    let l = word.to_ascii_lowercase().replace('\\', "/");
+    let name = l.rsplit('/').next().unwrap_or_default();
+    [".exe", ".cmd", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name).to_string()
+}
+
+/// [`named`] for a command as a finding names it: its words with single spaces, perhaps behind
+/// `sudo` or `NAME=value`, and shortened with an "…". The word that was cut off is left out.
+pub fn named_in(command: &str) -> Vec<Named> {
+    let mut words: Vec<&str> = command.split_whitespace().collect();
+    if words.last().is_some_and(|w| w.ends_with('…')) {
+        words.pop();
+    }
+    (0..words.len().min(8)).map(|k| named(&plain_program(words[k]), &words[k + 1..])).find(|n| !n.is_empty()).unwrap_or_default()
+}
+
+/// The names in a command that are almost those of well-known packages: as it was written, and
+/// the well-known one.
+pub fn slips<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<(String, &'static str)> {
+    named(program, args).into_iter().filter_map(|n| looks_like(n.registry, &n.name).map(|real| (n.name, real))).collect()
+}
+
+/// What a question says of them. Completes "Claude Code wants to …".
+pub fn install_of(slips: &[(String, &'static str)]) -> String {
+    let short = |n: &str| if n.chars().count() > 60 { format!("{}…", n.chars().take(60).collect::<String>()) } else { n.to_string() };
+    match slips {
+        [] => String::new(),
+        [(name, real)] => format!("install \"{}\"{ALMOST} of the well-known package \"{real}\"", short(name)),
+        [(a, real_a), (b, real_b), rest @ ..] => {
+            let more = if rest.is_empty() { String::new() } else { format!(" (and {} more like them)", rest.len()) };
+            format!("install \"{}\" and \"{}\"{ALMOST}s of the well-known packages \"{real_a}\" and \"{real_b}\"{more}", short(a), short(b))
+        }
+    }
+}
+
+/// How [`install_of`] says it.
+const ALMOST: &str = ", almost the name";
+
+/// Whether a finding is about such a name ([`install_of`]).
+pub fn is_slip(what: &str) -> bool {
+    what.contains(ALMOST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Registry::*;
+    use super::*;
+
+    /// Real packages with fewer downloads than the lists ask for, looked up on the same day.
+    const LESSER: &str = include_str!("packages/lesser.txt");
+    const ALL: [Registry; 3] = [Npm, Pypi, Crates];
+
+    fn names(r: Registry) -> Vec<&'static str> {
+        r.text().lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    }
+
+    #[test]
+    fn the_lists_are_in_order_and_say_what_they_hold() {
+        for (r, least) in [(Npm, 500), (Pypi, 400), (Crates, 80)] {
+            let (n, head) = (names(r), r.text().lines().take_while(|l| l.starts_with('#')).collect::<Vec<_>>());
+            assert!(n.len() >= least, "{r:?}: {}", n.len());
+            assert!(n.is_sorted() && n.windows(2).all(|w| w[0] != w[1]), "{r:?} is not in order");
+            assert!(head.iter().any(|l| l.starts_with("# floor: ")) && head.iter().any(|l| l.starts_with("# checked: 20")), "{r:?}: {head:?}");
+            for name in n {
+                assert!(known(r, name) && looks_like(r, name).is_none(), "{r:?}: {name}");
+                assert_eq!(r.plain_name(name), Some(name), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_known_as_its_registry_compares_it() {
+        for (r, name) in [(Npm, "react"), (Npm, "next-themes"), (Pypi, "requests"), (Pypi, "Flask_Login"), (Pypi, "PyYAML"), (Pypi, "ruamel.yaml"), (Crates, "serde_json"), (Crates, "serde-json"), (Crates, "tokio")] {
+            assert!(known(r, name), "{r:?}: {name}");
+        }
+        // Another registry's package, another spelling, a made-up name. And two that `npx` would
+        // download in place of a tool everybody means: `tsc` is not TypeScript, `biome` not Biome.
+        for (r, name) in [(Pypi, "react"), (Npm, "React"), (Npm, "next_themes"), (Crates, "requests"), (Npm, "react-super-table-magic"), (Npm, ""), (Npm, "tsc"), (Npm, "biome")] {
+            assert!(!known(r, name), "{r:?}: {name}");
+        }
+    }
+
+    #[test]
+    fn a_slip_away_from_a_known_name() {
+        for (r, name, real) in [
+            // One letter: missing, added, changed, two swapped.
+            (Npm, "lodahs", "lodash"), (Npm, "expres", "express"), (Npm, "expresss", "express"), (Npm, "axois", "axios"), (Npm, "tailwindcs", "tailwindcss"), (Npm, "eslint-plugin-raect", "eslint-plugin-react"),
+            (Crates, "clapp", "clap"), (Npm, "reac", "react"), (Pypi, "reqeusts", "requests"), (Pypi, "urlib3", "urllib3"), (Pypi, "colourama", "colorama"), (Pypi, "python3-dateutil", "python-dateutil"), (Pypi, "beautifulsoup", "beautifulsoup4"), (Pypi, "djagno", "django"),
+            (Crates, "serde_jsn", "serde_json"), (Crates, "reqwst", "reqwest"),
+            // A sign left out or added, a scope written as a word.
+            (Npm, "crossenv", "cross-env"), (Npm, "cross_env", "cross-env"), (Npm, "types-node", "@types/node"), (Crates, "rustdecimal", "rust_decimal"), (Crates, "lazystatic", "lazy_static"), (Pypi, "scikitlearn", "scikit-learn"),
+            // What looks the same.
+            (Npm, "l0dash", "lodash"), (Npm, "Lodash", "lodash"), (Pypi, "nurnpy", "numpy"), (Pypi, "pand4s", "pandas"),
+            // Other people's scope with nearly the same name.
+            (Npm, "@type/node", "@types/node"),
+            // The words in another order, and the language said once more.
+            (Npm, "form-hook-react", "react-hook-form"), (Pypi, "dateutil-python", "python-dateutil"), (Pypi, "python-requests", "requests"), (Npm, "node-express", "express"), (Npm, "jquery.js", "jquery"),
+        ] {
+            assert_eq!(looks_like(r, name), Some(real), "{r:?}: {name}");
+        }
+        for (r, name) in [
+            // Known themselves, however near they are to each other.
+            (Npm, "preact"), (Npm, "react"), (Npm, "mysql2"), (Pypi, "boto"), (Pypi, "psycopg"), (Crates, "sha1"), (Crates, "dotenvy"),
+            // Too short to say, nothing near, and the scope of a known maker: nobody else can use it.
+            (Npm, "vu"), (Npm, "nxt"), (Npm, "react-super-table-magic"), (Npm, "@types/nodes"), (Npm, "@radix-ui/react-dialogs"), (Pypi, ""), (Npm, "-"),
+        ] {
+            assert_eq!(looks_like(r, name), None, "{r:?}: {name}");
+        }
+        assert_eq!(looks_like(Npm, &"lodash".repeat(100)), None);
+    }
+
+    /// How often a real package that is only less known is called a lookalike.
+    #[test]
+    fn less_known_packages_are_seldom_taken_for_a_slip() {
+        for r in ALL {
+            let id = format!("{r:?}").to_lowercase();
+            let all: Vec<&str> = LESSER.lines().filter_map(|l| l.strip_prefix(&format!("{id} "))).collect();
+            let wrong: Vec<(&str, &str)> = all.iter().filter_map(|n| Some((*n, looks_like(r, n)?))).collect();
+            println!("{id}: {} of {} real, less known packages look like a slip: {wrong:?}", wrong.len(), all.len());
+            assert!(all.len() >= 300, "{id}: {}", all.len());
+            assert!(all.iter().all(|n| !known(r, n)), "{id}: a known one is among them");
+            assert!(wrong.len() * 100 < all.len() * 2, "{id}: {} of {}: {wrong:?}", wrong.len(), all.len());
+        }
+    }
+
+    /// `npx` is mostly given the name of a program, and that is often not the name of the package
+    /// it is in. The usual ones must not be taken for a slip.
+    #[test]
+    fn the_programs_of_usual_tools_are_no_slips() {
+        const NPX: &str = "tsc ng nx nest nuxi tauri cap ionic eas ncu cz sb cdk cdktf sls lhci wdio stencil swc babel sass rspack rsbuild craco react-scripts vue-cli-service svelte-kit react-router remix astro gatsby \
+            changeset manypkg lerna turbo syncpack commitlint lint-staged simple-git-hooks lefthook semantic-release release-it standard-version auto np yarn-deduplicate patch-package pod-install uri-scheme react-native \
+            markdownlint markdownlint-cli2 textlint remark write-good alex cspell eslint_d biome oxlint stylelint prettier standard ts-standard xo solhint publint attw madge unimported ts-prune type-coverage \
+            graphql-codegen openapi openapi-typescript openapi-generator-cli orval redocly swagger-cli spectral typedoc jsdoc apidoc api-extractor docusaurus eleventy vuepress vitepress hexo electron-forge electron-builder \
+            sequelize typeorm mikro-orm knex drizzle-kit prisma sanity strapi payload medusa supabase convex firebase netlify vercel wrangler amplify hardhat truffle trigger inngest-cli \
+            playwright cypress vitest jest mocha ava tap karma codecept nightwatch testcafe detox appium percy chromatic c8 nyc stryker size-limit bundlesize source-map-explorer webpack-bundle-analyzer lighthouse pa11y \
+            tsx ts-node vite-node jiti esno zx tsup tsdown unbuild rollup rolldown webpack esbuild parcel microbundle ncc pkg run-s run-p npm-run-all concurrently wait-on start-server-and-test nodemon pm2 forever \
+            shx copyfiles cpx ncp rimraf del mkdirp dotenv dotenvx env-cmd cross-env json-server http-server serve live-server browser-sync ngrok lt localtunnel degit tiged giget cowsay fkill svgo favicons workbox \
+            license-checker sv shadcn husky knip depcheck npm-check npm-check-updates kill-port kill-port-process playwright-core create-next-app create-vite tailwind tailwindcss postcss swagger claude codex gemini";
+        const UVX: &str = "ruff black isort mypy pyright pytest flake8 pylint bandit vulture codespell yamllint sqlfluff djlint autoflake pyupgrade docformatter httpie pip-audit pip-compile pre-commit poetry pdm hatch nox tox \
+            jupyter jupyterlab notebook marimo streamlit mkdocs sphinx-build cookiecutter copier twine flit build maturin datasette yt-dlp youtube-dl rich cowsay pycowsay pipx uv zensical ty basedpyright refurb \
+            semgrep checkov ansible ansible-lint aider aider-chat llm markitdown playwright alembic django-admin fastapi uvicorn gunicorn celery dbt locust interrogate radon xenon deptry creosote pydeps";
+        for (r, all) in [(Npm, NPX), (Pypi, UVX)] {
+            let wrong: Vec<_> = all.split_whitespace().filter_map(|n| Some((n, looks_like(r, n)?))).collect();
+            assert!(wrong.is_empty(), "{r:?}: {wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_names_in_a_command() {
+        let of = |c: &str| named_in(c).into_iter().map(|n| n.name).collect::<Vec<_>>().join(" ");
+        for (c, names) in [
+            ("npm install lodash", "lodash"), ("npm i -D @types/node@22 vitest@^4.1.0", "@types/node vitest"), ("npm.cmd add react@latest react-dom", "react react-dom"), ("npm isntall a-b", "a-b"), ("npm in left-pad", "left-pad"),
+            ("npm --prefix web install zod", "zod"), ("npm i -f zod", "zod"), ("npm i --save-exact zod", "zod"), ("npm i --unknown zod", "zod"), ("npm install short@npm:real@1", "real"),
+            ("pnpm add -w zod", "zod"), ("pnpm -F web add zod", "zod"), ("yarn add --dev jest", "jest"), ("yarn global add serve", "serve"), ("yarn workspace web add zod", "zod"), ("bun a hono", "hono"),
+            ("npx shadcn@latest add button", "shadcn"), ("npx -y -p typescript tsc --init", "typescript"), ("npx --package=typescript tsc", "typescript"), ("pnpm dlx create-vite app", "create-vite"), ("npm exec -- eslint .", "eslint"),
+            ("npm create vite@latest app -- --template react", "create-vite"), ("npm init vite", "create-vite"), ("npm create @scope/app x", "@scope/create-app"), ("yarn create @scope", "@scope/create"), ("bun c hono", "create-hono"),
+            ("pip install requests==2.32.3 'uvicorn[standard]>=0.34'", "requests"), ("pip3.12 install -U Flask_Login", "Flask_Login"), ("python -m pip install --upgrade pip", "pip"), ("py -3.12 -m pip install rich", "rich"),
+            ("pip install -r requirements.txt rich", "rich"), ("pip install -i https://x.example/simple thing", "thing"), (".venv/bin/pip install rich", "rich"), (r".\.venv\Scripts\python.exe -m pip install rich", "rich"),
+            ("uv add httpx --group dev", "httpx"), ("uv pip install rich", "rich"), ("uvx ruff check .", "ruff"), ("uvx --from httpie http GET x", "httpie"), ("uv tool run black .", "black"), ("uv tool install ruff", "ruff"),
+            ("uv run --with rich,httpx app.py", "rich httpx"), ("uv run pip install rich", "rich"), ("poetry run pip install rich", "rich"), ("pipx run cowsay hi", "cowsay"), ("pipx install black", "black"),
+            ("poetry add httpx --group dev", "httpx"), ("poetry add httpx@^0.28", "httpx"), ("pdm add -G test pytest", "pytest"), ("pipenv install --dev pytest", "pytest"), ("rye add rich", "rich"),
+            ("cargo add serde --features derive", "serde"), ("cargo +nightly add tokio@1 -F full", "tokio"), ("cargo install --locked cargo-nextest", "cargo-nextest"), ("sudo npm i -g pnpm", "pnpm"), ("CI=1 npm i zod", "zod"),
+            // Nothing with a name in the registry.
+            ("npm install", ""), ("npm ci", ""), ("npm run add thing", ""), ("npm test", ""), ("npm init -y", ""), ("npm install ./local", ""), ("npm install stranger/tool", ""), ("npm install https://x.example/p.tgz", ""),
+            ("npm install p.tgz", ""), ("npm i $NAME", ""), ("pip install -r requirements.txt", ""), ("pip install -e .", ""), ("pip install .", ""), ("pip install git+https://x.example/y", ""), ("pip install ./x.whl", ""),
+            ("poetry install", ""), ("uv sync", ""), ("uv run pytest", ""), ("cargo add x --git https://x.example/y", ""), ("cargo build", ""), ("conda install thing", ""), ("gem install rails", ""), ("echo npm", ""),
+        ] {
+            assert_eq!(of(c), names, "{c}");
+        }
+        // What was cut off is not guessed at.
+        assert_eq!(of("npm install react react-dom next-the…"), "react react-dom");
+        assert_eq!(slips("npm", &["i", "react", "lodahs"]), [("lodahs".to_string(), "lodash")]);
+        assert_eq!(install_of(&slips("npm", &["i", "lodahs"])), "install \"lodahs\", almost the name of the well-known package \"lodash\"");
+        assert_eq!(install_of(&slips("npm", &["i", "lodahs", "axois", "expresss"])), "install \"lodahs\" and \"axois\", almost the names of the well-known packages \"lodash\" and \"axios\" (and 1 more like them)");
+        assert!(is_slip(&install_of(&slips("npm", &["i", "lodahs"]))) && !is_slip("install a new package (lodahs)"));
+    }
+
+    #[test]
+    fn a_name_with_a_version_and_nothing_else() {
+        for (r, w, name) in [
+            (Npm, "react@latest", "react"), (Npm, "@types/node@^22.1.0", "@types/node"), (Npm, "zod", "zod"), (Pypi, "uvicorn[standard]==0.34.0", "uvicorn"), (Pypi, "httpx>=0.28,<1", "httpx"), (Pypi, "httpx@^0.28", "httpx"),
+            (Crates, "tokio@1.4", "tokio"),
+        ] {
+            assert_eq!(r.plain_name(w), Some(name), "{w}");
+        }
+        for (r, w) in [
+            (Npm, "lodash@npm:evil"), (Npm, "lodash@stranger/x"), (Npm, "lodash@file:../x"), (Npm, "stranger/lodash"), (Npm, "./lodash"), (Npm, "lodash@"), (Npm, "lodash@$V"), (Npm, "{lodash,evil}"), (Npm, "@types"),
+            (Pypi, "requests@https://x.example/r.whl"), (Pypi, "requests[x"), (Pypi, "requests;x"), (Pypi, "~/requests"), (Crates, "serde@1/x"), (Npm, ""), (Pypi, "-r"),
+        ] {
+            assert_eq!(r.plain_name(w), None, "{w}");
+        }
+    }
+}

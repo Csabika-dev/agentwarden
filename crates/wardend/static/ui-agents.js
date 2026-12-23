@@ -10,7 +10,7 @@
   'use strict';
   const AW = window.AW;
   if (!AW) return;
-  const { h, api, act, icon, card, slot, slotDiv, trunc, fmtTime } = AW;
+  const { h, api, act, icon, card, slot, slotDiv, trunc, when } = AW;
 
   const BRIDGED = ['claude-code', 'cli'];
   const isBridged = sb => !!(sb && sb.agent && BRIDGED.includes(sb.agent.kind));
@@ -197,7 +197,7 @@
     return h('div', { class: 'table-wrap' }, h('table', { class: 'stack-table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Tool'), h('th', {}, 'What'), h('th', {}, 'Decision'), h('th', {}, 'Result'))),
       h('tbody', {}, rows.map(c => h('tr', { key: 'call-' + c.key },
-        h('td', { class: 'nowrap', title: c.ts || '' }, c.ts ? fmtTime(c.ts) : ''),
+        h('td', { class: 'nowrap' }, c.ts ? when(c.ts) : null),
         h('td', {}, toolName(c.tool)),
         h('td', { style: 'min-width:240px;max-width:420px;white-space:normal' }, c.target ? h('code', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, trunc(c.target, 300)) : null),
         h('td', {}, decisionBadge(c)),

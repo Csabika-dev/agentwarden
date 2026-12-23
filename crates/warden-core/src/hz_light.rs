@@ -46,7 +46,7 @@ pub fn alarm(e: &Event, cwd: Option<&str>) -> Option<Alarm> {
                 Some("you" | "lockdown") => None,
                 Some("no_answer") => made(Kind::Unanswered, wanted),
                 Some("copy_failed") => made(Kind::Blocked, format!("AgentWarden could not save the files first, so it did not let {} {wanted}.", who(e))),
-                Some("copy_slow") => made(Kind::Blocked, format!("Saving copies for Undo took too long, so AgentWarden did not let {} {wanted}.", who(e))),
+                Some("copy_slow") => made(Kind::Blocked, format!("Saving copies for Undo took too long, so AgentWarden did not let {} {wanted}. Trying it again usually works.", who(e))),
                 _ => made(Kind::Blocked, wanted),
             }
         }
@@ -322,9 +322,10 @@ mod tests {
 
     #[test]
     fn files_that_could_not_be_saved_first_say_so_in_a_sentence_of_their_own() {
-        for by in ["copy_failed", "copy_slow"] {
+        // Copies that were only slow are there soon, so the person need not look for another way.
+        for (by, then) in [("copy_failed", ""), ("copy_slow", " Trying it again usually works.")] {
             let a = blocked(by, "delete", "x", Some("delete your Documents folder")).unwrap();
-            assert!(a.is_red() && a.text.ends_with("did not let Claude Code delete your Documents folder."), "{}", a.text);
+            assert!(a.is_red() && a.text.ends_with(&format!("did not let Claude Code delete your Documents folder.{then}")), "{}", a.text);
             assert_eq!(a.sentence(), a.text, "nothing is put around it");
         }
     }

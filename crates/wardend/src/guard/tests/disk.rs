@@ -246,6 +246,18 @@ async fn a_link_that_leads_to_nothing_yet_counts_as_the_place_it_leads_to() {
     assert!(["a", "b"].map(|n| Some(n.as_ref())).contains(&backup::real_path(&proj.join("a")).file_name()));
 }
 
+/// On most disks of Linux `~/.SSH` is another folder than `~/.ssh`. It asks all the same: on a
+/// disk that does not tell the two apart it is the one with the keys.
+#[tokio::test]
+async fn a_protected_place_is_known_in_any_letters() {
+    let (app, proj) = setup("g-letters");
+    let key = home_of(&app.data).unwrap().join(".SSH").join("ID_ed25519");
+    for (tool, input) in [("Read", json!({ "file_path": key })), ("Bash", json!({ "command": "cat ~/.Ssh/id_ED25519" }))] {
+        let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, tool, input)).await);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask", "{tool}: {r}");
+    }
+}
+
 #[test]
 fn what_is_a_place_on_a_disk() {
     let on = |p: &str| backup::on_local_disk(Path::new(p));

@@ -10,6 +10,7 @@ mod in_variables;
 mod loading;
 mod long;
 mod outside;
+mod packages;
 mod promised;
 mod root;
 mod searches;

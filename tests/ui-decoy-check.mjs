@@ -25,7 +25,7 @@ const dialogs = [];
 const AW = {
   S: { view: 'sandbox' }, h, api: async () => answer, act: async (_w, fn) => fn(), card: (t, _i, _a, ...b) => h('section', {}, t, ...b),
   confirmDialog: async d => { dialogs.push(d); return false; },
-  VIEWS: { system: { mount() {}, update() {} } }, hooks: { events: [] }, slot: () => {}, updateMounted() {}, remount() {}, fmtDateTime: ts => 'T' + ts,
+  VIEWS: { system: { mount() {}, update() {} } }, hooks: { events: [] }, slot: () => {}, updateMounted() {}, remount() {}, when: ts => h('time', {}, 'T' + ts),
 };
 vm.runInNewContext(readFileSync(file, 'utf8'), { window: { AW } });
 

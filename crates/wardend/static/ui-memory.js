@@ -28,7 +28,7 @@
     }
   }
 
-  const day = (ts) => { const d = new Date(ts); return isNaN(d) ? 'an unknown day' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); };
+  const day = (ts) => (isNaN(new Date(ts)) ? 'an unknown day' : AW.when(ts, AW.fmtDate));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
   const KIND = {
@@ -56,19 +56,19 @@
   function what(e) {
     if (e.origin === 'imported') {
       const from = e.imported && e.imported.from ? ` (${e.imported.from})` : '';
-      return [`Named in a shared list${from} that you imported on ${day(e.imported && e.imported.at)}. AgentWarden has not seen it itself.`];
+      return [[`Named in a shared list${from} that you imported on `, day(e.imported && e.imported.at), '. AgentWarden has not seen it itself.']];
     }
     const found = (e.evidence || []).slice().reverse();
-    if (!found.length) return [`Hidden instructions were found here on ${day(e.first_seen)}.`];
+    if (!found.length) return [['Hidden instructions were found here on ', day(e.first_seen), '.']];
     return found.map(x => {
-      if (isMcp(e)) return `Hidden instructions were found in the descriptions of this tool on ${day(x.ts)}.`;
+      if (isMcp(e)) return ['Hidden instructions were found in the descriptions of this tool on ', day(x.ts), '.'];
       const where = e.kind === 'site' ? 'on this website' : `in ${x.file || 'a file'}`;
-      return `${x.who || 'An AI tool'} found hidden instructions ${where} on ${day(x.ts)}.`;
+      return [`${x.who || 'An AI tool'} found hidden instructions ${where} on `, day(x.ts), '.'];
     });
   }
 
   function does(e) {
-    if (e.state === 'dismissed') return `You marked this as a false alarm. The same finding stays quiet until ${day(e.expires)}.`;
+    if (e.state === 'dismissed') return ['You marked this as a false alarm. The same finding stays quiet until ', day(e.expires), '.'];
     // Nothing looks these entries up yet: say so instead of promising a warning.
     if (isMcp(e)) return 'Listed here only. AgentWarden does not yet warn when this tool is used again.';
     if (e.reopened) return 'Something new was found here after you marked it as a false alarm, so new sessions are told. Nothing asks because of it.';
@@ -185,7 +185,7 @@
         h('dl', { class: 'kv' },
           h('dt', {}, 'Kind'), h('dd', {}, kind),
           signs.length ? [h('dt', {}, 'What the text does'), h('dd', {}, signs.join(', '))] : null,
-          e.count > 1 ? [h('dt', {}, 'Seen'), h('dd', {}, `${e.count} times, last on ${day(e.last_seen)}`)] : null,
+          e.count > 1 ? [h('dt', {}, 'Seen'), h('dd', {}, `${e.count} times, last on `, day(e.last_seen))] : null,
           e.tainted ? [h('dt', {}, 'Sessions asked'), h('dd', {}, `${plural(e.tainted, 'session', 'sessions')} asked before risky actions from the start because of this. If it is not a real problem, mark it as a false alarm.`)] : null,
           e.paths && e.paths.length ? [h('dt', {}, 'On this PC'), h('dd', { class: 'path' }, e.paths.map(p => h('div', {}, p)))] : null,
           e.state === 'dismissed' ? null : [h('dt', {}, 'Kept until'), h('dd', {}, day(e.expires))]),
