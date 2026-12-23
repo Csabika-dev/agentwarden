@@ -344,7 +344,7 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
     // Whoever keeps looking is not shown a state that is much older than a minute.
     if app.audit.check_due() {
         let app = app.clone();
-        tokio::task::spawn_blocking(move || app.audit.check());
+        tokio::task::spawn_blocking(move || crate::auditcheck::quick(&app));
     }
     let damaged = app.damaged();
     let a = app.analyzer.lock().unwrap();
@@ -543,15 +543,7 @@ struct VerifyQ {
 /// only when it is time for that or when something does not fit. `full` says which it was.
 async fn verify(State(app): State<AppRef>, Query(q): Query<VerifyQ>) -> Json<Value> {
     let quick = q.quick.is_some_and(|q| !matches!(q.as_str(), "0" | "false"));
-    let (told, c) = tokio::task::spawn_blocking(move || {
-        if !quick {
-            return crate::auditcheck::full(&app);
-        }
-        let c = app.audit.check();
-        (crate::auditcheck::with_comparison(&app, c.report.clone()), c)
-    })
-    .await
-    .unwrap();
+    let (told, c) = tokio::task::spawn_blocking(move || if quick { crate::auditcheck::quick(&app) } else { crate::auditcheck::full(&app) }).await.unwrap();
     let mut v = json!(told);
     (v["full"], v["checked"], v["bytes"]) = (json!(c.full), json!(c.checked), json!(c.bytes));
     Json(v)
