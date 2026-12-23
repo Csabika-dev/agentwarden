@@ -157,6 +157,6 @@ if (sys) {
   };
 }
 AW.hooks.events.push(e => { if (e && e.category === 'auditcheck') load(); });
-AW.hooks.ready.push(load);
+if (AW.S.sbLoaded) load(); else AW.hooks.ready.push(load); // on a busy PC this file can come after the first answers
 if (AW.S.view === 'system') AW.remount();
 })();
