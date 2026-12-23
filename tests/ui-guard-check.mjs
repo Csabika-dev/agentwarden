@@ -514,6 +514,13 @@ check((await main()).split('Lockdown is on').length === 2 && (await main()).incl
 await js('AW.goPage("record")');
 await until('document.querySelector("main").innerText.includes("Lockdown is on since")', 'the notice about lockdown on another page');
 check((await main()).split('End lockdown').length === 2, 'and there it has the way out too');
+// Its time is written like every other one: "3:09 PM", not "03:09 PM".
+await open('lockdown', { query: '&since=' + new Date(new Date().setHours(15, 9, 0, 0)).toISOString() });
+const onLight = (await lightSays()).title;
+await js('AW.goPage("record")');
+await until('document.querySelector("main").innerText.includes("Lockdown is on since")', 'the notice about lockdown on another page');
+const inNotice = /Lockdown is on since [^.]*/.exec(await main())[0];
+check([onLight, inNotice].every(t => t.replace(/\s/g, ' ') === 'Lockdown is on since 3:09 PM'), `the time lockdown began is written as all others (${onLight} | ${inNotice})`);
 
 // Buttons need room: at 900 px the sidebar leaves a column in which they once squeezed the text.
 for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['mac', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
