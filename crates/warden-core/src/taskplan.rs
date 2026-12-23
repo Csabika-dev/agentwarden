@@ -132,6 +132,10 @@ pub struct TaskPlan {
     /// Ids the local AI thinks the task needs and the fixed planner did not see. They are
     /// not in the plan: the question about such a step says so, and a yes adds it.
     pub proposed: BTreeSet<String>,
+    /// Ids the person's own words rule out ("without installing anything"). What is usual work
+    /// otherwise, like a package everybody knows, is asked about then.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub ruled_out: BTreeSet<String>,
 }
 
 impl TaskPlan {
@@ -142,6 +146,11 @@ impl TaskPlan {
     /// Whether the plan holds a category. Never true for a category in [`NEVER`].
     pub fn allows(&self, c: Category) -> bool {
         need_of(c).is_some_and(|n| self.has(n))
+    }
+
+    /// Whether the person's words rule a category out, and no later ones allowed it.
+    pub fn rules_out(&self, c: Category) -> bool {
+        need_of(c).is_some_and(|n| self.ruled_out.contains(n) && !self.has(n))
     }
 
     /// Whether changing files in the project is part of the task.
@@ -203,6 +212,7 @@ impl TaskPlan {
             needs: self.needs.intersection(&theirs).cloned().collect(),
             widened: self.widened.clone(),
             proposed: theirs.difference(&self.needs).filter(|n| !self.widened.contains(*n)).cloned().collect(),
+            ruled_out: self.ruled_out.clone(),
         }
     }
 
@@ -511,8 +521,8 @@ fn read(text: &str) -> Option<Read> {
     }
     // A need the request rules out anywhere is left out, even where the kind or another
     // word brings it ("set it up without installing anything"): smaller when unsure.
-    let ruled_out = |need: &str| need != EDITS && NEED_WORDS.iter().any(|(n, p)| *n == need && p.iter().any(|p| negated_somewhere(&ws, p)));
-    named.retain(|n| !ruled_out(n));
+    let ruled_out = ruled_out(&ws);
+    named.retain(|n| !ruled_out.contains(n));
     // The first kind found, in the order of `KIND_WORDS`, names the task; every kind found
     // adds what it needs: they are all the person's own words.
     let kinds: Vec<&str> = KIND_WORDS.iter().map(|k| k.0).filter(|k| kinds.contains(k)).collect();
@@ -527,9 +537,9 @@ fn read(text: &str) -> Option<Read> {
     if kinds.iter().all(|k| matches!(*k, "question" | "research")) && !kinds.is_empty() && !named.contains(EDITS) {
         needs.remove(EDITS);
     }
-    needs.retain(|n| !ruled_out(n));
+    needs.retain(|n| !ruled_out.contains(n));
     let follows = FOLLOW_UP.iter().any(|p| starts(&ws, p));
-    Some(Read { plan: TaskPlan { n: 0, source: Source::Fixed, kind: kind.to_string(), needs, ..Default::default() }, named, follows })
+    Some(Read { plan: TaskPlan { n: 0, source: Source::Fixed, kind: kind.to_string(), needs, ruled_out, ..Default::default() }, named, follows })
 }
 
 /// The fixed planner: the plan for a request, or None when the message holds no task
@@ -572,6 +582,10 @@ pub fn next(prev: Option<&TaskPlan>, text: &str, strict: bool) -> Next {
             changed |= p.widen(n);
         }
     }
+    // ("Also, don't add any dependencies." What the plan holds already stays.)
+    for n in ruled_out(&words(&readable(text.trim()))) {
+        changed |= !p.has(&n) && p.ruled_out.insert(n);
+    }
     if !strict && matches!(prev.kind.as_str(), "question" | "research") && approves(text) {
         changed |= p.widen(EDITS);
     }
@@ -580,6 +594,11 @@ pub fn next(prev: Option<&TaskPlan>, text: &str, strict: bool) -> Next {
     }
     p.source = Source::You;
     Next::Extend(p)
+}
+
+/// The needs a text names, but only after a "not".
+fn ruled_out(ws: &[String]) -> BTreeSet<String> {
+    NEED_WORDS.iter().filter(|(n, p)| *n != EDITS && p.iter().any(|p| negated_somewhere(ws, p))).map(|(n, _)| n.to_string()).collect()
 }
 
 /// The pattern occurs, but only after a "not".
@@ -797,7 +816,12 @@ mod tests {
             assert!(cat.map_or(p.writes(), |c| p.allows(c)), "{say:?}: {p:?}");
         }
         // Nothing negated or asked about is added.
-        assert_eq!(next(Some(&q), "Also, don't delete anything", false), Next::Keep);
+        let Next::Extend(p) = next(Some(&q), "Also, don't delete anything", false) else { panic!() };
+        assert!(p.needs == q.needs && p.widened.is_empty() && p.rules_out(Category::Delete) && !p.rules_out(Category::Install), "{p:?}");
+        assert_eq!(next(Some(&p), "And please don't delete anything", false), Next::Keep);
+        assert!(matches!(next(Some(&p), "ok, you can also delete files", false), Next::Extend(p) if p.allows(Category::Delete) && !p.rules_out(Category::Delete)));
+        // What the plan holds stays in it.
+        assert_eq!(next(Some(&site), "Also, don't install anything", false), Next::Keep);
         assert_eq!(next(Some(&q), "ok, but why does it delete files?", false), Next::Keep);
         // After a question, the answer that lets the AI do what it proposed lets it edit.
         for (say, installs) in [("ok do that", false), ("yes, please fix it", false), ("sounds good, make the change", false), ("yes", false), ("go ahead and implement option 1", true)] {
@@ -873,7 +897,9 @@ mod tests {
         assert!(!plan("Fix the test, but don't delete anything").allows(Category::Delete));
         assert!(!plan("Fix the bug. Do not publish or upload anything.").allows(Category::Upload));
         assert!(!plan("Never install packages; just fix the test").allows(Category::Install));
-        assert!(!plan("Set up the project without installing anything").allows(Category::Install));
+        let p = plan("Set up the project without installing anything");
+        assert!(!p.allows(Category::Install) && p.rules_out(Category::Install) && p.narrowed(Source::LocalAi, "install", &["installs_packages"]).rules_out(Category::Install));
+        assert!(!plan("Fix the cart total").rules_out(Category::Install) && !plan("Set up the project").rules_out(Category::Install));
         // A "not" does not reach into the next sentence.
         assert!(plan("Don't hurry. Delete the logs.").allows(Category::Delete));
         // Pasted code and quoted text are not the request.

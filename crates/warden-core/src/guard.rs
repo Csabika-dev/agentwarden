@@ -594,8 +594,6 @@ pub fn hide_secrets(s: &str) -> String {
             (r#"(?i)((?:password|passwd|pwd|secret|token|api_?key|access_key)\w*=)[^&;\s"']{4,}"#, "$1[hidden]"),
             // "mysql -pSECRET".
             (r"(?i)(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*?\s-p)[^\s]+", "$1[hidden]"),
-            // "https://user:password@host".
-            (r"(://[^/\s:@]+:)[^/\s@]+@", "$1[hidden]@"),
         ]
         .into_iter()
         .map(|(re, to)| (Regex::new(re).expect("a fixed pattern"), to))
@@ -604,7 +602,22 @@ pub fn hide_secrets(s: &str) -> String {
     // First the formats part C knows (Stripe, npm, a private key block and more), so what the
     // shorter patterns below do not match is not kept either.
     let start = crate::secretscan::mask(crate::secretscan::start_without_half_a_key(s, 4000));
-    rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned())
+    hide_logins(&rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned()))
+}
+
+/// What stands in front of the `@` of an address: a name and a password, or a key alone, which
+/// has no shape of its own (`https://<key>@github.com/me/x`). The name is hidden with the password:
+/// some sites take the key as the name. A name alone is no secret in `ssh://me@host`.
+fn hide_logins(text: &str) -> String {
+    use regex::Regex;
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    // (Programs read `https:/x` and `https:\\x` as addresses too.)
+    let re = RE.get_or_init(|| Regex::new(r#"(?i)([a-z][a-z0-9+.\-]+:[/\\]{2,}|https?:[/\\]?)([^\s/\\?#'"<>`]+)@"#).expect("a fixed pattern"));
+    let hide = |c: &regex::Captures| {
+        let secret = c[2].contains(':') || (c[1].to_ascii_lowercase().contains("http") && &c[2] != "git");
+        if secret { format!("{}[hidden]@", &c[1]) } else { c[0].to_string() }
+    };
+    re.replace_all(text, hide).into_owned()
 }
 
 /// One line of untrusted text, safe to show: control and invisible characters removed, shortened.
