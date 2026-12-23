@@ -389,7 +389,7 @@ for (const [sc, title, said, buttons] of [
 }
 // Whether a tool was tried with the real program is the service's to say, tool by tool.
 await open('fine');
-for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
+for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
   await js(`[...document.querySelectorAll('[data-tool="${id}"] button')].find(b => b.textContent.trim() === 'Details and limits').click()`);
   await until(`!!document.querySelector('[data-tool="${id}"] .awi-more p')`, `the details of ${id}`);
   const d = await js(`document.querySelector('[data-tool="${id}"] .awi-more').innerText`), list = d.indexOf('What AgentWarden found');
