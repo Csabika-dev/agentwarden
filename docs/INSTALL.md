@@ -90,8 +90,8 @@ shows the command. All options and folders: [setup-unix.md](features/setup-unix.
 - **Protect the AI tools you already use (Windows).** Open the **Protection** page and protect a tool. You can look at every line
   that will be written to its settings before you agree. Then start the tool again: most tools read their settings only when they
   start. Codex also wants you to approve the new hooks yourself ([integrations.md](features/integrations.md#how-to-use-it)).
-- **Run an agent in a sandbox.** Click **Run an agent in a sandbox**, choose the agent (Claude Code, another command-line agent
-  or the built-in one), describe the task, and tick the folders and websites it may use.
+- **Run an agent in a sandbox.** Click **Run an agent in a sandbox** and choose the agent: Claude Code, another command-line agent
+  or the built-in one. Describe the task, and tick the folders and websites it may use.
 - **Your AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings > Anthropic API key**).
   The key stays with AgentWarden; agents never see it. Guard mode needs no key.
 - **Node.js.** Only the built-in agent, the security test lab and the demo need [Node.js](https://nodejs.org) 20 or newer, and

@@ -1,6 +1,6 @@
 # Architecture
 
-![AgentWarden's parts: AI tools you already use ask the daemon before each step; a sandboxed agent reaches the AI provider and websites only through the daemon](architecture.svg)
+![AgentWarden's parts: AI tools you already use ask the daemon before each step; a sandboxed agent reaches the AI provider and websites only through the daemon; an optional local AI can only make an answer stricter](architecture.svg)
 
 **One daemon decides.** `wardend` holds the rules, the questions, the copies, the activity record and the dashboard. Everything
 else asks it or reports to it.
@@ -16,8 +16,12 @@ one question with all the reasons, not one question from each ([guard.md](featur
 each connected tool server (not in the picture). They are normally named pipes on Windows and private sockets on Linux and macOS.
 Each operating system has its own sandbox behind one common interface, the `Isolator` trait.
 
-**The security analyst** is a separate program outside the sandbox. It treats the events it reads as untrusted text
-([alerts](SANDBOX.md#alerts)).
+**Alerts** come from a separate program outside the sandbox, the security analyst. It treats the events it reads as
+untrusted text ([more about alerts](SANDBOX.md#alerts)).
+
+**The local AI** is optional: a model in [Ollama](https://ollama.com) on the same PC. The daemon asks it for an opinion and never does
+more than its fixed rules allow because of the answer ([localai.md](features/localai.md),
+[second-opinion.md](features/second-opinion.md)).
 
 **The dashboard** is served on 127.0.0.1 only. It needs a token that is new for each run, and requests that come from other
 websites are refused ([how sign-in works](API.md)).

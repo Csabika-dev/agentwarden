@@ -23,7 +23,7 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 **My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I vibe coded it with AI coding agents (Claude Code), which the rules allow.
 
 ### Inspiration
-AI agents like Claude Code, Codex and Cursor now run commands, edit files and browse the web on people's own computers, with all of their permissions. One hidden comment in a README, web page or email can turn a helpful agent into an attacker, and you won't notice because the agent keeps "working".
+AI agents like Claude Code, Codex and Cursor now run commands, edit files and browse the web on people's own computers, with all of their permissions. One hidden comment in a README, web page or email (a prompt injection) can turn a helpful agent into an attacker, and you won't notice because the agent keeps "working".
 
 The AI tools do ask, but they show you a command. I wanted a question that says what the command would do, a copy of my files before it happens, and one set of rules for every tool. The tools that exist are split up, so ordinary users have to combine several.
 
@@ -53,7 +53,7 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 <!-- /POLISH-ROUND -->
 
 ### The starting point (built December 11 to 13, before the event)
-AgentWarden ran an agent in a real Windows sandbox, without network and files except what you chose. A gateway kept your AI key, set a spending limit and removed the secrets it recognised. A record in plain sentences showed what the agent did, except single file reads, and a separate analyst paused it on an alert. Also there: Claude Code in a sandbox, a sandbox for each tool server (MCP), Undo for the agent's folders, a setup that turns a task into permissions, and up to 17 imitation attacks as a test.
+AgentWarden ran an agent in a real Windows sandbox, without network and without your files, except what you chose. A gateway kept your AI key, set a spending limit and removed the secrets it recognised. A record in plain sentences showed what the agent did, except single file reads, and a separate analyst paused it on an alert. Also there: Claude Code in a sandbox, a sandbox for each tool server (MCP) and Undo for the agent's folders. A setup turned a task into permissions, and a test ran up to 17 imitation attacks.
 
 ### Where AI is used
 Fixed rules decide, not an AI. A model fills in a fixed form that has no word for "allow", so it can only add caution. One exception: Claude, which explains a sandbox's alerts, may lower a low or medium alert by one level. Such alerts never pause an agent.
@@ -84,7 +84,7 @@ Vibe coding does not mean unchecked: more than 1,000 tests run on each of Window
 ### Accomplishments I'm proud of
 - A question that a person can answer: how many files, where, and that they are saved.
 - Guard mode works with the real Claude Code, and a script checks it from the first question to Undo.
-- **Before the event:** Windows itself refuses the agent's attempts, and a prompt-injected agent cannot talk down the analyst's high and critical alerts.
+- **Before the event:** Windows itself refuses the agent's attempts, and an agent that was taken over cannot talk down a high or critical alert.
 
 ### What I learned
 A check that the AI tool asks for itself is cooperation, not a wall. That is why AgentWarden has two levels and says which one you are using. And tests that pass on one system say little about the next: the first runs on Linux and macOS showed how many of my tests quietly assumed Windows.

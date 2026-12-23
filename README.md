@@ -12,7 +12,7 @@ Your AI coding tool can delete your files, read your keys and obey a sentence hi
 **What you get:**
 
 - **A question in plain words** before a risky step: "It deletes 12 files in Documents."
-- **Undo** for files a tool changed or deleted, and a warning when it read hidden instructions.
+- **Undo** for files a tool changed or deleted, and a warning when it read hidden instructions (a prompt injection).
 - **One button** that pauses every sandbox and lets protected tools only read, and a record in sentences you can read.
 
 ## Two levels of protection
@@ -20,8 +20,8 @@ Your AI coding tool can delete your files, read your keys and obey a sentence hi
 | | Guard mode | Sandbox |
 |---|---|---|
 | For | The AI tools you already use, where you use them | An agent that AgentWarden starts in its own closed space |
-| Who enforces it | The tool itself: its settings tell it to ask AgentWarden before each step | The operating system: folders you did not share cannot be opened, and the only way to the network is through AgentWarden |
-| Against an agent that was taken over | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it | **A wall.** It does not depend on the agent playing along. It is as strong as Windows, Linux or macOS itself; its gaps are [listed](docs/LIMITATIONS.md) |
+| Who enforces it | The tool itself: its settings tell it to ask AgentWarden before each step | The operating system: your folders stay closed except the ones you share, and the only way to the network is through AgentWarden |
+| Against an agent that was taken over | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it | **A wall.** It does not depend on the agent playing along. It is only as strong as the operating system and AgentWarden's own code; known gaps are [listed](docs/LIMITATIONS.md#sandboxes) |
 | Use it for | Your everyday work | Work and projects you do not trust |
 | Systems | Windows | Windows, Linux, macOS |
 
@@ -33,8 +33,8 @@ prompts on: AgentWarden comes on top of them.
 
 - **The entry, built during ForgeHacks since December 20:** Guard mode, lockdown, the attack lab, the Linux and macOS
   sandboxes, the Windows download and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
-- **The starting point, built December 11 to 13:** the Windows sandbox with its dashboard, AI gateway, alerts, tool
-  gateway and Undo. Tag `pre-event`; [every change since then](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main).
+- **The starting point, built December 11 to 13:** the Windows sandbox with its dashboard, AI gateway, alerts,
+  connected tools and Undo. Tag `pre-event`; [every change since then](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main).
 - **Look at first:** [Guard mode](docs/features/guard.md), the [check with pretend attacks](docs/features/testlab.md#check-guard-mode),
   the [architecture picture](#architecture).
 - **Tests:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) [![CI on macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml) ([what they prove, and what not](docs/TESTING.md#what-ci-proves-and-what-not))
@@ -133,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Port 7879
 
 ## Architecture
 
-![AgentWarden's parts: AI tools you already use ask the daemon before each step; a sandboxed agent reaches the AI provider and websites only through the daemon](docs/architecture.svg)
+![AgentWarden's parts: AI tools you already use ask the daemon before each step; a sandboxed agent reaches the AI provider and websites only through the daemon; an optional local AI can only make an answer stricter](docs/architecture.svg)
 
 A tool in Guard mode starts the small program `warden-guard` before each step. It asks the daemon `wardend` and passes
 the answer back. A sandbox reaches the daemon only through channels of its own. The program that raises alerts runs
