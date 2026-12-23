@@ -117,7 +117,7 @@ replaces them. See `docs/API.md` for the rest of the API.
     and a sandbox gets its own letter again on its next start. A letter another sandbox has had
     is given out only when no other letter is free.
   - The drive is made last, after every check that can fail. AgentWarden removes it when Claude
-    Code exits, when the start fails, when the sandbox is destroyed and when AgentWarden is
+    Code exits, when the start fails, when the sandbox is deleted and when AgentWarden is
     stopped with Ctrl+C. It is recorded as `tool.project_drive`.
   - The alert watcher treats paths on that drive as paths in the project folder.
 - **Links are never followed.** The agent can change everything in its workspace and in the
@@ -140,7 +140,7 @@ replaces them. See `docs/API.md` for the rest of the API.
     is paused or stopped at that moment, so it cannot change this afterwards). If it is a link,
     nothing is deleted or copied, and a high-severity `sandbox.tamper` event is recorded. Links
     inside the workspace are removed, never followed.
-  - Revoking, repairing and destroying do not follow a link either: the link is removed, and what
+  - Revoking, repairing and deleting do not follow a link either: the link is removed, and what
     it points to is left alone.
 - **Commands run with PowerShell, not Git Bash.** Git Bash (MSYS2) cannot start inside an
   AppContainer: `bash.exe` fails with 0xC0000142. Claude Code finds Git Bash on its own, so
@@ -163,7 +163,7 @@ replaces them. See `docs/API.md` for the rest of the API.
     `node.exe`, `npm` or `npx` from that folder, are started with the copy.
   - Sandboxes made by earlier versions were given read access to a per-user Node.js folder. That
     access is taken back the first time such a sandbox starts with this version (and when it is
-    destroyed).
+    deleted).
   - `NODE_OPTIONS` gets `--preserve-symlinks --preserve-symlinks-main`. Without them Node
     examines every folder above a script, and npm fails.
 - **Grants.** AgentWarden adds read and execute permission for the sandbox on these files:
@@ -173,7 +173,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   - A command-line agent's program or npm package. If the program is a link (for example a
     WinGet command alias), AgentWarden grants the real file it leads to.
 
-  It removes them when the sandbox is destroyed.
+  It removes them when the sandbox is deleted.
 - **Tool decisions.** The `PreToolUse` payload is untrusted. It is size-limited and validated,
   secrets are redacted, and it is recorded as `tool.request` with the decision and the reason.
   - An "ask" decision goes to AgentWarden's approvals: it shows in the dashboard and in
@@ -313,5 +313,5 @@ replaces them. See `docs/API.md` for the rest of the API.
     loopback exemption.
   - `links`: plays an agent that turned its workspace, then its settings folder, into a junction
     to another folder. The start is refused with a `sandbox.tamper` event. Nothing is granted,
-    written or moved through the junction, and destroying the sandbox leaves the other folder
+    written or moved through the junction, and deleting the sandbox leaves the other folder
     alone.
