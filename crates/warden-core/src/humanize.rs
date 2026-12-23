@@ -99,7 +99,7 @@ pub(crate) fn du(e: &Event, k: &str) -> Option<u64> {
 pub(crate) fn actor(e: &Event) -> &'static str {
     match e.source.as_str() {
         "user" => "You",
-        "analyzer" => "The security analyst",
+        "analyzer" => "The alert watcher",
         "proxy" => "The network checkpoint",
         "gateway" => "The AI gateway",
         "daemon" => "AgentWarden",
@@ -457,7 +457,8 @@ fn sentence(e: &Event) -> String {
         },
         "sandbox.start" => format!("{who} started the agent inside its sandbox (no network, no access to your files unless granted)."),
         "sandbox.exited" => "The agent's program ended.".into(),
-        "sandbox.pause" => format!("{who} paused the agent; it is frozen until resumed.{}", because(&reason)),
+        // The alert watcher names itself in the reason it sends: the sentence already says who.
+        "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
         "sandbox.resume" => format!("{who} resumed the agent."),
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
         "sandbox.network" => {
@@ -481,8 +482,8 @@ fn sentence(e: &Event) -> String {
             let done = ds(e, "action_taken").filter(|a| a != "none").map(|a| format!(" Action taken: {a}.")).unwrap_or_default();
             format!("Security alert: {title}.{done}")
         }
-        "analyzer.online" => "The independent security analyst is watching.".into(),
-        "analyzer.config" => format!("{who} changed how the security analyst responds."),
+        "analyzer.online" => "The alert watcher is connected and watches the sandboxes.".into(),
+        "analyzer.config" => format!("{who} changed what the alert watcher does."),
         // ---- daemon / audit / settings
         "daemon.start" => "AgentWarden started.".into(),
         "daemon.stop" => "AgentWarden stopped.".into(),
@@ -493,10 +494,10 @@ fn sentence(e: &Event) -> String {
                 "Your AI API key was removed.".into()
             }
         }
-        "audit.export" => format!("{who} exported the activity log."),
-        "audit.recovered" | "audit.write_recovered" => "The activity log recovered from an interrupted write; the damaged part was set aside.".into(),
-        "audit.write_failed" => "WARNING: AgentWarden could not write to the activity log.".into(),
-        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity log does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
+        "audit.export" => format!("{who} exported the activity record."),
+        "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
+        "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");
@@ -562,6 +563,17 @@ mod tests {
         e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/perl".into()), cmdline: None });
         e.severity = Severity::Medium;
         assert!(describe(&e).summary.contains("left the agent") && describe(&e).summary.contains("still pause and stop it"), "{}", describe(&e).summary);
+    }
+
+    #[test]
+    fn a_pause_by_the_alert_watcher() {
+        let mut e = ev("sandbox.pause");
+        e.source = "analyzer".into();
+        e.details = json!({"reason": "AgentWarden analyzer: Command refers to sensitive files"});
+        assert_eq!(describe(&e).summary, "The alert watcher paused the agent. It does nothing until you resume it. Reason: Command refers to sensitive files.");
+        e.source = "user".into();
+        e.details = json!({});
+        assert_eq!(describe(&e).summary, "You paused the agent. It does nothing until you resume it.");
     }
 
     #[test]

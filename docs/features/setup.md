@@ -39,12 +39,12 @@ The flow also adds:
 - **Friendly folders**: Documents, Downloads, Desktop, Pictures, Music and Videos, offered by name. They are found where Windows really keeps them, including OneDrive.
 - **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead.
 - **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch under **Advanced settings**.
-- **Programs you can run in a sandbox**: a card on the welcome screen and in Settings. It lists the agents that were found, each with a **Run in a sandbox** button.
+- **Programs you can run in a sandbox**: a card in Settings, and the list **Found on this PC** on the welcome page. It shows the agents that were found, each with a **Run in a sandbox** button.
 - A **How this sandbox was set up** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
 
 ## How to use it
 
-- Click **Run an agent in a sandbox** in the sidebar. The same button is on the welcome screen, and each agent in **Programs you can run in a sandbox** has its own **Run in a sandbox** button.
+- Click **Run an agent in a sandbox** in the sidebar. The same button is on the welcome page, and each agent that was found has its own **Run in a sandbox** button.
 - **With an Anthropic API key** (Settings), Claude (`claude-opus-5-5`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
 - **Without a key**, built-in rules suggest the permissions from the words in the task. They recognise web, Python, Rust, Go, Java, .NET, Ruby, PHP and git work, as well as research tasks, personal folders that are named, and "in the background / while I play".
 - If Claude cannot be reached, the dialog says so and uses the built-in rules.

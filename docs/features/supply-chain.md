@@ -220,7 +220,7 @@ log; text from a file never does.
 | `GET /api/chain/file/{finding id}` | The text of a finding's file. |
 
 Everything except `GET /api/chain` is for the signed-in person only. The
-security analyst's token can read `GET /api/chain`, without the excerpts.
+alert watcher's token can read `GET /api/chain`, without the excerpts.
 
 ## What is enforced, and what is only observed
 

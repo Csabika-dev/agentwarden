@@ -99,7 +99,7 @@ While lockdown is on:
   a change already put back is skipped with "lockdown is on", since undoing it would bring
   back what the AI tool wrote),
   and removing protection from a tool. Everything else gets HTTP 423. The hook program
-  and the security analyst keep working; the analyst can still only pause or stop.
+  and the alert watcher keep working; the alert watcher can still only pause or stop.
 - **No sandbox can be started or resumed**, also not by a schedule or another part of the daemon.
 
 Ending waits until `lockdown.started` is in the audit log, removes the file, lifts the flag, and
@@ -130,7 +130,7 @@ dashboard and refused actions of protected AI tools are only counted; the counts
 ### For the tray icon and other clients
 
 All three routes need the signed-in person's token; the two `POST`s also need the header
-`X-Warden: 1`. The analyst's token and the hook program's token get 403. Neither a hook nor
+`X-Warden: 1`. The alert watcher's token and the hook program's token get 403. Neither a hook nor
 anything inside a sandbox can start or end lockdown.
 
 | Route | Body | Answer |
@@ -262,5 +262,5 @@ server wrote nothing more, and a new connection started no server).
 - **Deleting a sandbox or restoring a snapshot** is switched off during lockdown. End lockdown
   first.
 - **Not built** (cut for this version): a global keyboard shortcut, a copy of the evidence
-  outside the data folder, a start by the security analyst, and one audit record per refused
+  outside the data folder, a start by the alert watcher, and one audit record per refused
   action.

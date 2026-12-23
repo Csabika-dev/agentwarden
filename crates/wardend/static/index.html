@@ -480,6 +480,11 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .stack > [data-slot]:empty { display: none; }
 .key-hint { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .key-hint span { flex: 1 1 240px; }
+.card.welcome { padding: 28px; }
+.welcome > * { max-width: 760px; }
+.welcome > p { margin-top: 8px; color: var(--muted); }
+.welcome > ol { margin: 14px 0 20px; padding-left: 22px; line-height: 1.8; }
+.welcome > h3 { margin: 28px 0 4px; padding-top: 18px; border-top: 1px solid var(--border); }
 .sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
 .sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
 .sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
@@ -516,6 +521,7 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 .now-text p { margin-top: 4px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
 .now-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 480px) {
+  .card.welcome { padding: 18px; }
   .sb-controls .sb-menu { right: auto; left: 0; }
   .feed li { grid-template-columns: 18px minmax(0,1fr) auto; gap: 2px 10px; align-items: start; padding: 8px 12px; } .feed .t { grid-column: 2; grid-row: 2; } .feed .cat { grid-row: 1; }
 }
@@ -917,8 +923,8 @@ function describeLocal(e) {
     case 'daemon.start': return `AgentWarden started${d.version ? ' (version ' + d.version + ')' : ''}${d.audit_chain_ok === false ? '. WARNING: the audit log failed its integrity check' + (d.audit_problem ? ': ' + d.audit_problem : '') : ''}`;
     case 'daemon.stop': return 'AgentWarden stopped';
     case 'settings.api_key': return d.stored ? `AI API key saved${d.protection ? ', encrypted with ' + d.protection : ''}` : 'AI API key removed';
-    case 'analyzer.online': return 'Security analyst connected';
-    case 'analyzer.config': return `Security analyst settings changed${d.mode ? ' (mode: ' + d.mode + (d.ai_enabled === false ? ', AI review off' : '') + ')' : ''}`;
+    case 'analyzer.online': return 'Alert watcher connected';
+    case 'analyzer.config': return `Alert watcher settings changed${d.mode ? ' (mode: ' + d.mode + (d.ai_enabled === false ? ', AI review off' : '') + ')' : ''}`;
     case 'audit.export': return `Audit log exported${d.sandbox ? ' for ' + sbName(d.sandbox) : ''}`;
     case 'audit.recovered': return `Audit log repaired after an interrupted write${d.repair === 'partial_record_removed' ? `: an incomplete last record (${fmtBytes(d.dropped_bytes)}) was moved to quarantine` : d.repair === 'newline_added' ? ': a missing line ending was added' : ''}`;
     case 'audit.repair_failed': return `Couldn't repair the audit log's incomplete last record${d.error ? ': ' + d.error : ''}; new records are held in memory`;
@@ -2009,16 +2015,16 @@ function budgetBar(cost, budget) {
   return h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, `Budget used: ${pct.toFixed(1)}%`, h('span', { class: 'spacer' }), `${fmtCost(Math.max(0, budget - (cost || 0)))} left`), bar(pct),
     pct >= 100 ? h('p', { class: 'verify-bad', style: 'font-size:12.5px;margin-top:6px' }, 'Budget reached: the gateway now refuses further AI requests.') : null);
 }
+// Shown while there is no sandbox. Its steps are the steps of the wizard that the button opens.
 function welcome() {
-  return h('div', { class: 'stack' },
-    h('div', { class: 'card', style: 'padding:28px' },
-      h('h2', {}, 'Run AI agents without handing over your computer'),
-      h('p', { class: 'muted', style: 'margin-top:8px;max-width:720px' }, 'Each sandbox runs an agent in an isolated Windows AppContainer. It can only use its own workspace, the folders you grant, and the websites you allow. Every file change, process, connection and AI request is recorded in a tamper-evident audit log, and a security analyst watches for risky behaviour.'),
-      h('ol', { class: 'muted', style: 'max-width:720px;line-height:1.8' },
-        h('li', {}, 'Click ', h('b', {}, 'New sandbox'), ', describe the task and pick an agent.'),
-        h('li', {}, 'Optionally grant a project folder and allow the websites it needs.'),
-        h('li', {}, 'Click ', h('b', {}, 'Create and start'), '. You approve any other connection as it happens.')),
-      h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox')));
+  return h('section', { class: 'card welcome' },
+    h('h2', {}, 'Run an AI agent without handing over your PC'),
+    h('p', {}, 'A sandbox runs an AI agent apart from the rest of your PC, with only the folders and websites you allow.' + (onWindows() ? ' Windows enforces this.' : '') + ' AgentWarden records what the agent does and alerts you to risky behaviour.'),
+    h('ol', {},
+      h('li', {}, 'Choose the agent.'),
+      h('li', {}, 'Say what it should do. AgentWarden suggests the folders and websites this needs.'),
+      h('li', {}, 'Check the list, change what you like, and start the agent.')),
+    h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => (AW.openProtect ? AW.openProtect() : openNewSandbox()) }, icon('sandbox'), 'Run an agent in a sandbox'));
 }
 
 /** The name of a tab, what it shows, and on the right what belongs to both. */

@@ -81,8 +81,8 @@ mod tests {
     #[test]
     fn a_drop_to_risky_says_why_and_what_happens_next() {
         let (s, tone) = told(json!({ "kind": "sandbox", "id": "ab12", "name": "Compromised coding agent", "from": "new", "to": "risky", "score": 12,
-            "reason": "the security analyst raised a critical alert" }));
-        assert_eq!(s, "The sandbox \"Compromised coding agent\" now counts as risky (trust score 12 of 100). Main reason: the security analyst raised a critical alert. Look at what it did before you let it continue.");
+            "reason": "the alert watcher raised a critical alert" }));
+        assert_eq!(s, "The sandbox \"Compromised coding agent\" now counts as risky (trust score 12 of 100). Main reason: the alert watcher raised a critical alert. Look at what it did before you let it continue.");
         assert_eq!(tone, "warning");
         let (s, _) = told(json!({ "kind": "tool", "id": "codex", "name": "Codex", "from": "good", "to": "risky", "score": 40, "reason": "tried to read passwords or keys (blocked)" }));
         assert_eq!(s, "Codex now counts as risky (trust score 40 of 100). Main reason: tried to read passwords or keys (blocked). AgentWarden will ask you before its risky actions.");

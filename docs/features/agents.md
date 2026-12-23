@@ -119,7 +119,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   - The drive is made last, after every check that can fail. AgentWarden removes it when Claude
     Code exits, when the start fails, when the sandbox is destroyed and when AgentWarden is
     stopped with Ctrl+C. It is recorded as `tool.project_drive`.
-  - The security analyst treats paths on that drive as paths in the project folder.
+  - The alert watcher treats paths on that drive as paths in the project folder.
 - **Links are never followed.** The agent can change everything in its workspace and in the
   folders it may write. That includes emptying a folder and turning it into a junction (a link)
   to somewhere else. Windows lets a sandbox make a junction only to a place it may write at that
