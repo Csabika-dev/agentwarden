@@ -173,7 +173,8 @@ try {
     check(rowOf('codex').hook === 'problem' && r.tone === 'warning' && r.detail.includes('Look at Codex in the list'), `${profile}: a tool that may not ask is said: "${rowOf('codex').plain}"`, [r.tone, r.detail]);
     // Started from an AI tool, this script is that tool's program: its own requests to AgentWarden
     // are then recorded as connections to AgentWarden's port. They say nothing about the check.
-    const evs = (await events(since)).filter(e => (e.category !== 'guard' || e.action !== 'guard.config') && !(e.category === 'netwatch' && [(e.details || {}).flag, e.resource].includes('own_port')));
+    // Nor does AgentWarden's look at its own record after a start: on a slow Mac it ends in the middle of this.
+    const evs = (await events(since)).filter(e => e.category !== 'auditcheck' && (e.category !== 'guard' || e.action !== 'guard.config') && !(e.category === 'netwatch' && [(e.details || {}).flag, e.resource].includes('own_port')));
     const odd = evs.filter(e => e.category !== 'lab' && !(e.details || {}).lab);
     check(evs.length > 20 && !odd.length, `${profile}: all ${evs.length} audit records of the run say it was a test`, odd.map(e => [e.action, e.details]));
     check(r.checks.filter(c => c.seq).every(c => evs.some(e => e.seq === c.seq && e.details.lab === true)), `${profile}: each result names its audit record`);
