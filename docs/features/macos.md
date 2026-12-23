@@ -143,7 +143,8 @@ user of the Mac can change, and files of other users, are reported and left unch
   `wardend` reads it, once, and keeps it in memory; the alert watcher gets it through a pipe that
   only these two hold. **After an update macOS asks you in a window** whether the new `wardend` may read
   it: choose **Always Allow**. Until then everything that needs no key works, and the pages say
-  what they wait for. If you choose Deny, or do not want to answer, save the key again under Settings.
+  what they wait for. If you choose Deny, or do not want to answer, save the key again under Settings;
+  that works while the window is still open.
 - **macOS log**: high and critical events go to Unified Logging through `syslog`. See them in
   Console, or with `log show --predicate 'process == "wardend"' --last 1h`.
 - **Connections view**: programs from libproc, TCP connections from `lsof` (part of macOS). No
