@@ -112,12 +112,15 @@ async function common() {
     ['C:\\Windows', 'Windows'], ['C:\\', 'drive'], [os.homedir(), 'whole user folder'],
     [path.join(os.homedir(), 'AppData', 'Local'), 'AppData'], [data, 'AgentWarden'],
   ] : [
-    ['/usr/lib', 'system folder'], ['/', ''], ['/etc', ''], [os.homedir(), 'whole user folder'], [path.join(os.homedir(), '.ssh'), 'keys'], [startup, ''], [data, 'AgentWarden'],
+    ['/usr/lib', 'system folder'], ['/', 'whole disk'], ['/etc', 'system folder'], ['/tmp', ''], [os.homedir(), 'home folder'],
+    [path.join(os.homedir(), '.ssh'), 'keys'], [startup, 'start-up files'], [data, 'AgentWarden'],
   ];
   for (const [p2, want] of refused) {
     const r = await call('POST', '/api/setup/check-folder', { path: p2 });
-    check(r.json && r.json.ok === false && r.json.problem.includes(want), `refuses ${p2}`, r.json);
+    check(r.json && r.json.ok === false && r.json.problem.includes(want) && (win || !/Windows|drive/.test(r.json.problem)), `refuses ${p2}`, r.json);
   }
+  const half = await call('POST', '/api/setup/check-folder', { path: 'Projects/my-site' });
+  check(half.json && half.json.ok === false && (win ? / C:\\/ : / \//).test(half.json.problem), 'a path that is not complete is explained with an example of this system', half.json);
   const missing = await call('POST', '/api/setup/check-folder', { path: win ? 'C:\\does\\not\\exist\\aw' : '/does/not/exist/aw' });
   check(missing.json && missing.json.ok === false && /not found/.test(missing.json.problem), 'missing folder explained', missing.json);
 
