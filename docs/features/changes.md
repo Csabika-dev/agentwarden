@@ -13,7 +13,7 @@ deleted, and you can:
   binary file;
 - put one file back ("Put back", "Bring back", or "Delete" for a file the agent made);
 - **Undo everything**: every folder goes back to how it was when the run started;
-- **Download patch**: all text changes in one `.patch` file in the unified diff format
+- **Download changes**: all text changes in one `.patch` file in the unified diff format
   with git-style headers (paths are `a/<folder name>/<path>`), so you can keep the
   agent's work or send it to someone. Binary files are only named in it.
 
