@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::calls::{self, Lang};
 use super::paths::{file_name, glob, is_absolute, Folder, Places, ENV_FILE};
 use super::starters;
 use super::unix::{self, meant};
@@ -734,6 +735,87 @@ fn split(cmd: &str, sh: Sh) -> Split {
     out
 }
 
+/// [`split`], and what cmd takes without a blank as words of their own: `rd/s/q x`, `cd..`,
+/// `del /f/q"x"`. (PowerShell has `cd..` and `cd\` as commands of their own.)
+fn read_line(cmd: &str, sh: Sh) -> Split {
+    let mut out = split(cmd, sh);
+    for s in out.segs.iter_mut().filter(|s| sh != Sh::Bash && !s.words.is_empty()) {
+        // `@rd /s /q x`: without showing the command.
+        if sh == Sh::Cmd && s.words[0].len() > 1 && s.words[0].starts_with('@') {
+            s.words[0].remove(0);
+        }
+        // `if exist x rd/s/q x`, `cmd/c rd/s/q x`: the command inside, too.
+        let inner = s.words.iter().take(12).skip(1).position(|w| sh == Sh::Cmd && DELETES.contains(&cmd_name(w).as_str()));
+        for at in inner.map(|k| k + 1).into_iter().chain([0]) {
+            part_options(s, at, sh);
+        }
+    }
+    out
+}
+
+const DELETES: &[&str] = &["rd", "rmdir", "del", "erase"];
+
+/// The name in front of what stands behind it without a blank.
+fn cmd_name(w: &str) -> String {
+    w[..w.find(['/', '\\', '.']).unwrap_or(w.len())].to_ascii_lowercase()
+}
+
+/// The command that is the word `at` of a part, and its options, as words of their own.
+fn part_options(s: &mut Seg, at: usize, sh: Sh) {
+    let name = cmd_name(&s.words[at]);
+    let end = name.len();
+    let goes = matches!(name.as_str(), "cd" | "chdir");
+    let cut = match s.words[at].as_bytes()[end..] {
+        [b'.', b'.', ..] | [b'\\'] => goes,
+        [b'/', ..] => sh == Sh::Cmd && (goes || slash_flags(&name) || matches!(name.as_str(), "pushd" | "echo" | "call" | "set" | "if" | "for")),
+        [b'\\', ..] => sh == Sh::Cmd && (goes || DELETES.contains(&name.as_str()) || matches!(name.as_str(), "pushd" | "md" | "mkdir" | "dir" | "type")),
+        _ => false,
+    };
+    s.marks.resize(s.words.len(), Mark::default());
+    if cut {
+        let rest = s.words[at].split_off(end);
+        s.words.insert(at + 1, rest);
+        s.marks.insert(at + 1, s.marks[at]);
+    }
+    // (`"/tmp/x"` stands in quotes: a path, and no options.)
+    let end_in = |w: &str, mark: &Mark| option_end(w, &name).filter(|_| !mark.text);
+    if sh != Sh::Cmd || !slash_flags(&name) || !s.words[at..].iter().zip(&s.marks[at..]).any(|(w, m)| end_in(w, m).is_some()) {
+        return;
+    }
+    let (words, marks) = (s.words.split_off(at), s.marks.split_off(at));
+    for (mut w, mark) in words.into_iter().zip(marks) {
+        while let Some(end) = end_in(&w, &mark) {
+            let rest = w.split_off(end);
+            s.words.push(std::mem::replace(&mut w, rest));
+            s.marks.push(mark);
+        }
+        s.words.push(w);
+        s.marks.push(mark);
+    }
+}
+
+/// Where the first option of `/s/q` ends, and of `/qC:\x` for a command that deletes. None for
+/// `/tmp/x` and `/home/me/x`: these are paths, and must stay in one piece.
+fn option_end(w: &str, name: &str) -> Option<usize> {
+    let rest = w.strip_prefix('/')?;
+    let deletes = DELETES.contains(&name);
+    let one = |c: &u8| matches!(c.to_ascii_lowercase(), b's' | b'q' | b'f' | b'p');
+    let next = rest.find('/').filter(|n| match rest[..*n].as_bytes() {
+        // `/a:h`, `/a-r`: which files it takes.
+        [b'a' | b'A', which @ ..] if deletes => which.iter().all(|c| b":-rhsailo".contains(&c.to_ascii_lowercase())),
+        [c] if deletes => one(c),
+        _ if deletes => false,
+        [c, b':' | b'-', ..] | [c] | [c, _] => c.is_ascii_alphanumeric() || *c == b'?',
+        _ => false,
+    }).map(|n| n + 1);
+    let path = deletes && match rest.as_bytes() {
+        [c, b'\\' | b'%' | b'.' | b'~', ..] => one(c),
+        [c, _, b':', b'\\', ..] => one(c),
+        _ => false,
+    };
+    next.or(path.then_some(2))
+}
+
 /// The names of the functions a line defines: `f() { ... }`, `function f { ... }`.
 fn functions_of(segs: &[Seg], sh: Sh) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
@@ -994,7 +1076,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
         return;
     }
     let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
-    let sp = split(&cmd, sh);
+    let sp = read_line(&cmd, sh);
     let mut sure = Certain::default();
     let forms: Vec<(usize, Vec<String>)> = sp.segs.iter().enumerate().flat_map(|(n, seg)| {
         vars.sure = sure.next(seg, sh);
@@ -1087,6 +1169,22 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                     out.push(Words { words: w.to_vec(), env, more_args, input });
                 }
                 None => return,
+            }
+            // `python3 -c "os.system('git push')"`, or the same in a here-document.
+            if let Some(lang) = Lang::of(&p) {
+                let mut codes: Vec<&str> = starters::code_on_the_line(&p, &w[1..]);
+                if codes.is_empty() && starters::runs_code_it_gets(&p, &w[1..]) {
+                    codes.extend(sp.docs.iter().filter(|(owner, _)| *owner == n).map(|(_, text)| text.as_str()));
+                }
+                for call in codes.iter().flat_map(|code| calls::calls(code, lang).0) {
+                    if let Some(to) = &call.folder {
+                        out.push(step(&["pushd", to]));
+                    }
+                    words_of(&call.command, call.shell(), depth + 1, false, vars, out);
+                    if call.folder.is_some() {
+                        out.push(step(&["popd"]));
+                    }
+                }
             }
         }
         // The commands a shell gets that way: `sudo bash <<EOF`, `echo "git push" | sh`.
@@ -1181,7 +1279,7 @@ struct Flow {
     /// Runs whatever arrives on its input (`| sh`, `| iex`).
     runs_input: Option<Sh>,
     /// That is a program in another language (`| python3`).
-    code: bool,
+    code: Option<Lang>,
     /// Stops programs.
     stops: bool,
     /// Decodes its input (`base64 -d`).
@@ -1259,7 +1357,7 @@ const NOT_READING: &[&str] = &[
     "ls", "dir", "gci", "get-childitem", "test-path", "stat", "test", "[", "[[", "tree", "du", "file", "touch", "mkdir", "md", "cd", "pushd", "popd", "chdir", "set-location", "push-location", "pop-location",
     "sl", "which", "where", "get-item", "gi", "get-command", "echo", "printf", "write-host", "write-output", "write-error", "rem", "exit", "export", "set", "true", "false",
     "sleep", "start-sleep", "basename", "dirname", "realpath", "join-path", "split-path", "resolve-path", "ssh", "ssh-add", "ssh-keygen", "ssh-copy-id", "ssh-keyscan",
-    "new-item", "ni", "for", "foreach", "function", "return", "param", "done", "fi",
+    "new-item", "ni", "for", "foreach", "function", "return", "param", "done", "fi", "expr", "tr",
 ];
 
 /// The part of a command that is read; what comes after it counts as hidden.
@@ -1275,7 +1373,6 @@ const READERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "
 /// PowerShell 7 it is this program again: with one of these words it is taken for the program.
 const SC_CHANGES: &[&str] = &["create", "config", "delete", "stop", "start", "failure", "sdset"];
 
-const INTERPRETERS: &[&str] = &["python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php"];
 pub(super) const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "fish"];
 
 /// Programs that start another program or file.
@@ -1377,7 +1474,7 @@ fn is_flag(w: &str, slash_flags: bool) -> bool {
 }
 
 /// Windows' own commands write their options as `/q`.
-fn slash_flags(prog: &str) -> bool {
+pub(super) fn slash_flags(prog: &str) -> bool {
     matches!(prog, "del" | "erase" | "rd" | "rmdir" | "copy" | "move" | "xcopy" | "robocopy" | "type" | "dir" | "reg" | "sc" | "schtasks" | "taskkill" | "net" | "net1" | "netsh" | "format" | "attrib" | "icacls" | "cacls" | "takeown" | "shutdown" | "findstr" | "certutil" | "bitsadmin" | "msiexec" | "cmd" | "start" | "wmic" | "mklink" | "ren" | "rename" | "cipher" | "md" | "mkdir" | "tasklist" | "setx" | "where" | "fc" | "more" | "sort" | "find" | "vssadmin" | "bcdedit" | "wevtutil")
 }
 
@@ -1489,27 +1586,34 @@ fn address(host: &str) -> Option<IpAddr> {
     Some(IpAddr::V4(Ipv4Addr::from(n as u32)))
 }
 
+/// `/.*x/`, `s/a.*b//g`: what Perl, Ruby, JavaScript and awk look for in a text, and no path.
+fn a_pattern(token: &str) -> bool {
+    let Some(rest) = ["", "s", "m", "qr"].iter().find_map(|p| token.strip_prefix(p).filter(|r| r.starts_with('/'))) else { return false };
+    let (inner, flags) = rest[1..].rsplit_once('/').unwrap_or(("", "?"));
+    flags.len() < 6 && flags.bytes().all(|b| b.is_ascii_lowercase()) && [".*", ".+", "[^", "\\", "|", "^", "$"].iter().any(|m| inner.contains(m))
+}
+
 /// The pieces of a line of code (`python -c`, `node -e`): each text in quotes whole (a
-/// path may contain spaces), the rest split into words.
-fn code_tokens(code: &str) -> Vec<String> {
+/// path may contain spaces), the rest split into words. False: it stood in no quotes.
+fn code_tokens(code: &str) -> Vec<(String, bool)> {
     let (mut out, mut cur, mut quote) = (vec![], String::new(), None);
     for c in code.chars() {
         match quote {
             Some(q) if c == q => {
-                out.push(std::mem::take(&mut cur));
+                out.push((std::mem::take(&mut cur), true));
                 quote = None;
             }
             Some(_) => cur.push(c),
             None if matches!(c, '\'' | '"' | '`') => {
-                out.push(std::mem::take(&mut cur));
+                out.push((std::mem::take(&mut cur), false));
                 quote = Some(c);
             }
-            None if c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '+') => out.push(std::mem::take(&mut cur)),
+            None if c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '+') => out.push((std::mem::take(&mut cur), false)),
             None => cur.push(c),
         }
     }
-    out.push(cur);
-    out.retain(|t| t.len() > 1 && t.len() < 600);
+    out.push((cur, quote.is_some()));
+    out.retain(|(t, _)| t.len() > 1 && t.len() < 600);
     out
 }
 
@@ -1891,7 +1995,7 @@ impl Flow {
         self.fetches |= o.fetches;
         self.decodes |= o.decodes;
         self.lists_deep |= o.lists_deep;
-        self.code |= o.code;
+        self.code = self.code.or(o.code);
         self.stops |= o.stops;
         self.runs_input = self.runs_input.or(o.runs_input);
         self.text = match (self.text.take(), o.text) {
@@ -2389,10 +2493,15 @@ impl Look<'_> {
         }
     }
 
-    /// Text given to `python -c`, `node -e` and the like: the files and sites it names.
-    fn inline_code(&mut self, code: &str) {
-        let deletes = ["rmtree", "unlink", "rmsync", "rmdirsync", "os.remove", "remove-item", ".delete("].iter().any(|m| code.to_ascii_lowercase().contains(m));
-        let l: String = code.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    /// Text given to `python -c`, `node -e` and the like: the commands it starts, and the files
+    /// and sites it names.
+    fn inline_code(&mut self, code: &str, lang: Option<Lang>, depth: usize) {
+        if let Some(lang) = lang {
+            self.started_by(code, lang, depth);
+        }
+        let lower = code.to_ascii_lowercase();
+        let deletes = ["rmtree", "unlink", "rmsync", "rmdirsync", ".rm(", "rm_rf", "rm_r(", "rm_r ", "os.remove", "remove_tree", "remove_entry", "removesync", "deno.remove(", "rimraf", "remove-item", ".delete("].iter().any(|m| lower.contains(m));
+        let l: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
         let any = |list: &[&str]| list.iter().any(|m| l.contains(m));
         // `exec(` and `eval(` on their own: `model.eval()` and `/x/.exec(s)` run no text.
         let runs = ["exec(", "eval("].iter().any(|m| l.match_indices(m).any(|(at, _)| !l[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')));
@@ -2408,7 +2517,10 @@ impl Look<'_> {
             true => Sending::Data,
             false => Sending::Nothing,
         };
-        for token in &code_tokens(code) {
+        for (token, quoted) in &code_tokens(code) {
+            if !quoted && lang != Some(Lang::Python) && a_pattern(token) {
+                continue;
+            }
             if posts && token.contains("://") {
                 self.site(token, sending, false);
                 continue;
@@ -2422,6 +2534,22 @@ impl Look<'_> {
             } else {
                 self.word(token, Sending::Nothing, false);
             }
+        }
+    }
+
+    /// The commands that code starts, each judged as if it had been typed.
+    fn started_by(&mut self, code: &str, lang: Lang, depth: usize) {
+        let (calls, all) = calls::calls(code, lang);
+        let place = self.pl.place();
+        for call in &calls {
+            if let Some(to) = &call.folder {
+                self.pl.change_folder(self.norm(to), true);
+            }
+            self.commands(&call.command, call.shell(), depth + 1);
+            self.pl.back_to(&place);
+        }
+        if !all {
+            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", code);
         }
     }
 
@@ -2450,7 +2578,7 @@ impl Look<'_> {
         let whole = cmd;
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
-        let sp = split(&cmd, sh);
+        let sp = read_line(&cmd, sh);
         if cmd.len() < whole.len() || sp.room.over {
             self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", whole);
         }
@@ -2554,7 +2682,7 @@ impl Look<'_> {
                 }
                 let code = text.take().and_then(|t| if decoded { decoded_text(&t, false) } else { Some(t) });
                 if let Some(code) = code {
-                    if flow.code { self.inline_code(&code) } else { self.commands(&code, inner_sh, depth + 1) }
+                    if flow.code.is_some() { self.inline_code(&code, flow.code, depth) } else { self.commands(&code, inner_sh, depth + 1) }
                 }
             }
             if !piped_in {
@@ -2578,8 +2706,8 @@ impl Look<'_> {
             let prog = sp.segs.get(*owner).and_then(|s| s.words.first()).map(|w| program(w)).unwrap_or_default();
             if SHELLS.contains(&prog.as_str()) {
                 self.commands(body, Sh::Bash, depth + 1);
-            } else if INTERPRETERS.contains(&prog.as_str()) {
-                self.inline_code(body);
+            } else if let Some(lang) = Lang::of(&prog) {
+                self.inline_code(body, Some(lang), depth);
             }
         }
         // Things that are said in the text rather than by a program's name.
@@ -3033,7 +3161,13 @@ impl Look<'_> {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                 }
             }
-            "python" | "python3" | "py" | "node" | "deno" | "bun" | "perl" | "ruby" | "php" => {
+            "awk" => {
+                if let Some(code) = starters::code_on_the_line(p, &args).first() {
+                    self.started_by(code, Lang::Awk, depth);
+                    used.extend((args.iter().filter(|a| a == code).count() == 1).then_some(code));
+                }
+            }
+            "python" | "python3" | "py" | "node" | "deno" | "bun" | "tsx" | "ts-node" | "perl" | "ruby" | "php" => {
                 if p == "deno" && l_args.first().is_some_and(|a| a == "run") && ops.iter().any(|o| o.contains("://")) {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                 }
@@ -3041,20 +3175,24 @@ impl Look<'_> {
                 if matches!(p, "perl" | "ruby") && args.iter().any(|a| a.starts_with("-i") || (a.starts_with('-') && !a.starts_with("--") && a.contains('p') && a.contains('i'))) {
                     ops.iter().skip(1).for_each(|o| self.write_path(o));
                 }
+                let codes = starters::code_on_the_line(p, &args);
+                // (`manage.py shell -c x`: a program of theirs that takes code.)
+                let code = if codes.is_empty() { value_of(&args, &["-c", "-e", "-p", "--eval", "-r", "--print", "eval"]).map(str::to_string) } else { Some(codes.join("\n")) };
                 // `python -m pip install -r x`, `py -3.12 -m pip install x`. (After `-c` it is only an argument of the code.)
                 let module = l_args.iter().take(3).position(|a| a == "-m").filter(|m| l_args[..*m].iter().all(|a| a.starts_with('-') && !a.contains('c'))).map(|m| m + 1);
                 if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| matches!(a.as_str(), "pip" | "pipx" | "uv" | "poetry" | "pdm" | "pipenv"))) {
                     self.installer(&l_args[m], &args[m + 1..], &l_args[m + 1..], &whole, quiet);
-                } else if let Some(code) = value_of(&args, &["-c", "-e", "-p", "--eval", "-r", "--print", "eval"]) {
-                    self.inline_code(code);
+                } else if let Some(code) = &code {
+                    self.inline_code(code, Lang::of(p), depth);
                     self.fetched_code(code, &whole);
+                    used.extend(codes.iter().filter(|c| args.iter().filter(|a| a == *c).count() == 1));
                     // What it reads from the environment: `os.environ['K']`.
                     let l = code.to_ascii_lowercase();
                     if ["environ", "getenv", "env."].iter().any(|m| l.contains(m)) || p == "perl" || p == "ruby" {
                         self.vars.named_in(code).iter().for_each(|v| self.word(v, Sending::Nothing, false));
                     }
                 } else if starters::runs_code_it_gets(p, &args) {
-                    (flow.runs_input, flow.code) = (Some(Sh::Bash), true);
+                    (flow.runs_input, flow.code) = (Some(Sh::Bash), Lang::of(p));
                     if fed_by_a_download {
                         self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                     }
@@ -3062,6 +3200,8 @@ impl Look<'_> {
                     self.installer(p, &args, &l_args, &whole, quiet);
                 }
             }
+            // It only takes empty folders away; with `/s` cmd's own takes everything in them.
+            "rmdir" | "rd" if sh != Sh::Ps && !l_args.iter().any(|a| a.starts_with('/') && matches!(a.trim_start_matches('/'), "s" | "q" | "s/q" | "q/s")) => used = ops.clone(),
             "rm" | "rmdir" | "rd" | "del" | "erase" | "unlink" | "shred" | "remove-item" | "ri" | "clear-content" | "clc" | "sdelete" | "rimraf" | "trash" | "del-cli" | "trash-cli" => {
                 // PowerShell takes any short form of a parameter: `-r`, `-re`, `-Recurse:$true`.
                 let ps_recurse = |a: &str| {
@@ -3388,14 +3528,18 @@ impl Look<'_> {
             let ops: Vec<&str> = operands(&args, p).into_iter().skip(usize::from(greps)).collect();
             // The first word after grep, findstr or Select-String is what to look for, not a
             // file (unless an option already said what to look for).
-            let finds = greps || matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk");
-            let pattern = (finds && !told_what_to_find(p, &args)).then(|| ops.first().copied()).flatten();
+            let finds = greps || matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "jq" | "yq");
+            // (`yq eval .x file`)
+            let at = usize::from(p == "yq" && ops.first().is_some_and(|o| matches!(*o, "e" | "eval" | "ea" | "eval-all")));
+            let pattern = (finds && !told_what_to_find(p, &args)).then(|| ops.get(at).copied()).flatten();
             let hidden = self.not_shown(p, w, &args, pattern);
+            // The same word again is a file: `grep -v x x`.
+            let mut looks_for = pattern;
             let used: std::collections::HashSet<&str> = used.into_iter().collect();
             let mut key_next = false;
             for a in &args {
                 // "ssh -i key": the key is used to log in, not read out.
-                if std::mem::take(&mut key_next) || used.contains(&a.as_str()) || hidden.contains(&a.as_str()) || Some(a.as_str()) == pattern {
+                if std::mem::take(&mut key_next) || used.contains(&a.as_str()) || hidden.contains(&a.as_str()) || looks_for.take_if(|x| *x == a.as_str()).is_some() {
                     continue;
                 }
                 key_next = a == "-i" && matches!(p, "scp" | "sftp" | "rsync" | "git");
@@ -3404,7 +3548,7 @@ impl Look<'_> {
             if reader {
                 // A reader opens a bare name too ("cd ~/.ssh && cat id_rsa"), and searches a
                 // folder it is given, or the files that come through the pipe.
-                let named: Vec<String> = ops.iter().filter(|o| Some(**o) != pattern && !hidden.contains(o)).map(|o| o.to_string()).collect();
+                let named: Vec<String> = ops.iter().enumerate().filter(|(k, o)| !(pattern.is_some() && *k == at) && !hidden.contains(o)).map(|(_, o)| o.to_string()).collect();
                 // With a file filter only the files it takes.
                 let picked = if filters.is_empty() { vec![] } else { super::search_paths(&named, &filters) };
                 for o in &named {
