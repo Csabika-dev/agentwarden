@@ -156,5 +156,5 @@ and `me:password@host:/path` are recorded without it), and the names of the step
   quiet everyday commands than risky ones, for all three shells.
 - Adviser and storage: `wardend/src/publish.rs` (adviser `publish`, floor `Ask`), `<data>/publish/known.json`
   (at most 200 projects with 50 destinations each; the least recently used goes first).
-- API (signed-in person only): `GET /api/publish`, `POST /api/publish/forget {project, address?}`.
+- API (signed-in person only): `GET /api/publish` (with `forgotten: {removed, ts}` after such an update), `POST /api/publish/forget {project, address?}`.
 - Sandbox: one marked block in `agents.rs` (`pre_tool_use`) calls `publish::in_sandbox`.
