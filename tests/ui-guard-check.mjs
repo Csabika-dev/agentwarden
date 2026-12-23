@@ -9,7 +9,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EDGE, NO_BROWSER, maskScript, leakProbe } from '../demo/cdp.mjs';
+import { EDGE, NO_BROWSER, NO_KEYCHAIN, maskScript, leakProbe } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
@@ -40,11 +40,11 @@ if (await fetch(`http://127.0.0.1:${DEBUG}/json/version`).then(() => true, () =>
   console.error(`another browser is already on debug port ${DEBUG}: wait for that run, or give a different --port`);
   process.exit(2);
 }
-const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', ...NO_KEYCHAIN, 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let wsUrl;
 for (let i = 0; i < 60 && !wsUrl; i++) {
   await sleep(300);
-  try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
+  try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`, { signal: AbortSignal.timeout(2000) })).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
 }
 if (!wsUrl) throw new Error('the browser did not start');
 const ws = new WebSocket(wsUrl);
@@ -96,11 +96,14 @@ async function shot(name) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 600 });
 }
 const noOverflow = async what => check(await js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".gd *")].every(e => e.getBoundingClientRect().right <= innerWidth + 1 || e.closest(".table-wrap, pre, .gd-versions, [hidden]"))'), `${what}: nothing wider than the screen`);
+// The page uses the system's own letters. Those of a Linux without a desktop are about a tenth wider
+// than Windows' ones, so the room and the length that are measured below are a little different there.
+const WIDER = process.platform === 'win32' ? 1 : 1.08;
 // Buttons never leave the text next to them a narrow column, and those of the AI tools stand in one line
 // (on a phone below what is said about the tool), however long a name is.
 const neat = async what => check(await js(`(() => {
   const box = e => e.getBoundingClientRect(), seen = s => [...document.querySelectorAll(s)].filter(e => e.offsetParent), list = seen('.awi-list')[0], phone = innerWidth < 600;
-  return seen('.gd-top > [role=status], .gd-rows > li > div:first-child, .gd-note > p').every(e => box(e).width >= 250)
+  return seen('.gd-top > [role=status], .gd-rows > li > div:first-child, .gd-note > p').every(e => box(e).width >= ${250 / WIDER})
     && seen('.awi-head').every(r => { const t = box(r.querySelector('.awi-title')), b = box(r.querySelector('.row')); return phone ? b.top >= t.bottom && b.left - box(list).left < 2 : b.top < t.bottom && box(list).right - b.right < 2; });
 })()`), `${what}: text has room beside its buttons, and the buttons stand in line`);
 
@@ -123,17 +126,19 @@ if (TOKEN) {
 
 // --- every state, every width, light and dark --------------------------------------------
 const EXPECT = {
-  first: 'Nothing is protected yet', none: 'it can try harmless pretend attacks on itself', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
+  first: 'Nothing is protected yet', none: 'it can try harmless pretend attacks on itself', 'other-system': 'AI tools cannot be protected on this system', fine: 'Protection is on', linux: 'Protection is on', macos: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
   questions: 'They are at the top of this page.', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
-  missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
+  missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', no_start: 'cannot start AgentWarden\'s helper program', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
 for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
   for (const width of [1280, 900, 390]) for (const dark of [false, true]) {
     errors.length = 0;
     await open(sc, { width, dark });
-    const t = await text();
-    if (!dark) check(t.includes(want), `${sc} at ${width}: shows "${want}"`);
+    // Waited for: a slow computer needs longer than the moment that `open` gives the page.
+    let shows = false;
+    for (let i = 0; i < 80 && !(shows = (await text()).includes(want)); i++) await sleep(100);
+    if (!dark) check(shows, `${sc} at ${width}: shows "${want}"`);
     if (!dark) { await noOverflow(`${sc} at ${width}`); await neat(`${sc} at ${width}`); }
     check(!errors.length, `${sc} at ${width}${dark ? ' dark' : ''}: no script errors ${errors.join(' | ')}`);
     await shot(`${sc}-${width}-${dark ? 'dark' : 'light'}`);
@@ -231,7 +236,7 @@ await click('Strict');
 await until('document.querySelector("#toasts").innerText.includes("Saved: Strict")', 'the profile to be saved');
 check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.profile === 'strict', 'the chosen profile is stored');
 await click('Adjust the rules');
-await js('document.querySelector(".gd-rule input[value=\'ask\']").click()');
+await js('document.querySelector(".gd-rule input[value=\'block\']").click()'); // Strict asks before keys are read
 check((await text()).includes('Saving switches from “Strict” to your own rules'), 'changing a rule says that it switches to own rules');
 await js('const i = document.querySelector("#gd-sites"); i.value = "*.example"; i.nextElementSibling.click()');
 check((await text()).includes("doesn't look like a domain") || (await text()).includes('*.example'), 'a site is checked when added');
@@ -242,7 +247,7 @@ await shot('rules-1280-light');
 await click('Save changes');
 await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'own rules to be saved');
 const cfg = (await (await fetch(`${BASE}/api/guard/config`)).json()).config;
-check(cfg.profile === 'custom' && cfg.custom.secrets === 'ask' && cfg.local_ai, 'own rules are stored and nothing else is lost');
+check(cfg.profile === 'custom' && cfg.custom.secrets === 'block' && cfg.local_ai, 'own rules are stored and nothing else is lost');
 check((await text()).includes('My own rules'), 'own rules show as a fourth choice');
 // What could not be saved is not shown as chosen.
 await open('fine', { query: '&nosave=1' });
@@ -525,11 +530,12 @@ const inNotice = /Lockdown is on since [^.]*/.exec(await main())[0];
 check([onLight, inNotice].every(t => t.replace(/\s/g, ' ') === 'Lockdown is on since 3:09 PM'), `the time lockdown began is written as all others (${onLight} | ${inNotice})`);
 
 // Buttons need room: at 900 px the sidebar leaves a column in which they once squeezed the text.
-for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['mac', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
+for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['other-system', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
 
 // The page stays short: a quiet day in one look, with three sessions in one and a bit.
-for (const [sc, px, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
+for (const [sc, room, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
   await open(sc);
+  const px = Math.round(room * WIDER);
   const end = Math.round(await js('document.querySelector(".gd-note").getBoundingClientRect().bottom + document.querySelector("#scroll").scrollTop')), n = (await text()).match(/\S+/g).length;
   check(end <= px && n <= words, `${sc}: at most ${px} px and ${words} words (${end} px, ${n} words)`);
 }
@@ -562,13 +568,73 @@ await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-typ
 await until('document.querySelector("#content").innerText.includes("Protection is paused until")', 'the pause', 8000);
 check((await text()).includes('The activity record is not complete'), 'a pause does not hide a gap');
 
-// Where Guard mode does not work, the page offers nothing that would do nothing.
-await open('mac');
+// Where Guard mode does not work (neither Windows nor Linux nor macOS), the page offers nothing that would do nothing.
+await open('other-system');
 t = await text();
-check(t.includes('Protection of AI tools works on Windows only') && !t.includes('How careful') && !t.includes('Windows sets the limits') && t.includes('the system itself sets the limits'), 'on a Mac: no choice of a level, and no word about Windows setting limits');
-check(t.split('Windows only').length === 2, 'on a Mac the reason is said once, not for every tool');
+check(t.includes('AI tools cannot be protected on this system') && !t.includes('How careful') && !t.includes('Protect 3 AI tools') && !t.includes('Try pretend attacks'), 'a system without Guard mode: no choice of a level, and no button that protects or tests');
+check(t.split('on this system').length === 2, 'there the reason is said once, not for every tool');
 await click('Details and limits');
-check((await text()).includes('AgentWarden can check this tool on Windows only.'), 'and again only in the details of a tool');
+check((await text()).includes('AgentWarden cannot check this tool on this system.'), 'and again only in the details of a tool');
+
+// Linux and macOS: Guard mode works there, and no sentence sends the person to something that only Windows has.
+const onlyWindows = t => (/Windows|Start menu|next to the clock|PowerShell|Registry|\.exe\b|[A-Z]:\\/.exec(t) || [''])[0];
+const everything = () => js('document.querySelectorAll("#content details").forEach(d => { d.open = true; }), document.body.innerText'); // the bar above the page too
+for (const [sys, name, home] of [['linux', 'Linux', '/home/you/'], ['macos', 'macOS', '/Users/you/']]) {
+  const as = more => ({ query: `&os=${sys}${more || ''}` });
+  await open('first', as());
+  t = await everything();
+  check(t.includes('Nothing is protected yet') && t.includes('Protect 3 AI tools') && !onlyWindows(t), `${name}, first start: the AI tools can be protected (${onlyWindows(t)})`);
+  await open(sys);
+  await click('Adjust the rules');
+  await until('!!document.querySelector("#gd-paths")', 'the rules');
+  t = await everything() + await js('[...document.querySelectorAll("[placeholder]")].map(e => e.placeholder).join(" ")');
+  check(t.includes(`there, ${name} sets the limits`) && t.includes('~/Documents/Taxes') && !onlyWindows(t), `${name}, with the rules open: ${name} sets a sandbox's limits, and every example is one from there (${onlyWindows(t)})`);
+  await click('Show details');
+  await until('document.querySelector("#content").innerText.includes("Files it changed")', 'the session page');
+  t = await everything();
+  check(t.includes(home.replace('you', 'sam')) && !onlyWindows(t), `${name}: a session shows its folder (${onlyWindows(t)})`);
+  // What to do when something is wrong: there is no icon next to the clock, setup.sh does it.
+  await open('gap', as());
+  t = await everything();
+  check(t.includes('in AgentWarden\'s bin folder, run setup.sh --stop, then setup.sh --open.') && !onlyWindows(t), `${name}: how to restart AgentWarden (${onlyWindows(t)})`);
+  await open('no_start', as());
+  t = await everything();
+  check(t.includes('says why, and what helps') && !t.includes('Got it') && !t.includes('To restart') && !onlyWindows(t), `${name}: a helper program that cannot start: where the way out is, and no button that changes nothing (${onlyWindows(t)})`);
+  for (const [link, says] of [['down', 'AgentWarden is not running'], ['out', 'Not connected']]) {
+    await open(sys);
+    await fetch(`${BASE}/mock/link?s=${link}`);
+    await until(`document.querySelector("#content").innerText.includes("${says}")`, `the light to say "${says}"`, 12000);
+    t = await everything();
+    check(t.includes('run setup.sh --open in AgentWarden\'s bin folder') && !t.includes('Protection is on') && !onlyWindows(t), `${name}, "${says}": how to start it there (${onlyWindows(t)})`);
+    await fetch(`${BASE}/mock/link?s=up`);
+  }
+  // Settings: the notification for a waiting question, or why there can be none.
+  const settings = async more => { await open(sys, as(more)); await js('AW.goPage("system")'); await until('/question is waiting|either way/.test((document.querySelector("[data-slot=notify]") || {}).innerText)', `the card about notifications on ${name}`); return js('document.querySelector("[data-slot=notify]").innerText'); };
+  t = await settings();
+  check(t.includes('Never the command, and no secrets') && t.includes('Script Editor') === (sys === 'macos') && await js('document.querySelector("[data-fkey=notify-on]").checked'), `${name}, Settings: notifications are on, and the card says what they show`);
+  await click('Show a notification when a question is waiting');
+  await until('document.querySelector("#toasts").innerText.includes("Notifications are off")', 'notifications to be off');
+  check(await js('document.querySelector("[data-fkey=notify-on]").checked') === false && (await (await fetch(`${BASE}/api/notify`)).json()).on === false, `${name}: they can be turned off`);
+  t = await settings('&notify=none');
+  check(t.includes(sys === 'linux' ? 'libnotify-bin' : 'osascript') && t.includes('Questions wait in this dashboard either way.') && !(await js('!!document.querySelector("[data-fkey=notify-on]")')), `${name} without a program for notifications: the reason, and no switch`);
+  check((await settings('&notify=failed')).includes('The last notification could not be shown.'), `${name}: a notification that did not appear is said`);
+  // Other pages with an example of a path or a program.
+  await js('AW.goPage("chain")');
+  await until('document.querySelector("#content").innerText.includes("Check a project")', 'the page AI add-ons');
+  await click('Check a project');
+  await until('document.querySelector("#dlg").open', 'the question for a folder');
+  t = await js('document.querySelector("#dlg").innerText');
+  check(t.includes(`${home}project`) && !onlyWindows(t), `${name}, "Check a project": the example is a folder there (${onlyWindows(t)})`);
+  await key('Escape');
+  await js('AW.goPage("connections")');
+  await until('document.querySelector("#content").innerText.includes("Connections")', 'the page Connections');
+  t = await everything();
+  check(!onlyWindows(t), `${name}, Connections: no program or place of Windows (${onlyWindows(t)})`);
+}
+await open('fine');
+await js('AW.goPage("system")');
+await sleep(1000);
+check(!(await text()).includes('Show a notification when a question is waiting'), 'on Windows Settings has no such switch: the icon next to the clock tells it');
 
 // First start: one big button, and the rules, local AI and emergency are one line each.
 await open('first');

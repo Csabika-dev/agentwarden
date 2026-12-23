@@ -1,0 +1,26 @@
+# The end-to-end tests on macOS, on their own for the same reason as in macos.yml: GitHub often has
+# no free Mac. That says nothing about the code, so it does not turn the result for Linux red, and
+# macos-again.yml starts the run again.
+name: End to end on macOS
+
+on:
+  push:
+    branches: [main, unix-tests]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: ${{ matrix.chip }} chip
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: Apple, os: macos-latest }
+          - { chip: Intel, os: macos-15-intel }
+    uses: ./.github/workflows/e2e.yml
+    with:
+      os: ${{ matrix.os }}

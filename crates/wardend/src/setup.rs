@@ -793,7 +793,8 @@ fn risky_write(s: &Shared, id: &str, kp: Option<&str>) -> bool {
 fn risky_reason(id: &str) -> &'static str {
     match id {
         "desktop" => "The agent could change a shortcut on your Desktop, so that opening the shortcut runs a program the agent chose, outside the sandbox and as you.",
-        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ if cfg!(windows) => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a script or a document with macros that you open.",
     }
 }
 
@@ -1278,7 +1279,7 @@ async fn get_profiles(State(app): State<AppRef>) -> Json<Value> {
             "priority": "below normal",
             "summary": format!("Keeps the agent in the background: at most {LOW_IMPACT_CPU_PERCENT}% of the processor, {:.1} GB of memory and {LOW_IMPACT_MAX_PROCESSES} programs, at lower priority than your games and apps.", LOW_IMPACT_MEMORY_MB as f64 / 1024.0),
         },
-        "ai_available": warden_secrets::load_api_key(&app.data).is_some(),
+        "ai_available": warden_secrets::has_api_key(&app.data),
         "ai_model": ai::MODEL,
         "picker_available": cfg!(windows),
     }))
@@ -1310,6 +1311,7 @@ async fn post_check_folder(State(app): State<AppRef>, Extension(c): Extension<Ca
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(not(windows), allow(dead_code))] // the folder window exists on Windows only
 struct PickReq {
     #[serde(default)]
     title: String,
@@ -1419,8 +1421,9 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
     };
     let agent = AgentRef { kind: clean(&req.agent.kind, 32), command: req.agent.command.chars().take(4096).collect() };
     let mut usage = None;
-    let proposal = match warden_secrets::load_api_key(&app.data) {
-        Some(key) if !task.is_empty() => {
+    let key = if task.is_empty() { Err(None) } else { crate::apikey::get(&app.data).await };
+    let proposal = match key {
+        Ok(key) => {
             let label = agent.label();
             let msg = ai::build_user_message(&ai::Context { task: &task, agent_label: &label, project_name: project.as_ref().map(|p| p.name.as_str()) });
             match ai::propose(&app.upstream, &key, &msg).await {
@@ -1435,7 +1438,11 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
                 }
             }
         }
-        _ => rules_proposal(&task, &agent, project.as_ref()),
+        Err(problem) => {
+            let mut p = rules_proposal(&task, &agent, project.as_ref());
+            p.ai_error = problem.map(|_| crate::apikey::UNREADABLE.to_string());
+            p
+        }
     };
     let sev = if proposal.removed.is_empty() { Severity::Info } else { Severity::Low };
     app.record(Draft::new("setup", "setup.proposed", "daemon").resource(clean(&task, 200)).severity(sev).details(proposal_details(&proposal, &task, usage.as_ref())));
@@ -2092,10 +2099,11 @@ mod tests {
         assert!(!touches(&s(r"D:\work", Access::Read), "documents", k));
 
         // The review text for a write grant on Documents warns plainly and makes no false claim.
+        let example = if cfg!(windows) { "a PowerShell start-up script" } else { "a script or a document with macros" };
         let docs = [Shared { label: "Documents", access: Access::Write, known: Some("documents"), path: None }];
         let r = review(&docs, &[], NetMode::Ask, false, true);
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains("PowerShell"), "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains(example), "{:?}", r.warnings);
         assert!(r.summary.starts_with("The agent can change files in “Documents”"), "{}", r.summary);
         assert!(!r.never.iter().any(|n| n.what.contains("Documents")));
         assert!(!r.never.iter().any(|n| n.why.contains("how your PC or your apps work")));
@@ -2106,7 +2114,7 @@ mod tests {
 
         // Applying refuses such a grant, and says why in plain words.
         let why = risky_refusal(&docs[0]).expect("write to Documents is refused");
-        assert!(why.contains("Read only") && why.contains("PowerShell") && why.contains("folder inside Documents"), "{why}");
+        assert!(why.contains("Read only") && why.contains(example) && why.contains("folder inside Documents"), "{why}");
         assert!(risky_refusal(&desk[0]).unwrap().contains("shortcut"));
         assert!(risky_refusal(&read[0]).is_none());
         // the sentence about other websites follows the network mode

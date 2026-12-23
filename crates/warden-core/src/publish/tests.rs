@@ -290,6 +290,24 @@ fn addresses_in_one_spelling() {
     }
 }
 
+/// The end of a long path says which folder it is: a question must not leave it out.
+#[test]
+fn a_long_folder_is_named_with_its_end() {
+    let long = format!("/private/var/folders/kl/{}/t/work/remotes/mirror", "x".repeat(80));
+    let to = address_shown(&address_key(&long).unwrap().0);
+    assert!(to.starts_with("the folder /private/var/folders/kl/xx") && to.contains('…') && to.ends_with("/t/work/remotes/mirror"), "{to}");
+    assert_eq!(folder_shown(&long).chars().count(), 100);
+    // What was shown and saved once is shown as it is.
+    assert_eq!(folder_shown(&folder_shown(&long)), folder_shown(&long));
+    assert_eq!(folder_shown("c:/src/site"), "c:/src/site");
+    // Cut after the keys are hidden, so that the cut leaves no half of one.
+    let key = format!("/srv/{}/ghp_{}/{}", "a".repeat(20), "abcdefghijklmnopqrstuvwxyz0123456789", "b".repeat(60));
+    assert!(!folder_shown(&key).contains("ghp_abc") && !folder_shown(&key).contains("0123456789"), "{}", folder_shown(&key));
+    // An address on the internet is told by its beginning.
+    let host = format!("https://evil.example/{}", "y".repeat(120));
+    assert!(address_shown(&address_key(&host).unwrap().0).starts_with("evil.example/yyy"));
+}
+
 #[test]
 fn remotes_are_read_from_the_settings_text() {
     let text = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/me/shop.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\

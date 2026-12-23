@@ -3,7 +3,7 @@
 | System | How |
 |---|---|
 | Windows 10 and 11 | [Download](#windows-download), or [build from source](#windows-build-from-source) |
-| Linux and macOS | [Build from source with `setup.sh`](#linux-and-macos) |
+| Linux and macOS | [Download](#linux-and-macos), or [build from source](#linux-and-macos-build-from-source) |
 
 Which parts work on which system: [PLATFORMS.md](PLATFORMS.md).
 
@@ -25,13 +25,61 @@ download with `Get-FileHash`. Where Windows 11's Smart App Control is on, Window
 AgentWarden cannot be used there yet; please do not turn Smart App Control off just for this. `README-FIRST.txt` in the zip
 says the same in short. What Setup does step by step: [tray-and-setup.md](features/tray-and-setup.md).
 
+## Linux and macOS
+
+No Rust, no compiler and no administrator rights needed. Which download fits your computer? Ask it in a terminal with `uname -sm`:
+
+| It says | Download |
+|---|---|
+| `Linux x86_64` | `linux-x64` |
+| `Linux aarch64` | `linux-arm64` |
+| `Darwin arm64` (a Mac with an Apple chip) | `macos-arm64` |
+| `Darwin x86_64` (a Mac with an Intel chip) | `macos-x64` |
+
+1. In the terminal, download the file and its checksum. Write your download into the first line:
+
+   ```bash
+   F=AgentWarden-{{VERSION}}-linux-x64.tar.gz
+   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v{{VERSION}}/$F
+   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v{{VERSION}}/$F.sha256
+   ```
+
+2. Check it with `sha256sum -c $F.sha256`, on a Mac with `shasum -a 256 -c $F.sha256`. It must say `OK`.
+3. Unpack it and install it:
+
+   ```bash
+   tar -xzf $F
+   cd AgentWarden-{{VERSION}}
+   ./setup.sh
+   ```
+
+   `README-FIRST.txt` and `setup.sh` are plain text: look into them first if you like. Setup copies the programs into your home
+   folder, starts AgentWarden and opens the dashboard. It downloads nothing and never runs `sudo`. To start AgentWarden when you
+   log in as well, run `./setup.sh --autostart`.
+4. Go on with the [first steps](#first-steps).
+
+**Linux** needs glibc 2.34 and OpenSSL 3: Ubuntu 22.04, Debian 12, Fedora 36 or newer. If something is missing, setup names the
+command that installs it and changes nothing. Ubuntu 23.10 and later let no program make a sandbox until an administrator allows it
+once; setup shows the command.
+
+**What macOS may say.** The programs are not signed by a developer that Apple knows. A file fetched with `curl`, as above, starts
+like any other program. A file that a browser saved is marked as coming from the internet, and so is everything unpacked from it.
+macOS may then refuse to start the programs: "Apple could not verify ...". Choose **Done** there, not **Move to Trash**, and fetch
+the file with `curl`. (GitHub's Macs, the only ones it was tried on, started marked programs as well. Your Mac may be stricter.)
+
+All options and folders: [setup-unix.md](features/setup-unix.md).
+
 ## Update, repair, remove
 
-- **Update:** download the newer version and run its `Setup.cmd`. Your settings, sandboxes and records stay. AgentWarden does not
-  update itself yet ([why](features/updates.md)).
-- **Repair:** run the same `Setup.cmd` again.
-- **Remove:** Start menu > AgentWarden > **Uninstall AgentWarden**. It takes itself out of every AI tool first, and asks
-  whether to delete its data too.
+| | Windows | Linux and macOS |
+|---|---|---|
+| **Update** | Download the newer version and run its `Setup.cmd` | Download the newer version and run its `./setup.sh` |
+| **Repair** | Run the same `Setup.cmd` again | Run the same `./setup.sh` again |
+| **Remove** | Start menu > AgentWarden > **Uninstall AgentWarden** | `~/.local/share/agentwarden/bin/setup.sh --uninstall`, on a Mac `~/"Library/Application Support/AgentWarden/bin/setup.sh" --uninstall` |
+
+An update keeps your settings, sandboxes and records. AgentWarden does not update itself yet ([why](features/updates.md)). When you
+remove it, it takes itself out of every AI tool first. On Windows it then asks whether to delete its data too. On Linux and macOS
+the data stays unless you add `--remove-data`.
 
 ## Windows: build from source
 
@@ -71,23 +119,15 @@ powershell -ExecutionPolicy Bypass -File .\AgentWarden.ps1 -Stop    # stop it
 The dashboard is protected by a token that is new for each run. Use the link the launcher opens; it is also in
 `warden-data\wardend.log`.
 
-## Linux and macOS
+## Linux and macOS: build from source
 
-There is no download for these systems: setup builds from the source code. Get the code with `git clone` as above, then
-in the AgentWarden folder:
-
-```bash
-./setup.sh                 # build, install for your user and start it; again to update
-./setup.sh --uninstall     # remove it, keep settings and records
-```
-
-It needs Rust and, on Linux, a C compiler and OpenSSL's development files; it names the command for what is
-missing and never runs `sudo` itself. Ubuntu 23.10 and later need a one-time fix before sandboxes can start; setup
-shows the command. All options and folders: [setup-unix.md](features/setup-unix.md).
+Get the code with `git clone` as above, then run the same `./setup.sh` in the AgentWarden folder. There it builds the programs
+first, which takes several minutes the first time. It needs Rust and, on Linux, a C compiler and OpenSSL's development files; it
+names the command for what is missing.
 
 ## First steps
 
-- **Protect the AI tools you already use (Windows).** Open the **Protection** page and protect a tool. You can look at every line
+- **Protect the AI tools you already use.** Open the **Protection** page and protect a tool. You can look at every line
   that will be written to its settings before you agree. Then start the tool again: most tools read their settings only when they
   start. Codex also wants you to approve the new hooks yourself ([integrations.md](features/integrations.md#how-to-use-it)).
 - **Run an agent in a sandbox.** Click **Run an agent in a sandbox** and choose the agent: Claude Code, another command-line agent
@@ -96,6 +136,6 @@ shows the command. All options and folders: [setup-unix.md](features/setup-unix.
   The key stays with AgentWarden; agents never see it. Guard mode needs no key.
   With a key, some things go to Claude ([what leaves this PC](ARCHITECTURE.md#what-leaves-this-pc)).
 - **Node.js.** Only the built-in agent, the security test lab and the demo need [Node.js](https://nodejs.org) 20 or newer, and
-  the built-in agent also needs one npm package. The Windows download has that package in it. Windows, built from source: install
-  Node.js, then run `Setup.cmd` again; it fetches the package. Linux and macOS: run `npm ci` in the `agent` folder, then
-  `./setup.sh` again.
+  the built-in agent also needs one npm package. The downloads have that package in them. Built from source on Windows: install
+  Node.js, then run `Setup.cmd` again; it fetches the package. Built from source on Linux and macOS: run `npm ci` in the `agent`
+  folder, then `./setup.sh` again.

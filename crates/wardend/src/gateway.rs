@@ -1097,10 +1097,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
     // Looked up now but only required right before forwarding, so a request is still
     // checked and redacted (and that is recorded) when no key is configured.
-    let api_key_opt = warden_secrets::load_api_key(&app.data);
-    let no_key = |block: &dyn Fn(String, Severity)| {
-        block("no provider API key configured".into(), Severity::Low);
-        err(StatusCode::SERVICE_UNAVAILABLE, "api_error", "no Anthropic API key configured in AgentWarden settings")
+    let api_key = crate::apikey::get(&app.data).await;
+    let no_key = |block: &dyn Fn(String, Severity), problem: Option<&str>| {
+        block(problem.map_or("no provider API key configured", |_| crate::apikey::UNREADABLE).into(), Severity::Low);
+        err(StatusCode::SERVICE_UNAVAILABLE, "api_error", problem.unwrap_or("no Anthropic API key configured in AgentWarden settings"))
     };
     let version = hdr("anthropic-version").unwrap_or_else(|| "2023-06-01".into());
     // The header may be sent more than once; the provider reads all of them, so we do too.
@@ -1181,7 +1181,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 }
             }
             // Never let the real key travel in a prompt either.
-            if let Some(k) = api_key_opt.as_deref() {
+            if let Ok(k) = api_key.as_deref() {
                 let s = v.to_string();
                 if s.contains(k) {
                     v = serde_json::from_str(&s.replace(k, "[REDACTED:provider_key]")).unwrap_or(v);
@@ -1196,8 +1196,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                     .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
             }
         }
-        if api_key_opt.is_none() {
-            return no_key(&block);
+        if let Err(problem) = &api_key {
+            return no_key(&block, *problem);
         }
         let n_msgs = v.get("messages").and_then(|m| m.as_array()).map(|a| a.len()).unwrap_or(0);
         let tool_list = v.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
@@ -1268,8 +1268,9 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
 
     // --- forward
-    let Some(api_key) = api_key_opt else {
-        return no_key(&block);
+    let api_key = match api_key {
+        Ok(k) => k,
+        Err(problem) => return no_key(&block, problem),
     };
     let mut rb = app.http.request(method.clone(), url).header("x-api-key", api_key).header("anthropic-version", version).header("content-type", "application/json");
     if let Some(b) = &beta {
