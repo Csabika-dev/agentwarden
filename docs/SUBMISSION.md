@@ -16,9 +16,9 @@ The dates are those of the commits. Each link goes to a page that also lists the
 
 - [Guard mode](features/guard.md): a protected tool asks AgentWarden before each step. AgentWarden allows it, asks you or blocks it, saves
   copies of files for Undo, and looks for hidden instructions in what the tool reads. (Dec 20)
-- [Connections to seven tools](features/integrations.md): Claude Code, tried with the real program; Codex, GitHub Copilot, Gemini CLI,
-  Cursor, Antigravity and Grok Build from their documentation. <!-- REAL-TOOLS --> With a [safety skill](features/safety-skill.md), a
-  short text of careful habits for the AI. (Dec 20)
+- [Connections to seven tools](features/integrations.md): Claude Code, tried with the real program, and Codex, GitHub Copilot, Gemini
+  CLI, Cursor, Antigravity and Grok Build, built from their documentation. With a [safety skill](features/safety-skill.md), a short
+  text of careful habits for the AI. (Dec 20)
 - [Protection page](features/protection-page.md): one light, one sentence, what needs a decision, each session with Undo. (Dec 20 and 21)
 - [Automatic permissions](features/auto-permissions.md): your request decides which kinds of steps the task needs; a step outside
   that plan asks first. (Dec 21)

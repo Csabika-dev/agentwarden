@@ -15,6 +15,9 @@ Your AI coding tool can delete your files, read your keys and obey a sentence hi
 - **Undo** for files a tool changed or deleted, and a warning when it read hidden instructions (a prompt injection).
 - **One button** that pauses every sandbox and lets protected tools only read, and a record in sentences you can read.
 
+It is made for people who let AI tools work on their own computer: developers, students, small teams. It runs on your PC, and
+its dashboard opens only there.
+
 ## Two levels of protection
 
 | | Guard mode | Sandbox |
@@ -68,6 +71,10 @@ The second opinion, measured on one PC with one model (gemma4:12b), each action 
 
 Claude's part was never tried with a real API key, only with [stand-ins](docs/TESTING.md#tested-with-a-stand-in).
 
+**What leaves your PC:** no usage data, and there is no account. What Guard mode and the local AI see stays on your PC. Only
+with your API key does Claude get something: the requests and steps of an agent in a sandbox, and the task you describe for it
+([details](docs/ARCHITECTURE.md#what-leaves-this-pc)).
+
 ## Measured
 
 AgentWarden's own Guard mode check, version {{VERSION}}, Developer level: of {{CHECK_TOTAL}} pretend attacks,
@@ -113,7 +120,7 @@ powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Port 7879
 
 ## What the event added
 
-- **[Guard mode](docs/features/guard.md)** for Claude Code, and for [six more AI tools](docs/features/integrations.md) from their documentation. <!-- REAL-TOOLS -->
+- **[Guard mode](docs/features/guard.md)** for Claude Code and, less completely, for [six more AI tools](docs/features/integrations.md).
 - **[Protection page](docs/features/protection-page.md):** one light, what waits for you, every session with Undo.
 - **Fewer accidents:** [deletes](docs/features/deletes.md) are counted and saved first; a question before a
   [push to a new address](docs/features/publish-guard.md), a change to a [file that runs later](docs/features/runs-later.md) or a
@@ -150,7 +157,7 @@ the real Claude Code and a stand-in for its AI model. One command runs them, by 
 ## Known limitations
 
 1. **Guard mode is cooperation, not a wall.** The tool asks because its settings say so. Scripts it starts are not checked,
-   and while AgentWarden is off nothing is.
+   and by default nothing is while AgentWarden is off.
 2. **Only Claude Code was tried for real** in Guard mode. The other connections may be wrong in details. <!-- REAL-TOOLS -->
 3. **Patterns have gaps.** Hidden instructions and disguised commands in a new wording can slip through.
 4. **Not everything is visible.** Single file reads in a sandbox are not logged, and the contents of HTTPS traffic are not looked at.

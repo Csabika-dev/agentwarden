@@ -9,8 +9,9 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   trust, use a sandbox.
 - **While AgentWarden is not running, tools go on unchecked.** For Claude Code you can choose to have risky steps blocked then; for
   the other tools you cannot.
-- **Only Claude Code was tried with the real program.** The other tools' connections come from their documentation and may be wrong
-  in details ([integrations.md](features/integrations.md#limits-honest)). <!-- REAL-TOOLS -->
+- **Not every AI tool was tried with the real program** ([which ones were](TESTING.md#tested-with-a-stand-in)). The connections of the
+  others come from their documentation and may be wrong in details. What each tool leaves open is in
+  [integrations.md](features/integrations.md#limits-honest).
 - **It goes by patterns.** Hidden instructions, disguised commands and keys in a form it does not know can slip through. It also asks
   about some harmless steps.
 - **Copies for Undo are a convenience, not a backup.** They cover what a command or an edit names, up to a limit in size and number,

@@ -94,6 +94,7 @@ shows the command. All options and folders: [setup-unix.md](features/setup-unix.
   or the built-in one. Describe the task, and tick the folders and websites it may use.
 - **Your AI key.** Claude Code in a sandbox and the built-in agent need an Anthropic API key (**Settings > Anthropic API key**).
   The key stays with AgentWarden; agents never see it. Guard mode needs no key.
+  With a key, some things go to Claude ([what leaves this PC](ARCHITECTURE.md#what-leaves-this-pc)).
 - **Node.js.** Only the built-in agent, the security test lab and the demo need [Node.js](https://nodejs.org) 20 or newer, and
   the built-in agent also needs one npm package. The Windows download has that package in it. Windows, built from source: install
   Node.js, then run `Setup.cmd` again; it fetches the package. Linux and macOS: run `npm ci` in the `agent` folder, then

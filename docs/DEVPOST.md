@@ -53,7 +53,7 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 <!-- /POLISH-ROUND -->
 
 ### The starting point (built December 11 to 13, before the event)
-AgentWarden ran an agent in a real Windows sandbox, without network and without your files, except what you chose. A gateway kept your AI key, set a spending limit and removed the secrets it recognised. A record in plain sentences showed what the agent did, except single file reads, and a separate analyst paused it on an alert. Also there: Claude Code in a sandbox, a sandbox for each tool server (MCP) and Undo for the agent's folders. A setup turned a task into permissions, and a test ran up to 17 imitation attacks.
+AgentWarden ran an agent in a real Windows sandbox, without network and without your files, except what you chose. A gateway kept your AI key, set a spending limit and removed the secrets it recognised. A record in plain sentences showed what the agent did, except single file reads, and a separate program paused it on an alert. Also there: Claude Code in a sandbox, a sandbox for each tool server (MCP) and Undo for the agent's folders. A setup turned a task into permissions, and a test ran up to 17 imitation attacks.
 
 ### Where AI is used
 Fixed rules decide, not an AI. A model fills in a fixed form that has no word for "allow", so it can only add caution. One exception: Claude, which explains a sandbox's alerts, may lower a low or medium alert by one level. Such alerts never pause an agent.
