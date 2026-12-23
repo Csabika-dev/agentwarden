@@ -158,8 +158,8 @@ the real Claude Code and a stand-in for its AI model. One command runs them, by 
 
 1. **Guard mode is cooperation, not a wall.** The tool asks because its settings say so. Scripts it starts are not checked,
    and by default nothing is while AgentWarden is off.
-2. **Only Claude Code, GitHub Copilot CLI and Gemini CLI were tried for real** in Guard mode. The connections to Codex, Cursor,
-   Antigravity and Grok Build may be wrong in details. <!-- REAL-TOOLS -->
+2. **Cursor, Antigravity and Grok Build were never tried for real** in Guard mode, so details there may be wrong. Codex, GitHub Copilot
+   and Gemini CLI were tried in the terminal; each leaves [gaps of its own](docs/features/integrations.md#limits-honest). <!-- REAL-TOOLS -->
 3. **Patterns have gaps.** Hidden instructions and disguised commands in a new wording can slip through.
 4. **Not everything is visible.** Single file reads in a sandbox are not logged, and the contents of HTTPS traffic are not looked at.
 5. **Linux and macOS:** only tested on GitHub's machines, never with a real AI agent.
