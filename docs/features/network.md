@@ -296,7 +296,7 @@ What an ordinary user **cannot** see, and so this page cannot show:
   connection due for its record again, never silent.
 - A look that hangs inside Windows cannot be interrupted. The page then says "not watching" with the
   age of the last look; AgentWarden has to be restarted.
-- Not built this round (cut by the brief): byte counts, site names from the DNS cache, analyzer
+- Not built: byte counts, site names from the DNS cache, analyzer
   rules for network behaviour, stopping a program from this page, a block list for Guard mode,
   trusted address ranges.
 - The Connections page was checked by a script in headless Edge (`tests/ui-pages-check.mjs`: script errors,

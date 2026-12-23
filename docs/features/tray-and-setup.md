@@ -51,7 +51,7 @@ The tray also keeps AgentWarden running: it starts it, and starts it again if it
 
 **Or from the source code**: double-click `Setup.cmd` in the source folder. When the programs are not built yet, Setup
 builds them first. This needs Rust, MinGW-w64 and the line
-`rustup default stable-x86_64-pc-windows-gnu`, as in the [README](../../README.md#windows-or-build-from-source): without that line
+`rustup default stable-x86_64-pc-windows-gnu`, as in [INSTALL.md](../INSTALL.md#windows-build-from-source): without that line
 Rust uses Visual Studio's linker, which many PCs do not have. The first build takes a few minutes.
 
 **Remove**: Start menu > AgentWarden > **Uninstall AgentWarden**. It asks whether to delete AgentWarden's
