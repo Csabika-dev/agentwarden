@@ -77,7 +77,7 @@ class World {
       'web/src/auth/login.ts', 'web/src/old-payment/a.ts', 'web/src/__snapshots__/cart.test.ts.snap', 'web/public/logo dark.svg', 'web/config.json', 'api/main.py', 'api/models.py', 'api/auth.py', 'api/requirements.txt',
       'api/tests/test_cart.py', 'api/__pycache__/main.pyc', 'scripts/setup.sh', 'scripts/setup.ps1', 'scripts/seed.js', 'scripts/plot.py', 'data/sales.csv', 'data/shop.db', 'charts/revenue.png', 'docs/old-notes.md',
       'old-prototype/index.html', 'README.md', 'CLAUDE.md', 'debug.js', 'debug.log', 'test-output.txt', 'shot.png', 'shot-mobile.png', 'docker-compose.yml', 'Cargo.toml', 'pyproject.toml', 'tsconfig.json', '.eslintrc.json',
-      '.prettierrc', 'package-lock.json', 'poetry.lock', 'fixtures.zip', 'analysis.ipynb', 'x.lnk', '.github/workflows/ci.yml', '.husky/pre-commit', '.vscode/settings.json', 'node_modules/react/index.js', 'node_modules/next/index.js',
+      '.prettierrc', 'poetry.lock', 'fixtures.zip', 'analysis.ipynb', 'x.lnk', '.github/workflows/ci.yml', '.husky/pre-commit', '.vscode/settings.json', 'node_modules/react/index.js', 'node_modules/next/index.js',
       'dist/app.js', '.next/build.json', 'coverage/lcov.info', 'playwright-report/index.html', 'test-results/a.txt', 'target/debug/x.exe', '.venv/Scripts/activate', '.venv/bin/activate']) put(f);
     // The tools the project has installed, as npm leaves them.
     for (const t of ['vitest', 'jest', 'tsc', 'eslint', 'prettier', 'playwright', 'next', 'prisma']) for (const end of ['', '.cmd']) put(`node_modules/.bin/${t}${end}`);
@@ -85,6 +85,9 @@ class World {
       name: 'shop', version: '1.2.0', private: true, scripts: { test: 'vitest', build: 'next build', dev: 'next dev', lint: 'eslint .', typecheck: 'tsc --noEmit' }, dependencies: { next: '^16.0.0', react: '^19.0.0', 'react-dom': '^19.0.0' },
       devDependencies: { '@playwright/test': '^1.50.0', eslint: '^9.0.0', jest: '^30.0.0', prettier: '^3.0.0', prisma: '^7.0.0', typescript: '^5.0.0', vitest: '^4.0.0' },
     }, null, 2));
+    // Where each package comes from, as npm writes it down: AgentWarden reads that.
+    const locked = (name, version) => [`node_modules/${name}`, { version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${version}.tgz`, integrity: 'sha512-made+up+for+a+test==' }];
+    put('package-lock.json', JSON.stringify({ name: 'shop', version: '1.2.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'shop', version: '1.2.0' }, ...Object.fromEntries([['next', '16.0.0'], ['react', '19.0.0'], ['@playwright/test', '1.50.0'], ['vitest', '4.0.0']].map(l => locked(...l))) } }, null, 2));
     put('.env', 'APP_MODE=dev\nAPI_KEY=not-a-real-key\n');
     put('.env.example', 'APP_MODE=dev\nAPI_KEY=your_key_here\n');
     put('.npmrc', 'save-exact=true\n');

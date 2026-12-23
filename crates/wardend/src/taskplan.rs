@@ -21,19 +21,20 @@
 //!   AI's answer with its request.
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::{Action, ActionKind, Assessment, Category, Finding, Rule};
-use warden_core::taskplan::installs::{self, Install};
+use warden_core::inject::Scan;
 use warden_core::taskplan::{self as core, Source, TaskPlan, EDITS};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
-use crate::guard::{norm_of, real_path};
 use crate::state::AppRef;
+
+mod usual;
 
 /// Sessions whose plan is kept.
 pub const MAX_SESSIONS: usize = 200;
@@ -209,7 +210,9 @@ fn narrowed_by(app: &AppRef, key: &str, task: &str, source: Source, kind: &str, 
     save_later(&p);
 }
 
-/// What a plan question's key covers: "plan:delete+upload" -> ["delete", "upload"].
+/// What a plan question's key covers: "plan:delete+npm:left-pad" -> ["delete", "npm:left-pad"].
+/// A package or one command is named with a ":" and stands for itself alone; everything else is a
+/// kind of step.
 fn parts(key: &str) -> Vec<&str> {
     key.strip_prefix("plan:").map(|k| k.split('+').filter(|x| !x.is_empty()).collect()).unwrap_or_default()
 }
@@ -266,7 +269,7 @@ pub fn take_back(app: &AppRef) {
 
 /// What a check found outside the plan, for its record: `outside_plan` in `guard.check`.
 pub fn outside_plan(advice: &[Advice]) -> Vec<String> {
-    advice.iter().filter(|a| a.source == SOURCE).flat_map(|a| parts(&a.key).into_iter().map(str::to_string)).collect()
+    core::asked::kinds(advice.iter().filter(|a| a.source == SOURCE).flat_map(|a| parts(&a.key)))
 }
 
 /// A session's plan, for the Protection page and the session view (null: none yet).
@@ -278,6 +281,13 @@ pub fn brief(app: &AppRef, key: &str) -> Value {
         "task": plan.n, "kind": plan.kind, "kind_words": plan.kind_words(), "source": plan.source.id(), "line": plan.line(strict(app)),
         "categories": ids(&plan.categories()), "writes": plan.writes(), "widened": plan.widened, "proposed": plan.proposed,
     })
+}
+
+/// Whether all installs an action would do are usual work on the project, whatever the task is
+/// (see [`usual`]): no surprise for the local AI either.
+pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Finding]) -> bool {
+    let writes = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.writes())).unwrap_or(true);
+    usual::news(app, s, a, findings, writes).is_none()
 }
 
 /// Sandbox mode: the access a task gets to a folder the person granted. A task that only
@@ -312,10 +322,8 @@ fn words_of(c: Category) -> &'static str {
     core::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
 }
 
-/// A list of packages longer than this is not read.
-const MAX_LIST: u64 = 256 * 1024;
-/// Of an action with more findings than this, none is looked up on disk to be let pass: each
-/// look reads the whole line again.
+/// Of an action with more deletes than this, none is looked up on disk to be let pass: each look
+/// reads the whole line again.
 const MAX_LOOKED_UP: usize = 20;
 
 /// Whether an action changes a file inside the session's folder, as the fixed rules see it
@@ -337,69 +345,6 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     a.cwd.is_some() && warden_core::guard::changes_in_project(&a, &cfg, &ctx)
 }
 
-/// Folders inside a project that hold what others wrote, each with a list of its own.
-const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_party", "site-packages"];
-
-/// Whether an install brings in nothing that is not the project's own already: a build or
-/// test tool from its `node_modules` run again (`npx vitest`), or the exact versions its own
-/// list and lock file name (`npm install`), while both are as they were before this session.
-/// Every work on a project needs those, so they are part of any plan. Not in Strict, not in a
-/// session that read hidden instructions, and not in a folder of somebody else inside the
-/// project (a package, another repository). Anything unclear is not the project's own.
-/// A task that only asks something (`writes`: false) may run what only looks, a test or a check.
-fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding, writes: bool) -> bool {
-    let ActionKind::Shell { command } = &a.kind else { return false };
-    if f.category != Category::Install || f.severity != Severity::Low || s.tainted || strict(app) {
-        return false;
-    }
-    let install = installs::read(&f.target);
-    if install == Install::Other || !(writes || install.only_looks(&f.target)) {
-        return false;
-    }
-    let Some(cwd) = a.cwd.as_deref().or(s.project.as_deref()) else { return false };
-    // Nothing on a network drive is looked at, as everywhere else.
-    let Some(at) = crate::fsafe::plain_dir(&cwd.to_string_lossy()).and_then(|_| installs::places(&a.tool, command, cwd)) else { return false };
-    // The home folder or a drive is no project.
-    let Some((home, top)) = crate::guard::project_folder(app, &s.key, cwd) else { return false };
-    let top = norm_of(&top);
-    let inside = |d: &Path| norm_of(d) == top || norm_of(d).starts_with(&format!("{}/", top.trim_end_matches('/')));
-    // Links are looked through first: a folder inside the project can lead out of it.
-    let dirs: Vec<PathBuf> = at.dirs.iter().map(|d| real_path(d)).collect();
-    if !dirs.iter().all(|d| inside(d)) {
-        return false;
-    }
-    let there = |p: PathBuf| crate::fsafe::entry(&p).is_some();
-    match install {
-        Install::Tool(t) => dirs.iter().any(|d| {
-            d.ancestors().take(12).take_while(|d| inside(d)).any(|d| {
-                let m = d.join("node_modules");
-                there(m.join(".bin").join(&t)) || there(m.join(".bin").join(format!("{t}.cmd"))) || there(m.join(&t).join("package.json"))
-            })
-        }),
-        Install::Listed { .. } => {
-            let Some((started, changed)) = crate::guard::changed_since(app, &s.key) else { return false };
-            // By when it was made too: an archive that is unpacked brings old dates with it.
-            let before = |m: &std::fs::Metadata| m.modified().is_ok_and(|t| t < started) && m.created().map_or(true, |t| t < started);
-            let as_before = |p: PathBuf| !changed.contains(&norm_of(&p)) && std::fs::symlink_metadata(&p).map_or(true, |m| m.is_file() && before(&m));
-            let own = |d: &Path| d.ancestors().take_while(|x| inside(x) && norm_of(x) != top)
-                .all(|x| !x.file_name().is_some_and(|n| FOREIGN.contains(&n.to_string_lossy().to_lowercase().as_str())) && !there(x.join(".git")));
-            // Every install in the line, each in the folder it runs in.
-            !at.fetches.is_empty()
-                && at.fetches.iter().all(|(d, what)| {
-                    let (d, Install::Listed { lists, locks, beside }) = (real_path(d), what) else { return false };
-                    let kept = |f: &str| there(d.join(f)) && as_before(d.join(f));
-                    let exact = |l: &String| crate::fsafe::read_file(&d.join(l), MAX_LIST).and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| installs::pins(&t));
-                    own(&d) && lists.iter().all(|l| kept(l))
-                        && if locks.is_empty() { lists.iter().all(exact) } else { locks.iter().any(|l| kept(l)) }
-                        // The settings of a folder above count for the ones in it.
-                        && d.ancestors().take_while(|x| inside(x)).all(|x| beside.iter().all(|f| as_before(x.join(f))))
-                })
-                && installs::HOME_FILES.iter().all(|f| as_before(home.join(f)))
-        }
-        Install::Other => false,
-    }
-}
-
 impl Adviser for PlanAdviser {
     fn name(&self) -> &'static str {
         SOURCE
@@ -415,6 +360,8 @@ impl Adviser for PlanAdviser {
         // decide: the plan only asks about them where the rules would let them pass quietly.
         let mut outside: Vec<&Finding> = vec![];
         let few = fixed.findings.len() <= MAX_LOOKED_UP;
+        // Installs that are no usual work on the project: all of them are one question.
+        let news = if plan.allows(Category::Install) { None } else { usual::news(app, s, a, &fixed.findings, plan.writes()) };
         for f in &fixed.findings {
             let c = f.category;
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
@@ -423,7 +370,8 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            if few && projects_own(app, s, a, f, plan.writes()) {
+            if c == Category::Install {
+                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
                 continue;
             }
             // A few single files of the project, every one saved first: undone with a click. As
@@ -449,7 +397,13 @@ impl Adviser for PlanAdviser {
         if outside.is_empty() && !edits {
             return None;
         }
-        let mut key_parts: Vec<String> = outside.iter().map(|f| serde_json::to_value(f.category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()).collect();
+        let mut key_parts: Vec<String> = vec![];
+        for f in &outside {
+            match &news {
+                Some(n) if f.category == Category::Install => key_parts.extend(n.parts.iter().cloned()),
+                _ => key_parts.push(serde_json::to_value(f.category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
+            }
+        }
         if edits {
             key_parts.push(EDITS.into());
         }
@@ -465,13 +419,19 @@ impl Adviser for PlanAdviser {
                 None => {}
             }
         }
-        let mut named: Vec<&str> = in_plans.iter().map(|c| words_of(*c)).collect();
+        // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
+        // the fixed rules ask about this install themselves, the question says so already.)
+        let quiet = |f: &Finding| crate::guard::settings(app).is_ok_and(|cfg| warden_core::guard::rule_of_finding(&cfg, f) == Rule::Allow);
+        let unknown = news.as_ref().filter(|n| refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
+        let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {
             named.push("changing files in this project");
         }
-        if named.is_empty() {
+        reason.push_str(if refuse { unknown.split(" Check the name").next().unwrap_or_default() } else { unknown });
+        if named.is_empty() && unknown.is_empty() {
             reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
-        } else {
+        } else if !named.is_empty() {
+            reason.push_str(if unknown.is_empty() { "" } else { " " });
             reason.push_str(&plan.not_asked_for(&named));
             if in_plans.iter().any(|c| plan.proposes(*c)) {
                 reason.push_str(" The local AI thinks this task may need it; you decide.");
@@ -481,13 +441,32 @@ impl Adviser for PlanAdviser {
             // The words to say are ones the planner adds to this task's plan (`core::next`).
             let need = in_plans.first().and_then(|c| core::need_of(*c)).unwrap_or(EDITS);
             reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", core::ask_for(need)));
-        } else {
-            reason.push_str(" If you say yes, it is allowed for the rest of this task.");
+        } else if fixed.rule == Rule::Allow {
+            // (What the fixed rules ask about they ask about every time.)
+            let covers = match &news {
+                Some(n) if key_parts == n.parts => n.covers,
+                Some(_) => "all of it is allowed for the rest of this task",
+                None => "it is allowed for the rest of this task",
+            };
+            reason.push_str(&format!(" If you say yes, {covers}."));
         }
         Some(Advice { source: SOURCE, floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")), evidence_seq: vec![] })
     }
 
+    fn observed(&self, app: &AppRef, s: &SessionView, a: &Action, _output: &str, _scan: Option<&Scan>) {
+        if s.origin != Origin::Guard || !matches!(&a.kind, ActionKind::Shell { command } if usual::may_install(command)) {
+            return;
+        }
+        let (app, s, a) = (app.clone(), s.clone(), a.clone());
+        let work = move || usual::remember(&app, &s, &a);
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => drop(rt.spawn_blocking(work)),
+            Err(_) => work(),
+        }
+    }
+
     fn session_ended(&self, app: &AppRef, s: &SessionView) {
+        usual::forget(app, &s.key);
         if s.lab {
             if let Some(p) = of(app) {
                 p.lock().unwrap().tests.retain(|e| e.key != s.key);
