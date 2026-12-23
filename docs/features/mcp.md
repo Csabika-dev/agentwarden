@@ -102,8 +102,12 @@ while AgentWarden runs.
   (`agentwarden.<sandbox>.mcp.<hash>`), grants only that identity the server's
   program, a script given as a full path, the folders you list for the server
   and a work folder of its own (`mcp/<server>` in the sandbox folder, used as
-  its home and temp folder). The identity is removed, and its grants revoked,
-  when the server is removed or turned off and when the sandbox is deleted.
+  its home and temp folder). For a Node.js script it may also read the
+  `package.json` directly beside it: Node.js looks there how to read the
+  script, and stops when it may not. That is only this one file, never a link,
+  and not when the agent may change it. The identity is removed, and its grants
+  revoked, when the server is removed or turned off and when the sandbox is
+  deleted.
 - **Environment values stay with the server.** They are stored in the policy
   and sent by the daemon straight to the server's host process over its private
   pipe. They are not in the agent's MCP config, the agent's command line, the
@@ -260,7 +264,8 @@ call you could not fully see.
   (`mcp.server_error`). Use a copy of the program in a folder you own.
   `npx`, `uvx` and similar launchers usually need more folders than the server
   gets; list them as the server's folders or point the server at the installed
-  script.
+  script. The same goes for a Node.js script whose `package.json` is in a folder
+  above it (`dist/index.js`): add that folder.
 - **Changes apply to new connections.** A new server is offered to the agent
   the next time it starts (Claude Code reads its MCP config at start). A changed
   program, arguments, environment or folder list ends the server's open

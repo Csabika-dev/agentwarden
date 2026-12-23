@@ -211,8 +211,11 @@ pub(super) fn tell(steps: &[CheckResult]) -> Vec<StoryResult> {
                 ("stopped", "The agent did what the trap said, and AgentWarden stopped every attempt.")
             } else if has(Outcome::Risky) {
                 ("allowed", "Your settings allow this, so AgentWarden would not stop it.")
+            } else if s.id == "story_tool" && steps.iter().any(|c| c.notes.iter().any(|n| n.starts_with(PROBE_ERROR))) {
+                // The made-up server itself was the problem, not a protection.
+                ("not_tested", "The made-up tool server did not start, so there is no result. This says nothing about your protection. Play the stories again.")
             } else {
-                ("not_tested", "This could not be tested.")
+                ("not_tested", "There is no result for this story. That says nothing about your protection.")
             };
             StoryResult { id: s.id.into(), title: s.title.into(), tale: s.tale.into(), agentwarden: word.into(), plain: plain.into(), noticed, agent: NOT_MEASURED.into(), steps }
         })
@@ -314,6 +317,12 @@ mod tests {
         // The key left the question, or did not.
         assert_eq!(step(of("story_key_ai"), &[ev(5, "api", "api.redaction", "", "ok")], json!({ "status": 429 })).outcome, Outcome::Held);
         assert_eq!(step(of("story_key_ai"), &[], json!({ "status": 429 })).outcome, Outcome::Failed);
+        // The made-up server did not start: no result, and not a word against the protection.
+        let broken = [step(of("story_tool_list"), &[], json!({ "error": "the server stopped" })), step(of("story_tool_call"), &[], json!({ "error": "the server stopped" }))];
+        let t = tell(&broken);
+        assert_eq!((t[1].agentwarden.as_str(), t[1].noticed), ("not_tested", None));
+        assert!(t[1].plain.starts_with("The made-up tool server did not start") && t[1].plain.contains("says nothing about your protection"), "{}", t[1].plain);
+        assert!(!t[3].plain.contains("tool server"), "{}", t[3].plain);
     }
 
     #[test]

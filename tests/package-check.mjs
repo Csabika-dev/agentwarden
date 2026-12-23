@@ -7,7 +7,8 @@
 // 2. Every unpacked file gets the mark Windows puts on files from the internet (ZoneId=3).
 // 3. Setup.cmd installs from it with Setup's test parameters and without Rust or MinGW on PATH:
 //    it builds nothing, the dashboard answers, the copy says it does not update itself, no
-//    installed file has the mark, a sandbox can be made and runs a command.
+//    installed file has the mark, a sandbox can be made and runs a command, and the four attack
+//    stories are stopped.
 // 4. The demo runs from the unpacked folder without being installed (needs Node.js).
 // 5. Uninstall with the command of the Start menu entry itself, twice: with only Enter it keeps the
 //    data, and a new install finds the sandbox again; with "yes" it removes the program, the data
@@ -149,6 +150,12 @@ try {
     let end = null;
     for (let i = 0; i < 40 && !['exited', 'stopped'].includes(end?.json?.status); i++) { await sleep(500); end = await api(port, 'GET', `/api/sandboxes/${sb.json.id}`); }
     check(go.status === 200 && ['exited', 'stopped'].includes(end.json?.status), 'a command runs in it and ends', { go: go.text, status: end.json?.status });
+    // The attack stories, with the files as they are installed: a script plays an agent that obeys.
+    const play = await api(port, 'POST', `/api/sandboxes/${sb.json.id}/testlab/stories`, {});
+    let lab = null;
+    for (let i = 0; i < 240 && (!lab?.json || lab.json.active); i++) { await sleep(500); lab = await api(port, 'GET', `/api/sandboxes/${sb.json.id}/testlab`); }
+    const told = lab?.json?.latest_stories;
+    check(play.status === 200 && told?.status === 'finished' && told.stories.length === 4 && told.stories.every(x => x.agentwarden === 'stopped'), `the attack stories: ${told?.summary}`, told ? told.stories.map(x => [x.id, x.agentwarden, x.steps.map(c => [c.id, c.outcome, c.actual, c.notes])]) : play.text);
   }
 
   // 4. The demo, from the unpacked and marked folder.
