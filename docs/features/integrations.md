@@ -246,7 +246,7 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
 
 ## Testing
 
-- `cargo test -p wardend integrations::` (82 tests). The dialects are tested with the messages and
+- `cargo test -p wardend integrations::` (94 tests). The dialects are tested with the messages and
   answers from [tool-facts](../tool-facts/): shell, file write, file read, web, MCP; before and after a step;
   allow, refuse and ask; both shapes Copilot sends; a byte order mark for Cursor.
 - `integrations/hooktest.rs` compiles a tiny stand-in program, copies it as `warden-guard.exe` into eleven
@@ -283,6 +283,17 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
   Codex's desktop app and editor extension and Copilot in VS Code were not tried. The formats of Cursor,
   Antigravity and Grok Build come from documentation. They may be wrong in details, and tools change their
   formats.
+- **What stays open in the three that were tried last** (the page has the full list for every tool):
+  - *Codex*: its web search runs on OpenAI's servers and is not checked. What it types into a command that is
+    already running is not checked, and of a command that takes longer than about ten seconds AgentWarden sees
+    only the last part of what it prints. While AgentWarden is not running, Codex goes on unchecked; only a
+    lockdown still holds. A project you trust in Codex can switch the check off in its own `.codex\config.toml`:
+    AgentWarden looks for that in the project's main folder only.
+  - *Copilot*: a repository's own settings can switch all hooks off for work in it. The code of a workflow (an
+    experimental part of Copilot) is read before it is saved, not while it runs.
+  - *Gemini CLI*: no checks in a folder you have not marked as trusted, and none when an editor drives it. A file
+    you name with `@` goes to the AI without a check. If the check fails or is missing, it goes on: it has no
+    setting to stop instead.
 - **PowerShell 7 was not tested.** This PC has Windows PowerShell 5.1 only. With PowerShell 5.1, Cursor's
   wrapper garbles non-ASCII letters in the message before AgentWarden sees it. A file or folder whose
   name has such letters (ü, é, 日本) is then checked under the garbled name, and a rule for it may not match.
