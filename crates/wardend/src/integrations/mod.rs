@@ -675,7 +675,7 @@ fn plan_remove(tool: &dyn Tool, env: &Env, skill: bool) -> Result<Vec<Change>> {
 fn back_up(data: &Path, label: &str, changes: &[Change]) -> Result<()> {
     let root = data.join("integrations").join("backups");
     let dir = root.join(format!("{}-{label}", chrono::Utc::now().format("%Y%m%d-%H%M%S%3f")));
-    std::fs::create_dir_all(&dir)?;
+    crate::state::private_dir(&dir)?; // settings can hold a person's keys
     let mut index = String::new();
     for (n, change) in changes.iter().enumerate() {
         let name = format!("{n}-{}", change.path.file_name().unwrap_or_default().to_string_lossy());
@@ -704,7 +704,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
     // Where the file is a link (into a dotfiles folder, say), the file it leads to is
     // written. Replacing the link would cut the person's own file off from the tool.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    crate::state::write_atomic(&target, text.as_bytes())
+    crate::state::write_atomic_as_it_was(&target, text.as_bytes())
 }
 
 /// Backs the files up, then writes them one after the other, adding each to `done` once

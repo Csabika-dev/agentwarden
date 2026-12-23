@@ -1,6 +1,6 @@
 //! Guard mode: checks the AI tools a person already uses, where they use them.
 //!
-//! Each protected tool runs `warden-guard.exe hook <tool> <event>` before and after its
+//! Each protected tool runs `warden-guard hook <tool> <event>` before and after its
 //! actions (the tool's own "hooks"). That program posts the message to `POST /guard/hook`;
 //! this module turns it into an [`warden_core::guard::Action`], decides, records, backs up
 //! files about to change, scans what was read for prompt injection, and answers in the
@@ -13,6 +13,7 @@
 //! - `backup.rs`: copies of files before they change, and putting them back.
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
+//! - `here.rs`: what the hook program must know as well: names, the home folder.
 //! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
 //! - `api.rs`: the dashboard's routes.
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ mod backup;
 mod claude;
 mod deletes;
 mod dialect;
+mod here;
 mod hook;
 mod lab;
 mod store;
@@ -42,11 +44,13 @@ pub use tests::use_home;
 pub(crate) use backup::norm_of;
 pub(crate) use deletes::few_saved;
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
+pub use here::PROGRAM;
+use here::HOOK_FILE;
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
 /// `WARDEN_HOME`; everything that reads or writes a tool's settings must go through here.
 pub fn home() -> PathBuf {
-    std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("WARDEN_HOME").map(PathBuf::from).or_else(here::home_folder).unwrap_or_default()
 }
 
 /// `%APPDATA%` of [`home`].
@@ -99,22 +103,22 @@ pub fn own_port() -> u16 {
     PORT.load(Ordering::Relaxed)
 }
 
-/// The name of the small file next to warden-guard.exe.
-const HOOK_FILE: &str = "warden-guard.json";
-
 /// Why no AI tool can be protected on this system. None: it can (Windows).
 pub const UNSUPPORTED: Option<&str> = if cfg!(windows) { None } else { Some("Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.") };
 
+/// Said when the hook program is not where it belongs.
+const MISSING: &str = if cfg!(windows) { "warden-guard.exe is missing next to wardend.exe" } else { "warden-guard is missing next to wardend" };
+
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
-/// It sits next to wardend.exe and finds this daemon through a small file next to itself,
+/// It sits next to wardend and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
 /// Each call writes that file again, so it always names this daemon.
 pub fn hook_program() -> anyhow::Result<PathBuf> {
     if let Some(why) = UNSUPPORTED {
         anyhow::bail!(why);
     }
-    let exe = std::env::current_exe()?.with_file_name("warden-guard.exe");
-    anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    let exe = here::own_program()?.with_file_name(PROGRAM);
+    anyhow::ensure!(exe.is_file(), MISSING);
     if let Some(data) = store::started_data() {
         write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))?;
     }
@@ -123,14 +127,17 @@ pub fn hook_program() -> anyhow::Result<PathBuf> {
 
 /// What the hook program needs to find this daemon, and to decide the same way when the
 /// daemon is not running: the data folder (token and settings), the port, this process
-/// (so it need not wait for a daemon that is gone) and the files AgentWarden protects.
+/// (so it need not wait for a daemon that is gone), the person's home folder (a project can
+/// give the tool's programs another one) and the files AgentWarden protects.
 /// One at a time: several parts ask for the program at once, and two writes of the same file
 /// would take each other's temporary file away.
 fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let own: Vec<PathBuf> = own_paths(data);
-    let body = json!({ "data": data, "port": port, "pid": std::process::id(), "own": own });
+    // Names that are not text are compared as `to_string_lossy` writes them, there as here.
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let own: Vec<String> = own_paths(data).iter().map(|p| text(p)).collect();
+    let body = json!({ "data": text(data), "port": port, "pid": std::process::id(), "sees": here::process_view(), "home": text(&home()), "own": own });
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
 }
 
@@ -139,7 +146,7 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
 /// or a person tidying a folder, can take either away while the daemon runs, and then nothing
 /// is checked while everything looks fine. Answers which files were gone. Blocking file work.
 fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static str>> {
-    anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    anyhow::ensure!(exe.is_file(), MISSING);
     // Only what is surely gone or different counts: a file that another program holds at this
     // moment is looked at again in two seconds.
     let gone = |p: &Path, right: &dyn Fn(&str) -> bool| match std::fs::read(p) {
@@ -194,7 +201,7 @@ fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
 /// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
     let mut own = vec![data.to_path_buf()];
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = here::own_program().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         own.push(dir);
     }
     own.extend(crate::integrations::managed_paths());
@@ -290,9 +297,9 @@ pub fn start(app: &AppRef, port: u16) {
             g.tick(&app);
             // What a hook did without an answer (the daemon was busy) is taken in soon.
             hook::take_in_offline_log(&app);
-            if let (None, Ok(exe)) = (UNSUPPORTED, std::env::current_exe()) {
+            if let (None, Ok(exe)) = (UNSUPPORTED, here::own_program()) {
                 let (app, g) = (app.clone(), g.clone());
-                let _ = tokio::task::spawn_blocking(move || keep_reachable(&app, &g, &exe.with_file_name("warden-guard.exe"), port)).await;
+                let _ = tokio::task::spawn_blocking(move || keep_reachable(&app, &g, &exe.with_file_name(PROGRAM), port)).await;
             }
         }
     });
