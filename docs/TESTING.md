@@ -19,8 +19,8 @@ started again.
 GitHub Actions builds everything and runs three kinds of tests.
 
 **The unit tests**, `cargo test --workspace`, run on Windows, Ubuntu 24.04 and macOS ([test.yml](../.github/workflows/test.yml), started
-by [ci.yml](../.github/workflows/ci.yml) for Windows and Ubuntu and by [macos.yml](../.github/workflows/macos.yml) for macOS). With real
-sandboxes on Ubuntu and macOS they prove: a sandboxed shell cannot read outside its folders or write to a read-only one. It has no
+by [ci.yml](../.github/workflows/ci.yml) for Windows and Ubuntu and by [macos.yml](../.github/workflows/macos.yml) for macOS, on a
+Mac with an Apple chip and one with an Intel chip). With real sandboxes on Ubuntu and macOS they prove: a sandboxed shell cannot read outside its folders or write to a read-only one. It has no
 network except AgentWarden's channel. It stops on pause and ends when told to. On Windows they prove that granting and taking back
 real folder permissions works, and that a frozen Job Object stays frozen.
 
