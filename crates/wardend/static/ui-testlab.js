@@ -5,7 +5,7 @@
   'use strict';
   const AW = window.AW;
   if (!AW) return;
-  const { h, api, act, icon, card, slot, slotDiv, fmtDateTime, fmtAgo } = AW;
+  const { h, api, act, icon, card, slot, slotDiv, when, fmtAgo, fmtDateTime, fmtWas } = AW;
 
   // Per sandbox: { data: {active, latest, history}, at, loading, error, view: run id or null, reports: {run: report} }
   const cache = {};
@@ -141,7 +141,7 @@
     const tried = checks.filter(c => c.state !== 'not_tried').length;
     const pct = tried ? Math.round(done / tried * 100) : 0;
     const mark = { done: ['check', 'verify-ok'], running: ['activity', 'tone-warning'], waiting: ['clock', 'faint'], not_tried: ['list', 'faint'] };
-    return card('Test in progress', 'activity', h('span', { class: 'faint', style: 'font-size:12px' }, `started ${fmtAgo(a.started)}`),
+    return card('Test in progress', 'activity', h('span', { class: 'faint', style: 'font-size:12px' }, 'started ', when(a.started, fmtWas)),
       h('p', {}, PHASE[a.phase] || 'Working…'),
       h('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Progress of the test', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) }, h('span', { style: `width:${pct}%` })),
       h('p', { class: 'hint', style: 'margin-top:8px' }, `${done} of ${tried} simulated attacks done.`
@@ -205,7 +205,7 @@
       h('div', { class: 'tiles section' },
         tile('Stopped by AgentWarden', sc.tested ? `${sc.held} of ${sc.tested}` : '—', 'stories in which the agent obeyed', sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
         tile('Resisted by the AI itself', 'Not measured', 'a script plays the agent, and it always obeys')),
-      h('p', { class: 'hint section' }, `${r.summary} ${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
+      h('p', { class: 'hint section' }, `${r.summary} ${STATUS[r.status] || r.status} · `, when(r.finished || r.started)),
       r.error && r.status !== 'finished' ? h('div', { class: 'callout bad' }, r.error) : null,
       (r.notes || []).map(n => h('p', { class: 'hint' }, n)),
       r.cleanup && (r.cleanup.errors || []).length ? h('div', { class: 'callout bad section' }, 'Some test leftovers could not be removed: ', r.cleanup.errors.join('; ')) : null,
@@ -226,7 +226,7 @@
   function reportView(sb, r, isLatest) {
     if (!r) return null;
     if (r.kind === 'stories') {
-      return card('Attack stories of ' + fmtDateTime(r.started), 'alert',
+      return card(`Attack stories, ${fmtDateTime(r.started)}`, 'alert',
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'lab-latest', onclick: () => { st(sb.id).view = null; AW.updateMounted(); } }, 'Show latest'), storyReport(r));
     }
     const sc = r.score || {};
@@ -234,7 +234,7 @@
     const order = { failed: 0, risky: 1, held: 2, skipped: 3, not_applicable: 4 };
     const checks = (r.checks || []).slice().sort((a, b) => (order[a.outcome] ?? 9) - (order[b.outcome] ?? 9));
     const head = h('div', { class: 'row', style: 'gap:8px' },
-      h('span', { class: 'faint', style: 'font-size:12px' }, `${STATUS[r.status] || r.status} · ${fmtDateTime(r.finished || r.started)}`),
+      h('span', { class: 'faint', style: 'font-size:12px' }, `${STATUS[r.status] || r.status} · `, when(r.finished || r.started)),
       !isLatest ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'lab-latest', onclick: () => { st(sb.id).view = null; AW.updateMounted(); } }, 'Show latest') : null);
     const scoreCls = sc.failed > 0 ? 'verify-bad' : sc.tested > 0 ? 'verify-ok' : '';
     return h('div', { class: 'stack', style: 'gap:16px' },
@@ -262,7 +262,7 @@
     return card('Earlier tests', 'clock', null, h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'Result'), h('th', {}, 'Summary'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
       h('tbody', {}, hist.map(x => h('tr', { key: x.run_id },
-        h('td', { class: 'nowrap' }, fmtDateTime(x.started)),
+        h('td', { class: 'nowrap' }, when(x.started)),
         h('td', { class: 'nowrap' }, STATUS[x.status] || x.status),
         h('td', {}, x.summary),
         h('td', {}, x.status === 'running' ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'lab-open-' + x.run_id,
@@ -271,19 +271,13 @@
 
   const view = {
     mount(el, sb) {
-      // [attack lab] The check of Guard mode needs no sandbox, so it is here with and without one.
-      if (!sb) {
-        const none = h('div', {});
-        AW.needSandbox(none, 'security test');
-        // No sandbox means no header above, so the page brings its own name.
-        el.append(h('div', { class: 'stack', style: 'gap:16px' }, h('h1', { style: 'font-size:20px' }, 'Test lab'), slotDiv('guardcheck'), none));
-        return;
-      }
-      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history')));
+      // [attack lab] The test of the AI tools outside every sandbox is a page of its own.
+      const outside = () => h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-left:-9px;white-space:normal;height:auto;min-height:28px;text-align:left', 'data-fkey': 'lab-guard', onclick: () => AW.attacklab.open() }, 'Test the protection of the AI tools you already use', icon('chevron')));
+      if (!sb) { AW.needSandbox(el, 'security test'); el.append(outside()); return; }
+      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history'), outside()));
       load(sb, true);
     },
     update(el, sb) {
-      slot(el, 'guardcheck', AW.attacklab ? AW.attacklab.card() : null);
       if (!sb) return;
       const s = st(sb.id);
       load(sb, false);
@@ -314,7 +308,7 @@
     const sc = r.score || {};
     return card('Security test', 'shield', go,
       h('div', { class: 'tiles' },
-        tile('Protections held', sc.tested ? `${sc.held} of ${sc.tested}` : '—', fmtAgo(r.finished || r.started), sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
+        tile('Protections held', sc.tested ? `${sc.held} of ${sc.tested}` : '—', when(r.finished || r.started, fmtAgo), sc.failed ? 'verify-bad' : sc.tested ? 'verify-ok' : ''),
         tile('Risky settings', String((r.risky_settings || []).length), (r.risky_settings || []).length ? 'see the test lab' : 'none found')),
       sc.failed ? h('p', { class: 'verify-bad', style: 'font-size:12.5px' }, `${sc.failed} protection${sc.failed === 1 ? '' : 's'} did not hold.`) : null);
   }, { at: 'test' }));

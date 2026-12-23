@@ -13,7 +13,8 @@
 //   &nosave=1       settings cannot be saved
 //   &newer=1        four quiet sessions that are newer than those of the state
 //   &offer=1        Claude Code's check is an older one that still does its work, and a newer one is there
-//   &ask=1          a sandbox has a question too, which the light does not count (use with sandboxes=1)
+//   &ask=1          a sandbox has a question too (use with sandboxes=1)
+//   &since=<time>   when the lockdown of the state "lockdown" began
 //   &old=1          leaves out the fields that older services do not send
 //   &late=<file>    this script of the dashboard comes 1.5 seconds late, after the answers of the service
 // GET /mock/changed?n=<files>[&noted=1] gives the newest session that many changed files; with noted=1 the
@@ -384,6 +385,7 @@ function use(name, query) {
   if (opts.get('newer') === '1') M.sessions.unshift(...['api', 'blog', 'docs', 'tools'].map((p, i) => session(`n${i}e2w3e4r5`, 'claude-code', p, 'Tidy the imports', 20, i)));
   if (opts.get('offer') === '1') M.tools.find(t => t.id === 'claude-code').update = "Where Claude Code cannot ask you itself, AgentWarden's question waits 20 seconds for your answer. Update the check, and it waits 2 minutes.";
   if (opts.get('ask') === '1') M.approvals.push({ id: 'ask-net', sandbox_id: 'sb1', kind: 'network', host: 'pypi.org', port: 443, title: 'Connect to pypi.org', detail: '', created: ago(0), expires_in_s: 110 });
+  if (opts.get('since')) M.lock.since = opts.get('since');
   const ai = opts.get('ai');
   if (ai && ai !== 'off') M.cfg.local_ai = { enabled: true, model: 'gemma4:12b' };
   second = ai === 'second' || ai === 'slow' ? 'advise' : 'off';
