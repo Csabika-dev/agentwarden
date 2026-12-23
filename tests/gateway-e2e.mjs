@@ -12,7 +12,10 @@
 //      the record has one line for each key, however often it comes back;
 //   5. what the provider reads from its cache is counted at the model's own price;
 //   6. a budget holds against many long requests at once, also if their text calls itself a picture,
-//      and a PDF counts with the size that the provider names.
+//      and a PDF counts with the size that the provider names;
+//   7. a program that knows only ANTHROPIC_BASE_URL and HTTP_PROXY, as most do, reaches the gateway
+//      and the proxy, and nothing else on this computer (Linux and macOS; Windows refuses the first
+//      two as well until an administrator allows them).
 //
 // Start a TEST service first (never the one on port 7878), pointing at the pretend provider's port:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend --data DIR --port 7893 --agent-dir agent --no-analyzer
@@ -75,16 +78,16 @@ const provider = http.createServer((req, res) => {
 // arrived, what was recorded
 const work = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'aw-gateway-'));
 const made = [];
-async function run(name, model, requests, budget = 50) {
+async function run(name, model, requests, budget = 50, network = undefined) {
   const dir = path.join(work, name);
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(here, 'gateway-agent.js'), path.join(dir, 'gateway-agent.js'));
-  const whole = r => Array.isArray(r) ? r.map(whole) : { headers: r.headers || {}, body: { max_tokens: 100, ...r.body } };
+  const whole = r => Array.isArray(r) ? r.map(whole) : { ...r, headers: r.headers || {}, body: { max_tokens: 100, ...r.body } };
   fs.writeFileSync(path.join(dir, 'requests.json'), JSON.stringify(requests.map(whole)));
   const sb = await api('POST', '/api/sandboxes', {
     name: `gateway test: ${name}`,
     agent: { kind: 'command', command: `"${process.execPath}" --preserve-symlinks --preserve-symlinks-main "${path.join(dir, 'gateway-agent.js')}"`, task: 'send the requests', ...(model ? { model } : {}) },
-    grants: [{ path: dir, access: 'read' }],
+    grants: [{ path: dir, access: 'read' }], network,
     gateway: { enabled: true, allowed_models: [], max_tokens_cap: 32000, budget_usd: budget, redact: true },
   });
   made.push(sb.id);
@@ -173,6 +176,17 @@ try {
   check(pdf.status === 200 && c.requests[0].prompt_tokens_counted === 100_000 && c.requests[0].max_tokens_budget_clamped_from === null, 'a PDF counts with the size that the provider names', { answer: pdf, request: c.requests[0] });
   check(counted.length === 1 && same(counted[0], { model: 'claude-opus-5-6', messages: c.arrived[0].body.messages }) && !JSON.stringify(counted).includes(KEY), 'and it is asked once, for exactly what is sent then', counted.map(x => Object.keys(x)));
   check(picture.status === 200 && c.arrived.at(-1).body.messages[0].content[0].type === 'image' && c.requests.at(-1).max_tokens_budget_clamped_from === null, 'a real picture of that size is let through', picture);
+
+  // ---- a program that knows nothing of AgentWarden: only the two addresses in its environment
+  if (process.platform !== 'win32') {
+    const url = `http://127.0.0.1:${MOCK_PORT}/v1/messages`, one = { model: 'claude-opus-5-6', messages: [user('hello')] };
+    const d = await run('plain', '', [{ via: 'address', body: one }, { via: 'proxy', url, body: one }, { via: 'direct', url, body: one }], 50,
+      { mode: 'allowlist', allow: ['127.0.0.1'], block: [], connected: true, block_private: true });
+    const [address, proxy, direct] = d.answers;
+    check(address.status === 200 && /"text":"ok"/.test(address.text), 'a program that knows only ANTHROPIC_BASE_URL reaches the AI gateway', address);
+    check(proxy.status === 403 && /^Blocked by AgentWarden: loopback/.test(proxy.text), 'one that knows only HTTP_PROXY reaches the proxy, which opens nothing on this computer, whatever is allowed', proxy);
+    check(direct.status === 0 && d.arrived.length === 1, 'and the program itself reaches nothing else here', { direct, arrived: d.arrived.length });
+  }
 } catch (e) {
   check(false, 'the test ran to its end', String(e?.stack || e));
 } finally {
