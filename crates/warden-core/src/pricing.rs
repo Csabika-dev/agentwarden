@@ -58,6 +58,9 @@ const CACHE_READ: &[(&str, f64)] = &[
 /// The usual price of a cache read, and the highest share any model in the table has.
 const CACHE_READ_SHARE: f64 = 0.1;
 
+/// Models that can answer in fast mode (`speed: "fast"`), at twice the price.
+const FAST_MODE: &[&str] = &["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"];
+
 /// Permitted targets of the provider's server-side `fallbacks: "default"` chain (beta
 /// `server-side-fallback-2026-07-01`), per requested model. Routing between them is by
 /// refusal category and unpublished, so callers must assume the most expensive target.
@@ -83,11 +86,26 @@ pub fn default_fallback_targets(model: &str) -> Option<&'static [&'static str]> 
     lookup(DEFAULT_FALLBACKS, model, |e| e.0).map(|(_, t)| *t)
 }
 
-/// Exact id, or the id followed by a dated snapshot suffix ("-YYYYMMDD"). Anything else
-/// (e.g. a newer "claude-opus-5-7") is unknown rather than silently priced as its family.
-fn lookup<'a, T>(table: &'a [T], model: &str, id: impl Fn(&T) -> &str) -> Option<&'a T> {
+/// Whether `model` may run in fast mode. A model that is not in the price table might.
+pub fn may_run_fast(model: &str) -> bool {
+    lookup(FAST_MODE, model, |id| id).is_some() || price(model).is_none()
+}
+
+/// Whether both names stand for the same model: the same id, or one a dated snapshot of the other.
+pub fn same_model(a: &str, b: &str) -> bool {
+    names(a, b) || names(b, a)
+}
+
+/// Whether `model` is this id, or the id followed by a dated snapshot suffix ("-YYYYMMDD").
+fn names(id: &str, model: &str) -> bool {
     let is_snapshot = |rest: &str| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_digit());
-    table.iter().find(|e| model == id(e) || model.strip_prefix(id(e)).and_then(|r| r.strip_prefix('-')).is_some_and(is_snapshot))
+    model == id || model.strip_prefix(id).and_then(|r| r.strip_prefix('-')).is_some_and(is_snapshot)
+}
+
+/// The entry of `model`. A name that no id covers (e.g. a newer "claude-opus-5-7") is unknown
+/// rather than silently priced as its family.
+fn lookup<'a, T>(table: &'a [T], model: &str, id: impl Fn(&T) -> &str) -> Option<&'a T> {
+    table.iter().find(|e| names(id(e), model))
 }
 
 /// Price per cached prompt token: a share of the input rate that depends on the model.
@@ -250,6 +268,20 @@ mod tests {
         for (id, share) in CACHE_READ {
             assert!(price(id).is_some() && *share < CACHE_READ_SHARE, "{id}");
         }
+    }
+
+    #[test]
+    fn fast_mode_and_names_of_the_same_model() {
+        for id in FAST_MODE {
+            assert!(price(id).is_some(), "{id}");
+        }
+        assert!(may_run_fast("claude-opus-5-6") && may_run_fast("claude-opus-5-5-20261201") && may_run_fast("claude-opus-7"));
+        for id in ["claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-1", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+            assert!(!may_run_fast(id), "{id}");
+        }
+        assert!(same_model("claude-opus-5-5", "claude-opus-5-5-20261201") && same_model("claude-opus-5-5-20261201", "claude-opus-5-5"));
+        assert!(same_model("mystery-1", "mystery-1"));
+        assert!(!same_model("claude-opus-5", "claude-opus-5-5") && !same_model("claude-opus-5-5-20261201", "claude-opus-5-5-20261202"));
     }
 
     #[test]
