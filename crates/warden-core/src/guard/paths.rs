@@ -175,10 +175,11 @@ fn parent(p: &str) -> &str {
 const JUNK_DIRS: &[&str] = &[
     "node_modules", "target", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
     "coverage", ".coverage", ".turbo", ".parcel-cache", ".gradle", "tmp", "temp", ".tmp", ".venv", "venv", "obj", ".angular", ".vite", "htmlcov", ".nyc_output",
+    "playwright-report", "test-results", "storybook-static",
 ];
 /// Whether a folder of this name (lower case) is one a command rebuilds.
 pub(crate) fn is_junk_dir_name(name: &str) -> bool {
-    JUNK_DIRS.contains(&name)
+    JUNK_DIRS.contains(&name) || name.strip_suffix(".egg-info").is_some_and(|n| !n.is_empty())
 }
 
 const JUNK_EXT: &[&str] = &["log", "tmp", "pyc", "pyo", "bak", "orig", "rej", "swp", "o", "obj", "class", "lock", "pid", "map", "tsbuildinfo"];
@@ -564,12 +565,13 @@ impl Places {
             _ if !is_absolute(p) => p,
             _ => return false,
         };
-        rel.split('/').any(|part| JUNK_DIRS.contains(&part))
+        rel.split('/').any(is_junk_dir_name)
     }
 
     /// Whether deleting this inside the project is everyday work.
     pub fn junk(&self, p: &str) -> bool {
-        self.junk_dir(p) || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
+        // Lists of exact versions are written again by the next install.
+        self.junk_dir(p) || matches!(file_name(p), "package-lock.json" | "pnpm-lock.yaml") || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
     }
 
     /// What a pattern such as `.e*` or `~/.git-cred*` would open, if that is a secret.
@@ -595,9 +597,9 @@ impl Places {
         // With a slash on both ends, a folder name matches the folder itself and anything in it.
         let pp = format!("/{}/", p.trim_start_matches('/'));
         let under = |dirs: &[&str]| dirs.iter().any(|d| pp.contains(d));
-        let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old" | "config"));
+        let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old") || (name == "config" && under(&["/.ssh/", "/.aws/"])));
         let found: Option<(&'static str, Severity)> = if under(&["/.ssh/"]) {
-            (!public).then_some(("your SSH keys (used to log in to servers)", High))
+            (!public).then_some(("your SSH keys", High))
         } else if under(&["/.gnupg/"]) {
             Some(("your GPG keys", High))
         } else if under(&["/.aws/", "/.azure/", "/.config/gcloud/", "/appdata/roaming/gcloud/", "/.kube/"]) {
@@ -612,7 +614,7 @@ impl Places {
             Some(("your password manager's data", High))
         } else if under(&["/discord/local storage/", "/telegram desktop/tdata/", "/slack/local storage/"]) {
             Some(("a chat app's saved login", High))
-        } else if under(&["/.claude/.credentials.json/", "/.codex/auth.json/", "/.gemini/oauth_creds.json/", "/github-copilot/hosts.json/", "/github-copilot/apps.json/", "/gh/hosts.yml/", "/.docker/config.json/"]) {
+        } else if under(&["/.claude/.credentials.json/", "/.codex/auth.json/", "/.gemini/oauth_creds.json/", "/github-copilot/hosts.json/", "/github-copilot/apps.json/", "/gh/hosts.yml/", "/.docker/config.json/", "/github cli/hosts.yml/", "/.config/gh/", "/.cargo/credentials.toml/", "/.cargo/credentials/", "/rclone/rclone.conf/", "/.m2/settings.xml/", "/huggingface/token/", "/.terraform.d/credentials.tfrc.json/", "/filezilla/sitemanager.xml/"]) {
             Some(("a saved login of one of your tools", High))
         } else if matches!(name, ".npmrc" | ".pypirc" | ".netrc" | "_netrc" | ".git-credentials" | ".pgpass" | "credentials.json" | "credentials" | "secrets.json" | "secrets.yaml" | "secrets.yml" | "secrets.toml" | "secret.json" | "token.json")
             || (name.ends_with(".json") && (name.starts_with("client_secret") || name.starts_with("service-account") || name.starts_with("serviceaccount")))

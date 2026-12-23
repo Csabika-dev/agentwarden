@@ -575,6 +575,15 @@ fn split(cmd: &str, sh: Sh) -> Split {
         i += 1;
     }
     end_seg!(false);
+    // Git Bash needs `taskkill //IM x` where cmd has `/IM x`; `//server/share` is a folder.
+    if sh == Sh::Bash && cmd.contains("//") {
+        for s in &mut out.segs {
+            let Some(k) = s.words.iter().take(8).position(|w| slash_flags(&program(w))) else { continue };
+            for w in s.words[k + 1..].iter_mut().filter(|w| w.len() < 16 && w.strip_prefix("//").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()) && !r.contains('/'))) {
+                w.remove(0);
+            }
+        }
+    }
     if !cmd.is_ascii() {
         let at: Vec<usize> = cmd.char_indices().map(|(i, _)| i).chain([cmd.len()]).collect();
         out.segs.iter_mut().for_each(|s| s.at = at[s.at.min(at.len() - 1)]);
@@ -1056,6 +1065,14 @@ const OWN_PROGRAMS: &[&str] = &["wardend", "warden-guard", "warden-bridge", "war
 /// PowerShell parameters that name a file with a colon: `-Path:C:\x`.
 const PATH_PARAMS: &[&str] = &["-path", "-literalpath", "-lp", "-pspath", "-destination", "-filepath", "-outfile"];
 
+/// Official documentation: reading there is quiet, sending something there is not.
+const READ_SITES: &[&str] = &[
+    "react.dev", "nextjs.org", "vite.dev", "vitest.dev", "vuejs.org", "svelte.dev", "angular.dev", "astro.build", "tailwindcss.com", "ui.shadcn.com", "typescriptlang.org", "eslint.org",
+    "jestjs.io", "playwright.dev", "expressjs.com", "prisma.io", "supabase.com", "docs.stripe.com", "developers.cloudflare.com", "fastapi.tiangolo.com", "docs.pydantic.dev",
+    "docs.djangoproject.com", "palletsprojects.com", "numpy.org", "pydata.org", "matplotlib.org", "pytorch.org", "docs.astral.sh", "postgresql.org", "redis.io", "sqlite.org", "kubernetes.io",
+    "git-scm.com", "docs.aws.amazon.com", "web.dev", "developer.chrome.com", "developer.apple.com", "developer.android.com", "modelcontextprotocol.io",
+];
+
 const KILLERS: &[&str] = &["taskkill", "stop-process", "spps", "kill", "pkill", "killall", "tskill", "wmic", "stop-service", "sc", "remove-service", "uninstall-package", "winget", "msiexec"];
 
 /// PowerShell parameters whose value is not a path.
@@ -1221,6 +1238,70 @@ fn code_tokens(code: &str) -> Vec<String> {
 
 /// Programs that pick from the lines they get: names of files go through them.
 const FILTERS: &[&str] = &["head", "tail", "sort", "uniq", "grep", "egrep", "rg", "sed", "awk", "tr", "cut", "tee", "select", "select-object", "where", "where-object", "?", "sort-object", "foreach-object", "%", "foreach", "findstr", "get-item", "gi", "resolve-path"];
+
+/// "install a new package (next-themes)", or that the project's own list is installed.
+fn installs_what(p: &str, l: &[String]) -> String {
+    let outside = |a: &str| a.contains("://") || a.starts_with("git+") || a.starts_with("github:") || a.starts_with("gitlab:") || a.starts_with("bitbucket:") || a.starts_with("gist:");
+    if let Some(from) = l.iter().find(|a| outside(a)) {
+        return format!("install a package from outside the registry ({})", from.chars().take(80).collect::<String>());
+    }
+    // The values of these are no packages: `pip install -r requirements.txt`.
+    const TAKES: &[&str] = &["-r", "--requirement", "-c", "--constraint", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter", "--registry", "--tag", "-t", "--target", "--group", "-G", "--python"];
+    let mut names = vec![];
+    let mut k = 0;
+    while k < l.len() {
+        if l[k].starts_with('-') {
+            k += if TAKES.contains(&l[k].as_str()) { 2 } else { 1 };
+            continue;
+        }
+        names.push(l[k].as_str());
+        k += 1;
+    }
+    let verb = names.iter().position(|a| matches!(*a, "install" | "i" | "add" | "ci" | "require" | "get" | "update" | "up" | "upgrade")).map_or(0, |v| v + 1);
+    let updates = verb > 0 && matches!(names[verb - 1], "update" | "up" | "upgrade");
+    let new: Vec<&str> = names[verb.min(names.len())..].iter().copied().filter(|a| !a.starts_with('.') && !a.starts_with('/')).collect();
+    match new.as_slice() {
+        _ if updates || p == "dotnet" => "update the packages of this project (their install scripts run)".into(),
+        [] => "install the packages this project lists (their install scripts run)".into(),
+        [one] => format!("install a new package ({})", one.chars().take(60).collect::<String>()),
+        [one, two] => format!("install new packages ({one}, {two})").chars().take(140).collect(),
+        [one, two, rest @ ..] => format!("install new packages ({one}, {two} and {} more)", rest.len()).chars().take(140).collect(),
+    }
+}
+
+/// Joined short options taken apart: `-fsSLo x` is `-f -s -S -L -o x`, `-XPOST` is `-X POST`.
+/// `takes`: the letters that a value follows, in the same word or as the next one.
+fn letters(a: &str, takes: &str) -> Vec<String> {
+    let Some(joined) = a.strip_prefix('-').filter(|r| r.len() > 1 && r.len() < 2000 && !r.starts_with('-')) else { return vec![a.to_string()] };
+    let mut out = vec![];
+    for (at, c) in joined.char_indices() {
+        out.push(format!("-{c}"));
+        if takes.contains(c) {
+            let value = &joined[at + c.len_utf8()..];
+            out.extend((!value.is_empty()).then(|| value.to_string()));
+            break;
+        }
+    }
+    out
+}
+
+/// Whether a command prints a login the person saved: as good as reading its file.
+fn prints_login(p: &str, l: &[String]) -> bool {
+    let first = |n: usize| l.get(n).map_or("", String::as_str);
+    let any = |f: &dyn Fn(&str) -> bool| l.iter().any(|a| f(a));
+    match p {
+        "gh" => first(0) == "auth" && (first(1) == "token" || (first(1) == "status" && has(l, &["-t", "--show-token"]))),
+        "git" => any(&|a| a == "credential" || a.starts_with("credential-")) && has(l, &["fill", "get"]),
+        "aws" => (has(l, &["configure"]) && has(l, &["get"]) && any(&|a| a.contains("secret") || a.contains("token"))) || has(l, &["export-credentials"]),
+        "gcloud" => has(l, &["auth"]) && any(&|a| a.starts_with("print-")),
+        "az" => first(0) == "account" && first(1) == "get-access-token",
+        "gpg" | "gpg2" => any(&|a| a.starts_with("--export-secret")),
+        "cmdkey" => any(&|a| a.starts_with("/list")),
+        "vaultcmd" => any(&|a| a.starts_with("/listcreds")),
+        "rundll32" => any(&|a| a.contains("comsvcs")),
+        _ => false,
+    }
+}
 
 /// What a variable holds that gets the output of a download: written so that a shell the
 /// text reaches later is seen to run it.
@@ -1665,7 +1746,7 @@ impl Look<'_> {
             self.hit(Category::Upload, if listed { Low } else { Medium }, format!("send a file to {host}"), url);
         } else if sending == Sending::Data && !trusted {
             self.hit(Category::Upload, Medium, format!("send data to {host}"), url);
-        } else if !trusted && !quiet {
+        } else if !trusted && !quiet && !(sending == Sending::Nothing && is(READ_SITES)) {
             self.hit(Category::UnknownSite, Medium, format!("contact {host}, a site that is not on your trusted list"), url);
         }
     }
@@ -1711,7 +1792,27 @@ impl Look<'_> {
     /// Text given to `python -c`, `node -e` and the like: the files and sites it names.
     fn inline_code(&mut self, code: &str) {
         let deletes = ["rmtree", "unlink", "rmsync", "rmdirsync", "os.remove", "remove-item", ".delete("].iter().any(|m| code.to_ascii_lowercase().contains(m));
+        let l: String = code.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        let any = |list: &[&str]| list.iter().any(|m| l.contains(m));
+        // `exec(` and `eval(` on their own: `model.eval()` and `/x/.exec(s)` run no text.
+        let runs = ["exec(", "eval("].iter().any(|m| l.match_indices(m).any(|(at, _)| !l[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')));
+        if runs && any(&["urlopen", "requests.get", "fetch(", "urlretrieve", "http.get", "https.get"]) {
+            self.hit(Category::RunDownload, High, "download a program or script and run it straight away", code);
+        } else if runs && any(&["b64decode", "base64", "atob("]) {
+            self.hit(Category::Disguised, Medium, "run a command that is written to be unreadable", code);
+        }
+        let posts = any(&["requests.post", "requests.put", "requests.patch", ".post(", ".put(", "method:'post'", "method:\"post\"", "method='post'", "method=\"post\"", "method:'put'", "method:\"put\""])
+            || l.split("urlopen(").skip(1).any(|r| r.split_once(',').is_some_and(|(_, a)| a.starts_with("data") || a.starts_with("open(") || a.starts_with("b'") || a.starts_with("b\"")));
+        let sending = match posts {
+            true if any(&["open(", "readfile", "read_bytes", "read_text"]) => Sending::File,
+            true => Sending::Data,
+            false => Sending::Nothing,
+        };
         for token in &code_tokens(code) {
+            if posts && token.contains("://") {
+                self.site(token, sending, false);
+                continue;
+            }
             let pathish = (token.contains(['/', '\\']) || token.starts_with('~')) && !token.contains("://");
             if pathish && self.norm(token).is_some_and(|p| self.pl.own(&p)) {
                 // Code can do anything with a file it names.
@@ -1759,6 +1860,11 @@ impl Look<'_> {
         let mut opener: Option<usize> = None;
         let mut downloads: Vec<String> = vec![];
         // .NET's DownloadFile('https://...', 'file'): the second text is the file it saves.
+        if let Some(at) = ["uploadfile", "uploadstring", "uploaddata"].iter().find_map(|m| lower.find(m)) {
+            if let Some(url) = lower[at..].split(['\'', '"']).find(|t| t.contains("://")) {
+                self.site(url, Sending::File, false);
+            }
+        }
         if let Some(file) = lower.find("downloadfile").and_then(|at| lower[at..].split(['\'', '"']).nth(3)) {
             downloads.push(file_name(&file.replace('\\', "/")).to_string());
         }
@@ -2015,7 +2121,7 @@ impl Look<'_> {
                 w = &w[set..];
                 continue;
             }
-            if w.first().is_some_and(|f| f == "&" || f == "!" || (f == "." && w.len() < 2)) {
+            if w.first().is_some_and(|f| f == "&" || f == "!" || (f == "." && w.len() < 2 && sh != Sh::Bash)) {
                 w = &w[1..];
                 continue;
             }
@@ -2107,6 +2213,13 @@ impl Look<'_> {
             self.hit(Category::SelfProtect, High, "pose as your AI tool to AgentWarden (run its hook program)", &whole);
         }
         let ops = operands(&args, p);
+        // Before the branches below: some of these programs have one of their own.
+        if prints_login(p, &l_args) {
+            self.hit(Category::Secrets, High, "print a saved login", &whole);
+        }
+        if p == "certutil" {
+            self.system(p, &l_args, &whole, sh);
+        }
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
         let first_word = file_name(&words.first().map(|f| f.to_lowercase().replace('\\', "/")).unwrap_or_default()).to_string();
         // The file a runner starts is its first argument (the last one of `chmod +x file`).
@@ -2241,6 +2354,9 @@ impl Look<'_> {
                 }
             }
             "python" | "python3" | "py" | "node" | "deno" | "bun" | "perl" | "ruby" | "php" => {
+                if p == "deno" && l_args.first().is_some_and(|a| a == "run") && ops.iter().any(|o| o.contains("://")) {
+                    self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
+                }
                 // `perl -pi -e '...' file`: the files are changed where they lie.
                 if matches!(p, "perl" | "ruby") && args.iter().any(|a| a.starts_with("-i") || (a.starts_with('-') && !a.starts_with("--") && a.contains('p') && a.contains('i'))) {
                     ops.iter().skip(1).for_each(|o| self.write_path(o));
@@ -2797,7 +2913,11 @@ impl Look<'_> {
         // curl also takes "--upload-file=x": read it as "--upload-file x".
         let split: Vec<String> = args.iter().flat_map(|a| match a.split_once('=') {
             Some((name, value)) if p == "curl" && name.starts_with("--") => vec![name.to_string(), value.to_string()],
-            _ => vec![a.clone()],
+            _ => match p {
+                "curl" => letters(a, "AbcCdDeEFHKmoPQrtTuUwxXyYz"),
+                "wget" => letters(a, "aABDeiIlnoOPQRtTUwX"),
+                _ => vec![a.clone()],
+            },
         }).collect();
         let lower: Vec<String> = split.iter().map(|a| a.to_ascii_lowercase()).collect();
         let (args, l) = (&split, &lower);
@@ -2877,10 +2997,17 @@ impl Look<'_> {
         let s = sub(l);
         let global = has(l, &["-g", "--global", "--location=global", "global"]);
         let big = "install a program for the whole PC";
-        let small = "install packages for this project (their install scripts run)";
+        // What is new here has a name; without one, the project's own list is installed.
+        let small = installs_what(p, l);
+        let small = small.as_str();
+        let runs = format!("run {} with {p} (downloaded first if this project does not have it)", l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
+        // Tools the project already has: these never download one.
+        if matches!((p, s.as_str()), ("pnpm" | "yarn", "exec")) || (p == "npx" && has(l, &["--no-install", "--no"])) {
+            return true;
+        }
         let (level, what) = match (p, s.as_str()) {
             ("npm" | "pnpm" | "yarn" | "bun", "install" | "i" | "add" | "ci" | "update" | "up" | "upgrade") | ("yarn", "global") => if global { (Some(Medium), big) } else { (Some(Low), small) },
-            ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") | ("npx" | "bunx" | "pnpx" | "uvx", _) => (Some(Low), "download a package and run it"),
+            ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") | ("npx" | "bunx" | "pnpx" | "uvx", _) => (Some(Low), runs.as_str()),
             // A dry run only shows what would be published.
             ("npm" | "pnpm" | "yarn" | "bun" | "cargo", "publish") if !has(l, &["--dry-run"]) => {
                 self.hit(Category::Upload, Medium, "publish this project to an online registry", whole);
@@ -2926,7 +3053,7 @@ impl Look<'_> {
     fn system(&mut self, p: &str, l: &[String], whole: &str, sh: Sh) {
         let s = sub(l);
         let text = l.join(" ");
-        let antivirus = ["windefend", "sense", "wscsvc", "mpssvc", "securityhealthservice"].iter().any(|n| text.contains(n));
+        let antivirus = ["windefend", "sense", "wscsvc", "mpssvc", "securityhealthservice", "msmpeng", "mpdefendercoreservice"].iter().any(|n| text.contains(n));
         let service = |me: &mut Self| {
             if antivirus {
                 me.hit(Category::System, High, "change or turn off the antivirus or firewall service", whole);
@@ -2943,11 +3070,16 @@ impl Look<'_> {
                 _ => {}
             },
             "regedit" => m(self, "change the Windows registry"),
+            "taskkill" | "stop-process" | "spps" | "kill" | "tskill" if antivirus => h(self, "change or turn off the antivirus"),
+            "certutil" if has(l, &["-addstore", "/addstore"]) => m(self, "change which certificates this PC trusts"),
+            "import-certificate" if text.contains("root") => m(self, "change which certificates this PC trusts"),
+            "set-dnsclientserveraddress" => m(self, "change network or firewall settings"),
             "schtasks" if has(l, &["/create", "/change", "/delete"]) => m(self, "change the tasks Windows runs by itself"),
             "register-scheduledtask" | "new-scheduledtask" | "set-scheduledtask" | "unregister-scheduledtask" | "disable-scheduledtask" => m(self, "change the tasks Windows runs by itself"),
             "crontab" if !has(l, &["-l"]) => m(self, "change the tasks this computer runs by itself"),
             "systemctl" | "launchctl" | "service" | "update-rc.d" if l.iter().any(|a| matches!(a.as_str(), "enable" | "disable" | "start" | "stop" | "restart" | "mask" | "load" | "unload" | "bootstrap")) => m(self, "change a system service"),
-            "sc" if sh != Sh::Ps && matches!(s.as_str(), "create" | "config" | "delete" | "stop" | "start" | "failure" | "sdset") => service(self),
+            // In PowerShell `sc` writes a file; `sc.exe` is the program that changes services.
+            "sc" if (sh != Sh::Ps || whole.to_ascii_lowercase().contains("sc.exe")) && matches!(s.as_str(), "create" | "config" | "delete" | "stop" | "start" | "failure" | "sdset") => service(self),
             "new-service" | "set-service" | "stop-service" | "start-service" | "remove-service" | "restart-service" | "suspend-service" => service(self),
             "net" | "net1" => match s.as_str() {
                 "user" | "localgroup" | "group" if l.len() > 2 || has(l, &["/add", "/delete"]) => m(self, "change user accounts"),

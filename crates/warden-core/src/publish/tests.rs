@@ -1,5 +1,7 @@
 use super::*;
 
+mod deploys;
+
 const ORIGIN: &str = "github.com/me/shop";
 
 fn remotes() -> Vec<(String, Vec<String>)> {
