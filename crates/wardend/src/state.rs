@@ -420,8 +420,13 @@ impl App {
         let logs = data.join("logs");
         std::fs::create_dir_all(&logs)?;
         let open = |n: &str| OpenOptions::new().create(true).append(true).open(logs.join(n));
-        let cfg_path = data.join("analyzer.json");
-        let cfg = std::fs::read_to_string(&cfg_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let cfg = crate::follow::read(&data.join("analyzer.json")).map(Option::unwrap_or_default).unwrap_or_else(|told| {
+            if let Some(d) = told {
+                audit.record(d);
+            }
+            // Nobody can say whether the person had switched the AI part off: it waits for them.
+            AnalyzerConfig { ai_enabled: false, ..Default::default() }
+        });
         Ok(Self {
             tokens,
             loopback: RwLock::new(LoopbackCache::default()),
@@ -483,9 +488,11 @@ impl App {
         self.damaged_sandboxes.read().unwrap().iter().filter(|d| Path::new(&d.folder).is_dir()).cloned().collect()
     }
 
-    pub fn save_analyzer_cfg(&self) {
-        let c = self.analyzer_cfg.read().unwrap().clone();
-        let _ = std::fs::write(self.data.join("analyzer.json"), serde_json::to_string_pretty(&c).unwrap_or_default());
+    /// Saves the alert watcher's settings, and uses them from now on.
+    pub fn set_analyzer_cfg(&self, c: AnalyzerConfig) -> anyhow::Result<()> {
+        crate::follow::save(&self.data.join("analyzer.json"), &c)?;
+        *self.analyzer_cfg.write().unwrap() = c;
+        Ok(())
     }
 
     /// Re-checks the loopback exemption of every sandbox. Blocking (starts

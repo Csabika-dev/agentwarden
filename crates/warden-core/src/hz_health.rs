@@ -1,14 +1,17 @@
 //! Plain-language sentences for AgentWarden's own health events.
 //!
 //! - `health.file_damaged`: one of AgentWarden's own files could not be read and was set
-//!   aside. details: file, error, kept_as; for the settings file of a sandbox (`sandbox.json`)
-//!   also the sandbox's folder, and its name if the file still says it
+//!   aside. details: file, error, kept_as, held (another program had it open, so it stayed where
+//!   it is); for the settings file of a sandbox (`sandbox.json`) also the sandbox's folder, and
+//!   its name if the file still says it
 //! - `health.job_gap`: a background job was away so long that older records had already
 //!   left memory. details: job, from, to, records
 use crate::event::Event;
 
 /// The settings file of a sandbox: without it only that sandbox is closed, nothing else.
 const SANDBOX: &str = "sandbox.json";
+/// The settings of the sandboxes' alert watcher: without them its AI part stays off.
+const WATCHER: &str = "analyzer.json";
 
 /// A text detail without control characters (file and job names are AgentWarden's own, but
 /// the sentence still must not carry anything odd).
@@ -25,8 +28,17 @@ pub fn sentence(e: &Event) -> Option<String> {
             let files = if folder.is_empty() { "Its files are still there.".into() } else { format!("Its files are still in {folder}.") };
             Some(format!("AgentWarden could not open {which}, because its settings file is damaged. {files}"))
         }
+        "health.file_damaged" if text(e, "file") == WATCHER => Some(if crate::hz_guard::flag(e, "held") {
+            "AgentWarden could not read the settings of its alert watcher, because another program had the file open. The watcher works without AI for now. Restart AgentWarden to read them again.".into()
+        } else {
+            let kept = e.details.get("kept_as").and_then(|v| v.as_str()).map(|name| format!(" The damaged file was kept as \"{name}\".")).unwrap_or_default();
+            format!("AgentWarden could not read the settings of its alert watcher. The watcher works without AI until you save them again, on the Alerts page of a sandbox.{kept}")
+        }),
         "health.file_damaged" => {
             let file = text(e, "file");
+            if crate::hz_guard::flag(e, "held") {
+                return Some(format!("AgentWarden could not read its own file \"{file}\", because another program had it open. It went on without what is in it. Restart AgentWarden to read it again."));
+            }
             Some(match e.details.get("kept_as").and_then(|v| v.as_str()) {
                 Some(kept) => format!("AgentWarden could not read its own file \"{file}\" and started it afresh. The damaged file was kept as \"{kept}\"."),
                 None => format!("AgentWarden could not read its own file \"{file}\" and started it afresh."),
@@ -62,6 +74,15 @@ mod tests {
         };
         let s = describe(&ev("health.file_damaged", json!({ "file": "memory.json", "kept_as": "memory.json.bad-20261220-101500" }))).summary;
         assert!(s.contains("memory.json") && s.contains("kept as"), "{s}");
+        let held = describe(&ev("health.file_damaged", json!({ "file": "projects.json", "held": true, "kept_as": null })));
+        assert_eq!((held.summary.as_str(), held.tone), ("AgentWarden could not read its own file \"projects.json\", because another program had it open. It went on without what is in it. Restart AgentWarden to read it again.", "warning"));
+        let watcher = |more: serde_json::Value| {
+            let mut d = json!({ "file": "analyzer.json", "error": "EOF" });
+            d.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            describe(&ev("health.file_damaged", d)).summary
+        };
+        assert_eq!(watcher(json!({ "held": false, "kept_as": "analyzer.json.bad-1" })), "AgentWarden could not read the settings of its alert watcher. The watcher works without AI until you save them again, on the Alerts page of a sandbox. The damaged file was kept as \"analyzer.json.bad-1\".");
+        assert!(watcher(json!({ "held": true })).ends_with("Restart AgentWarden to read them again."));
         // Without its settings file a sandbox stays closed: nothing was "started afresh".
         let sandbox = |more: serde_json::Value| {
             let mut d = json!({ "file": "sandbox.json", "error": "EOF", "kept_as": "sandbox.json.bad" });

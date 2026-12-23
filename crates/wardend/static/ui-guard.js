@@ -365,7 +365,9 @@ const GAPS = {
   no_start: { title: 'Protection is not complete' },
   failed: { title: 'Protection is not complete', restart: true },
   notes: { title: 'Some changes may not be undone', folder: true },
-  settings: { title: 'The standard rules are in use' },
+  settings: { title: 'Check your protection settings', folder: true },
+  settings_held: { title: 'Your protection settings cannot be read', folder: true },
+  state: { title: 'Something may be missing here', activity: true },
   sessions: { title: 'Some earlier sessions are missing' },
 };
 function gapOf(d) {

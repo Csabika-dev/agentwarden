@@ -156,7 +156,7 @@ impl Look {
         // The home folder or a drive is no project.
         let (home, top) = crate::guard::project_folder(app, &s.key, cwd)?;
         let (started, changed) = crate::guard::changed_since(app, &s.key)?;
-        let cfg = crate::guard::settings(app).unwrap_or_default();
+        let cfg = crate::guard::settings(app);
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();

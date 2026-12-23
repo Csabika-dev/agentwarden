@@ -116,7 +116,7 @@ fn found(app: &AppRef, s: &SessionView, a: &Action, told: Option<&Action>) -> Ve
     if !matters(&real, &now) && !told.as_ref().is_some_and(|t| matters(t, &was)) {
         return vec![];
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     // Only `~` needs to be known here. `guard::context` also looks folders up on disk, which
     // an adviser must not do.
     let ctx = Context { home: crate::guard::home(), ..Default::default() };

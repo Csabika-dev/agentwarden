@@ -10,6 +10,7 @@
 //!
 //! - `dialect.rs`, `claude.rs`: one tool's hook format (the others live in `integrations`).
 //! - `store.rs`: settings, pause, the light, sessions and their counters.
+//! - `settings.rs`: the settings on disk, and what holds while that file cannot be read.
 //! - `backup.rs`: copies of files before they change, and putting them back.
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
@@ -38,6 +39,7 @@ mod hook;
 mod lab;
 mod protected;
 mod said;
+mod settings;
 mod store;
 mod trial;
 #[cfg(test)]
@@ -401,15 +403,15 @@ pub fn start(app: &AppRef, port: u16) {
     });
 }
 
-/// Guard mode's settings as Guard core uses them, for the parts that follow them. An error
-/// when the person's settings file could not be used: then the standard ones are in use, and
-/// a part that keeps its own copy should keep what it had rather than loosen anything.
-pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String> {
-    let g = store::of(app);
-    if g.settings_unusable() {
-        return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
-    }
-    Ok(g.config())
+/// Guard mode's settings as Guard core uses them, for the parts that follow them.
+pub fn settings(app: &AppRef) -> warden_core::guard::GuardConfig {
+    store::of(app).config()
+}
+
+/// Whether the Strict level stands in for settings of the person that could not be read, and
+/// that nobody knows any more.
+pub fn settings_lost(app: &AppRef) -> bool {
+    store::of(app).settings_lost()
 }
 
 /// When a Guard session started, and the files on its list of changes: each by its path as
