@@ -1672,7 +1672,7 @@ try {
       await sleep(900);
       const t = await read(p);
       if (p === 'system') {
-        check(/does not update itself on this system yet\. Get the new download, or the new source code with git, and run its setup\.sh/.test(t), 'Settings: how to update AgentWarden here');
+        check(/does not update itself on (Linux|macOS) yet\. Get the new download, or the new source code with git, and run its setup\.sh/.test(t), 'Settings: how to update AgentWarden here');
         check(/AgentWarden looks for Claude Code only/.test(t), 'Settings: which agent AgentWarden looks for here');
       }
       if (p === 'mcp') check(/Connected tools work on Windows only in this build/.test(t), 'Connected tools: the page says that they do not work here');
