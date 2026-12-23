@@ -238,6 +238,10 @@ dropped, and records `approval.decided` with "the request was withdrawn".
     routing for open ones.
   - `cargo test -p warden-core pricing` covers each model's price, also for reading from the cache,
     and the 1.1x US-only multiplier.
+- `node tests/gateway-e2e.mjs` (part `gateway` of `tests/all.mjs`) runs the built service with real
+  sandboxes and a pretend provider. Among other things, a budget of $1 lets none of 20 requests
+  through that arrive at the same time, each with 2.3 million characters that call themselves a
+  picture, and a PDF counts with the size that the provider names.
 - End to end (against a test daemon on its own port, with `tests/mock-anthropic.mjs` as the
   provider): `node tests/e2e-agents.mjs claude ...` runs real Claude Code through the gateway, and
   `node tests/mcp-e2e.mjs ...` checks, among other things, that MCP calls carrying a sandbox's
