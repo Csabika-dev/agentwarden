@@ -202,7 +202,7 @@ pub mod words;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
-pub(crate) use shell::{command_words, mcp_changes, Sh, Words};
+pub(crate) use shell::{command_words, mcp_changes, Sh, Words, MAX_LAYERS};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
@@ -381,6 +381,8 @@ pub enum Way {
 #[derive(Default)]
 pub(crate) struct Found {
     pub hits: Vec<Finding>,
+    /// How often something was found, the same again included.
+    pub tried: usize,
     pub changes: Vec<Announced>,
     /// Files that are written in a folder the text does not say (`$dir/x`), as written.
     pub unclear: Vec<String>,
