@@ -2185,8 +2185,8 @@ mod tests {
         assert!(bad(json!({ "allow": ["*"] })).contains("every website"));
         assert!(bad(json!({ "folders": [{ "path": data.display().to_string(), "access": "read" }] })).contains("AgentWarden"));
         // The top of the disk: `C:\` on Windows, `/` on Linux and macOS.
-        let top = if cfg!(windows) { "C:\\" } else { "/" };
-        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains("drive"));
+        let (top, whole) = if cfg!(windows) { ("C:\\", "whole drive") } else { ("/", "whole disk") };
+        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains(whole));
         assert!(bad(json!({ "folders": [{ "known": "secrets", "access": "read" }] })).contains("Unknown folder"));
         assert!(bad(json!({ "budget_usd": -1.0 })).contains("spending"));
         assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));
