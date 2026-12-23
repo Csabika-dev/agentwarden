@@ -84,5 +84,7 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
   #stories button { min-height: 44px; }
   .typing #stories button { min-height: 36px; }
   #go { min-height: 44px; }
-  #examples button { min-height: 32px; }
+  /* One line that moves sideways, so that there is room for the answers. */
+  #examples { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
+  #examples button { flex: none; min-height: 32px; white-space: nowrap; }
 }

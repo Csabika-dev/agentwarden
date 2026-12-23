@@ -1040,6 +1040,9 @@ pub(crate) struct Words {
     pub more_args: bool,
     /// Text the line feeds it: here-documents, and the words of a command piped into it.
     pub input: Vec<String>,
+    /// All of it with what stands in front, as the rules name it in a finding (before
+    /// [`super::target_text`] shortens that).
+    pub whole: String,
 }
 
 /// Every command a line runs, each as its words with the quoting taken away and what only
@@ -1100,6 +1103,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
         let (mut env, mut more_args) = (vec![], more);
         let (mut folder, mut runs) = (None, false);
         let mut w: &[String] = &all;
+        let mut begins = 0;
         loop {
             while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
                 if w[0].contains('=') {
@@ -1113,7 +1117,8 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
             }
             let Some(first) = w.first() else { break };
             let p = program(first);
-            let Some(skip) = introduces(&p, w, sh).or_else(|| starters::skips(&p, w, sh)) else { break };
+            let introducing = introduces(&p, w, sh);
+            let Some(skip) = introducing.or_else(|| starters::skips(&p, w, sh)) else { break };
             let skip = skip.min(w.len());
             more_args |= matches!(p.as_str(), "xargs" | "parallel");
             if matches!(p.as_str(), "env" | "cross-env") {
@@ -1123,15 +1128,20 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
             // (`sudo -s` is a shell itself.)
             runs = skip == w.len() && starters::runs_input(&p, &w[1..]).is_some();
             w = &w[skip..];
+            // (`judge` leaves the same words out of what it names.)
+            if introducing.is_some() {
+                begins = all.len() - w.len();
+            }
         }
+        let whole = all[begins..].join(" ");
         if w.is_empty() && !runs {
             if !env.is_empty() && out.len() < MAX_WORDS_COMMANDS {
-                out.push(Words { words: vec![], env, more_args, input: vec![] });
+                out.push(Words { words: vec![], env, more_args, input: vec![], whole });
             }
             continue;
         }
         // `env -C x npm install` runs in x, and only that: `pushd x; npm install; popd`.
-        let step = |words: &[&str]| Words { words: words.iter().map(|w| w.to_string()).collect(), env: vec![], more_args: false, input: vec![] };
+        let step = |words: &[&str]| Words { words: words.iter().map(|w| w.to_string()).collect(), env: vec![], more_args: false, input: vec![], whole: words.join(" ") };
         if let Some(to) = &folder {
             out.push(step(&["pushd", to]));
         }
@@ -1166,7 +1176,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                     if n > 0 && sp.segs[n - 1].piped {
                         input.push(sp.segs[n - 1].words.join(" "));
                     }
-                    out.push(Words { words: w.to_vec(), env, more_args, input });
+                    out.push(Words { words: w.to_vec(), env, more_args, input, whole });
                 }
                 None => return,
             }
@@ -2048,7 +2058,7 @@ impl Look<'_> {
         if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && as_grave(f)) {
             return;
         }
-        let target = clip(&super::hide_secrets(target), 140);
+        let target = super::target_text(target);
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
             Some(f) if !as_grave(f) => *f = Finding { category, severity, what, target },
