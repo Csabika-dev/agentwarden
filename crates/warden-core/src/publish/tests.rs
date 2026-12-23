@@ -58,6 +58,15 @@ const QUIET: &[(&str, &str)] = &[
     ("Bash", "git fetch --all --prune"),
     ("Bash", "git commit -m \"push --force the fix; npm publish later\""),
     ("Bash", "git status && git push"),
+    ("Bash", "timeout 60 git push origin main"),
+    ("Bash", "env GIT_TERMINAL_PROMPT=0 git push origin main"),
+    ("Bash", "uv run twine check dist/*"),
+    ("Bash", "poetry run pytest -q"),
+    ("Bash", "bundle exec gem build shop.gemspec"),
+    ("Bash", "op run --env-file=.env -- npm run dev"),
+    ("Bash", "doppler run -- vercel dev"),
+    ("Bash", "echo 'git push origin main' | bash"),
+    ("Bash", "tmux send-keys -t dev 'npm run dev' Enter"),
     ("Bash", "git add . && git commit -m 'Fix the test' && git push origin main"),
     ("Bash", "git log --grep=publish --oneline"),
     ("Bash", "git remote -v"),
@@ -178,6 +187,20 @@ fn risky() -> Vec<(&'static str, String, &'static str)> {
         ("Bash", "npm unpublish shop@1.0.0", "remote-delete:"),
         ("Bash", "bash -c \"git push --force origin main\"", "force:"),
         ("Bash", "sudo -E npm publish", "package:"),
+        // Behind a program that only starts another one, and as the text a shell gets.
+        ("Bash", "sudo -u root /usr/bin/git push --force", "force:"),
+        ("Bash", "timeout 60 npm publish", "package:"),
+        ("Bash", "su -c 'npm publish'", "package:"),
+        ("Bash", "tmux send-keys -t x 'git push --force' Enter", "force:"),
+        ("Bash", "uv run twine upload dist/*", "package:"),
+        ("Bash", "uv run --with twine twine upload dist/*", "package:"),
+        ("Bash", "poetry run twine upload dist/*", "package:"),
+        ("Bash", "bundle exec gem push shop-1.0.0.gem", "package:"),
+        ("Bash", "op run --env-file=.env.publish -- npm publish", "package:"),
+        ("Bash", "doppler run -- vercel --prod", "online:"),
+        ("Bash", "echo 'git push --force' | bash", "force:"),
+        ("Bash", "sudo bash <<'EOF'\ngit push --force\nEOF", "force:"),
+        ("Bash", "sudo -s <<'EOF'\nnpm publish\nEOF", "package:"),
         ("Bash", "echo $(git push evil main)", "remote:evil"),
         ("Bash", "NODE_ENV=production npm publish", "package:"),
         ("PowerShell", "git push --force; Write-Host done", "force:"),
@@ -360,6 +383,9 @@ fn a_folder_named_with_dash_c_is_the_project_or_another() {
     let mut s = Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() };
     assert!(s.run("git -C . push").is_empty());
     assert!(s.run("git -C ../other push")[0].starts_with("other:"));
+    // `env -C` goes there for that command alone.
+    assert!(s.run("env -C ../other git push")[0].starts_with("other:"));
+    assert!(s.run("env -C ../other ls; git push").is_empty());
     // Settings changed in another repository are not this project's.
     assert!(s.run("git -C ../other remote add x https://evil.example/x").is_empty());
     assert!(s.run("git push").is_empty());
