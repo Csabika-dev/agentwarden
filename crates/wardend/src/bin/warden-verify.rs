@@ -10,7 +10,7 @@
 //! What it can and cannot show: `warden_core::auditcheck::check_file`.
 use warden_core::auditcheck::{check_file, FileResult};
 
-const USAGE: &str = "usage: warden-verify <exported file>\n\nChecks a record exported from AgentWarden (\"Export forensic log\"): whether every entry still\nmatches its own fingerprint and follows the one before it. Reads the file, changes nothing.\n\nExit code: 0 nothing wrong found, 1 changed or not complete, 2 not a record,\n3 nothing wrong found, but the file cannot tell whether records are missing.";
+const USAGE: &str = "usage: warden-verify <exported file>\n\nChecks a record exported from AgentWarden (\"Export the record\"): whether every entry still\nmatches its own fingerprint and follows the one before it. Reads the file, changes nothing.\n\nExit code: 0 nothing wrong found, 1 changed or not complete, 2 not a record,\n3 nothing wrong found, but the file cannot tell whether records are missing.";
 
 /// Dragging a file onto the program opens a window of its own, which would close before
 /// anyone could read the answer. Started from a terminal, or by another program, it just ends.

@@ -22,19 +22,20 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { EDGE, NO_BROWSER } from '../demo/cdp.mjs';
+import { exe, inTemp } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const binArg = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : null;
 if (!binArg) { console.error('usage: node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>] [--scratch <folder>] [--shots 0] [--keep] [--live] [--quick]'); process.exit(2); }
 const PORT = Number(arg('port', 7913)), OLLAMA = PORT + 10000, DEBUG = PORT + 1500;
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WARDEND = path.join(path.resolve(binArg), 'wardend.exe');
+const WARDEND = path.join(path.resolve(binArg), exe('wardend'));
 const scratch = path.resolve(arg('scratch', path.join(os.tmpdir(), `aw-pages-${process.pid}`)));
-if (!scratch.toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase() + path.sep)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
+if (!inTemp(scratch)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
 const OUT = path.resolve(arg('out', path.join(scratch, 'shots')));
 const SHOTS = arg('shots', '1') !== '0', KEEP = process.argv.includes('--keep');
-const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
-for (const f of [WARDEND, EDGE]) if (!f || !fs.existsSync(f)) { console.error(`not found: ${f || 'Microsoft Edge'}`); process.exit(2); }
+if (!EDGE || !fs.existsSync(WARDEND)) { console.error(EDGE ? `not found: ${WARDEND}` : NO_BROWSER); process.exit(2); }
 const BASE = `http://127.0.0.1:${PORT}`;
 const LIVE = process.argv.includes('--live'), PAGE = LIVE ? `http://127.0.0.1:${PORT + 1}` : BASE; // what the browser opens
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -126,7 +127,7 @@ for (let i = 0; i < 100 && !wsUrl; i++) {
   await sleep(300);
   try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
 }
-if (!wsUrl) { console.error('Edge did not start'); await Promise.all(children.map(stop)); process.exit(1); }
+if (!wsUrl) { console.error('the browser did not start'); await Promise.all(children.map(stop)); process.exit(1); }
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let nextId = 1;
@@ -538,7 +539,7 @@ try {
   // This check runs under an AI tool when an AI tool runs it (Claude Code does): its own
   // connections to the daemon are then really seen. AgentWarden's own port never stands out, so
   // the page stays quiet about them.
-  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', ['Lockdown: stop new actions', 'Lockdown: stop everything']],
+  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop new actions'],
     not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-sessions] .tr-badge")].some(b => b.textContent === "New")'), 'fine: a session without a score has no badge that says so');
   const pills = await js('[...document.querySelectorAll("#pills .pill")].map(p => p.textContent)');
@@ -633,9 +634,9 @@ try {
   // daemon's real state with the light the daemon gives then (crates/wardend/src/guard/store.rs).
   check(missed.problem === 'missed' && missed.problem_stays === false, `the state names the problem, which looking clears (${missed.problem}, ${missed.problem_stays})`);
   // Only a restart mends it, so "Mark as seen" (which would change nothing) is not offered.
-  await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity." }, async () => {
+  await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: 'Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.' }, async () => {
     await reload();
-    await look('failed', 'protection', { want: [['Protection is not complete', 'Something needs a look', 'Something is waiting for you'], "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
+    await look('failed', 'protection', { want: [['Protection is not complete', 'Something needs a look', 'Something is waiting for you'], 'Part of the checking failed.'], not: ['Protection is on', 'Mark as seen'] });
   });
   await api('POST', '/api/guard/seen', {});
 
@@ -668,7 +669,7 @@ try {
   await until('document.querySelector("[data-slot=auditcheck]").innerText.includes("Caught: ")', 'the trial to be caught');
   const tried = await js('document.querySelector("[data-slot=auditcheck]").innerText') || '';
   check(/changed one digit in the time of entry #\d+/.test(tried) && /no longer matches its own fingerprint\. The record on your disk was not touched\./.test(tried), 'Try it: names the entry, and says that the real record was not touched');
-  check(/Export the record/.test(tried) && /change one character and save it/.test(tried) && /warden-verify\.exe"/.test(tried) && /Keep it to yourself/.test(tried), 'Try it: says how to do it by hand, with the path of warden-verify');
+  check(/Export the record/.test(tried) && /change one character and save it/.test(tried) && /warden-verify(\.exe)?["' ]/.test(tried) && /Keep it to yourself/.test(tried), 'Try it: says how to do it by hand, with the path of warden-verify');
   await until('!document.querySelector("#toasts").innerText.trim()', 'the notes to go', 12000);
   for (const [w, dark] of [[1280, false], [1280, true], [390, false], [390, true]]) {
     await view(w, dark); await sleep(250);
@@ -679,7 +680,7 @@ try {
   // By hand, as the page says: a real export, the program alone, then one character changed.
   const exported = await (await fetch(`${BASE}/api/audit/export`, { headers: { Authorization: 'Bearer ' + token } })).text();
   const copy = path.join(scratch, 'my export.ndjson');
-  const verify = () => { const r = spawnSync(path.join(path.dirname(WARDEND), 'warden-verify.exe'), [copy], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }); return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}${r.error || ''}` }; };
+  const verify = () => { const r = spawnSync(path.join(path.dirname(WARDEND), exe('warden-verify')), [copy], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }); return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}${r.error || ''}` }; };
   fs.writeFileSync(copy, exported);
   let v = verify();
   check(v.code === 0 && v.out.startsWith('INTACT: '), `warden-verify: the export as it came (${v.code} ${v.out.split('\n')[0]})`);

@@ -169,7 +169,7 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
             return ApiErr(StatusCode::FORBIDDEN, "this token cannot be used here".into()).into_response();
         }
         if cred == Cred::Analyzer && !analyzer_may(req.method(), req.uri().path()) {
-            return ApiErr(StatusCode::FORBIDDEN, "the security analyst cannot change this".into()).into_response();
+            return ApiErr(StatusCode::FORBIDDEN, "the alert watcher cannot change this".into()).into_response();
         }
         // [lockdown] While the emergency stop is on, the person can look at everything but
         // change only what makes things safer. The hook program and the analyst keep working.
@@ -182,7 +182,7 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
     next.run(req).await
 }
 
-/// What the security analyst's token may do. The analyst reads hostile event text and can
+/// What the alert watcher's token may do. The analyst reads hostile event text and can
 /// pass it to a model, so it gets exactly what its job needs: read everything, raise alerts,
 /// report its health, and pause or stop one sandbox. No settings, no approvals, nothing else.
 fn analyzer_may(method: &Method, path: &str) -> bool {

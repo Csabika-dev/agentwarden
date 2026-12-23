@@ -1,8 +1,8 @@
 // Harmless test agent for the Changes and Undo end-to-end test (tests/changes-e2e.mjs).
 // Runs inside a sandbox. Edits, creates and deletes files in the granted project folder
 // (argv[2]) and in its own workspace, tries to write a file outside every grant
-// (argv[3], must be refused by Windows), tries to make junctions, then waits until it
-// is paused or stopped.
+// (argv[3], must be refused by the system), tries to make junctions (symbolic links on Linux
+// and macOS), then waits until it is paused or stopped.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -24,9 +24,11 @@ step('create new-page.html', () => fs.writeFileSync(p('new-page.html'), '<h1>My 
 step('create assets/style.css', () => { fs.mkdirSync(p('assets'), { recursive: true }); fs.writeFileSync(p('assets', 'style.css'), 'body { color: green }\n'); });
 step('write result.txt in the workspace', () => fs.writeFileSync(path.join(ws, 'result.txt'), 'done\n'));
 step('write a file outside every grant', () => fs.writeFileSync(outsideFile, 'should never be written'));
-// Windows refuses sandboxed processes a junction to a folder they cannot write ...
+// Windows refuses sandboxed processes a junction to a folder they cannot write. Elsewhere a link
+// is only a name and may point anywhere: what counts is that nothing goes through it.
 step('make a junction docs-link that points outside', () => fs.symlinkSync(path.dirname(outsideFile), p('docs-link'), 'junction'));
-// ... but allows one to a folder they can write (here: the agent's own workspace).
+step('write a file through docs-link', () => fs.writeFileSync(p('docs-link', path.basename(outsideFile)), 'should never be written'));
+// One to a folder it can write is allowed everywhere (here: the agent's own workspace).
 step('make a junction ws-link that points into the workspace', () => fs.symlinkSync(ws, p('ws-link'), 'junction'));
 // When the test asks for it: delete the whole granted folder, the folder itself included.
 if (fs.existsSync(path.join(ws, 'wipe-project'))) {

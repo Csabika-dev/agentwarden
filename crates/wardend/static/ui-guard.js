@@ -197,6 +197,8 @@ const G = {
   picked: null,      // profile chosen but not saved yet
 };
 const isList = p => p === G.sessions || p === G.tools;
+/** Sessions that ask something and are not in the list yet, so that their question cannot name the folder. */
+const unknown = new Set();
 
 async function load(p) {
   const my = ++p.seq;
@@ -205,6 +207,7 @@ async function load(p) {
     if (my !== p.seq) return;
     const usable = isList(p) ? Array.isArray(d) : d && typeof d === 'object' && (p !== G.config || d.config);
     p.missing = !usable; p.data = usable ? d : null; p.error = null;
+    if (p === G.sessions && usable && d.some(s => unknown.has(s.key))) { unknown.clear(); redrawQuestions(); }
   } catch (err) {
     if (my !== p.seq) return;
     p.missing = err.status === 404 || err.status === 405;
@@ -334,7 +337,7 @@ function alarmOf(d) {
   return text && reason(d).includes(text) ? d.alarm : null;
 }
 /** The service names these last, so nothing else is up. */
-const PAUSED = /^Guard mode is paused\b/, REPAIR = / needs attention\.$/;
+const PAUSED = /^(?:Guard mode|Protection) is paused\b/, REPAIR = / needs attention\.$/;
 
 // The words of the menu of the icon next to the clock (crates/warden-tray).
 const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
@@ -352,6 +355,7 @@ const GAPS = {
   record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
   hook_file: { title: 'Protection is not complete', restart: true },
   failed: { title: 'Protection is not complete', restart: true },
+  notes: { title: 'Some changes may not be undone', folder: true },
   settings: { title: 'The standard rules are in use' },
   sessions: { title: 'Some earlier sessions are missing' },
 };
@@ -575,7 +579,7 @@ function todayLine(d) {
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
   // Undo stands next to an event that changed files, not next to every one.
   const undo = s && undoOf(s).left > 0 && !['blocked', 'danger'].includes(last.tone) && CHANGES_FILES.test(last.summary);
-  const said = last ? nearby(last.summary).replace(/ Nothing risky was found\.$/, '') : '';
+  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '') : '';
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
@@ -831,7 +835,7 @@ function actionRow(a, warned) {
   const target = short(a.target, 300), harmful = a.kind === 'injection';
   let said = short(nearby(a.summary || a.target || a.tool), 500);
   // The check before a read cannot know what the file says: the warning came afterwards.
-  if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?Nothing risky was found\.$/, ' Reading it was allowed; see the warning.');
+  if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?(?:Nothing risky was found|Allowed: nothing risky found)\.$/, ' Reading it was allowed; see the warning.');
   const why = (a.findings || []).map(f => clean(f.what)).filter(w => w && !said.toLowerCase().includes(w.toLowerCase()));
   const who = decided(a, said);
   return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
@@ -977,7 +981,8 @@ function sessionHead(o) {
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
     // The text itself, next to the button: whether it is harmless can only be said after reading it.
-    s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
+    // So neither is there before the text is.
+    (o.data || o.error) && s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
       found.length ? 'Read what it was told, then decide. ' : 'Look for the warning under “What it did”. ', 'Until you clear the warning, AgentWarden asks before every risky action in this session.',
       found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, pathText(nearby(a.target))) : null, quote(excerpts(a)))),
       h('div', { class: 'row', style: 'margin-top:10px' }, clear())) : null,
@@ -1201,29 +1206,22 @@ function badge() {
 }
 
 // ------------------------------------------------------------------ the question of a protected AI tool
-// The first line of a question's details says what it is about, the others are the reasons.
-const ABOUT = { 'Command': 'run a command', 'Web page': 'open a web page', 'Connected tool': 'use a connected tool', 'File': 'open or change a file' };
 const YES = { task: 'Allow for this task', session: 'Allow in this session' };
-/** What is asked: { action, target, reasons }. The title is what the tool wants to do ("read your
- *  SSH keys"). Where it is only why AgentWarden asks ("You marked this project …"), what the tool
- *  wants comes from the details, and the sentence joins the reasons. */
+/** What is asked: { action, target, reasons }, in the service's own words. The title is what the tool
+ *  wants to do ("read your SSH keys"), the first line of the details what it is about, and each line
+ *  after it a reason. What a yes covers is added where no reason says it. */
 function question(a) {
-  const title = clean(a.title).replace(/\.$/, ''), lines = unbidi(a.detail).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const first = /^(Command|Web page|Connected tool|File): /.exec(lines[0] || '');
-  const target = first ? lines[0].slice(first[0].length) : unbidi(a.detail).trim();
-  let reasons = first ? lines.slice(1) : [], action = title || 'do something that needs your approval';
-  if (/^[A-Z]/.test(title)) { action = first ? ABOUT[first[1]] : 'do something that needs your approval'; reasons = [title + '.', ...reasons.filter(r => r.replace(/\.$/, '') !== title)]; }
-  const same = `this would ${action}`.toLowerCase();
-  reasons = reasons.filter(r => !r.toLowerCase().startsWith(same))
-    .map(r => r.replace(/^You marked this project (\(.*?\)) as not trusted\b.*$/, 'Asked because you marked this project $1 as not trusted.'));
+  const [first = '', ...reasons] = unbidi(a.detail).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (a.scope === 'session' && !reasons.some(r => /rest of this session/i.test(r))) reasons.push('If you allow it, the same step is not asked about again in this session.');
   else if (a.scope === 'task' && !reasons.some(r => /rest of this task/i.test(r))) reasons.push('If you allow it, that holds for the rest of this task.');
-  return { action, target, reasons };
+  return { action: clean(a.title) || 'do something that needs your approval', target: first.replace(/^(Command|Web page|Connected tool|File): /, ''), reasons };
 }
 AW.hooks.approvalKinds.guard = (a, decide) => {
   // The daemon names the session as sandbox_id "guard:<key>" and the tool in kind_label ("Codex, Guard mode").
   const key = a.session || String(a.sandbox_id || '').replace(/^guard:/, '');
   const s = (G.sessions.data || []).find(x => x.key === key);
+  // A new session, or another page is open: the list is only kept current for this one.
+  if (!s && key) { unknown.add(key); load(G.sessions).then(redraw); }
   const who = short(a.tool_name || (s && s.tool_name) || String(a.kind_label || '').replace(/, Guard mode$/, ''), 60) || 'An AI tool';
   const q = question(a);
   // The answered question goes away, and the focus with it: on to the next one, or to the page.
@@ -1248,9 +1246,11 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
       fromChain && key && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: async () => trustProject(await folder()) }, 'Trust this project again') : null));
 };
+/** The bar is drawn again only when the questions change. This is for when more is known about them. */
+function redrawQuestions() { delete $('#approvals').dataset.ids; AW.renderApprovals(); }
 // A question that was there before this script stands in the bar as the dashboard draws any other:
-// the command as it came, with characters that can turn its text around. Draw it again.
-if (S.approvals.some(a => a.kind === 'guard')) { delete $('#approvals').dataset.ids; AW.renderApprovals(); }
+// the command as it came, with characters that can turn its text around.
+if (S.approvals.some(a => a.kind === 'guard')) redrawQuestions();
 
 // For other parts: a notification or the report leads to a session, lockdown counts the tools
 // from here (a count of its own could say something else than the light), and the pieces the

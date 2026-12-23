@@ -164,6 +164,23 @@ fn a_push_somewhere_new_and_a_git_hook_are_asked_about() {
 }
 
 #[test]
+fn a_question_says_how_long_a_yes_to_it_holds() {
+    let scope = |c: &Value| c["question"]["scope"].as_str().unwrap_or("no question").to_string();
+    assert_eq!(scope(&check("Bash", sh("cat ~/.ssh/id_ed25519"), json!({}))), "once", "the rules ask about a key every time");
+    assert_eq!(scope(&check("Bash", sh("git push https://git.example/other.git main"), json!({}))), "session");
+    let p = plan("What does this project do?");
+    let edit = json!({ "file_path": format!("{SHOP}\\src\\cart.js"), "old_string": "a", "new_string": "b" });
+    assert_eq!(scope(&check("Edit", edit, json!({ "session": { "plan": p["plan"] } }))), "task");
+    // A low trust score asks about bigger steps only, and once for each kind.
+    let low = |yes: Value| json!({ "session": { "risky": "session", "yes": yes } });
+    assert_eq!(check("Bash", sh("npm install left-pad"), low(json!([])))["plan"], "allow");
+    let q = check("Bash", sh("npm install -g typescript"), low(json!([])));
+    assert_eq!((scope(&q).as_str(), &q["yes"]["yes"]), ("session", &json!([["trust", "install"]])), "{q}");
+    assert!(q["question"]["detail"].as_str().unwrap().contains("This session has a low trust score"), "{}", q["question"]);
+    assert_eq!(check("Bash", sh("npm install -g eslint"), low(json!([["trust", "install"]])))["plan"], "allow");
+}
+
+#[test]
 fn the_record_is_a_real_chain() {
     let (mut lines, mut prev) = (vec![], Value::Null);
     for (i, by) in ["no", "yes"].iter().enumerate() {
@@ -192,5 +209,15 @@ fn settings_and_questions_that_make_no_sense() {
     assert_eq!(answer(&json!({ "op": "validate", "config": { "profile": "strict" } }))["config"]["profile"], "strict");
     assert!(answer(&json!({ "op": "fly" }))["error"].is_string());
     assert!(answer(&json!({ "op": "check", "pc": 5 }))["error"].is_string());
-    assert_eq!(answer(&json!({ "op": "light", "protected": 1 }))["light_reason"], "AgentWarden is checking 1 AI tool.");
+    let light = |more: Value| { let mut q = json!({ "op": "light", "protected": 1 }); q.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); answer(&q) };
+    assert_eq!(light(json!({})), json!({ "light": "green", "light_reason": "AgentWarden is checking 1 AI tool.", "alarm": null }));
+    // What the light calls out: a red alarm goes before an open question, one nobody answered after it.
+    let called = |kind: &str, text: &str| json!({ "seq": 4, "ts": "2026-12-23T10:00:00.000Z", "session": "abc", "kind": kind, "tool_name": "Claude Code", "text": text });
+    let (red, late) = (called("blocked", "read your SSH keys"), called("unanswered", "delete 24 files"));
+    let l = light(json!({ "alarms": [red, late], "pending": 1 }));
+    assert_eq!((l["light"].as_str(), l["light_reason"].as_str()), (Some("red"), Some("Claude Code was stopped: it wanted to read your SSH keys. And 1 more.")));
+    assert_eq!(l["alarm"], json!({ "kind": "blocked", "tool_name": "Claude Code", "text": "read your SSH keys", "session": "abc", "more": 1 }));
+    let l = light(json!({ "alarms": [late], "pending": 1 }));
+    assert_eq!((l["light"].as_str(), l["light_reason"].as_str(), l["alarm"]["kind"].as_str()), (Some("yellow"), Some("An AI tool has a question for you."), Some("unanswered")));
+    assert_eq!(light(json!({ "alarms": [red], "lockdown": true }))["light_reason"], warden_core::hz_light::LOCKDOWN);
 }

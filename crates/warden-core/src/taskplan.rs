@@ -576,12 +576,17 @@ fn negated_somewhere(ws: &[String], pattern: &str) -> bool {
 
 // ---------------------------------------------------------------- steps the plan names
 
+/// How much of a command is read here, in characters: as much as the fixed rules read.
+const MAX_READ: usize = 100_000;
+
 /// What a shell command sends away that Guard mode's fixed rules do not count as an upload
 /// (they look for data sent to a website): pushing code to a server, making a repository,
 /// a gist or a release online, copying files to another computer. None: nothing of that.
-/// Text only, like the fixed rules; a script that does it out of sight is not seen.
+/// Text only, like the fixed rules; a script that does it out of sight is not seen. Of a very
+/// long command only the start is read: that it cannot be checked to the end is a question of
+/// the rules already.
 pub fn sends_away(command: &str) -> Option<&'static str> {
-    let lower = command.to_lowercase();
+    let lower = command.chars().take(MAX_READ).collect::<String>().to_lowercase();
     for seg in lower.split(['\n', ';', '|', '&', '(', ')', '{', '}']) {
         // A program named with its folder in quotes: `& 'C:\Program Files\Git\bin\git.exe' push`.
         let seg = seg.trim_start();
@@ -592,10 +597,11 @@ pub fn sends_away(command: &str) -> Option<&'static str> {
             },
             _ => (None, seg),
         };
-        let mut w: Vec<String> = quoted.into_iter().chain(rest.split_whitespace().map(|x| x.trim_matches(['"', '\'', '`']).to_string())).filter(|x| !x.is_empty()).collect();
+        let words: Vec<String> = quoted.into_iter().chain(rest.split_whitespace().map(|x| x.trim_matches(['"', '\'', '`']).to_string())).filter(|x| !x.is_empty()).collect();
+        let mut w: &[String] = &words;
         // What only starts the program: `sudo`, `VAR=value`, `nohup`.
         while w.first().is_some_and(|f| matches!(f.as_str(), "sudo" | "nohup" | "time" | "command" | "exec" | "env" | "." | "!") || (f.contains('=') && !f.starts_with('-'))) {
-            w.remove(0);
+            w = &w[1..];
         }
         let Some(first) = w.first() else { continue };
         let name = first.replace('\\', "/");
@@ -813,6 +819,13 @@ mod tests {
         for c in ["git status", "git commit -m 'push it later'", "git log --oneline", "gh pr list", "rsync -a src/ dst/", "echo git push", "npm test", "gh repo create x --public", "docker build ."] {
             assert!(sends_away(c).is_none(), "{c:?}");
         }
+        assert!(sends_away(&("sudo env A=b time ".repeat(100) + "git push")).is_some());
+        // Made long on purpose, so that the hook gives up waiting: each word is read once.
+        let start = std::time::Instant::now();
+        for piece in ["sudo ", "x=1 ", "env A=b ", "time ", "git ", "'a' ", "a;", "'"] {
+            sends_away(&piece.repeat(2_000_000 / piece.len()));
+        }
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -923,15 +936,13 @@ mod tests {
     #[test]
     fn planning_is_quick() {
         let long = "Fix the failing test and explain why it failed. ".repeat(2000);
-        // The best of three: a busy computer slows a try, it does not make planning slow.
-        let best = (0..3).map(|_| {
+        // The best of many: a busy computer slows most of them, it does not make planning slow.
+        let one = |_| {
             let t = std::time::Instant::now();
-            for _ in 0..100 {
-                plan_task(&long);
-            }
+            plan_task(&long);
             t.elapsed()
-        });
-        let best = best.min().unwrap();
-        assert!(best < std::time::Duration::from_secs(2), "{best:?}");
+        };
+        let best = (0..100).map(one).min().unwrap();
+        assert!(best < std::time::Duration::from_millis(50), "{best:?}");
     }
 }
