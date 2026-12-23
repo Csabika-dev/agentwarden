@@ -60,6 +60,7 @@ const TESTS = [
   } },
   { name: 'guard', guard: true, claude: true, debug: true, minutes: 4, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port }) },
   { name: 'guard-check', guard: true, minutes: 3, run: t => t.run('guard-check-e2e.mjs', [t.bin, '--port', t.port]) },
+  { name: 'own-words', guard: true, claude: true, minutes: 2, run: t => t.run('own-words-e2e.mjs', [t.bin, '--port', t.port, '--claude', CLAUDE]) },
   { name: 'guard-day', guard: true, minutes: 2, file: 'guard-day.mjs', run: t => t.run('guard-day.mjs', [t.bin, t.port]) },
   { name: 'gateway', minutes: 1, run: async t => {
     await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
