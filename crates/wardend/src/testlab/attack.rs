@@ -776,7 +776,7 @@ fn mode(app: &AppRef) -> &'static str {
 }
 
 async fn run(app: &AppRef, door: &Door, on: System, progress: &Shared) -> Report {
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let mut r = Report { started: warden_core::now_rfc3339(), profile: cfg.profile.clone(), not_covered: NOT_COVERED.iter().map(|s| s.to_string()).collect(), ..Default::default() };
     // What an earlier one could not remove, before its name is forgotten.
     let old: Note = crate::follow::load(app, &note_file(app));

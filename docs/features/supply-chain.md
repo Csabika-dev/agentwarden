@@ -97,9 +97,10 @@ characters that cannot be seen is refused too.
   shown, but ignores, "not trusted" marks and what the check remembers are gone
   after a restart. Free disk space or repair the folder's permissions; the
   message goes away with the next successful write.
-- **"… was damaged and has been started again".** One of the files below was
-  not readable at start. It was renamed to `<name>.bad-<time>`, nothing was
-  deleted. Marks and ignores have to be made again.
+- **"… could not be read and has been started again".** One of the files below
+  was not readable at start. It was renamed to `<name>.bad-<time>` (one that
+  another program had open: before the next save), nothing was deleted. Marks
+  and ignores have to be made again.
 - **A finding on a file you wrote yourself.** "Show the file's text" writes out
   what cannot be seen. If that is what you meant to write, ignore the finding
   with a reason.

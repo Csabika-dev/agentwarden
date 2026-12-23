@@ -1044,13 +1044,16 @@ function fixFor(err) {
   if (err.status >= 500) return 'Something went wrong inside AgentWarden. Try again. If it keeps happening, look at wardend.log in AgentWarden\'s data folder.';
   return 'Try again in a moment.';
 }
-async function act(what, fn, okMsg) {
+// What to do when an agent does not start.
+const startHelp = kind => kind === 'command' ? 'The command of a sandbox cannot be changed. Create a new sandbox with the right one and delete this one.' : 'Solve this, then start the agent again.';
+// fix: (err) => what to do about it, where the general advice does not fit.
+async function act(what, fn, okMsg, fix) {
   try {
     const r = await fn();
     if (okMsg) toast('ok', okMsg);
     return r === undefined ? true : r;
   } catch (err) {
-    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, fixFor(err)); // 401: the banner explains it
+    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, (fix && fix(err)) || fixFor(err)); // 401: the banner explains it
     if (err.status === 404) refreshSandboxes();
     return null;
   }
@@ -1512,7 +1515,7 @@ function renderOffline() {
   }
   if (S.online === false) {
     banner('power', 'AgentWarden is not running, so nothing is checked. ',
-      onWindows() ? 'Start it: Start menu > AgentWarden. This page then connects again by itself.' : `Start it: ${howToStart()}. This page then connects again by itself.`,
+      `Start it: ${onWindows() ? 'Start menu > AgentWarden' : howToStart()}. Use the page that opens then; you can close this tab.`,
       fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. ${byHand()}start it there again. What you see below may be out of date.`),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
   } else el.replaceChildren();
@@ -2101,6 +2104,12 @@ function nowCard(sb) {
   const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && [NO_KEY, KEY_UNREADABLE].includes(details(e).reason)) && !c.api.some(e => e.seq > since && e.action === 'api.response');
   const addKey = b('key', 'btn-primary', 'Add a key', () => goSettings('keystate'));
 
+  // The last try to start it failed. What the card would say otherwise is about an earlier run, or about none.
+  const failed = isActive(sb) ? null : c.ctl.find(e => e.action === 'sandbox.start_failed');
+  if (failed && failed.seq > since) {
+    const own = kind === 'command', again = b('start', own ? '' : 'btn-primary', 'Try again', () => startSandbox(sb));
+    return say('hold', 'alert', 'The agent could not start', [describe(failed).replace(/^The agent could not start\. /, ''), startHelp(kind)], own ? b('new', 'btn-primary', 'New sandbox', () => openNewSandbox()) : again, own ? again : null);
+  }
   if (sb.status === 'created') {
     const needs = keyMissing(kind);
     return say('off', 'play', 'Not started yet', needs ? keyProblem() || 'This agent needs an Anthropic API key before it can work.' : 'Nothing has run in this sandbox so far.', needs ? addKey : b('start', 'btn-primary', 'Start the agent', () => startSandbox(sb)));
@@ -2130,7 +2139,7 @@ function nowCard(sb) {
   if (tried || alerts.length) return say('bad', 'stop', tried ? `${over}. It tried ${tried} risky thing${tried === 1 ? '' : 's'}.` : `${over}. There ${alerts.length === 1 ? 'was 1 alert' : `were ${alerts.length} alerts`}.`, r ? r.attempts_text : '', report('btn-primary', 'Open the report'), go('alerts', '', 'See the alerts'));
   const first = [...c.procs.values()].filter(p => start && String(p.started || '') >= String(start.ts)).sort((x, y) => String(x.started).localeCompare(String(y.started)))[0];
   if (!stopped && first && Number(first.exit) > 0) return say('hold', 'alert', 'The agent ended with an error', `Its program ended with exit code ${first.exit}. The terminal shows what it printed last.`, go('terminal', 'btn-primary', 'Open the terminal'), report('', 'Open the report'));
-  return say('ok', 'check', stopped ? 'This agent was stopped' : 'The agent has finished', 'Nothing risky is on record.', go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
+  return say('ok', 'check', stopped ? 'This agent was stopped' : 'The agent has finished', 'Nothing risky was recorded in this run.', go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
 }
 function runReport(sb, key) {
   const c = S.cache[sb.id];
@@ -3311,7 +3320,7 @@ async function loopback(sb) {
 async function startSandbox(sb) {
   const task = await promptDialog({ title: `Start ${quoted(sb)}`, label: 'Task for the agent', value: (sb.agent && sb.agent.task) || '', multiline: true, confirm: 'Start agent', hint: 'Plain language is fine. The agent sees it in task.txt inside its workspace.' });
   if (task == null) return;
-  const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`);
+  const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`, err => err.status === 400 ? startHelp((sb.agent || {}).kind) : '');
   if (r) refreshSandboxes();
 }
 /** How many AI tools are protected, or null when nobody can say. */
@@ -3347,7 +3356,7 @@ async function stopAll() {
   const res = await Promise.allSettled(targets.map(t => api('POST', sbPath(t, '/terminate'), { reason: 'stop all' })));
   const failed = res.map((r, i) => r.status === 'rejected' ? targets[i] : null).filter(Boolean);
   if (failed.length) toast('error', `Couldn't stop ${failed.length} sandbox${failed.length > 1 ? 'es' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Open each sandbox and stop it there, or restart AgentWarden.');
-  else toast('ok', n === 1 ? 'The sandbox is stopped' : 'All sandboxes stopped', 'Their files, snapshots and the activity record are kept.');
+  else toast('ok', n === 1 ? 'The sandbox is stopped' : 'All sandboxes stopped', `${n === 1 ? 'Its' : 'Their'} files, snapshots and the activity record are kept.`);
   refreshSandboxes();
 }
 
@@ -3521,7 +3530,7 @@ const AW = window.AW = {
   when, fmtDateTime, fmtAt, fmtAgo, fmtWas, fmtTime, fmtSeconds, fmtDate, fmtFull,
   fmtBytes, trunc, base, qs, sbById, sbName, describe, toneClass, details,
   goTab, selectSandbox, selected, refreshSandboxes, updateMounted, remount, renderChrome, renderApprovals,
-  chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
+  chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, startHelp, loadAgents, quoteCmd, VIEWS, TABS,
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, copyPath,

@@ -1309,7 +1309,7 @@ async fn a_failed_write_is_told_and_not_swallowed() {
     let app = crate::api::test_app_for("chain-damaged");
     put(&app.data, "chain/projects.json", "{ not json");
     let v = checked(&crate::api::router(app.clone())).await;
-    assert!(v["problems"][0].as_str().unwrap().contains("marked as not trusted was damaged"), "{v}");
+    assert!(v["problems"][0].as_str().unwrap().contains("marked as not trusted could not be read"), "{v}");
 }
 
 /// A folder where projects are kept is not a project, also on a PC where nothing was checked before.
