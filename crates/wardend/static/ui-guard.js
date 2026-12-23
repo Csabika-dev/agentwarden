@@ -34,12 +34,14 @@ const listed = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} a
 // under it, 12 for badges.
 document.head.append(h('style', {}, `
 .gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
-.gd > * { min-width: 0; }
+.gd > *, .gd-col > * { min-width: 0; }
+/* The overview has its parts in two groups, which show only where there is room beside each other: see the end. */
+.gd-col { display: contents; }
 .gd [data-slot]:empty { display: none; }
 .gd h1 { font-size: 20px; line-height: 28px; }
 .gd h2, .gd h3 { font-size: 15px; line-height: 22px; }
 .gd h1:focus-visible, .gd h2:focus-visible, .gd h3:focus-visible, .gd li:focus-visible, .awi-tool:focus-visible { box-shadow: none; outline: 2px solid var(--accent-strong); outline-offset: 4px; }
-.gd p { max-width: 92ch; overflow-wrap: anywhere; }
+.gd p { max-width: var(--line); overflow-wrap: anywhere; }
 .gd .card { padding: 16px 20px; }
 .gd .card-head { margin-bottom: 8px; }
 .gd .card-head h2, .gd .card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; }
@@ -70,7 +72,7 @@ document.head.append(h('style', {}, `
 .gd-list > li:first-child { border-top: 0; padding-top: 0; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
 .gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
-.gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
+.gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: var(--line); }
 .gd-task { max-width: min(100%, 52ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
@@ -119,7 +121,7 @@ document.head.append(h('style', {}, `
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
 .gd-back svg.i { transform: rotate(180deg); } /* not the Undo arrow: going back undoes nothing */
 /* Nothing but the light is true once the page has lost its connection for good. */
-.gd-cut > [data-slot]:not([data-slot="gd-light"]), .gd-cut > .gd-set { display: none; }
+.gd-cut [data-slot]:not([data-slot="gd-light"]), .gd-cut .gd-set { display: none; }
 /* The question of a protected AI tool, in the bar above every page: index.html has its look. The bar
    scrolls, so a ring outside the question would be cut off. */
 .approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
@@ -148,6 +150,14 @@ document.head.append(h('style', {}, `
   .gd .seg { display: flex; } .gd .seg label { flex: 1 1 auto; text-align: center; } .gd .seg span { padding: 10px 12px; }
   .gd .kv { grid-template-columns: minmax(0,1fr); gap: 2px; }
   .gd .kv dd { margin-bottom: 8px; }
+}
+/* On a wide screen: what happens now on the left, what is set up once on the right. The order for the
+   keyboard and for screen readers is the one of a single column. */
+@media (min-width: 1600px) {
+  .content.page:has(> .gd-home:not(.gd-cut)) { max-width: 1400px; }
+  .gd-home:not(.gd-cut) { max-width: none; display: grid; grid-template-columns: minmax(0,1fr) 420px; gap: 16px 20px; align-items: start; }
+  .gd-home:not(.gd-cut) > h1 { grid-column: 1 / -1; }
+  .gd-home:not(.gd-cut) > .gd-col { display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
 }
 /* What fingers press follows the window. */
 @media (max-width: 820px) {
@@ -1153,16 +1163,16 @@ const view = {
       return;
     }
     toolsEl = null;
-    el.append(h('div', { class: 'gd page' },
+    el.append(h('div', { class: 'gd gd-home page' },
       h('h1', { id: 'gd-h', tabindex: '-1', class: 'same-name' }, 'Protection'),
-      slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-sessions'), slotDiv('gd-tools'),
+      h('div', { class: 'gd-col' }, slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-sessions')),
       // What is rarely touched, one row each.
-      h('section', { class: 'card gd-set', 'aria-label': 'Settings and emergency' },
+      h('div', { class: 'gd-col' }, slotDiv('gd-tools'), h('section', { class: 'card gd-set', 'aria-label': 'Settings and emergency' },
         h('div', { class: 'gd-row', 'data-rules': '' },
           h('div', { class: 'gd-row-top' }, h('div', {}, h('h2', { id: 'gd-care' }, 'How careful should AgentWarden be?'), slotDiv('gd-level')), slotDiv('gd-profiles')),
           h('div', { class: 'gd-more-body', id: 'gd-more-rules', 'data-adjust': '', hidden: true })),
         slotDiv('gd-localai'), slotDiv('gd-pause'), slotDiv('gd-lock')),
-      slotDiv('gd-note')));
+      slotDiv('gd-note'))));
     loadAll().then(schedule);
   },
   update(el) {

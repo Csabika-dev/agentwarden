@@ -23,7 +23,7 @@ document.head.append(h('style', {}, `
 .aw-rv > * { min-width: 0; }
 .aw-rv h1 { font-size: 20px; line-height: 28px; }
 .aw-rv h2 { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 22px; }
-.aw-rv p { margin: 0; max-width: 92ch; overflow-wrap: anywhere; }
+.aw-rv p { margin: 0; max-width: var(--line); overflow-wrap: anywhere; }
 .aw-rv .aw-rv-lead { margin-top: 2px; color: var(--muted); }
 .aw-rv .card { padding: 16px 20px; }
 .aw-rv .card-head { margin-bottom: 8px; }
@@ -32,7 +32,7 @@ document.head.append(h('style', {}, `
 .aw-rv-body { display: flex; flex-direction: column; gap: 12px; }
 .aw-rv-body:empty { display: none; }
 .aw-rv-modes { display: grid; gap: 8px; }
-.aw-rv-modes .agent-opt .box small { color: var(--muted); font-size: 13px; line-height: 19px; margin-top: 2px; max-width: 92ch; }
+.aw-rv-modes .agent-opt .box small { color: var(--muted); font-size: 13px; line-height: 19px; margin-top: 2px; max-width: var(--line); }
 .aw-rv ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .aw-rv .aw-rv-log { list-style: none; padding: 0; gap: 0; font-size: 13px; line-height: 19px; }
 .aw-rv-log > li { max-width: none; }

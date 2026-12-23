@@ -1419,6 +1419,43 @@ try {
     await reload();
   }
 
+  // ------------------------------------------------------------ 3i. a wide screen
+  if (sandbox) {
+    console.log('\n== 3i. a wide screen ==');
+    // Lines nobody can follow back to their start: from 1600 px on a line has about 90 letters at most, on every page.
+    const LONG = `(${() => {
+      const long = [];
+      for (const el of document.querySelectorAll('#content p, #content li, #content .hint, #content .callout, #approvals p')) {
+        if (!el.offsetParent || el.closest('pre, table, .mono') || ![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim().length > 20)) continue;
+        const rows = new Map(), texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n; (n = texts.nextNode());) if (!n.parentElement.closest('code')) for (const m of n.data.matchAll(/\S+\s*/g)) {
+          const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+          const b = r.getClientRects()[0], line = b && Math.round(b.top / 6);
+          if (b) rows.set(line, (rows.get(line) || 0) + m[0].length);
+        }
+        const most = Math.max(0, ...rows.values());
+        if (most > 100) long.push(most + ' letters: ' + el.textContent.trim().slice(0, 60));
+      }
+      return long;
+    }})()`;
+    const bad = [];
+    await view(1920, false);
+    const pages = ['protection', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'], tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")');
+    for (const p of [...pages, ...tabs]) {
+      await js(pages.includes(p) ? `AW.goPage('${p}')` : `AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('${p}')`);
+      await sleep(900);
+      bad.push(...(await js(LONG)).map(x => p + ', ' + x));
+      const o = await js(OVERFLOW(1920)); if (o) bad.push(p + ', wider than the screen: ' + o);
+    }
+    check(tabs.length > 10 && !bad.length, `1920 px: no line of text has more than about 90 letters, on ${pages.length + tabs.length} pages ${bad.slice(0, 4).join(' | ')}`);
+    // Below that everything is as wide as it was.
+    await js('AW.goPage("system")');
+    const textWidth = async w => { await view(w, false); await sleep(300); return js('Math.round(document.querySelector("#content .card > p").getBoundingClientRect().width)'); };
+    const [a, b, c] = [await textWidth(1280), await textWidth(1599), await textWidth(1600)];
+    check(a === b && c < b - 60, `text on Settings: ${a} px wide at 1280, ${b} at 1599, ${c} at 1600`);
+    await view(1280, false);
+  }
+
   // ------------------------------------------------------------ 4. lockdown
   console.log('\n== 4. lockdown ==');
   // A change made after "Undo everything", so there is something to put back during lockdown

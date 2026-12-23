@@ -419,6 +419,21 @@ for (const sc of Object.keys(EXPECT)) {
   const [state, lock] = await Promise.all(['/api/guard/state', '/api/lockdown'].map(u => fetch(BASE + u).then(r => (r.ok ? r.json() : null))));
   const on = !!state && state.protected.length > 0 && !state.paused && !(lock && lock.on);
   check(light <= 2 && all === Number(on), `${sc}: ${light} buttons on the light, "Pause protection" ${all} times`);
+  // From 1600 px on what is set up once stands beside what happens now. Below that nothing moves, and the order
+  // for the keyboard and for screen readers is the same everywhere.
+  const at = {};
+  for (const width of [1599, 1600, 1920]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(150);
+    at[width] = await js(`(() => {
+      const shown = l => l.map(s => document.querySelector(s)).filter(e => e.offsetHeight).map(e => e.getBoundingClientRect());
+      const left = shown(['light', 'todo', 'sessions'].map(n => '[data-slot="gd-' + n + '"]')), right = shown(['[data-slot="gd-tools"]', '.gd-set', '[data-slot="gd-note"]']);
+      return { beside: right[0].left > left[0].right && right[0].top === left[0].top, below: right[0].top > left.at(-1).bottom && right[0].left === left[0].left, edges: new Set([...left.map(b => 'l' + b.left + ' ' + b.width), ...right.map(b => 'r' + b.left + ' ' + b.width)]).size,
+        over: document.documentElement.scrollWidth > innerWidth || right.some(b => b.right > innerWidth), order: [...document.querySelectorAll('#content :is(button, summary, a, input)')].filter(e => e.offsetParent).map(e => e.textContent.trim() || e.value).join('|') };
+    })()`);
+  }
+  check(at[1599].below && at[1600].beside && at[1920].beside && [1600, 1920].every(w => at[w].edges === 2 && !at[w].over && at[w].order === at[1599].order), `${sc}: two columns from 1600 px on, in the same order (${JSON.stringify(Object.values(at).map(({ order, ...a }) => a))})`);
+  if (['trouble', 'fine', 'first'].includes(sc)) { await noOverflow(`${sc} at 1920`); await shot(`${sc}-1920-light`); }
 }
 // A PC without an AI tool is no dead end: one green button leads to the pretend attacks, and starts none.
 await open('none');
