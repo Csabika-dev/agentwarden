@@ -156,8 +156,9 @@ characters that cannot be seen is refused too.
 - File and folder names are shown and recorded with characters that cannot be
   seen written out (`⟦U+202E⟧`), so a name cannot be made to look like another.
 - A project marked "not trusted" works through `crate::advise`: the check
-  registers an adviser that answers "ask" for the risky kinds of action. It can
-  only make an answer stricter and reads memory only.
+  registers an adviser that answers "ask" for the risky kinds of action, and for
+  every package that is new in the project. It can only make an answer stricter
+  and reads memory only.
 
 ### Files
 
