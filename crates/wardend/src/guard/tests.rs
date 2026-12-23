@@ -1164,10 +1164,11 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
     // Looking does not hide it: it lasts until AgentWarden is restarted.
     call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "yellow");
-    // A hook call that fails as a whole gets "no opinion", never no answer.
+    // A hook call that fails as a whole is answered at once, without an opinion the hook
+    // program could take for "checked, nothing found": it decides as without an answer.
     let (app2, _) = setup("g-failed2");
     let r = super::hook::caught_for_test(&app2, async { panic!("broken (part of the test)") }).await;
-    assert!(silent(&r), "{r}");
+    assert!(r.get("exit").is_none() && r.get("hold").is_none(), "{r}");
     assert_eq!(call(&app2, "GET", "/api/guard/state", None).await.1["light"], "yellow");
 }
 

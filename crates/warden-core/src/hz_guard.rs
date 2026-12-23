@@ -68,6 +68,7 @@ fn check(e: &Event) -> String {
         ("block", "no_answer") => format!("{who} wanted to {doing}. {because}. Nobody answered AgentWarden's question in time, so it was blocked."),
         ("block", "self_protect") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. This is always blocked."),
         ("block", "off") => format!("AgentWarden was not running, and {who} wanted to {doing}. {because}, so it was blocked, as you chose for when AgentWarden is off."),
+        ("block", "late") => format!("{who} wanted to {doing}. {because}. AgentWarden did not answer in time and could not check it, so it was not allowed."),
         ("block", "lockdown") => format!("Lockdown was on, so AgentWarden refused it: {who} wanted to {doing}."),
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
         ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
@@ -150,6 +151,10 @@ pub fn sentence(e: &Event) -> Option<String> {
             };
             if off + late > 0 {
                 s.push_str(if off + late == 1 { " It went ahead, as your settings say for that case." } else { " They went ahead, as your settings say for that case." });
+            }
+            let asked = du(e, "asked").unwrap_or(0);
+            if asked > 0 {
+                s.push_str(&format!("{}AgentWarden did not answer in time for {}, so the AI tool asked you instead.", if s.is_empty() { "" } else { " " }, plural(asked, "risky action")));
             }
             let big = du(e, "too_big").unwrap_or(0);
             if big > 0 {
@@ -284,6 +289,8 @@ mod tests {
         assert!(sentence(&check_ev("block", "no_answer", f.clone())).unwrap().contains("Nobody answered"));
         assert!(sentence(&check_ev("block", "self_protect", f.clone())).unwrap().contains("always blocked"));
         assert!(sentence(&check_ev("block", "off", f.clone())).unwrap().contains("AgentWarden was not running"));
+        let late = sentence(&check_ev("block", "late", f.clone())).unwrap();
+        assert!(late.ends_with("AgentWarden did not answer in time and could not check it, so it was not allowed.") && !late.contains("not running"), "{late}");
         // Who refused it is said as it was: the person's lockdown, the second opinion, a slow copy.
         let locked = check_ev("block", "lockdown", f.clone());
         assert_eq!(sentence(&locked).unwrap(), "Lockdown was on, so AgentWarden refused it: Claude Code wanted to run a command: rm -rf ~/Documents.");
@@ -365,6 +372,8 @@ mod tests {
         assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead, as your settings say for that case.");
         assert_eq!(missed(0, 4, 0), "AgentWarden did not answer in time and did not check 4 actions of AI tools. They went ahead, as your settings say for that case.");
         assert_eq!(missed(0, 0, 30), "While AgentWarden was not running it blocked 30 more actions that are not listed one by one.");
+        // Asked about in the tool instead: that did not go ahead unseen.
+        assert_eq!(sentence(&ev("guard.missed", "daemon", json!({ "count": 0, "asked": 1 }))).unwrap(), "AgentWarden did not answer in time for 1 risky action, so the AI tool asked you instead.");
         assert_eq!(tone(&ev("guard.missed", "daemon", json!({}))), Some("warning"));
         let room = ev("guard.backup", "daemon", json!({ "session": "abcdefghij", "files": 2, "skipped": "room" }));
         assert!(sentence(&room).unwrap().ends_with("2 files of that session can no longer be put back."));
