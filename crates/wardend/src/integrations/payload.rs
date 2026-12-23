@@ -3,17 +3,19 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use warden_core::guard::{Action, ActionKind, Rule};
+use warden_core::event::Severity;
+use warden_core::guard::{Action, ActionKind, Assessment, Category, Finding, Rule};
+use warden_core::mend::mended;
 
 use crate::guard::{HookReply, Outcome};
 pub use crate::guard::{listing, search};
 
-/// What a tool wrote to the hook program, as a value. Cursor's wrapper puts a byte order
-/// mark in front; text that is not JSON is kept as text, so a dialect can still refuse it.
+/// What a tool wrote to the hook program, as a value, as far as it can be read (see `mended`:
+/// Cursor's wrapper puts a byte order mark in front, a text can end with half an emoji). Text
+/// that is not JSON is kept as text, so it can still be refused.
 pub fn stdin_to_payload(bytes: &[u8]) -> Value {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.trim_start_matches('\u{feff}').trim();
-    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
+    let text = mended(bytes);
+    serde_json::from_slice(&text).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&text).trim().to_string()))
 }
 
 /// The message as an object, whether it arrived read or still as text. Null: not an object.
@@ -26,6 +28,29 @@ pub fn object(payload: &Value) -> Cow<'_, Value> {
         },
         _ => Cow::Owned(Value::Null),
     }
+}
+
+/// A tool's message as an object, and whether that is all of it. Of one that cannot be read
+/// (half a message, two in one, nothing at all) only what it says about itself is left: enough
+/// to answer it in the tool's form and to file the record, and nothing of what the step would do.
+pub fn message(payload: &Value) -> (Cow<'_, Value>, bool) {
+    match object(payload) {
+        Cow::Owned(Value::Null) => (Cow::Owned(remains(payload.as_str().unwrap_or_default())), false),
+        read => (read, true),
+    }
+}
+
+/// The session, the tool's name and how the tool asks, from a message that is no JSON. (No text
+/// in the message can pose as one of them: a quotation mark inside a text has a backslash.)
+fn remains(text: &str) -> Value {
+    let value = |key: &str| {
+        let rest = text.split_once(&format!("\"{key}\""))?.1.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let (value, _) = rest.split_once('"')?;
+        let plain = value.len() <= 100 && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+        plain.then(|| Value::from(value))
+    };
+    let names = ["session_id", "sessionId", "conversation_id", "conversationId", "tool_name", "toolName", "permission_mode"];
+    names.iter().filter_map(|k| Some((k.to_string(), value(k)?))).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// The first of these members that holds text.
@@ -41,15 +66,35 @@ pub fn action(app: &str, session: &str, cwd: Option<PathBuf>, tool: &str, kind: 
     Action { app: app.into(), session: session.into(), cwd, tool: tool.into(), kind }
 }
 
-/// Arguments that some tools send as an object and some as JSON text.
-pub fn arguments(v: &Value) -> Cow<'_, Value> {
-    match v {
-        Value::String(s) => match serde_json::from_str::<Value>(s) {
-            Ok(parsed @ (Value::Object(_) | Value::Array(_))) => Cow::Owned(parsed),
-            _ => Cow::Borrowed(v),
-        },
-        _ => Cow::Borrowed(v),
+/// Arguments that some tools send as an object and some as JSON text. Err, with the reason to
+/// refuse the call: a text that starts like an object or a list and cannot be read as one. What
+/// it says is not known, and it is no command that could be judged in its place.
+pub fn arguments(v: &Value) -> Result<Cow<'_, Value>, &'static str> {
+    let Value::String(s) = v else { return Ok(Cow::Borrowed(v)) };
+    let text = mended(s.as_bytes());
+    match serde_json::from_slice(&text) {
+        Ok(read @ (Value::Object(_) | Value::Array(_))) => Ok(Cow::Owned(read)),
+        Err(_) if matches!(text.iter().find(|b| !b.is_ascii_whitespace()), Some(b'{' | b'[')) => Err(UNREADABLE),
+        _ => Ok(Cow::Borrowed(v)),
     }
+}
+
+/// What a call does, by its arguments. Err: they cannot be read (see [`arguments`]), or `kind`
+/// refuses the call. A tool whose arguments say nothing to `kind` is not held up by them.
+pub fn kind_of(arguments_of_call: &Value, kind: impl Fn(&Value) -> Result<ActionKind, &'static str>) -> Result<ActionKind, &'static str> {
+    match arguments(arguments_of_call) {
+        Ok(read) => kind(&read),
+        Err(why) => match kind(&Value::Null) {
+            Ok(ActionKind::Other) => Ok(ActionKind::Other),
+            _ => Err(why),
+        },
+    }
+}
+
+/// What the rules say about an action whose message cannot be read. Nobody knows what it would
+/// do, so it never goes on like one in which nothing was found.
+pub fn unread() -> Assessment {
+    Assessment { rule: Rule::Ask, findings: vec![Finding { category: Category::Disguised, severity: Severity::Medium, what: "do something AgentWarden could not read".into(), target: String::new() }] }
 }
 
 /// A value as one line of JSON, for showing the arguments of a call.
@@ -235,6 +280,30 @@ mod tests {
         assert_eq!(*object(&json!("\u{feff}{\"a\":1}")), json!({ "a": 1 }));
         assert_eq!(*object(&json!("[1]")), Value::Null);
         assert_eq!(*object(&json!(5)), Value::Null);
+        // Half an emoji does not hide the message, whether it arrived read or still as text.
+        assert_eq!(stdin_to_payload(br#"{"a":"\ud83d"}"#), json!({ "a": "\u{fffd}" }));
+        assert_eq!(*object(&json!(r#"{"a":"\ud83d"}"#)), json!({ "a": "\u{fffd}" }));
+    }
+
+    #[test]
+    fn a_message_nobody_can_read_still_says_whose_it_is() {
+        let of = |payload: Value| { let (m, whole) = message(&payload); (m.into_owned(), whole) };
+        assert_eq!(of(json!({ "tool_name": "Bash", "x": 1 })), (json!({ "tool_name": "Bash", "x": 1 }), true));
+        assert_eq!(of(json!({})), (json!({}), true));
+        // Cut off in the middle, two in one, and a number no reader takes.
+        let known = json!({ "session_id": "s-1", "tool_name": "Bash", "permission_mode": "bypassPermissions" });
+        for broken in [
+            r#"{"session_id":"s-1","cwd":"C:\p","permission_mode":"bypassPermissions","tool_name": "Bash","tool_input":{"command":"rm -rf"#,
+            r#"{"session_id" : "s-1","permission_mode":"bypassPermissions","tool_name":"Bash"}{"tool_name":"Read"}"#,
+            r#"{"tool_input":{"note":"\"tool_name\":\"Read\"","n":1e999},"session_id":"s-1","tool_name":"Bash","permission_mode":"bypassPermissions"}"#,
+        ] {
+            assert_eq!(of(json!(broken)), (known.clone(), false), "{broken}");
+        }
+        // Only plain names are taken from it, and only whole ones.
+        assert_eq!(of(json!(r#"{"tool_name":"a b","session_id":"\u0041","toolName":5,"sessionId":"s"#)), (json!({}), false));
+        for nothing in [Value::Null, json!(""), json!([1]), json!(7), json!("not a message")] {
+            assert_eq!(of(nothing), (json!({}), false));
+        }
     }
 
     #[test]
@@ -297,11 +366,24 @@ mod tests {
 
     #[test]
     fn reads_arguments_in_either_form() {
-        assert_eq!(*arguments(&json!("{\"command\":\"git status\"}")), json!({ "command": "git status" }));
-        assert_eq!(*arguments(&json!({ "command": "git status" })), json!({ "command": "git status" }));
-        assert_eq!(*arguments(&json!("*** Begin Patch")), json!("*** Begin Patch"));
-        assert_eq!(*arguments(&json!("42")), json!("42"));
+        let read = |v: Value| arguments(&v).map(Cow::into_owned);
+        assert_eq!(read(json!("{\"command\":\"git status\"}")), Ok(json!({ "command": "git status" })));
+        assert_eq!(read(json!({ "command": "git status" })), Ok(json!({ "command": "git status" })));
+        assert_eq!(read(json!("*** Begin Patch")), Ok(json!("*** Begin Patch")));
+        assert_eq!(read(json!("42")), Ok(json!("42")));
+        assert_eq!(read(json!("echo {a,b} [c]")), Ok(json!("echo {a,b} [c]")));
+        assert_eq!(read(json!(r#""{ls;}""#)), Ok(json!(r#""{ls;}""#)));
+        // Half an emoji in it: read, and what stands next to it is judged.
+        assert_eq!(read(json!(r#"{"command":"rm -rf old","note":"\ud83d"}"#)), Ok(json!({ "command": "rm -rf old", "note": "\u{fffd}" })));
+        // Meant to be arguments, and nobody can say what they are: no command, and not nothing.
+        for broken in [r#"{"command":"rm -rf old""#, r#" {"n":1e999,"command":"rm -rf old"}"#, "\u{feff}[NaN]", "{'command': 'rm -rf old'}", r#"{"a":1}{"b":2}"#] {
+            assert_eq!(read(json!(broken)), Err(UNREADABLE), "{broken}");
+        }
         assert_eq!(paths(&json!({ "a": "x", "b": ["y", 3, "z"], "c": "" }), &["a", "b", "c", "d"]), ["x", "y", "z"]);
+        // A tool that does something with them is refused then; one whose arguments nobody looks at goes on.
+        let kind = |raw: &str, tool: &str| kind_of(&json!(raw), |input| Ok(if tool == "shell" { ActionKind::Shell { command: text(input, &["command"]).into() } } else { ActionKind::Other }));
+        assert_eq!(kind(r#"{"command":"x\ud83d"}"#, "shell"), Ok(ActionKind::Shell { command: "x\u{fffd}".into() }));
+        assert_eq!((kind("{nothing", "shell"), kind("{nothing", "to-do list")), (Err(UNREADABLE), Ok(ActionKind::Other)));
         // A file tool names its file, or the whole call is looked at as text.
         let read = |input: Value| file("read_file", &input, &["file_path", "path"], |paths| ActionKind::Read { paths });
         assert_eq!(read(json!({ "path": "a.txt" })), ActionKind::Read { paths: vec!["a.txt".into()] });

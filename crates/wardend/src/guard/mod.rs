@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::Context;
 
+use crate::integrations::payload;
 use crate::state::{ApiTokens, AppRef};
 
 mod api;
