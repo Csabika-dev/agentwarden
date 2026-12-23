@@ -21,7 +21,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { S, $, h, api, toast, icon, slot, slotDiv, openDialog, confirmDialog, chipEditor, fmtAgo, fmtBytes, fmtDateTime, fmtTime, base } = AW;
+const { S, $, h, api, toast, icon, slot, slotDiv, openDialog, confirmDialog, chipEditor, when, fmtAgo, fmtAt, fmtBytes, fmtDateTime, fmtSeconds, fmtFull, fmtWas, base } = AW;
 
 const PAGE = 'protection';
 const SESSIONS_SHOWN = 3, FILES_SHOWN = 50;
@@ -303,14 +303,6 @@ function nearby(text) {
   }
   return t;
 }
-/** "15:20", or "tomorrow at 09:10" / a full date when it is not today. */
-function clock(ts) {
-  const d = new Date(ts);
-  if (isNaN(d)) return 'later';
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(/\s/g, '\u00a0'); // "PM" stays with its time
-  const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return x.toDateString(); };
-  return d.toDateString() === day(0) ? time : d.toDateString() === day(1) ? `tomorrow at ${time}` : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
 function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
@@ -384,7 +376,7 @@ function light() {
   }
   if (lockedDown()) {
     const since = AW.lockdown.since && AW.lockdown.since();
-    return { tone: 'red', icon: 'lock', title: since ? `Lockdown is on since ${clock(since)}` : 'Lockdown is on', text: AW.lockdown.meaning() };
+    return { tone: 'red', icon: 'lock', title: since ? `Lockdown is on since ${fmtDateTime(since)}` : 'Lockdown is on', at: since, text: AW.lockdown.meaning() };
   }
   if (G.state.missing) return { ...off, title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
@@ -393,7 +385,7 @@ function light() {
   const why = reason(d), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
     const who = d.paused.tool ? toolName(d.paused.tool) : '';
-    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
+    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${fmtDateTime(d.paused.until)}`, at: d.paused.until,
       text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
       more: gap ? `${gap.title}. ${gap.text}` : PAUSED.test(why) ? '' : why };
   }
@@ -436,7 +428,7 @@ async function resume() {
 async function pause() {
   const ids = protectedIds();
   const choice = { minutes: 15, tool: '' };
-  const end = m => clock(Date.now() + m * 60000);
+  const end = m => fmtDateTime(Date.now() + m * 60000);
   const label = () => `Pause until ${end(choice.minutes)}`;
   const ok = await openDialog(close => {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
@@ -584,7 +576,7 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, `(${fmtAgo(last.ts)})`)),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, '(', when(last.ts, fmtAgo), ')')),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
@@ -593,7 +585,7 @@ function lightCard(lead) {
   return h('section', { class: 'card', 'aria-label': 'Protection status' },
     h('div', { class: 'gd-top' },
       h('div', { class: 'gd-light ' + l.tone }, icon(l.icon)),
-      h('div', { role: 'status' }, h('h2', { id: 'gd-said', tabindex: '-1' }, l.title), h('p', {}, l.text), l.more ? h('p', { class: 'gd-strong' }, l.more) : null),
+      h('div', { role: 'status' }, h('h2', { id: 'gd-said', tabindex: '-1', title: l.at ? fmtFull(l.at) : null }, l.title), h('p', {}, l.text), l.more ? h('p', { class: 'gd-strong' }, l.more) : null),
       h('div', { class: 'gd-actions' }, lightButtons(l, lead))),
     locked && AW.lockdown.more ? AW.lockdown.more() : null,
     todayLine(d),
@@ -679,7 +671,7 @@ const sessionName = s => `${toolName(s.tool, s.tool_name)}${folderName(s) ? ` in
 const sessionUrl = (key, rest) => `/api/guard/sessions/${encodeURIComponent(key)}${rest || ''}`;
 const isLive = s => !s.ended && Date.now() - new Date(s.last_seen) < 120000;
 /** "Active now", "Finished 3 min ago" when the AI tool said that it is done, or when it was last seen. */
-const whenSeen = s => (isLive(s) ? 'Active now' : s.ended ? `Finished ${fmtAgo(typeof s.ended === 'boolean' ? s.last_seen : s.ended)}` : fmtAgo(s.last_seen));
+const whenSeen = s => (isLive(s) ? 'Active now' : s.ended ? `Finished ${fmtWas(typeof s.ended === 'boolean' ? s.last_seen : s.ended)}` : fmtAgo(s.last_seen));
 /** How many changes a session made and how many can still be undone. Older services only count them all. */
 const undoOf = s => { const all = Number(s.changes) || 0; return { all, left: Number.isFinite(s.undoable) ? s.undoable : all }; };
 /** What stands out about a session, as badges, and the rest in words. */
@@ -735,7 +727,7 @@ function sessionsCard() {
     list.length ? h('ul', { class: 'gd-list gd-rows' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
         h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
-        h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
+        h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtFull(s.last_seen) }, whenSeen(s)), counts(s)),
         // What the task may do matters while the AI tool works on it.
         !i && !s.ended && AW.plan ? AW.plan.line(s) : null),
       h('div', { class: 'gd-actions' }, undoLink(s),
@@ -843,12 +835,12 @@ function actionRow(r, warned) {
   const who = decided(a, said);
   const key = `a-${r[r.length - 1].ts}${a.kind}${target}`; // of the oldest: new ones join at the other end
   return h('li', { class: 'gd-act', key },
-    h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
+    when(a.ts),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
       target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, pathText(nearby(target))) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
       who ? h('div', { class: 'gd-sub' }, who) : null,
-      r.length > 1 ? AW.fold(key, AW.howOften(r).filter(Boolean).join(', '), h('ul', { class: 'gd-times' }, r.map(x => h('li', {}, fmtTime(x.ts))))) : null,
+      r.length > 1 ? AW.fold(key, AW.howOften(r).filter(Boolean).join(', '), h('ul', { class: 'gd-times' }, r.map(x => h('li', {}, when(x.ts, fmtSeconds))))) : null,
       quote(excerpts(a))),
     harmful ? h('span', { class: 'badge res-blocked' }, 'Warning')
       : a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
@@ -934,12 +926,12 @@ function fileRow(o, f, cwd) {
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
-      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
+      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, when(last.ts, fmtAgo),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
       !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
     h('div', { class: 'gd-actions' }, undoButton(o, target, 'gd-fu-' + first.n)),
     open ? h('ul', { class: 'gd-versions' }, f.map(c => h('li', { key: 'v-' + c.n },
-      h('span', {}, `${opOf(c).name} at ${fmtTime(c.ts)}`, !c.can_restore && !c.restored && c.why_not ? h('span', { class: 'muted' }, `: ${clean(c.why_not)}`) : null),
+      h('span', {}, opOf(c).name + ' ', when(c.ts, fmtAt), !c.can_restore && !c.restored && c.why_not ? h('span', { class: 'muted' }, `: ${clean(c.why_not)}`) : null),
       undoButton(o, c, 'gd-vu-' + c.n)))) : null);
 }
 function skippedNote(o) {
@@ -1013,7 +1005,7 @@ function sessionHead(o) {
         AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
         s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, pathText(s.cwd))) : null,
-        dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
+        dt('Time', [h('span', { title: fmtFull(s.last_seen) }, isLive(s) ? 'Active now' : whenSeen(s)), ', started ', when(s.started, fmtAt)]),
         dt('In short', h('div', { class: 'gd-meta', style: 'margin:0' }, counts(s)), marks(s).some(Boolean) ? h('div', { class: 'row', style: 'margin-top:4px' }, marks(s)) : null))) : null,
   ];
 }

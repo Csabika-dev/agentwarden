@@ -8,7 +8,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, icon, card, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, icon, card, slot, slotDiv, when, fmtAgo, fmtAt } = AW;
 
 // The last answer of GET /api/update. `busy`: the button the user just pressed.
 const st = { data: null, at: 0, loading: false, error: null, busy: null };
@@ -80,7 +80,7 @@ function modeChoice(d) {
 function refusedNote(r) {
   if (!r) return null;
   return h('div', { class: 'callout bad section', role: 'note' },
-    h('b', {}, 'An update was refused'), r.at ? h('span', { class: 'muted' }, ' on ' + fmtDateTime(r.at)) : null,
+    h('b', {}, 'An update was refused'), r.at ? h('span', { class: 'muted' }, ' ', when(r.at, fmtAt)) : null,
     h('div', {}, 'AgentWarden did not install ', r.version ? 'version ' + r.version : 'a release it was offered', ' because ', String(r.reason || 'it failed the safety checks'), '.'),
     h('div', { class: 'muted', style: 'margin-top:4px' }, 'Nothing was changed. AgentWarden only installs updates that are signed by its publisher and arrive complete and unchanged. The details are in the activity record.'));
 }
@@ -100,7 +100,7 @@ function body(d) {
     h('dl', { class: 'kv' },
       h('dt', {}, 'This version'), h('dd', {}, String(d.current || '—')),
       d.latest ? [h('dt', {}, 'Newest version'), h('dd', {}, String(d.latest), notes ? [' · ', h('a', { href: notes, target: '_blank', rel: 'noopener noreferrer' }, 'What is new')] : null)] : null,
-      works && d.mode !== 'off' ? [h('dt', {}, 'Last looked'), h('dd', {}, d.checked ? fmtAgo(d.checked) : 'Not yet')] : null),
+      works && d.mode !== 'off' ? [h('dt', {}, 'Last looked'), h('dd', {}, d.checked ? when(d.checked, fmtAgo) : 'Not yet')] : null),
     d.test_source ? h('div', { class: 'callout warn section', role: 'note' }, 'Test mode: this copy takes updates from a test server on this PC, not from AgentWarden\'s publisher.') : null,
     works ? h('div', { class: 'row section' },
       canInstall ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'update-install', disabled: !!st.busy, onclick: install },

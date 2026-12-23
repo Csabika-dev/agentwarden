@@ -6,7 +6,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, card, icon, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, card, icon, when, fmtWas } = AW;
 
 let data = null;      // the last answer of GET /api/testlab/guard
 let failed = null;    // why the last load did not work
@@ -93,7 +93,7 @@ function result(r) {
     h('div', { key: 'gc-res', class: 'callout' + (r.tone === 'danger' ? ' bad' : r.tone === 'warning' || old ? ' warn' : ''), role: 'status', style: 'margin-top:12px;overflow-wrap:anywhere' },
       h('strong', {}, (old ? `This result is ${days} days old: ` : '') + r.headline),
       r.detail ? h('div', { style: 'margin-top:4px' }, r.detail) : null,
-      h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:4px', title: fmtDateTime(r.finished) }, `Tested ${fmtAgo(r.finished)}.`, old ? ' AgentWarden and your AI tools may have changed since then. Test again.' : '')),
+      h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:4px' }, 'Tested ', when(r.finished, fmtWas), '.', old ? ' AgentWarden and your AI tools may have changed since then. Test again.' : '')),
     trouble.length ? h('div', { key: 'gc-bad', style: 'margin-top:12px' }, h('h4', {}, 'Wrong answers'), list(trouble.map(checkRow))) : null,
     (r.tools || []).length ? h('div', { key: 'gc-tools', style: 'margin-top:12px' }, h('h4', {}, 'AI tools on this PC'), list(r.tools.map(toolRow))) : null,
     attacks.length ? fold('attacks', `Pretend attacks (${attacks.length})`, list(attacks.map(checkRow))) : null,
@@ -118,7 +118,7 @@ function body() {
       h('progress', { max: String(run.total || 1), value: String(run.done || 0), style: 'width:100%', 'aria-label': 'Progress of the test' }),
       h('div', { class: 'muted', style: 'font-size:13px' }, `${run.done} of ${run.total} messages answered. ${run.current || ''}`)) : null,
     !run && !failed && data.interrupted ? h('div', { key: 'gc-cut', class: 'callout warn', style: 'margin-top:12px' },
-      `The last test (started ${fmtAgo(data.interrupted)}) has no result, because AgentWarden stopped during it. ${data.report ? 'Below is the result of the one before. ' : ''}Test again.`) : null,
+      'The last test (started ', when(data.interrupted, fmtWas), `) has no result, because AgentWarden stopped during it. ${data.report ? 'Below is the result of the one before. ' : ''}Test again.`) : null,
     ...(!run && data.report ? result(data.report) : []),
   ];
 }

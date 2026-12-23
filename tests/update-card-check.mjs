@@ -14,7 +14,7 @@ const all = (n, tag, out = []) => { if (typeof n !== 'string') { if (n.tag === t
 let answer;
 const AW = {
   h, icon: () => null, card: (title, ic, x, body) => h('section', {}, title, body), slot() {}, slotDiv: () => h('div'),
-  fmtAgo: t => 'ago:' + t, fmtDateTime: t => t, api: async () => answer, act: async (w, fn) => fn(),
+  fmtAgo: t => 'ago:' + t, fmtAt: t => 'on ' + t, when: (t, words) => h('time', {}, words(t)), api: async () => answer, act: async (w, fn) => fn(),
   S: {}, hooks: { events: [] }, VIEWS: {}, updateMounted() {},
 };
 const ctx = { window: { AW }, setTimeout: fn => fn(), Date, console };
