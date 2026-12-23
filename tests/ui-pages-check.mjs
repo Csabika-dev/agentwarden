@@ -1055,6 +1055,12 @@ try {
       await api('POST', `/api/sandboxes/${second.id}/terminate`, {});
       for (let i = 0; i < 60 && ['running', 'paused'].includes(await status()); i++) await sleep(250);
       await pagesOf(second.id, 'Another agent', 'Page check agent', 'stopped');
+      // Whoever makes the window narrow, or turns a phone, still sees which tab is open.
+      await view(1280, false);
+      await js(`AW.goTab('testlab')`);
+      await view(390, false);
+      await sleep(300);
+      check(await js(`(() => { const bar = document.querySelector('#tablist').getBoundingClientRect(), b = document.querySelector('#tab-testlab').getBoundingClientRect(); return b.left >= bar.left - 1 && b.right <= bar.right + 1; })()`), 'the open tab stays in view when the window gets narrow');
       // A serious alert is announced once: opening the alerts closes the notice, and whoever has them open gets none.
       const watcher = fs.readFileSync(path.join(data, 'secrets', 'analyzer.token'), 'utf8').trim();
       const raise = async title => { await fetch(`${BASE}/api/alerts`, { method: 'POST', headers: { authorization: `Bearer ${watcher}`, 'x-warden': '1', 'content-type': 'application/json' }, body: JSON.stringify({ sandbox_id: second.id, severity: 'high', title, explanation: title, happened: 'The agent started a program.', why: 'Why.', todo: 'Look.', rule: 'test' }) }); await sleep(900); };
