@@ -98,8 +98,9 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
 on the newest sandbox. *Protection* is always the first entry in the sidebar, above the
-sandboxes; the pages that go into detail (Connections, AI add-ons, Trust scores, Memory, Second
-opinion) are listed under *In detail* at the bottom, above *Settings*. A link that ends in
+sandboxes; the pages that go into detail (Activity, Connections, AI add-ons, Keys, Trust scores,
+Memory) are listed under *Look closer*, and *Local AI* and *Settings* under *Set up*. On a narrow
+screen the list opens with the *Menu* button in the row above the page. A link that ends in
 `#protection` (for example `/auth?t=<token>#protection` from the tray or setup) always opens it;
 the browser keeps the `#protection` through the sign-in redirect.
 
@@ -111,7 +112,8 @@ or *Paused*.
 `crates/wardend/static/ui-guard.js`, through `window.AW` only:
 
 - `AW.registerPage('protection', 'Protection', view, { badge, main: true })`. `main` puts a page
-  in the top group of the sidebar; other pages take `order` (smaller first) in *In detail*.
+  in the top group of the sidebar. The group, order and word of every other page stand in one table,
+  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*.
 - Lockdown comes from `AW.lockdown.on()` (true, false, or null while not known); the lockdown
   script repaints the page when it changes.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
