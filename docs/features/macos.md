@@ -24,7 +24,7 @@ Intel chip and macOS 15:
 | `setup.sh --uninstall` gives a protected Claude Code its settings back byte for byte, also while AgentWarden is stopped | `tests/setup-unix-real.sh` |
 | The command in a tool's settings starts the check through sh, bash and zsh, from folders with spaces, quotes, `$` or `ü` in their names | `integrations/hooktest/unix.rs` |
 | Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
-| One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 19.8 ms, the median of 200 |
+| One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 18.7 ms, the median of 200 |
 
 All of this passed on a Mac with an **Apple chip** (macOS 26) too. The time of one check was not looked at there.
 
