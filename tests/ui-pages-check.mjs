@@ -430,10 +430,17 @@ try {
   await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content .gd")', 'the dashboard to start on Protection');
   check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
-  const nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSet .nav-btn, #navSystem")].map(b => b.innerText.trim())');
+  // Every page has a script of its own, and its entry comes with that script: on a slow computer the
+  // last one can still be on its way when the first page is there.
+  const REST = 'Activity,Connections,AI add-ons,Keys,Trust scores,Memory,Local AI,Settings';
+  let nav = null;
+  for (let i = 0; i < 40 && !(Array.isArray(nav) && nav.slice(1).join() === REST); i++) {
+    if (i) await sleep(200);
+    nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSet .nav-btn, #navSystem")].map(b => b.innerText.trim())');
+  }
   check(Array.isArray(nav) && nav[0].startsWith('Protection'), `Protection comes first in the navigation (${(nav || []).join(', ')})`);
   check(await js('document.querySelector("#navMain").compareDocumentPosition(document.querySelector("#sbList")) & Node.DOCUMENT_POSITION_FOLLOWING') > 0, 'Protection sits above the sandboxes, the detail pages below them');
-  check(Array.isArray(nav) && nav.slice(1).join() === 'Activity,Connections,AI add-ons,Keys,Trust scores,Memory,Local AI,Settings', 'the other pages come in two groups: to look closer, and to set up');
+  check(Array.isArray(nav) && nav.slice(1).join() === REST, 'the other pages come in two groups: to look closer, and to set up');
   // On a phone: first the light, and the list of pages behind one button.
   await view(390, false);
   await goTo('protection');
