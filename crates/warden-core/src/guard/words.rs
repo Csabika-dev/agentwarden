@@ -218,6 +218,11 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     }
     also.into_iter().for_each(|line| lines.add(line, None));
     lines.add(warning.clone().unwrap_or_default(), None);
+    // (A block gives its own reason, and there is nothing to say yes to.)
+    let asked = why.advice.iter().all(|(floor, _)| *floor != Rule::Block);
+    if let Some(f) = deciding.iter().find(|f| asked && f.category == Category::Install && !packages::is_slip(&f.what)) {
+        lines.add(packages::unknown_in(&f.target), None);
+    }
     if tainted {
         let note = ended(&clip(why.taint_note, 400));
         lines.add(if note.is_empty() { "This session read hidden instructions earlier, so be careful.".into() } else { note }, None);

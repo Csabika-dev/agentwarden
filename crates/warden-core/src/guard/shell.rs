@@ -957,6 +957,9 @@ pub(crate) struct Words {
     pub more_args: bool,
     /// Text the line feeds it: here-documents, and the words of a command piped into it.
     pub input: Vec<String>,
+    /// All of it with what stands in front, as the rules name it in a finding (before
+    /// [`super::target_text`] shortens that).
+    pub whole: String,
 }
 
 /// Every command a line runs, each as its words with the quoting taken away and what only
@@ -1008,6 +1011,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
     for (n, all) in forms {
         let (mut env, mut more_args) = (vec![], more);
         let mut w: &[String] = &all;
+        let mut begins = 0;
         loop {
             while w.first().is_some_and(|f| f == "&" || f == "." || f == "!" || (sh == Sh::Bash && f.contains('=') && !f.starts_with('=') && f.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))) {
                 if w[0].contains('=') {
@@ -1048,11 +1052,17 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
             if skip == 0 {
                 break;
             }
+            // (`judge` leaves the same words out of what it names.)
+            let introduces = matches!(program(first).as_str(), "then" | "else" | "elif" | "do" | "until" | "if" | "while");
             w = &w[skip.min(w.len())..];
+            if introduces {
+                begins = all.len() - w.len();
+            }
         }
+        let whole = all[begins..].join(" ");
         if w.is_empty() {
             if !env.is_empty() && out.len() < MAX_WORDS_COMMANDS {
-                out.push(Words { words: vec![], env, more_args, input: vec![] });
+                out.push(Words { words: vec![], env, more_args, input: vec![], whole });
             }
             continue;
         }
@@ -1085,7 +1095,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                 if n > 0 && sp.segs[n - 1].piped {
                     input.push(sp.segs[n - 1].words.join(" "));
                 }
-                out.push(Words { words: w.to_vec(), env, more_args, input });
+                out.push(Words { words: w.to_vec(), env, more_args, input, whole });
             }
             None => return,
         }
@@ -1907,7 +1917,7 @@ impl Look<'_> {
         if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && as_grave(f)) {
             return;
         }
-        let target = clip(&super::hide_secrets(target), 140);
+        let target = super::target_text(target);
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
             Some(f) if !as_grave(f) => *f = Finding { category, severity, what, target },
