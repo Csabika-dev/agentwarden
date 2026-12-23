@@ -267,7 +267,7 @@ impl Look {
     /// The first file this session changed that brings packages from another place than the registry,
     /// and those places. A place the project named before the session is none of them.
     fn elsewhere(&self, a: &Action) -> Option<(String, Vec<Place>)> {
-        let (mut file, mut from, mut own, mut seen) = (None, vec![], vec![], HashSet::new());
+        let (mut file, mut from, mut before, mut own, mut seen) = (None, vec![], vec![], vec![], HashSet::new());
         for s in self.at.steps.iter().filter(|s| s.works_in().is_some() || matches!(s.what, Install::Tool(_) | Install::Package(_))) {
             let (names, files): (Vec<&str>, Vec<&str>) = match &s.what {
                 Install::Tool(t) if self.has_tool(t) => continue,
@@ -289,6 +289,8 @@ impl Look {
                 if !sites.is_empty() {
                     file.get_or_insert(p.file_name().unwrap_or_default().to_string_lossy().to_string());
                     from.extend(sites);
+                    // (What this file said before the session is no news.)
+                    before.extend(self.before(&p).map(|t| sites_in(&p, &t, &names)).unwrap_or_default());
                 }
             }
         }
@@ -301,7 +303,7 @@ impl Look {
             }
         }
         let file = file?;
-        let before: Vec<Place> = own.iter().flat_map(|(p, names)| sites_of(p, names)).collect();
+        before.extend(own.iter().flat_map(|(p, names)| sites_of(p, names)));
         let mut seen = HashSet::new();
         from.retain(|x| !before.contains(x) && seen.insert(x.clone()));
         (!from.is_empty()).then_some((file, from))
@@ -385,13 +387,16 @@ fn text_of(p: &Path, max: u64) -> Option<String> {
 
 /// The sites a list, a lock file or a setting takes packages from, without the registries themselves.
 fn sites_of(p: &Path, names: &[&str]) -> Vec<Place> {
+    text_of(p, MAX_LOCK).map(|t| sites_in(p, &t, names)).unwrap_or_default()
+}
+
+fn sites_in(p: &Path, text: &str, names: &[&str]) -> Vec<Place> {
     let name = p.file_name().unwrap_or_default().to_string_lossy();
     // (Composer writes down an address for every package.)
     if name.starts_with("composer.") {
         return vec![];
     }
-    let all = text_of(p, MAX_LOCK).and_then(|t| place::in_file(&name, &t, names)).unwrap_or_default();
-    all.iter().filter(|x| matches!(x, Place::Web(_))).map(Place::site).collect()
+    place::in_file(&name, text, names).unwrap_or_default().iter().filter(|x| matches!(x, Place::Web(_))).map(Place::site).collect()
 }
 
 fn print_of(p: &Path, max: u64) -> Option<String> {
