@@ -18,7 +18,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, answer, compact, file, folder, listing, object, reason, refused, search, text};
+use super::payload::{action, answer, arguments, compact, file, folder, kind_of, listing, object, reason, refused, search, text};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -103,12 +103,17 @@ impl Tool for Antigravity {
 
 pub struct AntigravityDialect;
 
-fn kind(tool: &str, args: &Value) -> ActionKind {
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(call: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&call["args"], |args| kind(text(call, &["name"]), args))
+}
+
+fn kind(tool: &str, args: &Value) -> Result<ActionKind, &'static str> {
     // write_to_file, replace_file_content, view_file and their argument names are not in
     // the fact sheet: earlier versions of this agent used them. If such a call arrives it
     // is checked as a file action instead of passing as "something else".
     const FILE: [&str; 3] = ["Path", "TargetFile", "AbsolutePath"];
-    match tool {
+    Ok(match tool {
         "run_command" => ActionKind::Shell { command: text(args, &["CommandLine"]).into() },
         "write_file" | "edit_file" | "write_to_file" | "replace_file_content" => file(tool, args, &FILE, |paths| ActionKind::Write { paths }),
         "read_file" | "view_file" => file(tool, args, &FILE, |paths| ActionKind::Read { paths }),
@@ -119,7 +124,7 @@ fn kind(tool: &str, args: &Value) -> ActionKind {
         "search_web" => ActionKind::Web { url: text(args, &["query"]).into() },
         // Not in the published list of tools; the argument name comes from an older copy of it.
         "read_url_content" => ActionKind::Web { url: text(args, &["Url", "url"]).into() },
-        "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&args["Arguments"]) },
+        "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&*arguments(&args["Arguments"])?) },
         "read_resource" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: "read_resource".into(), arguments: text(args, &["Uri"]).into() },
         // A connected tool under its own name, as Gemini CLI names them: "mcp_<server>_<tool>".
         // The fact sheet only documents call_mcp_tool for Antigravity.
@@ -130,7 +135,7 @@ fn kind(tool: &str, args: &Value) -> ActionKind {
             }
             None => ActionKind::Other,
         },
-    }
+    })
 }
 
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
@@ -146,7 +151,7 @@ impl Dialect for AntigravityDialect {
         // The hook itself starts in the settings folder: the project is in the message.
         let cwd = folder(&p, &["cwd"]).or_else(|| p["workspacePaths"].get(0).and_then(Value::as_str).map(PathBuf::from));
         let call = &p["toolCall"];
-        let act = || action(ID, session, cwd.clone(), text(call, &["name"]), kind(text(call, &["name"]), &call["args"]));
+        let act = || action(ID, session, cwd.clone(), text(call, &["name"]), does(call).unwrap_or(ActionKind::Other));
         match event {
             "PreToolUse" => Some(HookEvent::Before(act())),
             "PostToolUse" => {
@@ -157,6 +162,10 @@ impl Dialect for AntigravityDialect {
             "SessionStart" => Some(HookEvent::SessionStart { session: session.into(), cwd }),
             _ => None,
         }
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)["toolCall"]).err() } else { None }
     }
 
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {

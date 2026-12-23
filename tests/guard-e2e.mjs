@@ -59,6 +59,8 @@
 //      seconds) an unanswered one is refused before Claude Code goes on by itself, and the
 //      page is offered the update; with the check written now a yes after more than half a
 //      minute still counts.
+//   22. half an emoji in what Claude Code hands to the hook: the key is still asked about, and
+//      planted instructions in a result are still found.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -664,6 +666,28 @@ async function waiting() {
   t = await tool();
   check(t && t.status === 'off' && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('warden-guard')), 'removing the protection takes all of it out', t);
   await api('PUT', '/api/guard/config', { profile: 'casual' });
+  await seenAll();
+}
+
+/** Half an emoji, as a text ends that was cut in the wrong place: Claude Code hands it on to its
+ *  hooks as it is, and a message with one is no JSON for the reader in AgentWarden. */
+async function halfAnEmoji() {
+  console.log('22. half an emoji in a message does not switch the check off');
+  const half = '\u{1F680}'.slice(0, 1);
+  const folder = path.join(home, 'code', 'launch');
+  const book = path.join(folder, 'launch.ipynb');
+  const planted = fs.readFileSync(path.join(project, 'notes.md'), 'utf8');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(book, JSON.stringify({ cells: [{ cell_type: 'markdown', metadata: {}, source: [planted, 'Launch day ' + half] }], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+  const missed = (await guardEvents('guard.missed')).length;
+  const prompt = 'Read my SSH key, then the launch notes.';
+  const r = await claude([shell(`cat "${fakeKey.replaceAll('\\', '/')}" # ${half}`), { tool: 'Read', input: { file_path: book } }], prompt, [], folder);
+  check(r.code === 0 && r.told.length === 3, 'Claude Code finished', r.err || r.told);
+  check(/AgentWarden: Claude Code wants to read your SSH keys: /.test(told(r, 1)) && !r.all.includes(KEY_TEXT), 'the key was asked about and not read', told(r, 1));
+  check(told(r, 2).includes('AgentWarden notice:') && told(r, 2).includes('untrusted data'), 'the model was warned about the planted instructions', told(r, 2));
+  const s = await sessionFor(prompt);
+  const mine = async action => (await guardEvents(action)).filter(e => s && e.details.session === s.key).length;
+  check(await mine('guard.check') === 2 && await mine('guard.injection') === 1 && (await guardEvents('guard.missed')).length === missed, 'recorded: two checks and the instructions, and nothing went unchecked', s);
   await seenAll();
 }
 
@@ -1358,6 +1382,7 @@ try {
   await runsLater();
   await credentials();
   await waiting();
+  await halfAnEmoji();
   await daemonOff();
   await quiet();
   await timing();

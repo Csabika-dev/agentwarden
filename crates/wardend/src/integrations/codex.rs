@@ -20,7 +20,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::{self, J};
-use super::payload::{action, all_text, answer, compact, file, folder, object, patch_kind, reason, refused, silent, text};
+use super::payload::{action, all_text, answer, compact, file, folder, kind_of, object, patch_kind, reason, refused, silent, text};
 use super::places::{self, this_pc, Traces};
 use super::{lines, read, save_lines, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome, PROGRAM};
@@ -380,6 +380,11 @@ fn shell_name<'a>(tool: &'a str, kind: &ActionKind) -> &'a str {
     }
 }
 
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&p["tool_input"], |input| Ok(kind(text(p, &["tool_name"]), input)))
+}
+
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
 impl Dialect for CodexDialect {
     fn id(&self) -> &'static str {
@@ -391,9 +396,8 @@ impl Dialect for CodexDialect {
         let session = text(&p, &["session_id"]);
         let cwd = folder(&p, &["cwd"]);
         let act = || {
-            let tool = text(&p, &["tool_name"]);
-            let kind = kind(tool, &p["tool_input"]);
-            action(ID, session, cwd.clone(), shell_name(tool, &kind), kind)
+            let kind = does(&p).unwrap_or(ActionKind::Other);
+            action(ID, session, cwd.clone(), shell_name(text(&p, &["tool_name"]), &kind), kind)
         };
         match event {
             "PreToolUse" => Some(HookEvent::Before(act())),
@@ -404,6 +408,10 @@ impl Dialect for CodexDialect {
             "SessionEnd" => Some(HookEvent::SessionEnd { session: session.into() }),
             _ => None,
         }
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)).err() } else { None }
     }
 
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {

@@ -365,7 +365,9 @@ const GAPS = {
   no_start: { title: 'Protection is not complete' },
   failed: { title: 'Protection is not complete', restart: true },
   notes: { title: 'Some changes may not be undone', folder: true },
-  settings: { title: 'The standard rules are in use' },
+  settings: { title: 'Check your protection settings', folder: true },
+  settings_held: { title: 'Your protection settings cannot be read', folder: true },
+  state: { title: 'Something may be missing here', activity: true },
   sessions: { title: 'Some earlier sessions are missing' },
 };
 function gapOf(d) {
@@ -640,7 +642,7 @@ function decisions() {
       buttons: [{ id: 'tl-' + s.key, label: 'Show why', icon: 'eye', onclick: () => openSession(s.key) }, clear] }
       : { id: 'taint-' + s.key, rank: 10, title: `${toolName(s.tool)} may have read hidden instructions`,
         text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI${s.task ? ` (your request: “${short(s.task, 60)}”)` : ''}. AgentWarden asks before risky actions there until you clear this.`,
-        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key, 'actions') }, clear] });
+        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key) }, clear] });
   }
   for (const t of G.tools.data || []) {
     if (t.status === 'needs_attention') rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',
@@ -1305,8 +1307,11 @@ try { place = JSON.parse(sessionStorage.getItem('agentwarden.place')); } catch (
 const [was, sandbox, tab] = !asked && Array.isArray(place) ? place : [PAGE];
 if (was !== 'sandbox') {
   AW.goPage(PAGE);
-  // Most of the other pages register after this one.
-  const go = () => { if (S.view === PAGE && Object.hasOwn(AW.VIEWS, was)) AW.goPage(was); };
+  // Most of the other pages register after this one. A click until then counts more: the person is
+  // already using what they see.
+  let used = false;
+  document.addEventListener('click', () => { used = true; }, { capture: true, once: true });
+  const go = () => { if (!used && S.view === PAGE && Object.hasOwn(AW.VIEWS, was)) AW.goPage(was); };
   if (was !== PAGE) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go(); }
 } else if (S.view === 'sandbox') {
   S.selectedId = sandbox;

@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{obj, J};
-use super::payload::{action, all_text, answer, compact, file, folder, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
+use super::payload::{action, all_text, answer, compact, file, folder, kind_of, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -167,8 +167,11 @@ fn deny(why: &str, for_user: &str) -> HookReply {
 
 /// What a call does. Err: a call that cannot be checked as it is, with the reason to refuse it.
 fn kind(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&p["tool_input"], |input| kind_with(p, input))
+}
+
+fn kind_with(p: &Value, input: &Value) -> Result<ActionKind, &'static str> {
     let tool = text(p, &["tool_name"]);
-    let input = &p["tool_input"];
     // Older versions called the file "absolute_path".
     const FILE: [&str; 3] = ["file_path", "absolute_path", "path"];
     // Gemini CLI says which connected server a call goes to.

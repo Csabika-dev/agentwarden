@@ -22,7 +22,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
-use super::payload::{action, answer, arguments, compact, file, folder, listing, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
+use super::payload::{action, answer, compact, file, folder, kind_of, listing, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -189,43 +189,42 @@ fn harness(p: &Value) -> Option<Harness> {
 
 /// What a tool call does. Err: a call AgentWarden should understand and does not, with the
 /// reason to refuse it; letting it pass unseen would be the unsafe side.
-fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'static str> {
-    let args = arguments(raw);
-    let one = |keys: &[&str]| Some(text(&args, keys)).filter(|s| !s.is_empty()).map(String::from).ok_or(UNREADABLE);
+fn kind(harness: Harness, tool: &str, args: &Value) -> Result<ActionKind, &'static str> {
+    let one = |keys: &[&str]| Some(text(args, keys)).filter(|s| !s.is_empty()).map(String::from).ok_or(UNREADABLE);
     let patch = |keys: &[&str]| {
-        let body = args.as_str().unwrap_or_else(|| text(&args, keys));
+        let body = args.as_str().unwrap_or_else(|| text(args, keys));
         patch_kind(body).ok_or(UNREADABLE)
     };
     // Tools that type into a terminal. Their fields are not documented, so when there is
     // no "command" the rules look at everything they were given.
-    let typed = |keys: &[&str]| ActionKind::Shell { command: Some(text(&args, keys)).filter(|s| !s.is_empty()).map_or_else(|| compact(&args), String::from) };
+    let typed = |keys: &[&str]| ActionKind::Shell { command: Some(text(args, keys)).filter(|s| !s.is_empty()).map_or_else(|| compact(args), String::from) };
     match (harness, tool) {
         (Harness::Shared, "powershell" | "bash") => Ok(ActionKind::Shell { command: args.as_str().map(String::from).map_or_else(|| one(&["command"]), Ok)? }),
         (Harness::Shared, "create" | "edit") => Ok(ActionKind::Write { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "view") => Ok(ActionKind::Read { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "web_fetch") => Ok(ActionKind::Web { url: one(&["url"])? }),
         // The real program names the places in "paths", one or a list, and files in "glob".
-        (Harness::Shared, "grep" | "rg") => Ok(search(&args)),
-        (Harness::Shared, "glob") => Ok(listing(&args)),
+        (Harness::Shared, "grep" | "rg") => Ok(search(args)),
+        (Harness::Shared, "glob") => Ok(listing(args)),
         // A workflow: JavaScript the model wrote, which Copilot runs itself with full access to
         // the computer and without a hook. The rules look at it as they do at "node -e".
-        (Harness::Shared, "dynamic_workflows_manage") if !text(&args, &["run"]).is_empty() => {
-            Ok(ActionKind::Shell { command: format!("node -e '{}'", text(&args, &["run"]).replace('\'', r"'\''")) })
+        (Harness::Shared, "dynamic_workflows_manage") if !text(args, &["run"]).is_empty() => {
+            Ok(ActionKind::Shell { command: format!("node -e '{}'", text(args, &["run"]).replace('\'', r"'\''")) })
         }
         // Sends input to a shell that is already running.
         (Harness::Shared, "write_powershell" | "write_bash") => Ok(typed(&["input", "command"])),
-        (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(&args, &["server"]).into(), tool: tool.into(), arguments: compact(&args) }),
+        (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(args, &["server"]).into(), tool: tool.into(), arguments: compact(args) }),
         (_, "apply_patch") => patch(&["input", "patch"]),
         // The harness names a connected tool "<server>-<tool>"; its own tools have no dash.
         // (run_program is one of its own: every tool call the program makes comes here again.)
         (Harness::Shared, name) => Ok(match name.split_once('-') {
-            Some((server, tool)) => ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(&args) },
+            Some((server, tool)) => ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(args) },
             None => ActionKind::Other,
         }),
 
         (Harness::Local, "run_in_terminal") => Ok(ActionKind::Shell { command: one(&["command"])? }),
         (Harness::Local, "send_to_terminal" | "create_and_run_task" | "run_task") => Ok(typed(&["command"])),
-        (Harness::Local, "edit_notebook_file") => Ok(file(tool, &args, &["filePath"], |paths| ActionKind::Write { paths })),
+        (Harness::Local, "edit_notebook_file") => Ok(file(tool, args, &["filePath"], |paths| ActionKind::Write { paths })),
         (Harness::Local, "create_file" | "replace_string_in_file" | "insert_edit_into_file") => Ok(ActionKind::Write { paths: vec![one(&["filePath"])?] }),
         (Harness::Local, "multi_replace_string_in_file") => {
             let files: Vec<String> = args["replacements"].as_array().into_iter().flatten().flat_map(|r| paths(r, &["filePath"])).collect();
@@ -233,9 +232,9 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
         }
         (Harness::Local, "read_file") => Ok(ActionKind::Read { paths: vec![one(&["filePath"])?] }),
         // Not in the fact sheet. (A search for files by name only lists names of the project's.)
-        (Harness::Local, "grep_search") => Ok(search(&args)),
-        (Harness::Local, "list_dir") => Ok(listing(&args)),
-        (Harness::Local, "fetch_webpage") => match paths(&args, &["urls", "url"]).as_slice() {
+        (Harness::Local, "grep_search") => Ok(search(args)),
+        (Harness::Local, "list_dir") => Ok(listing(args)),
+        (Harness::Local, "fetch_webpage") => match paths(args, &["urls", "url"]).as_slice() {
             [url] => Ok(ActionKind::Web { url: url.clone() }),
             [] => Err(UNREADABLE),
             _ => Err(ONE_ADDRESS),
@@ -243,7 +242,7 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
         (Harness::Local, name) => Ok(match name.strip_prefix("mcp_") {
             Some(rest) => {
                 let (server, tool) = rest.split_once('_').unwrap_or((rest, ""));
-                ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(&args) }
+                ActionKind::Mcp { server: server.into(), tool: tool.into(), arguments: compact(args) }
             }
             None => ActionKind::Other,
         }),
@@ -261,7 +260,7 @@ fn call(p: &Value) -> Option<(Harness, &str, Result<ActionKind, &'static str>)> 
         Harness::Shared => (text(p, &["toolName"]), &p["toolArgs"]),
         Harness::Local => (text(p, &["tool_name"]), &p["tool_input"]),
     };
-    Some((harness, tool, kind(harness, tool, args)))
+    Some((harness, tool, kind_of(args, |args| kind(harness, tool, args))))
 }
 
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet

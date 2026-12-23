@@ -1,5 +1,6 @@
 //! Guard mode's routes. Everything under `/api/guard` is for the dashboard (behind its
 //! sign-in); `/guard/hook` takes only the hook program's own token (see `api::guard`).
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -133,12 +134,15 @@ async fn restore(State(app): State<AppRef>, Path(key): Path<String>, Json(b): Js
     };
     let force = b.get("force").and_then(Value::as_bool).unwrap_or(false);
     let g = of(&app);
-    let done = tokio::task::spawn_blocking(move || super::backup::restore(&app, &g, &key, items, force)).await.ok().flatten();
+    let cwd = g.session(&key, |s| s.cwd.clone()).flatten();
+    let cfg = super::protected::rules(&app, &g, cwd.as_deref()).await;
+    let done = tokio::task::spawn_blocking(move || super::backup::restore(&app, &g, &key, &cfg, items, force)).await.ok().flatten();
     done.map(Json).ok_or_else(no_session)
 }
 
-async fn hook(State(app): State<AppRef>, Json(b): Json<Value>) -> Json<Value> {
-    Json(super::hook::handle_safely(&app, b).await)
+/// The body as bytes: a message that is no proper JSON still gets an answer that decides.
+async fn hook(State(app): State<AppRef>, body: Bytes) -> Result<Json<Value>, StatusCode> {
+    super::hook::receive(&app, &body).await.map(Json).ok_or(StatusCode::BAD_REQUEST)
 }
 
 /// The proof that this is AgentWarden (see [`proof`]), which the hook program asks for before it

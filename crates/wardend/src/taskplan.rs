@@ -125,7 +125,7 @@ fn number_of(task: &str) -> u64 {
 }
 
 fn strict(app: &AppRef) -> bool {
-    crate::guard::settings(app).map(|c| c.profile == "strict").unwrap_or(false)
+    crate::guard::settings(app).profile == "strict"
 }
 
 fn ids(cats: &[Category]) -> Vec<Value> {
@@ -325,7 +325,7 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     if !matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
@@ -412,7 +412,7 @@ impl Adviser for PlanAdviser {
         }
         // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
         // the fixed rules ask about this install themselves, the question says so already.)
-        let quiet = |f: &Finding| crate::guard::settings(app).is_ok_and(|cfg| warden_core::guard::rule_of_finding(&cfg, f) == Rule::Allow);
+        let quiet = |f: &Finding| warden_core::guard::rule_of_finding(&crate::guard::settings(app), f) == Rule::Allow;
         let unknown = news.as_ref().filter(|n| called_for || refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
         let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {

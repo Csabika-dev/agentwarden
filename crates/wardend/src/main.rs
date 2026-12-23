@@ -354,7 +354,7 @@ async fn main() -> anyhow::Result<()> {
                 for sb in sbs {
                     if let Some(a) = sb.running_agent() {
                         if !a.alive() && matches!(sb.status().as_str(), "running" | "paused") {
-                            sb.set_status("exited");
+                            sandbox::ended_alone(&sb);
                         }
                     }
                 }

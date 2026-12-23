@@ -2328,6 +2328,8 @@ impl Look<'_> {
         };
         if self.pl.own_secret(&p) {
             self.hit(Category::SelfProtect, High, "read AgentWarden's own keys", raw);
+        } else if self.pl.own_log(&p) {
+            self.hit(Category::SelfProtect, High, "read AgentWarden's own log, which can hold its keys", raw);
         } else if let Some((what, sev)) = self.pl.secret(&p, false).or_else(|| self.pl.secret_pattern(&p)) {
             self.hit(Category::Secrets, sev, format!("read {what}"), raw);
         }

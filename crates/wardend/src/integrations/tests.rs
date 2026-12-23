@@ -578,6 +578,38 @@ fn a_file_saved_by_someone_else_in_between_is_not_overwritten() {
     assert!(text.contains("\"sonnet\"") && text.contains(crate::guard::PROGRAM));
 }
 
+/// False: Windows lets only administrators and Developer Mode make links.
+fn link_file(real: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(real, link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(real, link);
+    made.inspect_err(|e| eprintln!("skipped: no link could be made here ({e})")).is_ok()
+}
+
+/// AgentWarden made the file, and the person has put it with their other settings since and linked
+/// it (`stow --adopt`). Were only the link removed, the entries would come back with the next one.
+#[test]
+fn a_file_of_its_own_that_is_a_link_now_loses_the_entries_not_the_link() {
+    let s = scratch("adopted");
+    let (app, program) = (s.app(), s.program());
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    let real = s.dir.join("dotfiles").join("claude-settings.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    std::fs::rename(&file, &real).unwrap();
+    if !link_file(&real, &file) {
+        return;
+    }
+    unprotect(&app, &s.env, Some(&program), "claude-code", false, "user").ok().unwrap();
+    assert!(std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()), "the link is the person's");
+    let left = std::fs::read_to_string(&real).unwrap();
+    assert!(!left.contains(crate::guard::PROGRAM), "{left}");
+    assert!(serde_json::from_str::<Value>(&left).is_ok(), "{left}");
+    assert_eq!(entry_of(&s.env, Some(&program), "claude-code")["status"], "off");
+}
+
 #[test]
 fn a_settings_file_that_is_a_link_stays_a_link() {
     let s = scratch("link");
@@ -587,13 +619,7 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
     let real = s.dir.join("dotfiles").join("claude-settings.json");
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::fs::write(&real, CLAUDE_SETTINGS).unwrap();
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(&real, &file);
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&real, &file);
-    if let Err(e) = made {
-        // Windows lets only administrators and Developer Mode make links.
-        eprintln!("skipped: no link could be made here ({e})");
+    if !link_file(&real, &file) {
         return;
     }
     protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();

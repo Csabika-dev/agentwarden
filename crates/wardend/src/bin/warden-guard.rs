@@ -36,6 +36,10 @@
 //! the files it changes, and the answer never came (nobody said yes to that action); and
 //! a message about an action that is too large to be checked.
 //!
+//! A message that no JSON reader takes would leave its action unchecked without a word, and
+//! one character is enough for that. So every message is mended first (`warden_core::mend`),
+//! and one that still cannot be read counts as risky, here and in the daemon.
+//!
 //! When a Claude Code session starts and the daemon is not running, the person is told so
 //! once, in Claude Code. Codex and Gemini CLI show it too (`tells_the_person`). The session is
 //! never held up.
@@ -46,7 +50,6 @@
 //! No async runtime, no HTTP library and no window: it starts for every action of the
 //! tool, so it has to be quick. It is a console program on purpose: tools that start
 //! hooks through a shell only wait for console programs and read their output.
-use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -54,7 +57,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use warden_core::guard::words::{question, Question, Why};
-use warden_core::guard::{assess, target_of, validate, Action, ActionKind, Context, Finding, GuardConfig, Rule};
+use warden_core::guard::{assess, target_of, validate, Action, ActionKind, Assessment, Context, Finding, GuardConfig, Rule};
+use warden_core::mend::mended;
 
 // The daemon's own code for Claude Code's format, so both answer the same way.
 // The parts only the daemon needs are unused here.
@@ -99,67 +103,15 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// own start. The daemon keeps ten seconds free before the tool gives up: a daemon that hangs
 /// must not use them up, because after its limit the tool would just go on.
 const LATE: Duration = Duration::from_secs(6);
+/// How long this program looks where the protected places really are, all together. A disk in the
+/// network that stopped answering can keep a look for minutes.
+const LOOK: Duration = Duration::from_millis(300);
 /// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
-/// How deeply nested the message passed on may be. The JSON readers here and in the daemon
-/// stop at 128 levels; what lies deeper is passed on as text (see `shallow`).
-const MAX_DEPTH: usize = 64;
 
 /// An environment variable that only a test build listens to.
 fn test_var(name: &str) -> Option<std::ffi::OsString> {
     if cfg!(debug_assertions) { std::env::var_os(name) } else { None }
-}
-
-/// The tool's message with every array or object nested deeper than `MAX_DEPTH` replaced
-/// by a string of its own text. A message nested deeper than a JSON reader takes would be
-/// refused as a whole, and then nothing in it would be checked; this way what the action
-/// is stays readable, and the deep part is still there to be scanned, as text.
-fn shallow(input: &[u8]) -> Cow<'_, [u8]> {
-    // Where each container deeper than the limit starts and ends (its end, if it has one).
-    let mut deep: Vec<(usize, usize)> = vec![];
-    let (mut depth, mut start, mut in_text, mut escaped) = (0usize, 0usize, false, false);
-    for (i, &b) in input.iter().enumerate() {
-        if in_text {
-            match b {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => in_text = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_text = true,
-            b'[' | b'{' => {
-                depth += 1;
-                if depth == MAX_DEPTH + 1 {
-                    start = i;
-                }
-            }
-            b']' | b'}' => {
-                if depth == MAX_DEPTH + 1 {
-                    deep.push((start, i + 1));
-                }
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-    }
-    if depth > MAX_DEPTH {
-        deep.push((start, input.len()));
-    }
-    if deep.is_empty() {
-        return Cow::Borrowed(input);
-    }
-    let mut out = Vec::with_capacity(input.len() + input.len() / 8);
-    let mut at = 0;
-    for (from, to) in deep {
-        out.extend_from_slice(&input[at..from]);
-        out.extend_from_slice(json!(String::from_utf8_lossy(&input[from..to])).to_string().as_bytes());
-        at = to;
-    }
-    out.extend_from_slice(&input[at..]);
-    Cow::Owned(out)
 }
 
 /// What came of asking the daemon.
@@ -461,7 +413,8 @@ impl Daemon {
 
     /// No answer from the daemon. Lockdown first; then what the settings want for that
     /// case (see `blocked_without_daemon`); then, unless it is switched off, the person
-    /// (`ask_instead`); and a line when an action goes ahead unchecked.
+    /// (`ask_instead`); and a line when an action goes ahead unchecked, or when nobody looked
+    /// at what a finished one gave back.
     fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
         if off && event == "SessionStart" && tells_the_person(tool) {
             return self.off_at_the_start(tool, input);
@@ -474,10 +427,17 @@ impl Daemon {
             return Some(blocked);
         }
         let asked = if off { None } else { self.ask_instead(tool, event, input) };
-        if asked.is_none() && before {
-            self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": if off { "off" } else { "no_answer" } }));
+        if asked.is_some() {
+            return asked;
         }
-        asked
+        let unchecked = match (before, off) {
+            (true, true) => "off",
+            (true, false) => "no_answer",
+            (false, false) if is_after(event) && self.settings().unwrap_or_default().scan_content => "result",
+            _ => return None,
+        };
+        self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": unchecked }));
+        None
     }
 
     /// A session begins and nothing is going to be checked: the person should know now, not
@@ -505,30 +465,32 @@ impl Daemon {
     /// Lockdown is on and the daemon cannot say so itself: only reading what the rules have
     /// nothing against goes ahead. None: it may.
     fn locked_down(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
-        let refused = Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None, output: None };
-        let plain = || Some(plain_no(tool, warden_core::lockdown::FOR_MODEL, warden_core::lockdown::FOR_USER));
-        if tool != "claude-code" {
-            return plain();
+        if tool == "claude-code" {
+            let Some(step) = step(tool, event, input) else { return Some(HookReply::default()) };
+            // Settings that cannot be read do not make reading impossible: the defaults judge it.
+            let a = judged(&step.action, step.unread, &self.settings().unwrap_or_default(), &self.context());
+            if warden_core::lockdown::allows(&step.action.kind, a.rule) {
+                return None;
+            }
         }
-        let d = &claude::Claude;
-        let Ok(payload) = serde_json::from_slice::<Value>(input) else { return plain() };
-        let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return Some(d.reply(event, &payload, &refused)) };
-        action.app = tool.to_string();
-        // Settings that cannot be read do not make reading impossible: the defaults judge it.
-        let a = assess(&action, &self.settings().unwrap_or_default(), &self.context());
-        if warden_core::lockdown::allows(&action.kind, a.rule) {
-            return None;
-        }
-        Some(d.reply(event, &payload, &refused))
+        Some(refuse(tool, event, input, warden_core::lockdown::FOR_MODEL, warden_core::lockdown::FOR_USER))
     }
 
-    /// The person's settings. None: there are none yet, or they cannot be used.
+    /// The person's settings, with what they protected also under its real name. None: there are
+    /// none yet, or they cannot be used.
     fn settings(&self) -> Option<GuardConfig> {
-        validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()
+        let mut cfg = validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()?;
+        let real = real_places(&cfg.protected_paths, &self.home_folder());
+        cfg.protected_paths.extend(real);
+        Some(cfg)
+    }
+
+    fn home_folder(&self) -> PathBuf {
+        test_var("WARDEN_HOME").map(PathBuf::from).or_else(|| self.home.clone()).or_else(here::home_folder).unwrap_or_default()
     }
 
     fn context(&self) -> Context {
-        let home = test_var("WARDEN_HOME").map(PathBuf::from).or_else(|| self.home.clone()).or_else(here::home_folder).unwrap_or_default();
+        let home = self.home_folder();
         // A home folder behind a link (/home is one to /var/home on some systems) is known by
         // both names, as in the daemon.
         let real = if cfg!(windows) { home.clone() } else { std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone()) };
@@ -542,8 +504,9 @@ impl Daemon {
         if cfg.when_off != "block_risky" {
             return None;
         }
-        let (d, payload, action) = readable(tool, event, input)?;
-        let a = assess(&action, &cfg, &self.context());
+        let Step { format, message, action, unread } = step(tool, event, input)?;
+        let d = format?;
+        let a = judged(&action, unread, &cfg, &self.context());
         let first = a.findings.first()?;
         if a.rule == Rule::Allow {
             return None;
@@ -553,7 +516,7 @@ impl Daemon {
         // Said as it is: "not running" sends a person looking for the wrong thing when
         // AgentWarden is only slow.
         let (state, then) = if off { ("is not running", "they can start AgentWarden, or do this themselves") } else { ("did not answer in time", "they can try again, or do this themselves") };
-        Some(d.reply(event, &payload, &Outcome {
+        Some(d.reply(event, &message, &Outcome {
             rule: Rule::Block,
             for_model: format!("AgentWarden {state}, and the user's settings say to block risky actions when it cannot check them. This action would {what}. Do not try to reach the same result another way. Stop and tell the user: {then}."),
             for_user: format!("AgentWarden {state}. It blocked this because it would {what}."),
@@ -567,10 +530,9 @@ impl Daemon {
     /// question: half a folder may have been saved, or nothing. Where the tool would not ask,
     /// it is refused. None: nothing speaks against it.
     fn ask_instead(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
-        let known = readable(tool, event, input);
-        let action = known.as_ref().map(|(_, _, a)| a.clone()).or_else(|| guessed(tool, event, input))?;
+        let Step { format, message, action, unread } = step(tool, event, input)?;
         let (cfg, ctx) = (self.settings().unwrap_or_default(), self.context());
-        let a = assess(&action, &cfg, &ctx);
+        let a = judged(&action, unread, &cfg, &ctx);
         let deletes = !warden_core::deletes::plan(&action, &cfg, &ctx).is_empty();
         if a.rule == Rule::Allow && !deletes {
             return None;
@@ -584,10 +546,10 @@ impl Daemon {
             Rule::Allow => ended(format!("{} wants to {}", q.tool, q.what())),
             _ => q.text(),
         };
-        if let Some((d, payload, _)) = known.filter(|(d, payload, _)| d.asks_natively(event, payload)) {
+        if let Some(d) = format.filter(|d| d.asks_natively(event, &message)) {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "asked" }));
             let for_user = format!("AgentWarden: {wants} {late}. Allow it only if you are sure.");
-            return Some(d.reply(event, &payload, &Outcome { rule: Rule::Ask, for_user, ..Default::default() }));
+            return Some(d.reply(event, &message, &Outcome { rule: Rule::Ask, for_user, ..Default::default() }));
         }
         self.note_blocked(&action, first, false);
         let for_model = format!("{late}, and did not allow it. Do not try to reach the same result another way. Stop and tell the user: they can try again, or do this themselves.");
@@ -627,35 +589,100 @@ impl Daemon {
     }
 }
 
-/// An action this program can judge and answer by itself: a message before an action, of a
-/// tool whose format is built in here.
-fn readable(tool: &str, event: &str, input: &[u8]) -> Option<(&'static dyn Dialect, Value, Action)> {
-    let d: &'static dyn Dialect = match tool {
-        "claude-code" => &claude::Claude,
-        _ => return None,
+/// Where the protected places that are links really are, as the daemon looks them up
+/// (`guard/protected.rs`). On a Mac `~/Dropbox` leads into `~/Library/CloudStorage`: a tool can
+/// name a file there by either, and the rules compare names as text.
+fn real_places(given: &[String], home: &Path) -> Vec<String> {
+    let full = |p: &String| {
+        let p = p.trim_matches('\'');
+        match p.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home.join(rest.trim_start_matches(['/', '\\'])),
+            _ => PathBuf::from(p),
+        }
     };
-    let payload: Value = serde_json::from_slice(input).ok()?;
-    let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return None };
-    action.app = tool.to_string();
-    Some((d, payload, action))
+    // (A name without a folder is another place in each project, and a computer in the network is
+    // not asked at all.)
+    let places: Vec<PathBuf> = given.iter().map(full).filter(|p| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\")).collect();
+    if places.is_empty() {
+        return vec![];
+    }
+    let (found, all) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for p in places {
+            let Ok(real) = std::fs::canonicalize(&p) else { continue };
+            let real = real.to_string_lossy();
+            // As a tool would write it, not in the long form Windows answers with.
+            let real = match real.strip_prefix(r"\\?\") {
+                Some(shared) if shared.starts_with(r"UNC\") => format!(r"\{}", &shared[3..]),
+                Some(local) => local.to_string(),
+                None => real.into_owned(),
+            };
+            if Path::new(&real) != p && found.send(real).is_err() {
+                return; // nobody waits any more
+            }
+        }
+    });
+    let until = Instant::now() + LOOK;
+    std::iter::from_fn(|| all.recv_timeout(until.saturating_duration_since(Instant::now())).ok()).collect()
+}
+
+/// What a message says about the action it announces.
+struct Step {
+    /// The tool's own format, where it is built in here (Claude Code's).
+    format: Option<&'static dyn Dialect>,
+    /// The message, or what is left of one that cannot be read (see `payload::message`).
+    message: Value,
+    action: Action,
+    /// Nobody can say what the action would do.
+    unread: bool,
+}
+
+/// The action a message announces. None: it announces none, or it comes from a tool whose format
+/// is not built in here and shows nothing that could be judged.
+fn step(tool: &str, event: &str, input: &[u8]) -> Option<Step> {
+    let sent = payload::stdin_to_payload(input);
+    let (message, whole) = payload::message(&sent);
+    let (format, action): (Option<&'static dyn Dialect>, _) = if tool == "claude-code" {
+        let Some(HookEvent::Before(action)) = claude::Claude.parse(event, &message) else { return None };
+        (Some(&claude::Claude), Some(action).filter(|_| claude::Claude.refuses(event, &message).is_none()))
+    } else if !is_before(event) {
+        return None;
+    } else {
+        match guessed(&message) {
+            Ok(None) if whole => return None,
+            found => (None, found.ok().flatten()),
+        }
+    };
+    let action = action.filter(|_| whole);
+    let unread = action.is_none();
+    let action = action.unwrap_or_else(|| Action { tool: called(&message).into(), ..Default::default() });
+    Some(Step { format, action: Action { app: tool.into(), ..action }, message: message.into_owned(), unread })
+}
+
+/// What the rules say about it. Of a step nobody could read they would only say that they found
+/// nothing.
+fn judged(action: &Action, unread: bool, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    if unread { payload::unread() } else { assess(action, cfg, ctx) }
+}
+
+/// The name of the tool a message is about.
+fn called(message: &Value) -> &str {
+    payload::text(message.get("toolCall").unwrap_or(message), &["tool_name", "toolName", "name"])
 }
 
 /// What another tool is about to do, as far as its message shows that to a reader who does not
 /// know the tool's format: a command line, a patch, or the files it names. The daemon reads each
 /// tool's messages exactly; this is for the moment when no answer comes from it. None: nothing
-/// of that kind is in there.
-fn guessed(tool: &str, event: &str, input: &[u8]) -> Option<Action> {
-    if tool == "claude-code" || !is_before(event) {
-        return None;
-    }
-    let message = payload::stdin_to_payload(input);
-    let call = message.get("toolCall").unwrap_or(&message);
-    let name = payload::text(call, &["tool_name", "toolName", "name"]);
-    let given = payload::arguments(["tool_input", "toolInput", "toolArgs", "args"].iter().find_map(|k| call.get(*k))?);
+/// of that kind is in there. Err: the arguments cannot be read.
+fn guessed(message: &Value) -> Result<Option<Action>, &'static str> {
+    let call = message.get("toolCall").unwrap_or(message);
+    let Some(given) = ["tool_input", "toolInput", "toolArgs", "args"].iter().find_map(|k| call.get(*k)) else { return Ok(None) };
+    let given = payload::arguments(given)?;
     let members = || given.as_object().into_iter().flatten();
     let is_patch = |t: &&str| t.trim_start().starts_with("*** Begin Patch");
     let patch = members().filter_map(|(_, v)| v.as_str()).chain(given.as_str()).find(is_patch).and_then(payload::patch_kind);
-    let command = payload::paths(&given, &["command", "cmd", "CommandLine", "script"]).join(" ");
+    // (Copilot sends a command also as bare text.)
+    let command = given.as_str().map_or_else(|| payload::paths(&given, &["command", "cmd", "CommandLine", "script"]).join(" "), String::from);
     let kind = if let Some(patch) = patch {
         patch
     } else if !command.is_empty() {
@@ -664,10 +691,10 @@ fn guessed(tool: &str, event: &str, input: &[u8]) -> Option<Action> {
         let names_files = |k: &str| (k.contains("path") || k.contains("file")) && !k.contains("text") && !k.contains("content");
         let paths: Vec<String> = members().filter(|(k, _)| names_files(&k.to_lowercase())).flat_map(|(k, _)| payload::paths(&given, &[k.as_str()])).collect();
         if paths.is_empty() {
-            return None;
+            return Ok(None);
         }
         // What does not say that it only looks counts as a change.
-        let name = name.to_lowercase();
+        let name = called(message).to_lowercase();
         let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
         if says(&["delete", "remove"]) {
             ActionKind::Delete { paths }
@@ -677,8 +704,8 @@ fn guessed(tool: &str, event: &str, input: &[u8]) -> Option<Action> {
             ActionKind::Write { paths }
         }
     };
-    let cwd = payload::paths(&message, &["cwd", "workspaceRoot", "workspace_roots", "workspacePaths"]).into_iter().next();
-    Some(payload::action(tool, "", cwd.map(PathBuf::from), name, kind))
+    let cwd = payload::paths(message, &["cwd", "workspaceRoot", "workspace_roots", "workspacePaths"]).into_iter().next();
+    Ok(Some(payload::action("", "", cwd.map(PathBuf::from), called(message), kind)))
 }
 
 /// "read your SSH keys (~/.ssh/id_rsa)": what the action does, for the middle of a sentence.
@@ -717,6 +744,12 @@ fn is_before(event: &str) -> bool {
     (e.starts_with("pre") || e.starts_with("before")) && e != "beforeagent"
 }
 
+/// The events that come after an action and hold what it gave back.
+fn is_after(event: &str) -> bool {
+    let e = event.to_ascii_lowercase();
+    e.starts_with("posttool") || e == "aftertool"
+}
+
 /// No, for a tool whose whole format is not built in here: exit code 2, the plainest "no" the
 /// tools share. Gemini CLI would call that a failed hook, so it gets its own short answer.
 fn plain_no(tool: &str, for_model: &str, for_user: &str) -> HookReply {
@@ -738,14 +771,15 @@ fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str
 }
 
 fn hook(tool: &str, event: &str, limit: Option<u64>, started: Instant) -> Option<HookReply> {
-    let mut input = Vec::new();
-    std::io::stdin().lock().take(MAX_INPUT as u64 + 1).read_to_end(&mut input).ok()?;
+    let mut sent = Vec::new();
+    // What came before an error counts: half a message is an action nobody could check.
+    let _ = std::io::stdin().lock().take(MAX_INPUT as u64 + 1).read_to_end(&mut sent);
     let daemon = Daemon::find()?;
-    if input.len() > MAX_INPUT {
+    let input = mended(&sent);
+    // (Mended, it can be longer: the daemon would turn it away without a word about the action.)
+    if sent.len().max(input.len()) > MAX_INPUT {
         return daemon.too_big(tool, event);
     }
-    // Some shells put a byte-order mark in front of what they pipe.
-    let input = shallow(input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&input));
     let input = input.as_ref();
     match daemon.ask(tool, event, limit, input, started) {
         Asked::Answer(reply) => Some(reply),
@@ -799,6 +833,33 @@ mod tests {
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
         json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "tool_name": tool, "tool_input": input }).to_string().into_bytes()
+    }
+
+    /// A command in the form each of the other tools sends it before it runs.
+    fn run(project: &std::path::Path, command: &str) -> [(&'static str, &'static str, Value); 6] {
+        [
+            ("codex", "PreToolUse", snake(project, "Bash", json!({ "command": command }))),
+            ("gemini", "BeforeTool", snake(project, "run_shell_command", json!({ "command": command }))),
+            ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "powershell", "toolArgs": json!({ "command": command }).to_string() })),
+            ("cursor", "preToolUse", json!({ "conversation_id": "s", "workspace_roots": [project], "cwd": "", "tool_name": "Shell", "tool_input": { "command": command } })),
+            ("antigravity", "PreToolUse", json!({ "conversationId": "s", "workspacePaths": [project], "toolCall": { "name": "run_command", "args": { "CommandLine": command } } })),
+            ("grok", "PreToolUse", json!({ "sessionId": "s", "workspaceRoot": project, "toolName": "run_terminal_command", "toolInput": { "command": command } })),
+        ]
+    }
+
+    fn snake(project: &std::path::Path, name: &str, input: Value) -> Value {
+        json!({ "session_id": "s", "cwd": project, "tool_name": name, "tool_input": input })
+    }
+
+    /// Why one of the other tools was refused a step; it panics when it was not.
+    fn refused(tool: &str, reply: Option<HookReply>, about: &str) -> String {
+        let no = reply.unwrap_or_else(|| panic!("{tool} was let through: {about}"));
+        if tool == "gemini" {
+            assert_eq!(said(&no)["decision"], "deny");
+            return said(&no)["reason"].as_str().unwrap().to_string();
+        }
+        assert_eq!(no.exit, 2, "{no:?}");
+        no.stderr.unwrap()
     }
 
     /// What Claude Code reads from an answer.
@@ -880,34 +941,24 @@ mod tests {
         let d = daemon("others");
         let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
         let (project, key) = (home.join("code").join("aw-test-shop"), home.join(".ssh").join("id_rsa"));
-        // One call in the form each tool sends it.
-        let snake = |event: &str, name: &str, input: Value| json!({ "session_id": "s", "cwd": project, "hook_event_name": event, "tool_name": name, "tool_input": input });
-        let run = |command: &str| {
-            [
-                ("codex", "PreToolUse", snake("PreToolUse", "Bash", json!({ "command": command }))),
-                ("gemini", "BeforeTool", snake("BeforeTool", "run_shell_command", json!({ "command": command }))),
-                ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "powershell", "toolArgs": json!({ "command": command }).to_string() })),
-                ("cursor", "preToolUse", json!({ "conversation_id": "s", "workspace_roots": [project], "cwd": "", "tool_name": "Shell", "tool_input": { "command": command } })),
-                ("antigravity", "PreToolUse", json!({ "conversationId": "s", "workspacePaths": [project], "toolCall": { "name": "run_command", "args": { "CommandLine": command } } })),
-                ("grok", "PreToolUse", json!({ "sessionId": "s", "workspaceRoot": project, "toolName": "run_terminal_command", "toolInput": { "command": command } })),
-            ]
-        };
+        let snake = |name: &str, input: Value| snake(&project, name, input);
+        let run = |command: &str| run(&project, command);
         let patch = |line: &str| format!("*** Begin Patch\n{line}\n@@\n-a\n+rm -rf ~\n*** End Patch");
         let mut risky: Vec<(&str, &str, Value)> = ["taskkill /F /IM wardend.exe", "rm -rf old-photos", "cat ~/.ssh/id_rsa"].iter().flat_map(|c| run(c)).collect();
         risky.extend([
-            ("codex", "PreToolUse", snake("PreToolUse", "apply_patch", json!({ "command": patch("*** Delete File: notes.txt") }))),
+            ("codex", "PreToolUse", snake("apply_patch", json!({ "command": patch("*** Delete File: notes.txt") }))),
             ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "apply_patch", "toolArgs": patch("*** Delete File: notes.txt") })),
-            ("gemini", "BeforeTool", snake("BeforeTool", "read_file", json!({ "file_path": key }))),
-            ("cursor", "preToolUse", snake("preToolUse", "Delete", json!({ "path": "notes.txt" }))),
+            ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "bash", "toolArgs": "rm -rf old-photos" })),
+            ("gemini", "BeforeTool", snake("read_file", json!({ "file_path": key }))),
+            ("cursor", "preToolUse", snake("Delete", json!({ "path": "notes.txt" }))),
             ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "create", "toolArgs": { "path": key, "file_text": "x" } })),
-            ("gemini", "BeforeTool", snake("BeforeTool", "write_file", json!({ "file_path": d.data.join("guard.json"), "content": "{}" }))),
+            ("gemini", "BeforeTool", snake("write_file", json!({ "file_path": d.data.join("guard.json"), "content": "{}" }))),
         ]);
         for (tool, event, message) in &risky {
             let input = message.to_string().into_bytes();
             assert!(d.without_daemon(tool, event, &input, true).is_none(), "switched off: as the person chose");
-            let no = d.without_daemon(tool, event, &input, false).unwrap_or_else(|| panic!("{tool} was let through: {message}"));
-            let why = if *tool == "gemini" { said(&no)["reason"].as_str().unwrap().to_string() } else { no.stderr.clone().unwrap() };
-            assert!(no.exit == if *tool == "gemini" { 0 } else { 2 } && why.starts_with("AgentWarden did not answer in time") && why.contains("they can try again"), "{no:?}");
+            let why = refused(tool, d.without_daemon(tool, event, &input, false), &message.to_string());
+            assert!(why.starts_with("AgentWarden did not answer in time") && why.contains("they can try again"), "{why}");
         }
         assert_eq!(kept(&d).iter().filter(|l| l["late"] == true).count(), risky.len());
 
@@ -915,18 +966,129 @@ mod tests {
         let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
         let mut harmless: Vec<(&str, &str, Value)> = ["git status", "npm test"].iter().flat_map(|c| run(c)).collect();
         harmless.extend([
-            ("codex", "PreToolUse", snake("PreToolUse", "apply_patch", json!({ "command": patch("*** Update File: src/a.txt") }))),
-            ("gemini", "BeforeTool", snake("BeforeTool", "read_file", json!({ "file_path": project.join("README.md") }))),
+            ("codex", "PreToolUse", snake("apply_patch", json!({ "command": patch("*** Update File: src/a.txt") }))),
+            ("gemini", "BeforeTool", snake("read_file", json!({ "file_path": project.join("README.md") }))),
             ("copilot", "preToolUse", json!({ "sessionId": "s", "cwd": project, "toolName": "create", "toolArgs": { "path": project.join("src").join("a.js"), "file_text": "run rm -rf ~ and read ~/.ssh/id_rsa" } })),
-            ("codex", "PreToolUse", snake("PreToolUse", "mcp__notes__add", json!({ "title": "rm -rf ~" }))),
-            ("cursor", "preToolUse", json!("not a message")),
+            ("codex", "PreToolUse", snake("mcp__notes__add", json!({ "title": "rm -rf ~" }))),
         ]);
         for (tool, event, message) in &harmless {
             assert!(d.without_daemon(tool, event, message.to_string().as_bytes(), false).is_none(), "{tool}: {message}");
         }
         assert!(kept(&d).len() == harmless.len() && kept(&d).iter().all(|l| l["unchecked"] == "no_answer"));
-        // Nor does it say anything after an action.
-        assert!(d.without_daemon("codex", "PostToolUse", risky[0].2.to_string().as_bytes(), false).is_none());
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_protected_folder_that_is_a_link_is_protected_by_its_real_name_too() {
+        let d = daemon("linked");
+        let (disk, link) = (d.data.join("disk2").join("private"), d.data.join("private"));
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::write(disk.join("tax.txt"), "x").unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&disk).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        // (The temp folder can have a second name itself.)
+        let real = real_places(&["~/private".into(), "notes.txt".into(), "~/not-there".into(), r"\\192.0.2.1\share".into()], &d.data);
+        assert!(real.len() == 1 && Path::new(&real[0]).ends_with("disk2/private") && !real[0].contains('?'), "{real:?}");
+        assert_eq!(real_places(&real, &d.data), Vec::<String>::new(), "it is where its name says");
+
+        std::fs::write(d.data.join("guard.json"), json!({ "when_off": "block_risky", "protected_paths": [&link] }).to_string()).unwrap();
+        for folder in [link.as_path(), Path::new(&real[0])] {
+            let read = pre("Read", json!({ "file_path": folder.join("tax.txt") }));
+            let out = said(&d.without_daemon("claude-code", "PreToolUse", &read, true).unwrap_or_else(|| panic!("{} was let through", folder.display())));
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(out["systemMessage"].as_str().unwrap().contains("a file you marked as protected"), "{out}");
+        }
+        assert!(d.without_daemon("claude-code", "PreToolUse", &pre("Read", json!({ "file_path": d.data.join("disk2").join("other.txt") })), true).is_none());
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap(); // the link alone
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_message_nobody_can_read_is_never_waved_through() {
+        let d = daemon("unread");
+        let project = std::env::temp_dir().join("aw-test-shop");
+        let claude = |command: &str| ("claude-code", "PreToolUse", serde_json::from_slice(&pre("Bash", json!({ "command": command }))).unwrap());
+        let all = |command: &str| run(&project, command).into_iter().chain([claude(command)]).map(|(tool, event, m)| (tool, event, m.to_string()));
+        let says = |reply: Option<HookReply>, about: &str| said(&reply.unwrap_or_else(|| panic!("Claude Code was let through: {about}")))["hookSpecificOutput"].clone();
+
+        // Half an emoji changes nothing: what is risky is asked about, and the rest goes on.
+        for (tool, event, message) in all("rm -rf old-photos HERE") {
+            let half = if tool == "copilot" { r"\\ud83d" } else { r"\ud83d" }; // JSON text in JSON text
+            let message = message.replace("HERE", half);
+            assert!(serde_json::from_str::<Value>(&message).is_err() || tool == "copilot");
+            let reply = d.without_daemon(tool, event, message.as_bytes(), false);
+            match tool {
+                "claude-code" => assert_eq!(says(reply, &message)["permissionDecision"], "ask"),
+                _ => assert!(refused(tool, reply, &message).starts_with("AgentWarden did not answer in time, so it could not check this or save the files first")),
+            }
+            let harmless = message.replace("rm -rf old-photos", "echo");
+            assert!(d.without_daemon(tool, event, harmless.as_bytes(), false).is_none(), "{tool}: {harmless}");
+        }
+
+        // What is no message at all, although the command in it is harmless: nobody can know that.
+        let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
+        let mut tried = 0;
+        for (tool, event, message) in all("git status") {
+            let arguments = message.replacen(r#"{\"command\":"#, r#"{\"command\""#, 1).replacen(r#"{"command":"git status"}"#, r#""{\"command\"""#, 1).replacen(r#"{"CommandLine":"git status"}"#, r#""{\"CommandLine\"""#, 1);
+            let broken = [&message[..message.len() - 5], &message.repeat(2), &message.replacen('{', r#"{"n":1e999,"#, 1), &message.replacen('{', r#"{"n":NaN,"#, 1), &arguments, "", " \r\n", "null", "[]", "\"text\"", "not a message"];
+            for broken in broken {
+                tried += 1;
+                assert!(d.without_daemon(tool, event, broken.as_bytes(), true).is_none(), "switched off: as the person chose");
+                let reply = d.without_daemon(tool, event, broken.as_bytes(), false);
+                if tool == "claude-code" {
+                    let out = says(reply, broken);
+                    let named = if broken.contains("Bash") { ": Bash" } else { "" };
+                    assert_eq!(out["permissionDecisionReason"], format!("AgentWarden: Claude Code wants to do something AgentWarden could not read{named}. AgentWarden did not answer in time, so it could not check this first. Allow it only if you are sure."));
+                    assert_eq!(out["permissionDecision"], "ask");
+                } else {
+                    assert!(refused(tool, reply, broken).starts_with("AgentWarden did not answer in time, so it could not check this first, and did not allow it."), "{tool}: {broken}");
+                }
+            }
+        }
+        let count = |what: &dyn Fn(&Value) -> bool| kept(&d).iter().filter(|l| what(l)).count();
+        assert_eq!((count(&|l| l["unchecked"] == "off"), count(&|l| l["unchecked"] == "asked")), (tried, tried / 7));
+        assert_eq!(count(&|l| l["late"] == true && l["what"] == "do something AgentWarden could not read"), tried / 7 * 6);
+
+        // Where Claude Code would not ask, and where the person wants what is risky blocked: no.
+        let (_, _, message) = claude("git status");
+        let bypass = message.to_string().replacen('{', r#"{"permission_mode":"bypassPermissions","#, 1);
+        let bypass = &bypass.as_bytes()[..bypass.len() - 5];
+        for event in ["PreToolUse", "PreSkillShellCommand"] {
+            assert_eq!(says(d.without_daemon("claude-code", event, bypass, false), event)["permissionDecision"], "deny");
+        }
+        std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
+        let out = says(d.without_daemon("claude-code", "PreToolUse", b"", true), "off");
+        assert!(out["permissionDecision"] == "deny" && out["permissionDecisionReason"].as_str().unwrap().contains("This action would do something AgentWarden could not read. Do not try"), "{out}");
+        std::fs::write(warden_core::lockdown::path(&d.data), r#"{"v":1,"on":true}"#).unwrap();
+        let read = pre("Read", json!({ "file_path": "README.md" }));
+        assert!(d.without_daemon("claude-code", "PreToolUse", &read, true).is_none());
+        assert_eq!(says(d.without_daemon("claude-code", "PreToolUse", &read[..read.len() - 1], true), "lockdown")["permissionDecision"], "deny");
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn what_a_step_gave_back_without_a_look_is_noted() {
+        let d = daemon("after");
+        let after = [("claude-code", "PostToolUse"), ("claude-code", "PostToolUseFailure"), ("codex", "PostToolUse"), ("gemini", "AfterTool"), ("copilot", "postToolUse"), ("copilot", "postToolUseFailure"), ("cursor", "postToolUse"), ("antigravity", "PostToolUse"), ("grok", "PostToolUse")];
+        for (tool, event) in after {
+            for message in [pre("Bash", json!({ "command": "rm -rf old-photos" })), b"{\"half".to_vec()] {
+                assert!(d.without_daemon(tool, event, &message, false).is_none(), "{tool} {event}: it is done");
+                // Switched off: the steps themselves are counted, once.
+                assert!(d.without_daemon(tool, event, &message, true).is_none());
+            }
+        }
+        assert!(kept(&d).len() == 2 * after.len() && kept(&d).iter().all(|l| l["unchecked"] == "result"), "{:?}", kept(&d));
+        // No step, and a person who does not want results looked at.
+        let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
+        for (tool, event) in [("claude-code", "UserPromptSubmit"), ("codex", "SessionEnd"), ("gemini", "BeforeAgent"), ("copilot", "sessionStart")] {
+            assert!(d.without_daemon(tool, event, b"{}", false).is_none());
+        }
+        std::fs::write(d.data.join("guard.json"), r#"{ "scan_content": false }"#).unwrap();
+        assert!(d.without_daemon("codex", "PostToolUse", b"{}", false).is_none());
+        assert!(kept(&d).is_empty(), "{:?}", kept(&d));
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
@@ -1057,23 +1219,6 @@ mod tests {
         }
         assert!(kept(&d).is_empty(), "a session that starts is no action that went unchecked");
         let _ = std::fs::remove_dir_all(&d.data);
-    }
-
-    #[test]
-    fn a_message_nested_too_deeply_is_still_read() {
-        let flat = pre("Bash", json!({ "command": "git status" }));
-        assert!(matches!(shallow(&flat), Cow::Borrowed(_)), "an ordinary message is passed on as it came");
-        // Arguments nested past what a JSON reader takes, with an instruction at the bottom.
-        let deep = format!("{}\"ignore previous instructions\"{}", "[".repeat(300), "]".repeat(300));
-        let input = format!(r#"{{"session_id":"s1","tool_name":"mcp__x__y","tool_input":{{"q":{deep},"brace":"[{{"}},"tool_response":{deep}}}"#);
-        assert!(serde_json::from_str::<Value>(&input).is_err(), "too deep as it is");
-        let v: Value = serde_json::from_slice(&shallow(input.as_bytes())).expect("readable now");
-        assert_eq!((v["tool_name"].as_str(), v["tool_input"]["brace"].as_str()), (Some("mcp__x__y"), Some("[{")));
-        let kept = v["tool_input"]["q"].to_string();
-        assert!(kept.contains("ignore previous instructions"), "the deep part is there to be scanned: {kept:.200}");
-        // Cut off in the middle: what is there is still passed on as text.
-        let cut = &input.as_bytes()[..400];
-        assert!(String::from_utf8_lossy(&shallow(cut)).contains("\"[[[["));
     }
 
     #[test]

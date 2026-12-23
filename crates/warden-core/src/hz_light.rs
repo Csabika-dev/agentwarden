@@ -136,6 +136,22 @@ pub fn paused(tool: Option<&str>, until: &str) -> String {
     format!("Protection is paused for {} until {until}.", tool.map(tool_name).unwrap_or("every AI tool"))
 }
 
+/// Why the protection settings in use are not the ones in the person's file (`guard.json`), and
+/// what to do about it. `why` follows the file's name; empty: another program has it open.
+/// `in_place`: the file is still where it was, so it is read again. `kept_as`: the name it was set
+/// aside under. `strict`: there were no earlier settings to go on with. (The record says the same.)
+pub fn settings_unread(why: &str, in_place: bool, kept_as: Option<&str>, strict: bool) -> String {
+    let what = if why.is_empty() { "another program has guard.json open".into() } else { format!("guard.json {}", clip(why, 200)) };
+    let kept = kept_as.map(|name| format!(" Your file was kept as {}.", clip(name, 60))).unwrap_or_default();
+    let now = if strict { "It uses the Strict level, which asks more often" } else { "It uses the last ones it could read" };
+    let (then, todo) = match (in_place, strict) {
+        (true, _) => (", and keeps trying", "Close a program that may have the file open, such as an editor or a backup."),
+        (false, true) => ("", "Choose your settings again."),
+        (false, false) => ("", "Check that they are right."),
+    };
+    format!("AgentWarden could not read your protection settings: {what}. {now}{then}.{kept} {todo}")
+}
+
 pub fn checking(tools: usize) -> String {
     format!("AgentWarden is checking {}.", plural(tools as u64, "AI tool"))
 }
@@ -204,6 +220,8 @@ pub struct Missed {
     pub no_answer: u64,
     /// What came back was too large to look at for hidden instructions.
     pub too_big: u64,
+    /// What came back was not looked at: no answer in time, or a message nobody can read.
+    pub unseen: u64,
     /// The ids of the tools, each once.
     pub tools: Vec<String>,
 }
@@ -213,13 +231,14 @@ const MAX_TOOLS: usize = 20;
 
 impl Missed {
     pub fn is_empty(&self) -> bool {
-        self.off + self.no_answer + self.too_big == 0
+        self.off + self.no_answer + self.too_big + self.unseen == 0
     }
 
     pub fn add(&mut self, other: Missed) {
         self.off += other.off;
         self.no_answer += other.no_answer;
         self.too_big += other.too_big;
+        self.unseen += other.unseen;
         for t in other.tools {
             if !self.tools.contains(&t) && self.tools.len() < MAX_TOOLS {
                 self.tools.push(t);
@@ -246,6 +265,9 @@ impl Missed {
         }
         if self.too_big > 0 {
             out.push(format!("What {whose} got back from {} was too large to check for hidden instructions.", plural(self.too_big, "action")));
+        }
+        if self.unseen > 0 {
+            out.push(format!("What {whose} got back from {} was not checked for hidden instructions.", plural(self.unseen, "action")));
         }
         out.join(" ")
     }
@@ -300,6 +322,11 @@ mod tests {
         assert_eq!((questions(1), questions(2)), ("An AI tool has a question for you.".into(), "2 questions are waiting for your answer.".into()));
         assert_eq!((paused(None, "14:05"), paused(Some("cursor"), "14:05")), ("Protection is paused for every AI tool until 14:05.".into(), "Protection is paused for Cursor until 14:05.".into()));
         assert_eq!((checking(1), checking(3)), ("AgentWarden is checking 1 AI tool.".into(), "AgentWarden is checking 3 AI tools.".into()));
+        let begin = "AgentWarden could not read your protection settings:";
+        assert_eq!(settings_unread("is damaged in line 3", false, Some("guard.json.bad"), false), format!("{begin} guard.json is damaged in line 3. It uses the last ones it could read. Your file was kept as guard.json.bad. Check that they are right."));
+        assert_eq!(settings_unread("is empty", false, Some("guard.json.bad"), true), format!("{begin} guard.json is empty. It uses the Strict level, which asks more often. Your file was kept as guard.json.bad. Choose your settings again."));
+        assert_eq!(settings_unread("is gone", false, None, false), format!("{begin} guard.json is gone. It uses the last ones it could read. Check that they are right."));
+        assert_eq!(settings_unread("", true, None, false), format!("{begin} another program has guard.json open. It uses the last ones it could read, and keeps trying. Close a program that may have the file open, such as an editor or a backup."));
     }
 
     #[test]
@@ -352,14 +379,20 @@ mod tests {
 
     #[test]
     fn what_was_not_checked_is_counted_and_says_why() {
-        let missed = |off, no_answer, too_big, tools: &[&str]| Missed { off, no_answer, too_big, tools: tools.iter().map(|t| t.to_string()).collect() };
+        let missed = |off, no_answer, too_big, tools: &[&str]| Missed { off, no_answer, too_big, unseen: 0, tools: tools.iter().map(|t| t.to_string()).collect() };
         assert_eq!(missed(1, 0, 0, &["claude-code"]).sentence(), "1 action of Claude Code was not checked: AgentWarden was not running. It cannot be undone here. Look in Claude Code at what it did.");
         assert_eq!(missed(0, 2, 0, &["claude-code", "codex"]).sentence(), "2 actions of your AI tools were not checked: AgentWarden did not answer in time. They cannot be undone here. Look in your AI tools at what they did.");
         assert!(missed(2, 1, 0, &["codex"]).sentence().starts_with("3 actions of Codex were not checked: AgentWarden was not running, or did not answer in time."));
         assert_eq!(missed(0, 0, 2, &["codex"]).sentence(), "What Codex got back from 2 actions was too large to check for hidden instructions.");
         assert!(missed(1, 0, 1, &["codex"]).sentence().ends_with("at what it did. What Codex got back from 1 action was too large to check for hidden instructions."));
+        let unseen = Missed { unseen: 1, ..missed(0, 0, 0, &["codex"]) };
+        assert_eq!(unseen.sentence(), "What Codex got back from 1 action was not checked for hidden instructions.");
+        assert!(!unseen.is_empty());
         let mut m = Missed::default();
         assert!(m.is_empty());
+        m.add(unseen.clone());
+        assert_eq!(m, unseen);
+        m = serde_json::from_value(json!({ "off": 0, "tools": [] })).unwrap(); // as an older version saved it
         m.add(missed(1, 0, 0, &["codex"]));
         m.add(missed(1, 2, 0, &["codex", "cursor"]));
         assert_eq!(m, missed(2, 2, 0, &["codex", "cursor"]));

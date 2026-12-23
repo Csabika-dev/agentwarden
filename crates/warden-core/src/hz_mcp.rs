@@ -64,7 +64,7 @@ pub fn sentence(e: &Event) -> Option<String> {
     if is_mcp_approval(e) {
         let t = tool_of(e);
         return Some(match e.action.as_str() {
-            "approval.requested" => format!("The agent wants to use {t}. Waiting for you to allow or block it."),
+            "approval.requested" => format!("The agent wants to use {t}. AgentWarden asked you whether to allow it."),
             _ => {
                 let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
                 let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
@@ -301,7 +301,7 @@ mod tests {
         let mut e = ev("approval.requested", "pending", json!({ "kind": "mcp", "title": "x" }));
         e.category = "approval".into();
         e.resource = Some("files/write_note".into());
-        assert_eq!(describe(&e).summary, "The agent wants to use the \"write_note\" tool of the \"files\" MCP server. Waiting for you to allow or block it.");
+        assert_eq!(describe(&e).summary, "The agent wants to use the \"write_note\" tool of the \"files\" MCP server. AgentWarden asked you whether to allow it.");
         let mut d = ev("approval.decided", "ok", json!({ "kind": "mcp", "allow": true, "remember": true }));
         d.category = "approval".into();
         d.source = "user".into();

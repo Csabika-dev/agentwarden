@@ -359,9 +359,10 @@ check((await js('document.querySelector("#gd-h").textContent')).startsWith('Clau
 await open('injection');
 await click('Go to your AI tools');
 check(await js('!!document.activeElement.closest("[data-slot=gd-tools]")'), '"Go to your AI tools" moves the focus to the tools');
-// "See what it read" leads to what it read, not to a long list of files.
+// "See what it read" leads to the text itself, with the button to decide beside it.
 await click('See what it read');
-await until('document.activeElement && document.activeElement.id === "gd-acts"', 'the focus on "What it did"');
+await until('document.activeElement && document.activeElement.id === "gd-h"', 'the focus on the heading of the session');
+await until('(() => { const b = document.querySelector("[data-fkey=gd-o-trust]"), q = document.querySelector("#content .callout .gd-quote"); return !!b && !!q && [b, q].every(x => { const r = x.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }); })()', 'the text and "Clear the warning" in view');
 await shot('review-what-it-read-1280-light');
 
 // A site typed but not added with "Add" is not lost on Save.

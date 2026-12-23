@@ -812,8 +812,7 @@ async fn put_cfg(State(app): State<AppRef>, Json(c): Json<AnalyzerConfig>) -> R<
     if !["alert_only", "suspend_on_high", "terminate_on_critical"].contains(&c.mode.as_str()) {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "mode must be alert_only, suspend_on_high or terminate_on_critical".into()));
     }
-    *app.analyzer_cfg.write().unwrap() = c.clone();
-    app.save_analyzer_cfg();
+    app.set_analyzer_cfg(c.clone()).map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, format!("the settings could not be saved: {e:#}")))?;
     app.record(Draft::new("policy", "analyzer.config", "user").details(json!(c)));
     Ok(Json(c))
 }

@@ -39,12 +39,14 @@ What is different on macOS:
   `~/Applications`, `~/.local/bin`, Homebrew, and npm's folders, also those of nvm, fnm, volta, mise, asdf, nodenv, pnpm,
   Yarn and Bun. It never starts a tool to ask.
 - **Capital letters and accents.** Where the disk takes `Read Me.txt` and `READ ME.TXT` for one file, as Macs' disks usually
-  do, Undo does too, and puts the file back under its own name.
+  do, Undo does too, and puts the file back under its own name. The two ways to write an accented letter are the same to it,
+  also in a pattern (`rm Übung*.txt`).
 - **Links.** `/tmp`, `/var` and `/etc` are macOS's own links into `/private`; AgentWarden knows both names. A file that a
   tool opens through a link is judged by where the link leads, also when nothing is there yet. What is changed through a
   link is saved where it leads. In a command, a link counts by its own name ([limits](guard.md#honest-limits)).
-- **Undo** gives a file its rights and its date back. A file you locked in the Finder comes back unlocked. Access lists,
-  Finder tags and other extended attributes may be lost.
+- **Undo** gives a file its rights and its date back, and saves files with names that Windows does not allow (`aux.c`,
+  `what?.txt`) too. A file you locked in the Finder comes back unlocked. Access lists, Finder tags and other extended
+  attributes may be lost.
 - **What starts AgentWarden at login** (`~/Library/LaunchAgents/dev.agentwarden.daemon.plist`) is protected like its other
   files: a tool that wants to remove it is refused.
 - **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
@@ -54,7 +56,8 @@ What is different on macOS:
   clock announces them.)
 - **Starting.** AgentWarden does not start when you log in until you run `./setup.sh --autostart`. (On Windows the first setup
   turns that on.) While it is not running, nothing is checked. After a crash macOS starts it again only when that is set up.
-- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
+- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.) One
+  that stops answering can stop the checks too ([what to do](../LIMITATIONS.md#linux-and-macos)).
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
 Not tried, because GitHub's Macs have nobody in front of them:

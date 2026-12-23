@@ -98,6 +98,10 @@ impl Drop for Place {
 /// Runs it as a tool does, with the message on its standard input. `event` can be followed by
 /// how long the tool waits, as in the tool's settings.
 fn run(program: &Path, event: &str, message: &Value) -> Output {
+    run_with(program, event, message.to_string().as_bytes())
+}
+
+fn run_with(program: &Path, event: &str, message: &[u8]) -> Output {
     let mut c = Command::new(program);
     c.args(["hook", "claude-code"]).args(event.split(' ')).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A test build listens to these in place of the small file.
@@ -105,7 +109,7 @@ fn run(program: &Path, event: &str, message: &Value) -> Output {
         c.env_remove(v);
     }
     let mut child = c.spawn().unwrap_or_else(|e| panic!("{}: {e}", program.display()));
-    child.stdin.take().unwrap().write_all(message.to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(message).unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -275,6 +279,28 @@ fn it_finds_the_daemon_from_any_folder_and_passes_the_answer_on() {
             assert!(lines.contains(&line.as_str()), "{line}: {head}");
         }
     }
+}
+
+/// One character would be enough to switch the check off: no JSON reader takes a message with half
+/// an emoji in it, so the daemon could not even say that it did not understand.
+#[test]
+fn what_no_reader_takes_is_mended_on_the_way() {
+    let (place, listener) = Place::new("mended");
+    let daemon = answer(listener, vec![json!({ "stdout": null, "stderr": null, "exit": 0 }); 3]);
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    let odd = [br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf old","note":"\ud83d"}}"#.to_vec(), b"\xEF\xBB\xBF{\"tool_name\":\"B\xFCsh\"}\r\n".to_vec(), format!(r#"{{"tool_name":"Bash","x":{deep}}}"#).into_bytes()];
+    for message in &odd {
+        assert_eq!(run_with(&place.program, "PreToolUse", message).status.code(), Some(0));
+    }
+    let got: Vec<Value> = daemon.join().unwrap().into_iter().map(|(_, body)| body["payload"].clone()).collect();
+    assert_eq!(got[0], json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf old", "note": "\u{fffd}" } }));
+    assert_eq!(got[1], json!({ "tool_name": "B\u{fffd}sh" }));
+    assert_eq!(got[2]["tool_name"], "Bash");
+    // Mended, it is longer than the daemon takes, which would refuse it without a word about the step.
+    let long = [br#"{"tool_name":"Bash","tool_input":{"command":""#.to_vec(), vec![0xFF; 6 << 20], br#""}}"#.to_vec()].concat();
+    let said = run_with(&place.program, "PreToolUse", &long).stdout;
+    let said: Value = serde_json::from_slice(&said).unwrap();
+    assert!(said["hookSpecificOutput"]["permissionDecision"] == "deny" && said["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("larger than AgentWarden reads"), "{said}");
 }
 
 /// `~/bin/warden-guard`, or a program folder that is itself behind a link (as everything below
