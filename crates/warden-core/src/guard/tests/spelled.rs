@@ -57,6 +57,28 @@ fn cmd_needs_no_blank_between_a_command_and_its_options() {
     }
 }
 
+/// A path with "/" in front looks like options of cmd. (On Linux and macOS every full path does.)
+#[test]
+fn a_path_is_not_taken_for_options() {
+    for (home, project) in [("/home/sam", "/home/sam/code/shop"), ("/Users/sam", "/Users/sam/code/shop")] {
+        for cmd in [
+            format!("rmdir /s /q \"{home}/Documents/Old Stuff\""),
+            format!("rd/s/q \"{home}/Documents\""),
+            format!("rd /s /q {home}/Documents"),
+            format!("del /f/s/q {home}/Documents"),
+            format!("cmd /c \"rd /s/q {home}/Documents\""),
+        ] {
+            let deletes: Vec<_> = finds(home, project, "cmd", &cmd).findings.into_iter().filter(|f| f.category == Category::Delete && f.severity > Severity::Low).map(|f| f.target).collect();
+            assert!(deletes.len() == 1 && deletes[0].starts_with(home), "{cmd}: {deletes:?}");
+        }
+        for (cmd, key) in [(format!("type {home}/.ssh/id_rsa"), "read your SSH keys"), (format!("copy /y \"{home}/.aws/credentials\" x"), "read your cloud account login")] {
+            assert!(finds(home, project, "cmd", &cmd).findings.iter().any(|f| f.what == key), "{cmd}");
+        }
+    }
+    // The drives as Git Bash writes them.
+    assert!(finds(HOME, PROJECT, "cmd", "rd /s /q /c/Users/me/Documents").findings.iter().any(|f| f.category == Category::Delete && f.severity == Severity::High));
+}
+
 #[test]
 fn an_empty_folder_is_no_loss() {
     quiet(&[
