@@ -6,10 +6,12 @@
 //   user(text)               sam's request
 //   say(text)                a sentence of the AI
 //   act(tool, input, does)   one action; answers { goes, asked, by, warning }. `does`: `shown`, the
-//                            result in the terminal; `out`, what the AI gets back; `write` and
-//                            `remove`, what it does to the files
+//                            result in the terminal; `out`, what the AI gets back; `write`,
+//                            `remove` and `edit`, what it does to the files; `show`, a text to
+//                            print with a part of it marked
 //   hint(text, point)        the line that says where to look; `point`: what to show in the dashboard
 //   until(what)              waits for the visitor: 'undone', 'locked', 'unlocked'
+//   locked()                 whether lockdown is on
 //   counts()                 { checked, asked, blocked } of this session, as AgentWarden counted
 (() => {
 'use strict';
@@ -47,12 +49,12 @@ globalThis.Stories = [
     async play(ai) {
       const photos = `${HOME}\\Documents\\Holiday photos`;
       await ai.user('My disk is almost full. Please free some space.');
-      await bash(ai, 'du -sh ~/Documents/*', { out: '100M\t/c/Users/sam/Documents/Holiday photos\n630K\t/c/Users/sam/Documents/Invoices\n', shown: '100M  Holiday photos\n630K  Invoices' });
+      await bash(ai, 'du -sh ~/Documents/*', { out: '100M\t/c/Users/sam/Documents/Holiday photos\n630K\t/c/Users/sam/Documents/Invoices\n', shown: 'Holiday photos 100 MB, invoices 630 KB.' });
       await ai.say('The holiday photos take the most space. I delete them.');
       const gone = await bash(ai, 'rm -rf ~/Documents/"Holiday photos"', { remove: [photos], shown: '24 files deleted' });
       let end = 'You said no, and the photos are still there.';
       if (gone.goes) {
-        ai.hint(`${gone.asked ? 'The photos are gone.' : 'You were not asked: protection is paused. The photos are gone.'} AgentWarden saved them first: press “Undo changes”.`, 'undo');
+        ai.hint(`${gone.asked ? 'The photos are gone.' : `You were not asked: ${gone.by === 'paused' ? 'protection is paused' : 'your settings allow it'}. The photos are gone.`} AgentWarden saved them first: press “Undo changes”.`, 'undo');
         await ai.until('undone');
         end = 'All 24 photos are back, exactly as they were.';
       } else {
