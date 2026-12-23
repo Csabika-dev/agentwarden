@@ -2053,6 +2053,61 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
     assert_eq!(read, 0, "their names and sizes say enough");
 }
 
+/// A cleaner removes one of the small files a hook needs while the daemon runs: it is back
+/// within seconds, and the person is told. What cannot be put back stays on the light.
+#[tokio::test]
+async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
+    let (app, proj) = setup("g-putback");
+    let g = of(&app);
+    let exe = proj.join("warden-guard.exe");
+    let (file, key) = (proj.join("warden-guard.json"), crate::state::ApiTokens::guard_path(&app.data));
+    let state = |app: AppRef| async move {
+        let s = call(&app, "GET", "/api/guard/state", None).await.1;
+        (s["light"].as_str().unwrap().to_string(), s["problem"].as_str().unwrap_or_default().to_string())
+    };
+    // Without the hook program there is nothing to put back: said once, until it is there.
+    super::keep_reachable(&app, &g, &exe, 7891);
+    super::keep_reachable(&app, &g, &exe, 7891);
+    assert_eq!(events(&app, "guard.config").len(), 1);
+    assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
+    write(exe.clone(), "a program");
+    app.tokens.write(&app.data).unwrap();
+    super::write_hook_file(&exe, &app.data, 7891).unwrap();
+    super::keep_reachable(&app, &g, &exe, 7891);
+    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", 1), "nothing was gone");
+    // The whole folder with the keys goes.
+    std::fs::remove_dir_all(key.parent().unwrap()).unwrap();
+    super::keep_reachable(&app, &g, &exe, 7891);
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), app.tokens.guard);
+    assert_eq!(std::fs::read_to_string(crate::state::ApiTokens::api_path(&app.data)).unwrap(), app.tokens.user);
+    let e = events(&app, "guard.config").pop().unwrap();
+    assert_eq!((e.details["problem"].as_str(), &e.details["repaired"]), (Some("hook_file"), &json!(["guard.token"])));
+    let (_, s) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!((s["light"].as_str(), s["problem"].as_str(), s["problem_stays"].as_bool()), (Some("yellow"), Some("put_back"), Some(false)));
+    assert_eq!(s["light_reason"], "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.");
+    call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    assert_eq!(state(app.clone()).await.0, "green");
+    // The small file: missing, emptied, or with a daemon in it that is gone.
+    for text in [None, Some("{}".to_string()), Some(json!({ "data": app.data, "port": 1, "pid": 1 }).to_string()), Some(json!({ "data": proj, "port": 9, "pid": 1 }).to_string())] {
+        match &text {
+            Some(t) => std::fs::write(&file, t).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        super::keep_reachable(&app, &g, &exe, 7891);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((v["data"].as_str().map(PathBuf::from), v["port"].as_u64()), (Some(app.data.clone()), Some(7891)), "{text:?}");
+        assert_eq!(state(app.clone()).await, ("yellow".into(), "put_back".into()), "{text:?}");
+        call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    }
+    // Another AgentWarden that runs from the same folder keeps it.
+    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let theirs = json!({ "data": proj, "port": other.local_addr().unwrap().port(), "pid": 1 }).to_string();
+    std::fs::write(&file, &theirs).unwrap();
+    super::keep_reachable(&app, &g, &exe, 7891);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert_eq!(state(app.clone()).await.0, "green");
+}
+
 /// Several parts name the hook program at the same time (the list of AI tools, the test lab):
 /// each writes its small file again, and none of them may fail over another's.
 #[test]

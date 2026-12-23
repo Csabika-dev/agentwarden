@@ -138,6 +138,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.resumed" => "The pause is over: Guard mode is on again.".to_string(),
         "guard.config" if d(e, "problem").is_some() => match ds(e, "problem").as_deref() {
             Some("settings") => "AgentWarden could not read your Guard mode settings, so it uses the standard ones until you save them again. Your file was kept as guard.json.bad.".to_string(),
+            Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
             Some("failed") => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden.".to_string(),
             _ => format!("AgentWarden could not read its notes about {} of your AI tools, so {} not listed.", plural(du(e, "count").unwrap_or(1), "earlier session"), if du(e, "count").unwrap_or(1) == 1 { "it is" } else { "they are" }),
@@ -361,6 +362,7 @@ mod tests {
         assert_eq!(sentence(&ev("guard.resumed", "daemon", json!({}))).unwrap(), "The pause is over: Guard mode is on again.");
         assert!(sentence(&ev("guard.resumed", "daemon", json!({ "by": "lockdown" }))).unwrap().starts_with("Lockdown started, so the pause ended"));
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of AgentWarden's checking failed"));
+        assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "hook_file", "repaired": ["guard.token"] }))).unwrap().starts_with("A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back"));
         assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("For 2 actions, what the AI tool got back was too large to check for hidden instructions."));
 
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");

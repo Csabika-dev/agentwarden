@@ -25,7 +25,8 @@
 //   6. a daemon that goes quiet: an action it was asking about is refused; one it never
 //      answered goes ahead when it is harmless (and leaves a line), and is asked about in
 //      Claude Code when it deletes files or is risky; a daemon killed while it saves a folder
-//      does not let the delete run; a new session is told when the daemon is off;
+//      does not let the delete run; a new session is told when the daemon is off; the small
+//      files a hook needs are put back when something removes them;
 //   7. how long the hook program itself takes per call (median and 95th percentile over
 //      200 calls, with every adviser registered);
 //   8-15. the other parts through the real hook: security memory, the network view, a yes
@@ -1120,6 +1121,16 @@ async function quiet() {
   r = await hookOnce(PORT, data, { session_id: 'unprotected', cwd: project, hook_event_name: 'SessionStart', source: 'startup' }, 'SessionStart');
   check(r.code === 0 && r.err === '' && r.out === '{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden."}' && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
   await startDaemon();
+  await api('POST', '/api/guard/seen', {});
+
+  // A cleaner takes the two small files a hook needs, while AgentWarden runs.
+  const key = path.join(data, 'secrets', 'guard.token'), file = path.join(bin, 'warden-guard.json');
+  const before = [fs.readFileSync(key, 'utf8'), JSON.parse(fs.readFileSync(file, 'utf8')).port];
+  fs.rmSync(key); fs.rmSync(file);
+  const back = await until(async () => fs.existsSync(key) && fs.existsSync(file), 6000);
+  check(back && fs.readFileSync(key, 'utf8') === before[0] && JSON.parse(fs.readFileSync(file, 'utf8')).port === before[1], 'removed while it runs, they are back within seconds', back);
+  const light = (await api('GET', '/api/guard/state')).json;
+  check(light.light === 'yellow' && light.problem === 'put_back' && /AgentWarden put it back/.test(light.light_reason), 'and the light says so', light);
   await api('POST', '/api/guard/seen', {});
 }
 
