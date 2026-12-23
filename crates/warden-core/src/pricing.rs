@@ -61,11 +61,11 @@ const CACHE_READ_SHARE: f64 = 0.1;
 /// Models that can answer in fast mode (`speed: "fast"`), at twice the price.
 const FAST_MODE: &[&str] = &["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"];
 
-/// Permitted targets of the provider's server-side `fallbacks: "default"` chain (beta
-/// `server-side-fallback-2026-07-01`), per requested model. Routing between them is by
-/// refusal category and unpublished, so callers must assume the most expensive target.
-/// An empty list means the model has no server-side fallback. Models missing here have an
-/// unknown chain: budget them at `max_price()`.
+/// The models that the provider's server-side `fallbacks: "default"` (beta
+/// `server-side-fallback-2026-07-01`) may go on with, per requested model. It picks one of them by
+/// the category of the refusal, and only one; which one is not published, so callers must assume
+/// the most expensive. An empty list means the model has no server-side fallback and runs alone.
+/// Models missing here are unknown: budget their fallback at `max_price()`.
 const DEFAULT_FALLBACKS: &[(&str, &[&str])] = &[
     ("claude-fable-5-2", &["claude-opus-4-8", "claude-opus-5", "claude-fable-5-1"]),
     ("claude-mythos-5-2", &["claude-opus-4-8", "claude-opus-5", "claude-fable-5-1"]),
@@ -79,9 +79,16 @@ const DEFAULT_FALLBACKS: &[(&str, &[&str])] = &[
     ("claude-sonnet-5-6", &["claude-sonnet-5", "claude-sonnet-5-5"]),
     ("claude-sonnet-5-5", &["claude-sonnet-5"]),
     ("claude-haiku-5-5", &[]),
+    ("claude-opus-4-8", &[]),
+    ("claude-opus-4-7", &[]),
+    ("claude-opus-4-6", &[]),
+    ("claude-opus-4-5", &[]),
+    ("claude-sonnet-5", &[]),
+    ("claude-sonnet-4-6", &[]),
+    ("claude-haiku-4-5", &[]),
 ];
 
-/// Models the `fallbacks: "default"` chain of `model` may run on, or None if unknown.
+/// The models one of which may go on for `model` with `fallbacks: "default"`, or None if unknown.
 pub fn default_fallback_targets(model: &str) -> Option<&'static [&'static str]> {
     lookup(DEFAULT_FALLBACKS, model, |e| e.0).map(|(_, t)| *t)
 }
@@ -298,8 +305,11 @@ mod tests {
         assert_eq!(default_fallback_targets("claude-opus-5-5"), Some(&["claude-opus-4-8", "claude-opus-5"][..]));
         assert_eq!(default_fallback_targets("claude-sonnet-5-5-20261001"), Some(&["claude-sonnet-5"][..]));
         assert_eq!(default_fallback_targets("claude-haiku-5-5"), Some(&[][..]));
-        assert!(default_fallback_targets("claude-opus-4-8").is_none());
         assert!(default_fallback_targets("mystery-1").is_none());
+        // a model that is missing here would be counted with a fallback at the highest price
+        for (id, _, _) in TABLE {
+            assert!(default_fallback_targets(id).is_some(), "{id}");
+        }
         // every target must itself be priced, or budgeting with it would fall back to max_price anyway
         for (_, targets) in DEFAULT_FALLBACKS {
             for t in *targets {
