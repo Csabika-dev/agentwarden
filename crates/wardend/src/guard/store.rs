@@ -2,8 +2,9 @@
 //! of an AI tool. Kept in memory and saved under `<data>`:
 //!
 //! - `guard.json`: the settings (also read by the hook program when the daemon is off).
-//! - `guard/state.json`: the pause, today's counters, what the light last showed.
+//! - `guard/state.json`: the pause, today's counters, what the light calls out.
 //! - `guard/sessions/<key>/session.json`: one session; its file copies sit next to it.
+//! - `guard/unreadable/<day>_<key>`: what is left of a session whose notes cannot be read.
 //!
 //! Counters change on every hook call, so they are saved a moment later (see `tick`),
 //! not on the call itself. What matters after a crash (settings, pause, a file copy that
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{self as core, GuardConfig};
+use warden_core::hz_light::{self, Alarm, Missed};
 
 use super::backup::FileRec;
 use crate::state::{write_atomic, AppRef};
@@ -29,8 +31,14 @@ pub const MAX_SESSIONS: usize = 200;
 const MAX_HELPERS: usize = 2_000;
 /// Actions kept per session.
 pub const MAX_ACTIONS: usize = 200;
-/// How long a block or an injection keeps the light red, unless the person has seen it.
+/// How long an alarm stays on the light, unless the person has seen it.
 const ALARM_MINUTES: i64 = 15;
+/// Alarms kept at a time: the light shows the newest and counts the others.
+const MAX_ALARMS: usize = 100;
+/// A session that was not said to be over is still running for this long after its last sign.
+const RUNNING_MINUTES: i64 = 30;
+/// How long the rest of a session that cannot be read is kept.
+const UNREADABLE_DAYS: i64 = 30;
 /// The pauses a person can choose (minutes). Nothing longer is ever kept.
 pub const PAUSE_CHOICES: [u64; 3] = [15, 60, 480];
 
@@ -58,13 +66,87 @@ struct Today {
 #[serde(default)]
 struct Saved {
     pause: Option<Pause>,
-    /// The newest block or injection: (event number, time).
+    /// Written by AgentWarden 0.2.1 and older: the number and time of the newest block or
+    /// warning, without what it was.
+    #[serde(skip_serializing)]
     alarm: Option<(u64, String)>,
+    /// What the light calls out, the newest last.
+    alarms: Vec<Called>,
+    /// What went ahead unchecked since the person last looked.
+    missed: Missed,
     /// The newest event the person has seen (`POST /api/guard/seen`).
     seen_seq: u64,
     today: Today,
     today_date: String,
     last: Option<Value>,
+}
+
+/// One alarm, with the record and the session it is about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Called {
+    seq: u64,
+    ts: String,
+    /// Empty for what the hook program stopped while AgentWarden was not running.
+    session: String,
+    #[serde(flatten)]
+    alarm: Alarm,
+}
+
+impl Called {
+    fn fresh(&self) -> bool {
+        fresh(&self.ts)
+    }
+
+    /// Trying the same thing again is no second alarm.
+    fn same(&self, other: &Called) -> bool {
+        self.session == other.session && self.alarm == other.alarm
+    }
+}
+
+/// Whether something happened so lately that the light still calls it out.
+fn fresh(ts: &str) -> bool {
+    parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES))
+}
+
+impl Saved {
+    /// The alarm the light shows (the newest red one, else the newest question nobody
+    /// answered), and how many others there are.
+    fn called(&self) -> Option<(&Called, usize)> {
+        let open: Vec<&Called> = self.alarms.iter().filter(|c| c.fresh()).collect();
+        let shown = *open.iter().rev().find(|c| c.alarm.is_red()).or(open.last())?;
+        let mut others: Vec<&Called> = vec![];
+        for c in open {
+            if !c.same(shown) && !others.iter().any(|o| o.same(c)) {
+                others.push(c);
+            }
+        }
+        Some((shown, others.len()))
+    }
+
+    fn call_out(&mut self, c: Called) {
+        self.alarms.retain(Called::fresh);
+        self.alarms.push(c);
+        let extra = self.alarms.len().saturating_sub(MAX_ALARMS);
+        self.alarms.drain(..extra);
+    }
+
+    /// The person has seen the alarms.
+    fn calm(&mut self, head: u64) {
+        self.alarms.clear();
+        self.alarm = None;
+        self.seen_seq = head;
+    }
+}
+
+/// What the light is about: "Mark as seen" takes that off it, and nothing it did not show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum About {
+    Alarm,
+    /// The activity record (see `auditcheck`).
+    Record,
+    Problem(&'static str),
+    /// Lockdown, or a question that is open: nothing to be marked as seen.
+    Now,
 }
 
 /// One session of an AI tool, as Guard mode saw it.
@@ -84,6 +166,9 @@ pub struct Session {
     pub started: String,
     pub last_seen: String,
     pub ended: bool,
+    /// When it ended (not known for one that ended before AgentWarden 0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
     pub checked: u64,
     pub asked: u64,
     pub blocked: u64,
@@ -139,14 +224,29 @@ impl Session {
         self.files.iter().filter(|f| !f.existed).map(|f| f.path.clone()).collect()
     }
 
+    /// Whether its tool is still at work on it, as far as AgentWarden can tell.
+    fn running(&self) -> bool {
+        !self.ended && parse_time(&self.last_seen).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(RUNNING_MINUTES))
+    }
+
+    /// Without what its files look like now: see [`with_changes`].
     fn summary(&self) -> Value {
         let project = self.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         json!({
             "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
-            "started": self.started, "last_seen": self.last_seen, "checked": self.checked, "asked": self.asked, "blocked": self.blocked,
-            "injections": self.injections, "tainted": self.tainted, "tainted_by": self.tainted_by, "changes": super::backup::count(self),
+            "started": self.started, "last_seen": self.last_seen, "ended": self.ended.then(|| self.ended_at.as_ref().unwrap_or(&self.last_seen)),
+            "checked": self.checked, "asked": self.asked, "blocked": self.blocked, "injections": self.injections, "tainted": self.tainted, "tainted_by": self.tainted_by,
         })
     }
+}
+
+/// How many changes a session has to show, and how many of them Undo can still put back.
+/// Looks at its files on disk, so it is never done while the sessions are locked: a hook of
+/// an AI tool would wait for it.
+fn with_changes(v: &mut Value, files: &[FileRec]) {
+    let (changes, undoable) = super::backup::count(files);
+    v["changes"] = json!(changes);
+    v["undoable"] = json!(undoable);
 }
 
 /// What the other parts know about a session: whether security memory remembers its
@@ -236,6 +336,12 @@ pub fn of(app: &AppRef) -> Arc<Guard> {
     g
 }
 
+/// As after a restart: the next [`of`] loads what is in the data folder.
+#[cfg(test)]
+pub fn forget_for_test(app: &AppRef) {
+    all().lock().unwrap().remove(&app.data);
+}
+
 /// The memory a session is kept in: the daemon's, or a security test session's own.
 pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
     super::lab::guard_of(app, key).unwrap_or_else(|| of(app))
@@ -251,7 +357,7 @@ fn problem_text(kind: &str) -> &'static str {
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
-        _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools, so they are not listed.",
+        _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools. They are not listed, and what they changed cannot be undone here. The activity record says where the rest of them is.",
     }
 }
 
@@ -290,6 +396,29 @@ pub fn valid_key(key: &str) -> bool {
     key.len() == 10 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+fn unreadable(data: &Path) -> PathBuf {
+    data.join("guard").join("unreadable")
+}
+
+/// Moves the rest of a session whose notes are gone or damaged out of the way, so that it is
+/// said once and not at every start. Answers whether there is anything left of it: a folder in
+/// which nothing was saved yet is only removed.
+fn set_aside(data: &Path, session: &std::fs::DirEntry) -> bool {
+    if !session.file_type().is_ok_and(|t| t.is_dir()) {
+        return false; // no session: each of them is a folder
+    }
+    let dir = session.path();
+    // (Neither call removes a folder that holds something.)
+    let _ = std::fs::remove_dir(dir.join("backup"));
+    if std::fs::remove_dir(&dir).is_ok() {
+        return false;
+    }
+    let to = unreadable(data);
+    let _ = std::fs::create_dir_all(&to);
+    let _ = std::fs::rename(&dir, to.join(format!("{}_{}", Utc::now().format("%Y-%m-%d"), session.file_name().to_string_lossy())));
+    true
+}
+
 /// One short line of text from a tool: no control or invisible characters.
 pub fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || warden_core::inject::is_invisible(c) { ' ' } else { c }).collect();
@@ -324,21 +453,37 @@ impl Guard {
         let mut unread = 0;
         for entry in std::fs::read_dir(data.join("guard").join("sessions")).into_iter().flatten().flatten() {
             let key = entry.file_name().to_string_lossy().into_owned();
-            let Some(s) = read(entry.path().join("session.json")).and_then(|s| serde_json::from_str::<Session>(&s).ok()) else {
-                unread += 1;
+            let notes = match std::fs::read(entry.path().join("session.json")) {
+                Ok(b) => serde_json::from_slice::<Session>(&b).ok(),
+                // Another program holds the file at this moment: the session is whole, and is
+                // read again at the next start.
+                Err(e) if !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                    unread += 1;
+                    continue;
+                }
+                Err(_) => None,
+            };
+            let Some(mut s) = notes else {
+                unread += usize::from(set_aside(data, &entry));
                 continue;
             };
+            // AgentWarden 0.2.1 did not note how large a version kept for undoing an Undo is.
+            for f in s.files.iter_mut().filter(|f| f.kept_present == Some(true) && f.kept_size == 0) {
+                f.kept_size = std::fs::metadata(entry.path().join("backup").join(format!("{}.now.bin", f.n))).map_or(0, |m| m.len());
+            }
             if valid_key(&key) && s.key == key {
                 sessions.index.insert((s.tool.clone(), s.id.clone()), key.clone());
                 sessions.all.insert(key, s);
             }
         }
         if unread > 0 {
-            found.push(("sessions", json!({ "count": unread })));
+            found.push(("sessions", json!({ "count": unread, "folder": unreadable(data) })));
         }
+        // What went unchecked and was not seen yet is still on the light after a restart.
+        let problems = if saved.missed.is_empty() { vec![] } else { vec!["missed"] };
         Self {
             data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -440,14 +585,31 @@ impl Guard {
 
     // ---- the light ----
 
-    /// The person has looked: what happened so far no longer keeps the light red or
-    /// yellow. (A hook program that is not set up, or checking that failed, stays a
-    /// problem until a restart mends it.)
+    /// The person has looked: what the light is about right now goes off it. Only that: what
+    /// is waiting behind it was not shown yet, and comes next. (A hook program that is not set
+    /// up, or checking that failed, stays until a restart mends it.)
     pub fn seen(&self, app: &AppRef) {
-        self.saved.lock().unwrap().seen_seq = app.audit.head().0;
-        self.problems.lock().unwrap().retain(|k| stays(k));
+        let s = self.saved.lock().unwrap().clone();
+        match self.first(app, &s, self.pending()).map(|(_, _, about)| about) {
+            Some(About::Alarm) => self.saved.lock().unwrap().calm(app.audit.head().0),
+            Some(About::Record) => crate::auditcheck::seen(app), // [auditcheck] by what was found, not by its number
+            Some(About::Problem(kind)) => {
+                if kind == "missed" {
+                    self.saved.lock().unwrap().missed = Missed::default();
+                }
+                self.problems.lock().unwrap().retain(|k| *k != kind || stays(k));
+            }
+            Some(About::Now) | None => {}
+        }
         self.save_state();
-        crate::auditcheck::seen(app); // [auditcheck] by what was found, not by its number
+    }
+
+    /// Removes what was set aside long ago (see [`set_aside`]; the day is in the name). Answers
+    /// how many sessions that was.
+    pub fn drop_unreadable(&self) -> usize {
+        let day = |e: &std::fs::DirEntry| chrono::NaiveDate::parse_from_str(e.file_name().to_string_lossy().split_once('_')?.0, "%Y-%m-%d").ok();
+        let old = std::fs::read_dir(unreadable(&self.data)).into_iter().flatten().flatten();
+        old.filter(|e| day(e).is_some_and(|d| (Utc::now().date_naive() - d).num_days() > UNREADABLE_DAYS)).filter(|e| std::fs::remove_dir_all(e.path()).is_ok()).count()
     }
 
     /// At a start: "seen up to #200" says nothing about a record that ends at #50 now, because
@@ -482,6 +644,14 @@ impl Guard {
         self.problem(app, "failed", json!({ "part": part }));
     }
 
+    /// Actions went ahead without a check: counted until the person has seen it, also over a
+    /// restart.
+    pub fn missed(&self, m: Missed) {
+        self.saved.lock().unwrap().missed.add(m);
+        self.warn("missed");
+        self.save_state();
+    }
+
     /// Puts a problem on the light (see `problem_text`).
     pub fn warn(&self, kind: &'static str) {
         let mut p = self.problems.lock().unwrap();
@@ -502,6 +672,8 @@ impl Guard {
     /// Adds one recorded check or injection to the counters, and remembers it as the latest.
     pub fn note(&self, ev: &Event, key: &str, what: &[Counted]) {
         let human = warden_core::humanize::describe(ev);
+        let cwd = self.session(key, |s| s.cwd.clone()).flatten();
+        let alarm = hz_light::alarm(ev, cwd.as_deref().and_then(Path::to_str));
         {
             let mut s = self.saved.lock().unwrap();
             let date = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -517,8 +689,8 @@ impl Guard {
                     Counted::Injection | Counted::InjectionHint => s.today.injections += 1,
                 }
             }
-            if what.iter().any(|w| matches!(w, Counted::Blocked | Counted::Injection)) {
-                s.alarm = Some((ev.seq, ev.ts.clone()));
+            if let Some(alarm) = alarm {
+                s.call_out(Called { seq: ev.seq, ts: ev.ts.clone(), session: key.to_string(), alarm });
             }
             s.last = Some(json!({ "seq": ev.seq, "ts": ev.ts, "tone": human.tone, "summary": human.summary, "session": key }));
         }
@@ -532,17 +704,72 @@ impl Guard {
                     Counted::Injection | Counted::InjectionHint => s.injections += 1,
                 }
             }
-            if ev.action == "guard.check" {
-                let d = &ev.details;
-                s.actions.push_back(json!({
+            let d = &ev.details;
+            s.actions.extend(match ev.action.as_str() {
+                "guard.check" => Some(json!({
                     "ts": ev.ts, "tool": d["tool"], "kind": d["kind"], "target": d["target"], "rule": d["rule"], "decided_by": d["decided_by"],
                     "findings": d["findings"], "summary": human.summary, "tone": human.tone,
-                }));
-                while s.actions.len() > MAX_ACTIONS {
-                    s.actions.pop_front();
-                }
+                })),
+                // What it read, with the words that speak to an AI (short, and without keys): the
+                // person has to see them to say that they are harmless.
+                "guard.injection" => Some(json!({
+                    "ts": ev.ts, "tool": d["tool"], "kind": "injection", "target": d["target"], "rule": "allow", "decided_by": "rule",
+                    "findings": [], "signals": d["signals"], "summary": human.summary, "tone": human.tone,
+                })),
+                _ => None,
+            });
+            while s.actions.len() > MAX_ACTIONS {
+                s.actions.pop_front();
             }
         });
+    }
+
+    /// Questions about a protected tool that wait for the person.
+    fn pending(&self) -> usize {
+        let asks = crate::asks::list();
+        let ss = self.sessions.lock().unwrap();
+        asks.iter().filter(|a| a["sandbox_id"].as_str().and_then(|s| s.strip_prefix("guard:")).is_some_and(|key| ss.all.contains_key(key))).count()
+    }
+
+    /// What the light says first, and what that is about. None: nothing happened that comes
+    /// before a pause and the state of the tools.
+    fn first(&self, app: &AppRef, s: &Saved, pending: usize) -> Option<(&'static str, String, About)> {
+        if crate::lockdown::is_on(app) {
+            return Some(("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".into(), About::Now));
+        }
+        let record = crate::auditcheck::light(app); // [auditcheck] the record and its fingerprints
+        let is = |tone: &str| record.as_ref().filter(|(t, _)| *t == tone).map(|(_, why)| why.clone());
+        if let Some(why) = is("red") {
+            return Some(("red", why, About::Record));
+        }
+        let called = s.called().map(|(c, more)| {
+            let more = if more > 0 { format!(" And {more} more.") } else { String::new() };
+            (c.alarm.is_red(), format!("{}{more}", c.alarm.sentence()))
+        });
+        match &called {
+            Some((true, why)) => return Some(("red", why.clone(), About::Alarm)),
+            _ if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) => {
+                return Some(("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".into(), About::Alarm));
+            }
+            _ => {}
+        }
+        if pending > 0 {
+            return Some(("yellow", "An AI tool is waiting for your answer.".into(), About::Now));
+        }
+        if let Some((_, why)) = called {
+            return Some(("yellow", why, About::Alarm));
+        }
+        if let Some(why) = is("yellow") {
+            return Some(("yellow", why, About::Record));
+        }
+        // What is still wrong comes before what is over.
+        let known = || {
+            let p = self.problems.lock().unwrap();
+            p.iter().find(|k| stays(k)).or(p.first()).copied()
+        };
+        let kind = record_fails(&app.audit.write_health()).then_some("record").or_else(known)?;
+        let why = if kind == "missed" && !s.missed.is_empty() { s.missed.sentence() } else { problem_text(kind).to_string() };
+        Some(("yellow", why, About::Problem(kind)))
     }
 
     /// `GET /api/guard/state`.
@@ -551,32 +778,14 @@ impl Guard {
         let tools = crate::integrations::list(app);
         let with_status = |status: &str| tools.iter().filter(|t| t["status"] == status).collect::<Vec<_>>();
         let protected: Vec<&Value> = with_status("protected").iter().map(|t| &t["id"]).collect();
-        let asks = crate::asks::list();
-        let pending = {
-            let ss = self.sessions.lock().unwrap();
-            asks.iter().filter(|a| a["sandbox_id"].as_str().and_then(|s| s.strip_prefix("guard:")).is_some_and(|key| ss.all.contains_key(key))).count()
-        };
+        let pending = self.pending();
         let s = self.saved.lock().unwrap().clone();
-        let fresh = |ts: &str| parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES));
-        let lockdown = crate::lockdown::is_on(app);
+        let first = self.first(app, &s, pending);
         // The problem the light shows, if any: the page offers "Mark as seen" only where
         // looking changes the light.
-        let mut problem: Option<&'static str> = None;
-        let record = crate::auditcheck::light(app); // [auditcheck] the record and its fingerprints
-        let is = |tone: &str| record.as_ref().filter(|(t, _)| *t == tone).map(|(_, why)| why.clone());
-        let (light, reason) = if lockdown {
-            ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
-        } else if let Some(why) = is("red") {
-            ("red", why)
-        } else if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) {
-            ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
-        } else if pending > 0 {
-            ("yellow", "An AI tool is waiting for your answer.".to_string())
-        } else if let Some(why) = is("yellow") {
-            ("yellow", why)
-        } else if let Some(kind) = record_fails(&app.audit.write_health()).then_some("record").or_else(|| self.problems.lock().unwrap().first().copied()) {
-            problem = Some(kind);
-            ("yellow", problem_text(kind).to_string())
+        let problem = first.as_ref().and_then(|(_, _, about)| if let About::Problem(kind) = about { Some(*kind) } else { None });
+        let (light, reason) = if let Some((light, why, _)) = first {
+            (light, why)
         } else if let Some(p) = &paused {
             let whom = p.tool.as_deref().map(core::tool_name).unwrap_or("every AI tool");
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
@@ -588,12 +797,19 @@ impl Guard {
         } else {
             ("green", format!("AgentWarden is checking {} AI tool{}.", protected.len(), if protected.len() == 1 { "" } else { "s" }))
         };
+        let alarm = s.called().map(|(c, more)| json!({ "kind": c.alarm.kind, "tool_name": c.alarm.tool_name, "text": c.alarm.text, "session": c.session, "more": more }));
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
-            "light": light, "light_reason": reason, "paused": paused, "profile": self.config().profile, "protected": protected,
-            "pending": pending, "today": today, "last": s.last, "lockdown": lockdown,
+            "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected,
+            "pending": pending, "today": today, "last": s.last, "lockdown": crate::lockdown::is_on(app),
             "problem": problem, "problem_stays": problem.is_some_and(stays), "changes_noted": self.changes_noted.load(Ordering::Relaxed),
+            "copies": { "bytes": self.copied(), "limit_bytes": super::backup::max_total(&self.data) },
         })
+    }
+
+    /// What the copies for Undo take on the disk, of all sessions together.
+    pub fn copied(&self) -> u64 {
+        self.sessions.lock().unwrap().all.values().flat_map(|s| &s.files).map(FileRec::kept_bytes).sum()
     }
 
     // ---- sessions ----
@@ -630,7 +846,7 @@ impl Guard {
                     s.waiting.clear();
                 }
                 s.last_seen = now;
-                s.ended = false;
+                (s.ended, s.ended_at) = (false, None);
                 if s.cwd.is_none() {
                     s.cwd = cwd.map(Path::to_path_buf);
                 }
@@ -649,7 +865,7 @@ impl Guard {
                 let mut forgotten: Vec<(String, usize)> = vec![];
                 for (_, k) in by_age.into_iter().take(extra) {
                     if let Some(old) = ss.all.remove(&k) {
-                        forgotten.push((k.clone(), old.files.iter().filter(|f| f.copy).count()));
+                        forgotten.push((k.clone(), old.files.iter().filter(|f| f.on_disk()).count()));
                         // Under its own id and those of its helpers.
                         ss.index.retain(|_, key| *key != k);
                     }
@@ -712,25 +928,30 @@ impl Guard {
 
     /// `GET /api/guard/sessions`: newest first.
     pub fn sessions_json(&self, app: &AppRef) -> Vec<Value> {
-        let mut list: Vec<Value> = {
+        let list: Vec<(Value, Vec<FileRec>)> = {
             let ss = self.sessions.lock().unwrap();
             let mut v: Vec<&Session> = ss.all.values().collect();
             v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
-            v.into_iter().map(Session::summary).collect()
+            v.into_iter().map(|s| (s.summary(), s.files.clone())).collect()
         };
-        list.iter_mut().for_each(|v| known_about(app, v));
-        list
+        list.into_iter().map(|(mut v, files)| {
+            with_changes(&mut v, &files);
+            known_about(app, &mut v);
+            v
+        })
+        .collect()
     }
 
     /// `GET /api/guard/sessions/{key}`.
     pub fn session_json(&self, app: &AppRef, key: &str) -> Option<Value> {
-        let mut v = {
+        let (mut v, files) = {
             let ss = self.sessions.lock().unwrap();
             let s = ss.all.get(key)?;
             let mut v = s.summary();
             v["actions"] = json!(s.actions);
-            v
+            (v, s.files.clone())
         };
+        with_changes(&mut v, &files);
         known_about(app, &mut v);
         Some(v)
     }
@@ -749,12 +970,12 @@ impl Guard {
         out
     }
 
-    /// The sessions that hold file copies, oldest first.
-    pub fn sessions_with_copies(&self) -> Vec<String> {
+    /// The sessions that hold file copies, oldest first, and whether each is still running.
+    pub fn sessions_with_copies(&self) -> Vec<(String, bool)> {
         let ss = self.sessions.lock().unwrap();
-        let mut v: Vec<(&str, &str)> = ss.all.values().filter(|s| s.files.iter().any(|f| f.copy)).map(|s| (s.last_seen.as_str(), s.key.as_str())).collect();
-        v.sort();
-        v.into_iter().map(|(_, k)| k.to_string()).collect()
+        let mut v: Vec<&Session> = ss.all.values().filter(|s| s.files.iter().any(FileRec::on_disk)).collect();
+        v.sort_by(|a, b| (&a.last_seen, &a.key).cmp(&(&b.last_seen, &b.key)));
+        v.into_iter().map(|s| (s.key.clone(), s.running())).collect()
     }
 
     // ---- saving ----

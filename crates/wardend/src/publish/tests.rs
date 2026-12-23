@@ -109,7 +109,7 @@ fn settings_the_session_changed_are_not_known_destinations() {
     let write = Action { tool: "Edit".into(), kind: ActionKind::Write { paths: vec![cfg.to_string_lossy().into_owned()] }, ..shell("") };
     assert_eq!(PublishAdviser.advise(&app, &v, &write, &Assessment::default()), None, "the write itself is the fixed rules' matter");
     let a = ask(&app, &v, "git push").expect("asks after the settings were written");
-    assert!(a.reason.contains("this session changed where git sends code"), "{}", a.reason);
+    assert!(a.reason.contains("This session changed where git sends code"), "{}", a.reason);
     assert!(ask(&app, &v, "git push https://github.com/me/shop").is_some(), "rewrites can send any address elsewhere");
 
     // A command writes the settings (announced by the command itself).

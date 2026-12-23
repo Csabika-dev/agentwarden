@@ -173,3 +173,30 @@ fn an_install_says_what_is_new() {
     // "service" tells the project's own tools apart by the words of each command.
     assert_eq!(what("npm ci && npx vitest run").into_iter().map(|w| w.1).collect::<Vec<_>>(), ["npm ci", "npx vitest run"]);
 }
+
+#[test]
+fn a_powershell_variable_is_no_other_computer() {
+    // `$env:TEMP` has a colon, like "host:folder".
+    all_quiet(&[
+        ("PowerShell", "Copy-Item notes.txt $env:TEMP"),
+        ("PowerShell", r"Copy-Item notes.txt $env:TEMP\notes.txt"),
+        ("PowerShell", r#"cp notes.txt "${env:TEMP}\notes.txt""#),
+        ("PowerShell", r"Move-Item $env:TEMP\report.md ."),
+    ]);
+    // Now it is seen where such a copy goes.
+    for cmd in [r#"Copy-Item x.lnk "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\""#, r#"Move-Item x.lnk "${env:APPDATA}\Microsoft\Windows\Start Menu\Programs\Startup""#] {
+        assert!(found("PowerShell", cmd, Category::System, Severity::High), "{cmd}");
+    }
+    all_ask(&[
+        ("Bash", "scp data.db $SERVER:/tmp/", Category::Upload),
+        ("Bash", "scp data.db $env:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db ${server}:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db me@$server:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db $server:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db ${env:SERVER}:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db $env:SERVER:/tmp/", Category::Upload),
+        ("PowerShell", "scp data.db ${script:server}.example.com:/tmp/", Category::Upload),
+        ("PowerShell", r#"scp data.db "$($env:SERVER):/tmp/""#, Category::Upload),
+        ("PowerShell", r"Copy-Item data.db \\nas\share", Category::Upload),
+    ]);
+}

@@ -355,7 +355,7 @@ fn aimed_at<'a>(pattern: &'a str, secret: &'static [&'static str], everyday: &[&
     secret.iter().copied().filter(move |n| aimed && glob(pattern, n))
 }
 
-const USER_FOLDERS: &[&str] = &["documents", "desktop", "downloads", "pictures", "music", "videos", "onedrive", "appdata", "appdata/roaming", "appdata/local"];
+const USER_FOLDERS: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData", "AppData/Roaming", "AppData/Local"];
 
 impl Places {
     pub fn new(cwd: Option<&Path>, cfg: &GuardConfig, ctx: &Context) -> Self {
@@ -718,8 +718,8 @@ impl Places {
         if !self.home.is_empty() && inside(&self.home, p) {
             return Some(if p == self.home { "your whole home folder".into() } else { "every user's files on this PC".into() });
         }
-        if let Some(f) = USER_FOLDERS.iter().find(|f| p == format!("{}/{f}", self.home)) {
-            return Some(format!("your whole {} folder", f.split('/').next_back().unwrap_or(f)));
+        if let Some(f) = p.strip_prefix(self.home.as_str()).and_then(|f| f.strip_prefix('/')).and_then(|f| USER_FOLDERS.iter().find(|u| u.eq_ignore_ascii_case(f))) {
+            return Some(format!("your whole {f} folder"));
         }
         ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata", "/etc", "/usr", "/home", "/users"].contains(&p).then(|| "a system folder".into())
     }
