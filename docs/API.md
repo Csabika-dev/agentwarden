@@ -89,7 +89,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 - `network.close` details: `{duration_ms}`; bytes in `network.bytes_out/bytes_in`.
 - `api.response` details: `{model, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, stop_reason, stream}`.
 - `alert.raised` (category `alert`, source `analyzer`) details:
-  `{title, explanation, rule, evidence_seq: [int], recommended_action, ai: bool, action_taken}`.
+  `{title, explanation, rule, evidence_seq: [int], recommended_action, ai: bool, action_taken}`. Newer ones also carry the text in parts, each optional: `happened`, `why`, `todo`, `technical`.
 
 ## Endpoints
 
@@ -119,7 +119,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s, suspicious}]` (`suspicious`: the listed site often used to pass data to strangers, or null) |
 | POST | `/api/approvals/:id` | `{allow: bool, remember: bool}` | `{ok}` |
 | GET | `/api/alerts` | `limit?` | `[Event]` (category `alert`) |
-| POST | `/api/alerts` | `{sandbox_id, severity, title, explanation, rule, evidence_seq, recommended_action, ai, action_taken}` (analyzer token only) | `Event` |
+| POST | `/api/alerts` | `{sandbox_id, severity, title, explanation, rule, evidence_seq, recommended_action, ai, action_taken, happened?, why?, todo?, technical?}` (analyzer token only) | `Event` |
 | POST | `/api/settings/api-key` | `{key}` | `{ok}` (stored DPAPI-encrypted, never returned) |
 | DELETE | `/api/settings/api-key` | | `{ok}` |
 | GET/PUT | `/api/analyzer/config` | `{mode, ai_enabled, model, max_calls_per_hour}` | same |
