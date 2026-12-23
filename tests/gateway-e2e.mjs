@@ -9,8 +9,10 @@
 //      conversation, and so is a conversation that the provider keeps;
 //   4. a key in a conversation never arrives; the AI's sealed notes arrive unchanged, or not at all
 //      after a removed key; the earlier part of a conversation is the same in every request; and
-//      the record has one line for each time a key came in, not one for each request;
-//   5. what the provider reads from its cache is counted at the model's own price.
+//      the record has one line for each key, however often it comes back;
+//   5. what the provider reads from its cache is counted at the model's own price;
+//   6. a budget holds against many long requests at once, also if their text calls itself a picture,
+//      and a PDF counts with the size that the provider names.
 //
 // Start a TEST service first (never the one on port 7878), pointing at the pretend provider's port:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend --data DIR --port 7893 --agent-dir agent --no-analyzer
@@ -48,32 +50,42 @@ async function api(method, p, body) {
 }
 
 // ---- the pretend provider: keeps every request, and says that it read a lot
-const arrived = [];
+const arrived = [], counted = [];
+// Every PDF has 100,000 tokens here, everything else one for 2.5 characters (the provider's average).
+const tokensOf = text => text.includes('application/pdf') ? 100_000 : Math.round(text.length / 2.5);
+let usageOf = body => body.model === NEWER ? { input_tokens: 100_000, output_tokens: 10_000 } : { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 };
 const provider = http.createServer((req, res) => {
   let text = '';
   req.on('data', d => (text += d));
   req.on('end', () => {
     const body = JSON.parse(text);
+    if (req.url.startsWith('/v1/messages/count_tokens')) {
+      counted.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ input_tokens: tokensOf(text) }));
+    }
     arrived.push({ beta: req.headers['anthropic-beta'] ?? null, body, text });
-    const usage = body.model === NEWER ? { input_tokens: 100_000, output_tokens: 10_000 } : { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 };
+    const usage = usageOf(body, text);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ id: `msg_${arrived.length}`, type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage }));
   });
 });
 
-// ---- one sandbox that sends `requests`: what it was answered, what arrived, what was recorded
+// ---- one sandbox that sends `requests` (a list among them at once): what it was answered, what
+// arrived, what was recorded
 const work = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'aw-gateway-'));
 const made = [];
-async function run(name, model, requests) {
+async function run(name, model, requests, budget = 50) {
   const dir = path.join(work, name);
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(here, 'gateway-agent.js'), path.join(dir, 'gateway-agent.js'));
-  fs.writeFileSync(path.join(dir, 'requests.json'), JSON.stringify(requests.map(r => ({ headers: r.headers || {}, body: { max_tokens: 100, ...r.body } }))));
+  const whole = r => Array.isArray(r) ? r.map(whole) : { headers: r.headers || {}, body: { max_tokens: 100, ...r.body } };
+  fs.writeFileSync(path.join(dir, 'requests.json'), JSON.stringify(requests.map(whole)));
   const sb = await api('POST', '/api/sandboxes', {
     name: `gateway test: ${name}`,
     agent: { kind: 'command', command: `"${process.execPath}" --preserve-symlinks --preserve-symlinks-main "${path.join(dir, 'gateway-agent.js')}"`, task: 'send the requests', ...(model ? { model } : {}) },
     grants: [{ path: dir, access: 'read' }],
-    gateway: { enabled: true, allowed_models: [], max_tokens_cap: 32000, budget_usd: 50, redact: true },
+    gateway: { enabled: true, allowed_models: [], max_tokens_cap: 32000, budget_usd: budget, redact: true },
   });
   made.push(sb.id);
   const before = arrived.length;
@@ -125,7 +137,7 @@ try {
   check(near(a.cost, 3) && a.responses.every(r => r.price_known === false), 'a model without a known price is counted at the highest one', a.cost);
 
   // ---- a conversation with a key in it
-  const KEY = 'AKIA' + 'ABCDEFGHIJKLMNOP', EXAMPLE = 'AKIA' + 'QRSTUVWXYZABCDEF';
+  const KEY = 'AKIA' + 'ABCDEFGHIJKLMNOP', OTHER = 'ghp_' + 'a1B2c3D4'.repeat(5), EXAMPLE = 'AKIA' + 'QRSTUVWXYZABCDEF';
   const think = (n, text = 'I will do this next.') => ({ type: 'thinking', thinking: text, signature: `seal-${n}` });
   const call = (id, input) => ({ type: 'tool_use', id, name: 'Write', input });
   const result = (id, content) => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] });
@@ -133,20 +145,34 @@ try {
     user('Tidy up the settings.'),
     ai(think(1), call('t1', { path: 'a' })), result('t1', `key = ${KEY}`),
     ai(think(2, `Something like ${EXAMPLE} is only an example.`), call('t2', { content: `key = ${KEY}` }), think(3), { type: 'text', text: 'Now the rest.' }), result('t2', 'ok'),
-    ai(think(4), call('t3', { path: 'b' })), result('t3', 'ok'),
+    ai(think(4), call('t3', { path: 'b' })), result('t3', `token = ${OTHER}`),
   ];
   const b = await run('key', '', [1, 3, 5, 7].map(n => ({ body: { model: 'claude-opus-5-6', messages: talk.slice(0, n) } })));
   const sent = b.arrived.map(r => r.body.messages);
   check(b.model === 'claude-opus-5-6', 'a sandbox without a chosen model gets the newest Opus', b.model);
   check(same(b.answers.map(x => x.status), [200, 200, 200, 200]) && sent.length === 4, 'the whole conversation goes on', b.answers);
-  check(b.arrived.every(r => !r.text.includes(KEY)) && sent[3][2].content[0].content === 'key = [REDACTED:aws_access_key]', 'the key never arrives', sent[3]);
+  check(b.arrived.every(r => !r.text.includes(KEY) && !r.text.includes(OTHER)) && sent[3][2].content[0].content === 'key = [REDACTED:aws_access_key]', 'no key ever arrives', sent[3]);
   check(same(sent[3][1], talk[1]) && same(sent[3][5], talk[5]) && same(sent[3][3].content[0], talk[3].content[0]), 'the AI\'s sealed notes arrive exactly as they were', sent[3]);
   check(same(sent[3][3].content.map(x => x.type), ['thinking', 'tool_use', 'text']), 'the note after the removed key is left out', sent[3][3]);
   check([0, 1, 2].every(i => same(sent[i], sent[i + 1].slice(0, sent[i].length))), 'the earlier part of the conversation is the same in every request');
-  check(same(b.removed, [{ aws_access_key: 1 }, { aws_access_key: 1 }]), 'the record has one line for each time a key came in', b.removed);
+  check(same(b.removed, [{ aws_access_key: 1 }, { github_token: 1 }]), 'the record has one line for each key, however often it comes back', b.removed);
   check(same(b.requests.map(r => r.redacted.aws_access_key ?? 0), [0, 1, 2, 2]) && same(b.requests.map(r => r.thinking_left_out), [0, 0, 1, 1]), 'and each request says what was taken out of it', b.requests);
   // 4 answers that read a million tokens from the cache, at $0.20 per million
   check(near(b.cost, 0.8), 'reading from the cache is counted at the model\'s own price', b.cost);
+
+  // ---- a small budget, and requests of 2.3 million characters that say they hold a picture
+  usageOf = (body, text) => ({ input_tokens: tokensOf(text), output_tokens: 10 });
+  const data = (media_type, n) => ({ type: 'base64', media_type, data: { $fill: n } });
+  const ask = (...messages) => ({ body: { model: 'claude-opus-5-6', messages } });
+  const long = ask(user('hello'), ai(call('t1', data('image/png', 2_300_000))), result('t1', 'ok'));
+  const c = await run('budget', '', [Array(20).fill(long),
+    ask(user([{ type: 'document', source: data('application/pdf', 1_000_000) }, { type: 'text', text: `key = ${KEY}` }])), // by its length $2
+    ask(user([{ type: 'image', source: data('image/png', 2_300_000) }]))], 1);
+  const [picture, pdf, ...texts] = c.answers.reverse();
+  check(texts.length === 20 && texts.every(x => x.status === 429) && c.arrived.length === 2, 'a budget of $1 lets none of 20 such requests through that come at once', { answers: texts.map(x => x.status), arrived: c.arrived.length, cost: c.cost });
+  check(pdf.status === 200 && c.requests[0].prompt_tokens_counted === 100_000 && c.requests[0].max_tokens_budget_clamped_from === null, 'a PDF counts with the size that the provider names', { answer: pdf, request: c.requests[0] });
+  check(counted.length === 1 && same(counted[0], { model: 'claude-opus-5-6', messages: c.arrived[0].body.messages }) && !JSON.stringify(counted).includes(KEY), 'and it is asked once, for exactly what is sent then', counted.map(x => Object.keys(x)));
+  check(picture.status === 200 && c.arrived.at(-1).body.messages[0].content[0].type === 'image' && c.requests.at(-1).max_tokens_budget_clamped_from === null, 'a real picture of that size is let through', picture);
 } catch (e) {
   check(false, 'the test ran to its end', String(e?.stack || e));
 } finally {

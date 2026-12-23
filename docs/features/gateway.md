@@ -15,17 +15,19 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
 - **A budget is a hard limit, not an estimate after the fact.** Before a request is forwarded,
   the gateway works out the most it could cost and sets that amount aside ("reserves" it). If the
   reserve does not fit in what is left of the budget, the request is refused with a "spending
-  budget would be exceeded by this request" error until other requests finish or you raise the
-  budget. When the answer arrives, the real cost is booked and the rest of the reserve
-  is released.
+  budget would be exceeded by this request" error. If it would fit as soon as other requests are
+  finished, the error says so and tells the program to try again. Otherwise it advises a higher
+  budget, or a new, shorter conversation. When the answer arrives, the real cost is booked and the
+  rest of the reserve is released.
 - **If only part of the request fits**, the gateway lowers `max_tokens` (and each fallback's own
   `max_tokens`) so that the most it could cost fits, as long as at least 1,024 output tokens fit.
   Below that it refuses.
 - **Requests the gateway cannot put a price limit on are refused** with a plain 400 answer:
   - a Messages request without `max_tokens`,
   - `max_tokens` or `thinking.budget_tokens` (top level or in a fallback entry) that is not a whole
-    number, for example `1e9`, `-1` or `"4096"`,
-  - an `inference_geo` value other than `"global"` or `"us"`,
+    number, for example `1e9`, `-1` or `"4096"` (`null` in a fallback entry is the same as leaving
+    `max_tokens` out: the one of the request counts),
+  - an `inference_geo` value other than `"global"` or `"us"` (or `null`, the same as leaving it out),
   - a `thread` (a conversation that the provider keeps): the request then carries only the new
     messages, and the gateway cannot see how long the rest is.
 - **New Claude models work before AgentWarden knows their price.** The model you chose for the
@@ -40,10 +42,21 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   - changes the same text in the same way in every request, and
   - leaves out the notes that follow a removed secret within the same answer, because the provider
     would refuse them (`thinking_left_out` in `api.request` says how many).
+- **Only what looks like a secret is changed, and never a name.**
+  - A key that starts with `sk-` counts only where a word begins, so `task-` with a long number
+    behind it stays.
+  - After `password=` or `pwd=`, a value that is no password stays: `None`, a placeholder such as
+    `****`, a variable or function that the real one is read from (`os.environ[...]`, `$DB_PASSWORD`,
+    `get_password()`), and a folder after `PWD=`.
+  - The names of tools and the ids of calls are never changed, because the same name stands in
+    other places too. If a real key stands in such a place, the request is refused with a 400
+    answer that says so, and nothing is sent.
 - **A removed secret is recorded once per conversation.** An AI program sends the whole conversation
-  again with every request. The record gets one line when a secret is taken out for the first time
-  and another one when more come in; what was taken out of each request is in its `api.request`
-  entry (`redacted`).
+  again with every request, and once more when the provider was busy. The record gets one line when
+  a secret is taken out for the first time, and one for every other secret that comes later. What
+  was taken out of each request is in its `api.request` entry (`redacted`). To tell one secret from
+  another, the gateway keeps a hash of each in memory, made with a random key that is new with every
+  start. Neither the secret nor the hash is written to disk.
 - **The sandbox's line to AgentWarden follows the sandbox's state.** When a sandbox is stopped,
   has exited, has not been started, was cut off from the network, or has AI access turned off:
   - every tool check from Claude Code's hook and every MCP tool check is answered "no", with the
@@ -61,12 +74,14 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
 
 `request_cost` in `crates/wardend/src/gateway.rs` adds up, for one `/v1/messages` request:
 
-- **Every model it may run on.** The requested model, each entry of an explicit `fallbacks` list
-  (each with its own `max_tokens`, which may be higher than the top-level one), or the models of the
-  provider's `fallbacks: "default"` chain. A refusal part-way through an answer is billed, and then
-  the next model runs, so the gateway counts **all** of them, not just the dearest. Each later
-  model is also counted as reading the earlier models' output. A fallback model the gateway cannot
-  name is priced at the highest rate in its price table.
+- **Every model it may run on.** The requested model and each entry of an explicit `fallbacks` list
+  (each with its own `max_tokens`, which may be higher than the top-level one). A refusal part-way
+  through an answer is billed, and then the next model runs, so the gateway counts **all** of them,
+  not just the dearest. Each later model is also counted as reading the earlier models' output.
+- **The provider's own fallbacks** (`fallbacks: "default"`). The provider goes on with one model,
+  chosen by the kind of refusal, and asks no second one. So the gateway counts the requested model
+  and the dearest of those the provider may choose. A model for which there are none counts alone,
+  and if the gateway does not know them, it counts one at the highest rate in its price table.
 - **The prompt at the highest rate it may be billed at.** If the request contains any
   `cache_control`, the prompt is counted as a cache write (1.25x for the 5-minute cache, 2x if
   `ttl: "1h"` appears). What the provider then really reads from its cache is booked at the
@@ -74,18 +89,25 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
 - **The size of the prompt.** One token for two bytes of the request as it is written, plus 1,000.
   - A picture counts as 6,000 tokens, however large its file is (the provider scales it down to
     4,784 at most). Its data is left out of the length only where the provider sees a picture: in
-    an `image` block of a message or of a tool's result, as JPEG, PNG, GIF or WebP. The same data
-    anywhere else, for example in what a tool was called with, is text to the provider and counts
-    by its length as well.
+    an `image` block of a message, of a tool's result or of a document, as JPEG, PNG, GIF or WebP.
+    The same data anywhere else, for example in what a tool was called with, is text to the
+    provider and counts by its length as well.
+  - A PDF: its length says little, because the AI gets the text and a picture of every page. If the
+    sandbox has a budget, the gateway asks the provider first how many tokens the prompt has. That
+    is free. The provider gets the same prompt that it would get next, with the secrets already
+    taken out, but also when the request then does not fit in the budget. The answer plus 5% plus
+    1,000 takes the place of the estimate. If there is none within 10 seconds, the estimate stays.
   - A request that names one of the provider's own tools for the sandbox (`bash_*`,
     `text_editor_*`, `computer_*`, `memory_*`) counts 6,000 tokens more: the AI reads a
     description of the tool that is not in the request.
 - **US-only inference.** `inference_geo: "us"` bills every token at 1.1x. The gateway also applies
   1.1x when the answer reports `usage.inference_geo: "us"`.
-- **Compaction.** If the request asks for server-side compaction (`context_management.edits` with a
-  `compact_*` edit), the gateway adds one extra pass at the dearest model: the whole prompt plus a
-  summary of up to 128,000 tokens, and that summary is then counted as part of the prompt of the
-  answer.
+- **Compaction.** A request can ask the provider to summarize a long conversation before it answers
+  (`context_management.edits` with a `compact_20260112` edit). The provider does so only when the
+  prompt has as many tokens as the edit names, or 150,000 if it names none. From that size on the
+  gateway counts each model twice: once for the summary, which reads the whole prompt and is at most
+  as long as `max_tokens`, and once for the answer, which may read the summary as well. An edit of
+  another `compact_*` kind always counts like that.
 - **Fast mode** (`speed: "fast"`) at 2x, for each model on its own: an entry of `fallbacks` can
   have its own speed, and a model without fast mode answers at its normal price.
 
@@ -130,32 +152,58 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   `max_tokens` was lowered to fit the budget).
 - `api.response` / settlement details gain `us_only`.
 - `api.request` also has `beta_left_out` (names of beta features that were not sent on, see
-  [agents.md](agents.md)), `redacted` and `thinking_left_out`.
+  [agents.md](agents.md)), `redacted`, `thinking_left_out` and `prompt_tokens_counted` (what the
+  provider answered when it was asked for the size of a prompt with a PDF).
 - `api.blocked` with severity medium for the 400 refusals above.
+- Long texts from a request are cut before they are recorded (for example a tool's name after 128
+  characters, and the list of tools after 200), so that no program can fill the record.
+- The gateway looks for AgentWarden's planted fake keys in the request as it was sent and in what it
+  says, so writing one with JSON escapes (`\u0041`) does not hide it.
 
 ## Limits (honest)
 
 - **The prompt size is an estimate.** The gateway counts one token per two bytes of the request,
   plus 1,000. The provider's average is about 2.5 characters per token, so this is generous for
   normal text, but it is not a proven upper bound. Text made of random characters can have up to
-  twice as many tokens, and a PDF with many pages in a small file even more than that. The real
-  cost is always booked afterwards. Spending can then go above the budget by the difference, for
-  the requests that are on their way at that moment; the next one is refused.
+  twice as many tokens, and a PDF with many pages in a small file many times as many if the provider
+  does not answer when the gateway asks for its size. The real cost is always booked afterwards.
+  Spending can then go above the budget by the difference, for each request that is on its way at
+  that moment; the next one is refused.
 - **The price table is part of AgentWarden.** It was last compared with the provider's list on
   December 23, 2026. If a price changes later, or a new model costs more than every model in the
-  table, the counted cost is off until you update.
+  table, the counted cost is off until you update. The same goes for the list of models that
+  `fallbacks: "default"` can lead to: the provider can change it at any time.
 - **Do not switch the removal of secrets on or off in the middle of a conversation.** If there was a
   secret in it, the text that was sent before changes, and newer Claude models then refuse to go
   on with that conversation. A new one works.
+- **An update can change what is taken out.** If AgentWarden recognizes secrets in another way after
+  an update, the same can happen to a conversation that was started before it.
 - **Sealed notes are not searched for secrets.** The AI wrote them after the secrets were taken out
   of its prompt, but if you switch the removal on later, older notes can still mention one.
-- **Fallback chains are budgeted as if every model runs.** This is the true worst case, but it
-  means a request with fallbacks reserves several times what it will usually cost, and a small
-  budget may refuse it or lower its `max_tokens` earlier than you expect.
-- **Compaction is budgeted as one pass with a summary of up to 128,000 tokens.** The size of the
-  summary is not documented by the provider. If a request ever compacts more than once, or a
-  future model writes a longer summary, the reserve would be too small for that request.
-- **US-only inference is billed at 1.1x by AgentWarden's own price table.**
+  AgentWarden does not check the seal itself: a program that makes one up can send a key to the AI
+  provider that way. The provider refuses such a request.
+- **The last part of a budget is hard to use in a long conversation.** Every request sends the whole
+  conversation again, and the gateway has to count it at the price of writing it to the provider's
+  cache, although it is usually read from there for much less. A long conversation can therefore be
+  refused while about a third of the budget is left, or up to half of it with the one-hour cache. A
+  new, short conversation can use the rest.
+- **Every model on a list of fallbacks is budgeted.** This is the true worst case, but it means a
+  request with such a list reserves several times what it will usually cost, and a small budget may
+  refuse it or lower its `max_tokens` earlier than you expect.
+- **Near the end of the budget a summary can become shorter.** The provider limits a summary by
+  `max_tokens` too, so it is shorter when the gateway had to lower that.
+- **Every refusal by a model is booked in full.** The provider does not bill some kinds of refusals
+  that come before any output, but it says that these kinds can change.
+- **A request that fails is booked at $0.** In two cases the provider may bill something for it all
+  the same, and AgentWarden does not see that: when the connection breaks after the provider got the
+  request and before its answer begins, and when a fallback model ends in an error after another
+  model refused.
+- **A workspace with US-only inference as its default** costs 1.1x, and the gateway learns that only
+  from the answer. If the request does not say so itself, spending can go above the budget by up to
+  a tenth of each request that is on its way.
+- **Claude Opus 5.6 needs the provider's normal data retention of 30 days.** With an agreement on
+  zero data retention that does not include this model, every request to it is answered with an
+  error (400). Choose Claude Opus 5.5 for the sandbox then.
 - **Unknown `inference_geo` values are refused** rather than guessed. A new value from the
   provider will be refused until AgentWarden knows its price.
 - **A cut-off answer is charged its full output allowance.** The provider does not say how much
@@ -179,12 +227,21 @@ dropped, and records `approval.decided` with "the request was withdrawn".
     refusals, lowering `max_tokens` to fit, and what is booked: each model at its own speed,
     summaries, cache writes without a lifetime, and answers without a final usage (reported prompt
     plus full output for one pass; the full reserve otherwise). It also covers sealed notes in a
-    conversation that contained a secret, one line per removed secret, and models without a price.
+    conversation that contained a secret, what is a password and what only looks like one, and
+    models without a price.
+  - Its part `whole_way` sends requests through the real gateway to a pretend provider: the
+    provider's own fallbacks, a summary below and above its size, the count for a PDF (also when
+    there is no answer, or AI access ends meanwhile), when waiting is advised, `null`, names and
+    ids, one line per removed secret, a planted key written with escapes, and the size of the record.
   - `cargo test -p wardend asks::` covers withdrawn questions and closed sandboxes.
   - `cargo test -p wardend sbcall::` covers the "no" answers for closed sandboxes and normal
     routing for open ones.
   - `cargo test -p warden-core pricing` covers each model's price, also for reading from the cache,
     and the 1.1x US-only multiplier.
+- `node tests/gateway-e2e.mjs` (part `gateway` of `tests/all.mjs`) runs the built service with real
+  sandboxes and a pretend provider. Among other things, a budget of $1 lets none of 20 requests
+  through that arrive at the same time, each with 2.3 million characters that call themselves a
+  picture, and a PDF counts with the size that the provider names.
 - End to end (against a test daemon on its own port, with `tests/mock-anthropic.mjs` as the
   provider): `node tests/e2e-agents.mjs claude ...` runs real Claude Code through the gateway, and
   `node tests/mcp-e2e.mjs ...` checks, among other things, that MCP calls carrying a sandbox's

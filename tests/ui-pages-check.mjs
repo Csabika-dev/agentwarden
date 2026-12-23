@@ -430,10 +430,17 @@ try {
   await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content .gd")', 'the dashboard to start on Protection');
   check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
-  const nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSet .nav-btn, #navSystem")].map(b => b.innerText.trim())');
+  // Every page has a script of its own, and its entry comes with that script: on a slow computer the
+  // last one can still be on its way when the first page is there.
+  const REST = 'Activity,Connections,AI add-ons,Keys,Trust scores,Memory,Local AI,Settings';
+  let nav = null;
+  for (let i = 0; i < 40 && !(Array.isArray(nav) && nav.slice(1).join() === REST); i++) {
+    if (i) await sleep(200);
+    nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSet .nav-btn, #navSystem")].map(b => b.innerText.trim())');
+  }
   check(Array.isArray(nav) && nav[0].startsWith('Protection'), `Protection comes first in the navigation (${(nav || []).join(', ')})`);
   check(await js('document.querySelector("#navMain").compareDocumentPosition(document.querySelector("#sbList")) & Node.DOCUMENT_POSITION_FOLLOWING') > 0, 'Protection sits above the sandboxes, the detail pages below them');
-  check(Array.isArray(nav) && nav.slice(1).join() === 'Activity,Connections,AI add-ons,Keys,Trust scores,Memory,Local AI,Settings', 'the other pages come in two groups: to look closer, and to set up');
+  check(Array.isArray(nav) && nav.slice(1).join() === REST, 'the other pages come in two groups: to look closer, and to set up');
   // On a phone: first the light, and the list of pages behind one button.
   await view(390, false);
   await goTo('protection');
@@ -854,6 +861,10 @@ try {
       await goTo('settings');
       const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
       check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+      // The card below it compared the record earlier: it must not go on saying "Unchanged" in green.
+      const compared = (await js('document.querySelector("[data-slot=auditcheck]").innerText') || '').replace(/\s+/g, ' ');
+      const late = compared.includes('Not any more: The record was unchanged at this check, but something is wrong with it now.');
+      check(name === 'checking' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
     }, ['*/api/status*', '*/api/audit/verify*']);
   }
   // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
@@ -1453,6 +1464,8 @@ try {
     };
     await view(1280, false);
     await goTo('record');
+    // A row holds what happened in five minutes of the clock: just after a new five began there are few.
+    await until(`Math.max(0, ...${ROWS}.filter(r => r.said.includes('beat.txt')).map(r => r.n)) > 50`, 'a row with more than 50 entries', 90000);
     await openBiggest('Activity');
     const open1 = await compare('Activity', '');
     const ones = () => js(`[...document.querySelectorAll('.ones .rec-row')].map(b => b.dataset.fkey)`);

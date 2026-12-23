@@ -11,7 +11,7 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 
 ## Links
 - GitHub: https://github.com/Csabika-dev/agentwarden
-- Download for Windows: https://github.com/Csabika-dev/agentwarden/releases/latest
+- Download for Windows, Linux and macOS: https://github.com/Csabika-dev/agentwarden/releases/latest
 - Video: https://youtu.be/Eo_7oKUtc90
 - Try it in your browser: https://csabika-dev.github.io/agentwarden/ <!-- TRY-LINK -->
 
@@ -37,7 +37,7 @@ The largest new part is **Guard mode**: it checks the AI tools you already use. 
 - **Lockdown.** One click pauses every sandbox and lets protected tools only read.
 - **Attack lab.** Pretend attacks go through Guard mode's real check. Four stories play an agent that obeys a trap; that agent is a script, not a real AI.
 - **Linux and macOS**: Guard mode and the sandbox, without administrator rights, tested on GitHub's machines.
-- **A Windows download** with one-click setup and a tray icon.
+- **Downloads for Windows, Linux and macOS**, no compiler needed. On Windows with one-click setup and a tray icon.
 
 Also new: a local AI as a second opinion, hiding keys from Claude Code, decoy keys, a check of AI add-ons, trust scores, an incident report and more.
 
