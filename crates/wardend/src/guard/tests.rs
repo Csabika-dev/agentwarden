@@ -13,6 +13,7 @@ use warden_core::event::Event;
 use super::store::{of, Guard};
 use crate::approvals::testutil;
 use crate::state::AppRef;
+use crate::testdir::{link_folder, remove_link};
 
 #[cfg(unix)]
 mod disk;
@@ -1267,13 +1268,6 @@ async fn saving_from_several_places_at_once_keeps_the_files_whole() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// A junction: a link to a folder that needs no special rights. False where it cannot be made.
-#[cfg(windows)]
-fn junction(link: &Path, target: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), target.display())).output().is_ok_and(|o| o.status.success())
-}
-
 /// The old short name of a path ("SSH~1"), on disks that keep such names.
 #[cfg(windows)]
 fn short_name(p: &Path) -> Option<PathBuf> {
@@ -1283,7 +1277,6 @@ fn short_name(p: &Path) -> Option<PathBuf> {
     (!short.is_empty() && !short.eq_ignore_ascii_case(&p.to_string_lossy())).then(|| PathBuf::from(short))
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn another_name_for_the_same_file_is_seen_through() {
     let (app, proj) = setup("g-names");
@@ -1294,18 +1287,16 @@ async fn another_name_for_the_same_file_is_seen_through() {
         r["hookSpecificOutput"]["permissionDecision"] == "ask" && r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("SSH keys")
     };
     // A link in the project that leads to the keys.
-    if junction(&proj.join("link"), &ssh) {
-        let through = proj.join("link").join("deploy_key_material");
-        assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": through }))).await));
-        assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Edit", json!({ "file_path": through, "old_string": "FAKE", "new_string": "x" }))).await));
-        // Whatever the person answers, the key itself is never copied.
-        let skipped: Vec<Value> = events(&app, "guard.backup").iter().map(|e| e.details["skipped"].clone()).collect();
-        assert_eq!(skipped, vec![json!("secret")]);
-        assert!(!of(&app).session_dir(&key_of(&app, "s1")).join("backup").exists());
-    } else {
-        eprintln!("skipped: no junction could be made here");
-    }
+    link_folder(&proj.join("link"), &ssh);
+    let through = proj.join("link").join("deploy_key_material");
+    assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": through }))).await));
+    assert!(asks_about_keys(hook(&app, "PreToolUse", message("s1", &proj, "Edit", json!({ "file_path": through, "old_string": "FAKE", "new_string": "x" }))).await));
+    // Whatever the person answers, the key itself is never copied.
+    let skipped: Vec<Value> = events(&app, "guard.backup").iter().map(|e| e.details["skipped"].clone()).collect();
+    assert_eq!(skipped, vec![json!("secret")]);
+    assert!(!of(&app).session_dir(&key_of(&app, "s1")).join("backup").exists());
     // The short names Windows keeps for old programs.
+    #[cfg(windows)]
     match (short_name(&ssh), short_name(&app.data)) {
         (Some(ssh), Some(data)) => {
             assert!(asks_about_keys(hook(&app, "PreToolUse", message("s2", &proj, "Read", json!({ "file_path": ssh.join("deploy_key_material") }))).await), "{ssh:?}");
@@ -1707,17 +1698,13 @@ fn last_check(app: &AppRef, key: &str) -> Value {
     events(app, "guard.check").into_iter().rev().find(|e| e.details["session"] == key && !e.details["asked"].is_number()).map(|e| e.details).unwrap_or(Value::Null)
 }
 
-#[cfg(windows)]
 #[tokio::test]
-async fn a_question_task_sees_edits_through_a_junction_and_by_the_shell() {
+async fn a_question_task_sees_edits_through_a_link_and_by_the_shell() {
     let (app, proj) = setup("g-plan-link");
     crate::taskplan::start(&app);
     let home = home_of(&app.data).unwrap();
-    // The same project, reached through a junction (needs no special rights).
-    if !junction(&home.join("jn"), &home.join("code")) {
-        eprintln!("no junction could be made here: skipped");
-        return;
-    }
+    // The same project, reached through a link.
+    link_folder(&home.join("jn"), &home.join("code"));
     let linked = home.join("jn").join("shop");
     for (session, cwd) in [("direct", proj.clone()), ("linked", linked.clone())] {
         hook(&app, "UserPromptSubmit", json!({ "session_id": session, "cwd": cwd, "prompt": "What does this project do?" })).await;
@@ -2137,24 +2124,13 @@ async fn a_folder_change_that_can_fail_does_not_hide_the_project_from_the_copies
     assert_eq!(std::fs::read_to_string(proj.join("keep.txt")).unwrap(), "keep");
 }
 
-/// Another name for a folder: a link to it (a junction on Windows). False where none can be made.
-fn link_folder(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    return junction(link, target);
-    #[cfg(unix)]
-    return std::os::unix::fs::symlink(target, link).is_ok();
-}
-
 /// The project as a tool may name it: its own name, through a link to a folder above it, a
 /// link to itself, and (on Windows disks that keep them) by its short name.
 fn names_of_project(home: &Path, proj: &Path) -> Vec<(&'static str, PathBuf)> {
-    let mut v = vec![("own name", super::backup::real_path(proj)), ("as given", proj.to_path_buf())];
-    if link_folder(&home.join("way"), &home.join("code")) {
-        v.push(("linked parent", home.join("way").join("shop")));
-    }
-    if link_folder(&home.join("shortcut"), proj) {
-        v.push(("link", home.join("shortcut")));
-    }
+    link_folder(&home.join("way"), &home.join("code"));
+    link_folder(&home.join("shortcut"), proj);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut v = vec![("own name", super::backup::real_path(proj)), ("as given", proj.to_path_buf()), ("linked parent", home.join("way").join("shop")), ("link", home.join("shortcut"))];
     #[cfg(windows)]
     if let Some(s) = short_name(proj) {
         v.push(("short name", s));
@@ -2214,13 +2190,14 @@ async fn a_project_reached_by_another_name_is_saved_once_and_put_back() {
 }
 
 /// A folder named by its short name in the command itself, and a link the tool deletes.
-#[cfg(windows)]
 #[tokio::test]
 async fn short_names_in_a_command_and_deleted_links() {
-    let (app, proj) = setup("g-del-short");
+    let (_app, proj) = setup("g-del-short");
     let docs = proj.join("Long Folder Name");
     write(docs.join("a.txt"), "A");
+    #[cfg(windows)]
     if let Some(short) = short_name(&docs) {
+        let app = _app;
         tool_does(&app, "s1", &proj, "Bash", json!({ "command": format!("rm -rf '{}'", short.display()) }), || std::fs::remove_dir_all(&docs).unwrap()).await;
         let list = changes(&app, &key_of(&app, "s1")).await;
         assert_eq!(list.len(), 1, "{list:?}");
@@ -2228,12 +2205,12 @@ async fn short_names_in_a_command_and_deleted_links() {
         assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 1);
     }
     // A delete tool on a link: the link goes, not what it leads to.
-    if junction(&proj.join("jn"), &docs) {
-        let a = super::hook::in_place(&warden_core::guard::Action { cwd: Some(proj.clone()), kind: warden_core::guard::ActionKind::Delete { paths: vec!["jn".into()] }, ..Default::default() });
-        let warden_core::guard::ActionKind::Delete { paths } = &a.kind else { panic!() };
-        assert!(paths[0].ends_with("\\jn"), "{paths:?}");
-        std::fs::remove_dir(proj.join("jn")).unwrap();
-    }
+    link_folder(&proj.join("jn"), &docs);
+    let a = super::hook::in_place(&warden_core::guard::Action { cwd: Some(proj.clone()), kind: warden_core::guard::ActionKind::Delete { paths: vec!["jn".into()] }, ..Default::default() });
+    let warden_core::guard::ActionKind::Delete { paths } = &a.kind else { panic!() };
+    assert_eq!(Path::new(&paths[0]).file_name(), Some("jn".as_ref()), "{paths:?}");
+    remove_link(&proj.join("jn"));
+    assert!(docs.join("a.txt").is_file());
 }
 
 // ---- files that run later (`crate::runlater`) ----

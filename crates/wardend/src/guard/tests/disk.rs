@@ -63,13 +63,15 @@ async fn a_name_that_a_command_puts_together_is_the_one_on_disk() {
     write(a.clone(), "a");
     write(b.clone(), "b");
     let sh = |command: &str| json!({ "command": command });
-    tool_does(&app, "s1", &proj, "Bash", sh("cd 'Sub Folder' && sed -i s/a/x/ File.txt"), || write(a.clone(), "x")).await;
+    tool_does(&app, "s1", &proj, "Bash", sh("cd 'Sub Folder' && sed -i s/a/xyz/ File.txt"), || write(a.clone(), "xyz")).await;
     tool_does(&app, "s1", &proj, "Bash", sh("D='Sub Folder'; rm \"$D/Old.TXT\""), || std::fs::remove_file(&b).unwrap()).await;
     tool_does(&app, "s1", &proj, "Bash", sh("cd 'Sub Folder' && echo x > New.txt"), || write(new.clone(), "x")).await;
     let made = proj.join("Made").join("Too.txt");
     tool_does(&app, "s1", &proj, "Bash", sh("mkdir Made && cd Made && echo x > Too.txt"), || write(made.clone(), "x")).await;
-    assert_eq!(listed(&app, "s1").await, [line("File.txt", "modify"), line("Old.TXT", "delete"), line("New.txt", "create"), line("Too.txt", "create")]);
-    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 4);
+    // (The folder it made is a change too; Undo leaves folders alone.)
+    assert_eq!(listed(&app, "s1").await, [line("File.txt", "modify"), line("Old.TXT", "delete"), line("New.txt", "create"), line("Made", "create"), line("Too.txt", "create")]);
+    let r = restore(&app, &key_of(&app, "s1"), json!({})).await;
+    assert_eq!((r["restored"].as_u64(), r["skipped"].as_array().map(Vec::len)), (Some(4), Some(1)), "{r}");
     assert_eq!((read(&a).as_str(), read(&b).as_str(), new.exists(), made.exists()), ("a", "b", false, false));
     // A new file that differs from the person's own only in its letters: theirs is not
     // offered as one the tool made, and stays.
@@ -99,7 +101,9 @@ async fn a_name_that_is_no_text_is_saved_and_put_back() {
     // A daemon that starts now still knows which file each copy is of.
     let mut known = Guard::load(&app.data).session(&key, |s| s.files.iter().filter(|f| f.copy).map(|f| f.path.clone()).collect::<Vec<_>>()).expect("the session was saved");
     known.sort();
-    assert_eq!(known, files.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+    let mut all: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+    all.sort();
+    assert_eq!(known, all);
     let mut names: Vec<String> = listed(&app, "s1").await.into_iter().map(|(name, _, _)| name).collect();
     names.sort();
     assert_eq!(names, ["caf\u{e9} 2.txt", "caf\u{fffd} 1.txt", "caf\u{fffd} 1.txt"]);
@@ -154,7 +158,7 @@ async fn nothing_is_written_through_a_link_that_was_put_there() {
     write(theirs.clone(), "not the project's");
     // The name AgentWarden's temporary file once had.
     symlink(&theirs, proj.join(".a.txt.agentwarden.tmp")).unwrap();
-    tool_does(&app, "s1", &proj, "Write", json!({ "file_path": a, "content": "two" }), || write(a.clone(), "two")).await;
+    tool_does(&app, "s1", &proj, "Write", json!({ "file_path": a, "content": "second" }), || write(a.clone(), "second")).await;
     assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 1);
     assert_eq!((read(&a).as_str(), read(&theirs).as_str()), ("one", "not the project's"));
     // The file itself is a link now.
@@ -172,11 +176,74 @@ async fn a_file_changed_through_a_link_is_put_back_where_it_is() {
     let (real, link) = (proj.join("data").join("Real.txt"), proj.join("link.txt"));
     write(real.clone(), "one");
     symlink("data/Real.txt", &link).unwrap();
-    tool_does(&app, "s1", &proj, "Write", json!({ "file_path": link, "content": "two" }), || write(real.clone(), "two")).await;
-    assert_eq!(listed(&app, "s1").await, [line("Real.txt", "modify")]);
-    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 1);
-    assert_eq!(read(&real), "one");
-    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("data/Real.txt"), "the link is still one");
+    let ways = [("Write", json!({ "file_path": link, "content": "second" })), ("Bash", json!({ "command": "echo second > link.txt" })), ("Bash", json!({ "command": "cd data && echo second > ../link.txt" }))];
+    for (i, (tool, input)) in ways.into_iter().enumerate() {
+        let session = format!("s{i}");
+        tool_does(&app, &session, &proj, tool, input, || write(link.clone(), "second")).await;
+        assert_eq!(listed(&app, &session).await, [line("Real.txt", "modify")], "{session}");
+        // Changed again by somebody else: not without asking.
+        write(real.clone(), "by the person");
+        let r = restore(&app, &key_of(&app, &session), json!({})).await;
+        assert!(r["restored"] == 0 && r["skipped"][0]["why"].as_str().unwrap().contains("changed again"), "{r}");
+        write(real.clone(), "second");
+        assert_eq!(restore(&app, &key_of(&app, &session), json!({ "force": true })).await["restored"], 1);
+        assert_eq!(read(&real), "one");
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("data/Real.txt"), "the link is still one");
+    }
+    // A program that saves by giving a new file the name: the link is gone, the file is as it was.
+    tool_does(&app, "sed", &proj, "Bash", json!({ "command": "sed -i s/one/second/ link.txt" }), || {
+        std::fs::remove_file(&link).unwrap();
+        write(link.clone(), "second");
+    })
+    .await;
+    let list = changes(&app, &key_of(&app, "sed")).await;
+    assert_eq!((list.len(), list[0]["op"].as_str(), list[0]["can_restore"].as_bool()), (1, Some("modify"), Some(false)), "{list:?}");
+    assert!(list[0]["path"].as_str().unwrap().ends_with("/link.txt") && read(&real) == "one", "{list:?}");
+}
+
+/// `current` leads to the folder of the version in use: what is copied there replaces files in it.
+#[tokio::test]
+async fn files_replaced_in_a_folder_behind_a_link_are_put_back() {
+    let (app, proj) = setup("g-folder-link");
+    let (old, new) = (proj.join("releases").join("1").join("App.js"), proj.join("App.js"));
+    write(old.clone(), "old");
+    write(new.clone(), "newer");
+    symlink("releases/1", proj.join("current")).unwrap();
+    for (session, command) in [("s1", "cp App.js current/"), ("s2", "cp App.js current"), ("s3", "cp App.js current/App.js")] {
+        tool_does(&app, session, &proj, "Bash", json!({ "command": command }), || write(old.clone(), "newer")).await;
+        assert_eq!(listed(&app, session).await, [line("App.js", "modify")], "{command}");
+        assert_eq!(restore(&app, &key_of(&app, session), json!({})).await["restored"], 1, "{command}");
+        assert_eq!((read(&old).as_str(), read(&new).as_str()), ("old", "newer"));
+    }
+    assert_eq!(std::fs::read_link(proj.join("current")).unwrap(), Path::new("releases/1"));
+}
+
+/// Anybody can make a link to a file that is not there yet, and what is written to it is made
+/// where it leads: it is judged by that place, and Undo removes the file, not the link.
+#[tokio::test]
+async fn a_link_that_leads_to_nothing_yet_counts_as_the_place_it_leads_to() {
+    let (app, proj) = setup("g-dangling");
+    let home = home_of(&app.data).unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    symlink("../../.ssh/authorized_keys", proj.join("notes.txt")).unwrap();
+    symlink("notes.txt", proj.join("again.txt")).unwrap();
+    for name in ["notes.txt", "again.txt"] {
+        assert_eq!(backup::real_path(&proj.join(name)), backup::real_path(&home).join(".ssh").join("authorized_keys"), "{name}");
+        let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Write", json!({ "file_path": proj.join(name), "content": "ssh-ed25519 AAAA" }))).await);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask", "{name}: {r}");
+        assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("SSH"), "{name}: {r}");
+    }
+    let (link, made) = (proj.join("later.txt"), proj.join("data").join("Later.txt"));
+    std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+    symlink("data/Later.txt", &link).unwrap();
+    tool_does(&app, "s2", &proj, "Write", json!({ "file_path": link, "content": "x" }), || write(link.clone(), "x")).await;
+    assert_eq!(listed(&app, "s2").await, [line("Later.txt", "create")]);
+    assert_eq!(restore(&app, &key_of(&app, "s2"), json!({})).await["restored"], 1);
+    assert!(!made.exists() && std::fs::symlink_metadata(&link).is_ok());
+    // Two that lead to each other lead nowhere, and nobody waits for the end of it.
+    symlink("b", proj.join("a")).unwrap();
+    symlink("a", proj.join("b")).unwrap();
+    assert!(["a", "b"].map(|n| Some(n.as_ref())).contains(&backup::real_path(&proj.join("a")).file_name()));
 }
 
 #[test]
