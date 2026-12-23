@@ -553,6 +553,15 @@ try {
   await stop(daemon, 'SIGKILL');
   check(answered > 0 && answered < 25, `the service is stopped in the middle of a check (${answered} of 25)`);
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
+  // While it is off it gets a list of connections with every kind of row the page has. They are two
+  // days old, so none of them stands out on the Protection page. The last is as older versions wrote it.
+  const twoDaysAgo = new Date(Date.now() - 48 * 3600000).toISOString();
+  const connections = [['140.82.112.3', 'git.exe', { looked_up: 'github.com', other_names: 2 }], ['2606:50c0:8001::153', 'curl.exe', { looked_up: 'raw.githubusercontent.com', other_names: 0 }],
+    ['172.67.19.24', 'curl.exe', { looked_up: 'pastebin.com', other_names: 0 }], ['160.79.104.10', 'node.exe', { looked_up: null, other_names: 0 }],
+    ['169.254.169.254', 'node.exe', { port: 80, looked_up: 'one-more-service.with-a-rather-long-name.internal.example.com', other_names: 1, flag: 'metadata' }], ['52.10.20.30', 'node.exe', {}]];
+  fs.mkdirSync(path.join(data, 'netwatch'), { recursive: true });
+  fs.writeFileSync(path.join(data, 'netwatch', 'connections.json'), JSON.stringify({ agents: [{ kind: 'tool', id: 'codex', last: twoDaysAgo,
+    hosts: connections.map(([ip, program, more]) => ({ seen: 'watched', ip, port: 443, program, count: 3, first: twoDaysAgo, last: twoDaysAgo, ...more })) }] }));
   daemon = startDaemon();
   await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
   check(await js(`!/messages answered|Testing…/.test(${cardText})`), 'after a stop of the service the card does not claim that the check still runs');
@@ -1081,7 +1090,8 @@ try {
   await shot('trouble-session-1280-light');
   // The count is how often AgentWarden flagged the address, not how often a question was shown
   // (a pause, lockdown or an earlier yes decides without one).
-  await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
+  await look('trouble', 'connections', { want: ['github.com and 2 other names', '140.82.112.3:443 · git.exe', '[2606:50c0:8001::153]:443 · curl.exe', "Anthropic (Claude's own service)",
+    'A site often used to pass data to strangers. Another site can share this address.', '52.10.20.30:443', 'AgentWarden does not know this address.'], not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
   await look('trouble', 'record', { want: ['in Page check agent'], not: ['in guard:', 'wants to You'] });
