@@ -14,13 +14,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The end-to-end tests with the real Claude Code (the steps of e2e.yml). On a Mac with an Intel
+  # chip only: those are free more often.
+  e2e:
+    name: end to end
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel]
+    uses: ./.github/workflows/e2e.yml
+    with:
+      os: ${{ matrix.os }}
+
   guard:
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # The Mac with an Intel chip is the one that is often free.
-        os: [ubuntu-24.04, macos-latest, macos-15-intel]
+        # The Mac with an Intel chip is the one that is often free. Windows: nothing may change there.
+        os: [ubuntu-24.04, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -69,12 +81,18 @@ jobs:
 
       # How long one check takes that a tool waits for, with the program as people get it.
       - name: Speed of the hook program
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         shell: bash
         run: |
           set -o pipefail
           cargo build --release -p wardend --bin warden-guard
           WARDEN_GUARD_PROGRAM="$PWD/target/release/warden-guard" cargo test -p wardend --test hook_program a_call_is_quick -- --nocapture 2>&1 | tee speed.log
+
+      # Installed as a person does it, an AI tool protected, a step checked, and removed again.
+      - name: setup.sh for real (install, protect, uninstall)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: /bin/bash tests/setup-unix-real.sh "$RUNNER_TEMP/aw setup" 7912
 
       - name: Summary
         if: always()
