@@ -791,7 +791,7 @@ async function publishGuard() {
   const s = await sessionFor(prompt);
   check(s && s.plan && (s.plan.categories || []).includes('upload'), 'the request put sending in the plan', s && s.plan);
   check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
-  check(/AgentWarden/.test(told(r, 2)) && told(r, 2).includes(`the folder ${mirror.toLowerCase().replace(/\.git$/, '')}`) && told(r, 2).includes("That was not one of this project's destinations when the session started.") && !has(mirror),
+  check(/AgentWarden/.test(told(r, 2)) && told(r, 2).includes(`the folder ${mirror.toLowerCase().replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
     'the push to a new address asked, named it, and did not happen', told(r, 2));
   check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: npm publish. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
   let ev = await checks(s);

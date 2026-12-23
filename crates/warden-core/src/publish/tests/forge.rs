@@ -6,11 +6,13 @@ use super::*;
 /// What a command wants to do, one entry per concern, without "Claude Code wants to" and
 /// without the sentences after it.
 fn wants(sh: &str, cmd: &str) -> Vec<String> {
-    let ends = [". This happens", ". Anyone can", ". Once it", ". What is there now", ". That was not", ". That is not", ". This project did not"];
+    let ends = [". This happens", ". Anyone can", ". Once it", ". What is there now", ". This project did not"];
     of(sh, cmd).into_iter().map(|c| {
         let r = c.reason.strip_prefix("Claude Code wants to ").unwrap_or_else(|| panic!("{cmd}: {}", c.reason)).to_string();
         let end = ends.iter().filter_map(|e| r.find(e)).min().unwrap_or(r.len());
-        r[..end].to_string()
+        // "… to github.com/evil/x. github.com/evil/x was not one of this project's destinations"
+        let place = r[..end].split_once(" was not one of").and_then(|(said, _)| said.rsplit_once(". "));
+        place.map_or(&r[..end], |(said, _)| said).to_string()
     }).collect()
 }
 
