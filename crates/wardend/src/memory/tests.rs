@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::Request;
 use tower::ServiceExt;
 use warden_core::audit::Filter;
-use warden_core::guard::Finding as Risk;
+use warden_core::guard::{Category, Finding as Risk};
 use warden_core::memory::{State as EntryState, NEW_PER_DAY, NEW_PER_SESSION};
 
 use super::*;
@@ -154,7 +154,14 @@ fn a_finding_by_one_tool_warns_the_next_tool_in_any_copy_of_the_project() {
     assert_eq!((advice.floor, advice.reason.as_str()), (Rule::Ask, hit.plain.as_str()));
     assert_eq!(advice.evidence_seq, [rec[0].details["evidence_seq"][0].as_u64().unwrap()], "the question points at the finding's record");
     assert!(opinion(&app, &sb, ActionKind::Read { paths: vec!["README.md".into()] }, &Assessment::default()).is_none(), "ordinary work stays quiet");
-    assert!(opinion(&app, &sb, ActionKind::Shell { command: "npm install".into() }, &risky(Category::Install)).is_none(), "only the steps a tainted session asks about");
+    // Only the steps a tainted session asks about: a package that is new here, not the project's own list.
+    let install = |command: &str| {
+        let mut fixed = risky(Category::Install);
+        fixed.findings[0].target = command.into();
+        opinion(&app, &sb, ActionKind::Shell { command: command.into() }, &fixed)
+    };
+    assert!(install("npm install").is_none());
+    assert_eq!(install("npm install left-pad").expect("a new package asks").floor, Rule::Ask);
     let hits = events(&app, "memory.hit");
     assert_eq!((hits.len(), hits[0].details["effect"].as_str(), hits[0].details["session"].as_str()), (1, Some("taint"), Some("sess-b")));
 
@@ -325,7 +332,7 @@ fn a_session_cannot_rename_its_project_or_taint_another_copy() {
     let sr = view("s4", "claude-code", &real);
     Memory.session_started(&app, &sr);
     assert_eq!(drain(&app, &sh, &rx), [Outcome::Hit(Effect::Warn)], "a matching name alone never taints");
-    for cat in RISKY {
+    for cat in warden_core::guard::TAINTED_ASKS {
         assert!(opinion(&app, &sr, ActionKind::Shell { command: "x".into() }, &risky(cat)).is_none());
     }
     let _ = std::fs::remove_dir_all(&base);
