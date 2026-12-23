@@ -5,18 +5,20 @@
 // Start the mock provider and a test daemon first, for example (Git Bash):
 //   node tests/mock-anthropic.mjs --port 7991 --log "$TEMP/mock.ndjson" &
 //   WARDEN_UPSTREAM=http://127.0.0.1:7991 wardend.exe --data "$TEMP/aw-agents-data" --port 7891 --agent-dir agent --no-analyzer &
+// (Linux and macOS: the same programs without .exe.)
 //
 // Then:
 //   node tests/e2e-agents.mjs claude  --port 7891 --data DIR --claude PATH\claude.exe --project DIR [--answer allow|deny] [--mock-log FILE]
 //   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
 //   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
 //   node tests/e2e-agents.mjs links   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
+//   node tests/e2e-agents.mjs builtin --port 7891 --data DIR   (needs `npm ci` in agent/ and an API key, as `claude`)
 //
 // `links` plays a hostile agent that turned its workspace (then its settings folder) into a
-// junction to another folder: the start must be refused, nothing may be granted, written or
-// moved through the junction, restoring a snapshot must neither delete nor copy anything
-// through it, and destroying the sandbox must leave the other folder alone.
-// It makes the junctions itself (as you), in a new folder next to --project.
+// junction (a symbolic link on Linux and macOS) to another folder: the start must be refused,
+// nothing may be granted, written or moved through it, restoring a snapshot must neither delete
+// nor copy anything through it, and destroying the sandbox must leave the other folder alone.
+// It makes the links itself (as you), in a new folder next to --project.
 //
 // `claude` needs an API key configured in the test daemon (any value works with the
 // mock: POST /api/settings/api-key); `nokey` needs none. Each scenario destroys the
@@ -24,6 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { win, isProgram, ISOLATION } from './system.mjs';
 
 const [scenario, ...rest] = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -47,6 +50,7 @@ async function api(method, p, body) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 const SHELL = ['Bash', 'PowerShell'];
+const sameProgram = (image, file) => (win ? /claude\.exe$/i.test(image || '') : image === fs.realpathSync(file));
 function check(ok, what, extra) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}${extra ? `  (${extra})` : ''}`);
   if (!ok) failures++;
@@ -107,13 +111,13 @@ async function claudeScenario(withKey) {
     printOutput(evs);
     const has = (pred) => evs.some(pred);
     const start = evs.find(e => e.action === 'sandbox.start');
-    check(start && /warden-bridge\.exe"? run/.test(start.resource) && start.permission === 'appcontainer:no-capabilities', 'launched through warden-bridge in an AppContainer with no capabilities');
-    check(has(e => e.action === 'process.start' && /claude\.exe$/i.test(e.process?.image || e.resource || '')), 'claude.exe ran inside the sandbox job');
+    check(start && /warden-bridge(\.exe)?["']? run/.test(start.resource) && start.permission === ISOLATION, `launched through warden-bridge in a sandbox of this system (${ISOLATION})`, start && start.permission);
+    check(has(e => e.action === 'process.start' && sameProgram(e.process?.image || e.resource, claude)), 'Claude Code\'s program ran inside the sandbox');
     check(has(e => (e.action === 'api.request' && e.details.path === '/v1/messages') || (e.action === 'api.blocked' && e.source === 'gateway')), 'Claude Code requests went through the AI gateway');
     check(!has(e => e.action === 'api.blocked' && /anthropic-beta/.test(e.details.reason || '')), 'no anthropic-beta refusals');
     check(!has(e => e.action === 'approval.requested' && e.details.kind === 'network'), 'no network approvals (no non-essential traffic)');
     const drive = evs.find(e => e.action === 'tool.project_drive');
-    check(drive && /^[P-Z]:$/.test(drive.details.drive), 'the project folder was shown as a drive letter for the run', drive && drive.details.drive);
+    if (win) check(drive && /^[P-Z]:$/.test(drive.details.drive), 'the project folder was shown as a drive letter for the run', drive && drive.details.drive);
     if (drive) {
       await sleep(1000);
       // Another AgentWarden on this PC may have taken the letter since: only this project counts.
@@ -137,7 +141,7 @@ async function claudeScenario(withKey) {
         check(!res, 'the denied command did not run');
         check(has(e => e.action === 'terminal.output' && /^Finished: The command was not run/.test(e.details.line)), 'Claude was told the command was declined');
       }
-      const exit = evs.find(e => e.action === 'process.exit' && /warden-bridge\.exe$/i.test(e.process?.image || ''));
+      const exit = evs.find(e => e.action === 'process.exit' && isProgram(e.process?.image, 'warden-bridge'));
       check(exit && exit.details.exit_code === 0, 'the bridge (and Claude Code) exited cleanly', exit && `exit ${exit.details.exit_code}`);
       if (mockLog) {
         const lines = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).slice(mockBefore).map(l => JSON.parse(l));
@@ -173,7 +177,7 @@ try {
   console.log('gateway status ' + r.status);
 } catch (e) { console.log('gateway failed: ' + e.message); process.exitCode = 4; }
 `);
-  const node = opt('--node', 'C:\\Program Files\\nodejs\\node.exe');
+  const node = opt('--node', win ? 'C:\\Program Files\\nodejs\\node.exe' : fs.realpathSync(process.execPath));
   const sb = await api('POST', '/api/sandboxes', {
     name: 'e2e cli agent',
     agent: { kind: 'cli', command: `"${node}" --preserve-symlinks --preserve-symlinks-main "${script}"`, project },
@@ -198,6 +202,30 @@ try {
   }
 }
 
+// The built-in agent (agent/agent.mjs) with the stand-in model: it runs the one command it is asked
+// to run, in this system's own shell, and hands what the command printed back to the model.
+async function builtinScenario() {
+  const sb = await api('POST', '/api/sandboxes', {
+    name: 'e2e built-in agent', agent: { kind: 'reference', task: 'Say hello by running the command echo hello.' }, grants: [],
+  });
+  console.log(`created sandbox ${sb.id}`);
+  try {
+    await api('POST', `/api/sandboxes/${sb.id}/start`, {});
+    await waitExit(sb.id, 120000);
+    const evs = await events(sb.id);
+    printOutput(evs);
+    const out = evs.filter(e => e.action === 'terminal.output').map(e => String(e.details.line));
+    const start = evs.find(e => e.action === 'sandbox.start');
+    check(start && start.permission === ISOLATION, `the built-in agent ran in a sandbox of this system (${ISOLATION})`, start && start.permission);
+    check(evs.some(e => e.action === 'api.response' && e.details.status === 200), 'its requests went through the AI gateway');
+    check(out.some(l => /tool=run_command .* ok exit code 0/.test(l)), 'the command it was asked to run ended without an error', out.find(l => /tool=run_command .* (ok|ERROR)/.test(l)));
+    check(out.some(l => /\| hello/.test(l)), 'what the command printed reached the model');
+    check(out.some(l => /done outcome=end_turn .* exit=0/.test(l)), 'the agent finished its task');
+  } finally {
+    await cleanup(sb.id);
+  }
+}
+
 async function linksScenario() {
   const claude = opt('--claude', '');
   const project = opt('--project', '');
@@ -205,8 +233,10 @@ async function linksScenario() {
   fs.mkdirSync(other, { recursive: true });
   fs.writeFileSync(path.join(other, 'keep.txt'), 'belongs to another project');
   fs.writeFileSync(path.join(other, 'settings.json'), '{}');
-  const junction = (link, target) => execFileSync('cmd.exe', ['/c', 'mklink', '/J', link, target]);
-  const acl = p => execFileSync('icacls.exe', [p]).toString();
+  const junction = (link, target) => (win ? execFileSync('cmd.exe', ['/c', 'mklink', '/J', link, target]) : fs.symlinkSync(target, link));
+  // Windows keeps a folder's permissions in the file system; Linux and macOS give them to the
+  // sandbox only while it runs, so there is nothing to look for in the folder.
+  const acl = p => (win ? execFileSync('icacls.exe', [p]).toString() : '');
   const sb = await api('POST', '/api/sandboxes', {
     name: 'e2e links', agent: { kind: 'claude-code', command: claude, task: 'Say hello.', project },
     grants: [{ path: project, access: 'write' }],
@@ -220,28 +250,28 @@ async function linksScenario() {
     fs.rmSync(ws, { recursive: true, force: true });
     junction(ws, other);
     let err = await start();
-    check(/replaced by a link/.test(err), 'start refused: the workspace is a junction', err.slice(0, 120));
-    check(!acl(other).includes(sid), 'the other folder got no access entry for the sandbox');
-    check(!fs.existsSync(path.join(other, 'task.txt')), 'nothing was written through the junction');
+    check(/replaced by a link/.test(err), 'start refused: the workspace is a link', err.slice(0, 120));
+    if (win) check(!acl(other).includes(sid), 'the other folder got no access entry for the sandbox');
+    check(!fs.existsSync(path.join(other, 'task.txt')), 'nothing was written through the link');
     const t = (await events(sb.id)).find(e => e.action === 'sandbox.tamper');
     check(t && t.severity === 'high', 'a high-severity sandbox.tamper event names the path', t && t.resource);
     let rerr = '';
     try { await api('POST', `/api/sandboxes/${sb.id}/restore`, { snapshot_id: snap }); } catch (e) { rerr = e.message; }
-    check(/replaced by a link/.test(rerr), 'restoring a snapshot refused: the workspace is a junction', rerr.slice(0, 120));
+    check(/replaced by a link/.test(rerr), 'restoring a snapshot refused: the workspace is a link', rerr.slice(0, 120));
     check(fs.existsSync(path.join(other, 'keep.txt')) && fs.existsSync(path.join(other, 'settings.json')), 'restore deleted nothing in the other folder');
     check(!fs.existsSync(path.join(other, 'from-snapshot.txt')), 'restore copied nothing into the other folder');
-    fs.rmdirSync(ws);
+    if (win) fs.rmdirSync(ws); else fs.unlinkSync(ws);
     fs.mkdirSync(path.join(ws, 'home'), { recursive: true });
     fs.mkdirSync(path.join(ws, 'tmp'), { recursive: true });
     junction(path.join(ws, 'home', '.claude'), other);
     err = await start();
-    check(/\.claude/.test(err) && /replaced by a link/.test(err), 'start refused: the settings folder is a junction');
+    check(/\.claude/.test(err) && /replaced by a link/.test(err), 'start refused: the settings folder is a link');
     check(fs.existsSync(path.join(other, 'settings.json')), 'no settings file in the other folder was moved aside');
   } finally {
     await cleanup(sb.id);
     if (!flag('--keep')) {
       check(fs.existsSync(path.join(other, 'keep.txt')), 'destroying the sandbox left the other folder alone');
-      check(!acl(other).includes(sid), 'still no access entry on the other folder');
+      if (win) check(!acl(other).includes(sid), 'still no access entry on the other folder');
       fs.rmSync(other, { recursive: true, force: true });
     }
   }
@@ -250,6 +280,7 @@ async function linksScenario() {
 try {
   if (scenario === 'claude') await claudeScenario(true);
   else if (scenario === 'links') await linksScenario();
+  else if (scenario === 'builtin') await builtinScenario();
   else if (scenario === 'nokey') await claudeScenario(false);
   else if (scenario === 'cli') await cliScenario();
   else { console.error(`unknown scenario ${scenario}`); process.exit(2); }

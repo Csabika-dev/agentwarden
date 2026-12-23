@@ -28,14 +28,15 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { exe, inTemp } from './system.mjs';
 
 const [binArg, scratchArg] = process.argv.slice(2);
 if (!binArg) { console.error('usage: node tests/decoy-e2e.mjs <folder with wardend.exe> [scratch folder]'); process.exit(2); }
 const PORT = Number(process.env.AW_E2E_PORT || 7907);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WARDEND = path.join(path.resolve(binArg), process.platform === 'win32' ? 'wardend.exe' : 'wardend');
+const WARDEND = path.join(path.resolve(binArg), exe('wardend'));
 const scratch = path.resolve(scratchArg || path.join(os.tmpdir(), `aw-decoy-e2e-${process.pid}`));
-if (!scratch.toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase() + path.sep)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
+if (!inTemp(scratch)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
 if (!fs.existsSync(WARDEND)) { console.error(`not found: ${WARDEND}`); process.exit(2); }
 fs.rmSync(scratch, { recursive: true, force: true });
 const home = path.join(scratch, 'home');
