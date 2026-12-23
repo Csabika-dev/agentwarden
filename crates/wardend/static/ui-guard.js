@@ -405,9 +405,9 @@ function light() {
   if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'Something was blocked, or a warning was found. See below.' };
   if (d.light === 'yellow') {
     const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
-    // The answers stand next to the question, in the bar above every page.
-    const asked = Number(d.pending);
-    if (asked > 0) return say('Something is waiting for you', `${why || 'A question is open.'} ${asked === 1 ? 'It is' : 'They are'} at the top of this page.`);
+    // The answers stand next to the question, in the bar above the page. A sandbox's questions wait there too, which the service does not count here.
+    const asked = Number(d.pending), up = Math.max(asked, S.approvals.length);
+    if (asked > 0) return say('Something is waiting for you', `${up > asked ? `${up} questions are waiting for your answer.` : why || 'A question is open.'} ${up === 1 ? 'It is' : 'They are'} at the top of this page.`);
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);

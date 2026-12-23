@@ -828,6 +828,7 @@ try {
     made('made-mcp', { kind: 'mcp', title: 'use the "send_mail" tool of the "office" MCP server', detail: 'Arguments (1):\nto: a@example.com', kind_label: 'MCP tool request', can_remember: true }),
     made('made-guard', { kind: 'guard', sandbox_id: 'guard:made', title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' }),
   ], async () => {
+    await js('AW.goPage("protection")'); // it shows every question
     errors.length = 0;
     await until('document.querySelectorAll("#approvals [data-aid^=made-]").length === 4', 'the four made-up questions');
     const ends = (await js('[...document.querySelectorAll("#approvals [data-ttl]")].map(t => t.textContent.replace(/\\d+ s/, "N s"))') || []).map(t => t.replace(' · blocked in N s if you do not answer', ''));
@@ -840,6 +841,41 @@ try {
     }
     check(!errors.length, `questions: no script errors ${errors.join(' | ')}`);
     await view(1280, false);
+  }, '*/api/approvals');
+  // Every other page has room for two questions. It says how many more there are, in view, and that leads to all of them.
+  let waiting = [];
+  const bar = () => js(`(${() => {
+    const box = document.querySelector('#approvals'), more = box.querySelector('[data-fkey="ap-more"]'), r = more && more.getBoundingClientRect();
+    return { cards: [...box.querySelectorAll('[data-aid]')].map(c => c.dataset.aid).join(), more: more ? more.textContent.trim() : '', seen: !more || document.elementFromPoint(r.left + 80, r.top + r.height / 2) === more };
+  }})()`);
+  const waits = async (n, make = i => ({ kind: 'guard', sandbox_id: 'guard:made' + i, title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' })) => {
+    waiting = Array.from({ length: n }, (_, i) => made('made-' + i, make(i)));
+    await until(`AW.S.approvals.length === ${n} && AW.S.approvals.every(a => a.id.startsWith('made-'))`, `${n} made-up questions`);
+    await sleep(100);
+  };
+  await withState(() => waiting, async () => {
+    errors.length = 0;
+    for (const w of [1280, 390]) {
+      await view(w, false);
+      await js('AW.goPage("system"), scrollTo(0, 0)');
+      for (const [n, more] of [[2, ''], [3, '1 more question'], [4, '2 more questions'], [7, '5 more questions']]) {
+        await waits(n);
+        const b = await bar();
+        check(b.cards === 'made-0,made-1' && b.more === more && b.seen, `${w} px, ${n} questions: two of them, and "${more}" (${JSON.stringify(b)})`);
+      }
+      const o = await js(OVERFLOW(w)); check(!o, `more questions ${w}: nothing wider than the screen ${o}`);
+      await shot(`more-questions-${w}-light`);
+      await js('document.querySelector("[data-fkey=ap-more]").click()');
+      const all = await bar(), at = await js('[AW.S.view, document.activeElement.dataset.aid, (r => r.top < innerHeight && r.bottom > 0)(document.activeElement.getBoundingClientRect())].join()');
+      check(all.cards === 'made-0,made-1,made-2,made-3,made-4,made-5,made-6' && !all.more && at === 'protection,made-2,true', `${w} px: it leads to the Protection page with every question, at the first one that was missing (${all.cards}; ${all.more}; ${at})`);
+    }
+    // The page of a sandbox says that its question is at the top: there it comes first.
+    await view(1280, false);
+    await waits(4, i => (i === 3 ? { kind: 'network', host: 'last.example', port: 443 } : { kind: 'guard', sandbox_id: 'guard:made' + i, title: 'run a command', detail: 'Command: echo ' + i, kind_label: 'Codex, Guard mode' }));
+    if (sandbox) await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('overview')`);
+    const own = await bar();
+    check(own.cards === 'made-3,made-0' && own.more === '2 more questions', `the page of a sandbox shows its own question first (${JSON.stringify(own)})`);
+    check(!errors.length, `more questions: no script errors ${errors.join(' | ')}`);
   }, '*/api/approvals');
   // Second opinion: the local AI (tests/mock-ollama.mjs) refuses an upload to a paste site.
   check((await api('PUT', '/api/guard/config', { local_ai: { enabled: true, model: 'small:latest' } })).status === 200 && (await api('PUT', '/api/review/config', { mode: 'refuse' })).status === 200, 'the local AI and Second opinion (refuse) are on');
@@ -915,10 +951,11 @@ try {
     b.click(); done(b.closest('[data-aid]').dataset.aid); })(); })`);
   await sleep(300);
   check(early && ((await api('GET', '/api/approvals')).json || []).some(a => String(a.id) === early), 'a question does nothing in its first 0.7 seconds');
+  await js('AW.goPage("protection")'); // questions of the sandbox may wait too, and only this page shows them all
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
-  const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
+  const fromCodex = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(c => c.innerText.trim()).find(t => t.startsWith("Codex"))') || '';
+  check(/^Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*You marked this project)/.test(fromCodex) && !/wants to You/.test(fromCodex), `the question whose reason is the title reads as a sentence (${fromCodex.slice(0, 300).replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
     'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');

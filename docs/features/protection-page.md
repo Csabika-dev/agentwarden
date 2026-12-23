@@ -47,6 +47,8 @@ set up once on the right. The order for the keyboard and for screen readers stay
   lockdown *Clear the warning* is not shown: the service refuses it then. Undo keeps working, only in
   the safer direction: a change already put back is not undone again until lockdown ends.
   Questions that wait for an answer stay in the bar above every page, so they are answered in one place.
+  The bar shows two of them and says how many more there are (*1 more question*), which leads to this
+  page: here all of them are shown. On the page of a sandbox its own questions come first.
 - **Recent sessions.** The last three (all on request): tool and project, the task, when it was active
   or that it has finished, counts, and a mark only where something is unusual. The newest running session
   says in one sentence what its task may do. Buttons: *Undo changes (n)* (or "Undone: n changes" when
