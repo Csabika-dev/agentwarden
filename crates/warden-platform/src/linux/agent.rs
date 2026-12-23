@@ -32,6 +32,8 @@ enum Hold {
 
 struct ProcRec {
     image: Option<String>,
+    /// See `Stat::args`.
+    args: (u64, u64),
 }
 
 pub struct LinuxAgent {
@@ -315,20 +317,27 @@ pub(crate) fn monitor(agent: Weak<LinuxAgent>, sb: String, sink: Sink, isolation
         let now: HashSet<u32> = if exited.is_some() { HashSet::new() } else { a.members().into_iter().collect() };
         let mut procs = a.procs.lock().unwrap();
         for pid in &now {
-            if procs.contains_key(pid) {
-                continue;
-            }
+            // Read before its program and command line, so that a change in between is seen the next time.
+            let st = procfs::stat(*pid);
+            let args = st.as_ref().map_or((0, 0), |s| s.args);
+            // A process begins as a copy of the one that made it, and it may start another program
+            // in its place at any time (`exec` in a shell). That program counts like a new one.
+            let exec = match procs.get(pid) {
+                Some(known) if args == (0, 0) || args == known.args => continue,
+                known => known.is_some(),
+            };
             let image = procfs::exe(*pid);
             let cmdline = procfs::cmdline(*pid);
-            let st = procfs::stat(*pid);
             let observed = if st.is_some() { if image.is_some() { "full" } else { "partial" } } else { "exited before inspection" };
             let name = image.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).or(st.as_ref().map(|s| s.comm.clone())).unwrap_or_else(|| format!("pid {pid}"));
             sink(Draft::new("process", "process.start", "os-monitor").sandbox(&sb).resource(image.clone().unwrap_or_default())
                 .process(ProcInfo { pid: *pid, ppid: st.as_ref().map(|s| s.ppid), image: image.clone(), cmdline })
                 .permission(isolation)
-                .details(json!({ "name": name, "observed": observed })));
-            procs.insert(*pid, ProcRec { image });
-            *a.total.lock().unwrap() += 1;
+                .details(json!({ "name": name, "observed": observed, "exec": exec })));
+            procs.insert(*pid, ProcRec { image, args });
+            if !exec {
+                *a.total.lock().unwrap() += 1;
+            }
         }
         // The main program's exit code comes from its parent, which ends a moment after it, or
         // later when the program left others running. Until then it is not reported as ended.
