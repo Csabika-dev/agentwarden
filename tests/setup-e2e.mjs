@@ -169,7 +169,7 @@ async function rulesMode() {
   check(tidy.json.notes.some(n => /Read only/.test(n) && /outside the sandbox/.test(n)), 'the note says why change access is not suggested', tidy.json.notes);
   check((tidy.json.warnings || []).length === 0, 'no warning for read-only access', tidy.json.warnings);
   const revW = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'write' }] });
-  check(revW.status === 400 && /Read only/.test(revW.json.error) && /PowerShell/.test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
+  check(revW.status === 400 && /Read only/.test(revW.json.error) && (win ? /PowerShell/ : /document with macros/).test(revW.json.error), 'change access to Documents is refused, with the reason', revW.json);
   const applyW = await call('POST', '/api/setup/apply', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'desktop', access: 'write' }] });
   check(applyW.status === 400 && /shortcut/.test(applyW.json.error), 'change access to Desktop is refused on apply too', applyW.json);
   const rev = await call('POST', '/api/setup/review', { agent: { kind: 'reference' }, profile: 'casual', folders: [{ known: 'documents', access: 'read' }], allow: ['registry.npmjs.org'], summary: 'The agent can change everything.' });
