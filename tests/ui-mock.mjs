@@ -143,10 +143,10 @@ const alarmed = (kind, text, session, more = 0, who = 'Claude Code') => ({ light
 /** The light when nothing is called out, in the order of the service (`state` in wardend/src/guard/store.rs). */
 function calm(st, tools) {
   const fix = tools.find(t => t.status === 'needs_attention'), n = st.protected.length, p = st.paused;
-  const [light, light_reason] = st.pending ? ['yellow', 'An AI tool is waiting for your answer.']
-    : p ? ['yellow', `Guard mode is paused for ${p.tool ? toolName(p.tool) : 'every AI tool'} until ${new Date(p.until).toTimeString().slice(0, 5)}.`]
+  const [light, light_reason] = st.pending ? ['yellow', st.pending > 1 ? `${st.pending} questions are waiting for your answer.` : 'An AI tool has a question for you.']
+    : p ? ['yellow', `Protection is paused for ${p.tool ? toolName(p.tool) : 'every AI tool'} until ${new Date(p.until).toTimeString().slice(0, 5)}.`]
     : fix ? ['yellow', `${fix.name} needs attention.`]
-    : ['green', n ? `AgentWarden is checking ${n} AI tool${n === 1 ? '' : 's'}.` : 'Guard mode is ready. No AI tool is protected yet.'];
+    : ['green', n ? `AgentWarden is checking ${n} AI tool${n === 1 ? '' : 's'}.` : 'No AI tool is protected yet.'];
   return { light, light_reason, alarm: null, problem: null, problem_stays: false };
 }
 
@@ -158,7 +158,7 @@ const REFUSED = days => ({ mode: 'auto', current: '0.1.0', latest: '0.1.0', stat
   message: 'AgentWarden is up to date.', refused: { version: '0.2.0', code: 'signature', reason: 'its signature is not from AgentWarden\'s publisher', at: ago(days * 1440) } });
 const NEWER = { mode: 'notify', current: '0.2.1', latest: '0.3.0', state: 'available', checked: ago(10), notes_url: null, error: null, waiting_for: null, can_install: true, test_source: false, message: 'Version 0.3.0 is available.', refused: null };
 
-const LOCKED = 'Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.';
+const LOCKED = 'Lockdown is on. Your protected AI tools can only read until you end it.';
 function scenario(name) {
   n = 0;
   const st = { light: '', light_reason: '', paused: null, profile: 'casual', protected: ['claude-code'], pending: 0, today: { checked: 0, asked: 0, blocked: 0, injections: 0 }, last: null, problem: null, problem_stays: false, alarm: null, copies: { bytes: 0, limit_bytes: 2147483648 } };
@@ -276,8 +276,8 @@ function scenario(name) {
       const s = everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25));
       sessions = [s]; Object.assign(st.today, { checked: 48 });
       [st.problem, st.light_reason] = {
-        missed: ['missed', '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what they did.'],
-        gap: ['hook_file', 'AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.'],
+        missed: ['missed', '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.'],
+        gap: ['hook_file', 'Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.'],
         copies: ['copies', "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written."],
         record: ['record', "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written."],
         put_back: ['put_back', 'A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.'],
