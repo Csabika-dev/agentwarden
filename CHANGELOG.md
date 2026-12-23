@@ -37,8 +37,8 @@ What is new in each version, in plain words. The full list of commits is on
 - **Downloads for Linux and macOS**, for Intel, AMD, ARM and Apple chips. You need no Rust and no compiler:
   [how to install](docs/INSTALL.md#linux-and-macos).
 - **Fake package names.** AgentWarden knows thousands of well-known packages from npm, PyPI and crates.io. Installing one
-  is quiet. A name that only looks like one (`reqeusts`) is always asked about, and the question says what it looks like.
-  So is a package from another place than the registry, such as an address or somebody's GitHub page.
+  is quiet on the Casual and Developer levels. A name that only looks like one (`reqeusts`) is always asked about, and the
+  question says what it looks like. So is a package from another place than the registry, such as somebody's GitHub page.
 - **Site names on the Connections page:** on Windows a connection shows its site first (`github.com`), with the address
   and the program beside it. AgentWarden asks Windows only about sites it already knows and never reads which ones you
   visited.
