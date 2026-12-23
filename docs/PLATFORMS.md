@@ -30,6 +30,7 @@ Linux and macOS:
 - Network disks that are mounted are treated like any other disk. Windows leaves network drives alone.
 - In a sandbox, a program that runs for less than a tenth of a second can be missing in the record.
 - With Node.js from nvm, fnm or volta, `npm` and `npx` do not work in a sandbox.
+- A sandbox's Undo leaves out files with a name that Windows does not allow (`aux.c`, `what?.txt`).
 
 Linux only:
 
@@ -38,12 +39,15 @@ Linux only:
 - The limits of a sandbox need systemd. Those for memory and processor were never tried.
 - A folder that you give a running sandbox counts from its next start. Taking one back works at once.
 - Undo does not bring back access lists and extended attributes.
+- Of two names that differ only in capital letters, a sandbox's Undo covers one. Guard mode's Undo covers both.
 - The notification needs a desktop and the program `notify-send`.
 
 macOS only:
 
 - There is no processor limit. Memory and the number of programs are checked ten times a second.
 - Each change of a sandbox's folders counts from its next start, also when you take one back.
+- A sandbox with "Another program" has no network until you allow it under **Technical details**, and again after AgentWarden was
+  restarted.
 - If AgentWarden crashes, an agent in a sandbox can go on running, and nobody watches it.
 - When you have saved an AI key, macOS asks you after every update whether AgentWarden may read it.
 - A file that you had locked comes back unlocked with Undo, and Finder tags can be lost.
@@ -52,7 +56,7 @@ macOS only:
 - Cursor's terminal program is reported to run no checks on a Mac.
 - macOS may refuse a program that a browser saved. [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
 
-One thing is better than on Windows: agents that only know a TCP proxy need no step by an administrator.
+One thing is better than on Windows: a program that only knows a TCP proxy needs no step by an administrator.
 
 ## Each part, by system
 
@@ -71,7 +75,7 @@ One thing is better than on Windows: agents that only know a TCP proxy need no s
 | Program starts and command lines | **Working** | **CI**, partial: checked every 100 ms, so very short ones can be missed | **CI**, partial: the same |
 | Terminal output | **Working** | **CI** | **CI** |
 | No network except through AgentWarden | **Working** | **CI** | **CI** |
-| Agents that only know a TCP proxy | Needs a one-time administrator step | **CI**, no administrator step | **CI**, no administrator step |
+| Programs that only know a TCP proxy | Needs a one-time administrator step | **CI**, no administrator step | **CI**, no administrator step, but a click for each sandbox, again after AgentWarden was restarted |
 | AI gateway, activity record, search, export, report | **Working** | **CI**; search and export: the same code | **CI**; search and export: the same code |
 | Contents of HTTPS traffic | Not looked at, by design: only site, port, bytes and time | Same | Same |
 | High and critical events in the system's log | **Working** (Event Log) | Built (systemd journal) | **CI** (Unified Logging) |

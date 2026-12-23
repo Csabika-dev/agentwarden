@@ -371,7 +371,8 @@ fn reason_text(r: Reason) -> &'static str {
         Reason::Unreadable => "could not be read (in use or access denied)",
         Reason::NotScanned => "the folder has more entries than AgentWarden looks at",
         Reason::TooDeep => "nested too deeply",
-        Reason::UnusualName => "a name ordinary Windows programs cannot handle safely",
+        Reason::UnusualName if cfg!(windows) => "a name ordinary Windows programs cannot handle safely",
+        Reason::UnusualName => "a name that AgentWarden cannot save",
         Reason::SaveFailed => "saving the copy failed (is the disk full?)",
     }
 }
