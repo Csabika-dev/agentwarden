@@ -26,7 +26,8 @@ built first. What is different on the other two, and which tests ran there:
   running a program, unknown websites, changes outside the project, disguised
   commands (encoded or hidden), actions of connected tools, actions that do not
   fit the task (with the optional local AI), and attempts on AgentWarden itself.
-- **Protects itself.** An action that stops AgentWarden, changes its files or
+- **Protects itself.** An action that stops AgentWarden, reads its keys or its
+  log (the link that signs you in to the dashboard can be in it), changes its files or
   its hook in a tool's settings, or calls its dashboard is blocked in every
   profile, also while Guard mode is paused, whenever the check recognises it
   (see "Honest limits").
@@ -82,6 +83,8 @@ built first. What is different on the other two, and which tests ran there:
    the present version first, so putting back can be undone. A file that was
    changed again after the tool's change is left alone unless you insist. So is
    a new file that AgentWarden did not see the tool make: it may be yours.
+   Where a folder on the way is a link to another place by now, nothing is put
+   back or removed, also if you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose to block everything that would need a question
    instead; that works for Claude Code only (see limits).
@@ -136,7 +139,11 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   closed, across Bash, PowerShell and cmd.
 - **Files a tool names itself** (Read, Edit, Write, a search) are resolved on
   disk before they are judged: a link, a junction or a short name (`SSH~1`) that
-  leads to your keys or to AgentWarden's files is judged as that file. A search
+  leads to your keys or to AgentWarden's files is judged as that file. The name
+  the tool gave is judged as well, and the stricter answer counts: `~/.kube` can
+  be a link to a folder whose name says nothing. The files and folders you
+  protected yourself count under the name you gave and under the one they really
+  have, in commands too. A search
   is judged by the folder it looks through and the file pattern it is given.
 - **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
   async runtime or HTTP library. It reads the tool's message (up to 16 MB; an
@@ -192,11 +199,13 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   again every two seconds; after 30 seconds the light says so, until it works.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links (when something is written through one, the file it leads to
-  is), files that count as secrets (also behind a link), files over
+  is), files that count as secrets (also behind a link, and when only the link's
+  name says so), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
-  if there are more, the folder itself is on the list as "not fully copied".
+  if there are more, or AgentWarden may not look into a folder in it, the folder
+  itself is on the list as "not fully copied".
   Copies are kept for the 20 newest sessions that have any, and for all of them
   together 2 GB on the disk. The oldest session's copies go first, and never
   those of the session that is changing files; the activity record says so each

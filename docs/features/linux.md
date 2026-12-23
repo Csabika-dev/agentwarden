@@ -38,8 +38,9 @@ What is different on Linux:
 - **Links.** A file that a tool opens through a link is judged by where the link leads, also when nothing is there yet.
   What is changed through a link is saved where it leads. In a command, a link counts by its own name
   ([limits](guard.md#honest-limits)).
-- **Undo** gives a file its rights and its date back, and saves files whose name is not valid text too. Access lists (ACLs)
-  and extended attributes are not kept.
+- **Undo** gives a file its rights and its date back, and saves files with any name, also one that is not valid text or that
+  Windows does not allow (`aux.c`, `what?.txt`). Access lists (ACLs) and extended attributes are not kept. A file that
+  belonged to another group belongs to yours afterwards.
 - **What starts AgentWarden at login** is protected like its other files: a tool that wants to remove it is refused.
 - **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
   the AI tool and says in one sentence what it wants, never the command. It needs a desktop and the program `notify-send`
@@ -49,7 +50,8 @@ What is different on Linux:
 - **Starting.** AgentWarden does not start when you log in until you run `./setup.sh --autostart`. (On Windows the first setup
   turns that on.) While it is not running, nothing is checked. After a crash it is started again only by the systemd service
   that `--autostart` sets up.
-- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
+- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.) One
+  that stops answering can stop the checks too ([what to do](../LIMITATIONS.md#linux-and-macos)).
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
 ## The sandbox

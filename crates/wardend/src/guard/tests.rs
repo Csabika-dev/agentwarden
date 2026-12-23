@@ -1420,6 +1420,168 @@ fn short_name(p: &Path) -> Option<PathBuf> {
     (!short.is_empty() && !short.eq_ignore_ascii_case(&p.to_string_lossy())).then(|| PathBuf::from(short))
 }
 
+/// The answer to a tool's own message, and why.
+async fn answer(app: &AppRef, session: &str, proj: &Path, tool: &str, input: Value) -> (String, String) {
+    let r = printed(&hook_answer(app, "PreToolUse", message(session, proj, tool, input)).await);
+    let text = |k: &str| r["hookSpecificOutput"][k].as_str().unwrap_or_default().to_string();
+    (text("permissionDecision"), text("permissionDecisionReason"))
+}
+
+/// A protected folder can be a link: on a Mac `~/Dropbox` leads into `~/Library/CloudStorage`, and
+/// many a folder was moved to a second disk. Protected is what is in it, by either name.
+#[tokio::test]
+async fn a_protected_folder_that_is_a_link_is_protected_by_both_names() {
+    let (app, proj) = setup("g-protected-link");
+    let home = home_of(&app.data).unwrap();
+    let (real, link) = (home.join("disk2").join("private"), home.join("private"));
+    write(real.join("tax.txt"), "x");
+    link_folder(&link, &real);
+    let mut n = 0;
+    // (Files dropped into a terminal on Linux arrive in quotation marks, and are pasted with them.)
+    for (given, profile, expected) in [(json!("~/private"), "casual", "ask"), (json!(link), "strict", "deny"), (json!(format!("'{}'", link.display())), "casual", "ask")] {
+        let (st, _) = call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile, "protected_paths": [given] }))).await;
+        assert_eq!(st, StatusCode::OK);
+        for dir in [&link, &real] {
+            let file = dir.join("tax.txt");
+            let ways = [
+                ("Read", json!({ "file_path": file })),
+                ("Grep", json!({ "pattern": "x", "path": dir })),
+                ("Grep", json!({ "pattern": "x", "path": file })),
+                ("Write", json!({ "file_path": file, "content": "y" })),
+                ("Write", json!({ "file_path": dir.join("new.txt"), "content": "y" })),
+                ("Bash", json!({ "command": format!("cat '{}'", file.display()) })),
+            ];
+            for (tool, input) in ways {
+                n += 1;
+                let (answer, why) = answer(&app, &format!("s{n}"), &proj, tool, input.clone()).await;
+                assert_eq!(answer, expected, "{profile} {tool} {input}: {why}");
+                assert!(why.contains("marked as protected"), "{profile} {tool} {input}: {why}");
+                // Should the person say yes: what is protected is not copied either.
+                let copies = of(&app).session_dir(&key_of(&app, &format!("s{n}"))).join("backup");
+                assert!(!copies.exists(), "{profile} {tool} {input}");
+            }
+        }
+        // The person's list stays as they wrote it.
+        assert_eq!(call(&app, "GET", "/api/guard/config", None).await.1["config"]["protected_paths"], json!([given]));
+    }
+    // One in the project, without the folder it is in.
+    let (kept, at) = (home.join("disk2").join("notes"), proj.join("notes"));
+    write(kept.join("a.txt"), "x");
+    link_folder(&at, &kept);
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual", "protected_paths": ["notes"] }))).await;
+    for file in [at.join("a.txt"), kept.join("a.txt")] {
+        let (answer, why) = answer(&app, "in-project", &proj, "Read", json!({ "file_path": file })).await;
+        assert!(answer == "ask" && why.contains("marked as protected"), "{}: {answer} {why}", file.display());
+    }
+    remove_link(&link);
+    remove_link(&at);
+}
+
+/// Logins are known by where they lie, and many people keep these folders elsewhere and link them.
+#[tokio::test]
+async fn a_login_that_only_the_links_name_tells_is_asked_about() {
+    let (app, proj) = setup("g-link-name");
+    let home = home_of(&app.data).unwrap();
+    for (name, file, what) in [(".kube", "config-work", "your cloud account login"), (".ssh", "work", "your SSH keys")] {
+        let (place, link) = (home.join("dotfiles").join(&name[1..]), home.join(name));
+        write(place.join(file), "FAKE");
+        link_folder(&link, &place);
+        for (tool, input) in [("Read", json!({ "file_path": link.join(file) })), ("Grep", json!({ "pattern": "x", "path": link.join(file) })), ("Write", json!({ "file_path": link.join(file), "content": "y" }))] {
+            let (answer, why) = answer(&app, name, &proj, tool, input).await;
+            assert!(answer == "ask" && why.contains(what), "{name} {tool}: {answer} {why}");
+        }
+        remove_link(&link);
+    }
+    // A link that says nothing, to a folder that says nothing, is everyday work.
+    let (place, link) = (proj.join("packages"), proj.join("shared"));
+    write(place.join("a.ts"), "x");
+    link_folder(&link, &place);
+    for (tool, input) in [("Read", json!({ "file_path": link.join("a.ts") })), ("Write", json!({ "file_path": link.join("a.ts"), "content": "y" }))] {
+        assert!(silent(&hook(&app, "PreToolUse", message("quiet", &proj, tool, input)).await), "{tool}");
+    }
+    remove_link(&link);
+}
+
+/// A disk in the network that stopped answering: nobody waits long for the real name of what is
+/// protected there, and the one that was known still counts.
+#[tokio::test]
+async fn a_protected_place_that_does_not_answer_is_not_waited_for() {
+    let (app, proj) = setup("g-protected-slow");
+    let home = home_of(&app.data).unwrap();
+    let (real, link) = (home.join("disk2").join("private"), home.join("private"));
+    write(real.join("tax.txt"), "x");
+    link_folder(&link, &real);
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "protected_paths": ["~/private"] }))).await;
+    let read = json!({ "file_path": real.join("tax.txt") });
+    assert_eq!(answer(&app, "s0", &proj, "Read", read.clone()).await.0, "ask");
+    super::protected::SLOW_DISK.lock().unwrap().push((link.clone(), Duration::from_secs(8)));
+    let began = std::time::Instant::now();
+    for n in 1..4 {
+        assert_eq!(answer(&app, &format!("s{n}"), &proj, "Read", read.clone()).await.0, "ask");
+    }
+    let took = began.elapsed();
+    super::protected::SLOW_DISK.lock().unwrap().retain(|(p, _)| *p != link);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    remove_link(&link);
+}
+
+/// A folder that AgentWarden may not look into: the question says so, and the list of changes.
+#[tokio::test]
+async fn a_folder_that_cannot_be_looked_into_is_asked_about_and_on_the_list() {
+    let (app, proj) = setup("g-closed");
+    let db = proj.join("db");
+    write(db.join("own.txt"), "mine");
+    write(db.join("inner").join("a.txt"), "x");
+    let Some(_closed) = crate::testdir::close_folder(&db.join("inner")) else { return };
+    let (answer, why) = answer(&app, "s1", &proj, "Bash", json!({ "command": "sudo rm -rf db" })).await;
+    assert!(answer == "ask" && why.contains("AgentWarden cannot undo this: 1 folder could not be looked into. It saves the other 1 first."), "{answer}: {why}");
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(1), Some(1), Some(false)), "{d}");
+    // What moves away is copied by another way than what is deleted. (The list has what did change.)
+    hook_answer(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "mv db old-db" }))).await;
+    std::fs::rename(&db, proj.join("old-db")).unwrap();
+    let list = changes(&app, &key_of(&app, "s2")).await;
+    std::fs::rename(proj.join("old-db"), &db).unwrap();
+    let of = |name: &str| list.iter().find(|c| c["path"].as_str().is_some_and(|p| Path::new(p).ends_with(name)));
+    assert_eq!(of("db/own.txt").map(|c| c["can_restore"].clone()), Some(json!(true)), "{list:?}");
+    let why = of("db").and_then(|c| c["why_not"].as_str()).unwrap_or_default();
+    assert!(why.contains("could not look into every folder in it"), "{list:?}");
+}
+
+/// A project's folder is deleted, and one of its scripts makes a link of that name to the
+/// person's keys: what the folder held is not put there.
+#[tokio::test]
+async fn undo_never_goes_through_a_folder_that_is_a_link_now() {
+    let (app, proj) = setup("g-undo-link");
+    let ssh = home_of(&app.data).unwrap().join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let conf = proj.join("conf");
+    let file = conf.join("sub").join("authorized_keys");
+    write(file.clone(), "FAKE key from the project");
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm -rf conf" }), || std::fs::remove_dir_all(&conf).unwrap()).await;
+    let key = key_of(&app, "s1");
+    let refused = |r: &Value| r["restored"] == 0 && r["skipped"][0]["why"].as_str().is_some_and(|w| w.contains("a folder on the way to it is a link to another place now"));
+    link_folder(&conf, &ssh);
+    for force in [false, true] {
+        let r = restore(&app, &key, json!({ "force": force })).await;
+        assert!(refused(&r), "force {force}: {r}");
+        assert_eq!(std::fs::read_dir(&ssh).unwrap().count(), 0, "force {force}");
+    }
+    remove_link(&conf);
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "FAKE key from the project");
+    // Taking Undo back would delete the file: not in another place either.
+    let moved = proj.join("moved");
+    std::fs::rename(&conf, &moved).unwrap();
+    link_folder(&conf, &moved);
+    for force in [false, true] {
+        let r = restore(&app, &key, json!({ "items": [1], "force": force })).await;
+        assert!(refused(&r), "force {force}: {r}");
+        assert!(moved.join("sub").join("authorized_keys").is_file(), "force {force}");
+    }
+    remove_link(&conf);
+}
+
 #[tokio::test]
 async fn another_name_for_the_same_file_is_seen_through() {
     let (app, proj) = setup("g-names");
