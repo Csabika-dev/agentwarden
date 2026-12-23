@@ -1074,13 +1074,17 @@ try {
   // After its first moment a question takes the answer. What had the focus is gone then: it moves
   // to the next question or to the page's title, never to the top of the page.
   await view(1280, false);
+  // The page that shows every question: the sandbox asks again and again, and elsewhere the third one waits behind "1 more question".
+  await goTo('protection');
+  // A card that just came or moved takes no answer (data-rest). On a slow PC that lasts longer, and the next question can move it again.
+  const blockIt = async (id, what) => {
+    const card = `document.querySelector('[data-aid="${id}"]')`;
+    await until(`!!${card}`, what, 30000);
+    return until(`(() => { const c = ${card}, b = c && [...c.querySelectorAll('button')].find(x => x.textContent.trim() === 'Block'); if (b && !c.hasAttribute('data-rest')) { b.focus(); b.click(); } return !c; })()`, `${what}, answered, to go`, 30000);
+  };
   const netAsk = ((await api('GET', '/api/approvals')).json || []).find(a => a.sandbox_id === sandbox);
   if (check(!!netAsk, 'the sandbox still asks')) {
-    const block = `[...document.querySelectorAll('[data-aid="${netAsk.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
-    await until(`!!${block}`, 'the question of the sandbox');
-    await sleep(900);
-    await js(`${block}.focus(), ${block}.click()`);
-    await until(`!document.querySelector('[data-aid="${netAsk.id}"]')`, 'the answered question to go');
+    await blockIt(netAsk.id, 'the question of the sandbox');
     check(!((await api('GET', '/api/approvals')).json || []).some(a => a.id === netAsk.id), 'a question that has stood for a moment takes the answer');
     await sleep(200);
     check(await js('document.activeElement !== document.body && !!document.activeElement.closest("#approvals, #content")'), 'after the answer the focus is on the next question or on the page');
@@ -1092,12 +1096,11 @@ try {
   let last = null;
   for (let i = 0; i < 40 && !last; i++) { last = ((await api('GET', '/api/approvals')).json || []).find(a => a.kind === 'guard' && a.detail.includes('drop2')); if (!last) await sleep(150); }
   if (check(!!last, 'another question of the protected tool waits')) {
-    const no = `[...document.querySelectorAll('[data-aid="${last.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
-    await until(`!!${no}`, 'the second question of the protected tool');
-    await sleep(900);
-    await js(`document.querySelector('#toasts').replaceChildren(), ${no}.click()`);
-    await until('!!document.querySelector("#toasts .toast")', 'the note about the answer');
-    const note = await js('(t => [t.querySelector("strong").textContent, t.querySelector(".msg").textContent])(document.querySelector("#toasts .toast"))') || [];
+    await js('document.querySelector("#toasts").replaceChildren()');
+    await blockIt(last.id, 'the second question of the protected tool');
+    const said = `[...document.querySelectorAll('#toasts .toast')].find(t => t.querySelector('strong').textContent.startsWith('Blocked: '))`;
+    await until(`!!${said}`, 'the note about the answer');
+    const note = await js(`(t => [t.querySelector('strong').textContent, t.querySelector('.msg').textContent])(${said})`) || [];
     check(note[0] === 'Blocked: ' + last.title && note[1] === 'Codex was told no.', `the note says what was answered (${note.join(' | ')})`);
   }
 
@@ -1221,8 +1224,8 @@ try {
       check(s.folded && s.line.includes(c.outcome === 'not_applicable' ? c.expected : c.actual), `security test, "${c.title}": one line says what happened, the rest is folded ("${s.line}")`);
     }
     check(shown[0] && shown[0].id === 'flood', 'security test: what did not hold comes first');
-    await js('[...document.querySelectorAll("[data-check] details")].forEach(d => { d.open = true; })');
-    await sleep(300);
+    // An answer of the service can draw the list anew before the page has noted that a fold is open: opened again until all stay open.
+    await until(`(() => { const all = [...document.querySelectorAll('[data-check] details')], shut = all.filter(d => !d.open); shut.forEach(d => { d.open = true; }); return all.length > 0 && !shut.length; })()`, 'the details to stay open', 20000);
     const labText = await text();
     check(!/undefined|NaN|\[object |null/.test(labText), `security test: no raw data (${(labText.match(/.{0,60}(undefined|NaN|\[object |null).{0,30}/) || [''])[0]})`);
     check(/Proof\s+The test agent: #3, #4/i.test(labText) && /Tried to start with Windows/.test(labText), 'security test: the details have the proof and the alert');
