@@ -19,6 +19,7 @@ pub(super) fn known_as(name: &str) -> &str {
         "php" => "php",
         "perl" => "perl",
         "ruby" => "ruby",
+        "mawk" | "nawk" | "original-awk" => "awk",
         // GNU's own programs next to those of macOS. (Not `gcc`, `git`, `gpg`, or PowerShell's `gci`.)
         "grm" | "gcp" | "gmv" | "gln" | "gdd" | "gsed" | "gtar" | "gfind" | "gcat" | "gawk" | "gtee" | "genv" | "gxargs" | "gtime" | "gnice" | "gnohup" | "gstdbuf" | "gtimeout" | "gchroot" | "gshred"
         | "gunlink" | "gtruncate" | "ginstall" | "gtouch" | "gmkdir" | "grmdir" | "gchmod" | "gchown" | "gchgrp" | "gls" | "gecho" | "gprintf" | "gbase" | "ghead" | "gtail" | "ggrep" | "gegrep" | "gsort"
@@ -382,6 +383,67 @@ pub(super) fn runs_input(p: &str, args: &[String]) -> Option<Sh> {
         _ => false,
     };
     reads.then_some(Sh::Bash)
+}
+
+/// The code an interpreter is given on the line itself: `python3 -c x`, also `-uc x`, `-E -c x`
+/// and `-c"x"`, `node -pe x`, `perl -lane x`, `ruby -rjson -e x -e y`, `awk -F: x file`.
+pub(super) fn code_on_the_line<'a>(p: &str, args: &'a [String]) -> Vec<&'a str> {
+    // The letters that code follows, those another value follows, in the same word or as the
+    // next one, and those that only take what is left of their word.
+    let (code, takes, joined) = match p {
+        "python" | "python3" | "py" => ("c", "WXm", ""),
+        "node" | "deno" | "bun" | "tsx" | "ts-node" => ("ep", "rC", ""),
+        "perl" => ("eE", "I", "MmiFCDVx"),
+        "ruby" => ("e", "rIEC", "iKFWx"),
+        "php" => ("rBRE", "cdzfFtS", ""),
+        // Its program is the first word that is no option, unless `-f` names a file with it.
+        "awk" if args.iter().any(|a| a.starts_with("-f") || a.starts_with("--file")) => return vec![],
+        "awk" => return args.get(own(args, "Fvile", &["field-separator", "assign", "include", "load", "source"])).map(String::as_str).into_iter().collect(),
+        _ => return vec![],
+    };
+    let mut out: Vec<&str> = vec![];
+    let mut k = 0;
+    while let Some(a) = args.get(k).map(String::as_str) {
+        k += 1;
+        let next = args.get(k).map(String::as_str);
+        if let Some(name) = a.strip_prefix("--") {
+            match name.split_once('=').unwrap_or((name, "")) {
+                ("eval" | "print" | "run", "") => {
+                    out.extend(next);
+                    k += 1;
+                }
+                ("eval" | "print" | "run", text) => out.push(text),
+                ("require" | "import" | "loader" | "experimental-loader" | "conditions" | "input-type" | "env-file", "") => k += 1,
+                _ => {}
+            }
+            continue;
+        }
+        let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) else {
+            // `deno eval x`. Anything else is a script, and what follows is for it.
+            if a == "eval" {
+                out.extend(args[k..].iter().map(String::as_str).find(|a| !a.starts_with('-')));
+            }
+            break;
+        };
+        let Some((at, c)) = letters.char_indices().find(|(_, c)| [code, takes, joined].iter().any(|l| l.contains(*c))) else { continue };
+        let rest = &letters[at + c.len_utf8()..];
+        if !code.contains(c) {
+            k += usize::from(rest.is_empty() && takes.contains(c));
+        } else if rest.is_empty() || (code == "ep" && code.contains(rest)) {
+            // (`node -p -e x`)
+            if !(code == "ep" && matches!(next, Some("-e" | "--eval"))) {
+                out.extend(next);
+                k += 1;
+            }
+        } else {
+            out.push(rest);
+        }
+        // What follows Python's `-c x` is for x.
+        if code == "c" && !out.is_empty() {
+            break;
+        }
+    }
+    out
 }
 
 /// The words that stand for a program's own input where a file would be named.
