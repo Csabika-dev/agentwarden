@@ -372,7 +372,12 @@ fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &Gu
         return (fixed, a, why);
     }
     if let Some(exp) = from_part(app, "localai", || crate::localai::expectation(key)).flatten() {
-        if !fits(&exp, action, &a.findings) {
+        // A package every second project has is no surprise in any task that changes code.
+        let mut odd = a.findings.clone();
+        if odd.iter().any(|f| f.category == Category::Install) && crate::taskplan::usual_installs(app, &view_of(&super::store::of_session(app, key), key), action, &a.findings) {
+            odd.retain(|f| f.category != Category::Install);
+        }
+        if !fits(&exp, action, &odd) {
             let rule = core::rule_of(cfg, Category::Unexpected, Severity::Medium);
             a.findings.push(Finding { category: Category::Unexpected, severity: Severity::Medium, what: "do something this task does not normally need".into(), target: clip(&exp.summary, 200) });
             if rule > a.rule {

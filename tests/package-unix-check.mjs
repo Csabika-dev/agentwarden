@@ -3,6 +3,7 @@
 // release only when this has passed.
 //
 //   node tests/package-unix-check.mjs <AgentWarden-...tar.gz> [--port N] [--older DIR] [--sudo-fix] [--keep]
+//   node tests/package-unix-check.mjs <AgentWarden-...macos-arm64.tar.gz> --apple-chip
 //
 //   --port N      a free port (default 7985)
 //   --older DIR   an older AgentWarden (its source code, or its unpacked download): it is installed
@@ -10,6 +11,9 @@
 //   --sudo-fix    where sandboxes need the one-time fix of an administrator, run the command that
 //                 setup prints (GitHub's machines let sudo run without a password)
 //   --keep        keep the test folder
+//   --apple-chip  the package for Apple chips, on the Mac with an Intel chip that made it. Its
+//                 programs cannot be started here. So: part 1, what can be read from the programs,
+//                 and that setup refuses them here and says why. Nothing of parts 2 to 5
 //
 // 1. The file: the .sha256 fits, everything lies in one folder, nothing is missing, there is no
 //    source code, and no file contains this computer's user name, home folder or source folder.
@@ -32,7 +36,7 @@ import { gunzipSync } from 'node:zlib';
 const args = process.argv.slice(2);
 const option = k => { const i = args.indexOf(`--${k}`); return i < 0 ? null : args.splice(i, 2)[1]; };
 const flag = k => { const i = args.indexOf(`--${k}`); return i >= 0 && !!args.splice(i, 1); };
-const port = Number(option('port') || 7985), olderArg = option('older'), sudoFix = flag('sudo-fix'), keep = flag('keep');
+const port = Number(option('port') || 7985), olderArg = option('older'), sudoFix = flag('sudo-fix'), keep = flag('keep'), foreign = flag('apple-chip');
 if (args.length !== 1 || !port || port === 7878) { console.error('usage: node tests/package-unix-check.mjs <AgentWarden-...tar.gz> [--port N] [--older DIR] [--sudo-fix] [--keep]'); process.exit(2); }
 const file = path.resolve(args[0]), older = olderArg && path.resolve(olderArg), mac = process.platform === 'darwin';
 
@@ -89,7 +93,7 @@ async function sandbox(name) {
 }
 
 let dir = null;
-try {
+checks: try {
   // ---- 1. the file
   const name = path.basename(file);
   const [, version, system, cpu] = name.match(/^AgentWarden-(\d+\.\d+\.\d+)-(linux|macos)-(x64|arm64)\.tar\.gz$/) || [];
@@ -128,6 +132,27 @@ try {
   const needles = [...new Set(secret.map(s => s.toLowerCase()))].filter(s => s.length >= 4).map(s => Buffer.from(s, 'utf8').toString('latin1'));
   const files = walk(dir), hits = files.filter(f => { const t = fs.readFileSync(f).toString('latin1').toLowerCase(); return needles.some(n => t.includes(n)); });
   check(hits.length === 0, `no private text in ${files.length} files`, hits);
+
+  // ---- for Apple chips, on a Mac with an Intel chip: what can be known without starting anything
+  if (foreign) {
+    need(mac && process.arch === 'x64' && cpu === 'arm64', 'it is for Apple chips, and this Mac has an Intel chip');
+    const all = (what, exe, a, good) => {
+      const bad = programs.map(p => [p, run(exe, [...a, path.join(dir, 'bin', p)])]).filter(([, r]) => r.code !== 0 || !good(r.out)).map(([p, r]) => `${p}: ${r.out.trim().slice(0, 500)}`);
+      check(bad.length === 0, what, bad);
+    };
+    all('every program is made for Apple chips, and for nothing else', 'lipo', ['-archs'], o => o.trim() === 'arm64');
+    all('every program has a signature that fits it: an Apple chip starts nothing without one', 'codesign', ['--verify', '--strict'], () => true);
+    all('they are made for macOS 11 and newer', 'otool', ['-l'], o => /cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (1|MACOS)\s+minos 11\.0\s/.test(o));
+    all('and need no library but those of macOS', 'otool', ['-L'], o => o.trim().split('\n').slice(1).every(l => /^\s+\/(usr\/lib|System\/Library)\//.test(l)));
+    const sdk = run(process.execPath, ['--input-type=module', '-e', "const m = await import('@anthropic-ai/sdk'); console.log(typeof m.default)"], { cwd: path.join(dir, 'agent') });
+    check(sdk.out.trim() === 'function', "the built-in agent's npm package loads", sdk.out);
+    check(/nobody has started them on an Apple chip yet/.test(readme), 'README-FIRST.txt says that nobody has started its programs yet', readme.slice(0, 600));
+    const here = setup(dir, P);
+    check(here.code === 1 && /Nothing was changed\./.test(here.out) && /made for another processor; this computer has x86_64\./.test(here.out) && /macos-x64 for one with an Intel chip/.test(here.out) && !fs.existsSync(root), 'setup refuses it on this Mac, says which download fits, and writes nothing', here.out);
+    console.log('     Not checked, because it needs an Apple chip: that the programs start, and with them setup,\n     the dashboard, an agent in a sandbox, stop and start, an update and removing it.');
+    break checks;
+  }
+  check(!/nobody has started/.test(readme), 'README-FIRST.txt does not say that nobody has started its programs');
 
   // ---- 2. over an older version, which may need Rust for its own setup
   const noRust = run('/bin/sh', ['-c', 'command -v cargo rustc rustup']);

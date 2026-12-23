@@ -1,7 +1,7 @@
 AgentWarden @VERSION@ for @SYSTEM@
 A security layer between AI agents and your computer.
 https://github.com/Csabika-dev/agentwarden      (built from commit @COMMIT@)
-Checked on GitHub's machines only. Nobody has tried it on their own computer yet.
+@CHECKED@
 
 INSTALL
 In a terminal, in this folder:

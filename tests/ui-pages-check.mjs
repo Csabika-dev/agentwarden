@@ -873,6 +873,10 @@ try {
       await goTo('settings');
       const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
       check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+      // The card below it compared the record earlier: it must not go on saying "Unchanged" in green.
+      const compared = (await js('document.querySelector("[data-slot=auditcheck]").innerText') || '').replace(/\s+/g, ' ');
+      const late = compared.includes('Not any more: The record was unchanged at this check, but something is wrong with it now.');
+      check(name === 'checking' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
     }, ['*/api/status*', '*/api/audit/verify*']);
   }
   // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
@@ -1472,6 +1476,8 @@ try {
     };
     await view(1280, false);
     await goTo('record');
+    // A row holds what happened in five minutes of the clock: just after a new five began there are few.
+    await until(`Math.max(0, ...${ROWS}.filter(r => r.said.includes('beat.txt')).map(r => r.n)) > 50`, 'a row with more than 50 entries', 90000);
     await openBiggest('Activity');
     const open1 = await compare('Activity', '');
     const ones = () => js(`[...document.querySelectorAll('.ones .rec-row')].map(b => b.dataset.fkey)`);

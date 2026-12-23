@@ -6,7 +6,7 @@ Your AI coding tool can delete your files, read your keys and obey a sentence hi
 ![Claude Code wants to delete a folder outside the project. AgentWarden asks first, says it is 12 files, and saves copies](docs/images/guard-question.gif)
 
 - **[Watch the video](https://youtu.be/Eo_7oKUtc90)** (2 min 37 s)
-- **[Download for Windows](https://github.com/Csabika-dev/agentwarden/releases/latest)**, no administrator rights needed ([how to install](#install))
+- **[Download for Windows, Linux and macOS](https://github.com/Csabika-dev/agentwarden/releases/latest)**, no administrator rights needed ([how to install](#install))
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/)**: the real rules on a pretend computer <!-- TRY-LINK -->
 
 **What you get:**
@@ -35,7 +35,7 @@ prompts on: AgentWarden comes on top of them.
 ## For judges: 60 seconds
 
 - **The entry, built during ForgeHacks since December 20:** Guard mode, lockdown, the attack lab, Linux and macOS,
-  the Windows download and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
+  the downloads and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
 - **The starting point, built December 11 to 13:** the Windows sandbox with its dashboard, AI gateway, alerts,
   connected tools and Undo. Tag `pre-event`; [every change since then](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main).
 - **Look at first:** [Guard mode](docs/features/guard.md), the [check with pretend attacks](docs/features/testlab.md#check-guard-mode),
@@ -104,12 +104,15 @@ Update, remove, build from source: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Linux and macOS
 
-Guard mode, the sandbox and the dashboard. Setup builds from the source code, needs Rust and never runs `sudo`
-([details](docs/INSTALL.md#linux-and-macos)):
+Guard mode, the sandbox and the dashboard. No Rust and no compiler needed, and setup never runs `sudo`.
 
-```bash
-git clone https://github.com/Csabika-dev/agentwarden && cd agentwarden && ./setup.sh
-```
+1. Download the file for your computer and check it: [docs/INSTALL.md](docs/INSTALL.md#linux-and-macos) says which one, has
+   the commands, and tells what macOS may say.
+2. In the unpacked folder, run `./setup.sh`. It installs for your user and opens the dashboard.
+3. On the **Protection** page, protect your AI tool.
+
+Ubuntu 23.10 and later let no program make a sandbox until an administrator allows it once; setup shows the command.
+[Build from source](docs/INSTALL.md#linux-and-macos-build-from-source).
 
 ## Demo
 
@@ -137,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Port 7879
   [trust scores](docs/features/trust.md), [a record that checks itself](docs/features/record-check.md).
 - **[Attack lab](docs/features/testlab.md#check-guard-mode):** pretend attacks through the real check, and four attack stories.
 - **Optional, on your own PC:** [local AI](docs/features/localai.md) and [second opinion](docs/features/second-opinion.md).
-- **[Linux](docs/features/linux.md) and [macOS](docs/features/macos.md):** Guard mode and the sandbox. On Windows, a
+- **[Linux](docs/features/linux.md) and [macOS](docs/features/macos.md):** Guard mode, the sandbox and downloads. On Windows, a
   [setup](docs/features/tray-and-setup.md) with a tray icon.
   [Signed updates](docs/features/updates.md) are built, but not in use yet.
 

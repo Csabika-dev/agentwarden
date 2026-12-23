@@ -216,7 +216,8 @@ replaces them. See `docs/API.md` for the rest of the API.
     fetch, code execution, remote MCP, tool search). This also counts for a tool that is added in
     the middle of a conversation.
   - Refusals carry `x-should-retry: false`, so Claude Code stops at once instead of retrying for
-    minutes. Waiting for a budget, or an unreachable provider, carries `x-should-retry: true`.
+    minutes. `x-should-retry: true` comes only when trying again can help: when the provider cannot
+    be reached, or when other requests hold the part of the budget that this one needs.
 
 ## Limits (honest)
 

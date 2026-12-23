@@ -196,6 +196,7 @@ impl Context {
 }
 
 mod calls;
+mod own;
 pub(crate) mod paths;
 mod shell;
 mod starters;
@@ -548,6 +549,11 @@ pub fn is_secret_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg
 pub fn is_junk_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: &GuardConfig, ctx: &Context) -> bool {
     let places = paths::Places::new(cwd, cfg, ctx);
     places.norm_literal(&path.to_string_lossy()).is_some_and(|p| places.junk_dir(&p))
+}
+
+/// How a finding names what it is about ([`Finding::target`]).
+pub(crate) fn target_text(whole: &str) -> String {
+    clip(&hide_secrets(whole), 140)
 }
 
 /// The part of an action a person recognises it by: the command, the file, the site.
