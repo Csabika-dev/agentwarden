@@ -36,7 +36,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
-use warden_core::guard::{Action, ActionKind, Assessment, Category, Rule};
+use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Rule};
 use warden_core::inject::{scan_injection, Scan};
 use warden_core::memory::{self as mem, Effect, Entry, Evidence, FileRef, Finding, Kind, Recorded, Store};
 
@@ -60,9 +60,6 @@ const IDLE: Duration = Duration::from_secs(2);
 /// While the file cannot be written, how long until the next try.
 const SAVE_RETRY: Duration = Duration::from_secs(30);
 const GIT_CONFIG_BYTES: u64 = 64 * 1024;
-/// What a session that starts in a remembered project is asked about: the same list as for
-/// a session that read a prompt injection (docs/features/guard.md).
-const RISKY: [Category; 6] = [Category::Secrets, Category::Delete, Category::System, Category::Upload, Category::RunDownload, Category::UnknownSite];
 
 /// What a session met. Guard core reads it to start the session tainted and to show why.
 #[derive(Debug, Clone, Serialize)]
@@ -837,11 +834,12 @@ impl Adviser for Memory {
     }
 
     /// Ask, or nothing. Never a block: memory says where something was found, not that an
-    /// action is bad.
+    /// action is bad. A session that starts in a remembered project is asked about the same
+    /// steps as one that read a prompt injection (docs/features/guard.md).
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let sh = shared(app)?;
         let (hit, pending) = sh.session(&s.key);
-        if let Some(cat) = fixed.findings.iter().map(|f| f.category).find(|c| RISKY.contains(c)) {
+        if let Some(cat) = fixed.findings.iter().find(|f| tainted_asks(f)).map(|f| f.category) {
             let cat = serde_json::to_value(cat).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
             if let Some(h) = hit.filter(|h| h.effect == Effect::Taint && !h.cleared) {
                 return Some(Advice { source: "memory", floor: Rule::Ask, reason: h.plain, key: format!("project:{}:{cat}", h.id), evidence_seq: h.evidence_seq });

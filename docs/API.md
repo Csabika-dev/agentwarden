@@ -35,9 +35,9 @@ the export included) must carry **one** of:
 
 Tokens are compared in constant time. A missing or wrong token gives `401 {"error": "..."}`.
 
-Dashboard sign-in: wardend started in a terminal prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>`
-(`--open`, which the launcher uses, opens that URL). When its output goes to a file or another program, the line
-has only the address: read the token from `<data>/secrets/api.token`. `GET /auth?t=<API token>` sets
+Dashboard sign-in: wardend prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>` at startup
+(on Linux and macOS only in a terminal, because a log or the system's journal keeps it; `--open`, which
+the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
 `warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. A program's
 arguments can be read by other users of a Linux or macOS computer, so there `--open` and `setup.sh`
 start the browser with `GET /auth?c=<code>` instead. `POST /api/dashboard/link` (API token only,

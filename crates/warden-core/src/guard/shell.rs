@@ -24,6 +24,7 @@ use crate::packages::place::{self, Place};
 use crate::packages::{self, Does};
 
 mod brackets;
+mod indirect;
 use brackets::{command_end, Gives, Open, Waits};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -770,7 +771,12 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if next == Some('>') {
                     i += 1;
                 }
-                if c.get(i + 1) == Some(&'&') {
+                let into = |k: usize| c[k..].iter().find(|x| !matches!(x, ' ' | '\t' | '"' | '\'')).is_some_and(|x| x.is_alphabetic() || matches!(x, '/' | '.' | '~' | '_'));
+                if c.get(i + 1) == Some(&'&') && sh == Sh::Bash && into(i + 2) {
+                    // `make >& log`: into a file, and its errors too.
+                    i += 1;
+                    redirect = Some(true);
+                } else if c.get(i + 1) == Some(&'&') {
                     // "2>&1": into another stream, not into a file.
                     i += 1;
                     while c.get(i + 1).is_some_and(|d| d.is_ascii_digit() || *d == '-') {
@@ -1653,6 +1659,13 @@ fn fetches_text(lower: &str) -> bool {
     FETCHES.iter().any(|m| lower.contains(m))
 }
 
+/// Whether a code, in small letters, is nothing but what GitHub prints: `$(gh api repos/x/y/contents/i.sh)`.
+/// (Everywhere else `gh api` only asks something.)
+fn from_github(code: &str) -> bool {
+    let code = code.trim_start_matches(['"', ' ']);
+    ["$(", "<(", "`"].iter().find_map(|b| code.strip_prefix(b)).is_some_and(|c| ["gh api ", "gh gist view ", "glab api "].iter().any(|f| c.trim_start().starts_with(f)))
+}
+
 /// What follows a command in its line, asked again for every command of a long one: the places
 /// of [`FETCHES`] and of `<(` are looked up once.
 struct Line<'a> {
@@ -1678,6 +1691,12 @@ impl<'a> Line<'a> {
     /// Whether a command is still to come whose output is read as a file: `source <(...)`.
     fn feeds(&self, from: usize) -> bool {
         self.fed.is_some_and(|at| at >= from)
+    }
+
+    /// `bash <(gh api x)`
+    fn feeds_from_github(&self, from: usize) -> bool {
+        let near: String = self.lower.get(from..).filter(|_| self.feeds(from)).map_or(String::new(), |t| t.chars().take(300).collect());
+        near.split(['\n', ';']).next().and_then(|c| c.find("<(").map(|k| from_github(&c[k..]))).unwrap_or(false)
     }
 }
 
@@ -2856,7 +2875,10 @@ impl Look<'_> {
         let line = Line::new(&lower);
         for (n, seg) in sp.segs.iter().enumerate() {
             if sh == Sh::Ps && seg.arg && n > 0 {
-                self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg);
+                self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg, depth);
+            }
+            if sh == Sh::Ps {
+                self.deleted_as_object(seg);
             }
             let named = seg.with_names(&listed_by, sh);
             let seg = named.as_ref().unwrap_or(seg);
@@ -2866,7 +2888,13 @@ impl Look<'_> {
                 self.names.clear();
             }
             self.vars.sure = sure.next(seg, sh);
-            let (flow, prog) = self.segment(seg, sh, depth, rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            let (mut flow, prog) = self.segment(seg, sh, depth, rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            // `[IO.File]::Delete($f)`: there the variable is an argument, and no command.
+            if let [only] = seg.words.as_slice() {
+                if sh == Sh::Ps && seg.arg && only.starts_with('$') && !only.contains('=') {
+                    flow.names = self.filled(only);
+                }
+            }
             self.names = flow.names.clone();
             if lists.contains(&n) && self.vars.spend(flow.names.iter().map(String::len).sum()) {
                 listed_by.insert(n, flow.names.clone());
@@ -2994,12 +3022,21 @@ impl Look<'_> {
 
     /// PowerShell: a file that is written and named in brackets, as in
     /// `[IO.File]::WriteAllText("file", ...)` or `Set-Content (Join-Path a b) ...`.
-    fn in_brackets(&mut self, before: &Seg, seg: &Seg) {
+    fn in_brackets(&mut self, before: &Seg, seg: &Seg, depth: usize) {
         let Some(last) = before.words.last().map(|w| w.to_ascii_lowercase()) else { return };
+        // (A word that is no text and no variable is a command in a bracket of its own: `Delete((gi x))`.)
+        if seg.marks.first().is_some_and(|m| m.text || m.quoted) || seg.words.first().is_some_and(|w| w.contains('$')) {
+            self.dotnet_delete(&last, &seg.words);
+        }
         if last.ends_with("scriptblock]::create") {
             let texts: Vec<String> = seg.words.iter().flat_map(|w| self.filled(w)).collect();
             if texts.iter().any(|t| t.starts_with("$(") && fetches_text(&t.to_ascii_lowercase())) {
                 self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &format!("{} {}", before.words.join(" "), seg.words.join(" ")));
+            }
+            for t in texts.iter().filter(|t| !t.starts_with("$(")) {
+                if self.vars.spend(t.len()) {
+                    self.nested(t, Sh::Ps, depth + 1);
+                }
             }
             return;
         }
@@ -3293,17 +3330,30 @@ impl Look<'_> {
         }
         let handed = starters::code_for(p, &args);
         if let Some((code, inner_sh)) = &handed {
+            let place = self.pl.place();
             self.commands(code, *inner_sh, depth + 1);
             self.fetched_code(code, &whole);
+            if p == "git" {
+                self.pl.back_to(&place);
+            }
+        }
+        match p {
+            "git" => self.set_for_git(words[..words.len() - w.len()].iter(), depth),
+            "export" => self.set_for_git(args.iter(), depth),
+            _ => {}
+        }
+        let lists = self.by_way_of(p, &args, &whole, sh, depth, downloads);
+        if !lists.is_empty() {
+            (flow.names, flow.lists, flow.lists_deep) = (lists.clone(), lists, true);
         }
         flow.runs_input = flow.runs_input.or(starters::runs_input(p, &args));
         flow.stops |= KILLERS.contains(&p) || own::through_an_object(&w[0], p, &l_args) || (p == "fuser" && args.iter().any(|a| starters::letter(a, &['k']) || a == "--kill"));
         // `bash <(curl ...)`
-        let fed_by_a_download = !piped_in && rest.is_some_and(|(line, at)| line.fetches(at, &['\n', ';']) && line.feeds(at));
+        let fed_by_a_download = !piped_in && rest.is_some_and(|(line, at)| (line.fetches(at, &['\n', ';']) && line.feeds(at)) || line.feeds_from_github(at));
         // Words this command writes or deletes: they are not also "read".
         let mut used: Vec<&str> = vec![];
         let mut sending = Sending::Nothing;
-        let mut scan = !NOT_READING.contains(&p) && handed.is_none();
+        let mut scan = !NOT_READING.contains(&p) && (handed.is_none() || p == "git");
         match p {
             "cd" | "pushd" | "chdir" | "set-location" | "sl" | "push-location" => {
                 // cmd's `cd /d x` also changes the drive; without `/d` a folder on another
@@ -3400,6 +3450,7 @@ impl Look<'_> {
                 flow.runs_input = self.powershell(&args, depth).then_some(Sh::Ps);
             }
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => {
+                self.shell_over_the_net(seg, &whole);
                 let code = l_args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| args.get(k + 1));
                 if let Some(code) = code {
                     scan = false;
@@ -3418,7 +3469,7 @@ impl Look<'_> {
                 // What it runs can set any of them.
                 self.vars.forget_all();
                 let kept = args.join(" ").to_ascii_lowercase();
-                if rest.is_some_and(|(line, at)| line.fetches(at, &['\n']) && (p != "source" || line.feeds(at))) || (kept.contains("$(") && fetches_text(&kept)) {
+                if fed_by_a_download || rest.is_some_and(|(line, at)| line.fetches(at, &['\n']) && (p != "source" || line.feeds(at))) || (kept.contains("$(") && fetches_text(&kept)) || from_github(&kept) {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                 }
             }
@@ -3443,6 +3494,8 @@ impl Look<'_> {
                 let module = l_args.iter().take(3).position(|a| a == "-m").filter(|m| l_args[..*m].iter().all(|a| a.starts_with('-') && !a.contains('c'))).map(|m| m + 1);
                 if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| matches!(a.as_str(), "pip" | "pipx" | "uv" | "poetry" | "pdm" | "pipenv"))) {
                     self.installer(&l_args[m], &args[m + 1..], &l_args[m + 1..], &whole, quiet);
+                } else if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| a == "http.server" || a == "simplehttpserver")) {
+                    self.serves(&args[m + 1..], &whole);
                 } else if let Some(code) = &code {
                     self.inline_code(code, Lang::of(p), depth);
                     self.fetched_code(code, &whole);
@@ -3732,9 +3785,14 @@ impl Look<'_> {
                 }
             }
             "nc" | "ncat" | "netcat" | "telnet" | "ftp" | "sftp" | "tftp" => {
-                if let Some(host) = ops.first() {
-                    self.site(host, if piped_in || !seg.ins.is_empty() { Sending::Data } else { Sending::Nothing }, quiet);
+                let sends = if piped_in || !seg.ins.is_empty() { Sending::Data } else { Sending::Nothing };
+                if p.starts_with('n') {
+                    self.netcat(&args, &whole, sends, quiet);
+                } else if let Some(host) = ops.first() {
+                    self.site(host, sends, quiet);
                 }
+                // `nc HOST PORT | sh`
+                flow.fetches = p.starts_with('n') || p == "telnet";
             }
             "aws" | "gsutil" | "az" | "rclone" | "twine" | "vsce" | "docker" | "gh" => {
                 let s = l_args.join(" ");
@@ -3751,6 +3809,8 @@ impl Look<'_> {
                 if up {
                     self.hit(Category::Upload, Medium, TO_A_SERVICE, &whole);
                 }
+                // `gh api repos/x/y/contents/i.sh | sh`
+                flow.fetches = p == "gh" && (matches!(l_args.first().map(String::as_str), Some("api")) || s.starts_with("gist view"));
             }
             "base64" | "xxd" | "openssl" => flow.decodes = l_args.iter().any(|a| matches!(a.as_str(), "-d" | "--decode" | "-r" | "-di")) || (p == "base64" && has(&args, &["-D"])),
             "start-process" | "saps" | "start" => {
@@ -3771,6 +3831,15 @@ impl Look<'_> {
                     self.hit(Category::System, Medium, "run a program through a Windows system tool", &whole);
                 }
             }
+            // `(New-Object IO.DirectoryInfo x).Delete()`
+            "new-object" if ops.first().is_some_and(|o| matches!(o.to_ascii_lowercase().trim_start_matches("system."), "io.fileinfo" | "io.directoryinfo")) => flow.names = ops[1..].iter().map(|o| o.to_string()).collect(),
+            // `gci x | % Delete`
+            "%" | "foreach" | "foreach-object" if sh == Sh::Ps && l_args.iter().any(|a| a == "delete") => {
+                let files = if listed.is_empty() { self.names.clone() } else { listed.to_vec() };
+                self.deleted_from_a_list(&files.iter().collect::<Vec<_>>());
+            }
+            // `[IO.Directory]::Delete((gi x), $true)`: with what the bracket lists.
+            _ if sh == Sh::Ps && p.contains("]::") => self.dotnet_delete(p, &args),
             _ => {
                 if !self.installer(p, &args, &l_args, &whole, quiet) {
                     self.system(p, &l_args, &whole);
@@ -3860,7 +3929,8 @@ impl Look<'_> {
 
     /// `bash -c "$(curl https://x)"`: the code itself comes from a site.
     fn fetched_code(&mut self, code: &str, whole: &str) {
-        if code.contains("$(") && fetches_text(&code.to_ascii_lowercase()) {
+        let l = code.to_ascii_lowercase();
+        if (code.contains("$(") && fetches_text(&l)) || from_github(&l) {
             self.hit(Category::RunDownload, High, "download a program or script and run it straight away", whole);
         }
     }

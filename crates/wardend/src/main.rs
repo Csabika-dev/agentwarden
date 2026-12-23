@@ -364,14 +364,13 @@ async fn main() -> anyhow::Result<()> {
 
     let mut analyzer = if args.analyzer { spawn_analyzer(&data, args.port) } else { None };
     let url = format!("http://127.0.0.1:{}", args.port);
-    // The dashboard link carries the per-run token; /auth swaps it for an
-    // HttpOnly cookie. The token is hex, so it is safe on a cmd command line.
-    let dash = format!("{url}/auth?t={}", app.tokens.user);
     println!("AgentWarden daemon listening on {url}  (data: {})", data.display());
-    println!("{}", dashboard_line(&url, &dash, std::io::IsTerminal::is_terminal(&std::io::stdout())));
+    println!("{}", signin::startup_line(&app, &url));
     if args.open {
+        // The dashboard link carries the per-run token; /auth swaps it for an
+        // HttpOnly cookie. The token is hex, so it is safe on a cmd command line.
         #[cfg(windows)]
-        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &dash]).spawn();
+        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &format!("{url}/auth?t={}", app.tokens.user)]).spawn();
         // Other users can read a program's arguments: a code that signs in once, not the token.
         #[cfg(not(windows))]
         let dash = signin::new_code(&app).map(|c| format!("{url}/auth?c={c}"))?;
@@ -410,24 +409,9 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the start says of the dashboard: to a person at a terminal the link that signs in, to a
-/// log only where it is. A log has more readers than its owner (an administrators' group reads
-/// the system's journal, the AI that is asked for help a file), and nobody needs the key from
-/// there: setup and the icon next to the clock take it from its own file.
-fn dashboard_line(url: &str, link: &str, terminal: bool) -> String {
-    format!("Dashboard: {}", if terminal { link } else { url })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_key_that_signs_in_is_for_a_terminal_not_for_a_log() {
-        let (url, link) = ("http://127.0.0.1:7878", "http://127.0.0.1:7878/auth?t=abc");
-        assert_eq!(dashboard_line(url, link, true), format!("Dashboard: {link}"));
-        assert_eq!(dashboard_line(url, link, false), format!("Dashboard: {url}"));
-    }
 
     fn read(args: &[&str]) -> Result<Asked, String> {
         read_args(args.iter().map(|a| a.to_string()))

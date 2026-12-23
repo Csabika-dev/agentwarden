@@ -97,8 +97,16 @@ be cleaned up, nothing is removed unless you add `--force`.
 - On macOS, only AgentWarden itself ends a sandbox's processes. If it crashes or is killed (setup does that when it
   does not stop within 15 seconds, and says so), an agent can go on running with nothing watching it. Restarting
   the Mac ends it. On Linux, the sandbox ends with AgentWarden.
-- The dashboard's address that setup prints signs you in, so do not pass it on. The log (`data/wardend.log`) has
-  the address without that part.
+- **After a log-in with `--autostart`** AgentWarden gets the program folders of the system, not those of your terminal. On a Mac
+  it does not find Node.js from Homebrew or nodejs.org then, on Linux not Node.js from a version manager such as nvm. The
+  built-in agent and the security test say so and do not start. Guard mode works, and so does a sandbox. Until the next log-in, `--stop`
+  and then `--open`, typed in your terminal, bring Node.js back.
+- On Linux, start at login does not work from a program folder (`--install-dir`) with a `$`, a quotation mark, an apostrophe or a
+  backslash in its path.
+- An AgentWarden that you opened by hand and that still runs when you log in again keeps running. When you stop it, the one of the
+  log-in takes its place within half a minute: stop that one too.
+- The dashboard's address signs you in until AgentWarden starts again. Setup prints it in your terminal. It is in no log, and not in
+  the system's journal, which other users may read.
 - Someone else on the computer who reads the process list in the moment before your browser uses its code could sign in
   first. Your browser then says that it is not signed in: stop AgentWarden and open it again.
 
@@ -113,4 +121,5 @@ be cleaned up, nothing is removed unless you add `--force`.
 They pass on GitHub's machines. That is not the same as somebody's own computer: nobody has tried
 `setup.sh` on one yet.
 
-Start at login itself is not tried by these tests; its files are tested in `crates/wardend/src/autostart.rs`.
+Start at login itself is not tried by these tests; its files are tested in `crates/wardend/src/autostart.rs`. It was tried once
+on GitHub's machines ([TESTING.md](../TESTING.md#what-ci-proves-and-what-not)).

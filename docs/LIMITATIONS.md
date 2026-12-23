@@ -53,6 +53,8 @@ most for your safety:
 
 - **AgentWarden does not start when you log in until you run `./setup.sh --autostart`.** On Windows the first setup turns that on.
   While it is not running, nothing your AI tools do is checked. After a crash it starts again by itself only with that switched on.
+  Started that way it does not find Node.js from Homebrew, nodejs.org or nvm, so the built-in agent and the security test do not
+  start; Guard mode does ([how to get them back](features/setup-unix.md#limits)).
 - Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
   place of the AI.
 - **A network disk that stopped answering can stop every check.** AgentWarden looks at a file before a tool changes it. On such a
