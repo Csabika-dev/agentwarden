@@ -80,7 +80,10 @@ export function maskScript(user) {
   const source = segment(user);
   return `(() => {
   const rx = new RegExp(${JSON.stringify(source)}, 'gi');
-  const fixText = t => { const v = t.nodeValue; const w = v.replace(rx, '$1you'); if (w !== v) t.nodeValue = w; };
+  // The page lets a long path break after each \\ (a <wbr>), which cuts it into pieces: the \\ before
+  // the name is then the end of the piece before.
+  const before = t => { let p = t.previousSibling; while (p && p.nodeName === 'WBR') p = p.previousSibling; return p && p.nodeType === 3 ? p.nodeValue.slice(-1) : ''; };
+  const fixText = t => { const v = t.nodeValue, b = before(t), w = (b + v).replace(rx, '$1you').slice(b.length); if (w !== v) t.nodeValue = w; };
   const fix = n => {
     if (n.nodeType === 3) return fixText(n);
     if (n.nodeType !== 1) return;
