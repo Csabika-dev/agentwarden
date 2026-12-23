@@ -255,6 +255,26 @@ fn a_script_block_made_from_a_download_asks() {
 }
 
 #[test]
+fn braces_in_quotes_are_only_text() {
+    use Category::Secrets;
+    all_ask(&[
+        ("Bash", "cat ~/{notes,.ssh/id_rsa}", Secrets),
+        ("Bash", "cat \"$HOME\"/{notes,.ssh/id_rsa}", Secrets),
+        ("Bash", "cat $HOME/{notes,.ssh/id_rsa}", Secrets),
+        ("Bash", "cat ${HOME}/{notes,.ssh/id_rsa}", Secrets),
+        ("Bash", "D=~/.ssh; cat $D/{x,id_rsa}", Secrets),
+        // The shell inside makes the list, not the one outside.
+        ("Bash", "bash -c 'cat ~/{notes,.ssh/id_rsa}'", Secrets),
+        ("Bash", "eval \"cat ~/{notes,.ssh/id_rsa}\"", Secrets),
+        ("Bash", "rg --hidden -g '{.env,.npmrc}' KEY", Secrets),
+    ]);
+    assert!(found("Bash", "rm -rf $HOME/{Documents,Desktop}", Category::Delete, Severity::High));
+    let words = |cmd: &str| command_words(cmd, Sh::Bash).remove(0).words;
+    assert_eq!(words(r#"curl -d '{"a":1,"b":2}' x"#), ["curl", "-d", r#"{"a":1,"b":2}"#, "x"]);
+    assert_eq!(words(r#"echo "{a,b}"{c,d} \{e,f\}"#), ["echo", "{a,b}c", "{a,b}d", "{e,f}"]);
+}
+
+#[test]
 fn what_no_undo_brings_back_asks_in_every_profile() {
     let asks = |sh: &str, cmd: &str, profile: &str| assess(&shell(sh, cmd), &cfg(profile), &ctx());
     for (sh, cmd) in [

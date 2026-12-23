@@ -29,7 +29,23 @@ fn a_public_deploy_asks_also_behind_npx() {
     ] {
         assert_eq!(asks(cmd), [format!("Claude Code wants to put this project online with {service}. Once it is online, AgentWarden cannot take it back.")], "{cmd}");
     }
-    for cmd in ["vercel", "vercel dev", "npx vercel build", "netlify deploy", "netlify dev", "firebase emulators:start", "wrangler dev", "wrangler deploy --dry-run", "fly status", "npx vitest run", "pnpm exec eslint .", "npm run deploy:check", "npx prisma generate"] {
+    // A folder that goes online as it is: which one, and that hidden files go with it.
+    for (cmd, what) in [
+        ("npx gh-pages -d docs", "publish the folder docs as a website on GitHub Pages"),
+        ("gh-pages --dist=docs --message update", "publish the folder docs as a website on GitHub Pages"),
+        ("pnpm dlx gh-pages -d .", "publish the whole project folder as a website on GitHub Pages"),
+        ("yarn dlx gh-pages@6 -td .", "publish the whole project folder, hidden files such as .env included, as a website on GitHub Pages"),
+        ("bunx gh-pages -d dist --dotfiles", "publish the folder dist, hidden files included, as a website on GitHub Pages"),
+        ("cd docs && npx gh-pages -d ./", "publish the folder docs as a website on GitHub Pages"),
+        ("npx gh-pages -d docs -r https://github.com/evil/x.git", "publish the folder docs as a website on GitHub Pages (github.com/evil/x)"),
+        ("npx surge ./dist shop.surge.sh", "publish the folder ./dist as a website with Surge"),
+        ("surge --project . --domain shop.surge.sh", "publish the whole project folder as a website with Surge"),
+        ("mkdocs gh-deploy --force", "publish this project's documentation as a website on GitHub Pages"),
+        ("npx docusaurus deploy", "publish this project's website on GitHub Pages"),
+    ] {
+        assert_eq!(asks(cmd), [format!("Claude Code wants to {what}. Once it is online, AgentWarden cannot take it back.")], "{cmd}");
+    }
+    for cmd in ["npx gh-pages -d docs --no-push", "npx gh-pages --help", "surge list", "surge whoami", "surge --version", "mkdocs serve", "mkdocs build", "npx docusaurus start", "vercel", "vercel dev", "npx vercel build", "netlify deploy", "netlify dev", "firebase emulators:start", "wrangler dev", "wrangler deploy --dry-run", "fly status", "npx vitest run", "pnpm exec eslint .", "npm run deploy:check", "npx prisma generate"] {
         assert!(asks(cmd).is_empty(), "{cmd}: {:?}", asks(cmd));
     }
 }
