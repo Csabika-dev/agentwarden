@@ -166,6 +166,11 @@ impl Vars {
         }
     }
 
+    /// Every value the line gives a variable, with its name in small letters.
+    pub fn given(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.by_name.iter().flat_map(|(name, v)| v.values.iter().map(move |x| (name.as_str(), x.as_str())))
+    }
+
     /// `NAME+=more`.
     pub fn append(&mut self, name: &str, more: &str) {
         let Some(key) = plain_name(name) else { return };

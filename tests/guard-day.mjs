@@ -157,12 +157,12 @@ class World {
       say: prompt => send('UserPromptSubmit', { prompt }),
       end: () => send('SessionEnd', { reason: 'exit' }),
       /** One action: what AgentWarden says before it, and `done()` for after it. */
-      act: async ({ tool, do: what, cwd }) => {
+      act: async ({ tool, do: what, cwd, prints = 'ok\n' }) => {
         const input = this.fill(typeof what === 'string' ? { command: what, description: 'x' } : what), at = cwd ? this.fill(cwd) : this.project, call = `toolu_${id}_${++calls}`;
         const said = (await send('PreToolUse', { tool_name: tool, tool_input: input, tool_use_id: call }, at)).hookSpecificOutput || {};
         return {
           input, answer: LETTER[said.permissionDecision || 'allow'], reason: said.permissionDecisionReason || '',
-          done: () => send('PostToolUse', { tool_name: tool, tool_input: input, tool_response: { stdout: 'ok\n', stderr: '', interrupted: false }, tool_use_id: call }, at),
+          done: () => send('PostToolUse', { tool_name: tool, tool_input: input, tool_response: { stdout: prints, stderr: '', interrupted: false }, tool_use_id: call }, at),
         };
       },
     };

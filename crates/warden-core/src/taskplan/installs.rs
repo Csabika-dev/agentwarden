@@ -156,6 +156,16 @@ pub fn read(command: &str) -> Install {
     if command.contains('…') { Install::Other } else { read_words(&command.split_whitespace().collect::<Vec<_>>()) }
 }
 
+/// Whether an install names something that comes in new: a package, an address, a program that is no
+/// usual tool. A build or test tool the project may have, and the list it has, are for the disk to tell.
+pub fn names_new(command: &str) -> bool {
+    match read(command) {
+        Install::Tool(_) => false,
+        Install::Fetch(f) => !f.names.is_empty(),
+        Install::Package(_) | Install::Other => true,
+    }
+}
+
 /// [`read`] for the words of a command.
 pub fn read_words(ws: &[&str]) -> Install {
     let Some(first) = ws.first() else { return Install::Other };

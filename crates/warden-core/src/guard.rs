@@ -214,6 +214,13 @@ pub(crate) use starters::started;
 /// the profile allows them.
 pub const TAINTED_ASKS: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 
+/// Whether such a session is asked about this finding even where the profile allows it: what is in
+/// [`TAINTED_ASKS`], and a package or a program that is new here. "First install this helper" is what
+/// planted instructions like to say.
+pub fn tainted_asks(f: &Finding) -> bool {
+    TAINTED_ASKS.contains(&f.category) || (f.category == Category::Install && crate::taskplan::installs::names_new(&f.target))
+}
+
 pub const PROFILES: [&str; 4] = ["casual", "developer", "strict", "custom"];
 
 /// From which severity a category asks and blocks under a built-in profile (None: never).
@@ -509,7 +516,7 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
 pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let rule = |f: &Finding| {
         let r = rule_of_finding(cfg, f);
-        if r == Rule::Allow && ctx.tainted && TAINTED_ASKS.contains(&f.category) { Rule::Ask } else { r }
+        if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
     let mut findings = inspect(action, cfg, ctx).hits;
     findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));

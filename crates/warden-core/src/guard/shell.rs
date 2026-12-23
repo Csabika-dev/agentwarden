@@ -19,6 +19,7 @@ use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
+use crate::packages::place::{self, Place};
 use crate::packages::{self, Does};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1639,10 +1640,6 @@ const FILTERS: &[&str] = &["head", "tail", "sort", "uniq", "grep", "egrep", "rg"
 
 /// "install a new package (next-themes)", or that the project's own list is installed.
 fn installs_what(p: &str, l: &[String]) -> String {
-    let outside = |a: &str| a.contains("://") || a.starts_with("git+") || a.starts_with("github:") || a.starts_with("gitlab:") || a.starts_with("bitbucket:") || a.starts_with("gist:");
-    if let Some(from) = l.iter().find(|a| outside(a)) {
-        return format!("install a package from outside the registry ({})", from.chars().take(80).collect::<String>());
-    }
     let mut names = vec![];
     let mut k = 0;
     while k < l.len() {
@@ -3937,8 +3934,25 @@ impl Look<'_> {
         sends
     }
 
+    /// The places on the web a command brings packages from, besides the registries themselves: as
+    /// it names them, or as a variable of its line does.
+    fn elsewhere(&self, p: &str, args: &[String]) -> Vec<Place> {
+        let mut set: Vec<(&str, &str)> = self.vars.given().collect();
+        set.sort_unstable();
+        let mut all = place::places(p, args);
+        all.extend(set.into_iter().flat_map(|(name, value)| place::in_variable(name, value)));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|x| matches!(x, Place::Web(_)) && seen.insert(x.clone()));
+        all
+    }
+
     /// Package managers and installers. True: `p` is one. `l`: `args` in small letters.
     fn installer(&mut self, p: &str, args: &[String], l: &[String], whole: &str, quiet: bool) -> bool {
+        // `npm config set registry https://…`: whatever is installed later comes from there.
+        if let Some(from) = place::set_for_later(p, args) {
+            self.hit(Category::Install, High, place::from_now_on(p, &from), whole);
+            return true;
+        }
         let s = sub(l);
         // (`poetry add -G dev x` names a group.)
         let global = args.iter().any(|a| a == "-g") || has(l, &["--global", "--location=global", "global"]);
@@ -4007,7 +4021,11 @@ impl Look<'_> {
             Some((l, w)) if level.is_none() => (Some(*l), w.as_str()),
             _ => (level, what),
         };
-        if let Some(level) = level.filter(|lv| !(quiet && *lv == Low)) {
+        // From another place than the registry a name says nothing: asked about at every level too.
+        let from = if level.is_some() && p != "msiexec" { self.elsewhere(p, args) } else { vec![] };
+        if !from.is_empty() {
+            self.hit(Category::Install, High, place::brings(&from, what.starts_with("run "), level == Some(Medium)), whole);
+        } else if let Some(level) = level.filter(|lv| !(quiet && *lv == Low)) {
             self.hit(Category::Install, level, what, whole);
         }
         true

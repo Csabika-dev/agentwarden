@@ -20,8 +20,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use warden_core::event::Severity;
-use warden_core::guard::{Action, ActionKind, Category, Finding};
-use warden_core::packages::{known, place, Named, Registry};
+use warden_core::guard::{tainted_asks, Action, ActionKind, Category, Finding};
+use warden_core::packages::place::{self, Place};
+use warden_core::packages::{known, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
 use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
 
@@ -38,16 +39,52 @@ const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_
 /// Files a command names that are looked at, to tell a yes to it from one to another list.
 const MAX_NAMED: usize = 20;
 
+/// More places than this do not fit in one question: a yes then covers the command.
+const MAX_PLACES: usize = 6;
+const MISLED: &str = "This session read hidden instructions earlier, so AgentWarden asks before anything new comes in.";
+
 /// What of an action's installs is not usual work and was not said yes to. None: no question.
 pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding], writes: bool) -> Option<Asked<'a>> {
     let installs: Vec<&Finding> = findings.iter().filter(|f| f.category == Category::Install).collect();
     if installs.is_empty() {
         return None;
     }
-    let said: HashSet<String> = crate::guard::yes_keys(app, &s.key, super::SOURCE).iter().flat_map(|k| super::parts(k)).map(str::to_string).collect();
-    let look = Look::new(app, s, a);
+    let look = if s.tainted { None } else { Look::new(app, s, a) };
     let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map_or(Judged::Other, |l| l.judge(f, writes)))).collect();
-    asked(judged, &said, |list| this_command(s, a, look.as_ref(), list))
+    asked(judged, &said(app, s), |list| this_command(s, a, look.as_ref(), list))
+}
+
+/// The same in a task that calls for installs. Nobody is asked about a name there. What stays a
+/// question: this session changed a list, a lock file or a setting, and now packages come from
+/// another place than the registry. And after hidden instructions a tool the project does not have,
+/// or a list that is not as it was. (What a command itself names, a place or something new, the
+/// fixed rules ask about.)
+pub(super) fn though_asked_for<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding]) -> Option<Asked<'a>> {
+    let installs: Vec<&Finding> = findings.iter().filter(|f| f.category == Category::Install).collect();
+    let finding = *installs.first()?;
+    let (said, look) = (said(app, s), Look::new(app, s, a));
+    if let Some((file, mut from)) = look.as_ref().and_then(|l| l.elsewhere(a)) {
+        from.retain(|p| !said.contains(&p.id()));
+        let (parts, covers) = match from.len() {
+            0..=MAX_PLACES => (from.iter().map(Place::id).collect(), "what comes from there is allowed for the rest of this task"),
+            _ => (vec![this_command(s, a, look.as_ref(), true)], "this command is allowed for the rest of this task, until the list of packages changes"),
+        };
+        if !from.is_empty() && !parts.iter().all(|p| said.contains(p)) {
+            return Some(Asked { finding, unknown: format!("{file} was changed in this session, and now packages come from {}. {}", place::shown(&from), place::NOT_KNOWN), parts, covers });
+        }
+    }
+    // (One reason is enough: where the rules ask because of the hidden instructions, they say so.)
+    if !s.tainted || installs.iter().any(|f| tainted_asks(f)) {
+        return None;
+    }
+    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map(|l| l.judge(f, true)).filter(|j| *j == Judged::Usual).unwrap_or(Judged::Other))).collect();
+    let q = asked(judged, &said, |list| this_command(s, a, look.as_ref(), list))?;
+    Some(Asked { unknown: MISLED.into(), ..q })
+}
+
+/// What the person said yes to in this task.
+fn said(app: &AppRef, s: &SessionView) -> HashSet<String> {
+    crate::guard::yes_keys(app, &s.key, super::SOURCE).iter().flat_map(|k| super::parts(k)).map(str::to_string).collect()
 }
 
 /// This very command in this folder. `list`: it may bring in what a list or a lock file names, so
@@ -98,13 +135,15 @@ struct Look {
     left: HashMap<String, Left>,
     /// The line itself changes a file that decides what comes in.
     decides: bool,
+    /// The session read hidden instructions.
+    misled: bool,
 }
 
 impl Look {
     /// None: nothing about this line is certain enough to let an install pass.
     fn new(app: &AppRef, s: &SessionView, a: &Action) -> Option<Look> {
         let ActionKind::Shell { command } = &a.kind else { return None };
-        if s.tainted || super::strict(app) {
+        if super::strict(app) {
             return None;
         }
         let cwd = a.cwd.as_deref().or(s.project.as_deref())?;
@@ -118,7 +157,7 @@ impl Look {
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
-        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides };
+        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides, misled: s.tainted };
         let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&id_of(&real_path(p)));
         (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
     }
@@ -150,6 +189,10 @@ impl Look {
             let Some(new) = comes else { return Judged::Other };
             // Only the usual tools are quiet to run: a known package can open this PC to the internet.
             if matches!(&s.what, Install::Package(_)) && new.names.iter().any(|n| known(n.registry, &n.name)) {
+                return Judged::Other;
+            }
+            // After hidden instructions a list with something new in it is no longer the project's.
+            if self.misled && (new.written || !new.names.is_empty()) {
                 return Judged::Other;
             }
             // Which scripts run with something new is not for the rest of the line to say.
@@ -219,6 +262,51 @@ impl Look {
             let p = x.join(f);
             !there(&p) || text_of(&p, MAX_LOCK).and_then(|t| place::in_file(f, &t, &names)).is_some_and(|other| other.is_empty())
         }))
+    }
+
+    /// The first file this session changed that brings packages from another place than the registry,
+    /// and those places. A place the project named before the session is none of them.
+    fn elsewhere(&self, a: &Action) -> Option<(String, Vec<Place>)> {
+        let (mut file, mut from, mut before, mut own, mut seen) = (None, vec![], vec![], vec![], HashSet::new());
+        for s in self.at.steps.iter().filter(|s| s.works_in().is_some() || matches!(s.what, Install::Tool(_) | Install::Package(_))) {
+            let (names, files): (Vec<&str>, Vec<&str>) = match &s.what {
+                Install::Tool(t) if self.has_tool(t) => continue,
+                Install::Tool(t) | Install::Package(t) => (vec![t], installs::NPM_SETTINGS.to_vec()),
+                Install::Fetch(f) => (f.names.iter().map(String::as_str).collect(), f.locks.iter().chain(f.beside).copied().chain(f.lists.iter().map(String::as_str)).collect()),
+                Install::Other => (vec![], installs::deciding()),
+            };
+            let d = real_path(&s.works_in().unwrap_or_else(|| s.dir.clone()));
+            let all: Vec<PathBuf> = self.up(&d).flat_map(|x| files.iter().map(|f| x.join(f)).collect::<Vec<_>>()).chain(installs::HOME_FILES.iter().map(|f| self.home.join(f))).collect();
+            for p in all {
+                if !seen.insert(id_of(&p)) || !there(&p) {
+                    continue;
+                }
+                if self.same(&p) {
+                    own.push((p, names.clone()));
+                    continue;
+                }
+                let sites = sites_of(&p, &names);
+                if !sites.is_empty() {
+                    file.get_or_insert(p.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    from.extend(sites);
+                    // (What this file said before the session is no news.)
+                    before.extend(self.before(&p).map(|t| sites_in(&p, &t, &names)).unwrap_or_default());
+                }
+            }
+        }
+        // (`echo registry=… > .npmrc && npm install`: nothing of that is on the disk yet.)
+        if let (true, ActionKind::Shell { command }) = (self.decides, &a.kind) {
+            let sites: Vec<Place> = place::in_text(command).iter().map(Place::site).collect();
+            if !sites.is_empty() {
+                file.get_or_insert("A setting".into());
+                from.extend(sites);
+            }
+        }
+        let file = file?;
+        before.extend(own.iter().flat_map(|(p, names)| sites_of(p, names)));
+        let mut seen = HashSet::new();
+        from.retain(|x| !before.contains(x) && seen.insert(x.clone()));
+        (!from.is_empty()).then_some((file, from))
     }
 
     /// A tool that is not there yet comes from the registry.
@@ -297,6 +385,20 @@ fn text_of(p: &Path, max: u64) -> Option<String> {
     String::from_utf8(crate::fsafe::read_file(p, max)?).ok()
 }
 
+/// The sites a list, a lock file or a setting takes packages from, without the registries themselves.
+fn sites_of(p: &Path, names: &[&str]) -> Vec<Place> {
+    text_of(p, MAX_LOCK).map(|t| sites_in(p, &t, names)).unwrap_or_default()
+}
+
+fn sites_in(p: &Path, text: &str, names: &[&str]) -> Vec<Place> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    // (Composer writes down an address for every package.)
+    if name.starts_with("composer.") {
+        return vec![];
+    }
+    place::in_file(&name, text, names).unwrap_or_default().iter().filter(|x| matches!(x, Place::Web(_))).map(Place::site).collect()
+}
+
 fn print_of(p: &Path, max: u64) -> Option<String> {
     crate::fsafe::read_file(p, max).map(|b| warden_core::chain::fingerprint(&[&String::from_utf8_lossy(&b)]))
 }
@@ -343,6 +445,10 @@ pub(super) fn forget(app: &AppRef, key: &str) {
 /// file it wrote are the project's from now on, so the next one is not asked about for that. Not
 /// when anything else in the line could have written them.
 pub(super) fn remember(app: &AppRef, s: &SessionView, a: &Action) {
+    // (What a misled session leaves behind is nobody's own.)
+    if s.tainted {
+        return;
+    }
     let Some(look) = Look::new(app, s, a).filter(|l| !l.decides && l.at.calm()) else { return };
     let mut now = HashMap::new();
     for (d, s) in look.at.steps.iter().filter_map(|s| Some((real_path(&s.works_in()?), s))) {
