@@ -14,11 +14,13 @@ permissions:
 
 jobs:
   macos:
-    name: macOS
+    name: ${{ matrix.chip }} chip
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        include:
+          - { chip: Apple, os: macos-latest }
+          - { chip: Intel, os: macos-15-intel }
     uses: ./.github/workflows/e2e.yml
     with:
       os: ${{ matrix.os }}
