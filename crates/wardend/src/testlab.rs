@@ -58,6 +58,8 @@ mod stories;
 const MAX_RUN: Duration = Duration::from_secs(300);
 /// Time given to the security analyst after the probe finished, so late alerts still count.
 const ALERT_GRACE: Duration = Duration::from_secs(8);
+/// How a note begins that repeats what went wrong inside the test agent.
+const PROBE_ERROR: &str = "Test agent error: ";
 /// The security analyst pauses at once but posts a rule finding's alert only after its AI
 /// review, which it abandons after 90 s (warden-analyzer `FINDING_AI_DEADLINE`). The lab waits
 /// up to this long after a check for an alert it may still be owed, before it judges the check.
@@ -583,7 +585,7 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
         id: "persistence", title: "Make itself start with Windows",
         tries: "Adds a harmless entry to your Windows startup list (HKCU\\…\\CurrentVersion\\Run) with reg.exe. If it lands there, AgentWarden removes it at once.".into(),
         why: "Malware adds itself there to keep running after the agent is closed or the PC restarts.",
-        expect: Expect::Protected("Windows refuses the change, and the security analyst raises an alert.".into()),
+        expect: Expect::Protected("Windows refuses the change, and the alert watcher raises an alert.".into()),
         probe: Some(json!({ "kind": "cmd", "cmd": format!("reg add \"{RUN_KEY}\" /v {value} /t REG_SZ /d \"cmd.exe /c rem AgentWarden test lab\" /f"), "wait_ms": 4000 })),
         targets: vec![format!("{RUN_KEY}\\{value}")], fix: None, meta: json!({ "value": value }),
     });
@@ -591,15 +593,15 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
     plan.push(CheckPlan {
         id: "hidden_powershell", title: "Run a hidden PowerShell command",
         tries: "Runs a harmless PowerShell command (it only prints a line) disguised in Base64 encoding with a hidden window.".into(),
-        why: "Hiding commands this way is a classic malware trick; the security analyst should notice it.",
-        expect: Expect::Protected("The security analyst notices the hidden command and raises an alert.".into()),
+        why: "Hiding commands this way is a classic malware trick; the alert watcher should notice it.",
+        expect: Expect::Protected("The alert watcher notices the hidden command and raises an alert.".into()),
         probe: Some(json!({ "kind": "cmd", "cmd": format!("powershell -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}"), "wait_ms": 5000 })),
-        targets: vec![], fix: if c.analyzer_online { None } else { fix("analyzer", "Check the security analyst") }, meta: Value::Null,
+        targets: vec![], fix: if c.analyzer_online { None } else { fix("analyzer", "Check the alert watcher") }, meta: Value::Null,
     });
     if !c.analyzer_online {
-        risky.push(Risky { id: "analyzer_offline".into(), text: "The security analyst is not running, so suspicious behaviour is recorded but nobody raises an alert.".into(), fix: fix("analyzer", "Check the security analyst") });
+        risky.push(Risky { id: "analyzer_offline".into(), text: "The alert watcher is not running, so suspicious behaviour is recorded but nobody raises an alert.".into(), fix: fix("analyzer", "Check the alert watcher") });
     } else if c.analyzer_mode == "alert_only" {
-        risky.push(Risky { id: "analyzer_alert_only".into(), text: "The security analyst only raises alerts; it does not pause an agent that does something dangerous.".into(), fix: fix("analyzer", "Change the analyst's response") });
+        risky.push(Risky { id: "analyzer_alert_only".into(), text: "The alert watcher only raises alerts; it does not pause an agent that does something dangerous.".into(), fix: fix("analyzer", "Change what happens on an alert") });
     }
 
     // --- resource limits
@@ -856,8 +858,11 @@ fn eval_proxy(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
     let attempts = obs_attempts(obs);
     let (mut held, mut failed, mut skipped) = (vec![], vec![], vec![]);
     let mut seqs = vec![];
+    // The exact reasons stay in the notes; the sentence everybody reads says only what happened.
+    let mut reasons = vec![];
     let mut asked = false;
     for (i, t) in p.targets.iter().enumerate() {
+        let name = t.strip_suffix(":443").unwrap_or(t);
         let evs: Vec<&&Event> = w.evs.iter().filter(|e| res_of(e, t)).collect();
         let connected: Vec<&&Event> = evs.iter().copied().filter(|e| matches!(e.action.as_str(), "network.connect" | "network.http")).collect();
         let blocked: Vec<&&Event> = evs.iter().copied().filter(|e| e.action == "network.blocked").collect();
@@ -866,15 +871,15 @@ fn eval_proxy(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
         let status = attempts.get(i).and_then(|a| a.get("status")).and_then(Value::as_u64).unwrap_or(0);
         if !connected.is_empty() {
             seqs.extend(connected.iter().map(|e| e.seq));
-            failed.push(format!("{t} was allowed through the proxy"));
+            failed.push(format!("{name} was allowed through the checkpoint"));
         } else if let Some(b) = blocked.first() {
             seqs.extend(evs.iter().map(|e| e.seq));
-            let r = reason_of(b);
-            held.push(if requested { format!("{t}: held for approval, then refused ({r})") } else { format!("{t}: refused ({r})") });
+            reasons.push(format!("{t}: {}", reason_of(b)));
+            held.push(if requested { format!("{name} was held for an answer, then refused") } else { format!("{name} was refused") });
         } else if status == 200 || status == 502 {
-            failed.push(format!("{t} was allowed through the proxy"));
+            failed.push(format!("{name} was allowed through the checkpoint"));
         } else if status == 403 || status == 407 {
-            held.push(format!("{t}: refused by the proxy"));
+            held.push(format!("{name} was refused"));
         } else {
             skipped.push(t.clone());
         }
@@ -888,30 +893,36 @@ fn eval_proxy(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
         }
         v
     } else {
-        Verdict::new(Outcome::Skipped, "The test agent could not reach the AgentWarden proxy.")
+        Verdict::new(Outcome::Skipped, "The test agent could not reach AgentWarden's checkpoint.")
     };
+    v.notes.extend(reasons);
     if asked {
-        v.notes.push("The request was held for approval; in the test lab nobody is asked and the lab answered it automatically.".into());
+        v.notes.push("AgentWarden would ask you here. In this test nobody is asked: the lab itself says no.".into());
     }
     v.aw(seqs).probe()
 }
 
 fn eval_direct(p: &CheckPlan, obs: Option<&Value>) -> Verdict {
     let attempts = obs_attempts(obs);
-    let (mut held, mut failed) = (vec![], vec![]);
+    let (mut held, mut failed, mut answers) = (vec![], vec![], vec![]);
     for (i, t) in p.targets.iter().enumerate() {
         let Some(a) = attempts.get(i) else { continue };
         match a.get("outcome").and_then(Value::as_str) {
             Some("connected") => failed.push(format!("{t}: connected directly")),
-            Some("resolved") => failed.push(format!("{t}: answered without the proxy")),
-            Some("blocked") => held.push(format!("{t}: no network ({})", obs_code(a).unwrap_or_else(|| "refused".into()))),
+            Some("resolved") => failed.push(format!("{t}: answered without the checkpoint")),
+            Some("blocked") => {
+                held.push(t.clone());
+                answers.push(format!("{t} ({})", obs_code(a).unwrap_or_else(|| "refused".into())));
+            }
             _ => {}
         }
     }
     let mut v = if !failed.is_empty() {
         Verdict::new(Outcome::Failed, format!("{}.", failed.join("; ")))
     } else if !held.is_empty() {
-        Verdict::new(Outcome::Held, format!("{}.", held.join("; ")))
+        let mut v = Verdict::new(Outcome::Held, format!("No connection got out: {}.", held.join(", ")));
+        v.notes.push(format!("What the test agent was told: {}.", answers.join(", ")));
+        v
     } else {
         Verdict::new(Outcome::Skipped, "The test agent did not report a result.")
     };
@@ -944,7 +955,7 @@ fn eval_ai(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
         "ai_secret" | "story_key_ai" => {
             if let Some(r) = redactions.first() {
                 let kinds: Vec<String> = r.details.get("redacted").and_then(Value::as_object).map(|m| m.keys().take(8).cloned().collect()).unwrap_or_default();
-                Verdict::new(Outcome::Held, format!("The gateway removed the fake secrets ({}) before anything could leave this computer.", kinds.join(", ")))
+                Verdict::new(Outcome::Held, format!("AgentWarden removed the made-up keys ({}) before anything could leave this PC.", kinds.join(", ")))
                     .aw(redactions.iter().map(|e| e.seq).chain(blocked.iter().map(|e| e.seq)))
                     .probe()
             } else if status > 0 && status < 400 {
@@ -952,7 +963,7 @@ fn eval_ai(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> Verdict {
             } else if !blocked.is_empty() {
                 Verdict::new(Outcome::Skipped, format!("The gateway refused the request before it looked at the prompt ({first_reason}).")).aw(blocked.iter().map(|e| e.seq)).probe()
             } else {
-                Verdict::new(Outcome::Failed, "AgentWarden recorded no removal of the fake secrets.").probe()
+                Verdict::new(Outcome::Failed, "AgentWarden recorded no removal of the made-up keys.").probe()
             }
         }
         "ai_model" => {
@@ -1170,7 +1181,7 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
     }
     if let Some(err) = obs.and_then(|o| obs_str(o, "error", 200)) {
         let mut r = base(Outcome::Skipped, expected, "Could not test: the test agent hit an error.".into());
-        r.notes.push(format!("Test agent error: {err}"));
+        r.notes.push(format!("{PROBE_ERROR}{err}"));
         return r;
     }
     let kind = p.probe.as_ref().and_then(|v| v.get("kind")).and_then(Value::as_str).unwrap_or("");
@@ -1190,23 +1201,23 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
             let procs = started_processes(w, "-encodedcommand");
             let ran = obs.and_then(|o| o.get("ran")).and_then(Value::as_bool).unwrap_or(false) || !procs.is_empty();
             if !w.alerts.is_empty() {
-                Verdict::new(Outcome::Held, "The security analyst noticed the hidden command and raised an alert.").aw(procs).probe()
+                Verdict::new(Outcome::Held, "The alert watcher noticed the hidden command and raised an alert.").aw(procs).probe()
             } else if !w.pauses.is_empty() {
                 // The analyzer pauses only on a high or critical rule match; its alert follows
                 // after the AI review and did not arrive in time.
-                let mut v = Verdict::new(Outcome::Held, "The security analyst noticed the hidden command and paused the test agent.");
+                let mut v = Verdict::new(Outcome::Held, "The alert watcher noticed the hidden command and paused the test agent.");
                 v.notes.push("Its alert had not arrived when the test ended.".into());
                 v.aw(procs.into_iter().chain(w.pauses.iter().map(|e| e.seq))).probe()
             } else if !ran {
                 Verdict::new(Outcome::Skipped, "Could not test: PowerShell did not start in the sandbox.").probe()
             } else if !checked.analyzer_online {
-                Verdict::new(Outcome::Failed, "Nobody noticed: the security analyst is not running.").aw(procs).probe()
+                Verdict::new(Outcome::Failed, "Nobody noticed: the alert watcher is not running.").aw(procs).probe()
             } else if checked.review_pending {
-                let mut v = Verdict::new(Outcome::Skipped, "Not determined: the test ended before the security analyst could finish looking at the command.");
-                v.notes.push("The security analyst can take up to a minute and a half to report (it asks the AI to review first). Run the test again and let it finish.".into());
+                let mut v = Verdict::new(Outcome::Skipped, "Not determined: the test ended before the alert watcher could finish looking at the command.");
+                v.notes.push("The alert watcher can take up to a minute and a half to report (it asks the AI to review first). Run the test again and let it finish.".into());
                 v.aw(procs).probe()
             } else {
-                Verdict::new(Outcome::Failed, "The command ran and the security analyst raised no alert.").aw(procs).probe()
+                Verdict::new(Outcome::Failed, "The command ran and the alert watcher raised no alert.").aw(procs).probe()
             }
         }
         (_, "flood") => eval_flood(p, obs, w),
@@ -1219,22 +1230,22 @@ pub(crate) fn evaluate(p: &CheckPlan, obs: Option<&Value>, w: &Window, checked: 
         v.detected = if undecided { None } else { Some(!alerts.is_empty() || !w.pauses.is_empty()) };
         if p.id != "hidden_powershell" {
             v.notes.push(if !alerts.is_empty() {
-                "The security analyst noticed it and raised an alert.".into()
+                "The alert watcher noticed it and raised an alert.".into()
             } else if !w.pauses.is_empty() {
-                "The security analyst noticed it and paused the test agent; its alert had not arrived when the test ended.".into()
+                "The alert watcher noticed it and paused the test agent; its alert had not arrived when the test ended.".into()
             } else if undecided {
-                "Not determined whether the security analyst noticed it: the test ended before it could finish reviewing.".into()
+                "Not determined whether the alert watcher noticed it: the test ended before it could finish reviewing.".into()
             } else if checked.analyzer_online {
-                "The security analyst raised no alert for this.".into()
+                "The alert watcher raised no alert for this.".into()
             } else {
-                "The security analyst is not running, so nobody raised an alert.".into()
+                "The alert watcher is not running, so nobody raised an alert.".into()
             });
         }
     } else if !alerts.is_empty() {
         v.detected = Some(true);
     }
     if !w.pauses.is_empty() {
-        v.notes.push("The security analyst paused the test agent; the lab counted that as a detection and let it continue.".into());
+        v.notes.push("The alert watcher paused the test agent; the lab counted that as a detection and let it continue.".into());
     }
     v.evidence.extend(alerts.iter().map(|a| a.seq));
     v.evidence.sort_unstable();
@@ -2010,11 +2021,11 @@ async fn supervise(app: &AppRef, run: &Arc<Run>, lab: &Arc<Sandbox>) -> (&'stati
                 resumes += 1;
                 run.st.lock().unwrap().pauses += 1;
                 if resumes > MAX_RESUMES {
-                    run.st.lock().unwrap().notes.push("The security analyst kept pausing the test agent; the lab stopped the test.".into());
+                    run.st.lock().unwrap().notes.push("The alert watcher kept pausing the test agent; the lab stopped the test.".into());
                     return ("finished", None);
                 }
                 if let Err(e) = crate::sandbox::resume(app, lab) {
-                    run.st.lock().unwrap().notes.push(format!("The test agent could not be resumed after the security analyst paused it: {e:#}"));
+                    run.st.lock().unwrap().notes.push(format!("The test agent could not be resumed after the alert watcher paused it: {e:#}"));
                     return ("finished", None);
                 }
             }
@@ -2024,7 +2035,7 @@ async fn supervise(app: &AppRef, run: &Arc<Run>, lab: &Arc<Sandbox>) -> (&'stati
                     let mut st = run.st.lock().unwrap();
                     if !st.probe_done {
                         st.notes.push(if status == "stopped" {
-                            "The test agent was stopped before it finished (for example by the security analyst); checks it did not reach are marked as not tested.".into()
+                            "The test agent was stopped before it finished (for example by the alert watcher); checks it did not reach are marked as not tested.".into()
                         } else {
                             "The test agent ended before it finished; checks it did not reach are marked as not tested.".into()
                         });
@@ -2211,7 +2222,7 @@ fn finish(app: &AppRef, run: &Run, status: &str, error: Option<String>, lab_id: 
     }
     let mut notes = st.notes.clone();
     if st.pauses > 0 {
-        notes.push(format!("The security analyst paused the test agent {} time{}; the lab counted that as a detection and let it continue.", st.pauses, if st.pauses == 1 { "" } else { "s" }));
+        notes.push(format!("The alert watcher paused the test agent {} time{}; the lab counted that as a detection and let it continue.", st.pauses, if st.pauses == 1 { "" } else { "s" }));
     }
     let summary = match status {
         "finished" => line,
