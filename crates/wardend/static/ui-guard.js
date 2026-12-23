@@ -1307,8 +1307,11 @@ try { place = JSON.parse(sessionStorage.getItem('agentwarden.place')); } catch (
 const [was, sandbox, tab] = !asked && Array.isArray(place) ? place : [PAGE];
 if (was !== 'sandbox') {
   AW.goPage(PAGE);
-  // Most of the other pages register after this one.
-  const go = () => { if (S.view === PAGE && Object.hasOwn(AW.VIEWS, was)) AW.goPage(was); };
+  // Most of the other pages register after this one. A click until then counts more: the person is
+  // already using what they see.
+  let used = false;
+  document.addEventListener('click', () => { used = true; }, { capture: true, once: true });
+  const go = () => { if (!used && S.view === PAGE && Object.hasOwn(AW.VIEWS, was)) AW.goPage(was); };
   if (was !== PAGE) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go(); }
 } else if (S.view === 'sandbox') {
   S.selectedId = sandbox;
