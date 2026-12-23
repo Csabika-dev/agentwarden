@@ -286,8 +286,10 @@ const open = port => new Promise(done => {
 // ---- which ones
 const only = words('only'), skip = words('skip');
 const has = (t, w) => t.name.includes(w) || (w === 'claude' && t.claude);
-const chosen = TESTS.filter(t => (!only.length || only.some(w => has(t, w))) && !skip.some(w => has(t, w)));
-if (LIST) { for (const t of chosen) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : t.real ? `  (needs ${t.real})` : ''}${t.windows ? '  (Windows only)' : t.macos ? '  (macOS only)' : ''}`); process.exit(0); }
+// A test left out with --skip keeps its row in the table: nobody shall believe that it ran.
+const leftOut = t => skip.some(w => has(t, w));
+const chosen = TESTS.filter(t => !only.length || only.some(w => has(t, w)));
+if (LIST) { for (const t of chosen.filter(t => !leftOut(t))) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : t.real ? `  (needs ${t.real})` : ''}${t.windows ? '  (Windows only)' : t.macos ? '  (macOS only)' : ''}`); process.exit(0); }
 if (!fs.existsSync(path.join(binArg, exe('wardend')))) { console.error(`not found: ${path.join(binArg, exe('wardend'))}`); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
@@ -297,7 +299,7 @@ const results = new Map(), running = new Set();
 const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((log.match(/(\d+) (?:checks )?passed/) || [])[1] || 0);
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
-const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
+const why = t => (leftOut(t) ? 'left out with --skip' : t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
   : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
     : t.real && !process.env[t.real] ? `${t.real} does not say where the program is`
       : t.debug && !debugBuild() ? 'needs a debug build of warden-guard' : t.release && debugBuild() ? 'needs a release build'
