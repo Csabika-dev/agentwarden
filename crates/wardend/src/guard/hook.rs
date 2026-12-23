@@ -177,8 +177,9 @@ async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cw
 }
 
 /// One hook call. Something in AgentWarden that fails on the way must not leave the hook
-/// without an answer and the light green: the call gets "no opinion" (AgentWarden's own
-/// trouble never stops the person's tool), and the light says that checking failed.
+/// waiting and the light green: the light says that checking failed, and the call gets an
+/// answer that says nothing. The hook program then decides as it does when no answer comes
+/// (a delete or a risky step is asked about, everything else goes on).
 pub async fn handle_safely(app: &AppRef, body: Value) -> Value {
     caught(app, {
         let app = app.clone();
@@ -190,7 +191,7 @@ pub async fn handle_safely(app: &AppRef, body: Value) -> Value {
 async fn caught(app: &AppRef, work: impl std::future::Future<Output = Value> + Send + 'static) -> Value {
     tokio::spawn(work).await.unwrap_or_else(|_| {
         super::failed(app, "hook");
-        nothing()
+        json!({ "failed": true })
     })
 }
 
@@ -1012,8 +1013,9 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
 }
 
 /// What the hook program did while it had no answer from the daemon, kept in
-/// `<data>/guard/offline.jsonl`: what it blocked (`when_off`: "block_risky"), and a line
-/// for each action that went ahead unchecked. Recorded now, then removed.
+/// `<data>/guard/offline.jsonl`: what it refused (`when_off`: "block_risky", or a step the
+/// tool would not have asked about), and a line for each action that went ahead unchecked or
+/// that the person was asked about in the tool. Recorded now, then removed.
 /// Any program of the user can write that file, so it is only ever shown, shortened.
 pub fn take_in_offline_log(app: &AppRef) {
     let dir = app.data.join("guard");
@@ -1023,13 +1025,14 @@ pub fn take_in_offline_log(app: &AppRef) {
     let Ok(text) = std::fs::read_to_string(&taken) else { return };
     let _ = std::fs::remove_file(&taken);
     let g = of(app);
-    let (mut blocked, mut off, mut no_answer, mut too_big) = (0u64, 0u64, 0u64, 0u64);
+    let (mut blocked, mut off, mut no_answer, mut asked, mut too_big) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let field = |k: &str, n: usize| clip(v.get(k).and_then(Value::as_str).unwrap_or_default(), n);
         let Some(tool) = name(&v, "tool_id", 40) else { continue };
         match v.get("unchecked").and_then(Value::as_str) {
             Some("no_answer") => no_answer += 1,
+            Some("asked") => asked += 1,
             Some("too_big") => too_big += 1,
             Some(_) => off += 1,
             None => {
@@ -1037,8 +1040,10 @@ pub fn take_in_offline_log(app: &AppRef) {
                 if blocked > MAX_OFFLINE_SHOWN {
                     continue;
                 }
+                // Switched off, or there but too late: not the same thing to a person who looks.
+                let by = if v.get("late").and_then(Value::as_bool) == Some(true) { "late" } else { "off" };
                 let ev = app.record(Draft::new("guard", "guard.check", "daemon").resource(field("target", 300)).result("blocked").severity(Severity::Medium).details(json!({
-                    "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": "off",
+                    "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": by,
                     "findings": [{ "what": field("what", 200), "target": field("finding_target", 200) }], "at": field("ts", 40),
                 })));
                 // It counts, and turns the light red, like a block made while running.
@@ -1047,8 +1052,8 @@ pub fn take_in_offline_log(app: &AppRef) {
         }
     }
     let more_blocked = blocked.saturating_sub(MAX_OFFLINE_SHOWN);
-    if off + no_answer + too_big + more_blocked > 0 {
-        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "too_big": too_big, "more_blocked": more_blocked })));
+    if off + no_answer + asked + too_big + more_blocked > 0 {
+        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "asked": asked, "too_big": too_big, "more_blocked": more_blocked })));
     }
     if off + no_answer + too_big > 0 {
         g.warn("missed");

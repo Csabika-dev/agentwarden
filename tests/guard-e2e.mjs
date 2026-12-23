@@ -22,8 +22,10 @@
 //   4. an edit is backed up and "restore" puts the file back;
 //   5. with the daemon stopped the hook does what `when_off` says and Claude Code still works,
 //      and the daemon says afterwards how many actions went unchecked;
-//   6. a daemon that goes quiet: an action it was asking about is refused, one it never
-//      answered goes ahead (or is blocked, as `when_off` says) and leaves a line;
+//   6. a daemon that goes quiet: an action it was asking about is refused; one it never
+//      answered goes ahead when it is harmless (and leaves a line), and is asked about in
+//      Claude Code when it deletes files or is risky; a daemon killed while it saves a folder
+//      does not let the delete run; a new session is told when the daemon is off;
 //   7. how long the hook program itself takes per call (median and 95th percentile over
 //      200 calls, with every adviser registered);
 //   8-15. the other parts through the real hook: security memory, the network view, a yes
@@ -1083,12 +1085,42 @@ async function quiet() {
   check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });
   check(lines().length === 1 && lines()[0].unchecked === 'no_answer' && lines()[0].tool_id === 'claude-code', 'and a line says that this action was not checked', lines());
 
+  // Not the same as "switched off": a delete and a risky read are the person's to decide.
+  const asked = async input => {
+    const a = await hookOnce(server.port, dir, input);
+    try { return JSON.parse(a.out).hookSpecificOutput; } catch { return { permissionDecision: 'nothing', permissionDecisionReason: a.out + a.err }; }
+  };
+  said = await asked(pre('Bash', { command: 'rm hello.txt' }));
+  check(said.permissionDecision === 'ask' && /did not answer in time, so it could not check this or save the files first\. Claude Code wants to delete .*hello\.txt\. Allow it only if you are sure\.$/.test(said.permissionDecisionReason), 'a delete it never answered about is asked about in Claude Code', said);
+  said = await asked(pre('Read', { file_path: fakeKey }));
+  check(said.permissionDecision === 'ask' && /could not check this first\. Claude Code wants to read your SSH keys/.test(said.permissionDecisionReason), 'and so is reading a key', said);
+  check(lines().filter(l => l.unchecked === 'asked').length === 2, 'two lines say that the person was asked', lines());
+
   // The same with "block what is risky": refused, and said as it is.
   fs.writeFileSync(path.join(dir, 'guard.json'), JSON.stringify({ profile: 'strict', when_off: 'block_risky' }));
   r = await hookOnce(server.port, dir, pre('Read', { file_path: fakeKey }));
   server.close();
   said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
   check(said && said.permissionDecision === 'deny' && /AgentWarden did not answer in time/.test(said.permissionDecisionReason) && /read your SSH keys/.test(said.permissionDecisionReason), 'when_off "block_risky": the risky read is refused, and the model is told AgentWarden did not answer', r);
+
+  // The real daemon, killed while it saves a folder first: the delete must not run.
+  const photos = path.join(project, 'old-photos');
+  fs.mkdirSync(photos);
+  for (let i = 0; i < 600; i++) fs.writeFileSync(path.join(photos, `photo-${i}.jpg`), Buffer.alloc(100 * 1024, i % 251));
+  const saved = () => fs.readdirSync(path.join(data, 'guard', 'sessions')).reduce((n, s) => { try { return n + fs.readdirSync(path.join(data, 'guard', 'sessions', s, 'backup')).filter(f => fs.statSync(path.join(data, 'guard', 'sessions', s, 'backup', f)).size === 100 * 1024).length; } catch { return n; } }, 0);
+  const waiting = hookOnce(PORT, data, { ...pre('Bash', { command: 'rm -rf old-photos' }), session_id: 'killed' });
+  await until(async () => saved() > 0);
+  await stopDaemon();
+  r = await waiting;
+  said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
+  check(saved() > 0 && saved() < 600 && said && ['ask', 'deny'].includes(said.permissionDecision), `killed with ${saved()} of 600 files saved: the delete does not go ahead by itself`, r);
+
+  // Off at the start of a session: the person is told, and nothing is held up.
+  t = Date.now();
+  r = await hookOnce(PORT, data, { session_id: 'unprotected', cwd: project, hook_event_name: 'SessionStart', source: 'startup' }, 'SessionStart');
+  check(r.code === 0 && r.err === '' && r.out === '{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden."}' && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
+  await startDaemon();
+  await api('POST', '/api/guard/seen', {});
 }
 
 async function timing() {

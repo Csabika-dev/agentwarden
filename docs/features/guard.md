@@ -72,9 +72,13 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    changed again after the tool's change is left alone unless you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose "block risky actions" instead (see limits).
-   The same choice applies when AgentWarden runs but does not answer a tool
-   within five seconds. When it is back, it tells you how many actions went
-   ahead unchecked.
+   Claude Code tells you so at the start of a session. When AgentWarden is back,
+   it tells you how many actions went ahead unchecked.
+7. **When AgentWarden runs but does not answer** a tool within five seconds, or
+   stops while it works on the answer, that is not the same as switched off:
+   Claude Code asks you about every delete (nothing was saved first) and
+   everything the rules would ask about. Harmless steps go on, and are counted
+   as not checked.
 
 The light: **red** when something was blocked or hidden instructions were found
 in the last 15 minutes and you have not looked yet; **yellow** when a question
@@ -123,9 +127,13 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   exits with 0, which every tool reads as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
-  answer never came back; nobody said yes to that action. Every action that
-  goes ahead without an answer leaves a line in `guard\offline.jsonl`, which the
-  daemon takes in and reports (`guard.missed`). It is a console program on
+  answer never came back; nobody said yes to that action. When the daemon took
+  the call but gave no usable answer, the program runs the same rules itself and
+  has Claude Code ask you about a delete or a risky step (in a mode where Claude
+  Code does not ask, it refuses). Every action that goes ahead without an answer
+  leaves a line in `guard\offline.jsonl`, which the
+  daemon takes in and reports (`guard.missed`). At the start of a Claude Code
+  session it prints one message when the daemon is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows. Its test variables
   (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
@@ -166,7 +174,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **A part that fails** (an adviser, security memory, the local AI's
   expectation, or Guard core itself panicking) is recorded once
   (`guard.config` problem `failed`) and turns Guard mode's light yellow until
-  AgentWarden restarts; the tool goes on with what the fixed rules said.
+  AgentWarden restarts; the tool goes on with what the fixed rules said. When
+  Guard core itself failed, the hook program applies those rules as it does when
+  no answer comes.
 - **The other parts' opinions** (`crate::advise`). The first message of a
   session tells every adviser (security memory, the supply chain check, what is
   normal in the project, the network view, lockdown, the second opinion) before
@@ -203,7 +213,7 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **Records** (`decided_by`): `rule`, `you` (the person, in AgentWarden or with a
   `yes` in the tool, which carries `asked` = the question's record), `tool`
   (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
-  `paused`, `off`, `copy_slow` (the copy took longer than the tool waits). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy took longer than the tool waits). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion) and `lab` when true.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
@@ -219,7 +229,8 @@ with the service), `GET`/`PUT
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
 `guard.config` (also for a problem with the settings or the hook program),
 `guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
-went ahead unchecked).
+went ahead unchecked, by reason, and `asked`: those the hook program had the
+tool ask about because no answer came in time).
 
 ## Testing
 
@@ -235,7 +246,8 @@ went ahead unchecked).
   put back; with the daemon stopped the hook does what "when off" says and the
   daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
   stand-in that stops answering) gets a refusal for the action it was asking
-  about; and it measures the hook program's own time (200 calls). It then shows
+  about, and a question in Claude Code for a delete it never answered about; a
+  daemon killed while it saves a folder does not let the delete run; and it measures the hook program's own time (200 calls). It then shows
   the other parts through the real hook: security memory's warning about the
   project, a private address, a question AgentWarden asks itself (in bypass
   mode, answered on the dashboard) that is not asked again after a yes, a
@@ -279,9 +291,10 @@ went ahead unchecked).
   one, the rest as a number), together with how many actions went unchecked.
   If the settings file cannot be read while the daemon is off, the hook
   program allows.
-- **A busy PC.** If AgentWarden does not answer a tool within five seconds, the
-  action is treated as if AgentWarden were not running. It is counted and shown,
-  but it was not checked.
+- **A busy PC.** If AgentWarden does not answer a tool within five seconds, a
+  harmless step goes ahead unchecked; it is counted and shown. A delete or a
+  risky step is asked about in Claude Code; other tools are allowed, because the
+  hook program knows only Claude Code's format.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts
