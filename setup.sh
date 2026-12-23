@@ -342,7 +342,9 @@ start_daemon() {
 
 did_not_start() {
   warn "AgentWarden did not start. The end of its log ($DATA/wardend.log):"
-  tail -n 15 "$DATA/wardend.log" 2>/dev/null | sed 's/^/  /' >&2
+  # Where RUST_BACKTRACE is set, as many Rust developers have it, a long list of functions follows
+  # the reason. It stays in the log.
+  sed '/^Stack backtrace:/,$d' "$DATA/wardend.log" 2>/dev/null | tail -n 15 | sed 's/^/  /' >&2
 }
 
 show_dashboard() {
