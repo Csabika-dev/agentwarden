@@ -18,7 +18,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, answer, arguments, compact, file, folder, kind_of, listing, object, reason, refused, search, text};
+use super::payload::{action, answer, arguments, compact, deny, file, folder, kind_of, listing, object, reason, refused, search, text};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -173,7 +173,7 @@ impl Dialect for AntigravityDialect {
 
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
-            "PreToolUse" if refused(outcome) => answer(json!({ "decision": "deny", "reason": reason(outcome) })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             "PreToolUse" => answer(json!({ "decision": "allow" })),
             "PostToolUse" if refused(outcome) => answer(json!({ "overwriteResult": format!("[Output withheld by AgentWarden: {}]", reason(outcome)) })),
             "PostToolUse" => match &outcome.warning {

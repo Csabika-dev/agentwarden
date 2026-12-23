@@ -68,8 +68,12 @@ fn run(program: &Path, event: &str, message: &Value) -> Output {
 }
 
 fn run_with(program: &Path, event: &str, message: &[u8]) -> Output {
+    run_for("claude-code", program, event, message)
+}
+
+fn run_for(tool: &str, program: &Path, event: &str, message: &[u8]) -> Output {
     let mut c = Command::new(program);
-    c.args(["hook", "claude-code"]).args(event.split(' ')).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(["hook", tool]).args(event.split(' ')).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A test build listens to these in place of the small file.
     for v in ["WARDEN_GUARD_DATA", "WARDEN_GUARD_PORT", "WARDEN_HOME", "WARDEN_GUARD_TIMING"] {
         c.env_remove(v);
@@ -156,6 +160,47 @@ fn what_no_reader_takes_is_mended_on_the_way() {
     let said = run_with(&place.program, "PreToolUse", &long).stdout;
     let said: Value = serde_json::from_slice(&said).unwrap();
     assert!(said["hookSpecificOutput"]["permissionDecision"] == "deny" && said["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("larger than AgentWarden reads"), "{said}");
+}
+
+/// Every "no" that this program says by itself is the one its tool takes (docs/tool-facts): a
+/// JSON answer and exit code 0. Antigravity goes on after exit code 2, and so do Codex and Grok
+/// when Windows PowerShell, which starts it for them, makes a 1 of it. Cursor reads JSON only.
+#[test]
+fn every_tool_is_told_no_in_its_own_form() {
+    let snake = |name: &str| json!({ "session_id": "s", "cwd": std::env::temp_dir(), "tool_name": name, "tool_input": { "command": "git status" } });
+    let nested = ("/hookSpecificOutput/permissionDecision", "/hookSpecificOutput/permissionDecisionReason");
+    let tools = [
+        ("claude-code", "PreToolUse", snake("Bash"), nested),
+        ("codex", "PreToolUse", snake("Bash"), nested),
+        ("gemini", "BeforeTool", snake("run_shell_command"), ("/decision", "/reason")),
+        ("copilot", "preToolUse", json!({ "sessionId": "s", "toolName": "powershell", "toolArgs": "{\"command\":\"git status\"}" }), ("/permissionDecision", "/permissionDecisionReason")),
+        ("copilot", "preToolUse", snake("run_in_terminal"), nested),
+        ("cursor", "preToolUse", snake("Shell"), ("/permission", "/agent_message")),
+        ("antigravity", "PreToolUse", json!({ "conversationId": "s", "toolCall": { "name": "run_command", "args": { "CommandLine": "git status" } } }), ("/decision", "/reason")),
+        ("grok", "PreToolUse", json!({ "sessionId": "s", "toolName": "run_terminal_command", "toolInput": { "command": "git status" } }), ("/decision", "/reason")),
+    ];
+    let (place, listener) = Place::new("own-no");
+    let all_are_told = |why: &str| {
+        for (tool, event, message, (decision, reason)) in &tools {
+            let out = run_for(tool, &place.program, event, message.to_string().as_bytes());
+            assert_eq!((out.status.code(), out.stderr.len()), (Some(0), 0), "{tool}: {out:?}");
+            let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{tool}: {e}: {out:?}"));
+            assert_eq!(said.pointer(decision), Some(&json!("deny")), "{tool}: {said}");
+            assert!(said.pointer(reason).unwrap().as_str().unwrap().contains(why), "{tool}: {said}");
+        }
+    };
+    // The daemon was asking the person about it, and does not know the question any more.
+    let (hold, gone) = (json!({ "hold": { "id": "x", "seconds": 20 } }), json!({ "stdout": null, "stderr": "It is no longer open.", "exit": 2 }));
+    let daemon = answer(listener, tools.iter().flat_map(|_| [hold.clone(), gone.clone()]).collect());
+    all_are_told("no answer came back, so it was not allowed.");
+    daemon.join().unwrap();
+    // Lockdown is on, and AgentWarden is switched off.
+    let mut ended = if cfg!(windows) { Command::new("cmd").args(["/C", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
+    ended.wait().unwrap();
+    place.leads_to(ended.id());
+    drop(ended);
+    std::fs::write(place.data.join("lockdown.json"), r#"{"v":1,"on":true}"#).unwrap();
+    all_are_told("AgentWarden lockdown is on");
 }
 
 /// `~/bin/warden-guard`, or a program folder that is itself behind a link (as everything below

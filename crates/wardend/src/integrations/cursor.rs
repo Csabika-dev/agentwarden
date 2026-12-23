@@ -25,7 +25,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, arguments, compact, file, folder, kind_of, listing, object, paths, reason, refused, search, stdin_to_payload, text};
+use super::payload::{action, all_text, answer, arguments, compact, deny, file, folder, kind_of, listing, object, paths, reason, refused, search, stdin_to_payload, text};
 use super::places::{self, this_pc, Traces};
 use super::{shell, Env, Tool, ASK_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -209,9 +209,7 @@ impl Dialect for CursorDialect {
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         let why = reason(outcome);
         match event {
-            // Only the keys each event documents: Cursor blocks on an answer it does not expect.
-            "beforeReadFile" if refused(outcome) => answer(json!({ "permission": "deny", "user_message": why })),
-            _ if decides(event) && refused(outcome) => answer(json!({ "permission": "deny", "user_message": why, "agent_message": why })),
+            _ if decides(event) && refused(outcome) => deny(ID, event, payload, &why, ""),
             _ if decides(event) => answer(json!({ "permission": "allow" })),
             "postToolUse" if refused(outcome) => {
                 let is_mcp = text(&object(payload), &["tool_name"]).starts_with("MCP:");

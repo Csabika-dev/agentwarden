@@ -22,7 +22,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
-use super::payload::{action, answer, compact, file, folder, kind_of, listing, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
+use super::payload::{action, answer, compact, deny, file, folder, harness, kind_of, listing, object, patch_kind, paths, reason, refused, search, text, Harness, ONE_ADDRESS, UNREADABLE};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -168,24 +168,6 @@ impl Tool for Copilot {
 
 pub struct CopilotDialect;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Harness {
-    /// Copilot CLI and VS Code's "Copilot" sessions.
-    Shared,
-    /// VS Code's older "Local" sessions.
-    Local,
-}
-
-fn harness(p: &Value) -> Option<Harness> {
-    if p.get("toolName").is_some_and(Value::is_string) {
-        Some(Harness::Shared)
-    } else if p.get("tool_name").is_some_and(Value::is_string) {
-        Some(Harness::Local)
-    } else {
-        None
-    }
-}
-
 /// What a tool call does. Err: a call AgentWarden should understand and does not, with the
 /// reason to refuse it; letting it pass unseen would be the unsafe side.
 fn kind(harness: Harness, tool: &str, args: &Value) -> Result<ActionKind, &'static str> {
@@ -327,16 +309,11 @@ impl Dialect for CopilotDialect {
         let p = object(payload);
         let found = call(&p);
         if is_before(event) {
-            let deny = |why: String| match found.as_ref().map(|f| f.0) {
-                Some(Harness::Shared) => answer(json!({ "permissionDecision": "deny", "permissionDecisionReason": why })),
-                Some(Harness::Local) => answer(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } })),
-                // Neither format: exit code 2 is the one refusal both harnesses understand.
-                None => HookReply { stdout: None, stderr: Some(UNREADABLE.into()), exit: 2 },
-            };
+            let deny = |why: &str| deny(ID, event, &p, why, "");
             return match &found {
-                None => deny(UNREADABLE.into()),
-                Some((_, _, Err(why))) => deny((*why).into()),
-                Some(_) if refused(outcome) => deny(reason(outcome)),
+                None => deny(UNREADABLE),
+                Some((_, _, Err(why))) => deny(why),
+                Some(_) if refused(outcome) => deny(&reason(outcome)),
                 Some(_) => answer(json!({})),
             };
         }
