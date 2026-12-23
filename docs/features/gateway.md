@@ -48,9 +48,17 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
     names of fields. Your AI key is taken out wherever it stands.
   - A key that starts with `sk-` counts only where a word begins, so `task-` with a long number
     behind it stays.
-  - After `password=` or `pwd=`, a value that is no password stays: `None`, a placeholder such as
-    `****`, a variable or function that the real one is read from (`os.environ[...]`, `$DB_PASSWORD`,
-    `get_password()`), and a folder after `PWD=`.
+  - After `password=` or `pwd=`, a value stays that is written like code or like a placeholder:
+    `None`, `****`, `$DB_PASSWORD`, `os.environ[...]`, `request.form['password']`, `get_password()`, a
+    name such as `db_password` or `newPassword`, and a folder after `PWD=`. So the AI can read and
+    change login code.
+  - This has a price. Two words in small letters with an underscore between them (`kims_dog`) are
+    also how programs write a name. Without quotes, and with a bracket or a comma behind it, such a
+    password stays. The same goes for a longer name with `pass`, `password`, `pwd`, `secret`, `token`
+    or `key` in it (`kims_secret_dog`, `blueSecret`). And of passwords made of random letters, digits
+    and signs of every kind, 1 to 2 in 1,000 look like code by chance.
+  - In the other direction, a password from an example is taken for a real one
+    (`POSTGRES_PASSWORD=postgres`).
   - The names of tools and the ids of calls are never changed, because the same name stands in
     other places too. If a real key stands in such a place, the request is refused with a 400
     answer that says so, and nothing is sent.
