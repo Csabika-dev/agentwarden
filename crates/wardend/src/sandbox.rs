@@ -696,6 +696,14 @@ pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
         .severity(Severity::Info).details(json!({ "connected": connected, "message": if connected { "network access restored (policy still applies)" } else { "all sandbox network access cut, open connections closed" } })));
 }
 
+/// What taking a folder back from a running agent does, as each system does it.
+#[cfg(windows)]
+const REVOKE_NOTE: &str = "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop.";
+#[cfg(target_os = "linux")]
+const REVOKE_NOTE: &str = "Linux takes the folders out of the running sandbox at once; files the agent has open stay open until it closes them. Stop the agent for a hard stop.";
+#[cfg(not(any(windows, target_os = "linux")))]
+const REVOKE_NOTE: &str = "macOS cannot change the rules of a running sandbox: an agent that runs now keeps its folders until it stops. Stop the agent for a hard stop.";
+
 pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     crate::asks::cancel_for(app, &sb.id, "the sandbox's permissions were revoked");
     let (identity, grants) = {
@@ -741,7 +749,7 @@ pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         .details(json!({ "revoked_grants": revoked, "still_granted": still_granted, "network": "disconnected", "ai_api": "disabled", "mcp_servers": "stopped and switched off", "errors": errors,
             "permissions": acl,
             "permissions_note": if tampered { "the sandbox had created files or folders with permissions of its own (see permissions.repaired); they were reset to inherit from their folder" } else { "" },
-            "note": "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop." })));
+            "note": REVOKE_NOTE })));
     start_fs_watch(app, sb);
     if !errors.is_empty() {
         bail!("network and AI access were cut and MCP servers were stopped, but some folder permissions could not be fully revoked: {}", errors.join("; "));
