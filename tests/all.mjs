@@ -42,14 +42,15 @@ if (!binArg && !LIST) { console.error('usage: node tests/all.mjs <folder with wa
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
 // Its installer (and npm) put a link in the usual place: AgentWarden's record names the real file.
 const CLAUDE = (f => { try { return win ? f : fs.realpathSync(f); } catch { return f; } })(process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', exe('claude')));
-const LANES = Number(opt('lanes', 3)), FIRST_PORT = Number(opt('port', 8300)), MINUTES = 12;
+const LANES = Number(opt('lanes', 3)), FIRST_PORT = Number(opt('port', 8300));
+// Ends a test that hangs. A very busy computer needs a quarter of an hour for guard and guard-check.
+const MINUTES = 25;
 // The real path of the temp folder: some tests compare paths that Windows reports in full.
 const scratch = path.join(fs.realpathSync.native(os.tmpdir()), `aw-all-${process.pid}`);
 const out = path.resolve(opt('out', path.join(scratch, 'logs'))), summary = opt('summary', '');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---- the tests. `minutes` is only a guess that decides the order: long ones start first. `limit` is
-// for a test that a busy computer needs more than the usual minutes for.
+// ---- the tests. `minutes` is only a guess that decides the order: long ones start first.
 // t.service(...) starts wardend on t.port, t.node(...) a helper, t.run(...) the test itself.
 // `windows` is the reason why a test runs on Windows only, `macos` why on macOS only;
 // `packages` those that need the built-in agent's npm packages.
@@ -59,7 +60,7 @@ const TESTS = [
     await t.node('ui-mock.mjs', [t.port], { port: t.port });
     return t.run('ui-guard-check.mjs', ['--port', t.port, '--out', t.dir, '--shots', '0']);
   } },
-  { name: 'guard', claude: true, debug: true, minutes: 4, limit: 25, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port, CLAUDE_EXE: CLAUDE }) },
+  { name: 'guard', claude: true, debug: true, minutes: 4, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port, CLAUDE_EXE: CLAUDE }) },
   { name: 'guard-check', minutes: 3, run: t => t.run('guard-check-e2e.mjs', [t.bin, '--port', t.port]) },
   { name: 'guard-day', minutes: 2, file: 'guard-day.mjs', run: t => t.run('guard-day.mjs', [t.bin, t.port]) },
   { name: 'gateway', minutes: 1, run: async t => {
@@ -302,8 +303,8 @@ async function one(t, index) {
   let code;
   try {
     if (await open(test.port)) throw new Error(`port ${test.port} is taken`);
-    const limit = t.limit || MINUTES, clock = AbortSignal.timeout(limit * 60e3);
-    code = await Promise.race([t.run(test), new Promise(done => clock.addEventListener('abort', () => done(`not finished after ${limit} minutes`)))]);
+    const clock = AbortSignal.timeout(MINUTES * 60e3);
+    code = await Promise.race([t.run(test), new Promise(done => clock.addEventListener('abort', () => done(`not finished after ${MINUTES} minutes`)))]);
   } catch (e) { code = e.message; }
   await test.end();
   running.delete(test);
