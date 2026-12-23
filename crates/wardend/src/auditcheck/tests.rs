@@ -163,10 +163,10 @@ async fn an_untouched_record_is_intact_and_calm() {
     drop(hold);
     let v = wait(&app);
     assert_eq!((v["verdict"]["state"].as_str(), v["verdict"]["matched"].as_u64(), v["verdict"]["mismatched"].as_u64()), (Some("intact"), Some(3), Some(0)), "{v}");
-    assert!(v["verdict"]["sentence"].as_str().unwrap().starts_with("The record is intact back to "), "{v}");
+    assert!(v["verdict"]["sentence"].as_str().unwrap().starts_with("The record is unchanged since "), "{v}");
     let evs = events(&app, "auditcheck.checked");
     assert_eq!(evs.len(), 1);
-    assert!(warden_core::humanize::describe(&evs[0]).summary.starts_with("AgentWarden checked its activity record. The record is intact back to "));
+    assert!(warden_core::humanize::describe(&evs[0]).summary.starts_with("AgentWarden checked its activity record. The record is unchanged since "));
     assert!(events(&app, "auditcheck.mismatch").is_empty());
     assert_eq!(light(&app).await.0, "green");
     // A check on request answers at once and adds no record when all is well.
@@ -174,6 +174,104 @@ async fn an_untouched_record_is_intact_and_calm() {
     assert_eq!((st, v["source"].as_str()), (StatusCode::OK, Some(warden_platform::oslog::name())));
     assert_eq!(wait(&app)["verdict"]["state"], "intact");
     assert_eq!(events(&app, "auditcheck.checked").len(), 1);
+    done(app);
+}
+
+/// The record's state and the time of its last full check, as the page's status shows them.
+async fn standing(app: &AppRef) -> (String, Option<String>) {
+    let s = call(app, "GET", "/api/status", None).await.1;
+    assert_eq!((s["audit"]["seq"].as_u64(), s["audit"]["head_hash"].as_str()), (Some(app.audit.head().0), Some(app.audit.head().1.as_str())));
+    assert_eq!(s["audit"]["bytes"].as_u64(), Some(std::fs::metadata(app.audit.path()).unwrap().len()));
+    (s["audit"]["state"].as_str().unwrap().into(), s["audit"]["checked"].as_str().map(str::to_string))
+}
+
+/// A record longer than what a start reads of it. Nothing is claimed before the rest has been
+/// read, and then a change is found wherever it is.
+#[tokio::test]
+async fn a_long_record_is_being_checked_until_all_of_it_was_read() {
+    let (data, log) = earlier_run("ac-long", 10_500, 5);
+    let path = record_of(&data);
+    let good = std::fs::read(&path).unwrap();
+    let head = std::fs::read(path.with_extension("head")).unwrap();
+    let app = open(&data, &log);
+    assert!(app.audit.rest_unread());
+    let gate = log.gate.clone();
+    let hold = gate.lock().unwrap();
+    *part(&app).source.write().unwrap() = Arc::new(log.clone());
+    start(&app, &data);
+    assert_eq!(standing(&app).await, ("checking".into(), None));
+    drop(hold);
+    let v = wait(&app);
+    assert_eq!((state(&v).0, v["verdict"]["records"].as_u64()), ("intact", Some(10_500)), "{v}");
+    let (now, checked) = standing(&app).await;
+    assert!(now == "intact" && checked.is_some());
+    // What is no longer in memory is still found.
+    let old = call(&app, "GET", "/api/events?since_seq=99&limit=1", None).await.1;
+    assert_eq!(old[0]["resource"], "program-100.");
+    drop(app);
+
+    // One character, in the part that a start does not read and in the part that it does.
+    let mut key = String::new();
+    for seq in [10_400, 100] {
+        let mut text = good.clone();
+        let old = format!("program-{seq}.");
+        let at = text.windows(old.len()).position(|w| w == old.as_bytes()).unwrap();
+        text[at] = b'P';
+        std::fs::write(&path, &text).unwrap();
+        std::fs::write(path.with_extension("head"), &head).unwrap();
+        let app = open(&data, &log);
+        assert_eq!(app.audit.rest_unread(), seq == 100);
+        let v = started(&app, &log);
+        assert_eq!((state(&v), v["verdict"]["from_seq"].as_u64()), (("mismatch", "changed"), Some(seq)), "{v}");
+        assert_eq!((events(&app, "auditcheck.mismatch")[0].severity, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), (Severity::Critical, "red", "changed"));
+        key = v["verdict"]["key"].as_str().unwrap().into();
+        if seq == 100 {
+            call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": key }))).await;
+        }
+    }
+    assert!(!key.is_empty());
+    // The person knows about it. Every start still says it as loudly as the start of a short
+    // record does, whose own entry is critical then.
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!((v["known"].as_bool(), light(&app).await.0.as_str(), standing(&app).await.0.as_str()), (Some(true), "green", "changed"));
+    let said = &events(&app, "auditcheck.checked")[0];
+    assert_eq!((said.severity, said.details["known"].as_bool()), (Severity::Critical, Some(true)));
+    done(app);
+}
+
+/// The answers of `GET /api/audit/verify`: all of it for a person, what is new for a page that
+/// asks again and again, and which of the two it was.
+#[tokio::test]
+async fn the_answer_says_how_much_was_read() {
+    let (data, log) = earlier_run("ac-verify", 30, 5);
+    let app = open(&data, &log);
+    let get = |q: &'static str| { let app = app.clone(); async move { call(&app, "GET", &format!("/api/audit/verify{q}"), None).await.1 } };
+    let v = get("").await;
+    assert_eq!(v.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["bytes", "checked", "first_bad_seq", "full", "head_hash", "ok", "reason", "records"]);
+    assert_eq!((v["ok"].as_bool(), v["full"].as_bool(), v["records"].as_u64(), v["bytes"].as_u64()), (Some(true), Some(true), Some(30), Some(std::fs::metadata(record_of(&data)).unwrap().len())));
+    app.record(Draft::new("process", "process.start", "test").resource("later."));
+    let q = get("?quick=1").await;
+    assert_eq!((q["ok"].as_bool(), q["full"].as_bool(), q["records"].as_u64(), &q["checked"]), (Some(true), Some(false), Some(31), &v["checked"]));
+    // Changed in the part that was read before. The quick answer says that it did not read it
+    // again; everything that a person relies on does.
+    let path = record_of(&data);
+    let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let at = std::fs::read(&path).unwrap().windows(11).position(|w| w == b"program-12.").unwrap();
+    std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(at as u64)).unwrap();
+    std::io::Write::write_all(&mut f, b"P").unwrap();
+    let q = get("?quick=1").await;
+    assert_eq!((q["ok"].as_bool(), q["full"].as_bool(), &q["checked"]), (Some(true), Some(false), &v["checked"]));
+    let req = Request::builder().uri("/api/audit/export").header("host", "127.0.0.1:7910").header("authorization", format!("Bearer {}", app.tokens.user));
+    let text = crate::api::router(app.clone()).oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+    let first: Value = serde_json::from_slice(text.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!((first["chain_verification"]["ok"].as_bool(), first["chain_verification"]["first_bad_seq"].as_u64()), (Some(false), Some(12)), "an export reads all of it: {first}");
+    for q in ["?quick=1", "", "?quick=0", "?quick"] {
+        let v = get(q).await;
+        assert_eq!((v["ok"].as_bool(), v["first_bad_seq"].as_u64(), v["full"].as_bool()), (Some(false), Some(12), Some(matches!(q, "" | "?quick=0"))), "{q}: {v}");
+    }
+    assert_eq!(standing(&app).await.0, "changed");
+    drop(f);
     done(app);
 }
 
@@ -194,6 +292,8 @@ async fn a_forged_record_is_a_critical_event_and_a_red_light() {
     assert!(h.summary.contains("The record was rewritten after ") && h.tone == "danger", "{h:?}");
     let (l, why) = light(&app).await;
     assert!(l == "red" && why.starts_with("The activity record is not what AgentWarden wrote. The record was rewritten after "), "{l} {why}");
+    // Its own chain fits, so only this comparison shows it: the page is told that it was changed.
+    assert_eq!((call(&app, "GET", "/api/audit/verify", None).await.1["ok"].as_bool(), standing(&app).await.0.as_str()), (Some(true), "changed"));
 
     // The same finding on request is not recorded again. Looking ends the red light for now.
     call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;

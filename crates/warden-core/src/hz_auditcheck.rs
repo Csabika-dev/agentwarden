@@ -57,8 +57,8 @@ mod tests {
 
     #[test]
     fn sentences_and_tones() {
-        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is intact back to 3 December.", "state": "intact" }));
-        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("AgentWarden checked its activity record. The record is intact back to 3 December.", Some("ok")));
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is unchanged since 3 December.", "state": "intact" }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("AgentWarden checked its activity record. The record is unchanged since 3 December.", Some("ok")));
         let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "It could not be compared.", "state": "unconfirmed" }));
         assert_eq!(tone(&e), Some("info"), "not confirmed is not shown as fine");
         let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "Record #4 was changed.", "state": "mismatch", "known": true }));

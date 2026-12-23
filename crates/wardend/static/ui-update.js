@@ -82,7 +82,7 @@ function refusedNote(r) {
   return h('div', { class: 'callout bad section', role: 'note' },
     h('b', {}, 'An update was refused'), r.at ? h('span', { class: 'muted' }, ' on ' + fmtDateTime(r.at)) : null,
     h('div', {}, 'AgentWarden did not install ', r.version ? 'version ' + r.version : 'a release it was offered', ' because ', String(r.reason || 'it failed the safety checks'), '.'),
-    h('div', { class: 'muted', style: 'margin-top:4px' }, 'Nothing was changed. AgentWarden only installs updates that are signed by its publisher and arrive complete and unchanged. The details are in the audit log.'));
+    h('div', { class: 'muted', style: 'margin-top:4px' }, 'Nothing was changed. AgentWarden only installs updates that are signed by its publisher and arrive complete and unchanged. The details are in the activity record.'));
 }
 
 function body(d) {
@@ -138,11 +138,14 @@ AW.update = { card: updateCard, notice };
 // Live events: follow an update as it happens instead of waiting for the next poll.
 AW.hooks.events.push(e => { if (e && e.category === 'update') load(true); });
 
-// Settings: the card sits below the page's own cards.
+// Settings: the first card of "This installation".
 const system = AW.VIEWS.system;
 if (system) {
   const { mount, update } = system;
-  system.mount = (el, ...rest) => { mount.call(system, el, ...rest); el.append(slotDiv('update', { class: 'section' })); };
+  system.mount = (el, ...rest) => {
+    mount.call(system, el, ...rest);
+    if (!(AW.settingsSlot && AW.settingsSlot('installation', 'update', 10))) el.append(slotDiv('update', { class: 'section' }));
+  };
   system.update = (el, ...rest) => { update.call(system, el, ...rest); slot(el, 'update', updateCard()); };
 }
 })();

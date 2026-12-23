@@ -51,6 +51,10 @@ pub fn limits(_data: &Path) -> Limits {
 
 /// Free disk space kept for the person when copies are made.
 const KEEP_FREE: u64 = 256 * 1024 * 1024;
+/// Up to this many files named one by one are a small step ([`Found::few`])...
+const FEW: u64 = 5;
+/// ...until a session has deleted this many files.
+const MANY: usize = 20;
 /// Files named on the list of changes as not saved, one by one; the rest are counted.
 const MAX_LOST_LISTED: usize = 50;
 /// A file whose time of change is this close before the session started counts as changed in it.
@@ -70,6 +74,9 @@ pub struct Found {
     pub key: String,
     /// Places the look took in full (`norm_of`): the backup step does not walk them again.
     pub covered: std::collections::HashSet<String>,
+    /// All of it, by `norm_of`, when it is a few files named one by one and every one is
+    /// saved first (or is the session's own): a step that is easily undone. Else empty.
+    pub few: Vec<String>,
 }
 
 /// What the session tells about the files it already holds.
@@ -80,10 +87,14 @@ pub struct Facts {
     /// Files on the session's list of changes, by `norm_of`: whether nothing of the
     /// person's is lost by deleting them again (a copy was kept, or the session made them).
     pub known: HashMap<String, bool>,
+    /// Files the session has deleted already.
+    pub gone: usize,
     /// Bytes the session's copies take.
     pub used: u64,
     /// Free bytes where the copies go (None: not known).
     pub free: Option<u64>,
+    /// The folder the copies go to: tried before anything is said to be saved.
+    pub copies: Option<PathBuf>,
 }
 
 /// Whether an action is worth looking at: a delete the fixed rules found and do not block.
@@ -133,6 +144,8 @@ struct Walk {
     behind: Vec<String>,
     /// Targets named that are not there.
     missing: u64,
+    /// A folder was among what the command names.
+    folder: bool,
 }
 
 impl Walk {
@@ -337,6 +350,7 @@ impl Walk {
 
     /// What deleting one place takes with it.
     fn take(&mut self, p: &Path, kind: Kind, recursive: bool, contents: bool) {
+        self.folder |= matches!(kind, Kind::Folder);
         match kind {
             Kind::File { size, .. } => {
                 self.covered.insert(norm_of(p));
@@ -508,6 +522,7 @@ impl Walk {
         scope.links = self.links.len() as u64;
         scope.behind = self.behind.clone();
         scope.missing = self.missing;
+        let names: Vec<String> = files.iter().map(|(p, _)| norm_of(p)).collect();
         let mut save: Vec<PathBuf> = vec![];
         let (mut planned, mut known) = (0u64, 0u64);
         let cwd = action.cwd.as_deref();
@@ -518,6 +533,8 @@ impl Walk {
                 known += 1;
                 continue;
             }
+            // On the session's list without a copy: it is not copied a second time either.
+            let not_copied = facts.known.contains_key(&norm_of(&p));
             let why = if !backup::on_local_disk(&p) {
                 Some(Why::NotLocal)
             } else if save.len() >= limits.save {
@@ -528,6 +545,8 @@ impl Walk {
                 Some(Why::TooBig)
             } else if facts.used + planned + size > MAX_SESSION {
                 Some(Why::SessionFull)
+            } else if not_copied {
+                Some(Why::Error)
             } else {
                 None
             };
@@ -539,11 +558,19 @@ impl Walk {
                 }
             }
         }
-        // There must be room on the disk for the copies, with some left over.
-        if !save.is_empty() && facts.free.is_some_and(|free| planned + KEEP_FREE > free) {
+        // There must be room on the disk for the copies, with some left over, and the folder
+        // they go to must take them.
+        let none_fits = if save.is_empty() || scope.copies_off {
+            None
+        } else if facts.free.is_some_and(|free| planned + KEEP_FREE > free) {
+            Some(Why::DiskFull)
+        } else {
+            facts.copies.as_deref().is_some_and(|d| !backup::can_write(d)).then_some(Why::NoFolder)
+        };
+        if let Some(why) = none_fits {
             lost.extend(save.drain(..).map(|p| {
                 let size = fsafe::entry(&p).and_then(|k| if let Kind::File { size, .. } = k { Some(size) } else { None }).unwrap_or(0);
-                (p, Why::DiskFull, size)
+                (p, why, size)
             }));
         }
         if scope.copies_off {
@@ -574,7 +601,15 @@ impl Walk {
             None => "in several places".into(),
         };
         lost.sort_by(|a, b| a.0.cmp(&b.0));
-        Found { key: Scope::key(plan), covered: self.covered, scope, save, lost: lost.into_iter().take(MAX_LOST_LISTED).map(|(p, w, _)| (p, w)).collect(), folder }
+        let one_by_one = !self.folder && plan.git.is_empty() && plan.targets.iter().all(|t| !t.deep && !t.contents && !t.at_most && !core::is_pattern(&t.path));
+        let sure = scope.missing == 0 && scope.links == 0 && scope.unclear.is_empty() && scope.stopped.is_none() && scope.rebuilt.is_empty();
+        let safe = !scope.copies_off && lost.is_empty() && scope.saved == scope.files && (1..=FEW).contains(&scope.files) && facts.gone + names.len() <= MANY;
+        let first = match &action.kind {
+            ActionKind::Shell { command } => core::deletes_first(&action.tool, command),
+            _ => true,
+        };
+        let few = if one_by_one && sure && safe && first { names } else { vec![] };
+        Found { key: Scope::key(plan), covered: self.covered, few, scope, save, lost: lost.into_iter().take(MAX_LOST_LISTED).map(|(p, w, _)| (p, w)).collect(), folder }
     }
 }
 
@@ -652,15 +687,42 @@ thread_local! {
     /// What the delete being checked right now would hit: set by Guard core around its one
     /// call of `advise::advise` (which runs every adviser on this thread), so `advise` stays
     /// memory only.
-    static NOW: std::cell::RefCell<Option<(String, Scope, String)>> = const { std::cell::RefCell::new(None) };
+    static NOW: std::cell::RefCell<Option<(String, Scope, String, Vec<String>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `f` (the advisers) with what this session's delete would hit.
 pub fn with<T>(key: &str, found: Option<&Found>, f: impl FnOnce() -> T) -> T {
-    NOW.with(|n| *n.borrow_mut() = found.map(|x| (key.to_string(), x.scope.clone(), x.key.clone())));
+    NOW.with(|n| *n.borrow_mut() = found.map(|x| (key.to_string(), x.scope.clone(), x.key.clone(), x.few.clone())));
     let out = f();
     NOW.with(|n| *n.borrow_mut() = None);
     out
+}
+
+/// Whether the delete a finding names (`target`, as the command wrote it) is one of a few
+/// single files that are all saved first. Only while the advisers run.
+pub fn few_saved(key: &str, target: &str) -> bool {
+    let last = norm_of(Path::new(target)).rsplit('/').next().unwrap_or_default().to_string();
+    let whole = !last.is_empty() && !target.contains('…');
+    whole && NOW.with(|n| n.borrow().as_ref().is_some_and(|(k, _, _, few)| k == key && few.iter().any(|f| f.rsplit('/').next() == Some(&last))))
+}
+
+/// The question about a delete AgentWarden cannot undo. `key`: what a yes covers.
+fn question(scope: &Scope, key: &str) -> Option<Advice> {
+    scope.asks().then(|| Advice { source: "deletes", floor: Rule::Ask, reason: scope.line().unwrap_or_else(|| "AgentWarden cannot undo this delete.".into()), key: key.to_string(), evidence_seq: vec![] })
+}
+
+impl Found {
+    /// AgentWarden's own trouble, and the same for the next file: no room, or no folder that
+    /// takes copies.
+    pub fn no_place(&self) -> bool {
+        self.scope.lost.iter().any(|l| matches!(l.why, Why::NoFolder | Why::DiskFull))
+    }
+
+    /// So many files that were to be saved first could not be: the question says that now.
+    pub fn not_saved(&mut self, files: u64) -> Option<Advice> {
+        self.scope.not_saved(files);
+        question(&self.scope, &self.key)
+    }
 }
 
 /// Asks before a delete AgentWarden cannot undo.
@@ -674,8 +736,8 @@ impl Adviser for Deletes {
     fn advise(&self, _app: &AppRef, s: &SessionView, _a: &Action, _fixed: &Assessment) -> Option<Advice> {
         NOW.with(|n| {
             let n = n.borrow();
-            let (_, scope, yes) = n.as_ref().filter(|(k, ..)| *k == s.key)?;
-            scope.asks().then(|| Advice { source: "deletes", floor: Rule::Ask, reason: scope.line().unwrap_or_else(|| "AgentWarden cannot undo this delete.".into()), key: yes.clone(), evidence_seq: vec![] })
+            let (_, scope, yes, _) = n.as_ref().filter(|(k, ..)| *k == s.key)?;
+            question(scope, yes)
         })
     }
 }
@@ -690,11 +752,13 @@ pub fn facts(g: &super::store::Guard, key: &str, data: &Path) -> Facts {
         .session(key, |s| Facts {
             started: chrono::DateTime::parse_from_rfc3339(&s.started).ok().map(SystemTime::from),
             known: s.files.iter().map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
+            gone: s.files.iter().filter(|f| f.restored.is_none() && f.after == Some(backup::Now::Missing)).count(),
             used: s.files.iter().filter(|f| f.copy).map(|f| f.size).sum(),
-            free: None,
+            ..Default::default()
         })
         .unwrap_or_default();
     f.free = free_space(data);
+    f.copies = Some(g.copies_dir(key));
     f
 }
 

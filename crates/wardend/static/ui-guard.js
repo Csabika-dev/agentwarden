@@ -1,23 +1,52 @@
-// AgentWarden dashboard: the Protection page (Guard mode), the first page a person sees.
+// AgentWarden dashboard: the Protection page, the first page a person sees.
 // Extends the dashboard only through window.AW. Names, paths, tasks and sentences come from
 // AI tools and the files they read: they are always inserted as text (AW.h), never as HTML.
+//
+// From top to bottom: the light, what needs a decision, the latest sessions, the AI tools, and
+// one card with what is rarely touched (how careful, local AI, emergency). A part that has
+// nothing to say is not shown, so on a quiet day the page is short.
+//
+// ROWS OF "NEEDS YOUR DECISION". Another part of the dashboard (see PARTS) puts a row there with
+// a function notice(), for example AW.netwatch.notice(). It is asked at every redraw, answers
+// from what the part has already loaded, and returns null, one row, or a list of rows:
+//   { id, title, text, detail, rank, buttons: [{ id, label, icon, onclick }] }
+//     title    what is the matter, without a full stop
+//     text     one or two sentences (always text, never markup)
+//     detail   optional: a path or an address, in the fixed-width font
+//     rank     optional: the place in the list (smaller first), when it is not the one in PARTS
+//     buttons  what the person can do, the likely choice first: it is the green one when the row
+//              is the first of the list. { href, download } instead of onclick makes a link, and
+//              `disabled` is passed on.
+// A part without notice() is asked for the card it drew before, which then stands in its row.
 (() => {
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { S, $, h, api, toast, icon, card, slot, slotDiv, openDialog, confirmDialog, chipEditor, fmtAgo, fmtBytes, fmtDateTime, fmtTime, base } = AW;
+const { S, $, h, api, toast, icon, slot, slotDiv, openDialog, confirmDialog, chipEditor, fmtAgo, fmtBytes, fmtDateTime, fmtTime, base } = AW;
 
 const PAGE = 'protection';
-const SESSIONS_SHOWN = 5, FILES_SHOWN = 50;
+const SESSIONS_SHOWN = 3, FILES_SHOWN = 50;
 const plural = (n, one, many) => `${(Number(n) || 0).toLocaleString()} ${Number(n) === 1 ? one : many}`;
+/** "Claude Code, Codex CLI and Cursor" */
+const listed = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
 
 // ------------------------------------------------------------------ styles (static, no data)
+// Type sizes: 20 for the page and the light, 15 for headings, 14 for text, 13 for what stands
+// under it, 12 for badges.
 document.head.append(h('style', {}, `
-.gd { max-width: 1040px; display: flex; flex-direction: column; gap: 16px; }
+.gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; }
+.gd > * { min-width: 0; }
 .gd [data-slot]:empty { display: none; }
-.gd h1 { font-size: 20px; }
-.gd h1:focus-visible, .gd h3:focus-visible { box-shadow: none; outline: 2px solid var(--accent-strong); outline-offset: 4px; }
-.gd p { max-width: 75ch; overflow-wrap: anywhere; }
+.gd h1 { font-size: 20px; line-height: 28px; }
+.gd h2, .gd h3 { font-size: 15px; line-height: 22px; }
+.gd h1:focus-visible, .gd h2:focus-visible, .gd h3:focus-visible, .gd li:focus-visible, .awi-tool:focus-visible { box-shadow: none; outline: 2px solid var(--accent-strong); outline-offset: 4px; }
+.gd p { max-width: 92ch; overflow-wrap: anywhere; }
+.gd .card { padding: 16px 20px; }
+.gd .card-head { margin-bottom: 8px; }
+.gd .card-head h2, .gd .card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; }
+.gd .badge { font-size: 12px; text-transform: none; letter-spacing: 0; }
+.gd .callout, .gd .kv, .gd .check { font-size: 14px; }
+.gd .hint { color: var(--muted); font-size: 13px; }
 .gd-top { display: grid; grid-template-columns: 56px minmax(0,1fr) auto; gap: 8px 16px; align-items: center; }
 .gd-light { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid; }
 .gd-light svg.i { width: 28px; height: 28px; }
@@ -25,54 +54,129 @@ document.head.append(h('style', {}, `
 .gd-light.yellow { color: var(--warn); background: var(--warn-soft); border-radius: 14px; }
 .gd-light.red { color: var(--danger-strong); background: var(--danger-soft); border-radius: 6px; }
 .gd-light.off { color: var(--muted); border-style: dashed; }
-.gd-top h2 { font-size: 20px; }
-.gd-top p { margin: 4px 0 0; color: var(--muted); }
+.gd .gd-top h2 { font-size: 20px; line-height: 28px; }
+.gd-top p { margin: 2px 0 0; color: var(--muted); }
+.gd-top p.gd-strong { color: var(--text); }
 .gd-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.gd-top .gd-actions { max-width: 340px; }
+.gd .gd-big { height: 44px; padding: 0 20px; font-size: 15px; font-weight: 600; }
+.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .gd-today b { color: var(--text); font-variant-numeric: tabular-nums; }
+.gd-latest { flex: 1 1 340px; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.gd-latest > span { min-width: 0; }
+.gd-latest.gd-wide { flex-basis: 100%; } /* a long sentence gets its own line instead of a narrow column */
+.gd-latest .btn-sm { height: 22px; padding: 0 8px; }
 .gd-list { list-style: none; margin: 0; padding: 0; }
-.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
-.gd-list > li:first-child { border-top: 0; padding-top: 0; } .gd-list > li:last-child { padding-bottom: 0; }
-.gd-name { font-weight: 600; overflow-wrap: anywhere; }
-.gd-sub { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; }
-.gd-task { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.gd-meta { display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
-.gd-path { font: 12.5px/1.4 var(--mono); overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* Rows use the whole card; the dashboard's 92ch are for lists of sentences. */
+.gd-list > li, .gd-acts > li, .gd-versions > li { max-width: none; }
+.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.gd-list > li:first-child { border-top: 0; padding-top: 2px; } .gd-list > li:last-child { padding-bottom: 0; }
+.gd-list > li > .gd-actions { max-width: 400px; }
+.gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
+.gd-task { max-width: min(100%, 52ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
+.gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
+.gd-path { font: 13px/1.45 var(--mono); overflow-wrap: anywhere; unicode-bidi: isolate; }
+.gd-after { margin: 12px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
+/* A card another part drew by itself, standing in a row of the list. */
+.gd-list > li.gd-part { display: block; }
+.gd .gd-part > .card { border: 0; padding: 0; background: none; }
+.gd .gd-part .card-head { margin-bottom: 2px; }
+.gd .gd-part .card-head h2, .gd .gd-part .card-head h3 { font-size: 14px; } .gd-part .card-head svg.i { display: none; }
+.gd-part .btn-primary { background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
+.gd-part .btn { height: 28px; padding: 0 9px; font-size: 13px; }
+.gd-part .kv, .gd-part fieldset, .gd-part details { display: none; } /* what the part's own page and Settings show */
+/* The settings: one card, one row each. */
+.gd .gd-set { padding-top: 0; padding-bottom: 0; }
+.gd-set > :not([hidden], :empty) ~ :not([hidden], :empty) { border-top: 1px solid var(--border); }
+.gd-row { padding: 12px 0; }
+.gd-row-top { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 24px; align-items: center; }
+.gd-fold { margin-top: 6px; font-size: 13px; }
+.gd-fold > summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 24px; cursor: pointer; color: var(--muted); list-style: none; }
+.gd-fold > summary::-webkit-details-marker { display: none; }
+.gd-fold > summary:hover { color: var(--text); }
+.gd-fold > summary svg.i { width: 14px; height: 14px; transition: transform .15s; }
+.gd-fold[open] > summary svg.i { transform: rotate(90deg); }
+.gd-fold > .gd-fold-body { padding: 6px 0 2px 18px; line-height: 19px; }
+/* The same in a line of text: a small button at the end of the sentence, and what it opens below. */
+.gd-more { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.gd-more:hover { color: var(--text); }
+.gd-more svg.i { width: 12px; height: 12px; transition: transform .15s; }
+.gd-more[aria-expanded="true"] svg.i { transform: rotate(90deg); }
+.gd-more-body { margin-top: 10px; font-size: 13px; line-height: 19px; color: var(--muted); }
+.gd-fold-body > :first-child, .gd-more-body > :first-child { margin-top: 0; } .gd-fold-body > :last-child, .gd-more-body > :last-child { margin-bottom: 0; }
+.gd-fold-body p, .gd-more-body p { margin: 0 0 6px; }
+.gd-fold-body ul { margin: 0 0 8px; padding-left: 18px; }
+.gd-note { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 24px; align-items: center; padding: 0 20px; color: var(--muted); font-size: 13px; line-height: 19px; }
+.gd-note p { margin: 0; }
 .gd-versions { grid-column: 1 / -1; list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 2px solid var(--border); }
 .gd-versions li { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 4px 0; font-size: 13px; }
 .gd-acts { list-style: none; margin: 0; padding: 0; }
-.gd-act { display: grid; grid-template-columns: 76px minmax(0,1fr) auto; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13.5px; align-items: start; }
+.gd-act { display: grid; grid-template-columns: 76px minmax(0,1fr) auto; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--border); align-items: start; }
 .gd-act:first-child { border-top: 0; }
-.gd-act time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.gd-act time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .gd-act .gd-said { overflow-wrap: anywhere; }
-.gd-cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
-.gd-cards .agent-opt .box { padding: 12px 14px; }
-.gd-cards .agent-opt .box small { color: var(--muted); font-size: 13px; margin-top: 4px; }
-.gd-cards .agent-opt .box strong { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
-.gd-cards .agent-opt .gd-on { visibility: hidden; color: var(--accent-strong); }
-.gd-cards .agent-opt input:checked + .box .gd-on { visibility: visible; }
+/* What a file or a website told the AI. */
+.gd-quote { margin-top: 8px; font-size: 13px; }
+.gd-quote pre { margin: 4px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font: 13px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.gd-quote pre + pre { margin-top: 6px; }
 .gd-rule { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
-.gd-rule small { display: block; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.gd-rule small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
-.gd .hint { color: var(--muted); }
 .gd-back svg.i { transform: rotate(180deg); } /* not the Undo arrow: going back undoes nothing */
+/* Nothing but the light is true once the page has lost its connection for good. */
+.gd-cut > [data-slot]:not([data-slot="gd-light"]), .gd-cut > .gd-set { display: none; }
+/* The question of a protected AI tool, in the bar above every page: index.html has its look. The bar
+   scrolls, so a ring outside the question would be cut off. */
+.approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
+.approval .ask-title strong { font-family: inherit; font-size: inherit; word-break: normal; }
 @media (max-width: 820px) {
   .gd-top { grid-template-columns: 56px minmax(0,1fr); }
-  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
   .gd .btn-sm { height: 34px; }
+  .gd-fold > summary { min-height: 34px; }
+  .gd-more { display: flex; min-height: 34px; }
+  .gd-latest .btn-sm { height: 34px; }
 }
 @media (max-width: 560px) {
-  .gd-list > li, .gd-rule { grid-template-columns: minmax(0,1fr); }
+  .gd-list > li, .gd-rule, .gd-row-top, .gd-note { grid-template-columns: minmax(0,1fr); }
   .gd-list .gd-actions { justify-content: flex-start; }
+  .gd .card { padding: 14px 16px; } .gd .gd-set { padding-top: 0; padding-bottom: 0; } .gd-note { padding: 0 4px; }
   .gd-act { grid-template-columns: minmax(0,1fr) auto; }
   .gd-act .gd-said { grid-column: 1 / -1; grid-row: 2; }
-  .gd .btn { height: 40px; }
-  .gd .seg span { padding: 10px 16px; }
+  .gd .btn { height: 44px; } .gd .btn-sm { height: 40px; }
+  .gd .gd-big, .gd-row-top > .btn { width: 100%; }
+  .gd .seg { display: flex; } .gd .seg label { flex: 1 1 auto; text-align: center; } .gd .seg span { padding: 10px 12px; }
   .gd .kv { grid-template-columns: minmax(0,1fr); gap: 2px; }
   .gd .kv dd { margin-bottom: 8px; }
   .gd-top { align-items: start; }
 }
 `));
+
+// After an action the button that was pressed is often gone, and the focus with it. This puts it
+// on the first of these places that exists, unless something has it already.
+AW.focusAfter = AW.focusAfter || ((...places) => setTimeout(() => {
+  const at = document.activeElement;
+  if (at && at !== document.body) return;
+  const el = places.map(p => document.querySelector(p)).find(Boolean);
+  if (!el) return;
+  if (el.tabIndex < 0 && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest' });
+}, 0));
+
+/** A card with a heading. */
+const block = (title, iconName, actions, ...body) => h('section', { class: 'card' },
+  h('div', { class: 'card-head' }, h('h2', {}, icon(iconName), title), actions), ...body);
+const folds = new Set();
+/** Something that is closed until the person opens it, and stays open when the page is drawn again. */
+const fold = (id, label, ...body) => h('details', { class: 'gd-fold', key: 'fold-' + id, open: folds.has(id), ontoggle: ev => { if (ev.target.open) folds.add(id); else folds.delete(id); } },
+  h('summary', { 'data-fkey': 'gd-fold-' + id }, icon('chevron'), label), h('div', { class: 'gd-fold-body' }, ...body));
+
+/** The same in a line of text: more() is the button, moreBody() what it opens. */
+const more = (id, label) => h('button', { type: 'button', class: 'gd-more', 'data-fkey': 'gd-more-' + id, 'aria-expanded': String(folds.has(id)), 'aria-controls': 'gd-more-' + id, onclick: () => { if (!folds.delete(id)) folds.add(id); redraw(); } }, icon('chevron'), label);
+const moreBody = (id, ...body) => h('div', { class: 'gd-more-body', id: 'gd-more-' + id, hidden: !folds.has(id) }, ...body);
 
 // ------------------------------------------------------------------ data
 // What the page shows, one entry per route. `missing`: this service does not have the route.
@@ -110,7 +214,7 @@ let lastSign = '';
 async function refreshState(force) {
   await load(G.state);
   const d = G.state.data || {};
-  const sign = JSON.stringify([d.light, d.paused, d.today, d.last, d.protected, d.changes_noted]);
+  const sign = JSON.stringify([d.light, d.light_reason, d.alarm, d.paused, d.pending, d.problem, d.today, d.last, d.protected, d.copies, d.changes_noted]);
   const changed = sign !== lastSign;
   lastSign = sign;
   if (changed) AW.renderChrome(); // the mark next to "Protection" in the sidebar
@@ -133,6 +237,19 @@ function poll() {
   if (S.online === false) schedule(); else refreshState().then(schedule, schedule);
 }
 poll();
+
+// Nobody tells the page that the service is gone, and a green light would then be a lie: it looks
+// for itself, and asks at once when the service is back.
+const link = () => (S.unauth ? 'out' : S.online === false ? 'off' : 'on');
+let lastLink = link();
+setInterval(() => {
+  const now = link();
+  if (now === lastLink) return;
+  lastLink = now;
+  AW.renderChrome();
+  redraw();
+  if (now === 'on') { clearTimeout(pollTimer); poll(); }
+}, 700);
 
 // An AI tool at work makes many events: refresh at most every 2 seconds.
 // Many events, one refresh: if any of them asks for the sessions too, they are fetched.
@@ -162,7 +279,16 @@ const short = (s, n) => AW.trunc(clean(s), n);
 const folderName = s => short(s.project || base(String(s.cwd || '').replace(/[\\/]+$/, '')), 80);
 function toolName(id, name) {
   const known = [...(G.tools.data || []), ...(G.sessions.data || []).map(s => ({ id: s.tool, name: s.tool_name }))].find(t => t.id === id);
-  return short((known && known.name) || name || id || 'Your AI tool', 60);
+  return short((known && known.name) || name || id || 'Your AI tool', 60).replace(/ \([^()]*\)$/, ''); // "Cursor / Grok Build (app and cursor-agent)" is the list's name for it
+}
+/** A sentence with the folders of known sessions cut down to their name: "webshop\src\app.js". */
+function nearby(text) {
+  let t = clean(text);
+  for (const s of G.sessions.data || []) {
+    const at = clean(s.cwd).replace(/[\\/]+$/, '');
+    if (at.length > 3) t = t.replace(new RegExp(at.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])', 'i'), () => folderName(s));
+  }
+  return t;
 }
 /** "15:20", or "tomorrow at 09:10" / a full date when it is not today. */
 function clock(ts) {
@@ -176,44 +302,100 @@ function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
 }
+/** "2 GB", not "2.00 GB". */
+const size = n => fmtBytes(n).replace(/\.0+(?= )/, '');
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
+/** Is a question open, in the bar above every page or as the service counts them? */
+const asking = () => S.approvals.length > 0 || Number((G.state.data || {}).pending) > 0;
+/** The AI tools on this PC that are not protected and could be. */
+const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.tools.data || []).filter(t => t.status === 'off' && AW.integrations.canProtect(t)) : []);
 
-/** The big light: which one, its picture (not only a colour), a headline and one sentence. */
+/** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
+const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
+
+/** What the service's `alarm` says happened, in one sentence. */
+function alarmText(a) {
+  const who = clean(a.tool_name) || 'An AI tool', text = clean(a.text), more = Number(a.more) || 0;
+  const said = /^[A-Z].*[.!?]$/.test(text) ? text // already a whole sentence
+    : a.kind === 'injection' ? `${who} read hidden instructions${text ? ` in ${text}` : ''}. Check it below.`
+    : a.kind === 'unanswered' ? `${text ? `${who} wanted to ${text.replace(/\.$/, '')}. ` : ''}The step was refused.`
+    : text ? `${who} was stopped: it wanted to ${text.replace(/\.$/, '')}.` : `A step of ${who} was blocked.`;
+  return more > 0 && !/\bmore\.$/.test(said) ? `${said} And ${more.toLocaleString()} more.` : said;
+}
+/** The alarm, but only while it is what the light is about: a changed record goes before it, and
+ *  the light then gives that reason. */
+function alarmOf(d) {
+  const a = d.alarm, why = clean(d.light_reason);
+  if (!a || typeof a !== 'object' || !['red', 'yellow'].includes(d.light)) return null;
+  const about = !why || (a.text && why.includes(clean(a.text))) || /^AgentWarden stopped something, or found/.test(why) || (a.kind === 'unanswered' && /\banswer/i.test(why));
+  return about ? a : null;
+}
+
+// The words of the menu of the icon next to the clock (crates/warden-tray).
+const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
+
+/** The big light: which one, its picture (not only a colour), a headline and what it means. */
 function light() {
-  const d = G.state.data;
-  if (S.online === false) return { tone: 'off', icon: 'power', title: 'AgentWarden is not running', text: 'This page cannot see your AI tools until the AgentWarden service is back.' };
+  const d = G.state.data, off = { tone: 'off', icon: 'power' };
+  if (S.unauth) return { ...off, title: 'Not connected', text: 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.' };
+  if (S.online === false) {
+    // What the hook does by itself while the service is gone: refuse during lockdown, else as chosen.
+    const strict = G.config.data && G.config.data.config.when_off === 'block_risky';
+    return { ...off, title: 'AgentWarden is not running', text: `${lockedDown() ? 'Lockdown was on, so your protected AI tools are still refused.'
+      : strict ? 'Until it is back, everything that would need a question is blocked, as you chose.' : 'So nothing your AI tools do is checked or saved.'} Start it: Start menu > AgentWarden.` };
+  }
   if (lockedDown()) {
-    const tools = protectedIds().length ? 'Your protected AI tools may only read: new commands and file changes are refused when the tool asks. ' : '';
-    return { tone: 'red', icon: 'lock', title: 'Lockdown is on', text: `${tools}Sandboxes are frozen and no agent can be started. They stay paused after lockdown ends, until you resume each one.` };
+    const since = AW.lockdown.since && AW.lockdown.since();
+    return { tone: 'red', icon: 'lock', title: since ? `Lockdown is on since ${clock(since)}` : 'Lockdown is on', text: AW.lockdown.meaning() };
   }
-  if (G.state.missing) return { tone: 'off', icon: 'power', title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
+  if (G.state.missing) return { ...off, title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
-    ? { tone: 'off', icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
-    : { tone: 'off', icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  const why = clean(d.light_reason);
+    ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
+    : { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
+  const why = clean(d.light_reason), alarm = alarmOf(d);
   if (d.paused) {
-    const who = d.paused.tool ? `${toolName(d.paused.tool)} is` : 'Your AI tools are';
-    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${d.paused.tool ? ` for ${toolName(d.paused.tool)}` : ''} is paused until ${clock(d.paused.until)}`, text: `${who} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).` };
+    const who = d.paused.tool ? toolName(d.paused.tool) : '';
+    return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
+      text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
+      more: d.light === 'red' ? (alarm ? alarmText(alarm) : why) : '' };
   }
-  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'AgentWarden blocked something or found a warning.' };
-  if (d.light === 'yellow') return { tone: 'yellow', icon: 'alert', title: 'Something is waiting for you', text: why || 'Look at the items below.' };
+  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: alarm ? alarmText(alarm) : why || 'Something was blocked, or a warning was found. See below.' };
+  if (d.light === 'yellow') {
+    const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
+    if (asking()) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
+    if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
+    // A gap in the protection is not something that waits in an inbox: it is said as what it is.
+    const [title, restart] = { missed: ['Some actions were not checked'], put_back: ['Some actions may not have been checked'], copies: ['Some changes cannot be undone'],
+      record: ['The activity record is not complete'], hook_file: ['Protection is not complete', true], failed: ['Protection is not complete', true] }[d.problem] || [];
+    if (title) return say(title, why, restart && d.problem_stays !== false ? RESTART : '');
+    if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
+    return say('Something needs a look', why || 'Look at the items below.');
+  }
+  const ids = protectedIds();
+  if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
   // Whether anything can be protected here is known only once the tools are: no advice before.
-  if (!protectedIds().length && !G.tools.data && !G.tools.error && !G.tools.missing) return { tone: 'off', icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  if (!protectedIds().length && (G.tools.data || []).some(t => t.can_protect === false)) return { tone: 'off', icon: 'power', title: 'Guard mode works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
-  if (!protectedIds().length) return { tone: 'off', icon: 'power', title: 'Nothing is protected yet', text: 'Choose the AI tools you use. AgentWarden then checks what they do and asks you before something risky happens.' };
-  return { tone: 'green', icon: 'shield', title: 'Protection is on', text: why || 'Nothing needs your attention.' };
+  if (!G.tools.data && !G.tools.error && !G.tools.missing) return { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
+  if (windowsOnly()) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
+  const found = protectable(), none = G.tools.data && !G.tools.data.some(t => t.installed);
+  return { ...off, title: 'Nothing is protected yet',
+    text: found.length ? `AgentWarden can check what ${found.length < 4 ? listed(found.map(t => toolName(t.id))) : 'your AI tools'} ${found.length === 1 ? 'does' : 'do'} on this PC, and ask you before something risky happens.`
+      : none ? 'AgentWarden did not find an AI tool it can protect on this PC. When you install one, such as Claude Code or Codex, it shows up here.'
+      : 'Choose the AI tools you use. AgentWarden then checks what they do and asks you before something risky happens.' };
 }
 
 // ------------------------------------------------------------------ actions
 async function markSeen() {
-  if (await change('mark this as seen', () => api('POST', '/api/guard/seen'))) refreshState(true);
+  if (!await change('mark this as seen', () => api('POST', '/api/guard/seen'))) return;
+  await refreshState(true);
+  AW.focusAfter('#gd-h');
 }
 async function resume() {
   if (!await change('turn protection back on', () => api('POST', '/api/guard/resume'))) return;
   toast('ok', 'Protection is back on');
-  refreshState(true);
+  await refreshState(true);
+  AW.focusAfter('#gd-h');
 }
 async function pause() {
   const ids = protectedIds();
@@ -223,8 +405,8 @@ async function pause() {
   const ok = await openDialog(close => {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
     return h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(true); } },
-      h('h2', {}, 'Pause protection?'),
-      h('p', { class: 'muted' }, 'While it is paused, AgentWarden does not stop or question what your AI tools do. It still keeps a record, and it still protects its own files and the keys it hid from an AI. Protection turns itself back on.'),
+      h('h2', { id: 'dlgTitle' }, 'Pause protection?'),
+      h('p', { class: 'muted' }, 'While paused, AgentWarden stops nothing and asks nothing. It still records actions and still protects itself and the keys it hid. Protection turns itself back on.'),
       h('fieldset', {}, h('legend', {}, 'For how long'), h('div', { class: 'stack' },
         [[15, '15 minutes'], [60, '1 hour'], [480, '8 hours']].map(([m, text]) => h('label', { class: 'check' },
           h('input', { type: 'radio', name: 'gd-pause', value: m, checked: m === choice.minutes, onchange: () => { choice.minutes = m; submit.textContent = label(); } }),
@@ -238,13 +420,14 @@ async function pause() {
   const body = choice.tool ? { minutes: choice.minutes, tool: choice.tool } : { minutes: choice.minutes };
   if (!await change('pause protection', () => api('POST', '/api/guard/pause', body))) return;
   toast('ok', `Paused until ${end(choice.minutes)}`, 'Protection turns itself back on.');
-  refreshState(true);
+  await refreshState(true);
+  AW.focusAfter('[data-fkey="gd-resume"]', '#gd-h');
 }
 async function trust(s) {
   const ok = await confirmDialog(byMemory(s) ? {
     title: 'Did you check this folder?',
     body: [`Hidden instructions for the AI were found in ${folderName(s) || 'this folder'} before, so AgentWarden asks before every risky action of ${toolName(s.tool)} here.`,
-      'Clear it only if you looked at the file security memory names and it is harmless. To stop the warning for every session, mark it as a false alarm instead.'],
+      'Clear the warning only if you looked at the file named there and it is harmless. To stop it for every session, mark it as a false alarm instead.'],
     confirm: 'Clear the warning', danger: false,
   } : {
     title: 'Did you check the warning?',
@@ -254,7 +437,8 @@ async function trust(s) {
   });
   if (!ok || !await change('clear the warning', () => api('POST', sessionUrl(s.key, '/trust')))) return;
   toast('ok', 'Warning cleared', 'Your normal rules apply to this session again.');
-  refreshState(true);
+  await refreshState(true);
+  AW.focusAfter('#gd-h');
 }
 /** Takes the supply chain part's "not trusted" mark off the project that holds `folder`. */
 async function trustProject(folder) {
@@ -271,6 +455,7 @@ async function trustProject(folder) {
   toast('ok', 'This project is trusted again', 'Your normal rules apply to AI tools working here.');
   if (AW.chain && AW.chain.refresh) await AW.chain.refresh();
   redraw();
+  AW.focusAfter('#gd-h');
 }
 /** Marks what security memory remembers about a session's place as a false alarm. */
 async function falseAlarm(hit) {
@@ -283,10 +468,20 @@ async function falseAlarm(hit) {
   toast('ok', 'Marked as a false alarm', 'New sessions there start without the warning. Clear it for this session with “Clear the warning”.');
   await Promise.all([G.open ? loadOpen() : null, load(G.sessions)]);
   redraw();
+  AW.focusAfter('#gd-h');
 }
 function focusFirst(root) {
   const el = root && root.querySelector('button, input, select, a[href], summary');
   if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
+}
+/** To the waiting question as a whole, never to one of its answers: a key held a moment too long
+ *  would give that answer. */
+function goToQuestion() {
+  const el = $('#approvals [data-aid]');
+  if (!el) return;
+  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest' });
 }
 /** Moves the focus to the heading of a part of the page that may have nothing to click. */
 function goTo(root) {
@@ -296,74 +491,136 @@ function goTo(root) {
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'start' });
 }
+const runSandbox = () => AW.openNewSandbox();
 
-// ------------------------------------------------------------------ overview: light, decisions
-function lightCard() {
-  const l = light(), d = G.state.data || {}, t = d.today || {};
+// ------------------------------------------------------------------ overview: the light
+/** `lead`: nothing below asks for a decision, so the light's own button is the green one. */
+function lightButtons(l, lead) {
+  const d = G.state.data || {};
+  const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: ('btn ' + cls).trim(), 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
+  // Without the service no button can work.
+  if (S.unauth || S.online === false) return [];
   // During lockdown the light shows lockdown, not what "Mark as seen" would clear, and pausing
   // or resuming is refused.
-  const ready = !!G.state.data && S.online !== false && !G.state.missing && !lockedDown();
-  const on = ready && protectedIds().length > 0;
-  const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: 'btn ' + cls, 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
-  const asked = S.approvals.length;
-  const last = ready && d.last;
+  if (lockedDown()) return [btn('unlock', '', 'unlock', 'End lockdown', AW.lockdown.end)];
+  if (!G.state.data) return G.state.error && !G.state.missing ? [btn('retry', '', 'refresh', 'Try again', loadAll)] : [];
+  const out = [], first = () => (lead && !out.length ? 'btn-primary' : '');
+  const asked = S.approvals.length, alarm = alarmOf(d);
+  if (asked) out.push(btn('answer', first(), 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, goToQuestion));
+  // A warning that has its own row below is opened from there.
+  const inList = alarm && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
+  if (alarm && alarm.session && !inList) out.push(btn('happened', first(), 'eye', 'See what happened', () => openSession(alarm.session, 'actions')));
   // Yellow without a question, a pause or a tool to repair: a problem the light reports (actions
-  // that went unchecked, say). Looking at it is what "Mark as seen" records. A problem only a
-  // restart mends (problem_stays) gets no button: clicking it would change nothing.
-  const problem = ready && d.light === 'yellow' && !Number(d.pending) && !asked && !d.paused && !d.problem_stays && !(G.tools.data || []).some(t => t.status === 'needs_attention');
+  // that went unchecked, say). Looking at it is what the button records. A problem only a restart
+  // mends (problem_stays) gets no button: clicking it would change nothing.
+  const problem = d.light === 'yellow' && !asking() && !d.paused && !d.problem_stays && !(!d.problem && !alarm && (G.tools.data || []).some(t => t.status === 'needs_attention'));
+  if (d.light === 'red') out.push(btn('seen', first(), 'check', 'Mark as seen', markSeen));
+  else if (problem) out.push(btn('seen', first(), 'check', 'Got it', markSeen));
+  if (d.paused) out.push(btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume));
+  else if (protectedIds().length) out.push(btn('pause', 'btn-ghost', 'pause', 'Pause protection', pause));
+  else if (!out.length) {
+    const found = protectable();
+    if (found.length) out.push(btn('protect', 'btn-primary gd-big', 'shield', found.length === 1 ? `Protect ${toolName(found[0].id)}` : `Protect ${found.length} AI tools`, () => AW.integrations.protect(found)));
+    else if (G.tools.data && !G.tools.data.some(t => t.installed) && AW.integrations && AW.integrations.refresh) out.push(btn('look', '', 'refresh', 'Check again', () => { AW.integrations.refresh(); load(G.tools).then(redraw); }));
+  }
+  return out;
+}
+
+// The service's words for an action that changes files (warden-core/src/hz_guard.rs).
+const CHANGES_FILES = /\bwanted to (delete|change a file|run a command: .*\b(rm|rmdir|rd|del|erase|unlink|mv|move|Remove-Item|Move-Item)\b)/i;
+/** A long event cut in the middle: its last sentence says how it ended ("Nobody answered …, so it was blocked."). */
+function brief(s, n) {
+  const end = s.length > n ? (/\. ([^.]{4,90}\.)$/.exec(s) || [])[1] || '' : '';
+  return end ? `${short(s.slice(0, -end.length), Math.max(40, n - end.length))} ${end}` : short(s, n);
+}
+/** What was counted today and the latest event, in one line under the light. */
+function todayLine(d) {
+  if (S.unauth || S.online === false || lockedDown() || G.state.missing || !d) return null;
+  const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = d.last;
+  if (!on && !last) return null;
+  const count = (k, one, many) => (n(k) ? h('span', { key: k }, k === 'checked' ? 'Today: ' : null, h('b', {}, n(k).toLocaleString()), ` ${n(k) === 1 ? one : many}`) : null);
+  const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
+  // Undo stands next to an event that changed files, not next to every one.
+  const undo = s && undoOf(s).left > 0 && !['blocked', 'danger'].includes(last.tone) && CHANGES_FILES.test(last.summary);
+  const said = last ? nearby(last.summary).replace(/ Nothing risky was found\.$/, '') : '';
+  return h('div', { class: 'gd-today' },
+    on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
+      : h('span', {}, 'Nothing checked yet today.')) : null,
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ` (${fmtAgo(last.ts)})`),
+      undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
+        : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
+}
+function lightCard(lead) {
+  const l = light(), d = G.state.data, locked = lockedDown() && !S.unauth && S.online !== false;
   return h('section', { class: 'card', 'aria-label': 'Protection status' },
     h('div', { class: 'gd-top' },
       h('div', { class: 'gd-light ' + l.tone }, icon(l.icon)),
-      h('div', { role: 'status' }, h('h2', {}, l.title), h('p', {}, l.text)),
-      h('div', { class: 'gd-actions' },
-        ready && asked ? btn('answer', 'btn-primary', 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, () => focusFirst($('#approvals'))) : null,
-        ready && (d.light === 'red' || problem) ? btn('seen', asked ? '' : 'btn-primary', 'check', 'Mark as seen', markSeen) : null,
-        ready && d.paused ? btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume) : null,
-        on && !d.paused ? btn('pause', '', 'pause', 'Pause', pause) : null,
-        !G.state.missing && G.state.error && !G.state.data ? btn('retry', '', 'refresh', 'Try again', loadAll) : null)),
-    last || on ? h('div', { class: 'gd-today' },
-      on ? (Number(t.checked)
-        ? [h('span', {}, 'Today: ', h('b', {}, (Number(t.checked) || 0).toLocaleString()), ` ${Number(t.checked) === 1 ? 'action' : 'actions'} checked`),
-          h('span', {}, h('b', {}, String(Number(t.asked) || 0)), ' asked you'),
-          h('span', {}, h('b', {}, String(Number(t.blocked) || 0)), ' blocked'),
-          h('span', {}, h('b', {}, String(Number(t.injections) || 0)), Number(t.injections) === 1 ? ' warning' : ' warnings')]
-        : h('span', {}, 'Nothing to check yet today. Actions of your AI tools are counted here.')) : null,
-      last ? h('span', { style: 'flex-basis:100%' }, 'Latest: ', h('span', { class: AW.toneClass(last) }, short(last.summary, 400)), ` (${fmtAgo(last.ts)}) `,
-        last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session) }, 'Show details') : null) : null) : null,
-    G.state.data && G.state.error ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, `This may be out of date: ${G.state.error}`) : null);
+      h('div', { role: 'status' }, h('h2', { id: 'gd-said', tabindex: '-1' }, l.title), h('p', {}, l.text), l.more ? h('p', { class: 'gd-strong' }, l.more) : null),
+      h('div', { class: 'gd-actions' }, lightButtons(l, lead))),
+    locked && AW.lockdown.more ? AW.lockdown.more() : null,
+    todayLine(d),
+    d && G.state.error && S.online !== false && !S.unauth ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, `This may be out of date: ${G.state.error}`) : null);
 }
 
+// ------------------------------------------------------------------ overview: what needs a decision
 /** Why a session asks about more: it read hidden instructions itself, or security memory
  *  remembers that they were found where it works (and it read nothing of the kind itself). */
 const byMemory = s => !!s.tainted && Array.isArray(s.tainted_by) && s.tainted_by.length > 0 && s.tainted_by.every(b => b === 'memory');
 const memoryHit = s => (s.memory && s.memory.hit && !s.memory.hit.cleared ? s.memory.hit : null);
 
-/** Things only the user can settle. Waiting questions are in the bar above every page. */
-function decisions() {
-  const items = (G.sessions.data || []).filter(s => s.tainted).map(s => byMemory(s)
-    ? h('li', { key: 'taint-' + s.key },
-      h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} works where hidden instructions were found before`),
-        h('div', { class: 'gd-sub' }, memoryHit(s) ? short(memoryHit(s).plain, 400) : `Security memory remembers ${folderName(s) || 'this folder'}.`, ' Until you check it, AgentWarden asks before every risky action there.')),
-      h('div', { class: 'gd-actions' },
-        h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key) }, icon('eye'), 'Show why'),
-        lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'I checked it')))
-    : h('li', { key: 'taint-' + s.key },
-      h('div', {}, h('div', { class: 'gd-name' }, `${toolName(s.tool)} may have read hidden instructions`),
-        h('div', { class: 'gd-sub' }, `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI, not information for you. Until you check it, AgentWarden asks before every risky action there.`)),
-      h('div', { class: 'gd-actions' },
-        h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'gd-tl-' + s.key, onclick: () => openSession(s.key, 'actions') }, icon('eye'), 'See what it read'),
-        lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-tt-' + s.key, onclick: () => trust(s) }, 'It is harmless'))));
-  for (const t of G.tools.data || []) {
-    if (t.status !== 'needs_attention') continue;
-    items.push(h('li', { key: 'tool-' + t.id },
-      h('div', {}, h('div', { class: 'gd-name' }, `${toolName(t.id)} is not fully protected`),
-        h('div', { class: 'gd-sub' }, clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.')),
-      h('div', { class: 'gd-actions' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-ta-' + t.id, onclick: () => goTo($('[data-slot="gd-tools"]')) }, 'Go to your AI tools'))));
-  }
-  return items.length ? card('Needs your decision', 'alert', null, h('ul', { class: 'gd-list' }, items)) : null;
+/** The other parts that may have something to decide, and the place of their rows. */
+const PARTS = { memory: 15, auditcheck: 20, chain: 30, netwatch: 40, lockdown: 45, review: 50, update: 60 };
+/** The card of a part that has no notice() yet, without what does not belong here. */
+function oldCard(name, node) {
+  if (name !== 'netwatch') return node;
+  // A connection to AgentWarden's own port is no news.
+  for (const li of node.querySelectorAll('li')) if (li.textContent.includes("AgentWarden's own port")) li.remove();
+  return node.querySelector('li') ? node : null;
 }
+/** Things only the person can settle. Waiting questions are in the bar above every page. */
+function decisions() {
+  const rows = [];
+  for (const s of (G.sessions.data || []).filter(s => s.tainted)) {
+    // The service refuses to clear a warning during lockdown.
+    const clear = lockedDown() ? null : { id: 'tt-' + s.key, label: 'Clear the warning', onclick: () => trust(s) };
+    rows.push(byMemory(s) ? { id: 'taint-' + s.key, rank: 12, title: `${toolName(s.tool)} is in a folder where hidden instructions were found before`,
+      text: `${memoryHit(s) ? short(memoryHit(s).plain, 400) : `They were found in ${folderName(s) || 'this folder'}.`} AgentWarden asks before risky actions there until you clear this.`,
+      buttons: [{ id: 'tl-' + s.key, label: 'Show why', icon: 'eye', onclick: () => openSession(s.key) }, clear] }
+      : { id: 'taint-' + s.key, rank: 10, title: `${toolName(s.tool)} may have read hidden instructions`,
+        text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI. AgentWarden asks before risky actions there until you clear this.`,
+        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key, 'actions') }, clear] });
+  }
+  for (const t of G.tools.data || []) {
+    if (t.status === 'needs_attention') rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',
+      buttons: [{ id: 'ta-' + t.id, label: 'Go to your AI tools', onclick: () => goTo($('[data-slot="gd-tools"]')) }] });
+  }
+  const remembered = rows.some(r => r.rank === 12);
+  for (const [name, rank] of Object.entries(PARTS)) {
+    const p = AW[name];
+    // The row of the session names the same place, and what to do about it.
+    if (!p || (name === 'memory' && remembered)) continue;
+    let got = null;
+    try { got = p.notice ? p.notice() : p.card ? p.card() : null; } catch (err) { console.error(err); }
+    [].concat(got || []).forEach((r, i) => {
+      if (!(r instanceof Node)) rows.push({ rank, ...r, id: `${name}-${r.id ?? i}` });
+      else { const el = oldCard(name, r); if (el) rows.push({ id: `${name}-${i}`, rank, el }); }
+    });
+  }
+  return rows.sort((a, b) => a.rank - b.rank);
+}
+function decisionRow(r, first) {
+  if (r.el) return h('li', { key: 'd-' + r.id, class: 'gd-part' }, r.el);
+  return h('li', { key: 'd-' + r.id },
+    h('div', {}, h('div', { class: 'gd-name' }, clean(r.title)), r.text ? h('div', { class: 'gd-sub' }, clean(r.text)) : null, r.detail ? h('div', { class: 'gd-path muted' }, clean(r.detail)) : null),
+    h('div', { class: 'gd-actions' }, (r.buttons || []).filter(Boolean).map((b, i) => {
+      const props = { class: 'btn btn-sm' + (first && !i ? ' btn-primary' : ''), 'data-fkey': 'gd-' + (b.id || `${r.id}-${i}`) };
+      const kids = [b.icon ? icon(b.icon) : null, b.label];
+      return b.href ? h('a', { ...props, href: b.href, download: b.download }, ...kids) : h('button', { ...props, type: 'button', disabled: b.disabled, onclick: b.onclick }, ...kids);
+    })));
+}
+const decisionsCard = rows => (rows.length ? block(`Needs your decision (${rows.length})`, 'alert', null, h('ul', { class: 'gd-list' }, rows.map((r, i) => decisionRow(r, i === 0)))) : null);
 
-// ------------------------------------------------------------------ overview: tools (part I) and local AI (part L)
+// ------------------------------------------------------------------ overview: tools (ui-integrations.js)
 /** Something another script draws. Called on every update like the Overview cards, so it must
  *  return a new element made from its own state, or always the same element. */
 function fillFrom(el, name, draw) {
@@ -378,79 +635,85 @@ let toolsEl = null; // the integrations part's section: asked for once per mount
 function toolsSection() {
   if (AW.integrations && AW.integrations.section) return toolsEl || (toolsEl = AW.integrations.section());
   const list = G.tools.data || [];
-  if (!list.length) return G.tools.error ? card('Your AI tools', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
-  return card('Your AI tools', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
-    h('span', { class: 'gd-name' }, toolName(t.id)),
+  if (!list.length) return G.tools.error ? block('AI tools on this PC', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
+  return block('AI tools on this PC', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
+    h('div', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
-}
-
-/** Cards of other parts that only appear when there is something to look at or decide. */
-const NOTICES = [
-  ['auditcheck', () => AW.auditcheck && AW.auditcheck.card()],
-  ['chain', () => AW.chain && AW.chain.card()],
-  ['netwatch', () => AW.netwatch && AW.netwatch.card()],
-  ['memory', () => AW.memory && AW.memory.card()],
-  ['review', () => AW.review && AW.review.card()],
-  ['update', () => AW.update && AW.update.notice && AW.update.notice()],
-];
-function notices() {
-  return NOTICES.map(([name, draw]) => {
-    let node = null;
-    try { node = draw() || null; } catch (err) { console.error(err); }
-    if (node) node._key = node._key || 'gd-n-' + name;
-    return node;
-  });
-}
-/** The emergency switch: right below the light while lockdown is on, near the end otherwise. */
-function lockdownControl(on) {
-  if (!AW.lockdown || lockedDown() !== on) return null;
-  let node = null;
-  try { node = AW.lockdown.control(); } catch (err) { console.error(err); }
-  if (!node) return null;
-  return on ? node : card('In an emergency', 'lock', null, node);
 }
 
 // ------------------------------------------------------------------ overview: sessions
 const sessionName = s => `${toolName(s.tool, s.tool_name)}${folderName(s) ? ` in ${folderName(s)}` : ''}`;
 const sessionUrl = (key, rest) => `/api/guard/sessions/${encodeURIComponent(key)}${rest || ''}`;
-const isLive = s => Date.now() - new Date(s.last_seen) < 120000;
-function counts(s) {
-  return [
-    Number(s.blocked) ? h('span', { class: 'badge res-blocked' }, `${s.blocked} blocked`) : null,
-    s.tainted ? h('span', { class: 'badge st-partial' }, 'Warning to check') : Number(s.injections) ? h('span', { class: 'badge' }, plural(s.injections, 'warning', 'warnings')) : null,
-    Number(s.asked) ? h('span', { class: 'badge' }, plural(s.asked, 'question', 'questions')) : null,
-    h('span', {}, plural(s.checked, 'action', 'actions') + ' checked'),
-  ];
+const isLive = s => !s.ended && Date.now() - new Date(s.last_seen) < 120000;
+/** "Active now", "Finished 3 min ago" when the AI tool said that it is done, or when it was last seen. */
+const whenSeen = s => (isLive(s) ? 'Active now' : s.ended ? `Finished ${fmtAgo(typeof s.ended === 'boolean' ? s.last_seen : s.ended)}` : fmtAgo(s.last_seen));
+/** How many changes a session made and how many can still be undone. Older services only count them all. */
+const undoOf = s => { const all = Number(s.changes) || 0; return { all, left: Number.isFinite(s.undoable) ? s.undoable : all }; };
+/** What stands out about a session, as badges, and the rest in words. */
+const marks = s => [
+  Number(s.blocked) ? h('span', { class: 'badge res-blocked' }, `${s.blocked} blocked`) : null,
+  s.tainted ? h('span', { class: 'badge st-partial' }, 'Warning to check') : null,
+];
+const counts = s => [
+  h('span', {}, plural(s.checked, 'action checked', 'actions checked')),
+  Number(s.asked) ? h('span', {}, plural(s.asked, 'question', 'questions')) : null,
+  !s.tainted && Number(s.injections) ? h('span', {}, plural(s.injections, 'warning', 'warnings')) : null,
+];
+/** The trust score, when it says something: "New" and "Good" would stand on every row. */
+function trustMark(s) {
+  const b = AW.trust ? AW.trust.badge('session', s.key) : null;
+  return b && /\btr-(watch|risky)\b/.test(b.className) ? b : null;
 }
 function reportButton(s, fkey) {
   if (!AW.incident || !AW.incident.open) return null;
   return h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': fkey, title: 'What happened, what was stopped and what to do now', onclick: () => AW.incident.open('guard', s.key) }, icon('file'), 'Open the report');
 }
+function undoLink(s) {
+  const u = undoOf(s);
+  if (!u.all) return null;
+  return h('button', { type: 'button', class: 'btn btn-sm' + (u.left ? '' : ' btn-ghost'), 'data-fkey': 'gd-su-' + s.key, onclick: () => openSession(s.key, 'files') },
+    icon(u.left ? 'restore' : 'check'), u.left ? `Undo changes (${u.left})` : `Undone: ${plural(u.all, 'change', 'changes')}`);
+}
+/** What the copies for Undo take up, so that nobody finds them by accident. */
+function copiesLine() {
+  const c = (G.state.data || {}).copies;
+  if (!c || !(Number(c.bytes) > 0)) return null;
+  return h('p', { class: 'gd-after' }, `Copies for Undo use ${size(c.bytes)}.${Number(c.limit_bytes) > 0 ? ` The oldest are removed at ${size(c.limit_bytes)}.` : ''}`);
+}
 function sessionsCard() {
   const p = G.sessions;
   if (p.missing || G.state.missing) return null;
-  if (!p.data) return card('Recent sessions', 'clock', null, p.error
+  if (!p.data) return block('Recent sessions', 'clock', null, p.error
     ? h('div', { class: 'callout bad' }, `The sessions could not be loaded: ${p.error}`)
     : h('p', { class: 'muted' }, 'Loading…'));
   if (!p.data.length && !protectedIds().length) return null; // the light already says what to do
-  const list = G.allSessions ? p.data : p.data.slice(0, SESSIONS_SHOWN);
-  return card('Recent sessions', 'clock', null,
+  // While the light is red because something was stopped, the session it is about is in the list, however old.
+  const stopped = (G.state.data || {}).light === 'red' ? p.data.find(s => Number(s.blocked)) : null;
+  const list = G.allSessions ? p.data : p.data.filter((s, i) => i < SESSIONS_SHOWN || s === stopped);
+  const marked = new Set(); // "Not trusted" is about the folder: said once, not on each of its sessions
+  const folderMark = s => {
+    const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = String(s.cwd).toLowerCase();
+    if (!b || marked.has(at)) return null;
+    marked.add(at);
+    return b;
+  };
+  return block('Recent sessions', 'clock', null,
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
-    list.length ? h('ul', { class: 'gd-list' }, list.map(s => h('li', { key: 's-' + s.key },
+    list.length ? h('ul', { class: 'gd-list' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
-        h('div', { class: 'gd-name' }, sessionName(s), AW.chain && s.cwd ? [' ', AW.chain.badge(s.cwd)] : null),
-        s.task ? h('div', { class: 'gd-sub gd-task' }, `“${short(s.task, 300)}”`) : null,
-        AW.plan ? AW.plan.line(s) : null,
-        h('div', { class: 'gd-meta' }, h('span', { title: fmtDateTime(s.last_seen) }, isLive(s) ? 'Active now' : fmtAgo(s.last_seen)), counts(s), AW.trust ? AW.trust.badge('session', s.key) : null)),
-      h('div', { class: 'gd-actions' },
-        Number(s.changes) ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-su-' + s.key, onclick: () => openSession(s.key, 'files') }, icon('restore'), `Undo changes (${s.changes})`) : null,
+        h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
+        h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
+        // What the task may do matters while the AI tool works on it.
+        !i && !s.ended && AW.plan ? AW.plan.line(s) : null),
+      h('div', { class: 'gd-actions' }, undoLink(s),
         Number(s.blocked) || Number(s.injections) ? reportButton(s, 'gd-sr-' + s.key) : null,
         h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sd-' + s.key, 'aria-label': `Show details of ${sessionName(s)}`, onclick: () => openSession(s.key) }, 'Show details')))))
       : h('p', { class: 'muted', style: 'margin:0' }, protectedIds().length
-        ? 'No sessions yet. Start one of your protected AI tools and work as usual: it shows up here.'
+        ? 'No sessions yet. Work with your AI tool as usual: what it does shows up here, and you can undo its changes.'
         : 'When a protected AI tool works on this PC, you see here what it did, what was stopped, and you can undo its changes.'),
-    p.data.length > SESSIONS_SHOWN ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-top:12px', 'data-fkey': 'gd-allsess', onclick: () => { G.allSessions = !G.allSessions; redraw(); } },
-      G.allSessions ? 'Show fewer' : `Show all ${p.data.length} sessions`) : null);
+    p.data.length > SESSIONS_SHOWN ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin:8px 0 0 -9px', 'data-fkey': 'gd-allsess', onclick: () => { G.allSessions = !G.allSessions; redraw(); } },
+      G.allSessions ? 'Show fewer' : `Show all ${p.data.length} sessions`) : null,
+    copiesLine());
 }
 
 // ------------------------------------------------------------------ one session
@@ -486,51 +749,63 @@ async function loadOpen() {
   ]);
 }
 
-const mattered = a => (a.rule && a.rule !== 'allow') || (a.findings || []).length > 0 || ['danger', 'warning', 'blocked'].includes(a.tone);
-/** Who or what decided, in plain words (`decided_by` of Guard core's record). */
-function decided(a) {
-  const blocked = a.rule === 'block', allowed = a.rule === 'allow';
+const actionsOf = o => (o.data && Array.isArray(o.data.actions) ? o.data.actions : []);
+/** The pieces of a file or website that read like orders to the AI, as the service cut them out. */
+const excerpts = a => (a.kind === 'injection' && Array.isArray(a.signals) ? a.signals : []).map(x => unbidi(typeof x === 'string' ? x : (x && (x.text || x.excerpt)) || '').trim()).filter(Boolean);
+/** Shown as plain text, never as markup: it was written to be obeyed. */
+const quote = list => (list.length ? h('div', { class: 'gd-quote' }, 'What it says to the AI:', list.map(x => h('pre', { tabindex: '0' }, x))) : null);
+
+const mattered = a => a.kind === 'injection' || (a.rule && a.rule !== 'allow') || (a.findings || []).length > 0 || ['danger', 'warning', 'blocked'].includes(a.tone);
+/** Who or what decided, in plain words (`decided_by` of the record), or null when the sentence
+ *  above already says it. */
+function decided(a, said) {
+  const blocked = a.rule === 'block', allowed = a.rule === 'allow', unless = (words, text) => (words.test(said) ? null : text);
   switch (a.decided_by) {
-    case 'rule': return blocked ? 'Blocked by your rules.' : null; // an allowed action needs no line
-    case 'you': return blocked ? 'You said no.' : allowed ? 'You allowed it.' : 'You were asked.';
-    case 'tool': return a.rule === 'ask' ? 'The AI tool asked you, with AgentWarden\'s reasons.' : null;
-    case 'no_answer': return 'Nobody answered in time, so it was blocked.';
-    case 'self_protect': return 'Always blocked: it would have changed or stopped AgentWarden itself.';
-    case 'lockdown': return 'Refused because lockdown was on.';
-    case 'review': return 'Blocked on the second opinion of your local AI.';
-    case 'paused': return 'Protection was paused, so it was not stopped.';
-    case 'off': return 'AgentWarden was not running. Blocked, as you chose for that case.';
-    case 'copy_slow': return 'Not allowed: saving copies of the files first took longer than the AI tool could wait.';
+    case 'rule': return blocked ? unless(/your rules|always blocked/i, 'Blocked by your rules.') : null; // an allowed action needs no line
+    case 'you': return blocked ? unless(/you said no/i, 'You said no.') : allowed ? unless(/you (allowed|said yes)/i, 'You allowed it.') : unless(/ask/i, 'You were asked.');
+    case 'no_answer': return unless(/nobody answered/i, 'Nobody answered in time, so it was blocked.');
+    case 'self_protect': return unless(/always blocked/i, 'Always blocked: it would have changed or stopped AgentWarden itself.');
+    case 'lockdown': return unless(/lockdown/i, 'Refused because lockdown was on.');
+    case 'review': return unless(/second opinion/i, 'Blocked on the second opinion of your local AI.');
+    case 'paused': return unless(/paused/i, 'Protection was paused, so it was not stopped.');
+    case 'off': return unless(/not running/i, 'AgentWarden was not running. Blocked, as you chose for that case.');
+    case 'copy_slow': return unless(/cop(y|ies)/i, 'Not allowed: saving copies of the files first took longer than the AI tool could wait.');
     // Records of older versions.
-    case 'user': return 'You decided.';
-    case 'timeout': return 'Nobody answered in time.';
-    default: return null;
+    case 'user': return unless(/you (said|allowed)/i, 'You decided.');
+    case 'timeout': return unless(/nobody answered/i, 'Nobody answered in time.');
+    default: return null; // 'tool': the AI tool asked, which the sentence says
   }
 }
-function actionRow(a) {
-  const why = (a.findings || []).map(f => clean(f.what)).filter(Boolean);
-  const said = short(a.summary || a.target || a.tool, 500);
-  const target = short(a.target, 300);
-  return h('li', { class: 'gd-act', key: 'a-' + a.ts + target },
+/** `warned`: the places whose text held orders for the AI, in this session. */
+function actionRow(a, warned) {
+  const target = short(a.target, 300), harmful = a.kind === 'injection';
+  let said = short(nearby(a.summary || a.target || a.tool), 500);
+  // The check before a read cannot know what the file says: the warning came afterwards.
+  if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?Nothing risky was found\.$/, ' Reading it was allowed; see the warning.');
+  const why = (a.findings || []).map(f => clean(f.what)).filter(w => w && !said.toLowerCase().includes(w.toLowerCase()));
+  const who = decided(a, said);
+  return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
     h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
-      target && !said.includes(target) ? h('div', { class: 'gd-path muted' }, target) : null,
+      target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, nearby(target)) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
-      decided(a) ? h('div', { class: 'gd-sub' }, decided(a)) : null),
-    a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
+      who ? h('div', { class: 'gd-sub' }, who) : null,
+      quote(excerpts(a))),
+    harmful ? h('span', { class: 'badge res-blocked' }, 'Warning')
+      : a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
 }
 function actionsCard(o) {
-  const list = (o.data && Array.isArray(o.data.actions) ? o.data.actions : []).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-  const key = list.filter(mattered);
+  const list = actionsOf(o).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const key = list.filter(mattered), warned = new Set(list.filter(a => a.kind === 'injection').map(a => clean(a.target).toLowerCase()).filter(Boolean));
   const all = o.all ?? !key.length; // start with what mattered, if anything did
   const rows = all ? list : key;
   const choose = (v, text) => h('label', {}, h('input', { type: 'radio', name: 'gd-all', checked: all === v, 'data-fkey': 'gd-all-' + v, onchange: () => { o.all = v; redraw(); } }), h('span', {}, text));
   return h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('h3', { id: 'gd-acts', tabindex: '-1' }, icon('activity'), 'What it did')),
+    h('div', { class: 'card-head' }, h('h2', { id: 'gd-acts', tabindex: '-1' }, icon('activity'), 'What it did')),
     list.length ? h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Which actions to show', style: 'margin-bottom:8px' },
       choose(false, `What mattered (${key.length})`), choose(true, `Everything (${list.length})`)) : null,
-    rows.length ? h('ul', { class: 'gd-acts' }, rows.map(actionRow)) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
-    list.length >= 200 ? h('p', { class: 'muted', style: 'margin:12px 0 0' }, 'The last 200 actions are shown.') : null);
+    rows.length ? h('ul', { class: 'gd-acts' }, rows.map(a => actionRow(a, warned))) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
+    list.length >= 200 ? h('p', { class: 'gd-after' }, 'The last 200 actions are shown.') : null);
 }
 
 const OP = {
@@ -566,6 +841,7 @@ async function restore(o, items, question, force) {
   }
   await Promise.all([loadOpen(), load(G.sessions)]); // also after a failure: part of it may be done
   redraw();
+  AW.focusAfter('#gd-files');
 }
 const SAFE_NOTE = 'AgentWarden first saves the files as they are now. A file you changed yourself since then is left alone.';
 function undoAll(o, files) {
@@ -631,15 +907,14 @@ function filesCard(o) {
   const open = files.filter(f => f.some(c => c.can_restore && !c.restored));
   const list = o.allFiles ? files : files.slice(0, FILES_SHOWN);
   return h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('h3', { id: 'gd-files', tabindex: '-1' }, icon('file'), 'Files it changed'),
+    h('div', { class: 'card-head' }, h('h2', { id: 'gd-files', tabindex: '-1' }, icon('file'), 'Files it changed'),
       open.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'gd-undoall', disabled: o.busy, onclick: () => undoAll(o, open) }, icon('restore'), 'Undo everything') : null),
     skippedNote(o),
     o.filesError ? h('div', { class: 'callout bad' }, `The changes could not be loaded: ${o.filesError}`)
       : !o.changes ? h('p', { class: 'muted' }, 'Loading…')
       : files.length ? [h('ul', { class: 'gd-list' }, list.map(f => fileRow(o, f, clean((o.data || {}).cwd).replace(/[\\/]+$/, '')))),
-        files.length > list.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-top:12px', 'data-fkey': 'gd-allfiles', onclick: () => { o.allFiles = true; redraw(); } }, `Show all ${files.length} files`) : null,
-        o.data && o.data.cwd ? h('p', { class: 'muted', style: 'margin:12px 0 0;font-size:13px' }, 'Files are shown from the project folder ', h('span', { class: 'gd-path' }, clean(o.data.cwd)), '.') : null,
-        h('p', { class: 'muted', style: 'margin:12px 0 0;font-size:13px' }, 'This list has the changes the AI tool announced. A program it started can change more files without AgentWarden knowing.')]
+        files.length > list.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-top:8px', 'data-fkey': 'gd-allfiles', onclick: () => { o.allFiles = true; redraw(); } }, `Show all ${files.length} files`) : null,
+        h('p', { class: 'gd-after' }, 'These are the changes the AI tool announced. A program it started can change more files without AgentWarden knowing.')]
       : h('p', { class: 'muted', style: 'margin:0' }, 'No changed files that AgentWarden knows of.'));
 }
 function sessionHead(o) {
@@ -648,16 +923,20 @@ function sessionHead(o) {
   const hit = memoryHit(s);
   const marked = AW.chain && AW.chain.markedFor && s.cwd ? AW.chain.markedFor(s.cwd) : null;
   const clear = () => lockedDown() ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-trust', onclick: () => trust(Object.assign({}, s, { key: o.key })) }, 'Clear the warning');
+  const found = actionsOf(o).filter(a => a.kind === 'injection' && excerpts(a).length);
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
-    s.tainted && !byMemory(s) ? h('div', { class: 'callout warn' }, h('strong', {}, 'It may have read hidden instructions. '), 'Look for the warning under “What it did”. Until you clear it, AgentWarden asks before every risky action in this session.',
-      h('div', { class: 'row', style: 'margin-top:8px' }, clear())) : null,
+    // The text itself, next to the button: whether it is harmless can only be said after reading it.
+    s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
+      found.length ? 'Read what it was told, then decide. ' : 'Look for the warning under “What it did”. ', 'Until you clear the warning, AgentWarden asks before every risky action in this session.',
+      found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, nearby(a.target)) : null, quote(excerpts(a)))),
+      h('div', { class: 'row', style: 'margin-top:10px' }, clear())) : null,
     // Security memory: where this session works, hidden instructions were found before.
     hit ? h('section', { class: 'card', key: 'gd-o-mem' },
-      h('div', { class: 'card-head' }, h('h3', {}, icon('clock'), 'Security memory')),
+      h('div', { class: 'card-head' }, h('h2', {}, icon('clock'), 'Security memory')),
       h('p', { style: 'margin:0' }, short(hit.plain, 600)),
       h('p', { class: 'muted', style: 'margin:8px 0 0' }, s.tainted && byMemory(s)
-        ? 'So AgentWarden asks before every risky action in this session (deleting, uploading, secrets, system changes, downloads that run, unknown sites). Memory never blocks anything by itself.'
+        ? 'So AgentWarden asks before every risky action in this session: deleting, uploading, keys and passwords, system changes, downloads that run, unknown sites. Memory never blocks anything by itself.'
         : 'This session was told about it. Memory never blocks anything by itself.'),
       h('div', { class: 'row', style: 'margin-top:10px' },
         s.tainted && byMemory(s) ? clear() : null,
@@ -665,18 +944,17 @@ function sessionHead(o) {
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-o-memory', onclick: () => AW.goPage('memory') }, 'Open Memory'))) : null,
     // The supply chain check: the person marked this project as not trusted.
     marked ? h('div', { class: 'callout warn', key: 'gd-o-chain' }, h('strong', {}, 'You marked this project as not trusted. '),
-      'AI tools working here are asked about more: uploads, secrets, downloads that run, system changes, unknown sites and deletes.',
+      'AI tools working here are asked about more: uploads, keys and passwords, downloads that run, system changes, unknown sites and deletes.',
       lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-chaintrust', onclick: () => trustProject(s.cwd) }, 'Trust this project again'))) : null,
-    s.tool ? card('Session', 'clock', reportButton({ key: o.key }, 'gd-o-report'),
+    s.tool ? h('section', { class: 'card', key: 'gd-o-facts' },
+      h('div', { class: 'card-head' }, h('h2', {}, icon('clock'), 'About this session'), reportButton({ key: o.key }, 'gd-o-report')),
       h('dl', { class: 'kv', style: 'margin:0' },
-        dt('AI tool', toolName(s.tool, s.tool_name)),
-        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
         s.task ? dt('What you asked', short(s.task, 1000)) : null,
+        AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
-        dt('Started', fmtDateTime(s.started)),
-        dt('Last activity', isLive(s) ? 'Active now' : fmtAgo(s.last_seen)),
-        dt('In short', h('span', { class: 'gd-meta', style: 'margin:0' }, counts(s))))) : null,
-    s.tool && AW.trust ? AW.trust.card('session', o.key) : null,
+        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
+        dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
+        dt('In short', h('div', { class: 'gd-meta', style: 'margin:0' }, counts(s)), marks(s).some(Boolean) ? h('div', { class: 'row', style: 'margin-top:4px' }, marks(s)) : null))) : null,
   ];
 }
 
@@ -706,20 +984,32 @@ function pickProfile(id) {
     G.picked = null;
     if (ok) toast('ok', `Saved: ${profileName(id)}`);
     redraw();
+    // A field that has the focus is not drawn again: after a failure the stored choice is marked by hand.
+    if (!ok) for (const r of document.querySelectorAll('input[name="gd-profile"]')) r.checked = r.value === G.config.data.config.profile;
   }, 600);
   redraw();
 }
-function profileCards() {
+/** The choice as one row of names, and under the question what the chosen one means. */
+function levels() {
   const p = G.config;
   if (!p.data) return p.error
-    ? [h('div', { class: 'callout bad' }, `The settings could not be loaded: ${p.error}`), h('button', { type: 'button', class: 'btn btn-sm', style: 'margin-top:8px', 'data-fkey': 'gd-cfg-retry', onclick: () => load(G.config).then(redraw) }, icon('refresh'), 'Try again')]
-    : h('p', { class: 'muted' }, 'Loading…');
+    ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-cfg-retry', onclick: () => load(G.config).then(redraw) }, icon('refresh'), 'Try again')
+    : null;
   const cfg = p.data.config, current = G.picked || cfg.profile;
-  const list = (p.data.profiles || []).filter(x => x.id !== 'custom');
+  return h('div', { class: 'seg', role: 'radiogroup', 'aria-labelledby': 'gd-care' }, levelList().map(x => h('label', { key: 'p-' + x.id },
+    h('input', { type: 'radio', name: 'gd-profile', value: x.id, checked: x.id === current, 'data-fkey': 'gd-p-' + x.id, 'aria-describedby': protectedIds().length ? 'gd-care-said' : null, onchange: () => pickProfile(x.id) }),
+    h('span', {}, x.name))));
+}
+function levelList() {
+  const { config: cfg, profiles } = G.config.data, list = (profiles || []).filter(x => x.id !== 'custom');
   if (cfg.profile === 'custom' || Object.keys(cfg.custom || {}).length) list.push({ id: 'custom', name: 'My own rules', plain: 'What you chose under “Adjust the rules”.' });
-  return h('div', { class: 'gd-cards', role: 'radiogroup', 'aria-label': 'How careful AgentWarden is' }, list.map(x => h('label', { class: 'agent-opt', key: 'p-' + x.id },
-    h('input', { type: 'radio', name: 'gd-profile', value: x.id, checked: x.id === current, 'data-fkey': 'gd-p-' + x.id, onchange: () => pickProfile(x.id) }),
-    h('span', { class: 'box' }, h('strong', {}, x.name, h('span', { class: 'gd-on' }, icon('check'))), h('small', {}, x.plain)))));
+  return list;
+}
+function levelSaid() {
+  const p = G.config;
+  if (!p.data) return p.error ? h('div', { class: 'gd-sub tone-danger' }, `The settings could not be loaded: ${p.error}`) : h('div', { class: 'gd-sub' }, 'Loading…');
+  const x = levelList().find(l => l.id === (G.picked || p.data.config.profile));
+  return x ? h('div', { class: 'gd-sub' }, h('span', { id: 'gd-care-said' }, x.plain), ' ', more('rules', 'Adjust the rules')) : null;
 }
 
 const lines = s => [...new Set(String(s).split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
@@ -768,7 +1058,7 @@ function drawAdjust(box) {
   };
   const area = (id, label, key, hint, ph) => h('div', { class: 'field' }, h('label', { for: id }, label),
     h('textarea', { class: 'input mono', id, rows: 3, spellcheck: 'false', placeholder: ph, 'aria-describedby': id + '-h', oninput: ev => { d[key] = ev.target.value; } }, d[key]), h('div', { class: 'hint', id: id + '-h' }, hint));
-  const check = (key, text, hint) => h('div', {}, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d[key], onchange: ev => { d[key] = ev.target.checked; } }), text), h('div', { class: 'muted', style: 'font-size:12.5px;margin-left:24px' }, hint));
+  const check = (key, text, hint) => h('div', {}, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d[key], onchange: ev => { d[key] = ev.target.checked; } }), text), h('div', { class: 'muted', style: 'font-size:13px;margin-left:24px' }, hint));
 
   // The fields update `d` first; then the events reach the form. The list of sites only has clicks and Enter.
   const form = h('form', { class: 'stack', style: 'gap:14px', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(); }, oninput: onEdit, onchange: onEdit, onclick: onEdit, onkeyup: onEdit },
@@ -788,33 +1078,35 @@ function drawAdjust(box) {
 }
 
 function honestNote() {
-  return h('div', { class: 'callout' }, h('strong', {}, 'What this can and cannot do. '),
-    'Your AI tools ask AgentWarden before they act. That stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, run the agent in a sandbox, where Windows itself sets the limits.',
-    h('div', { style: 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap' },
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: () => AW.openNewSandbox() }, icon('plus'), 'Create a sandbox'),
+  return h('div', { class: 'gd-note' },
+    h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + (windowsOnly() ? 'the system itself' : 'Windows') + ' sets the limits.'),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: runSandbox }, 'Run in a sandbox'),
       // [attack lab] the card is on the Test lab page
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: () => AW.goTab('testlab') }, icon('shield'), 'Test it with pretend attacks')));
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-lab', onclick: () => AW.goTab('testlab') }, 'Test your protection')));
 }
 
 // ------------------------------------------------------------------ the page
 const view = {
   mount(el) {
     if (G.open) {
-      el.append(h('div', { class: 'gd' },
-        h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost gd-back', onclick: closeSession }, icon('chevron'), 'Back to Protection')),
+      el.append(h('div', { class: 'gd page' },
+        h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost gd-back', style: 'margin-left:-9px', onclick: closeSession }, icon('chevron'), 'Back to Protection')),
         h('h1', { id: 'gd-h', tabindex: '-1' }),
-        slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-later'), slotDiv('gd-o-files'), slotDiv('gd-o-actions')));
+        slotDiv('gd-o-head', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-o-later'), slotDiv('gd-o-files'), slotDiv('gd-o-actions'), slotDiv('gd-o-trust')));
       return;
     }
     toolsEl = null;
-    el.append(h('div', { class: 'gd' },
-      h('h1', { id: 'gd-h', tabindex: '-1' }, 'Protection'),
-      slotDiv('gd-light'), slotDiv('gd-lock-on'), slotDiv('gd-tools'), slotDiv('gd-todo'), slotDiv('gd-more', { class: 'stack', style: 'gap:16px' }), slotDiv('gd-sessions'),
-      h('section', { class: 'card', 'data-rules': '' },
-        h('div', { class: 'card-head' }, h('h3', {}, icon('policy'), 'How careful should AgentWarden be?')),
-        slotDiv('gd-profiles'),
-        h('details', { class: 'adv', style: 'margin-top:12px' }, h('summary', {}, icon('chevron'), 'Adjust the rules'), h('div', { class: 'adv-body', 'data-adjust': '' }))),
-      slotDiv('gd-localai'), slotDiv('gd-lock-off'), slotDiv('gd-note')));
+    el.append(h('div', { class: 'gd page' },
+      h('h1', { id: 'gd-h', tabindex: '-1', class: 'same-name' }, 'Protection'),
+      slotDiv('gd-light'), slotDiv('gd-todo'), slotDiv('gd-sessions'), slotDiv('gd-tools'),
+      // What is rarely touched, one row each.
+      h('section', { class: 'card gd-set', 'aria-label': 'Settings and emergency' },
+        h('div', { class: 'gd-row', 'data-rules': '' },
+          h('div', { class: 'gd-row-top' }, h('div', {}, h('h2', { id: 'gd-care' }, 'How careful should AgentWarden be?'), slotDiv('gd-level')), slotDiv('gd-profiles')),
+          h('div', { class: 'gd-more-body', id: 'gd-more-rules', 'data-adjust': '', hidden: true })),
+        slotDiv('gd-localai'), slotDiv('gd-lock')),
+      slotDiv('gd-note')));
     loadAll().then(schedule);
   },
   update(el) {
@@ -827,21 +1119,25 @@ const view = {
       slot(el, 'gd-o-later', AW.runlater && o.later ? AW.runlater.sessionCard(o.later, s && s.cwd, x => undoButton(o, x, 'gd-later-' + x.n)) : null);
       slot(el, 'gd-o-files', o.data || o.changes ? filesCard(o) : null);
       slot(el, 'gd-o-actions', o.data ? actionsCard(o) : o.error ? null : h('p', { class: 'muted' }, 'Loading…'));
+      slot(el, 'gd-o-trust', s && s.tool && AW.trust ? AW.trust.card('session', o.key) : null);
       return;
     }
-    slot(el, 'gd-light', lightCard());
-    slot(el, 'gd-lock-on', lockdownControl(true));
-    fillFrom(el, 'gd-tools', toolsSection);
-    slot(el, 'gd-todo', decisions());
-    slot(el, 'gd-more', notices());
+    const root = el.querySelector('.gd'), rows = G.state.missing ? [] : decisions(), on = protectedIds().length > 0;
+    root.classList.toggle('gd-cut', !!S.unauth);
+    slot(el, 'gd-light', lightCard(!rows.length));
+    slot(el, 'gd-todo', decisionsCard(rows));
     slot(el, 'gd-sessions', sessionsCard());
+    fillFrom(el, 'gd-tools', toolsSection);
     const rules = el.querySelector('[data-rules]');
-    rules.hidden = G.config.missing;
-    rules.querySelector('details').hidden = !G.config.data;
-    slot(el, 'gd-profiles', profileCards());
-    drawAdjust(el.querySelector('[data-adjust]'));
-    fillFrom(el, 'gd-localai', () => AW.localai && AW.localai.card ? AW.localai.card() : null);
-    slot(el, 'gd-lock-off', lockdownControl(false));
+    rules.hidden = G.config.missing || (windowsOnly() && !on); // a level for nothing
+    // Until a tool is protected the levels are one line: there is nothing they apply to yet.
+    slot(el, 'gd-level', on || (G.config.error && !G.config.data) ? levelSaid() : null);
+    slot(el, 'gd-profiles', levels());
+    const form = el.querySelector('[data-adjust]');
+    form.hidden = !on || !folds.has('rules');
+    drawAdjust(form);
+    fillFrom(el, 'gd-localai', () => AW.review && AW.review.row ? AW.review.row() : null);
+    fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() ? AW.lockdown.control() : null);
     slot(el, 'gd-note', honestNote());
   },
 };
@@ -849,40 +1145,68 @@ const view = {
 // Says in words what the light says in colour, for people who are on another page.
 function badge() {
   const d = G.state.data;
-  if (!d || G.state.missing) return null;
-  const text = d.light === 'red' ? ['res-blocked', 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', 'Waiting'] : null;
-  return text ? h('span', { class: 'badge ' + text[0], style: 'margin-left:auto' }, text[1]) : null;
+  if (!d || G.state.missing || S.unauth || S.online === false) return null;
+  const word = d.light === 'red' ? ['res-blocked', lockedDown() ? 'Lockdown' : 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', asking() ? 'Waiting' : 'Check'] : null;
+  return word ? h('span', { class: 'badge ' + word[0], style: 'margin-left:auto' }, word[1]) : null;
 }
 
-// Questions from a protected AI tool: there is no sandbox, so name the tool.
+// ------------------------------------------------------------------ the question of a protected AI tool
+// The first line of a question's details says what it is about, the others are the reasons.
+const ABOUT = { 'Command': 'run a command', 'Web page': 'open a web page', 'Connected tool': 'use a connected tool', 'File': 'open or change a file' };
+const YES = { task: 'Allow for this task', session: 'Allow for this session' };
+/** What is asked: { action, target, reasons }. The title is what the tool wants to do ("read your
+ *  SSH keys"). Where it is only why AgentWarden asks ("You marked this project …"), what the tool
+ *  wants comes from the details, and the sentence joins the reasons. */
+function question(a) {
+  const title = clean(a.title).replace(/\.$/, ''), lines = unbidi(a.detail).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const first = /^(Command|Web page|Connected tool|File): /.exec(lines[0] || '');
+  const target = first ? lines[0].slice(first[0].length) : unbidi(a.detail).trim();
+  let reasons = first ? lines.slice(1) : [], action = title || 'do something that needs your approval';
+  if (/^[A-Z]/.test(title)) { action = first ? ABOUT[first[1]] : 'do something that needs your approval'; reasons = [title + '.', ...reasons.filter(r => r.replace(/\.$/, '') !== title)]; }
+  const same = `this would ${action}`.toLowerCase();
+  reasons = reasons.filter(r => !r.toLowerCase().startsWith(same))
+    .map(r => r.replace(/^You marked this project (\(.*?\)) as not trusted\b.*$/, 'Asked because you marked this project $1 as not trusted.'));
+  if (a.scope === 'session') reasons.push('If you allow it, the same step is not asked about again in this session.');
+  else if (a.scope === 'task' && !reasons.some(r => /rest of this task/i.test(r))) reasons.push('If you allow it, that holds for the rest of this task.');
+  return { action, target, reasons };
+}
 AW.hooks.approvalKinds.guard = (a, decide) => {
   // The daemon names the session as sandbox_id "guard:<key>" and the tool in kind_label ("Codex, Guard mode").
   const key = a.session || String(a.sandbox_id || '').replace(/^guard:/, '');
   const s = (G.sessions.data || []).find(x => x.key === key);
   const who = short(a.tool_name || (s && s.tool_name) || String(a.kind_label || '').replace(/, Guard mode$/, ''), 60) || 'An AI tool';
-  const btn = (key, cls, label, allow, remember, ic) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${a.id}`, onclick: () => decide(a, allow, remember) }, ic ? icon(ic) : null, label);
+  const q = question(a);
+  // The answered question goes away, and the focus with it: on to the next one, or to the page.
+  const answer = async (allow, remember) => { await decide(a, allow, remember); AW.focusAfter('#approvals [data-aid]', '#gd-h'); };
+  const btn = (name, cls, label, allow, remember) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${name}-${a.id}`, onclick: () => answer(allow, remember) }, label);
   // The question carries the supply chain part's opinion: the person marked this project as
   // not trusted. Taking the mark off is offered next to the answer, never instead of it.
   const fromChain = Array.isArray(a.advice) && a.advice.some(x => x && x.source === 'chain');
-  // The title is what the tool wants to do ("send a file to …"), or, when one of AgentWarden's
-  // parts is why it asks, that part's sentence ("You marked this project …"): that one is not
-  // put after "wants to", and not repeated in the details.
-  const reasonTitle = /^[A-Z]/.test(String(a.title || ''));
-  const detail = reasonTitle ? String(a.detail || '').split('\n').filter(l => l.replace(/\.$/, '') !== String(a.title).replace(/\.$/, '')).join('\n') : a.detail;
   // The bar can be drawn before the sessions are loaded: the folder is then looked up on click.
   const folder = async () => (s && s.cwd) || (await api('GET', sessionUrl(key)).catch(() => null) || {}).cwd || '';
-  return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
+  return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id, role: 'group', tabindex: '-1', 'aria-labelledby': 'ask-' + a.id },
     icon('approval'),
     h('div', { class: 'what' },
-      h('div', {}, h('span', { class: 'muted' }, `${who}${s && folderName(s) ? ` in ${folderName(s)}` : ''} ${reasonTitle ? 'waits for your answer: ' : 'wants to '}`), h('strong', {}, clean(a.title) || 'do something that needs your approval')),
-      detail ? h('pre', { class: 'ap-detail', tabindex: '0' }, unbidi(detail)) : null,
+      h('div', { class: 'ask-title', id: 'ask-' + a.id }, `${who}${s && folderName(s) ? ` in ${folderName(s)}` : ''} wants to `, h('strong', {}, q.action)),
+      q.target ? h('pre', { class: 'ap-detail', tabindex: '0', 'aria-label': 'What it is about' }, q.target) : null,
+      q.reasons.length ? h('div', { class: 'ask-why' }, q.reasons.map(r => h('p', {}, r))) : null,
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
-      btn('once', '', 'Allow once', true, false, 'check'),
-      a.can_remember ? btn('always', 'btn-primary', 'Always allow', true, true) : null,
-      btn('block', 'btn-danger-outline', 'Block', false, false, 'x'),
+      btn('once', 'btn-main', YES[a.scope] || 'Allow once', true, false),
+      btn('block', 'btn-main', 'Block', false, false),
+      a.can_remember ? btn('always', 'btn-ghost', 'Always allow', true, true) : null,
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
       fromChain && key && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: async () => trustProject(await folder()) }, 'Trust this project again') : null));
+};
+
+// For other parts: a notification or the report leads to a session, lockdown counts the tools
+// from here (a count of its own could say something else than the light), and the pieces the
+// parts of this page share.
+AW.guard = {
+  openSession, fold, more, moreBody,
+  /** How many AI tools are protected; null while that is not known. */
+  protectedCount: () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected.length : G.state.missing ? 0 : null),
+  refresh: () => refreshState(true),
 };
 
 AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge, main: true });
@@ -897,7 +1221,4 @@ const untouched = () => S.view === 'sandbox' && S.tab === 'overview';
 if (asked) AW.goPage(PAGE);
 else if (!S.sbLoaded) AW.hooks.ready.push(() => { if (untouched() && !S.sandboxes.length) { S.view = PAGE; } });
 else if (untouched() && !S.sandboxes.length) AW.goPage(PAGE);
-
-// For other parts: the report or a notification can lead to a session.
-AW.guard = { openSession };
 })();

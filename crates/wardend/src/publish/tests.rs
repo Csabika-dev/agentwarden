@@ -146,12 +146,20 @@ fn a_remote_the_session_adds_asks_once_and_a_yes_makes_it_known_for_the_project(
     let yes = |key: &str, by: &str, source: &str| Event {
         action: "guard.check".into(),
         source: source.into(),
-        details: json!({ "session": "s1", "cwd": p, "decided_by": by, "advice": [{ "source": SOURCE, "key": key }, { "source": "plan", "key": "dest:plan.example/x" }] }),
+        details: json!({ "session": "s1", "cwd": p, "rule": "allow", "decided_by": by, "advice": [{ "source": SOURCE, "key": key }, { "source": "plan", "key": "dest:plan.example/x" }] }),
         ..serde_json::from_value(json!({ "seq": 1, "id": "e", "ts": "t", "sandbox_id": null, "agent_id": null, "os": "windows", "category": "guard", "action": "x", "resource": null, "process": null, "network": null, "permission": null, "result": "ok", "severity": "info", "source": "daemon", "details": {}, "prev_hash": "", "hash": "" })).unwrap()
     };
     on_event(&app, &yes("dest:backup.example/shop", "rule", "daemon"));
     on_event(&app, &yes("dest:backup.example/shop", "you", "hook"));
     assert!(sh.approved(find_repo(&p).as_ref()).is_empty(), "only the daemon's record of a yes counts");
+    // A no is recorded as decided by the person too, but refused: it teaches nothing.
+    let mut no = yes("dest:backup.example/shop", "you", "daemon");
+    (no.result, no.details["rule"]) = ("denied".into(), json!("block"));
+    on_event(&app, &no);
+    on_event(&app, &Event { result: "ok".into(), ..no.clone() });
+    on_event(&app, &Event { result: "denied".into(), ..yes("dest:backup.example/shop", "you", "daemon") });
+    assert!(sh.approved(find_repo(&p).as_ref()).is_empty(), "a no never makes an address known");
+    assert!(ask(&app, &v, "git push https://backup.example/shop.git").is_some(), "and the next push there asks again");
     on_event(&app, &yes("dest:backup.example/shop+force:x", "you", "daemon"));
     assert_eq!(sh.approved(find_repo(&p).as_ref()), ["backup.example/shop"], "another adviser's keys teach nothing");
     // A new session of the project: the address is known, the remote is not (it is not in
@@ -173,11 +181,39 @@ fn a_remote_the_session_adds_asks_once_and_a_yes_makes_it_known_for_the_project(
 }
 
 #[test]
+fn a_list_from_a_version_that_learned_from_a_no_is_forgotten_once() {
+    let (app, _) = app("older");
+    let f = app.data.join("publish").join("known.json");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let dest = |a: &str, from: &str| json!({ "address": a, "added": "t", "from": from });
+    let old = json!({ "projects": [
+        { "key": "c:\\x", "folder": "x", "destinations": [dest("yes-or-no.example/a", "guard"), dest("yes.example/a", "sandbox")] },
+        { "key": "c:\\y", "folder": "y", "destinations": [dest("yes-or-no.example/b", "guard")] },
+    ] });
+    std::fs::write(&f, old.to_string()).unwrap();
+    let events = |app: &AppRef| {
+        let all = app.audit.query(&warden_core::audit::Filter { category: Some("publish".into()), limit: Some(100), ..Default::default() });
+        all.into_iter().filter(|e| e.action == "publish.asks_again").map(|e| e.details["removed"].as_u64().unwrap()).collect::<Vec<_>>()
+    };
+    let shown = |sh: &Shared| listing(sh)["projects"].as_array().unwrap().iter().flat_map(|p| p["destinations"].as_array().unwrap().clone()).map(|d| d["address"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(shown(&install(&app)), ["yes.example/a"], "only what is certainly a yes stays");
+    assert_eq!(events(&app), [2]);
+    assert_eq!(listing(&install(&app))["forgotten"]["removed"], 2, "the Settings page can say why");
+    // The next start has nothing left to forget, and what is learned now stays.
+    let sh = install(&app);
+    learn(&app, &sh, &find_repo(&project(&app, "shop", CONFIG)).unwrap(), &["new.example/a".into()], "guard");
+    let mut kept = shown(&install(&app));
+    kept.sort();
+    assert_eq!(kept, ["new.example/a", "yes.example/a"]);
+    assert_eq!(events(&app), [2]);
+}
+
+#[test]
 fn a_damaged_or_edited_list_adds_nothing_strange() {
     let (app, _) = app("damaged");
     let f = app.data.join("publish").join("known.json");
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-    std::fs::write(&f, r#"{"projects":[{"key":"c:\\x","folder":"x","destinations":[{"address":"ok.example/a","added":"t"},{"address":"bad example","added":"t"},{"address":"","added":"t"}]}]}"#).unwrap();
+    std::fs::write(&f, r#"{"format":1,"projects":[{"key":"c:\\x","folder":"x","destinations":[{"address":"ok.example/a","added":"t"},{"address":"bad example","added":"t"},{"address":"","added":"t"}]}]}"#).unwrap();
     let sh = install(&app);
     assert_eq!(listing(&sh)["projects"][0]["destinations"].as_array().unwrap().len(), 1);
     std::fs::write(&f, "{ not json").unwrap();

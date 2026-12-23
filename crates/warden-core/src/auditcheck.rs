@@ -247,26 +247,79 @@ fn gone(earlier: &[&Anchor], first: Option<DateTime<Utc>>, when: &dyn Fn(DateTim
     format!("An earlier record is gone: on {} it went up to #{reached}, {begins}.", when(last))
 }
 
+/// What the comparison notes about each record while the file is read, so that one reading
+/// serves the check of the chain as well.
+pub struct Reading<'a> {
+    anchors: Vec<&'a Anchor>,
+    /// The fingerprints of a record, by its number.
+    at: HashMap<u64, Vec<usize>>,
+    hit: Vec<bool>,
+    time_at: HashMap<u64, Option<DateTime<Utc>>>,
+    first_ts: Option<DateTime<Utc>>,
+    first_hash: String,
+    /// Other names this record has or claims.
+    names: HashSet<String>,
+    /// What the person said about earlier findings.
+    yes: HashMap<String, DateTime<Utc>>,
+}
+
+impl<'a> Reading<'a> {
+    pub fn new(anchors: &'a [Anchor]) -> Self {
+        // Record #0 is "nothing recorded yet": it matches every record and proves nothing.
+        let anchors: Vec<&Anchor> = anchors.iter().filter(|a| a.seq > 0).collect();
+        let mut at: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (n, a) in anchors.iter().enumerate() {
+            at.entry(a.seq).or_default().push(n);
+        }
+        Self {
+            hit: vec![false; anchors.len()], anchors, at, time_at: HashMap::new(), first_ts: None, first_hash: String::new(),
+            names: HashSet::new(), yes: HashMap::new(),
+        }
+    }
+
+    pub fn see(&mut self, l: &ScanLine) {
+        if self.first_ts.is_none() {
+            self.first_ts = ts(l.ts);
+        }
+        if self.first_hash.is_empty() {
+            self.first_hash = l.hash.to_string();
+        }
+        let here = self.at.get(&l.seq).map(Vec::as_slice).unwrap_or_default();
+        match l.value["action"].as_str() {
+            Some("daemon.start") => self.names.extend(l.value["details"]["data_dir"].as_str().map(|d| log_id(Path::new(d)))),
+            // An answer counts only with the fingerprint that was written together with it.
+            // The record alone could have been given one by whoever changed it.
+            Some(KNOWN_ACTION) if l.own => {
+                let proof = here.iter().map(|&n| self.anchors[n]).find(|a| a.known && a.hash == l.hash);
+                if let (Some(a), Some(key)) = (proof, l.value["details"]["key"].as_str()) {
+                    self.yes.insert(key.to_string(), a.time);
+                }
+            }
+            _ => {}
+        }
+        for &n in here {
+            self.hit[n] |= self.anchors[n].hash == l.hash;
+            self.time_at.insert(l.seq, ts(l.ts));
+        }
+    }
+}
+
 /// Reads the record and compares it with the fingerprints.
 pub fn check(i: &Input) -> Verdict {
+    let mut seen = Reading::new(i.anchors);
+    let read = read_part(i.path, i.len).map(|f| scan(f, ScanFrom::Genesis, false, |l| seen.see(l)));
+    verdict(i, seen, &read)
+}
+
+/// The comparison itself, after somebody has read the record from its first entry up to `i.len`
+/// (`read`), with `seen` looking on.
+pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> Verdict {
     let mut v = Verdict {
         state: State::Mismatch, kind: None, sentence: String::new(), notes: vec![], records: 0, matched: 0, mismatched: 0,
         back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None,
     };
-    // Record #0 is "nothing recorded yet": it matches every record and proves nothing.
-    let anchors: Vec<&Anchor> = i.anchors.iter().filter(|a| a.seq > 0).collect();
-    let mut at: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (n, a) in anchors.iter().enumerate() {
-        at.entry(a.seq).or_default().push(n);
-    }
-    let mut hit = vec![false; anchors.len()];
-    let mut time_at: HashMap<u64, Option<DateTime<Utc>>> = HashMap::new();
-    let (mut first_ts, mut first_hash) = (None, String::new());
-    // Other names this record has or claims, and what the person said about earlier findings.
-    let mut names: HashSet<String> = HashSet::new();
-    let mut yes: HashMap<String, DateTime<Utc>> = HashMap::new();
-    let file = match read_part(i.path, i.len) {
-        Ok(f) => f,
+    let r = match read {
+        Ok(r) => r,
         Err(e) => {
             v.kind = Some("file");
             v.key = Some("file".into());
@@ -274,30 +327,7 @@ pub fn check(i: &Input) -> Verdict {
             return v;
         }
     };
-    let r: ScanReport = scan(file, ScanFrom::Genesis, false, |l| {
-        if first_ts.is_none() {
-            first_ts = ts(l.ts);
-        }
-        if first_hash.is_empty() {
-            first_hash = l.hash.to_string();
-        }
-        match l.value["action"].as_str() {
-            Some("daemon.start") => names.extend(l.value["details"]["data_dir"].as_str().map(|d| log_id(Path::new(d)))),
-            // An answer counts only with the fingerprint that was written together with it.
-            // The record alone could have been given one by whoever changed it.
-            Some(KNOWN_ACTION) if l.own => {
-                let proof = at.get(&l.seq).into_iter().flatten().map(|&n| anchors[n]).find(|a| a.known && a.hash == l.hash);
-                if let (Some(a), Some(key)) = (proof, l.value["details"]["key"].as_str()) {
-                    yes.insert(key.to_string(), a.time);
-                }
-            }
-            _ => {}
-        }
-        for &n in at.get(&l.seq).map(Vec::as_slice).unwrap_or_default() {
-            hit[n] |= anchors[n].hash == l.hash;
-            time_at.insert(l.seq, ts(l.ts));
-        }
-    });
+    let Reading { anchors, hit, time_at, first_ts, first_hash, mut names, yes, .. } = seen;
     let (end, end_hash) = r.last.clone().unwrap_or((0, GENESIS.into()));
     v.records = r.records;
 
@@ -435,7 +465,7 @@ pub fn check(i: &Input) -> Verdict {
             v.sentence = format!("{} Older fingerprints may be hidden. {}", i.limit.unwrap_or("Not every fingerprint could be read."),
                 if oldest.is_some() { "Those that were read fit the record." } else { "None of those that were read belongs to this record." });
         } else if let Some(t) = oldest {
-            v.sentence = format!("The record is intact back to {}.", day(local(t), now));
+            v.sentence = format!("The record is unchanged since {}.", day(local(t), now));
             v.state = State::Intact;
         } else if let (true, None) = (new, why) {
             v.sentence = if first_ts.is_some() {

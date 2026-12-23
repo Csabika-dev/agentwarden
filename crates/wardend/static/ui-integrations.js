@@ -1,63 +1,74 @@
 // AgentWarden dashboard: protection for the AI tools installed on this PC (event week, part I).
 // Extends the dashboard only through window.AW. Everything that comes from a settings file
 // (paths, file contents, messages) is inserted as text through AW.h, never as HTML.
+//
+// window.AW.integrations: section() makes the card "AI tools on this PC", which repaints itself;
+// protect(tools) opens the dialog that adds the check to one tool or several (entries of the
+// list); canProtect(tool) says whether that is possible.
 (() => {
   'use strict';
   const AW = window.AW;
   if (!AW) return;
   const { h, api, toast, icon, openDialog, S } = AW;
   const enc = encodeURIComponent;
+  const fold = (AW.guard && AW.guard.fold) || ((id, label, ...body) => h('details', {}, h('summary', {}, label), ...body));
 
   document.head.append(h('style', {}, `
-.awi-tool { border-top: 1px solid var(--border); padding: 12px 0; display: flex; flex-direction: column; gap: 8px; }
+.awi-list { list-style: none; margin: 0; padding: 0; }
+.awi-list > .awi-tool { max-width: none; }
+.awi-tool { border-top: 1px solid var(--border); padding: 7px 0; font-size: 14px; }
 .awi-tool:first-child { border-top: 0; padding-top: 2px; }
-.awi-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.awi-tool:last-child { padding-bottom: 0; }
+.awi-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
 .awi-head strong { font-weight: 600; }
-.awi-tool p { margin: 0; font-size: 13.5px; }
-.awi-tool ul, .awi-dlg ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
-.awi-tool details > summary { cursor: pointer; font-size: 13px; color: var(--muted); width: fit-content; }
-.awi-tool details h4, .awi-dlg h4 { margin: 10px 0 0; font-size: 12.5px; font-weight: 600; }
-.awi-file { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
-.awi-file > div:first-child { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; background: var(--panel-2); font-size: 12.5px; }
+.awi-title { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+.awi-head .row { gap: 8px; flex-wrap: wrap; }
+.awi-head .btn-ghost { color: var(--muted); }
+.awi-head [aria-expanded] svg.i { width: 14px; height: 14px; transition: transform .15s; }
+.awi-head [aria-expanded="true"] svg.i { transform: rotate(90deg); }
+.awi-tool p, .awi-more p { margin: 2px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
+.awi-tool p.awi-next { color: var(--text); }
+.awi-more { margin: 8px 0 4px; padding: 10px 14px; background: var(--panel-2); border-radius: var(--radius-sm); }
+.awi-more h3, .awi-dlg h3 { margin: 12px 0 0; font-size: 13px; line-height: 19px; font-weight: 600; }
+.awi-more > :first-child { margin-top: 0; }
+.awi-more ul, .awi-dlg ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.awi-more .row { margin-top: 12px; }
+.awi-dlg .awi-plain { font-size: 14px; line-height: 21px; gap: 6px; margin: 0; }
+.awi-dlg summary { cursor: pointer; font-size: 13px; color: var(--muted); width: fit-content; min-height: 24px; overflow-wrap: anywhere; }
+.awi-dlg summary:hover { color: var(--text); }
+.awi-file { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-top: 4px; }
+.awi-file > div:first-child { padding: 6px 10px; background: var(--panel-2); font-size: 13px; }
 .awi-path { font-family: var(--mono); overflow-wrap: anywhere; }
 .awi-diff { margin: 0; padding: 8px 0; font: 12px/1.5 var(--mono); max-height: 300px; overflow: auto; background: var(--bg); }
 .awi-diff div { padding: 0 10px 0 28px; white-space: pre-wrap; overflow-wrap: anywhere; position: relative; }
 .awi-diff div::before { position: absolute; left: 10px; content: attr(data-mark); color: var(--faint); }
 .awi-diff .add { background: var(--ok-soft); } .awi-diff .del { background: var(--danger-soft); text-decoration: line-through; }
-.awi-diff .gap { color: var(--faint); }
+.awi-diff .gap { color: var(--muted); }
 `));
 
-  // The label every tool carries whose format was only read in its documentation. It is
-  // shown on the row itself, so it is left out of the list of checks below it.
+  // The label every tool carries whose format was only read in its documentation. The details
+  // begin with it, so it is left out of the list of checks there.
   const FROM_DOCS = "Built from the tool's documentation; not yet tested with the real program.";
 
   const STATUS = {
-    protected: ['Protected', 'shield', 'st-working'],
-    needs_attention: ['Needs your attention', 'alert', 'st-partial'],
-    off: ['Not protected', 'unlock', ''],
-    not_installed: ['Not installed', 'search', 'st-unsupported'],
-    not_supported: ['Not supported yet', 'clock', 'st-unsupported'],
+    protected: ['Protected', 'st-working'],
+    needs_attention: ['Needs your attention', 'st-partial'],
+    off: ['Not protected', ''],
+    not_installed: ['Not installed', 'st-unsupported'],
+    not_supported: ['Not supported yet', 'st-unsupported'],
   };
 
-  // What the status means for the person, in one sentence.
-  function meaning(t) {
-    if (t.status === 'not_installed') return 'AgentWarden did not find this tool on this PC.';
-    if (t.why) return t.why; // Guard mode does not work on this system
-    if (t.status === 'not_supported') return 'AgentWarden cannot check what this tool does.';
+  // What stands under the name: only what the badge does not say. A gap is always said here.
+  function underName(t) {
+    if (t.status === 'not_supported') return t.why || 'AgentWarden cannot check what this tool does.'; // `why`: Guard mode does not work on this system
     if (t.status === 'needs_attention') {
       // The service says what is in effect: a check that still runs keeps its level.
       return t.level === 'full' || t.level === 'partial'
         ? 'AgentWarden still checks this tool, but its settings are out of date.'
         : 'Protection was set up, but it is not working right now.';
     }
-    if (t.status === 'protected') {
-      return t.level === 'full'
-        ? 'AgentWarden checks each step before it happens and looks at the result afterwards.'
-        : 'AgentWarden checks each step before it happens. This tool leaves some gaps; they are listed under "Details and limits".';
-    }
-    return t.level === 'advice'
-      ? 'Not checked. Only the safety skill is installed: advice the AI reads, not a check.'
-      : 'AgentWarden does not check what this tool does.';
+    if (t.status === 'protected') return t.level === 'full' ? '' : 'This tool leaves some gaps. They are listed under “Details and limits”.';
+    return t.level === 'advice' ? 'Only the safety skill is installed: advice the AI reads, not a check.' : t.why || '';
   }
 
   // ------------------------------------------------------------ data
@@ -99,49 +110,55 @@
 
   function body() {
     const list = state.list;
-    const head = h('div', { class: 'card-head' },
-      h('h3', {}, icon('shield'), 'AI tools on this PC'),
-      list && list.filter(canProtect).length > 1
-        ? h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => changeDialog(list.filter(canProtect), false) }, icon('shield'), 'Protect all') : null,
-      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', title: 'Look at the tools\' settings again', onclick: () => load(true) }, icon('refresh'), 'Check again'));
+    const title = h('h2', {}, icon('shield'), 'AI tools on this PC');
     if (!list) {
-      return [head, state.err
+      return [h('div', { class: 'card-head' }, title), state.err
         ? h('div', { class: 'callout bad', role: 'alert' }, h('p', {}, 'The list of AI tools could not be loaded. ', state.err), h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Try again'))
         : h('p', { class: 'muted' }, 'Looking for AI tools on this PC…')];
     }
     // A tool whose check went missing gets its row even if it no longer looks installed.
     const shown = t => t.installed || t.status === 'needs_attention';
     const found = list.filter(shown), missing = list.filter(t => !shown(t));
-    return [head,
-      h('p', { class: 'muted', style: 'margin:0 0 4px;font-size:13.5px' },
-        list.some(t => t.can_protect === false) ? 'AgentWarden looks for the AI tools you use, but cannot check them on this system in this build. To work with an agent more safely here, run it in a sandbox.'
-        : 'AgentWarden can check what these tools do on your PC before it happens. Protecting a tool adds a few lines to that tool\'s own settings; you see every line first, and "Remove protection" takes exactly those lines out again.'),
+    const left = list.filter(canProtect), any = list.some(hasHooks);
+    return [
+      // While nothing is protected, the big button at the top of the page protects them all.
+      h('div', { class: 'card-head' }, title, any && left.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog(left, false) }, 'Protect all') : null),
+      !any && left.length ? h('p', { class: 'muted', style: 'margin:0 0 8px;font-size:13px' }, 'AgentWarden checks what a protected tool wants to do, before it happens. Protecting adds a few lines to the tool\'s settings. You see them first and can remove them again.') : null,
       state.err ? h('div', { class: 'callout warn' }, 'This list may be out of date: ', state.err) : null,
-      found.length ? h('div', {}, found.map(row)) : h('p', { class: 'muted' }, 'AgentWarden did not find any AI tool it knows on this PC.'),
-      missing.length ? h('p', { class: 'faint', style: 'margin:8px 0 0;font-size:13px' }, 'Not found on this PC: ', missing.map(t => t.name).join(', '), '.') : null];
+      found.length ? h('ul', { class: 'awi-list' }, found.map(row)) : h('p', { class: 'muted', style: 'margin:0' }, 'AgentWarden did not find any AI tool it knows on this PC.'),
+      missing.length ? fold('tools-missing', `Not found on this PC (${missing.length})`,
+        h('p', {}, missing.map(t => t.name).join(', '), '.'),
+        h('button', { type: 'button', class: 'btn btn-sm', title: 'Look at the tools\' settings again', onclick: () => load(true) }, icon('refresh'), 'Check again')) : null];
   }
 
+  /** The name inside a sentence: without the part in brackets that tells two programs apart in the list. */
+  const said = t => t.name.replace(/ \([^()]*\)$/, '');
+  const toggle = id => { if (open.has(id)) open.delete(id); else open.add(id); paint(); };
   function row(t) {
-    const [word, ic, cls] = STATUS[t.status] || [t.status, 'list', ''];
+    const [word, cls] = STATUS[t.status] || [t.status, ''];
     const checks = (t.checks || []).filter(c => c !== FROM_DOCS);
     const fromDocs = t.built_from_docs || (t.checks || []).includes(FROM_DOCS);
-    return h('div', { class: 'awi-tool', 'data-tool': t.id },
+    const broken = t.status === 'needs_attention', isOpen = open.has(t.id), said = underName(t);
+    const remove = () => h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog([t], true) }, hasHooks(t) ? 'Remove protection' : 'Remove safety skill');
+    return h('li', { class: 'awi-tool', key: 't-' + t.id, 'data-tool': t.id, tabindex: '-1' },
       h('div', { class: 'awi-head' },
-        h('strong', {}, t.name),
-        h('span', { class: 'badge ' + cls }, icon(ic), word),
-        hasHooks(t) && AW.trust ? AW.trust.badge('tool', t.id) : null,
-        t.skill ? h('span', { class: 'badge', title: 'Advice for the AI on working safely. It is not a check.' }, icon('file'), 'Safety skill installed') : null,
-        h('span', { class: 'spacer' }),
-        canProtect(t) ? h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => changeDialog([t], false) }, icon('shield'), t.status === 'off' ? 'Protect' : 'Protect again') : null,
-        hasHooks(t) || t.skill ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog([t], true) }, hasHooks(t) ? 'Remove protection' : 'Remove safety skill') : null),
-      h('p', {}, meaning(t)),
-      t.next_step && t.status !== 'protected' ? h('div', { class: 'callout' + (t.status === 'needs_attention' ? ' warn' : '') }, h('strong', {}, 'Next step: '), t.next_step) : null,
-      fromDocs && t.status !== 'not_supported' ? h('p', { class: 'faint' }, FROM_DOCS) : null,
-      h('details', { open: open.has(t.id), ontoggle: ev => { if (ev.target.open) open.add(t.id); else open.delete(t.id); } },
-        h('summary', {}, 'Details and limits'),
-        checks.length ? [h('h4', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
-        (t.limits || []).length ? [h('h4', {}, 'What AgentWarden cannot do here'), h('ul', {}, t.limits.map(l => h('li', {}, l)))] : null,
-        (t.files || []).length ? [h('h4', {}, 'Files AgentWarden writes for this tool'), h('ul', {}, t.files.map(f => h('li', { class: 'awi-path' }, f)))] : null));
+        h('div', { class: 'awi-title' }, h('strong', {}, t.name), h('span', { class: 'badge ' + cls }, word)),
+        h('div', { class: 'row' },
+          canProtect(t) ? h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `${broken ? 'Protect again' : 'Protect'}: ${t.name}`, onclick: () => changeDialog([t], false) }, broken ? 'Protect again' : 'Protect') : null,
+          // The next step of a tool that needs attention can be to remove the protection.
+          broken ? remove() : null,
+          h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'aria-expanded': String(isOpen), 'aria-controls': 'awi-more-' + t.id, 'aria-label': `Details and limits: ${t.name}`, onclick: () => toggle(t.id) }, icon('chevron'), 'Details and limits'))),
+      said ? h('p', {}, said) : null,
+      broken && t.next_step ? h('p', { class: 'awi-next' }, h('strong', {}, 'Next step: '), t.next_step) : null,
+      h('div', { class: 'awi-more', id: 'awi-more-' + t.id, hidden: !isOpen }, isOpen ? [
+        t.status === 'protected' ? h('p', {}, t.level === 'full' ? 'AgentWarden checks each action before it happens and reads the result afterwards.' : 'AgentWarden checks actions before they happen, except where the tool leaves a gap.') : null,
+        fromDocs && t.status !== 'not_supported' ? h('p', {}, FROM_DOCS) : null,
+        t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
+        hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
+        checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
+        (t.limits || []).length ? [h('h3', {}, 'What AgentWarden cannot do here'), h('ul', {}, t.limits.map(l => h('li', {}, l)))] : null,
+        (t.files || []).length ? [h('h3', {}, 'Files AgentWarden writes for this tool'), h('ul', {}, t.files.map(f => h('li', { class: 'awi-path' }, f)))] : null,
+        !broken && (hasHooks(t) || t.skill) ? h('div', { class: 'row' }, remove()) : null] : null));
   }
 
   // ------------------------------------------------------------ what will be written
@@ -179,42 +196,57 @@
   const whole = (text, mark) => h('div', { class: 'awi-diff', tabindex: 0, role: 'group', 'aria-label': 'Contents of the file' },
     text.split('\n').map(line => h('div', { class: mark === '+' ? 'add' : 'del', 'data-mark': mark }, line || ' ')));
 
+  const unix = x => (typeof x === 'string' ? x.replace(/\r\n/g, '\n') : null);
+  const fileName = path => String(path).split(/[\\/]/).pop();
+  /** Does the change take away a line that was there? A line that only moved, or got a comma, is still there. */
+  function takesAway(f) {
+    const before = unix(f.before), after = unix(f.after);
+    if (before === null || after === null) return before !== null;
+    const bare = x => x.trim().replace(/,$/, ''), left = new Map();
+    for (const l of after.split('\n').map(bare)) left.set(l, (left.get(l) || 0) + 1);
+    return before.split('\n').map(bare).some(l => { const n = left.get(l) || 0; left.set(l, n - 1); return l && n < 1; });
+  }
   function fileView(f) {
-    const before = typeof f.before === 'string' ? f.before.replace(/\r\n/g, '\n') : null;
-    const after = typeof f.after === 'string' ? f.after.replace(/\r\n/g, '\n') : null;
-    const kind = after === null ? 'This file will be deleted' : before === null ? 'New file' : 'Lines will be changed in this file';
+    const before = unix(f.before), after = unix(f.after);
     let view;
     if (after === null) view = before === null ? null : whole(before, '-');
     else if (before === null) view = whole(after, '+');
     else { const lines = diff(before, after); view = lines ? diffView(lines) : whole(after, '+'); }
-    return h('div', { class: 'awi-file' }, h('div', {}, h('span', { class: 'badge' }, kind), h('span', { class: 'awi-path' }, f.path)), view);
+    return h('div', { class: 'awi-file' }, h('div', { class: 'awi-path' }, f.path), view);
   }
 
-  // Protecting (or removing protection from) one tool or several: first exactly what will be
-  // written, file by file; nothing is changed until the person confirms.
+  // Protecting (or removing protection from) one tool or several: first in plain words what
+  // happens, with every line that will be written one click away; nothing is changed until the
+  // person confirms.
   function changeDialog(tools, remove) {
     return openDialog(close => {
       let skill = true, busy = false, seq = 0;
       let previews = null; // per tool: { files } or { error }
+      const seen = new Map(); // the files the person opened or closed, kept when the list is drawn again
       const list = h('div', { class: 'stack' });
       const go = h('button', { type: 'submit', class: remove ? 'btn btn-danger' : 'btn btn-primary', disabled: true });
-      const names = tools.map(t => t.name).join(', ');
+      const all = tools.map(said), names = all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
       const ready = () => previews ? tools.filter((t, i) => previews[i].files) : [];
+
+      // Every line that will be written, one file at a time. Open from the start only when lines
+      // go away that were there before AgentWarden.
+      const everyLine = (f, i) => h('details', { open: seen.has(f.path) ? seen.get(f.path) : !remove && takesAway(f), ontoggle: ev => seen.set(f.path, ev.target.open) },
+        h('summary', { title: f.path }, `${i ? '' : 'Show every line: '}${fileName(f.path)}${unix(f.after) === null ? ' (the file is deleted)' : unix(f.before) === null ? ' (new file)' : ''}`), fileView(f));
 
       function render() {
         const ok = ready();
         go.disabled = busy || !previews || !ok.length;
-        go.replaceChildren(remove ? 'Remove protection' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${(ok[0] || tools[0]).name}`);
+        go.replaceChildren(remove ? 'Remove protection' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${said(ok[0] || tools[0])}`);
         if (!previews) { list.replaceChildren(h('p', { class: 'muted' }, 'Working out what will be written…')); return; }
         list.replaceChildren(...tools.map((t, i) => {
           const p = previews[i];
-          return h('div', { class: 'stack' },
-            tools.length > 1 ? h('h4', {}, t.name) : null,
+          return h('div', { class: 'stack', style: 'gap:4px' },
+            tools.length > 1 ? h('h3', {}, t.name) : null,
             p.error ? h('div', { class: 'callout bad' }, remove ? 'This cannot be removed right now. ' : 'This tool cannot be protected right now. ', p.error)
-              : p.files.length ? p.files.map(fileView)
-              : h('p', { class: 'muted' }, remove ? 'There is nothing of AgentWarden\'s left to remove.' : 'Nothing needs to be written: the files are already as they should be.'),
+              : p.files.length ? p.files.map(everyLine)
+              : h('p', { class: 'muted', style: 'margin:0' }, remove ? 'There is nothing of AgentWarden\'s left to remove.' : 'Nothing needs to be written: the files are already as they should be.'),
             !remove && !p.error && (t.limits || []).length
-              ? h('details', {}, h('summary', { class: 'muted', style: 'cursor:pointer;font-size:13px' }, `What AgentWarden cannot do in ${t.name}`), h('ul', {}, t.limits.map(l => h('li', {}, l)))) : null);
+              ? h('details', {}, h('summary', {}, `What AgentWarden cannot do in ${said(t)}`), h('ul', {}, t.limits.map(l => h('li', {}, l)))) : null);
         }));
       }
       async function preview() {
@@ -246,6 +278,9 @@
         }
         close(true);
         await load(true);
+        // The light says it in the same moment, and the button that was pressed may be gone.
+        if (AW.guard) await AW.guard.refresh();
+        if (AW.focusAfter) AW.focusAfter(`[data-tool="${CSS.escape(tools[0].id)}"]`, '#gd-h');
         const hint = ok.length === 1 ? ok[0].restart_hint : 'Close the tools and start them again so they read the changed settings.';
         if (failed.length) toast('error', 'Some tools were not protected', failed.join(' '), 'The other tools were protected. Open "Details and limits" of a tool to see what is wrong.');
         else if (remove) toast('ok', `Protection removed from ${names}`, 'AgentWarden no longer checks what it does.' + (skill && last && last.skill ? ' The safety skill stays for now, because another protected tool reads the same folder.' : ''));
@@ -258,14 +293,21 @@
       }
 
       render(); preview();
+      const many = tools.length > 1, each = tools.every(t => t.best_level === 'full') ? 'each step' : 'most steps';
       return h('form', { class: 'dlg-body awi-dlg', onsubmit: ev => { ev.preventDefault(); submit(); } },
-        h('h2', { id: 'dlgTitle' }, remove ? `Remove protection from ${names}` : tools.length > 1 ? 'Protect all AI tools' : `Protect ${names}`),
-        h('p', { class: 'muted', style: 'margin:0' }, remove
-          ? 'This takes out exactly what AgentWarden added. Everything else in the files stays as it is. Nothing is changed until you confirm.'
-          : 'This is exactly what AgentWarden will write. Everything else in the files stays as it is, and a copy of each file is kept first. Nothing is changed until you confirm.'),
+        h('h2', { id: 'dlgTitle' }, remove ? `Remove protection from ${names}` : many ? `Protect ${tools.length} AI tools` : `Protect ${names}`),
+        h('ul', { class: 'awi-plain' }, (remove ? [
+          `This takes out exactly what AgentWarden added to the settings of ${names}.`,
+          'Everything else in the files stays as it is.',
+          `AgentWarden then no longer checks what ${many ? 'they do' : `${names} does`}.`,
+        ] : [
+          many ? `AgentWarden adds its check to the settings of ${names}. They then ask AgentWarden before ${each}.` : `AgentWarden adds its check to ${names}'s settings. ${names} then asks AgentWarden before ${each}.`,
+          `Your other settings stay as they are, and a copy of ${many ? 'each file' : 'the file'} is kept.`,
+          '“Remove protection” takes exactly these lines out again.',
+        ]).map(x => h('li', {}, x))),
         h('label', { class: 'check' },
           h('input', { type: 'checkbox', checked: true, onchange: ev => { skill = ev.target.checked; preview(); } }),
-          remove ? 'Also remove the safety skill' : 'Also add the safety skill (advice for the AI on working safely on your PC)'),
+          h('span', {}, remove ? 'Also remove the safety skill' : 'Also add the safety skill (advice for the AI on working safely on your PC)')),
         list,
         h('div', { class: 'dlg-actions dlg-sticky' },
           h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(false) }, 'Cancel'), go));
@@ -294,7 +336,7 @@
     return el;
   }
 
-  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list };
+  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false) };
 
   // Until the Protection page exists, the section gets a page of its own so it can be reached.
   setTimeout(() => {

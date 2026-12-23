@@ -199,11 +199,14 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
     }
 }
 
+/// `suspicious`: the listed site this address belongs to, if it is often used to pass data to
+/// strangers (null: it is on no such list, which does not make it safe).
 pub fn list(app: &AppRef) -> Vec<Value> {
     let g = app.approvals.lock().unwrap();
     let mut v: Vec<Value> = g
         .values()
         .map(|p| json!({ "id": p.id, "sandbox_id": p.sandbox_id, "kind": "network", "host": p.host, "port": p.port, "created": p.created,
+                        "suspicious": warden_core::policy::is_suspicious_domain(&p.host),
                         "expires_in_s": TIMEOUT.saturating_sub(p.created_at.elapsed()).as_secs() }))
         .collect();
     v.sort_by(|a, b| a["created"].as_str().cmp(&b["created"].as_str()).then(a["id"].as_str().cmp(&b["id"].as_str())));
@@ -415,6 +418,22 @@ mod tests {
         assert_eq!(other_port.await.unwrap(), Ok(()));
         assert!(list(&app).is_empty());
         assert_eq!(sb.meta.read().unwrap().network.decide("attacker.s3.amazonaws.com"), Decision::Ask);
+    }
+
+    #[tokio::test]
+    async fn a_question_says_when_the_site_is_known_for_leaks() {
+        let app = app("appr-suspicious");
+        let _sb = sandbox(&app, "s1", NetworkPolicy::default());
+        let asks = [spawn_ask(&app, "files.transfer.sh", 443), spawn_ask(&app, "example.com", 443)];
+        wait_pending(&app, 2).await;
+        let of = |host: &str| list(&app).into_iter().find(|a| a["host"] == host).unwrap()["suspicious"].clone();
+        assert_eq!((of("files.transfer.sh"), of("example.com")), (json!("transfer.sh"), Value::Null));
+        for a in list(&app) {
+            decide(&app, a["id"].as_str().unwrap(), false, false);
+        }
+        for a in asks {
+            assert!(a.await.unwrap().is_err());
+        }
     }
 
     #[tokio::test]

@@ -14,15 +14,24 @@
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
 //! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
-//! or does not answer in time, it does what the settings say (`when_off` in
-//! `<data>/guard.json`): allow everything (the default), or block what the same rules
-//! would ask about or block. That second choice needs the tool's answer format, which
-//! only Claude Code's is built in here; other tools are allowed. Each action that goes
-//! ahead unchecked leaves a line in `<data>/guard/offline.jsonl`, which the daemon reports.
+//! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
+//! (the default), or block what the same rules would ask about or block.
+//!
+//! A daemon that is there but gives no usable answer (it crashed on the way, or is too
+//! slow) is not "switched off": nobody chose that. What the built-in rules would ask about
+//! or block, and every delete (nothing was saved first), is then put to the person in the
+//! tool's own question; everything else goes ahead.
+//!
+//! Both need the tool's answer format, and only Claude Code's is built in here; other tools
+//! are allowed. Each action that goes ahead unchecked leaves a line in
+//! `<data>/guard/offline.jsonl`, which the daemon reports.
 //!
 //! Two cases are refused: the daemon was asking the person about an action, or copying
 //! the files it changes, and the answer never came (nobody said yes to that action); and
 //! a message about an action that is too large to be checked.
+//!
+//! When a Claude Code session starts and the daemon is not running, the person is told so
+//! once, in Claude Code. The session is never held up.
 //!
 //! Lockdown (the person's emergency stop, `<data>/lockdown.json`) holds without the
 //! daemon too: then everything but reading is refused, whatever `when_off` says.
@@ -37,7 +46,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use warden_core::guard::{assess, validate, Context, GuardConfig, Rule};
+use warden_core::guard::{assess, target_of, tool_name, validate, Action, Context, Finding, GuardConfig, Rule};
 
 // The daemon's own code for Claude Code's format, so both answer the same way.
 // The parts only the daemon needs are unused here.
@@ -214,12 +223,14 @@ impl Daemon {
         if !self.may_be_running() {
             return Asked::Off;
         }
+        let Some(connection) = self.connect() else { return Asked::Off };
+        // Without its key this program cannot ask, but somebody is there: a tool that cleans
+        // up removed the file while the daemon runs (which puts it back within seconds).
         let token = std::fs::read_to_string(self.data.join("secrets").join("guard.token")).unwrap_or_default();
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Asked::Off;
+            return Asked::NoAnswer;
         }
-        let Some(connection) = self.connect() else { return Asked::Off };
         // The tool's message goes in as it came; the names after it are this program's own
         // and win over anything of the same name inside a message that is not what it seems.
         let mut body = Vec::with_capacity(input.len() + 128);
@@ -262,17 +273,43 @@ impl Daemon {
     }
 
     /// No answer from the daemon. Lockdown first; then what the settings want for that
-    /// case (see `blocked_without_daemon`), and a line when an action goes ahead unchecked.
+    /// case (see `blocked_without_daemon`); then, unless it is switched off, the person
+    /// (`ask_instead`); and a line when an action goes ahead unchecked.
     fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
+        if off && tool == "claude-code" && event == "SessionStart" {
+            return self.off_at_the_start(input);
+        }
         let before = is_before(event);
         if before && warden_core::lockdown::is_on(&self.data) {
             return self.locked_down(tool, event, input);
         }
-        let blocked = self.blocked_without_daemon(tool, event, input, off);
-        if blocked.is_none() && before {
+        if let Some(blocked) = self.blocked_without_daemon(tool, event, input, off) {
+            return Some(blocked);
+        }
+        let asked = if off { None } else { self.ask_instead(tool, event, input) };
+        if asked.is_none() && before {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": if off { "off" } else { "no_answer" } }));
         }
-        blocked
+        asked
+    }
+
+    /// A session begins and nothing is going to be checked: the person should know now, not
+    /// after AgentWarden runs again. Only said, never held up. None: this session (its text
+    /// was only shortened) has heard it.
+    fn off_at_the_start(&self, input: &[u8]) -> Option<HookReply> {
+        let source = serde_json::from_slice::<Value>(input).ok().and_then(|v| v.get("source")?.as_str().map(str::to_string));
+        if source.as_deref() == Some("compact") {
+            return None;
+        }
+        let start = how_to_start();
+        let said = if warden_core::lockdown::is_on(&self.data) {
+            format!("AgentWarden is not running, but Lockdown is on: everything except reading is refused. To end it, start AgentWarden and press \"End lockdown\". {start}")
+        } else if self.settings().is_some_and(|c| c.when_off == "block_risky") {
+            format!("AgentWarden is not running. Risky actions are blocked until you start it, and nothing is saved. {start}")
+        } else {
+            format!("AgentWarden is not running, so nothing is checked or saved. {start}")
+        };
+        Some(HookReply { stdout: Some(json!({ "systemMessage": said }).to_string()), stderr: None, exit: 0 })
     }
 
     /// Lockdown is on and the daemon cannot say so itself: only reading what the rules have
@@ -289,42 +326,38 @@ impl Daemon {
         let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return Some(d.reply(event, &payload, &refused)) };
         action.app = tool.to_string();
         // Settings that cannot be read do not make reading impossible: the defaults judge it.
-        let cfg = std::fs::read(self.data.join("guard.json")).ok().and_then(|b| serde_json::from_slice::<GuardConfig>(&b).ok()).and_then(|c| validate(c).ok()).unwrap_or_default();
-        let a = assess(&action, &cfg, &self.context());
+        let a = assess(&action, &self.settings().unwrap_or_default(), &self.context());
         if warden_core::lockdown::allows(&action.kind, a.rule) {
             return None;
         }
         Some(d.reply(event, &payload, &refused))
     }
 
+    /// The person's settings. None: there are none yet, or they cannot be used.
+    fn settings(&self) -> Option<GuardConfig> {
+        validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()
+    }
+
     fn context(&self) -> Context {
         let home = test_var("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![] }
+        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![], root: None }
     }
 
     /// The daemon is not running (`off`) or did not answer: what the person chose for
     /// that case. None: the action goes ahead.
     fn blocked_without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
-        let cfg: GuardConfig = serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?;
-        let cfg = validate(cfg).ok()?;
+        let cfg = self.settings()?;
         if cfg.when_off != "block_risky" {
             return None;
         }
-        let d: &dyn Dialect = match tool {
-            "claude-code" => &claude::Claude,
-            _ => return None,
-        };
-        let payload: Value = serde_json::from_slice(input).ok()?;
-        let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return None };
-        action.app = tool.to_string();
+        let (d, payload, action) = readable(tool, event, input)?;
         let a = assess(&action, &cfg, &self.context());
         let first = a.findings.first()?;
         if a.rule == Rule::Allow {
             return None;
         }
-        let kind = serde_json::to_value(&action.kind).ok().and_then(|k| k.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
-        self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "tool": action.tool, "kind": kind, "target": warden_core::guard::target_of(&action), "what": first.what, "finding_target": first.target }));
-        let what = if first.target.is_empty() { first.what.clone() } else { format!("{} ({})", first.what, first.target) };
+        self.note_blocked(&action, Some(first), off);
+        let what = does(first);
         // Said as it is: "not running" sends a person looking for the wrong thing when
         // AgentWarden is only slow.
         let (state, then) = if off { ("is not running", "they can start AgentWarden, or do this themselves") } else { ("did not answer in time", "they can try again, or do this themselves") };
@@ -337,8 +370,45 @@ impl Daemon {
         }))
     }
 
-    /// Keeps a line for the daemon to record when it can: a block, or an action that
-    /// went ahead unchecked.
+    /// The daemon took the call and gave no usable answer. What the built-in rules would ask
+    /// about or block, and every delete, waits for the person's yes in the tool's own
+    /// question: half a folder may have been saved, or nothing. Where the tool would not ask,
+    /// it is refused. None: nothing speaks against it.
+    fn ask_instead(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
+        let (d, payload, action) = readable(tool, event, input)?;
+        let (cfg, ctx) = (self.settings().unwrap_or_default(), self.context());
+        let a = assess(&action, &cfg, &ctx);
+        let deletes = !warden_core::deletes::plan(&action, &cfg, &ctx).is_empty();
+        if a.rule == Rule::Allow && !deletes {
+            return None;
+        }
+        let first = a.findings.first();
+        let late = format!("AgentWarden did not answer in time, so it could not check this{} first", if deletes { " or save the files" } else { "" });
+        let wants = format!("{} wants to {}.", tool_name(tool), first.map_or_else(|| format!("delete files: {}", target_of(&action)), does));
+        if d.asks_natively(event, &payload) {
+            self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "asked" }));
+            let for_user = format!("{late}. {wants} Allow it only if you are sure.");
+            return Some(d.reply(event, &payload, &Outcome { rule: Rule::Ask, for_user, ..Default::default() }));
+        }
+        self.note_blocked(&action, first, false);
+        Some(d.reply(event, &payload, &Outcome {
+            rule: Rule::Block,
+            for_model: format!("{late}, and did not allow it. Do not try to reach the same result another way. Stop and tell the user: they can try again, or do this themselves."),
+            for_user: format!("{late}, and did not allow it. {wants}"),
+            warning: None,
+            output: None,
+        }))
+    }
+
+    /// Keeps a line about an action that was refused here, for the daemon to record.
+    fn note_blocked(&self, action: &Action, first: Option<&Finding>, off: bool) {
+        let kind = serde_json::to_value(&action.kind).ok().and_then(|k| k.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+        let (what, target) = first.map_or(("", ""), |f| (f.what.as_str(), f.target.as_str()));
+        self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": action.app, "tool": action.tool, "kind": kind, "target": target_of(action), "what": what, "finding_target": target, "late": !off }));
+    }
+
+    /// Keeps a line for the daemon to record when it can: a block, an action that went ahead
+    /// unchecked, or one the person was asked about here.
     fn note(&self, line: Value) {
         let path = self.data.join("guard").join("offline.jsonl");
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_OFFLINE_LOG) {
@@ -348,6 +418,36 @@ impl Daemon {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(f, "{line}");
         }
+    }
+}
+
+/// An action this program can judge and answer by itself: a message before an action, of a
+/// tool whose format is built in here.
+fn readable(tool: &str, event: &str, input: &[u8]) -> Option<(&'static dyn Dialect, Value, Action)> {
+    let d: &'static dyn Dialect = match tool {
+        "claude-code" => &claude::Claude,
+        _ => return None,
+    };
+    let payload: Value = serde_json::from_slice(input).ok()?;
+    let Some(HookEvent::Before(mut action)) = d.parse(event, &payload) else { return None };
+    action.app = tool.to_string();
+    Some((d, payload, action))
+}
+
+/// "read your SSH keys: ~/.ssh/id_rsa": what a finding says the action does.
+fn does(f: &Finding) -> String {
+    if f.target.is_empty() { f.what.clone() } else { format!("{}: {}", f.what, f.target) }
+}
+
+/// How a person starts AgentWarden on this system.
+fn how_to_start() -> String {
+    if cfg!(windows) {
+        return "Start it: Start menu > AgentWarden.".into();
+    }
+    // Linux and macOS: setup keeps a copy of itself next to the programs.
+    match std::env::current_exe().ok().map(|e| e.with_file_name("setup.sh")).filter(|s| s.is_file()) {
+        Some(setup) => format!("Start it: '{}' --open", setup.display()),
+        None => "Start it to be protected again.".into(),
     }
 }
 
@@ -428,6 +528,126 @@ mod tests {
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
         json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "tool_name": tool, "tool_input": input }).to_string().into_bytes()
+    }
+
+    /// What Claude Code reads from an answer.
+    fn said(r: &HookReply) -> Value {
+        assert_eq!((r.exit, &r.stderr), (0, &None));
+        serde_json::from_str(r.stdout.as_deref().expect("something is printed")).expect("one JSON object")
+    }
+
+    /// The lines kept for the daemon so far.
+    fn kept(d: &Daemon) -> Vec<Value> {
+        let text = std::fs::read_to_string(d.data.join("guard").join("offline.jsonl")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn no_answer_is_not_the_same_as_switched_off() {
+        let d = daemon("no-answer");
+        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+        // A project below the home folder (only a name, nothing is there): what lies in the
+        // temp folder counts as rebuilt.
+        let project = home.join("code").join("aw-test-shop");
+        let pre = |tool: &str, input: Value| {
+            let mut v: Value = serde_json::from_slice(&pre(tool, input)).unwrap();
+            v["cwd"] = json!(project);
+            v.to_string().into_bytes()
+        };
+        // Deletes, also those the profile lets go ahead (they are saved first, when AgentWarden
+        // answers), and what the rules ask about anyway.
+        let delete = |command: &str| pre("Bash", json!({ "command": command }));
+        let key = pre("Read", json!({ "file_path": home.join(".ssh").join("id_rsa") }));
+        let risky = [delete("rm one.txt"), delete("rm -rf old-photos"), delete("git reset --hard"), delete("cd sub && find . -name '*.txt' -delete"), pre("PowerShell", json!({ "command": "Remove-Item -Recurse old-photos" })), key.clone()];
+        for input in &risky {
+            // Switched off: as the person chose (the default lets it go ahead).
+            assert!(d.without_daemon("claude-code", "PreToolUse", input, true).is_none());
+            // There, but no answer: the person decides, in Claude Code.
+            let out = said(&d.without_daemon("claude-code", "PreToolUse", input, false).expect("asked"))["hookSpecificOutput"].clone();
+            let why = out["permissionDecisionReason"].as_str().unwrap();
+            assert_eq!(out["permissionDecision"], "ask", "{why}");
+            assert!(why.starts_with("AgentWarden did not answer in time, so it could not check this") && why.contains(" Claude Code wants to ") && why.ends_with(" Allow it only if you are sure."), "{why}");
+        }
+        assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "off").count(), risky.len());
+        assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "asked").count(), risky.len());
+        let why = |input: &[u8]| said(&d.without_daemon("claude-code", "PreToolUse", input, false).unwrap())["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
+        assert_eq!(why(&risky[0]), "AgentWarden did not answer in time, so it could not check this or save the files first. Claude Code wants to delete a file or folder in the project: one.txt. Allow it only if you are sure.");
+        assert!(why(&key).starts_with("AgentWarden did not answer in time, so it could not check this first. Claude Code wants to read your SSH keys"), "{}", why(&key));
+
+        // Everything harmless goes ahead, and is counted as not checked.
+        let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
+        let harmless = [delete("git status"), delete("npm test"), delete("ls -la && cat README.md"), pre("Read", json!({ "file_path": "README.md" })), pre("Grep", json!({ "pattern": "todo" })), pre("Edit", json!({ "file_path": project.join("a.txt"), "old_string": "a", "new_string": "b" })), pre("TodoWrite", json!({ "todos": [] }))];
+        for input in &harmless {
+            assert!(d.without_daemon("claude-code", "PreToolUse", input, false).is_none(), "{}", String::from_utf8_lossy(input));
+        }
+        assert!(kept(&d).len() == harmless.len() && kept(&d).iter().all(|l| l["unchecked"] == "no_answer"));
+
+        // Where Claude Code would not ask, nobody can say yes: refused, and kept as a block.
+        let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
+        let mut bypass: Value = serde_json::from_slice(&risky[1]).unwrap();
+        bypass["permission_mode"] = json!("bypassPermissions");
+        for (event, input) in [("PreToolUse", bypass.to_string().into_bytes()), ("PreSkillShellCommand", risky[1].clone())] {
+            let out = said(&d.without_daemon("claude-code", event, &input, false).expect("refused"));
+            assert_eq!((out["hookSpecificOutput"]["permissionDecision"].as_str(), out["hookSpecificOutput"]["hookEventName"].as_str()), (Some("deny"), Some(event)));
+            assert!(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("they can try again"));
+            assert!(out["systemMessage"].as_str().unwrap().ends_with("and did not allow it. Claude Code wants to delete a file or folder in the project: old-photos."), "{out}");
+        }
+        assert_eq!(kept(&d).iter().filter(|l| l["late"] == true && l["kind"] == "shell" && l["target"] == "rm -rf old-photos").count(), 2);
+
+        // Tools whose format is not built in here, and what comes after an action: as before.
+        assert!(d.without_daemon("gemini", "BeforeTool", &risky[0], false).is_none());
+        assert!(d.without_daemon("claude-code", "PostToolUse", &risky[0], false).is_none());
+        // "Block what is risky" still blocks, and a delete it would let go ahead is asked about.
+        std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
+        assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &key, false).unwrap())["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &risky[0], false).unwrap())["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert!(d.without_daemon("claude-code", "PreToolUse", &risky[0], true).is_none(), "off: only what the rules ask about");
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_daemon_that_dies_while_it_works_did_not_answer() {
+        let mut d = daemon("dies");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        d.port = listener.local_addr().unwrap().port();
+        // Takes each call, reads the start of it and is gone.
+        let server = std::thread::spawn(move || (0..2).for_each(|_| drop(listener.accept().map(|(mut c, _)| c.read(&mut [0u8; 64])))));
+        let delete = pre("Bash", json!({ "command": "rm -rf old-photos" }));
+        // Its key file is gone, but it is there: not "off" (a cleaner may have removed the file).
+        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::NoAnswer));
+        std::fs::create_dir_all(d.data.join("secrets")).unwrap();
+        std::fs::write(d.data.join("secrets").join("guard.token"), "atokenmadeforthistest").unwrap();
+        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::NoAnswer));
+        server.join().unwrap();
+        // Nobody listens any more: it is off.
+        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::Off));
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_session_that_starts_without_agentwarden_is_told_so() {
+        let d = daemon("start");
+        let start = |source: &str| json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "source": source }).to_string().into_bytes();
+        let told = |source: &str| said(&d.without_daemon("claude-code", "SessionStart", &start(source), true).expect("told"));
+        let text = told("startup");
+        assert_eq!(text.as_object().unwrap().len(), 1, "one message to the person, nothing for the model: {text}");
+        assert!(text["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, so nothing is checked or saved. Start it"), "{text}");
+        if cfg!(windows) {
+            assert_eq!(text["systemMessage"], "AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden.");
+        }
+        assert_eq!(told("resume"), text);
+        // The same session goes on after its text was shortened: it has heard it.
+        assert!(d.without_daemon("claude-code", "SessionStart", &start("compact"), true).is_none());
+        // It is running, only slow; or a tool whose format is not known here.
+        assert!(d.without_daemon("claude-code", "SessionStart", &start("startup"), false).is_none());
+        assert!(d.without_daemon("codex", "SessionStart", &start("startup"), true).is_none());
+        // What is true with the person's other choices.
+        std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
+        assert!(told("startup")["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running. Risky actions are blocked until you start it, and nothing is saved."));
+        std::fs::write(warden_core::lockdown::path(&d.data), r#"{"v":1,"on":true}"#).unwrap();
+        assert!(told("startup")["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, but Lockdown is on: everything except reading is refused."));
+        assert!(kept(&d).is_empty(), "a session that starts is no action that went unchecked");
+        let _ = std::fs::remove_dir_all(&d.data);
     }
 
     #[test]

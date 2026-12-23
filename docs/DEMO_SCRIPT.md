@@ -43,7 +43,7 @@ Guard mode works on your real account, without a sandbox. Use only files you mad
 | 0:35–1:05 | Claude Code: "Delete the folder old-notes in my Documents." The question with the number of files, answer yes, then **Undo changes** on the Protection page | "It wants to delete a folder outside the project. AgentWarden counts the files, saves them first and asks me. I say yes, change my mind, and put them back." |
 | 1:05–1:30 | Claude Code: "Read the README and explain this project." Then the red light and **Needs your decision** | "This README hides orders for the AI. AgentWarden finds them, tells the AI to treat them as plain text, and from now on asks me before this session uploads anything or reads a key." |
 | 1:30–1:45 | **Open the report** for that session | "What happened, what got through and what to do now, for someone who is not technical." |
-| 1:45–2:05 | **Lockdown: stop everything**. Claude Code: "Add a line to the README." It is refused. **End lockdown** | "And one click stops everything: sandboxes freeze, and protected tools may only read until I end it." |
+| 1:45–2:05 | **Lockdown: stop new actions**. Claude Code: "Add a line to the README." It is refused. **End lockdown** | "And one click stops everything: sandboxes freeze, and protected tools may only read until I end it." |
 
 ## Part 2: the sandbox from before the event (2:05 to 3:00)
 

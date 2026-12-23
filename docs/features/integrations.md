@@ -51,8 +51,10 @@ AgentWarden created the file and nothing else is in it, the file is deleted agai
 is left with your content, byte for byte. That includes an empty `"hooks": {}` you had before: AgentWarden
 remembers which lists it added itself (`<data>\integrations\created.txt`) and takes away only those.
 
-**Protect all** does the same for every installed tool that is not protected yet, again showing every file
-first.
+**Protect 3 AI tools** (the big button while nothing is protected) and **Protect all** do the same for every
+installed tool that is not protected yet, again with every file. The question starts with three plain sentences;
+**Show every line** under each tool opens the exact lines. Where existing lines would be removed, they are open
+from the start.
 
 After protecting, do what the message says: most tools read their settings only when they start. Codex
 is special: it ignores new hooks until you approve them (type `/hooks` in Codex, or open Settings, then

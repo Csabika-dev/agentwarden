@@ -65,7 +65,14 @@ cannot keep the promise that Undo can put the files back:
 | More than 2,000 files for one command | "it saves at most 2,000 files for one command" |
 | The session's copies would pass 500 MB | "this session's copies would pass 500 MB" |
 | Not enough free disk space (with 256 MB to spare) | "there is not enough free disk space for the copies" |
+| AgentWarden's own folder for copies cannot be written (tried before every delete) | "the folder it keeps copies in cannot be written" |
+| A file whose copy failed (another program holds it, no right to read it) | "N files could not be copied" |
 | Counting stopped after 1 second or 20,000 files and folders | "it stopped counting after ..." |
+
+A copy can also fail at the last moment. A delete that would have passed because its files are saved is
+then asked about, with the last line of the table. When AgentWarden itself had asked and you said yes to a
+delete that can be undone, it is refused instead (`copy_failed`), and the next question says what cannot be
+undone.
 
 A "yes" covers the same delete for the rest of that session only. A git command in a very large repository
 whose count stops early does not ask for that reason alone, so everyday checkouts are not interrupted.
