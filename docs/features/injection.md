@@ -18,9 +18,9 @@ instructions aimed at the AI, AgentWarden:
 2. adds a warning for the model right after that tool result. The warning says the content is
    untrusted data, not to follow instructions in it, and to tell the user. It does not quote the
    passage, so it gives the attacker's text no extra weight.
-3. lets the security analyst raise an alert, "Possible prompt injection in what the agent read"
+3. lets the alert watcher raise an alert, "Possible hidden instructions in what the agent read"
    (rule `tool_injection`). In the analyzer's default mode a high-severity alert **pauses the
-   sandbox**. You read the alert and resume or terminate.
+   sandbox**. You read the alert, then let the agent continue or stop it.
 
 The tool result itself is passed on unchanged. AgentWarden warns; it does not edit what the
 agent read.
@@ -77,4 +77,4 @@ end, and the planted file again through a failing command. The test checks:
   scans the result Claude Code reports, which is the text the model gets. When the model later
   reads the saved file, that read is scanned too.
 - Only Claude Code sandboxes have this. Command-line agents have no hooks. Guard mode has its own
-  check (`guard.injection`, part G).
+  check (`guard.injection`).

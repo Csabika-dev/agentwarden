@@ -12,8 +12,12 @@
 // own handle. Nothing reaches the internet: the AI models are the stand-ins in this folder.
 //
 // Tests marked "claude" run the real Claude Code (CLAUDE_EXE, or .local\bin\claude.exe) with such a
-// stand-in. Without it they are skipped, and the table says so. guard-e2e needs a debug build of
-// warden-guard.exe (a release build ignores the test variables it uses).
+// stand-in. Without it they are skipped, and the table says so. So are the tests with the real Codex,
+// Copilot and Gemini CLI, unless AW_CODEX, AW_COPILOT and AW_GEMINI say where to find them (the
+// first lines of each test tell how to get one without changing anything on the PC): codex.exe,
+// the folder Copilot was installed into, gemini.js. Two tests depend on the build, so
+// a complete run takes two: guard needs a debug build of warden-guard.exe (a release build ignores
+// the test variables it uses), record-load a release build (its limits are for real speed).
 //
 // Not in here, because they need finished packages: package-check, upgrade-check, update-e2e.
 // Exit code 0 = everything that ran has passed.
@@ -100,7 +104,12 @@ const TESTS = [
     await t.service(['--no-analyzer']);
     return t.run('e2e-agents.mjs', ['cli', '--port', t.port, '--data', t.data, '--project', t.project]);
   } },
-  { name: 'record-load', minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
+  // Each of these copies the programs and starts its own service.
+  ...['codex', 'copilot', 'gemini'].map(name => {
+    const real = `AW_${name.toUpperCase()}`;
+    return { name: `real-${name}`, real, minutes: 3, run: t => t.run(`${name}-real-e2e.mjs`, [t.bin, process.env[real]], { AW_E2E_PORT: t.port }) };
+  }),
+  { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },
   { name: 'decoy-card', minutes: 0, run: t => t.run('ui-decoy-check.mjs', []) },
   { name: 'setup-decoys', minutes: 0, run: t => t.run('setup-decoy-check.mjs', []) },
@@ -193,7 +202,7 @@ const open = port => new Promise(done => {
 const only = words('only'), skip = words('skip');
 const has = (t, w) => t.name.includes(w) || (w === 'claude' && t.claude);
 const chosen = TESTS.filter(t => (!only.length || only.some(w => has(t, w))) && !skip.some(w => has(t, w)));
-if (LIST) { for (const t of chosen) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : ''}`); process.exit(0); }
+if (LIST) { for (const t of chosen) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : t.real ? `  (needs ${t.real})` : ''}`); process.exit(0); }
 if (!fs.existsSync(path.join(binArg, exe('wardend')))) { console.error(`not found: ${path.join(binArg, exe('wardend'))}`); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
@@ -204,7 +213,8 @@ const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((lo
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
 const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
-  : t.debug && !debugBuild() ? 'needs a debug build of warden-guard.exe' : '');
+  : t.real && !win ? 'only for Windows' : t.real && !process.env[t.real] ? `${t.real} does not say where the program is`
+  : t.debug && !debugBuild() ? 'needs a debug build of warden-guard.exe' : t.release && debugBuild() ? 'needs a release build' : '');
 async function one(t, index) {
   const reason = why(t);
   if (reason) { results.set(t.name, { skipped: reason }); return; }

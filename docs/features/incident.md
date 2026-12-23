@@ -59,13 +59,12 @@ screen, and prints cleanly: plain colours, the technical record on a new page, n
 
 ## How it works
 
-- `crates/wardend/src/incident.rs` reads the audit log **file** (not only the in-memory window),
-  so older events count too.
+- `crates/wardend/src/incident.rs` reads the whole audit log **file**, so older events count too.
   - A sandbox report takes the events with that `sandbox_id`.
   - A Guard report takes the events with that `details.session`. It also includes Guard pause
     and resume events in force during the session (`guard.paused`, `guard.resumed`).
 - Sentences come from the same plain-language descriptions as the activity feed
-  (`warden_core::humanize`). Guard events are written by the Guard core (part G).
+  (`warden_core::humanize`). Guard events are written by the Guard core.
 - In a Guard report, "needed your answer" counts each question once (`decided_by` `tool`,
   `you` or `no_answer`; a yes given in the tool comes later with `asked` and is not counted
   again; older records say `user`). What lockdown refused is not listed as blocked and does not

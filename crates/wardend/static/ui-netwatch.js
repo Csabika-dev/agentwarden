@@ -51,10 +51,10 @@ const firstCell = (text, beside, ...notes) => h('td', {}, h('div', { class: 'nw-
 
 async function refresh() {
   try { data = await AW.api('GET', '/api/network/agents'); failed = false; } catch (_) { failed = true; }
-  // The Protection page shows card(): it is drawn again too.
+  // The Protection page lists what stands out: it is drawn again too.
   if (AW.S.view === PAGE || AW.S.view === 'protection') AW.updateMounted();
 }
-// Every 5 s while the page is open; once a minute otherwise, so card() has something to go on.
+// Every 5 s while the page is open; once a minute otherwise, for the row on the Protection page.
 (function tick() { refresh().finally(() => setTimeout(tick, AW.S.view === PAGE ? 5000 : 60000)); })();
 
 function table(heads, rows) {
@@ -164,10 +164,8 @@ function standOut() {
     ? a.hosts.filter(x => (x.seen === 'watched' || x.seen === 'announced') && stands(x)).map(x => ({ a, x })) : [])
     .sort((p, q) => weight(q.x.flag) - weight(p.x.flag) || new Date(q.x.last) - new Date(p.x.last));
 }
-const flagged = x => (FLAGS[x.flag] || ['This stands out'])[0];
 
 AW.netwatch = {
-  page: () => AW.goPage(PAGE),
   // A row for "Needs your decision" on the Protection page: what stood out most, never a silent cut.
   notice() {
     const rows = standOut();
@@ -178,18 +176,6 @@ AW.netwatch = {
       : `${a.name} named ${x.host || x.ip || 'an address written in an unusual way'} before acting. ${label}. ${why}${x.asked ? ` AgentWarden flagged it ${plural(x.asked, 'time', 'times')} before it acted.` : ''}`,
       rows.length > 1 ? `And ${num(rows.length - 1)} more.` : ''].filter(Boolean).join(' '),
     buttons: [{ id: 'open', label: 'Open Connections', onclick: () => AW.goPage(PAGE) }] };
-  },
-  // The same as a card of its own.
-  card() {
-    const rows = standOut();
-    if (!rows.length) return null;
-    const shown = rows.slice(0, 4), more = rows.length - shown.length;
-    const line = ({ a, x }) => x.seen === 'watched'
-      ? h('li', {}, `${a.name} ${noAnswer(x) ? 'tried to connect to' : 'connected to'} ${x.ip}${x.program ? ' through ' + x.program : ''}. `, h('span', { class: 'muted' }, flagged(x) + '. Seen afterwards, not stopped.'))
-      : h('li', {}, `${a.name} named ${x.host || x.ip || 'an address written in an unusual way'} before acting. `, h('span', { class: 'muted' }, flagged(x) + '.' + (x.asked ? ` AgentWarden flagged it ${plural(x.asked, 'time', 'times')} before it acted.` : '')));
-    return card('Connections that stand out', 'globe', h('button', { type: 'button', class: 'btn', onclick: () => AW.goPage(PAGE) }, 'Open Connections'),
-      h('ul', { style: 'margin:0;padding-left:18px;line-height:1.6;overflow-wrap:anywhere' }, shown.map(line)),
-      more > 0 ? h('p', { class: 'muted' }, `And ${num(more)} more on the Connections page.`) : null);
   },
 };
 })();

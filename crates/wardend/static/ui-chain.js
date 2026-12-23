@@ -106,15 +106,6 @@
       h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))), true);
   }
 
-  async function copyPath(path) {
-    try {
-      await navigator.clipboard.writeText(path);
-      AW.toast('ok', 'Path copied', 'Paste it into the address bar of a File Explorer window to go to the file.');
-    } catch (_) {
-      AW.toast('error', 'Couldn\'t copy the path', path);
-    }
-  }
-
   async function trust(p, untrusted) {
     if (untrusted) {
       const yes = await AW.confirmDialog({
@@ -132,17 +123,17 @@
     const where = (TOOLS[f.tool] || 'An AI tool') + (f.project ? ', project ' + AW.base(f.project) : ', your own settings');
     return h('div', { class: 'callout' + (f.ignored ? '' : f.severity === 'high' ? ' bad' : f.severity === 'medium' ? ' warn' : ''), key: f.id },
       h('div', { class: 'stack' },
-        h('div', { class: 'row' }, h('span', { class: 'badge sev ' + cls }, label),
+        h('div', { class: 'row', style: 'align-items:baseline' }, h('span', { class: 'badge sev ' + cls }, label),
           f.change ? h('span', { class: 'badge' }, f.change === 'new' ? 'New since the last check' : 'Changed since the last check') : null,
-          h('strong', {}, f.plain)),
+          h('strong', { style: 'flex:1 1 320px' }, f.plain)), // beside the badge where there is room, else below it
         h('div', { class: 'muted' }, f.why),
         h('div', {}, h('strong', {}, 'What you can do: '), f.do),
         f.excerpt ? h('pre', { class: 'json', 'aria-label': 'From the file' }, f.excerpt) : null,
-        h('div', { class: 'path' }, where + ' · ' + f.file),
+        h('div', { class: 'muted' }, where + ': ', h('span', { class: 'path' }, f.file)),
         f.ignored ? h('div', { class: 'muted' }, 'You ignored this ' + fmtAgo(f.ignored.ts) + ': ' + f.ignored.reason) : null,
         h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-show-' + f.id, onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),
-          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => copyPath(f.file) }, icon('file'), 'Copy path'),
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => AW.copyPath(f.file) }, icon('file'), 'Copy path'),
           f.ignored ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => unignore(f) }, 'Stop ignoring')
             : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => ignore(f) }, f.rule === 'changed' ? 'I made this change' : 'Ignore…'))));
   }
@@ -266,13 +257,6 @@
       return n ? { id: 'high', title: n === 1 ? 'One thing your AI tools load looks risky' : `${n} things your AI tools load look risky`,
         text: open('high')[0].plain + (n > 1 ? ` And ${n - 1} more.` : ''), detail: open('high')[0].file,
         buttons: [{ id: 'open', label: n === 1 ? 'Look at it' : 'Look at them', icon: 'eye', onclick: () => AW.goPage('chain') }] } : null;
-    },
-    // A card for the Protection page: only when something serious is open.
-    card() {
-      const n = open('high').length;
-      if (!n) return null;
-      return card('AI add-ons', 'alert', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => AW.goPage('chain') }, 'Look at ' + (n === 1 ? 'it' : 'them')),
-        h('p', {}, n === 1 ? 'One thing your AI tools load looks risky.' : `${n} things your AI tools load look risky.`));
     },
     // A small mark for a project folder the person does not trust.
     badge(path) {

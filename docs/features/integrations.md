@@ -132,7 +132,13 @@ step it hands over what the AI is about to read. Guard mode decides; the dialect
   tool's format, so the tool still asks you where it would have asked anyway.
 - Only Claude Code can put a question to you itself. For the other tools Guard mode asks you and holds the
   hook meanwhile, then answers "refuse" or "go on". The time limit written into those tools' settings
-  leaves room for that (120 seconds before a step).
+  leaves room for that (120 seconds before a step). Where Claude Code has no question of its own (bypass
+  mode, commands a skill runs while it loads) Guard mode asks as well: its entries give the check 150
+  seconds, and the question stands for two minutes.
+- Entries of an earlier AgentWarden that still do their job stay as they are and count as protected
+  (`Tool::earlier`). `update` in the tool's entry then says in one sentence what new ones would bring, and
+  the page offers **Update the check**, which is the same as Protect. Claude Code's entries of 0.2.1 and
+  older have 30 seconds: a question of AgentWarden waits 20 seconds with them.
 - "Stop if the check fails" (`onFailure`, `failClosed`, the exit-code guard for Copilot) is written only
   when the **Strict** profile is chosen. Otherwise a broken or missing check must not stop your tool.
 - A message AgentWarden cannot read is never treated as "allowed" where the tool would then act on it:
@@ -197,7 +203,7 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `files`, `skill`, plus `best_level`, `built_from_docs`, `restart_hint`. On Linux and macOS also `can_protect: false` and, for a tool that was found, `why` |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `update`, `files`, `skill`, plus `best_level`, `built_from_docs`, `restart_hint`. On Linux and macOS also `can_protect: false` and, for a tool that was found, `why` |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |
@@ -225,7 +231,7 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
 ## Testing
 
 - `cargo test -p wardend integrations::` (82 tests). The dialects are tested with the messages and
-  answers from `docs/dev/tool-facts/`: shell, file write, file read, web, MCP; before and after a step;
+  answers from [tool-facts](../tool-facts/): shell, file write, file read, web, MCP; before and after a step;
   allow, refuse and ask; both shapes Copilot sends; a byte order mark for Cursor.
 - `integrations/hooktest.rs` compiles a tiny stand-in program, copies it as `warden-guard.exe` into eleven
   folders with awkward names (spaces, brackets, `&`, `'`, a curly `’`, `;`, `$`, non-ASCII letters) and runs each tool's

@@ -59,7 +59,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    where it can (Claude Code shows its normal permission question with
    AgentWarden's reason). Where a tool cannot ask, the question appears in
    AgentWarden's dashboard and the tool waits for up to two minutes; no answer
-   means no.
+   means no. (Claude Code protected by AgentWarden 0.2.1 or older waits 20
+   seconds, until you click **Update the check**.)
 4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
    stopped except attempts on AgentWarden itself and writing its note over a key
    it hid ([credentials.md](credentials.md)), everything is still recorded,
@@ -71,7 +72,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    the present version first, so putting back can be undone. A file that was
    changed again after the tool's change is left alone unless you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
-   is checked then. You can choose "block risky actions" instead (see limits).
+   is checked then. You can choose to block everything that would need a question
+   instead; that works for Claude Code only (see limits).
    Claude Code tells you so at the start of a session. When AgentWarden is back,
    it tells you how many actions went ahead unchecked.
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
@@ -80,15 +82,22 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    everything the rules would ask about. Harmless steps go on, and are counted
    as not checked.
 
-The light: **red** when something was blocked or hidden instructions were found
-in the last 15 minutes and you have not looked yet (a text that only talks about
-instructions for an AI, such as notes about security, is counted and listed but
-does not turn it red); **yellow** when a question
-waits for you, when actions went unchecked, when something keeps Guard mode
-from working as you set it (your settings could not be read, the hook program
-could not be set up or a file it needs was missing, copies of changed files could not be kept, the activity
-record cannot be written), when Guard mode is paused, or when a protected tool
-needs attention; **green** otherwise.
+The light: **red** when AgentWarden blocked something or found hidden
+instructions in the last 15 minutes and you have not looked yet (a text that
+only talks about instructions for an AI, such as notes about security, is
+counted and listed but does not turn it red); **yellow** when a question waits
+for you, when nobody answered one in time, when actions went unchecked, when
+something keeps Guard mode from working as you set it (your settings could not
+be read, the hook program could not be set up or a file it needs was missing,
+copies of changed files could not be kept, the activity record cannot be
+written), when Guard mode is paused, or when a protected tool needs attention;
+**green** otherwise.
+
+The sentence next to it says which tool and what: "Claude Code was stopped: it
+wanted to read your SSH keys. And 1 more." What you decided yourself (your own
+"no", your lockdown) never turns the light red. "Mark as seen" takes off what
+the light shows at that moment; what waits behind it comes next. Actions that
+went unchecked stay on the light until you have seen them, also after a restart.
 
 ## How it works
 
@@ -149,7 +158,12 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   When AgentWarden itself has to ask you, or copying files takes more than two
   seconds, the answer is `{"hold": {"id", "seconds"}}` and the hook program
   comes back with `{"hold": id}` to wait. A hook program that goes away
-  withdraws its question.
+  withdraws its question. The answer comes ten seconds before the tool's own
+  time limit, because after that most tools just go on. Claude Code's limit is
+  read from its settings, and its entry names it too (`--limit 150`, passed on
+  as `limit`), because a session may go on with the hooks it read when it
+  began: the shorter one counts, and a missing one counts as 30 seconds. If the
+  daemon hangs meanwhile, the hook program itself says no in time.
 - **Dialects.** `guard::Dialect` turns one tool's hook messages into actions and
   the decision into that tool's answer. Claude Code's is `guard/claude.rs`
   (tested with the real program, see below); the others belong to the
@@ -160,14 +174,19 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   200 actions per session are kept. A copy is on record before the tool goes
   on; counters are saved within two seconds. Settings that cannot be read are
   kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  A session whose `session.json` is missing or damaged is moved to
+  `guard\unreadable\<day>_<key>` (its file copies are still in it), said once on
+  the light and in the record, and removed after 30 days.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links, files that count as secrets (also behind a link), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
   if there are more, the folder itself is on the list as "not fully copied".
-  Copies are kept for the 20 newest sessions that have any; when older ones are
-  removed, the audit log says so.
+  Copies are kept for the 20 newest sessions that have any, and for all of them
+  together 2 GB on the disk. The oldest session's copies go first, and never
+  those of the session that is changing files; the activity record says so each
+  time. Such a session still lists its changes, and says that the copies are gone.
 - **A pause** ends by the clock and by the time the PC has been running,
   whichever comes first, so a wrong clock cannot stretch it. A saved pause that
   cannot be right is dropped at the next start.
@@ -198,11 +217,17 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
   background: an action that a tainted session would be asked about waits for
   it once, at most half a second.
-- **One question per action**, with every reason on it: what an adviser blocks,
-  what the fixed rules found, a tainted session, what the advisers ask about,
-  and Guard core's own reasons. Three at most, then "and N more". When asking,
-  the second opinion (if it is on and there is time left before the tool's own
-  limit) can add a line or refuse; a refusal gives the model its fixed sentence.
+- **One question per action.** Its title always says the action ("Claude Code
+  wants to read your SSH keys"), from the gravest thing the fixed rules found or
+  from what an adviser says the tool wants. The reasons follow, one sentence
+  each, and none repeats the title: what an adviser blocks, what else the fixed
+  rules found, a tainted session, what the advisers ask about, a low trust
+  score. Three at most, then "And 2 more reasons."; what a delete hits and
+  whether it can be undone is always said. `warden_core::guard::words` builds
+  all of it, for the daemon, the hook program and the browser version. When
+  asking, the second opinion (if it is on and there is time left before the
+  tool's own limit) can add a line or refuse; a refusal gives the model its
+  fixed sentence.
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
@@ -220,7 +245,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
   `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
-  its files could not be saved). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
+  several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion) and `lab` when true.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
@@ -229,15 +255,25 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 
 API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time an action
 that may have changed files has finished: a reason to fetch the sessions again, not a count of changes; it starts at 0
-with the service), `GET`/`PUT
+with the service. `alarm` is what the light calls out, or null: `{kind: "blocked"|"injection"|"unanswered",
+tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
+sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
+`copies` is `{bytes, limit_bytes}` of all sessions together), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
 `guard.config` (also for a problem with the settings or the hook program),
 `guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
-went ahead unchecked, by reason, and `asked`: those the hook program had the
-tool ask about because no answer came in time).
+went ahead unchecked, by reason, with the `tools`, and `asked`: those the hook
+program had the tool ask about because no answer came in time).
+
+A session has `ended` (the time its tool said it was over, or null: also null
+again once it goes on), `changes`, and `undoable`: how many of the changes Undo
+can still put back (0 after "undo everything"). Its actions are the checked
+ones, and `kind: "injection"` for hidden instructions it read, with the
+`signals` found there (short pieces, keys and passwords hidden). A question in
+`/api/approvals` has `scope`: how long a yes holds, `once`, `task` or `session`.
 
 ## Testing
 
@@ -330,13 +366,14 @@ tool ask about because no answer came in time).
   `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
   script or a build is copied only if the command names it. At most 300 files of
   a deleted folder are copied. Copies are short-lived (the 20 newest sessions
-  with copies, 200 sessions in all): many short or scripted sessions push out
-  older ones. A delete is asked about when its files cannot be saved
+  with copies, at most 2 GB in total, 200 sessions in all): many short or
+  scripted sessions push out older ones. A delete is asked about when its files cannot be saved
   ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and
   turns the light yellow when the disk is full or AgentWarden's own folder
   cannot be written. Copying waits no longer than the tool waits for its
-  hook (20 seconds for Claude Code; files that a cloud folder has to download
-  first can take longer); after that the action is refused (`copy_slow`).
+  hook (140 seconds for Claude Code, 20 with an entry of AgentWarden 0.2.1 or
+  older; files that a cloud folder has to download first can take longer);
+  after that the action is refused (`copy_slow`).
   Files on a network drive or share are not copied and their paths are not
   followed: looking at them would make Windows contact that computer. Copies are a
   convenience, not a backup: keep using git, File History or your cloud folder.

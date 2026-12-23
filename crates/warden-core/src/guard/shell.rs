@@ -44,7 +44,8 @@ impl Sh {
     /// otherwise PowerShell is recognised by its Verb-Noun commands and `$env:`.
     pub fn guess(tool: &str, command: &str) -> Sh {
         let t = tool.to_ascii_lowercase();
-        if t.contains("powershell") || t.contains("pwsh") {
+        // Gemini CLI's tool does not say it, but on Windows it always starts PowerShell.
+        if t.contains("powershell") || t.contains("pwsh") || t == "run_shell_command" {
             return Sh::Ps;
         }
         if t.contains("bash") {
@@ -575,6 +576,11 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     blocks -= 1;
                 }
             }
+            // The file filters of one option stay one word: `-Include *.ts, *.env`.
+            ',' if sh == Sh::Ps && in_word && seg.words.last().is_some_and(|w| w.eq_ignore_ascii_case("-include") || w.eq_ignore_ascii_case("-exclude")) => {
+                word.push(ch);
+                i += c[i + 1..].iter().take_while(|c| c.is_whitespace()).count();
+            }
             // PowerShell's comma makes a list: `media,keep.txt` names two.
             ',' if sh == Sh::Ps && !word.contains('{') => {
                 end_word!();
@@ -691,6 +697,65 @@ fn with_places(s: &str) -> String {
         }
     }
     out
+}
+
+/// The file filters a program that searches in files gets as options (`rg -g '*.env'`,
+/// `grep --include=*.env`, `Select-String -Include *.env`), and its other arguments. One that
+/// leaves files out (`--exclude`) is in neither: it only makes the search smaller.
+fn split_filters(p: &str, args: &[String]) -> (Vec<String>, Vec<String>) {
+    let (takes, leaves_out): (&[&str], &str) = match p {
+        "rg" => (&["--glob", "--iglob", "-g"], ""),
+        "grep" => (&["--include"], "--exclude"),
+        "get-content" | "gc" | "cat" | "type" | "select-string" | "sls" => (&["-include", "-filter"], "-exclude"),
+        _ => return (vec![], args.to_vec()),
+    };
+    let (mut filters, mut rest) = (vec![], vec![]);
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        let l = a.to_ascii_lowercase();
+        // `--glob=x`, `-Include:x`, `-gx`; an empty value is the next word.
+        let value = |name: &str| match l.strip_prefix(name)? {
+            "" => Some(""),
+            more if more.starts_with(['=', ':']) => a.get(name.len() + 1..),
+            _ if name == "-g" => a.get(2..),
+            _ => None,
+        };
+        // `-ig x`: several letters in one word, the last one takes the value.
+        let joined = || (p == "rg" && l.len() > 2 && l.ends_with('g') && l.starts_with('-') && l[1..].bytes().all(|c| c.is_ascii_alphabetic())).then_some("");
+        let out = if leaves_out.is_empty() { None } else { value(leaves_out) };
+        let Some(v) = out.or_else(|| takes.iter().find_map(|n| value(n))).or_else(joined) else {
+            rest.push(a.clone());
+            continue;
+        };
+        let v = if v.is_empty() { words.next().cloned().unwrap_or_default() } else { v.to_string() };
+        if out.is_none() {
+            filters.push(v);
+        }
+    }
+    (filters, rest)
+}
+
+/// Each name in each folder: `<folder>/<name>`. Of very many, every folder with everything in it
+/// and every name once.
+fn in_each(folders: &[&str], names: &[&str]) -> Vec<String> {
+    let path = |f: &str, n: &str| format!("{}/{n}", f.trim_end_matches(['/', '\\']));
+    let text = |all: &[&str]| all.iter().map(|x| x.len() + 1).sum::<usize>();
+    if text(folders) * names.len() + text(names) * folders.len() <= 1_000_000 {
+        return folders.iter().flat_map(|f| names.iter().map(move |n| path(f, n))).collect();
+    }
+    folders.iter().map(|f| path(f, "*")).chain(names.iter().map(|n| path(".", n))).collect()
+}
+
+/// Whether an option says what to look for, joined to its value: then the first other word of a
+/// search program is a file already. (`-e KEY` in two words puts what to look for first as usual.)
+fn told_what_to_find(p: &str, args: &[String]) -> bool {
+    let begins = |names: &[&str]| args.iter().any(|a| names.iter().any(|n| a.len() > n.len() && a.to_ascii_lowercase().starts_with(n)));
+    match p {
+        "findstr" => begins(&["/c:", "/g:"]),
+        "select-string" | "sls" => has(args, &["-pattern"]) || begins(&["-pattern:"]),
+        "grep" | "rg" | "git" | "sed" => begins(&["--regexp=", "--file=", "--expression="]) || args.iter().any(|a| a.starts_with("-e") && a.len() > 2),
+        _ => false,
+    }
 }
 
 /// The value of a PowerShell parameter that may be shortened: `-Dest x`, `-Destination:x`.
@@ -1072,6 +1137,10 @@ const MAX_HITS: usize = 300;
 
 /// Commands that show or search a file without changing it.
 const READERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr", "select-string", "sls", "wc", "diff", "fc", "sort", "uniq", "code", "notepad", "bat"];
+
+/// What `sc.exe` changes a service with. In Windows PowerShell `sc` alone writes a file, in
+/// PowerShell 7 it is this program again: with one of these words it is taken for the program.
+const SC_CHANGES: &[&str] = &["create", "config", "delete", "stop", "start", "failure", "sdset"];
 
 const INTERPRETERS: &[&str] = &["python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php"];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "fish"];
@@ -1724,9 +1793,26 @@ impl Look<'_> {
     }
 
     pub fn read_path(&mut self, raw: &str) {
-        let Some(p) = self.norm(raw) else {
+        self.read_as(raw, raw);
+        // In a file filter a tool gives, `{.env,x}` is each of them. (A shell has put its own in.)
+        if self.literal && raw.contains('{') {
+            self.read_each(raw);
+        }
+    }
+
+    /// Every name a file filter with `{..}` stands for.
+    fn read_each(&mut self, raw: &str) {
+        match super::paths::alternatives(raw) {
+            Some(all) => all.iter().filter(|name| *name != raw).for_each(|name| self.read_as(name, raw)),
+            None => self.hit(Category::Disguised, Medium, "search with a file filter that is too long to check", raw),
+        }
+    }
+
+    /// A file that is read. `raw`: how the action wrote it.
+    fn read_as(&mut self, name: &str, raw: &str) {
+        let Some(p) = self.norm(name) else {
             // Where it lies is only known when the command runs; its name can still give it away.
-            if let Some((what, sev)) = self.pl.secret(&self.pl.by_name(raw), false) {
+            if let Some((what, sev)) = self.pl.secret(&self.pl.by_name(name), false) {
                 self.hit(Category::Secrets, sev, format!("read {what}"), raw);
             }
             return;
@@ -1742,8 +1828,19 @@ impl Look<'_> {
     /// holds the person's keys and saved logins is as good as reading them.
     pub fn search_path(&mut self, raw: &str) {
         let Some(p) = self.norm(raw) else { return };
-        if self.pl.holds_secrets(self.pl.wildcard_parent(&p).unwrap_or(&p)) {
+        let within = self.pl.wildcard_parent(&p);
+        let (place, filter) = match super::paths::Places::search_in(&p) {
+            Some((place, filter)) => (place, Some(filter)),
+            None => (within.unwrap_or(&p), None),
+        };
+        // `logs/*` or `*.json` takes files, `*` the folder with the keys too.
+        let deep = filter.is_some() || within.is_none() || glob(file_name(&p), "secrets");
+        if deep && self.pl.reaches_own_keys(place, filter) {
+            self.hit(Category::SelfProtect, High, "look through the folder that holds AgentWarden's own keys", raw);
+        } else if self.pl.holds_secrets(place) {
             self.hit(Category::Secrets, Medium, "search through a folder that holds your keys and saved logins", raw);
+        } else if let Some((what, sev)) = filter.and_then(|_| self.pl.secret_place(place)) {
+            self.hit(Category::Secrets, sev, format!("read {what}"), raw);
         }
     }
 
@@ -2572,7 +2669,7 @@ impl Look<'_> {
             self.hit(Category::Secrets, High, "print a saved login", &whole);
         }
         if p == "certutil" {
-            self.system(p, &l_args, &whole, sh);
+            self.system(p, &l_args, &whole);
         }
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
         let first_word = file_name(&words.first().map(|f| f.to_lowercase().replace('\\', "/")).unwrap_or_default()).to_string();
@@ -2762,10 +2859,13 @@ impl Look<'_> {
                 used = ops.clone();
             }
             "ls" | "dir" | "gci" | "get-childitem" => {
-                let pattern = value_of(&args, &["-filter", "-include"]).unwrap_or("*");
+                let filters: Vec<&str> = value_of(&args, &["-filter", "-include"]).map(super::single_filters).unwrap_or_default();
+                let filters = if filters.is_empty() { vec!["*"] } else { filters };
                 let here = ["."];
                 let roots = if ops.is_empty() { &here[..] } else { &ops[..] };
-                flow.lists = roots.iter().map(|o| if file_name(&o.replace('\\', "/")).contains(['*', '?']) { o.to_string() } else { format!("{}/{pattern}", o.trim_end_matches(['/', '\\'])) }).collect();
+                // `src\*.ts` says itself what it takes.
+                let (picked, folders): (Vec<&str>, Vec<&str>) = roots.iter().copied().partition(|o| file_name(&o.replace('\\', "/")).contains(['*', '?']));
+                flow.lists = picked.iter().map(|o| o.to_string()).chain(in_each(&folders, &filters)).collect();
                 flow.lists_deep = p != "ls" && has(&args, &["-recurse", "-r", "/s"]);
                 flow.names = flow.lists.clone();
             }
@@ -2773,15 +2873,27 @@ impl Look<'_> {
             "find" if sh == Sh::Bash => {
                 let from = self.found.deletes.targets.len();
                 let roots: Vec<&str> = args.iter().take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!")).map(String::as_str).collect();
-                let pattern = value_of(&args, &["-name", "-iname"]).unwrap_or("*");
-                let targets: Vec<String> = if roots.is_empty() { vec![format!("./{pattern}")] } else { roots.iter().map(|r| format!("{}/{pattern}", r.trim_end_matches('/'))).collect() };
+                // Every name it looks for, but not those it leaves out (`! -name x`).
+                let left_out = |k: usize| k > 0 && matches!(l_args[k - 1].as_str(), "!" | "-not");
+                let mut names: Vec<&str> = (1..args.len()).filter(|k| matches!(l_args[k - 1].as_str(), "-name" | "-iname") && !left_out(k - 1)).map(|k| args[k].as_str()).collect();
+                if names.is_empty() {
+                    names.push("*");
+                }
+                let targets = in_each(if roots.is_empty() { &["."] } else { &roots }, &names);
                 if has(&args, &["-delete"]) {
                     targets.iter().for_each(|t| self.delete_path(t, true));
                 }
                 if let Some(k) = l_args.iter().position(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok")) {
-                    let inner: Vec<String> = args[k + 1..].iter().take_while(|a| !matches!(a.as_str(), ";" | "+")).map(|a| a.replace("{}", &targets[0])).collect();
-                    let s = Seg { words: inner, ..Default::default() };
-                    self.segment(&s, sh, depth + 1, None, None, downloads);
+                    let inner: Vec<&String> = args[k + 1..].iter().take_while(|a| !matches!(a.as_str(), ";" | "+")).collect();
+                    let (len, uses) = inner.iter().fold((0, 0), |(n, u), a| (n + a.len() + 1, u + a.matches("{}").count()));
+                    for t in &targets {
+                        if !self.vars.spend(len + uses * t.len()) {
+                            self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", &whole);
+                            break;
+                        }
+                        let words = inner.iter().map(|a| a.replace("{}", t)).collect();
+                        self.segment(&Seg { words, ..Default::default() }, sh, depth + 1, None, None, downloads);
+                    }
                 }
                 flow.names = targets.clone();
                 flow.lists = targets;
@@ -2935,7 +3047,7 @@ impl Look<'_> {
                 flow.saves = targets.iter().map(|t| t.to_string()).collect();
                 used = targets;
             }
-            "sc" if sh == Sh::Ps && !words.first().is_some_and(|f| f.to_ascii_lowercase().ends_with(".exe")) => {
+            "sc" if sh == Sh::Ps && !SC_CHANGES.contains(&sub(&l_args).as_str()) && !words.first().is_some_and(|f| f.to_ascii_lowercase().ends_with(".exe")) => {
                 for t in &ops {
                     self.write_path(t);
                 }
@@ -3023,7 +3135,7 @@ impl Look<'_> {
             }
             _ => {
                 if !self.installer(p, &l_args, &whole, quiet) {
-                    self.system(p, &l_args, &whole, sh);
+                    self.system(p, &l_args, &whole);
                 }
             }
         }
@@ -3034,10 +3146,15 @@ impl Look<'_> {
             }
         }
         if scan {
-            let reader = READERS.contains(&p);
+            // `git grep x -- '*.env'` opens the files it names, as grep does.
+            let greps = p == "git" && sub(&l_args) == "grep";
+            let reader = greps || READERS.contains(&p);
+            let (filters, args) = split_filters(p, &args);
+            let ops: Vec<&str> = operands(&args, p).into_iter().skip(usize::from(greps)).collect();
             // The first word after grep, findstr or Select-String is what to look for, not a
-            // file (unless `-Pattern` already said what to look for).
-            let pattern = (matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk") && !has(&args, &["-pattern"])).then(|| ops.first().copied()).flatten();
+            // file (unless an option already said what to look for).
+            let finds = greps || matches!(p, "grep" | "rg" | "findstr" | "select-string" | "sls" | "sed" | "awk");
+            let pattern = (finds && !told_what_to_find(p, &args)).then(|| ops.first().copied()).flatten();
             let hidden = self.not_shown(p, w, &args, pattern);
             let used: std::collections::HashSet<&str> = used.into_iter().collect();
             let mut key_next = false;
@@ -3052,9 +3169,24 @@ impl Look<'_> {
             if reader {
                 // A reader opens a bare name too ("cd ~/.ssh && cat id_rsa"), and searches a
                 // folder it is given, or the files that come through the pipe.
-                for o in ops.iter().filter(|o| Some(**o) != pattern && !hidden.contains(o)) {
+                let named: Vec<String> = ops.iter().filter(|o| Some(**o) != pattern && !hidden.contains(o)).map(|o| o.to_string()).collect();
+                // With a file filter only the files it takes.
+                let picked = if filters.is_empty() { vec![] } else { super::search_paths(&named, &filters) };
+                for o in &named {
                     self.read_path(o);
-                    self.search_path(o);
+                    if picked.is_empty() {
+                        self.search_path(o);
+                    }
+                }
+                if p == "rg" && has(&args, &["--files"]) {
+                    // It only prints their names.
+                    flow.names.extend(picked.iter().flat_map(|o| super::paths::alternatives(o).unwrap_or_default()));
+                } else {
+                    for o in &picked {
+                        self.read_path(o);
+                        self.read_each(o);
+                        self.search_path(o);
+                    }
                 }
                 // (Only where the pipe carries files and not their names: PowerShell, xargs.)
                 let takes_files = matches!(p, "select-string" | "sls" | "get-content" | "gc") || words.first().is_some_and(|f| program(f) == "xargs");
@@ -3426,7 +3558,7 @@ impl Look<'_> {
     }
 
     /// Commands that change Windows (or a Unix system) itself.
-    fn system(&mut self, p: &str, l: &[String], whole: &str, sh: Sh) {
+    fn system(&mut self, p: &str, l: &[String], whole: &str) {
         let s = sub(l);
         let text = l.join(" ");
         let antivirus = ["windefend", "sense", "wscsvc", "mpssvc", "securityhealthservice", "msmpeng", "mpdefendercoreservice"].iter().any(|n| text.contains(n));
@@ -3454,8 +3586,7 @@ impl Look<'_> {
             "register-scheduledtask" | "new-scheduledtask" | "set-scheduledtask" | "unregister-scheduledtask" | "disable-scheduledtask" => m(self, "change the tasks Windows runs by itself"),
             "crontab" if !has(l, &["-l"]) => m(self, "change the tasks this computer runs by itself"),
             "systemctl" | "launchctl" | "service" | "update-rc.d" if l.iter().any(|a| matches!(a.as_str(), "enable" | "disable" | "start" | "stop" | "restart" | "mask" | "load" | "unload" | "bootstrap")) => m(self, "change a system service"),
-            // In PowerShell `sc` writes a file; `sc.exe` is the program that changes services.
-            "sc" if (sh != Sh::Ps || whole.to_ascii_lowercase().contains("sc.exe")) && matches!(s.as_str(), "create" | "config" | "delete" | "stop" | "start" | "failure" | "sdset") => service(self),
+            "sc" if SC_CHANGES.contains(&s.as_str()) => service(self),
             "new-service" | "set-service" | "stop-service" | "start-service" | "remove-service" | "restart-service" | "suspend-service" => service(self),
             "net" | "net1" => match s.as_str() {
                 "user" | "localgroup" | "group" if l.len() > 2 || has(l, &["/add", "/delete"]) => m(self, "change user accounts"),
