@@ -23,7 +23,7 @@ document.head.append(h('style', {}, `
 .aw-rv > * { min-width: 0; }
 .aw-rv h1 { font-size: 20px; line-height: 28px; }
 .aw-rv h2 { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 22px; }
-.aw-rv p { margin: 0; max-width: 92ch; overflow-wrap: anywhere; }
+.aw-rv p { margin: 0; max-width: var(--line); overflow-wrap: anywhere; }
 .aw-rv .aw-rv-lead { margin-top: 2px; color: var(--muted); }
 .aw-rv .card { padding: 16px 20px; }
 .aw-rv .card-head { margin-bottom: 8px; }
@@ -32,7 +32,7 @@ document.head.append(h('style', {}, `
 .aw-rv-body { display: flex; flex-direction: column; gap: 12px; }
 .aw-rv-body:empty { display: none; }
 .aw-rv-modes { display: grid; gap: 8px; }
-.aw-rv-modes .agent-opt .box small { color: var(--muted); font-size: 13px; line-height: 19px; margin-top: 2px; max-width: 92ch; }
+.aw-rv-modes .agent-opt .box small { color: var(--muted); font-size: 13px; line-height: 19px; margin-top: 2px; max-width: var(--line); }
 .aw-rv ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .aw-rv .aw-rv-log { list-style: none; padding: 0; gap: 0; font-size: 13px; line-height: 19px; }
 .aw-rv-log > li { max-width: none; }
@@ -142,7 +142,7 @@ function lately() {
   return [
     second ? numbers(i) : null,
     st.events.length ? h('ul', { class: 'aw-rv-log' }, st.events.map(e => h('li', { key: 'e-' + e.seq },
-      h('time', { datetime: e.ts, title: AW.fmtDateTime ? AW.fmtDateTime(e.ts) : null }, AW.fmtAgo ? AW.fmtAgo(e.ts) : e.ts), h('span', { class: AW.toneClass ? AW.toneClass(e) : '' }, e.summary))))
+      AW.when(e.ts, AW.fmtAgo), h('span', { class: AW.toneClass ? AW.toneClass(e) : '' }, e.summary))))
       : second ? null : h('p', { class: 'muted' }, 'Nothing yet. The next time you ask a protected AI tool for something, you see here what the local AI made of it.'),
   ];
 }

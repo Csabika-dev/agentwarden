@@ -36,7 +36,7 @@
 .awi-head .btn-ghost { color: var(--muted); }
 .awi-head [aria-expanded] svg.i { width: 14px; height: 14px; transition: transform .15s; }
 .awi-head [aria-expanded="true"] svg.i { transform: rotate(90deg); }
-.awi-tool p, .awi-more p { margin: 2px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
+.awi-tool p, .awi-more p { margin: 2px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); max-width: var(--line); overflow-wrap: anywhere; }
 .awi-tool p.awi-next { color: var(--text); }
 .awi-more { margin: 8px 0 4px; padding: 10px 14px; background: var(--panel-2); border-radius: var(--radius-sm); }
 .awi-more.awi-missing { margin: 0 0 12px; }

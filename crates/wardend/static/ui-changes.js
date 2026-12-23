@@ -6,7 +6,7 @@
   'use strict';
   const AW = window.AW;
   if (!AW) return;
-  const { h, api, act, toast, icon, card, slot, slotDiv, confirmDialog, fmtBytes, fmtDateTime, fmtAgo, qs } = AW;
+  const { h, api, act, toast, icon, card, slot, slotDiv, confirmDialog, fmtBytes, fmtDateTime, fmtTime, fmtSeconds, fmtAt, fmtWas, qs } = AW;
 
   // ------------------------------------------------------------------ styles (static, no data)
   document.head.append(h('style', {}, `
@@ -57,11 +57,11 @@
     deleted: { label: 'Deleted', icon: 'trash', cls: 'chg-deleted', verb: 'deleted' },
   };
 
-  // Short enough for the list on a phone; the seconds tell two quick runs apart.
-  function ckLabel(c, latestRunId) {
+  // Short enough for the list on a phone. Two of the same minute show their seconds.
+  function ckLabel(c, latestRunId, list) {
     if (!c) return '';
-    const d = new Date(c.created), year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
-    const when = d.toLocaleString([], Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }, year));
+    const same = list.filter(x => fmtDateTime(x.created) === fmtDateTime(c.created)).length > 1;
+    const when = same ? fmtDateTime(c.created).replace(fmtTime(c.created), fmtSeconds(c.created)) : fmtDateTime(c.created);
     if (c.reason === 'before_undo') return `Just before your undo (${when})`;
     return `Start of ${c.id === latestRunId ? 'latest run' : 'run'} (${when})${c.failed ? ', not saved' : ''}`;
   }
@@ -128,7 +128,7 @@
     const text = {
       created: { title: `Delete ${name}?`, body: [`The agent created this ${c.kind === 'link' ? 'link' : 'file'} during the run. It will be deleted.`, c.kind === 'link' ? 'Only the link is removed; what it points to is not touched.' : 'Download the changes first if you want to keep a copy of what the agent wrote.'], confirm: 'Delete it', danger: true },
       modified: { title: `Put ${name} back?`, body: [`The agent's version is replaced by the version from ${when}.`, 'The agent\'s version is not kept. Download the changes first if you may need it.'], confirm: 'Put it back', danger: true },
-      deleted: { title: `Bring back ${name}?`, body: [`The file is restored as it was at ${when}.`], confirm: 'Bring it back', danger: false },
+      deleted: { title: `Bring back ${name}?`, body: [`The file is restored as it was ${ck ? fmtAt(ck.created) : 'at the checkpoint'}.`], confirm: 'Bring it back', danger: false },
     }[c.change];
     if (!await confirmDialog(text)) return;
     s.busy = true; AW.updateMounted();
@@ -145,7 +145,7 @@
     const sum = (d && d.summary) || {};
     const ck = d && d.checkpoint;
     const when = ck ? fmtDateTime(ck.created) : 'the checkpoint';
-    const toWhat = ck && ck.reason === 'before_undo' ? `how they were just before your undo at ${when}` : `how they were when the run started (${when})`;
+    const toWhat = ck && ck.reason === 'before_undo' ? `how they were just before your undo ${fmtAt(ck.created)}` : `how they were when the run started (${when})`;
     const ok = await confirmDialog({
       title: 'Undo everything the agent changed?',
       body: [
@@ -308,7 +308,7 @@
     const list = (d && d.checkpoints) || [];
     const latest = latestRun(list);
     const sel = h('select', { class: 'input', id: 'chg-ck', 'data-fkey': 'chg-ck', onchange: ev => { s.ck = ev.target.value === (latest && latest.id) ? '' : ev.target.value; s.sel = null; s.diff = null; load(sb); } },
-      list.slice().reverse().map(c => h('option', { value: c.id, selected: (s.ck ? s.ck === c.id : latest && c.id === latest.id) ? true : null }, ckLabel(c, latest && latest.id))));
+      list.slice().reverse().map(c => h('option', { value: c.id, selected: (s.ck ? s.ck === c.id : latest && c.id === latest.id) ? true : null }, ckLabel(c, latest && latest.id, list))));
     const n = d && d.summary ? d.summary.total : 0;
     const blocked = isRunning(sb) || s.busy || !n;
     return h('div', { class: 'stack chg-tools' },
@@ -331,8 +331,8 @@
       h('span', { class: 'chg-chip chg-created' }, icon('plus'), plural(sm.created, 'new', 'new')),
       h('span', { class: 'chg-chip chg-modified' }, icon('file'), plural(sm.modified, 'changed', 'changed')),
       h('span', { class: 'chg-chip chg-deleted' }, icon('trash'), plural(sm.deleted, 'deleted', 'deleted')),
-      ck && ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `No checkpoint was saved when this run started (${fmtAgo(ck.created)})`) : null,
-      ck && !ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `Checkpoint: ${plural(ck.files, 'file', 'files')} (${fmtBytes(ck.bytes)}) saved ${fmtAgo(ck.created)}${ck.complete ? '' : ' · some files not covered'}`) : null,
+      ck && ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, 'No checkpoint was saved when this run started (', AW.when(ck.created, AW.fmtAgo), ')') : null,
+      ck && !ck.failed ? h('span', { class: 'faint', style: 'font-size:12.5px' }, `Checkpoint: ${plural(ck.files, 'file', 'files')} (${fmtBytes(ck.bytes)}) saved `, AW.when(ck.created, fmtWas), ck.complete ? null : ' · some files not covered') : null,
       d.truncated ? h('span', { class: 'badge' }, `showing the first ${(d.changes || []).length.toLocaleString()}`) : null);
   }
 
@@ -391,7 +391,7 @@
     const runLive = isRunning(sb) || sb.status === 'paused';
     return card('Changes', 'file', open,
       h('div', { class: 'chg-big' }, Number(sm.total || 0).toLocaleString()),
-      h('div', { class: 'muted' }, `${Number(sm.total) === 1 ? 'file' : 'files'} changed since ${runLive ? 'this run' : 'the last run'} started (${fmtDateTime(d.checkpoint.created)})`),
+      h('div', { class: 'muted' }, `${Number(sm.total) === 1 ? 'file' : 'files'} changed since ${runLive ? 'this run' : 'the last run'} started (`, AW.when(d.checkpoint.created), ')'),
       sm.total ? h('div', { class: 'chg-sum', style: 'margin-top:8px' },
         h('span', { class: 'chg-chip chg-created' }, `${sm.created || 0} new`), h('span', { class: 'chg-chip chg-modified' }, `${sm.modified || 0} changed`), h('span', { class: 'chg-chip chg-deleted' }, `${sm.deleted || 0} deleted`)) : null,
       d.checkpoint.complete ? null : h('p', { class: 'faint', style: 'font-size:12.5px' }, 'Some files are not covered by Undo. See the Changes tab.'),

@@ -503,15 +503,45 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
     unsaved
 }
 
+/// One run's hold on a file while it copies it. The run of an action that was stopped for its
+/// slow copies goes on, and the AI may try the same again meanwhile. That second run must not
+/// copy the file as well (it would be on the list twice, the second time perhaps as the tool
+/// is changing it), nor let the tool go on before the first copy is whole: it waits here.
+struct Copying<'a> {
+    g: &'a Guard,
+    file: (String, String),
+}
+
+impl<'a> Copying<'a> {
+    fn wait_for(g: &'a Guard, key: &str, norm: &str) -> Self {
+        let file = (key.to_string(), norm.to_string());
+        while !g.copying.lock().unwrap_or_else(|e| e.into_inner()).insert(file.clone()) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Self { g, file }
+    }
+}
+
+impl Drop for Copying<'_> {
+    fn drop(&mut self) {
+        self.g.copying.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.file);
+    }
+}
+
 /// Copies one file, unless the session has it already. `say`: record the copy on its own.
-/// Answers whether a copy was made, and the file's size; None when nothing was to be done.
+/// Answers whether there is a copy now, and the file's size; None when nothing was to be done.
 #[allow(clippy::too_many_arguments)]
 fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
     let path = listed(p);
     let norm = norm_of(&path); // as `key_of`
-    let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm && f.restored.is_none()), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
-    if known {
-        return None;
+    let _mine = Copying::wait_for(g, key, &norm);
+    let (there, used) = g.session(key, |s| {
+        let there = s.files.iter().find(|f| f.norm == norm && f.restored.is_none()).map(|f| (f.existed && !f.copy, f.size));
+        (there, s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>())
+    })?;
+    if let Some((lost, size)) = there {
+        // On the list without a copy: it could not be saved then, and is not saved now.
+        return lost.then_some((false, size));
     }
     // One that was put back and is changed again gets a line of its own, with its own copy.
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };

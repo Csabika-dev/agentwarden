@@ -7,7 +7,11 @@ and what did the tools do. It belongs to [Guard mode](guard.md).
 
 From top to bottom: the light, what needs a decision, the last sessions, the AI tools, and then one
 row each for the level, the local AI and lockdown. A card that has nothing to say is not shown. Until
-a tool is protected the page stays short: one big button, and those rows without their details.
+a tool is protected the page stays short: one big button, and those rows without their details. On a
+PC without any AI tool that button leads to [Test your protection](testlab.md#check-guard-mode).
+From a window width of 1600 px on there are two columns: what happens now (the light, what needs a
+decision, the sessions) on the left, what is set up once on the right. The order for the keyboard and
+for screen readers stays the same.
 
 - **The light.** One picture and one sentence: *Lockdown is on since 09:39* (red padlock; it wins over
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
@@ -24,12 +28,15 @@ a tool is protected the page stays short: one big button, and those rows without
   stopped: it wanted to … And 2 more." Below it: what was checked, asked and blocked today (nothing
   that is zero), and the latest event with *Undo* when it changed files, else *Show details*. An event
   the light has just named is not said again.
-  Buttons: *Answer the question* (moves the focus to the question, never to one of its answers), *See
-  what happened* (the session of `alarm`; *Open Activity* for what was stopped while AgentWarden was
-  off, which belongs to no session), *Mark as seen* (red) or *Got it* (yellow), *Pause protection*,
-  *Turn protection back on*, *Protect Claude Code* / *Protect 3 AI tools*. Marking something as seen
-  takes off only what the light shows: what waited behind it comes next. A problem that only a restart
-  mends (`problem_stays`) has no such button.
+  Two buttons at most, what helps first comes first: *See what happened* (the session of `alarm`;
+  *Open Activity* for what was stopped while AgentWarden was off, which belongs to no session), *Mark as
+  seen* (red) or *Got it* (yellow), *Pause protection*, *Turn protection back on*, *Protect Claude Code*
+  / *Protect 3 AI tools*, and without any AI tool *Try pretend attacks* (opens *Test your protection*,
+  where nothing starts by itself) with *Check again*. Where two others come first, *Pause protection* is a row
+  of the settings below, so it can always be reached. A waiting question has no button here: its answers
+  are in the bar above, and the light says so. Marking something as seen takes off only what the light
+  shows: what waited behind it comes next. A problem that only a restart mends (`problem_stays`) has no
+  such button.
   During lockdown the card also names every sandbox that could not be paused, folds what still works
   and what lockdown cannot stop, and has *End lockdown*. The service refuses pausing and resuming then,
   so those buttons are not shown.
@@ -41,6 +48,8 @@ a tool is protected the page stays short: one big button, and those rows without
   lockdown *Clear the warning* is not shown: the service refuses it then. Undo keeps working, only in
   the safer direction: a change already put back is not undone again until lockdown ends.
   Questions that wait for an answer stay in the bar above every page, so they are answered in one place.
+  The bar shows two of them and says how many more there are (*1 more question*), which leads to this
+  page: here all of them are shown. On the page of a sandbox its own questions come first.
 - **Recent sessions.** The last three (all on request): tool and project, the task, when it was active
   or that it has finished, counts, and a mark only where something is unusual. The newest running session
   says in one sentence what its task may do. Buttons: *Undo changes (n)* (or "Undone: n changes" when
@@ -58,7 +67,8 @@ a tool is protected the page stays short: one big button, and those rows without
   rules.
 - **Local AI**: one line (`AW.review.row()`) with a button to the page *Local AI*.
 - **In an emergency**: one line with *Lockdown: stop new actions* (`AW.lockdown.control()`).
-- The note that this is not a wall, with *Run in a sandbox* and *Test your protection*.
+- The note that this is not a wall, with *Run in a sandbox* and *Test your protection* (unless the light
+  has the button that leads there).
 
 A session opens in place of the overview (*Back to Protection* returns, with the focus where it
 was):
@@ -79,7 +89,8 @@ was):
   everything* says what it will do before it does it, counted in files, and its toast counts files
   too (the service's `files`). Files the service skipped are listed once each with the reason, and *Undo these too* sends `force: true` after a second question;
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
-  (the last 200 actions). Each row says who decided, from `decided_by`: your rules (when they
+  (the last 200 actions; the same harmless step again and again is one row that opens to the time of
+  each). Each row says who decided, from `decided_by`: your rules (when they
   blocked), you, the AI tool's own question, nobody in time, AgentWarden protecting itself,
   lockdown, the second opinion, a pause, a step AgentWarden cannot check in the form it was sent,
   AgentWarden not running or not answering in time (then: let the
@@ -110,7 +121,9 @@ for a question), *Check*, *Paused* or *Lockdown*.
 
 - `AW.registerPage('protection', 'Protection', view, { badge, main: true })`. `main` puts a page
   in the top group of the sidebar. The group, order and word of every other page stand in one table,
-  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*.
+  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*. `under: 'protection'`
+  keeps a page out of the sidebar: the page it names leads to it and stays marked (*Test your
+  protection*, `ui-attacklab.js`).
 - Lockdown comes from `AW.lockdown.on()` (true, false, or null while not known); the lockdown
   script repaints the page when it changes.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
