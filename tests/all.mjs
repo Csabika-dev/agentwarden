@@ -61,6 +61,10 @@ const TESTS = [
   { name: 'guard', guard: true, claude: true, debug: true, minutes: 4, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port }) },
   { name: 'guard-check', guard: true, minutes: 3, run: t => t.run('guard-check-e2e.mjs', [t.bin, '--port', t.port]) },
   { name: 'guard-day', guard: true, minutes: 2, file: 'guard-day.mjs', run: t => t.run('guard-day.mjs', [t.bin, t.port]) },
+  { name: 'gateway', minutes: 1, run: async t => {
+    await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
+    return t.run('gateway-e2e.mjs', ['--port', t.port, '--data', t.data, '--mock-port', t.mock]);
+  } },
   { name: 'decoy', minutes: 2, run: t => t.run('decoy-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port }) },
   { name: 'lockdown', minutes: 4, run: t => t.run('lockdown-e2e.mjs', ['--wardend', path.join(t.bin, exe('wardend')), '--port', t.port, '--data', path.join(t.dir, 'data'), '--work', path.join(t.dir, 'work')]) },
   { name: 'testlab', minutes: 4, run: t => t.run('testlab-e2e.mjs', [t.bin, '--port', t.port]) },

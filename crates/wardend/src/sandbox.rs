@@ -139,7 +139,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     }
     let mut agent = req.agent.clone();
     if agent.model.is_empty() {
-        agent.model = "claude-opus-5-5".into();
+        agent.model = warden_core::pricing::DEFAULT_MODEL.into();
     }
     let meta = SandboxMeta {
         id: id.clone(),

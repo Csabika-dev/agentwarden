@@ -145,7 +145,7 @@ pub fn profile(id: &str) -> Option<Profile> {
             "Strict",
             "The tightest setting: only the websites you list (none by default), no questions asked, and a small spending limit. For sensitive files or tasks that do not need the internet.",
             net(NetMode::Allowlist, vec![]),
-            gw(1.0, 32_000, &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
+            gw(1.0, 32_000, &["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]),
             lim(1024, 25, 32),
             Access::Read,
         ),
