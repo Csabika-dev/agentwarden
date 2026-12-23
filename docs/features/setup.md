@@ -38,7 +38,7 @@ The flow also adds:
 - **Security profiles**: Casual, Developer, Strict, Research and Custom. Each is a complete set of defaults: website rules, AI spending limit, model list, and computer-use limits.
 - **Friendly folders**: Documents, Downloads, Desktop, Pictures, Music and Videos, offered by name. They are found where Windows really keeps them, including OneDrive.
 - **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead.
-- **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch.
+- **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch under **Advanced settings**.
 - **Programs you can run in a sandbox**: a card on the welcome screen and in Settings. It lists the agents that were found, each with a **Run in a sandbox** button.
 - A **How this sandbox was set up** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
 

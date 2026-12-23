@@ -480,6 +480,8 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .lab-head strong { font-weight: 600; }
 .lab-list p { margin: 4px 0 0; max-width: 92ch; }
 .stack > [data-slot]:empty { display: none; }
+.key-hint { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.key-hint span { flex: 1 1 240px; }
 .sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
 .sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
 .sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
@@ -1933,6 +1935,12 @@ VIEWS.overview = {
 };
 // ---- The first card of a sandbox: what is going on, and what to do about it
 const NO_KEY = 'no provider API key configured';
+// The built-in agent and Claude Code use the AI through AgentWarden, with the key from Settings.
+const needsKey = kind => kind === 'reference' || kind === 'claude-code';
+const keyMissing = kind => needsKey(kind) && !!S.status && S.status.api_key_configured === false;
+// Said in a form before the start; leave() closes the form.
+const keyHint = leave => h('div', { class: 'callout warn key-hint' }, h('span', {}, 'This agent needs an Anthropic API key, and none is set yet. Without one it stops right after the start.'),
+  h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { leave(); goPage('system'); } }, 'Add a key'));
 function nowCard(sb) {
   const c = S.cache[sb.id] || { ctl: [], api: [], procs: new Map(), bySeq: new Map() };
   const start = c.ctl.find(e => e.action === 'sandbox.start'), since = start ? start.seq : 0;
@@ -1946,12 +1954,12 @@ function nowCard(sb) {
     h('div', { class: 'now-text' }, h('h2', {}, title), [].concat(text).filter(Boolean).map(t => h('p', {}, t))),
     h('div', { class: 'now-actions' }, ...actions));
 
-  const kind = (sb.agent || {}).kind, needsKey = kind === 'reference' || kind === 'claude-code';
-  const noKey = needsKey && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && details(e).reason === NO_KEY) && !c.api.some(e => e.seq > since && e.action === 'api.response');
+  const kind = (sb.agent || {}).kind;
+  const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && details(e).reason === NO_KEY) && !c.api.some(e => e.seq > since && e.action === 'api.response');
   const addKey = b('key', 'btn-primary', 'Add a key', () => goPage('system'));
 
   if (sb.status === 'created') {
-    const needs = needsKey && S.status && S.status.api_key_configured === false;
+    const needs = keyMissing(kind);
     return say('off', 'play', 'Not started yet', needs ? 'This agent needs an Anthropic API key before it can work.' : 'Nothing has run in this sandbox so far.', needs ? addKey : b('start', 'btn-primary', 'Start the agent', () => startSandbox(sb)));
   }
   if (sb.status === 'paused') {
@@ -2134,6 +2142,9 @@ VIEWS.terminal = {
 
 // ---- Files
 const osName = () => ({ linux: 'Linux', macos: 'macOS' })[(S.status || {}).os] || 'Windows';
+// A folder's full path as this PC's system writes it, and an example of one.
+const isFullPath = p => osName() === 'Windows' ? /^([a-zA-Z]:[\\/]|\\\\)/.test(p) : p.startsWith('/');
+const pathExample = () => ({ Linux: '/home/you/project', macOS: '/Users/you/project' })[osName()] || 'C:\\Users\\you\\Documents\\project';
 // A path in the sandbox's own workspace, without the long way there.
 function inWorkspace(sb, p) {
   const w = String(sb.workspace || '');
@@ -2272,7 +2283,7 @@ function grantRows(rows, redraw) {
     const rk = grantRowKey(r), pid = rk + 'p' + Math.random().toString(36).slice(2, 6), aid = pid + 'a';
     return h('div', { class: 'grant-row' },
       h('div', { class: 'field' }, h('label', { for: pid, class: i ? 'sr-only' : '' }, 'Folder path'),
-        h('input', { class: 'input mono', id: pid, 'data-fkey': rk + '-path', value: r.path, placeholder: 'C:\\Users\\you\\Documents\\project', spellcheck: 'false', oninput: ev => { r.path = ev.target.value; } })),
+        h('input', { class: 'input mono', id: pid, 'data-fkey': rk + '-path', value: r.path, placeholder: pathExample(), spellcheck: 'false', oninput: ev => { r.path = ev.target.value; } })),
       h('div', { class: 'field' }, h('label', { for: aid, class: i ? 'sr-only' : '' }, 'Access'),
         h('select', { class: 'input', id: aid, 'data-fkey': rk + '-access', value: r.access, onchange: ev => { r.access = ev.target.value; } }, h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and write'))),
       h('div', { class: 'field' }, i ? null : h('span', { class: 'flabel', 'aria-hidden': 'true' }, '\u00a0'),
@@ -3126,7 +3137,7 @@ async function openNewSandbox() {
     grants: [], mode: 'ask', allow: [], block: [], block_private: true,
     budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
   };
-  const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Talks to Claude through the AgentWarden gateway. No setup needed.', kind: 'reference' }]
+  const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference' }]
     .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
     .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
   await openDialog(close => {
@@ -3140,13 +3151,16 @@ async function openNewSandbox() {
 
     const cmdInp = h('input', { class: 'input mono', id: 'nd-cmd', value: d.command, spellcheck: 'false', placeholder: 'python agent.py --task task.txt', 'aria-describedby': 'nd-err-cmd',
       oninput: ev => { d.command = ev.target.value; setErr('cmd', cmdInp, ''); }, onblur: () => vCmd() });
-    const isCmd = () => (options.find(o => o.key === d.agentKey) || {}).kind === 'command';
+    const kindNow = () => (options.find(o => o.key === d.agentKey) || {}).kind;
+    const isCmd = () => kindNow() === 'command';
     const vCmd = () => setErr('cmd', cmdInp, isCmd() && !d.command.trim() ? 'Enter the command to run, for example python agent.py.' : '');
     const cmdField = h('div', { class: 'field' }, h('label', { for: 'nd-cmd' }, 'Command to run'), cmdInp, fieldErr('cmd'), h('div', { class: 'hint' }, 'Runs with the workspace as its current folder. Third-party agents usually also need the networking step shown after creation.'));
-    const syncCmd = () => { cmdField.style.display = isCmd() ? '' : 'none'; };
+    const hint = keyHint(() => close(null));
+    const syncCmd = () => { cmdField.style.display = isCmd() ? '' : 'none'; hint.style.display = keyMissing(kindNow()) ? '' : 'none'; };
 
-    const agentOpts = h('div', { class: 'agent-opts' }, options.map(o => h('label', { class: 'agent-opt' },
-      h('input', { type: 'radio', name: 'nd-agent', value: o.key, checked: d.agentKey === o.key, disabled: o.disabled,
+    const unusable = options.filter(o => o.disabled).map(o => o.label);
+    const agentOpts = h('div', { class: 'agent-opts' }, options.filter(o => !o.disabled).map(o => h('label', { class: 'agent-opt' },
+      h('input', { type: 'radio', name: 'nd-agent', value: o.key, checked: d.agentKey === o.key,
         onchange: () => { d.agentKey = o.key; if (o.kind === 'command' && o.command != null && (o.key !== 'custom' || !d.command)) { d.command = o.command; cmdInp.value = o.command; } syncCmd(); } }),
       h('span', { class: 'box' }, h('strong', {}, o.label), h('small', {}, o.desc)))));
     syncCmd();
@@ -3180,13 +3194,13 @@ async function openNewSandbox() {
       const grantInputs = [...grantsBox.querySelectorAll('input')];
       let badGrant = null;
       d.grants.forEach((g, i) => {
-        const bad = g.path.trim() && !/^([a-zA-Z]:[\\/]|\\\\)/.test(g.path.trim());
+        const bad = g.path.trim() && !isFullPath(g.path.trim());
         if (grantInputs[i]) { if (bad) grantInputs[i].setAttribute('aria-invalid', 'true'); else grantInputs[i].removeAttribute('aria-invalid'); }
         if (bad && !badGrant) badGrant = g;
       });
-      grantsErr.textContent = badGrant ? `"${trunc(badGrant.path, 80)}" is not a full Windows path. Use a form like C:\\Users\\you\\Documents\\project.` : '';
+      grantsErr.textContent = badGrant ? `"${trunc(badGrant.path, 80)}" is not a full folder path. Use a form like ${pathExample()}.` : '';
       if (checks.includes(false) || badGrant) {
-        const first = $('#dlg [aria-invalid="true"]'); if (first) { const det = first.closest('details'); if (det) det.open = true; first.focus(); }
+        const first = $('#dlg [aria-invalid="true"]'); if (first) { for (let x = first.closest('details'); x; x = x.parentElement.closest('details')) x.open = true; first.focus(); }
         return;
       }
       busy = true; form.querySelectorAll('[data-submit]').forEach(b => { b.disabled = true; });
@@ -3219,23 +3233,26 @@ async function openNewSandbox() {
       renderChrome(); remount();
     };
 
+    // Parts of the feature scripts: one with at = 'agent' belongs to the chosen agent, the rest is for "Advanced settings".
+    const extra = AW.hooks.newSandboxFields.map(f => { try { return f(d, () => options.find(o => o.key === d.agentKey) || options[0]); } catch (err) { console.error(err); return null; } }).filter(Boolean);
     const form = h('form', { class: 'dlg-body', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(true); } },
       h('div', {}, h('h2', {}, 'New sandbox'), h('p', { class: 'muted', style: 'margin-top:4px' }, 'The defaults are safe: the agent gets its own empty workspace, no access to your files, and must ask before reaching any website.')),
-      h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
-      h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts),
-      cmdField,
+      h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts,
+        unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
+      hint, cmdField, ...extra.filter(x => x.at === 'agent'),
       h('div', { class: 'field' }, h('label', { for: 'nd-task' }, 'Task'),
         h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }),
         h('div', { class: 'hint' }, 'Describe what the agent should do. You can leave this empty for agents that do not need it.')),
       h('fieldset', {}, h('legend', {}, 'Folder access'), h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Optional. Grant folders the agent may read or change. Nothing else on your PC is visible to it.'), grantsBox, grantsErr),
-      h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
-        chipEditor({ label: 'Allowed domains', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: 'Subdomains are included.' })),
-      ...AW.hooks.newSandboxFields.map(f => { try { return f(d, () => options.find(o => o.key === d.agentKey) || options[0]); } catch (err) { console.error(err); return null; } }).filter(Boolean),
-      h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'Advanced: blocked domains, AI budget and resource limits'),
+      h('details', { class: 'adv', id: 'nd-adv' }, h('summary', {}, icon('chevron'), 'Advanced settings: name, websites, connected tools, spending limit'),
         h('div', { class: 'adv-body' },
+          h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
+          h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
+            chipEditor({ label: 'Allowed domains', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: 'Subdomains are included.' })),
           chipEditor({ label: 'Blocked domains', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), 'Block private and local network addresses (recommended)'),
-          h('h4', {}, 'AI gateway'),
+          ...extra.filter(x => x.at !== 'agent'),
+          h('h4', {}, 'AI requests'),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: 'nd-model' }, 'Model for the agent'), h('input', { class: 'input mono', id: 'nd-model', list: 'nd-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value; } }), h('datalist', { id: 'nd-model-dl' }, MODELS.map(m => h('option', { value: m })))),
             budgetF, capF),
@@ -3247,7 +3264,6 @@ async function openNewSandbox() {
         h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
         h('button', { type: 'button', class: 'btn', 'data-submit': '', onclick: () => submit(false) }, 'Create without starting'),
         h('button', { type: 'submit', class: 'btn btn-primary', 'data-submit': '' }, icon('play'), 'Create and start')));
-    setTimeout(() => nameInp.select(), 0);
     return form;
   }, true);
 }
@@ -3293,6 +3309,7 @@ const AW = window.AW = {
 };
 
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
+Object.assign(AW, { isFullPath, pathExample, keyMissing, keyHint });
 
 // ---------------------------------------------------------------- boot
 function boot() {

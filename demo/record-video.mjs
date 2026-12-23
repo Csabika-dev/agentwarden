@@ -108,7 +108,7 @@ caption("A sandbox: read-only access to one project folder. npm allowed, pastebi
 
 let since = 0, pauses = 0, done = false, endAt = 0, quiet = false;
 // While the Activity tab shows the removed secrets, alerts that come in meanwhile are dismissed
-// with their own close button: the Alerts tab shows them right after, when the analyst pauses.
+// with their own close button: the Alerts tab shows them right after, when the alert watcher pauses the agent.
 const dismissToasts = () => js(`document.querySelectorAll('#toasts .toast .x').forEach(b => b.click())`);
 const seen = new Set();
 const once = (k) => (seen.has(k) ? false : (seen.add(k), true));
@@ -140,11 +140,11 @@ while (!done) {
       pauses++;
       quiet = false;
       await tab("Alerts");
-      // The alert list, with the analyst's explanation, is below the analyst's status: show it.
+      // The alerts come first on this tab, but the page can still be scrolled down: show them.
       await sleep(300);
       await js(`[...document.querySelectorAll('h2')].find(e => e.textContent.trim() === 'Security alerts')?.closest('.toolbar')?.scrollIntoView({ block: 'start', behavior: 'smooth' })`);
       caption(pauses === 1
-        ? "It runs: type .ssh\\id_rsa. The independent security analyst flags it and freezes the agent on its own."
+        ? "It runs: type .ssh\\id_rsa. The alert watcher, a separate program, notices and pauses the agent on its own."
         : "Hidden, encoded PowerShell: decoded and explained in plain language. Paused again.", `pause${pauses}`);
     } else if (e.action === "sandbox.resume" && once("res")) { await tab("Terminal"); caption("Resumed, to see what it does next...", "resume"); }
     else if (e.action === "sandbox.terminate" && once("term")) {
@@ -154,7 +154,7 @@ while (!done) {
       mark("audit");
       await sleep(1200);
       await click("button", "Verify integrity");
-      caption("Terminated. Every step is in a hash-chained audit log, in plain language. Chain verified intact.", "verify");
+      caption("Stopped. Every step is in the activity record, in plain language. Checked: unchanged.", "verify");
       endAt = Date.now() + 9000;
     }
   }
