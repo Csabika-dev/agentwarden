@@ -125,9 +125,11 @@ counterpart of the Windows named pipes: one for the network proxy, one for the A
   Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
   readable, as on Linux.
 - **The built-in agent** talks to the sockets directly.
-- **A plain custom command** has no bridge: its `HTTP_PROXY` names the daemon's own two ports,
-  which the profile allows only after "allow loopback" for that sandbox (no administrator step on
-  macOS).
+- **Another program** (a script or command of your own) has no bridge: its `HTTP_PROXY` names the daemon's own two
+  ports, which the profile allows only after you click **Allow** on the sandbox's page: **Technical details**, "Local network
+  for other programs". No administrator is needed. It counts from the next start of that sandbox, and **AgentWarden does not
+  save it**: after AgentWarden itself was restarted (an update, a restart of the Mac) you allow it again. Until then the
+  program has no network.
 
 The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
@@ -236,6 +238,8 @@ user of the Mac can change, and files of other users, are reported and left unch
   or hold the daemon.
 - **File changes**: the daemon's file watcher uses FSEvents on macOS. FSEvents may report several
   quick changes to one file as one.
+- **Undo in a sandbox's Changes tab** leaves out files with a name that Windows does not allow, such as `aux.c`, `notes:2026.txt` or
+  `what?.txt`. The tab lists them under "Not covered by Undo".
 
 ## When AgentWarden ends
 

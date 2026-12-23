@@ -228,6 +228,9 @@ matching `sysctl.d` fix.
 - **The built-in agent** sends the sandbox's proxy credential on the proxy socket (it takes it from
   `HTTP_PROXY`), which the socket asks for.
 - **Updates** tell processes apart by their `/proc` start time.
+- **Undo in a sandbox's Changes tab** leaves out files with a name that Windows does not allow, such as `aux.c`, `notes:2026.txt` or
+  `what?.txt`, and the second of two names that differ only in capital letters (`README` and `readme`). The tab lists them under "Not
+  covered by Undo". (Guard mode's Undo puts `README` and `readme` both back.)
 
 ## Not in this build on Linux
 
@@ -269,7 +272,9 @@ The end-to-end test in `linux_sandbox.rs` proves that the sandboxed shell:
 On CI it fails instead of skipping when the sandbox cannot be built
 (`AGENTWARDEN_CI_REQUIRE_SANDBOX`).
 
-Not proven on CI: the one-time Ubuntu fix (CI's machine has the restriction switched off, so the AppArmor
-profile is only checked as text), that the memory and CPU limits hold (the limit for the number of processes does:
-the [security test](testlab.md) starts a flood of them), the journal entries, comparing the record with the journal, and
-start at login.
+The machines of these tests have Ubuntu's restriction switched off. The [one-time fix](#one-time-fix-on-ubuntu-2310-and-later)
+is tried by the check of the [downloads](../TESTING.md#what-ci-proves-and-what-not): on Ubuntu 24.04 (x64 and arm64) it runs the
+commands that AgentWarden shows, and then an agent starts in a sandbox.
+
+Not proven on CI: that the memory and CPU limits hold (the limit for the number of processes does: the
+[security test](testlab.md) starts a flood of them), the journal entries, comparing the record with the journal, and start at login.

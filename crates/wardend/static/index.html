@@ -2048,7 +2048,7 @@ VIEWS.overview = {
     // [feature A] bridged agents reach the proxy and gateway without the loopback exemption, and so does the built-in one
     const loop = a.kind === 'reference' || a.kind === 'claude-code' || a.kind === 'cli' ? null : [h('dt', {}, 'Local network for other programs'), h('dd', {}, sb.loopback_enabled
       ? [h('span', { class: 'verify-ok' }, 'Allowed. '), 'This sandbox can reach AgentWarden\'s proxy and AI gateway over 127.0.0.1.']
-      : [h('p', {}, 'Programs such as Python or Node tools reach AgentWarden\'s proxy and AI gateway over 127.0.0.1. ' + (onWindows() ? 'Windows blocks that for sandboxed apps until an administrator allows it for this sandbox.' : 'That is off until you allow it for this sandbox, and it counts from the next start.') + ' It still cannot reach the internet directly.'),
+      : [h('p', {}, 'Programs such as Python or Node tools reach AgentWarden\'s proxy and AI gateway over 127.0.0.1. ' + (onWindows() ? 'Windows blocks that for sandboxed apps until an administrator allows it for this sandbox.' : 'That is off until you allow it for this sandbox. It counts from the next start, until AgentWarden itself is restarted.') + ' It still cannot reach the internet directly.'),
         h('button', { type: 'button', class: 'btn btn-sm', style: 'margin-top:6px', 'data-fkey': 'loopback', onclick: () => loopback(sb) }, icon('link'), onWindows() ? 'Allow (administrator)' : 'Allow')])];
     slot(el, 'tech', h('section', { class: 'card' }, fold('tech-' + sb.id, 'Technical details', h('dl', { class: 'kv' },
       h('dt', {}, 'ID'), h('dd', {}, h('code', {}, sb.id)),
