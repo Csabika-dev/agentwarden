@@ -50,17 +50,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- the tests. `minutes` is only a guess that decides the order: long ones start first.
 // t.service(...) starts wardend on t.port, t.node(...) a helper, t.run(...) the test itself.
-// `windows` is the reason why a test runs on Windows only, `macos` why on macOS only; `guard` marks those about Guard mode;
+// `windows` is the reason why a test runs on Windows only, `macos` why on macOS only;
 // `packages` those that need the built-in agent's npm packages.
 const TESTS = [
-  { name: 'pages', guard: true, minutes: 7, run: t => t.run('ui-pages-check.mjs', [t.bin, '--port', t.port, '--out', t.dir, '--shots', '0']) },
+  { name: 'pages', minutes: 7, run: t => t.run('ui-pages-check.mjs', [t.bin, '--port', t.port, '--out', t.dir, '--shots', '0']) },
   { name: 'guard-page', minutes: 3, run: async t => {
     await t.node('ui-mock.mjs', [t.port], { port: t.port });
     return t.run('ui-guard-check.mjs', ['--port', t.port, '--out', t.dir, '--shots', '0']);
   } },
-  { name: 'guard', guard: true, claude: true, debug: true, minutes: 4, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port }) },
-  { name: 'guard-check', guard: true, minutes: 3, run: t => t.run('guard-check-e2e.mjs', [t.bin, '--port', t.port]) },
-  { name: 'guard-day', guard: true, minutes: 2, file: 'guard-day.mjs', run: t => t.run('guard-day.mjs', [t.bin, t.port]) },
+  { name: 'guard', claude: true, debug: true, minutes: 4, run: t => t.run('guard-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port, CLAUDE_EXE: CLAUDE }) },
+  { name: 'guard-check', minutes: 3, run: t => t.run('guard-check-e2e.mjs', [t.bin, '--port', t.port]) },
+  { name: 'guard-day', minutes: 2, file: 'guard-day.mjs', run: t => t.run('guard-day.mjs', [t.bin, t.port]) },
   { name: 'decoy', minutes: 2, run: t => t.run('decoy-e2e.mjs', [t.bin], { AW_E2E_PORT: t.port }) },
   { name: 'lockdown', minutes: 4, run: t => t.run('lockdown-e2e.mjs', ['--wardend', path.join(t.bin, exe('wardend')), '--port', t.port, '--data', path.join(t.dir, 'data'), '--work', path.join(t.dir, 'work')]) },
   { name: 'testlab', minutes: 4, run: t => t.run('testlab-e2e.mjs', [t.bin, '--port', t.port]) },
@@ -70,12 +70,12 @@ const TESTS = [
     return t.run('changes-e2e.mjs', ['--port', t.port, '--data', t.data, '--work', path.join(t.dir, 'work')]);
   } },
   { name: 'incident', minutes: 3, run: async t => { await t.service(); return t.run('incident-e2e.mjs', ['--port', t.port, '--data', t.data]); } },
-  { name: 'integrations', guard: true, minutes: 1, run: async t => { await t.service(['--no-analyzer']); return t.run('integrations-e2e.mjs', [t.data, t.port, t.home]); } },
+  { name: 'integrations', minutes: 1, run: async t => { await t.service(['--no-analyzer']); return t.run('integrations-e2e.mjs', [t.data, t.port, t.home]); } },
   { name: 'local-ai', minutes: 1, run: async t => {
     await t.service(['--no-analyzer'], { WARDEN_TEST_OLLAMA_PORT: t.mock });
     return t.run('localai-e2e.mjs', [t.data, t.port, t.mock]);
   } },
-  { name: 'second-opinion', guard: true, minutes: 1, run: async t => {
+  { name: 'second-opinion', minutes: 1, run: async t => {
     const env = { WARDEN_TEST_OLLAMA_PORT: t.mock }, args = [t.data, t.port, t.mock];
     const first = await t.service(['--no-analyzer'], env);
     if (await t.run('review-e2e.mjs', args)) return 1;
@@ -123,7 +123,7 @@ const TESTS = [
   // Each of these copies the programs and starts its own service.
   ...['codex', 'copilot', 'gemini'].map(name => {
     const real = `AW_${name.toUpperCase()}`;
-    return { name: `real-${name}`, real, guard: true, minutes: 3, run: t => t.run(`${name}-real-e2e.mjs`, [t.bin, process.env[real]], { AW_E2E_PORT: t.port }) };
+    return { name: `real-${name}`, real, windows: 'the test with the real program is written for Windows so far', minutes: 3, run: t => t.run(`${name}-real-e2e.mjs`, [t.bin, process.env[real]], { AW_E2E_PORT: t.port }) };
   }),
   { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },
@@ -285,7 +285,7 @@ const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((lo
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
 const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
-  : t.guard && !win ? `Guard mode does not work on ${SYSTEM} yet` : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
+  : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
     : t.real && !process.env[t.real] ? `${t.real} does not say where the program is`
       : t.debug && !debugBuild() ? 'needs a debug build of warden-guard' : t.release && debugBuild() ? 'needs a release build'
         : t.packages && !fs.existsSync(path.join(repo, 'agent', 'node_modules')) ? 'needs `npm ci` in agent/' : '');

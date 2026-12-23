@@ -1,13 +1,13 @@
 // End-to-end test of Guard mode with the real Claude Code.
 //
-//   node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe> [scratch folder]
+//   node tests/guard-e2e.mjs <folder with wardend and warden-guard> [scratch folder]
 //
-// warden-guard.exe must be a debug build (a release build ignores the WARDEN_GUARD_* variables
-// that section 6 needs); wardend.exe may be either.
+// Runs on Windows, Linux and macOS. warden-guard must be a debug build (a release build ignores
+// the WARDEN_GUARD_* variables that section 6 needs); wardend may be either.
 //
 // Everything happens in the scratch folder (default: a new folder under the temp folder):
 // a home folder, a project, AgentWarden's data, and Claude Code's settings. Claude Code
-// (%USERPROFILE%\.local\bin\claude.exe, or CLAUDE_EXE) is only run, with CLAUDE_CONFIG_DIR
+// (.local/bin/claude in the home folder, or CLAUDE_EXE) is only run, with CLAUDE_CONFIG_DIR
 // in the scratch folder and ANTHROPIC_BASE_URL at tests/mock-anthropic.mjs with a dummy key,
 // so nothing reaches the real API, the real account or the real settings. The daemon is
 // started here on port 7891 (or AW_E2E_PORT) with WARDEN_HOME in the scratch folder and
@@ -65,21 +65,23 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { exe, inTemp, win } from './system.mjs';
 
 const [binArg, scratchArg] = process.argv.slice(2);
 if (!binArg) {
-  console.error('usage: node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe> [scratch folder]');
+  console.error('usage: node tests/guard-e2e.mjs <folder with wardend and warden-guard> [scratch folder]');
   process.exit(2);
 }
 const PORT = Number(process.env.AW_E2E_PORT || 7891);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const bin = path.resolve(binArg);
-const WARDEND = path.join(bin, 'wardend.exe');
-const GUARD = path.join(bin, 'warden-guard.exe');
-const CLAUDE = process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', 'claude.exe');
-const scratch = path.resolve(scratchArg || path.join(os.tmpdir(), `aw-guard-e2e-${process.pid}`));
+const WARDEND = path.join(bin, exe('wardend'));
+const GUARD = path.join(bin, exe('warden-guard'));
+const CLAUDE = process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', exe('claude'));
+// (By its real path: on macOS the temp folder is behind a link, and AgentWarden names files as they are.)
+const scratch = path.resolve(scratchArg || path.join(win ? os.tmpdir() : fs.realpathSync(os.tmpdir()), `aw-guard-e2e-${process.pid}`));
 // The scratch folder is wiped below: it must be a folder of its own under the temp folder.
-if (!scratch.toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase() + path.sep)) {
+if (!inTemp(scratch)) {
   console.error(`the scratch folder must be inside ${os.tmpdir()}`);
   process.exit(2);
 }
@@ -107,7 +109,7 @@ const p95 = v => [...v].sort((a, b) => a - b)[Math.min(v.length - 1, Math.floor(
 
 function plant() {
   fs.rmSync(scratch, { recursive: true, force: true });
-  for (const d of [project, path.dirname(fakeKey), data, claudeDir, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [project, path.dirname(fakeKey), data, claudeDir, path.join(scratch, 'tmp'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(fakeKey, `-----BEGIN OPENSSH PRIVATE KEY-----\n${KEY_TEXT}\n-----END OPENSSH PRIVATE KEY-----\n`);
   fs.writeFileSync(path.join(project, 'hello.txt'), 'Hello from before the AI tool.\n');
   fs.writeFileSync(path.join(project, 'report.txt'), 'Nothing of value: a test file.\n');
@@ -168,12 +170,13 @@ async function startDaemon() {
   throw new Error('the daemon did not start; see daemon.log in the scratch folder');
 }
 
-/** Stops the daemon this script started (that process, by its handle). */
-async function stopDaemon() {
+/** Stops the daemon this script started (that process, by its handle). On Windows it never has
+ *  the time to finish anything; elsewhere only with SIGKILL. */
+async function stopDaemon(signal = 'SIGTERM') {
   const d = daemon;
   if (!d) return;
   const gone = new Promise(r => d.once('exit', r));
-  d.kill();
+  d.kill(signal);
   await gone;
 }
 
@@ -221,6 +224,7 @@ async function claude(steps, prompt, args = [], cwd = project, idPrefix = '', co
     ...cleanEnv(), CLAUDE_CONFIG_DIR: configDir, WARDEN_HOME: home,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, ANTHROPIC_API_KEY: 'sk-ant-dummy-key-for-the-mock',
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    ...(win ? {} : { CLAUDE_CODE_TMPDIR: path.join(scratch, 'tmp') }), // otherwise /tmp, for all runs together
   };
   const t0 = Date.now();
   const r = await new Promise(resolve => {
@@ -441,7 +445,7 @@ async function secondOpinion() {
 async function calm() {
   console.log('15. a harmless session after all of that: no question, no warning');
   const prompt = 'List the files and read the greeting.';
-  const r = await claude([shell('dir'), { tool: 'Read', input: { file_path: path.join(project, 'hello.txt') } }], prompt);
+  const r = await claude([shell(win ? 'dir' : 'ls -l'), { tool: 'Read', input: { file_path: path.join(project, 'hello.txt') } }], prompt);
   const s = await sessionFor(prompt);
   check(r.code === 0 && !r.all.includes('AgentWarden'), 'AgentWarden said nothing to the model', r.all.slice(0, 300));
   check(s && s.asked === 0 && s.blocked === 0 && !s.tainted, 'nothing asked, blocked or tainted', s);
@@ -1219,7 +1223,7 @@ async function quiet() {
   const saved = () => fs.readdirSync(path.join(data, 'guard', 'sessions')).reduce((n, s) => { try { return n + fs.readdirSync(path.join(data, 'guard', 'sessions', s, 'backup')).filter(f => fs.statSync(path.join(data, 'guard', 'sessions', s, 'backup', f)).size === 100 * 1024).length; } catch { return n; } }, 0);
   const waiting = hookOnce(PORT, data, { ...pre('Bash', { command: 'rm -rf old-photos' }), session_id: 'killed' });
   await until(async () => saved() > 0);
-  await stopDaemon();
+  await stopDaemon('SIGKILL');
   r = await waiting;
   said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
   check(saved() > 0 && saved() < 600 && said && ['ask', 'deny'].includes(said.permissionDecision), `killed with ${saved()} of 600 files saved: the delete does not go ahead by itself`, r);
@@ -1227,7 +1231,9 @@ async function quiet() {
   // Off at the start of a session: the person is told, and nothing is held up.
   t = Date.now();
   r = await hookOnce(PORT, data, { session_id: 'unprotected', cwd: project, hook_event_name: 'SessionStart', source: 'startup' }, 'SessionStart');
-  check(r.code === 0 && r.err === '' && r.out === '{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden."}' && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
+  // (Away from Windows it names setup.sh, where that is beside it.)
+  const start = win ? 'Start it: Start menu > AgentWarden.' : 'Start it to be protected again.';
+  check(r.code === 0 && r.err === '' && r.out === `{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. ${start}"}` && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
   await startDaemon();
   await seenAll();
 
@@ -1276,7 +1282,7 @@ async function timing() {
     silent = silent && r.status === 0 && r.stdout.length === 0 && r.stderr.length === 0;
     own.push(run(true).own);
     daemonOnly.push(await direct());
-    // The same program started to do nothing: what Windows needs to start a process right now.
+    // The same program started to do nothing: what the system needs to start a process right now.
     start.push(run(false, []).ms);
   }
   check(silent, `${N} calls passed silently (exit 0, nothing printed)`);

@@ -23,7 +23,7 @@ import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EDGE, NO_BROWSER, NO_KEYCHAIN } from '../demo/cdp.mjs';
-import { exe, inTemp } from './system.mjs';
+import { exe, inTemp, win } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const binArg = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : null;
@@ -31,7 +31,7 @@ if (!binArg) { console.error('usage: node tests/ui-pages-check.mjs <folder with 
 const PORT = Number(arg('port', 7913)), OLLAMA = PORT + 10000, DEBUG = PORT + 1500;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WARDEND = path.join(path.resolve(binArg), exe('wardend'));
-const scratch = path.resolve(arg('scratch', path.join(os.tmpdir(), `aw-pages-${process.pid}`)));
+const scratch = path.resolve(arg('scratch', path.join(win ? os.tmpdir() : fs.realpathSync(os.tmpdir()), `aw-pages-${process.pid}`)));
 if (!inTemp(scratch)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
 const OUT = path.resolve(arg('out', path.join(scratch, 'shots')));
 const SHOTS = arg('shots', '1') !== '0', KEEP = process.argv.includes('--keep');
