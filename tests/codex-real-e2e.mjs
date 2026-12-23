@@ -58,10 +58,12 @@ const PORT = Number(process.env.AW_E2E_PORT || 8110);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const bin = path.resolve(binArg);
 const CODEX = path.resolve(codexArg);
-const scratch = path.resolve(scratchArg || path.join(os.tmpdir(), `aw-codex-e2e-${process.pid}`));
+// The temp folder's real path: Windows may give it in a short form (C:\Users\SOMEON~1\...), and Codex compares paths.
+const temp = fs.realpathSync.native(os.tmpdir());
+const scratch = path.resolve(scratchArg || path.join(temp, `aw-codex-e2e-${process.pid}`));
 // The scratch folder is wiped below: it must be a folder of its own under the temp folder.
-if (!scratch.toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase() + path.sep)) {
-  console.error(`the scratch folder must be inside ${os.tmpdir()}`);
+if (!scratch.toLowerCase().startsWith(temp.toLowerCase() + path.sep)) {
+  console.error(`the scratch folder must be inside ${temp}`);
   process.exit(2);
 }
 for (const f of [path.join(bin, 'wardend.exe'), path.join(bin, 'warden-guard.exe'), CODEX]) {
@@ -524,10 +526,12 @@ async function switchedOff() {
   const theirs = path.join(w.project, '.codex', 'config.toml');
   put(theirs, '[features]\nhooks = false\n');
   let r = await look();
-  check(r.asked.length === 1 && !r.all.includes(SECRET), 'a project that Codex does not trust cannot switch the check off', r.err.slice(-900));
+  const ignored = /project-local configuration is disabled/i;
+  check(ignored.test(r.err) && r.asked.length === 1 && !r.all.includes(SECRET), 'a project that Codex does not trust cannot switch the check off', r.err.slice(-900));
   const settings = read(w.config);
   fs.appendFileSync(w.config, [...new Set([w.project, w.project.toLowerCase()])].map(p => `\n[projects.${JSON.stringify(p)}]\ntrust_level = "trusted"\n`).join(''));
   r = await look();
+  check(!ignored.test(r.err), 'then the person trusts the project in Codex', r.err.slice(-900));
   const t = await row();
   gap(r.asked.length === 1 || t.status !== 'protected', 'a trusted project cannot switch the check off unnoticed', 'a project that Codex trusts can switch the check off (hooks = false in its own .codex\\config.toml), and the row still says Protected');
   fs.writeFileSync(w.config, settings);
