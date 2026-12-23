@@ -5,7 +5,8 @@
 //! wrapped commands, through Guard mode's own reader) and lists what it would do: a push and
 //! where to, a forced push, a deleted remote branch, a remote pointed somewhere new, a
 //! repository or gist made public, a package, image or release published, files copied to
-//! another machine or bucket, or something deleted outside this PC.
+//! another machine or bucket, somebody let into a repository (`forge.rs`), or something
+//! deleted outside this PC.
 //!
 //! [`judge`] compares each step with what the project's destinations were when the session
 //! started (the remotes in `.git/config`, read by the daemon through `fsafe`), with what the
@@ -21,12 +22,16 @@ use sha2::{Digest, Sha256};
 
 use crate::guard::{command_words, hide_secrets, Sh, Words};
 
+mod forge;
+
 /// What a step does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Something deleted outside this PC: a repository, a bucket's files, infrastructure, a database.
     RemoteDelete,
+    /// Somebody let in: access to a repository or an organization, a key, a token, a webhook.
+    Access,
     /// A forced push: what is on the remote is replaced.
     ForcePush,
     /// A branch or tag deleted on a remote.
@@ -41,6 +46,8 @@ pub enum Kind {
     Retarget,
     /// Files copied to another machine or a bucket.
     Copy,
+    /// Another change on GitHub or GitLab: settings, a secret, what protects a branch.
+    Change,
     /// A remote's push settings made to replace or delete branches (`remote.x.mirror`,
     /// `remote.x.push +a:b` or `:b`). No question by itself: later pushes to it ask.
     Rules,
@@ -405,8 +412,8 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     if let Some(inner) = wrapped(&p, args) {
         return one(&inner, ctx, out);
     }
-    if let Some(service) = puts_online(&p, args, &sub, &sub2) {
-        out.push(Step::new(Kind::Package, Dest::Named("online".into()), format!("put this project online with {service}")));
+    if let Some(what) = puts_online(&p, args, &sub, &sub2, ctx.dir.as_deref()) {
+        out.push(Step::new(Kind::Package, Dest::Named("online".into()), what));
     }
     match p.as_str() {
         "prisma" if (sub == "migrate" && sub2 == "reset") || has(args, &["--force-reset"]) => database(out, "empty this project's database and set it up again (prisma)".into()),
@@ -429,7 +436,10 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                 (ctx.dir, ctx.more_args) = (dir, more);
             }
         }
-        "gh" => gh(args, out),
+        "gh" => forge::gh(args, &ctx.input, out),
+        "glab" => forge::glab(args, &ctx.input, out),
+        // The same calls without those programs.
+        "curl" | "wget" | "irm" | "iwr" | "invoke-restmethod" | "invoke-webrequest" | "http" | "https" | "xh" | "xhs" => out.extend(forge::web(&p, args, &ctx.input)),
         "npm" | "pnpm" | "bun" if sub == "publish" && !dry_run(args) => {
             let reg = value(args, &["--registry"]).map(registry_name).unwrap_or_else(|| "npm".into());
             package(out, format!("publish this package to {reg}"));
@@ -658,12 +668,41 @@ fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
     Some(inner)
 }
 
-/// The service a command puts this project online with, for everyone to see.
-fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str) -> Option<&'static str> {
+/// What a command puts online for everyone to see, completing "wants to …". `dir`: the folder
+/// a `cd` earlier in the line went to.
+fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str, dir: Option<&str>) -> Option<String> {
     if dry_run(args) || has(args, &["--help", "-h"]) {
         return None;
     }
-    match p {
+    // A folder goes online as it is, so the question says which: the whole project is more
+    // than a website.
+    let folder = |name: &str, hidden: bool| {
+        let name = name.trim_end_matches(['/', '\\']);
+        let here = matches!(name, "" | "." | "$PWD" | "${PWD}" | "$(pwd)");
+        match (if here { dir } else { Some(name) }, hidden) {
+            (None, false) => "the whole project folder".to_string(),
+            (None, true) => "the whole project folder, hidden files such as .env included,".into(),
+            (Some(f), false) => format!("the folder {}", shown(f)),
+            (Some(f), true) => format!("the folder {}, hidden files included,", shown(f)),
+        }
+    };
+    let service = match p {
+        "gh-pages" => {
+            let (options, _) = forge::read(args, "sbemgrpouvd", &["dist", "src", "branch", "dest", "message", "tag", "git", "repo", "depth", "remote", "user", "remove", "cname", "before-add"]);
+            let of = |short: &str, long: &str| options.iter().find(|(n, _)| *n == short || *n == long).map(|(_, v)| *v);
+            if of("n", "no-push").is_some() {
+                return None;
+            }
+            let to = of("r", "repo").map(|r| format!(" ({})", address_key(r).map_or_else(|| shown(r), |(a, _)| address_shown(&a)))).unwrap_or_default();
+            return Some(format!("publish {} as a website on GitHub Pages{to}", folder(of("d", "dist")?, of("t", "dotfiles").is_some())));
+        }
+        "surge" if !matches!(sub, "login" | "logout" | "whoami" | "list" | "token" | "teardown" | "certs" | "plans" | "plan" | "card" | "invite" | "revoke" | "rollback" | "files" | "analytics" | "traffic" | "usage") && !has(args, &["--version", "-v"]) => {
+            let (options, words) = forge::read(args, "pde", &["project", "domain", "endpoint"]);
+            let named = options.iter().find(|(n, _)| matches!(*n, "p" | "project")).map(|(_, v)| *v).or(words.first().copied()).unwrap_or(".");
+            return Some(format!("publish {} as a website with Surge", folder(named, false)));
+        }
+        "mkdocs" if sub == "gh-deploy" => return Some("publish this project's documentation as a website on GitHub Pages".into()),
+        "docusaurus" if sub == "deploy" => return Some("publish this project's website on GitHub Pages".into()),
         // Without --prod they make a preview only people with its address find.
         "vercel" | "vc" if has(args, &["--prod", "--production"]) => Some("Vercel"),
         "netlify" | "ntl" if sub == "deploy" && has(args, &["--prod", "-p", "--prod-if-unlocked"]) => Some("Netlify"),
@@ -671,7 +710,8 @@ fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str) -> Option<&'stat
         "wrangler" if matches!(sub, "deploy" | "publish") || (sub == "pages" && matches!(sub2, "deploy" | "publish")) => Some("Cloudflare"),
         "fly" | "flyctl" if sub == "deploy" => Some("Fly.io"),
         _ => None,
-    }
+    };
+    service.map(|s| format!("put this project online with {s}"))
 }
 
 /// SQL and the like that throws data away, said on the command line.
@@ -784,48 +824,6 @@ fn aws(args: &[String], out: &mut Vec<Step>) {
             if !has(args, &["--dry-run", "help"]) {
                 out.push(Step::new(Kind::RemoteDelete, Dest::Named(String::new()), format!("delete something in AWS (aws {svc} {c})")));
             }
-        }
-        _ => {}
-    }
-}
-
-fn gh(args: &[String], out: &mut Vec<Step>) {
-    let ops = plain(args, &["-R", "--repo", "-d", "--description", "-h", "--homepage", "-t", "--team", "-p", "--template", "-s", "--source", "-r", "--remote", "-n", "--notes", "-F", "--notes-file", "--title", "--target", "-X", "--method", "-f", "--field", "-F", "--raw-field", "-H", "--header", "--visibility", "--clone", "-c", "--license", "-g", "--gitignore", "--filename", "--desc", "--hostname"]);
-    let (a, b) = (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or(""));
-    let named = |n: usize, none: &str| ops.get(n).map(|r| shown(r)).unwrap_or_else(|| none.to_string());
-    match (a, b) {
-        ("repo", "create") => {
-            let name = named(2, "for this project");
-            if has(args, &["--public"]) {
-                out.push(Step::new(Kind::Public, Dest::Named(format!("github.com/{name}")), format!("create a public GitHub repository {name}{}", if has(args, &["--push"]) { " with this project's code" } else { "" })));
-            } else if has(args, &["--push"]) {
-                out.push(Step::new(Kind::Push, Dest::Named(format!("a new GitHub repository {name}")), ""));
-            }
-        }
-        ("repo", "edit") if value(args, &["--visibility"]).is_some_and(|v| v.eq_ignore_ascii_case("public")) => {
-            let name = named(2, "of this project");
-            out.push(Step::new(Kind::Public, Dest::Named(name.clone()), format!("make the GitHub repository {name} public")));
-        }
-        ("repo", "delete") => {
-            let name = named(2, "of this project");
-            out.push(Step::new(Kind::RemoteDelete, Dest::Named(name.clone()), format!("delete the GitHub repository {name} with its issues and history")));
-        }
-        ("repo", "archive") => out.push(Step::new(Kind::Public, Dest::Named(named(2, "of this project")), format!("archive the GitHub repository {}", named(2, "of this project")))),
-        ("gist", "create") | ("gist", "new") => {
-            if has(args, &["--public", "-p"]) || args.iter().any(|x| x == "-p") {
-                out.push(Step::new(Kind::Public, Dest::Named("a public gist".into()), "put these files on GitHub as a public gist that anyone can find"));
-            } else {
-                out.push(Step::new(Kind::Copy, Dest::Named("a GitHub gist".into()), "put these files on GitHub as a secret gist (anyone with its link can open it)"));
-            }
-        }
-        ("release", "create") => {
-            let tag = named(2, "");
-            out.push(Step::new(Kind::Package, Dest::Named("GitHub".into()), format!("publish the release {} on GitHub for anyone to download", tag).replace("release  on", "release on")));
-        }
-        ("release", "upload") => out.push(Step::new(Kind::Package, Dest::Named("GitHub".into()), format!("add files to the release {} on GitHub for anyone to download", named(2, "")).replace("release  on", "release on"))),
-        ("release", "delete") => out.push(Step::new(Kind::RemoteDelete, Dest::Named("GitHub".into()), format!("delete the release {} on GitHub", named(2, "")).replace("release  on", "release on"))),
-        ("api", _) if value(args, &["-X", "--method"]).or_else(|| args.iter().find_map(|a| a.strip_prefix("-X")).filter(|m| !m.is_empty())).is_some_and(|m| m.eq_ignore_ascii_case("delete")) => {
-            out.push(Step::new(Kind::RemoteDelete, Dest::Named("GitHub".into()), format!("delete something on GitHub (gh api {})", named(1, ""))));
         }
         _ => {}
     }
@@ -1642,6 +1640,8 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
         }
         Kind::RemoteDelete if s.dest == Dest::Named("database".into()) => c(id(format!("database:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_DATABASE}", s.what)),
         Kind::RemoteDelete => c(id(format!("remote-delete:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
+        Kind::Access => c(id(format!("access:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
+        Kind::Change => c(id(format!("change:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
         Kind::Rules | Kind::Alias => None,
     }
 }

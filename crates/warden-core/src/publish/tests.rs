@@ -1,6 +1,7 @@
 use super::*;
 
 mod deploys;
+mod forge;
 
 const ORIGIN: &str = "github.com/me/shop";
 
