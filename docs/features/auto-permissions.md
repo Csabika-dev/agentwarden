@@ -20,7 +20,8 @@ allowed silently (see "Honest limits" for what it recognises):
 - In the **Strict** profile a step outside the plan is **refused**. If the task does need it, say so in
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
   files". A bare "ok, do it" adds nothing but, after a question, edits in the project (see below).
-- **The project's own tools and packages** are part of every plan in Casual and Developer: running a
+- **The project's own tools and packages** are part of every plan in Casual and Developer (of a plan for
+  a question only what changes nothing, such as running the tests): running a
   well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
   fetching what the project's own list names (`npm install`, `pip install -r requirements.txt`) while
   neither that list nor the package manager's settings were changed in this session. AgentWarden still

