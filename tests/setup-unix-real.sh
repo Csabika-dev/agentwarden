@@ -57,6 +57,9 @@ ok "and setup.sh says what that means"
 link=$(sed -n 's/^Dashboard: //p' "$top/install.txt")
 page=$(curl -sS -L -m 30 -c "$top/cookies" -b "$top/cookies" "$link") || bad "the dashboard does not answer at the printed address"
 case $page in *AgentWarden*) ok "the printed address opens the dashboard" ;; *) bad "the printed address does not show the dashboard: $page" ;; esac
+# Started by systemd at login, its output is in the system's journal, which others may read too.
+grep -q '^Dashboard: ' "$root/data/wardend.log" && ! grep -q 'auth?' "$root/data/wardend.log" || bad "what AgentWarden writes into its log holds the link that signs in"
+ok "its own output does not hold the link that signs in"
 if [ "$(uname -s)" = Linux ]; then
   # Also proves that warden-sandbox-init is where wardend looks for it.
   grep -q '^Sandboxes: this system can run them' "$top/install.txt" || bad "the daemon's own probe says it cannot run sandboxes"
