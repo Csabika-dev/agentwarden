@@ -63,6 +63,8 @@ const SKILL_TEXT: &str = include_str!("../../../../skills/agentwarden-safety/SKI
 const ASK_TIMEOUT: u64 = 120;
 /// Seconds a tool waits for the look at what an action returned.
 const SCAN_TIMEOUT: u64 = 30;
+/// What the entries of today bring where the older ones only checked each action ([`Tool::earlier`]).
+const MORE_RECORDED: &str = "Update the check, and AgentWarden also records what you asked for and when a session ends.";
 
 /// The folders the tools keep their settings in, and what kind of entry to write.
 #[derive(Clone)]
