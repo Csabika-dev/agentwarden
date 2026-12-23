@@ -45,3 +45,42 @@ jobs:
       - run: node tests/all.mjs target/debug --only gateway,testlab,command-line-agent --lanes 2 --out "$RUNNER_TEMP/logs"
       - if: always()
         run: cat "$RUNNER_TEMP"/logs/*.log
+  exitcode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: polish-all
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
+      - name: the cases with a program that ignores the hangup, if they are not there yet
+        run: |
+          f=crates/warden-platform/tests/linux_sandbox.rs
+          git log --oneline -1
+          grep -q "trap '' HUP" $f || sed -i "s/^    for (n, script, code) in .*/    for (n, script, code) in [(1, \"sleep 0.5; exit 3\", Some(3)), (2, \"sleep 0.5; sleep 3 \& exit 3\", Some(3)), (3, \"trap '' HUP; sleep 0.5; sleep 0.3 \& exit 3\", Some(3)), (4, \"trap '' HUP; sleep 0.5; sleep 3 \& exit 3\", None)] {/" $f
+          grep -n "for (n, script, code)" -A6 $f
+      - name: ten times
+        run: for i in 1 2 3 4 5 6 7 8 9 10; do cargo test --locked -p warden-platform --test linux_sandbox -- --nocapture || exit 1; done
+      - name: and without the repair it must fail
+        run: |
+          sed -i 's/const EXIT_CODE_WAIT: Duration = Duration::from_secs(1)/const EXIT_CODE_WAIT: Duration = Duration::ZERO/' crates/warden-platform/src/linux/agent.rs
+          grep -n "const EXIT_CODE_WAIT" crates/warden-platform/src/linux/agent.rs
+          if cargo test --locked -p warden-platform --test linux_sandbox the_end_of; then echo "it does not notice"; exit 1; fi
