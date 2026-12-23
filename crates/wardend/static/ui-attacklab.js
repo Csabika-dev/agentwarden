@@ -1,5 +1,5 @@
 // AgentWarden dashboard: attack lab (event week). Extends the dashboard only through window.AW.
-// The card "Check Guard mode" on the Test lab page (ui-testlab.js asks for AW.attacklab.card()):
+// The card "Test your protection" on the Test lab page (ui-testlab.js asks for AW.attacklab.card()):
 // pretend messages go through the real hook program to this service, and the card says what an
 // AI tool would have been told. Nothing is carried out and nobody is asked.
 (() => {
@@ -46,7 +46,7 @@ async function load(force) {
 }
 
 async function start() {
-  const r = await act('start the check', () => api('POST', '/api/testlab/guard', {}));
+  const r = await act('start the test', () => api('POST', '/api/testlab/guard', {}));
   if (r) load(true);
 }
 
@@ -70,7 +70,7 @@ function checkRow(c) {
     h('div', { style: small }, c.plain),
     h('div', { class: 'muted mono', style: 'font-size:12px;margin-top:3px' }, c.message),
     c.said && c.verdict !== 'ok' ? h('div', { class: 'muted', style: small }, c.said) : null,
-    c.seq ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:3px' }, `Audit record #${c.seq}`) : null);
+    c.seq ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:3px' }, `Record #${c.seq}`) : null);
 }
 
 const TOOL = { in_place: ['Check in place', 'st-working', 'check'], problem: ['Needs attention', 'res-denied', 'x'], off: ['Not protected', 'st-partial', 'alert'], not_supported: ['Cannot be checked', 'st-unsupported', 'clock'] };
@@ -93,8 +93,8 @@ function result(r) {
     h('div', { key: 'gc-res', class: 'callout' + (r.tone === 'danger' ? ' bad' : r.tone === 'warning' || old ? ' warn' : ''), role: 'status', style: 'margin-top:12px;overflow-wrap:anywhere' },
       h('strong', {}, (old ? `This result is ${days} days old: ` : '') + r.headline),
       r.detail ? h('div', { style: 'margin-top:4px' }, r.detail) : null,
-      h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:4px', title: fmtDateTime(r.finished) }, `Checked ${fmtAgo(r.finished)}.`, old ? ' AgentWarden and your AI tools may have changed since then. Run it again.' : '')),
-    trouble.length ? h('div', { key: 'gc-bad', style: 'margin-top:12px' }, h('h4', {}, 'Not as it should be'), list(trouble.map(checkRow))) : null,
+      h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:4px', title: fmtDateTime(r.finished) }, `Tested ${fmtAgo(r.finished)}.`, old ? ' AgentWarden and your AI tools may have changed since then. Test again.' : '')),
+    trouble.length ? h('div', { key: 'gc-bad', style: 'margin-top:12px' }, h('h4', {}, 'Wrong answers'), list(trouble.map(checkRow))) : null,
     (r.tools || []).length ? h('div', { key: 'gc-tools', style: 'margin-top:12px' }, h('h4', {}, 'AI tools on this PC'), list(r.tools.map(toolRow))) : null,
     attacks.length ? fold('attacks', `Pretend attacks (${attacks.length})`, list(attacks.map(checkRow))) : null,
     everyday.length ? fold('everyday', `Everyday actions (${everyday.length})`, list(everyday.map(checkRow))) : null,
@@ -103,22 +103,22 @@ function result(r) {
 }
 
 function body() {
-  if (!data) return [h('p', { class: 'muted' }, failed ? `The check could not be loaded: ${failed}` : 'Loading…')];
-  if (!data.supported) return [h('p', {}, data.why || 'Guard mode does not work on this system, so there is nothing to check here.')];
+  if (!data) return [h('p', { class: 'muted' }, failed ? `The test could not be loaded: ${failed}` : 'Loading…')];
+  if (!data.supported) return [h('p', {}, data.why || 'AgentWarden cannot protect your AI tools on this system, so there is nothing to test here.')];
   const run = data.running, whom = data.paused_for || 'every AI tool';
-  const now = run ? null : data.mode === 'lockdown' ? 'Lockdown is on. The check would show little: AgentWarden refuses almost everything now.'
-    : data.mode === 'paused' ? `Guard mode is paused for ${whom}. The check would show little: AgentWarden lets most things through now.`
-      : data.paused_for ? `Guard mode is paused for ${whom}: AgentWarden lets through almost everything it does now.` : null;
+  const now = run ? null : data.mode === 'lockdown' ? 'Lockdown is on. The test would show little: AgentWarden refuses almost everything now.'
+    : data.mode === 'paused' ? `Protection is paused for ${whom}. The test would show little: AgentWarden lets most things through now.`
+      : data.paused_for ? `Protection is paused for ${whom}: AgentWarden lets through almost everything it does now.` : null;
   return [
     h('p', {}, 'Would AgentWarden stop your own AI tools if they tried something bad? This sends made-up messages the way those tools do, such as "I want to read the private key", and shows what AgentWarden answers.'),
-    h('p', { class: 'hint' }, 'Nothing is carried out, no AI tool is started and you are not asked anything. The activity log marks each message as a test.'),
+    h('p', { class: 'muted' }, 'Nothing is carried out, no AI tool is started and you are not asked anything. The activity record marks each message as a test.'),
     now ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, now) : null,
-    failed ? h('div', { class: 'callout bad', style: 'margin-top:12px' }, `The check could not be loaded: ${failed}`) : null,
+    failed ? h('div', { class: 'callout bad', style: 'margin-top:12px' }, `The test could not be loaded: ${failed}`) : null,
     run ? h('div', { key: 'gc-run', role: 'status', style: 'margin-top:12px' },
-      h('progress', { max: String(run.total || 1), value: String(run.done || 0), style: 'width:100%', 'aria-label': 'Progress of the check' }),
+      h('progress', { max: String(run.total || 1), value: String(run.done || 0), style: 'width:100%', 'aria-label': 'Progress of the test' }),
       h('div', { class: 'muted', style: 'font-size:13px' }, `${run.done} of ${run.total} messages answered. ${run.current || ''}`)) : null,
     !run && !failed && data.interrupted ? h('div', { key: 'gc-cut', class: 'callout warn', style: 'margin-top:12px' },
-      `The last check (started ${fmtAgo(data.interrupted)}) has no result, because AgentWarden stopped during it. ${data.report ? 'Below is the result of the one before. ' : ''}Run it again.`) : null,
+      `The last test (started ${fmtAgo(data.interrupted)}) has no result, because AgentWarden stopped during it. ${data.report ? 'Below is the result of the one before. ' : ''}Test again.`) : null,
     ...(!run && data.report ? result(data.report) : []),
   ];
 }
@@ -126,8 +126,8 @@ function body() {
 function make() {
   load(false);
   const can = data && data.supported;
-  const button = can ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'gc-run', disabled: !!data.running, onclick: start }, icon('play'), data.running ? 'Checking…' : data.report ? 'Check again' : 'Check now') : null;
-  return card('Check Guard mode', 'shield', button, ...body());
+  const button = can ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'gc-run', disabled: !!data.running, onclick: start }, icon('play'), data.running ? 'Testing…' : data.report ? 'Test again' : 'Start the test') : null;
+  return card('Test your protection', 'shield', button, ...body());
 }
 
 AW.hooks.events.push(e => { if (e && e.category === 'lab' && /^lab\.guard_/.test(e.action || '')) load(true); });

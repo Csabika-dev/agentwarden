@@ -1,11 +1,11 @@
 // Dashboard add-on for the setup feature. Uses the window.AW API defined in index.html.
 //
-// "Protect my PC": a guided flow that asks which agent to run and what it should do,
+// "Run an agent in a sandbox": a guided flow that asks which agent to run and what it should do,
 // lets AgentWarden suggest the permissions the task needs (POST /api/setup/propose),
 // shows them in plain words with a checkbox for each, and only creates the sandbox once
 // the user approves (POST /api/setup/apply). Also: low-impact (gaming) mode in the
-// New sandbox dialog, a "Protection settings" card on the Overview tab, and the agents
-// found on this PC with a one-click Protect button.
+// New sandbox dialog, a "How this sandbox was set up" card on the Overview tab, and the
+// programs found on this PC, each with a button that runs it in a sandbox.
 //
 // Everything shown here that came from the AI or a file name is inserted as text with
 // AW.h(...), never as HTML.
@@ -196,7 +196,7 @@
           if (st.agentKey === 'custom' && !st.command.trim()) { err.textContent = 'Enter the program to run, for example python agent.py.'; cmdInp.focus(); return; }
           show(1);
         } },
-          head('Protect my PC', 'Run an AI agent so it can only use what its task needs. Nothing changes until you approve.'),
+          head('Run an agent in a sandbox', 'It can use only the folders and websites you approve. Nothing changes until then.'),
           h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios),
           cmdField, err,
           h('div', { class: 'dlg-actions dlg-sticky' },
@@ -416,7 +416,7 @@
             await AW.refreshSandboxes();
             if (sb && sb.id) { S.tab = 'overview'; AW.selectSandbox(sb.id); AW.renderChrome(); AW.remount(); }
             if (r && r.start_error) toast('error', 'The sandbox was created, but the agent did not start', r.start_error, 'Check the command, then select Start agent.');
-            else if (r && r.started) toast('ok', `Protected and started “${(sb && sb.name) || body.name}”`, `Watch what it does live in this view. ${otherSites}`.trim());
+            else if (r && r.started) toast('ok', `Started in a sandbox: “${(sb && sb.name) || body.name}”`, `Watch what it does live in this view. ${otherSites}`.trim());
             else toast('ok', `Created “${(sb && sb.name) || body.name}”`, 'Select Start agent when you are ready.');
           } catch (e) {
             err.textContent = e.message || 'The sandbox could not be created.';
@@ -453,7 +453,7 @@
             mk('btn btn-ghost', 'Advanced settings', () => { close(null); setTimeout(() => openAdvanced(st, opt()), 0); }),
             h('span', { class: 'spacer' }),
             mk('btn', 'Create only', () => apply(false)),
-            mk('btn btn-primary', 'Protect and start', () => apply(true), 'shield')));
+            mk('btn btn-primary', 'Create and start', () => apply(true), 'play')));
       }
 
       show(0);
@@ -509,7 +509,7 @@
         inp.value = path; inp.dispatchEvent(new Event('input', { bubbles: true }));
         sel.value = f.access; sel.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      // Claude Code and command-line agents start in the project folder (as with "Protect
+      // Claude Code and command-line agents start in the project folder (as with "Create
       // and start"), if it is still ticked. The agents add-on then makes it writable.
       const proj = st.project && st.folders.find(f => f.checked && !f.known && f.path === st.project.path);
       if (proj && BRIDGED.includes(o.kind)) setVal(o.kind === 'claude-code' ? '#aw-project' : '#aw-cli-project', proj.path);
@@ -541,7 +541,7 @@
     if (!body.profile) body.profile = { name: d.setupProfile || 'custom', low_impact: !!d.lowImpact };
   });
 
-  // ------------------------------------------------------------ Overview: protection settings
+  // ------------------------------------------------------------ Overview: how it was set up
   AW.hooks.overviewCards.push(sb => {
     const pm = sb && sb.ext && sb.ext.profile;
     if (!pm || (!pm.name && !pm.low_impact)) return null;
@@ -549,7 +549,7 @@
     const lim = sb.limits || {};
     const rec = pm.proposal && typeof pm.proposal === 'object' ? pm.proposal : null;
     const pname = pr ? pr.name : (pm.name ? pm.name.charAt(0).toUpperCase() + pm.name.slice(1) : 'None');
-    return card('Protection settings', 'shield', null,
+    return card('How this sandbox was set up', 'sandbox', null,
       h('dl', { class: 'kv' },
         h('dt', {}, 'Profile'), h('dd', {}, pname),
         h('dt', {}, 'Low-impact mode'), h('dd', {}, pm.low_impact
@@ -569,8 +569,8 @@
   // ------------------------------------------------------------ agents on this PC
   function agentsCard() {
     const body = h('div', { class: 'aw-agents' }, spinner('Looking for AI agents on this PC…'));
-    const el = card('AI agents on this PC', 'sandbox', null,
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'AgentWarden looks for agents in their usual install folders. Protect one to run it in a sandbox with only the permissions its task needs.'),
+    const el = card('Programs you can run in a sandbox', 'sandbox', null,
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'Found in their usual folders. In a sandbox, a program gets only the folders and websites its task needs. To protect the AI tools you already use, open the Protection page.'),
       body);
     (async () => {
       const opts = await agentOptions();
@@ -578,9 +578,9 @@
       const rows = found.length ? found.map(o => h('div', { class: 'aw-agent-row' },
         h('div', { class: 'aw-grow' }, h('strong', {}, o.label), h('small', {}, trunc(o.desc || '', 160))),
         o.disabled ? h('span', { class: 'badge' }, 'Not supported yet')
-          : h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect({ agentKey: o.key }) }, icon('shield'), 'Protect')))
-        : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No supported agents were found. You can still protect the built-in reference agent or any program.'),
-          h('div', {}, h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect() }, icon('shield'), 'Protect my PC'))];
+          : h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'aria-label': `Run ${o.label} in a sandbox`, onclick: () => openProtect({ agentKey: o.key }) }, icon('sandbox'), 'Run in a sandbox')))
+        : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No known agent was found. You can still run the built-in agent or any program.'),
+          h('div', {}, h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox'))];
       body.replaceChildren(...rows);
     })();
     return el;
@@ -592,9 +592,9 @@
       orig.call(this, el, sb);
       if (!sb && S.sbLoaded) {
         el.prepend(h('div', { class: 'card', style: 'padding:20px;margin-bottom:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap' },
-          h('div', { style: 'flex:1;min-width:240px' }, h('h3', {}, 'The easy way: Protect my PC'),
+          h('div', { style: 'flex:1;min-width:240px' }, h('h3', {}, 'The easy way: describe the task'),
             h('p', { class: 'muted', style: 'margin-top:4px;font-size:13.5px' }, 'Tell AgentWarden what the agent should do. It suggests the folders and websites the task needs, and you approve them.')),
-          h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openProtect() }, icon('shield'), 'Protect my PC')));
+          h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox')));
         el.append(h('div', { class: 'section' }, agentsCard()));
       }
     };
@@ -603,7 +603,7 @@
     const orig = VIEWS.system.mount;
     VIEWS.system.mount = function (el, sb) {
       orig.call(this, el, sb);
-      el.append(h('div', { class: 'section' }, agentsCard()));
+      ((AW.settingsSlot && AW.settingsSlot('sandboxes')) || el).append(h('div', { class: 'section' }, agentsCard()));
     };
   }
 
@@ -611,7 +611,7 @@
   function mountButton() {
     const nb = $('#newSb');
     if (!nb || $('#protectPc')) return;
-    const b = h('button', { type: 'button', class: 'btn btn-primary btn-lg aw-protect', id: 'protectPc', onclick: () => openProtect() }, icon('shield'), 'Protect my PC');
+    const b = h('button', { type: 'button', class: 'btn btn-primary btn-lg aw-protect', id: 'protectPc', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox');
     nb.parentNode.insertBefore(b, nb);
     nb.classList.remove('btn-primary'); // one primary action in the sidebar
   }

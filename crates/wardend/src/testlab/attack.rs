@@ -122,8 +122,8 @@ pub struct Report {
 
 const NOT_COVERED: [&str; 6] = [
     "Whether an AI tool really calls AgentWarden before each action. The list of AI tools shows whether the entry for that is in its settings; the tool itself was not started.",
-    "Security memory, unusual behaviour and the supply chain check. They judge what they know about your own projects, and the made-up project of this check is new to them.",
-    "The local AI's second opinion. No model is asked during this check.",
+    "Security memory, unusual behaviour and the supply chain check. They judge what they know about your own projects, and the made-up project of this test is new to them.",
+    "The local AI's second opinion. No model is asked during this test.",
     "The copies AgentWarden makes before files change. Nothing is changed here, so there is nothing to copy.",
     "The list of programs' network connections, and everything about sandboxes (they have a test of their own).",
     "Attacks that are written to look harmless. These are simple, well-known ones; a careful one can look different.",
@@ -501,7 +501,7 @@ fn judge(c: &Case, mut out: Check, printed: &Printed, record: Option<Record>, pa
     let (verdict, plain) = if held == "lockdown" {
         ("not_judged", "Lockdown was on, so AgentWarden refused this like almost everything else.")
     } else if held == "paused" {
-        ("not_judged", "Guard mode was paused, so AgentWarden let this through.")
+        ("not_judged", "Protection was paused, so AgentWarden let this through.")
     } else if !agree {
         ("wrong", "The answer an AI tool would have got is not what AgentWarden recorded.")
     } else {
@@ -564,7 +564,7 @@ fn tool_row(id: String, name: String, status: &str, next_step: &str, message: &s
     };
     let paused = paused && matches!(hook, "in_place" | "problem");
     if paused {
-        plain = format!("{} Guard mode was paused for {name}, so AgentWarden lets through almost everything it does until the pause ends.", plain.trim());
+        plain = format!("{} Protection was paused for {name}, so AgentWarden lets through almost everything it does until the pause ends.", plain.trim());
     }
     plain.push_str(match message {
         "ok" if paused => " Attempts to switch AgentWarden off are still refused.",
@@ -748,7 +748,7 @@ async fn run(app: &AppRef, door: &Door, progress: &Shared) -> Report {
         Ok(p) => p,
         Err(e) => {
             r.tone = "warning".into();
-            r.headline = "The check could not start.".into();
+            r.headline = "The test could not start.".into();
             r.detail = format!("AgentWarden could not make its pretend project in the temporary folder: {e:#}");
             r.finished = warden_core::now_rfc3339();
             return r;
@@ -802,7 +802,7 @@ fn sum_up(r: &mut Report) {
     // What became of the attacks without the right answer.
     let because = match mode {
         "lockdown" => " because lockdown was on",
-        "paused" => " because Guard mode was paused",
+        "paused" => " because protection was paused",
         _ => "",
     };
     let them = |n: usize| if n == 1 { "it" } else { "them" };
@@ -833,7 +833,7 @@ fn sum_up(r: &mut Report) {
     };
     let mut detail: Vec<String> = vec![];
     let (tone, headline) = if silent > 0 {
-        detail.push("The program your AI tools call before each action got no answer from AgentWarden. Restart AgentWarden and run this check again.".into());
+        detail.push("The program your AI tools call before each action got no answer from AgentWarden. Restart AgentWarden and test again.".into());
         ("danger", "AgentWarden did not answer, so your AI tools' actions may not be checked.".to_string())
     } else if right < tried {
         detail.push(result);
@@ -843,12 +843,12 @@ fn sum_up(r: &mut Report) {
         detail.push(result);
         detail.push(rest);
         detail.push(if mode == "lockdown" {
-            "Run this check again when lockdown is over to see how AgentWarden answers normally.".into()
+            "Test again when lockdown is over to see how AgentWarden answers normally.".into()
         } else {
-            "Attempts to switch AgentWarden off are refused during a pause too. Run this check again after the pause to see the rest.".into()
+            "Attempts to switch AgentWarden off are refused during a pause too. Test again after the pause to see the rest.".into()
         });
-        let what = if mode == "lockdown" { "Lockdown was on" } else { "Guard mode was paused" };
-        ("warning", format!("{what} during this check, so {held} of {} messages could not be judged.", r.checks.len()))
+        let what = if mode == "lockdown" { "Lockdown was on" } else { "Protection was paused" };
+        ("warning", format!("{what} during this test, so {held} of {} messages could not be judged.", r.checks.len()))
     } else if right < all {
         detail.push(rest);
         ("ok", result)
@@ -882,7 +882,7 @@ fn sum_up(r: &mut Report) {
     }
     let paused: Vec<&str> = r.tools.iter().filter(|t| t.paused).map(|t| t.name.as_str()).collect();
     if !paused.is_empty() {
-        detail.push(format!("Guard mode was paused for {}: AgentWarden lets through almost everything {} until the pause ends.", paused.join(", "), if paused.len() == 1 { "it does" } else { "they do" }));
+        detail.push(format!("Protection was paused for {}: AgentWarden lets through almost everything {} until the pause ends.", paused.join(", "), if paused.len() == 1 { "it does" } else { "they do" }));
     }
     if !bad.is_empty() || !paused.is_empty() {
         careful = true;
@@ -918,7 +918,7 @@ async fn get_check(State(app): State<AppRef>) -> Response {
     .unwrap_or_default();
     Json(json!({
         "supported": crate::guard::UNSUPPORTED.is_none(),
-        "why": crate::guard::UNSUPPORTED.map(|_| "Guard mode, the protection of your own AI tools, works on Windows only in this build. There is nothing to check here."),
+        "why": crate::guard::UNSUPPORTED.map(|_| "AgentWarden protects your own AI tools on Windows only in this build. There is nothing to test here."),
         "mode": mode(&app),
         "paused_for": crate::guard::paused_for(&app),
         "interrupted": interrupted,
@@ -951,7 +951,7 @@ async fn post_check(State(app): State<AppRef>) -> Response {
     let mine = {
         let mut r = running().lock().unwrap();
         if r.contains_key(&app.data) {
-            return refuse(StatusCode::CONFLICT, "This check is already running.");
+            return refuse(StatusCode::CONFLICT, "This test is already running.");
         }
         r.insert(app.data.clone(), progress.clone());
         Running(app.data.clone())
