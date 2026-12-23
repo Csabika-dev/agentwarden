@@ -532,8 +532,9 @@ check([onLight, inNotice].every(t => t.replace(/\s/g, ' ') === 'Lockdown is on s
 // Buttons need room: at 900 px the sidebar leaves a column in which they once squeezed the text.
 for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['other-system', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
 
-// The page stays short: a quiet day in one look, with three sessions in one and a bit.
-for (const [sc, room, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
+// The page stays short: a quiet day in one look, with three sessions in one and a bit. (20 px more
+// than before: the chosen level says in one line more what it asks about.)
+for (const [sc, room, words] of [['fine', 950, 250], ['quiet', 1020, 300]]) {
   await open(sc);
   const px = Math.round(room * WIDER);
   const end = Math.round(await js('document.querySelector(".gd-note").getBoundingClientRect().bottom + document.querySelector("#scroll").scrollTop')), n = (await text()).match(/\S+/g).length;
