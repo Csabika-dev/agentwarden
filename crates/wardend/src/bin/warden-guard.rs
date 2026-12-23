@@ -333,8 +333,7 @@ impl Daemon {
     /// nothing against goes ahead. None: it may.
     fn locked_down(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
         let refused = Outcome { rule: Rule::Block, for_model: warden_core::lockdown::FOR_MODEL.into(), for_user: warden_core::lockdown::FOR_USER.into(), warning: None, output: None };
-        // Only Claude Code's format is built in here; for the others exit code 2 is the plainest "no".
-        let plain = || Some(HookReply { stdout: None, stderr: Some(warden_core::lockdown::FOR_MODEL.into()), exit: 2 });
+        let plain = || Some(plain_no(tool, warden_core::lockdown::FOR_MODEL, warden_core::lockdown::FOR_USER));
         if tool != "claude-code" {
             return plain();
         }
@@ -479,21 +478,31 @@ fn how_to_start() -> String {
     }
 }
 
-/// Every tool names the events that come before an action "Pre…" or "before…".
+/// Every tool names the events that come before an action "Pre…" or "before…". (Gemini CLI's
+/// "BeforeAgent" is the person's request, not an action.)
 fn is_before(event: &str) -> bool {
     let e = event.to_ascii_lowercase();
-    e.starts_with("pre") || e.starts_with("before")
+    (e.starts_with("pre") || e.starts_with("before")) && e != "beforeagent"
+}
+
+/// No, for a tool whose whole format is not built in here: exit code 2, the plainest "no" the
+/// tools share. Gemini CLI would call that a failed hook, so it gets its own short answer.
+fn plain_no(tool: &str, for_model: &str, for_user: &str) -> HookReply {
+    match tool {
+        "gemini" => HookReply { stdout: Some(json!({ "decision": "deny", "reason": for_model, "systemMessage": for_user }).to_string()), stderr: None, exit: 0 },
+        _ => HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 },
+    }
 }
 
 /// No to an action, in the tool's format where this program knows it (Claude Code's);
-/// otherwise exit code 2, the plainest "no" the tools share.
+/// otherwise the plain "no".
 fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str) -> HookReply {
     let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None, output: None };
     let in_its_format = match tool {
         "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
         _ => None,
     };
-    in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
+    in_its_format.filter(|r| r.stdout.is_some()).unwrap_or_else(|| plain_no(tool, for_model, for_user))
 }
 
 fn hook(tool: &str, event: &str, limit: Option<u64>, started: Instant) -> Option<HookReply> {
@@ -745,7 +754,9 @@ mod tests {
         let r = d.too_big("claude-code", "PreToolUse").expect("refused");
         assert!(r.exit == 2 || r.stdout.as_deref().is_some_and(|o| o.contains("deny")), "{:?}", r.stdout);
         assert!(r.stderr.as_deref().or(r.stdout.as_deref()).unwrap().contains("larger than AgentWarden reads"));
-        assert_eq!(d.too_big("gemini", "BeforeTool").unwrap().exit, 2);
+        assert_eq!(d.too_big("codex", "PreToolUse").unwrap().exit, 2);
+        let r = d.too_big("gemini", "BeforeTool").unwrap();
+        assert!(r.exit == 0 && r.stdout.as_deref().unwrap().contains("\"decision\":\"deny\""), "{:?}", r.stdout);
         assert!(d.too_big("claude-code", "PostToolUse").is_none());
         assert!(std::fs::read_to_string(d.data.join("guard").join("offline.jsonl")).unwrap().contains("\"unchecked\":\"too_big\""));
         let _ = std::fs::remove_dir_all(&d.data);
@@ -778,6 +789,10 @@ mod tests {
         // Other tools: the plainest no. What comes after an action is not refused.
         let r = d.without_daemon("gemini-cli", "BeforeTool", &bash, true).unwrap();
         assert_eq!((r.exit, r.stderr.as_deref()), (2, Some(warden_core::lockdown::FOR_MODEL)));
+        let r = d.without_daemon("gemini", "BeforeTool", &bash, true).unwrap();
+        let out: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!((r.exit, &out["decision"], &out["reason"]), (0, &json!("deny"), &json!(warden_core::lockdown::FOR_MODEL)));
+        assert!(d.without_daemon("gemini", "BeforeAgent", &bash, true).is_none(), "the person may still talk to the AI");
         assert!(d.without_daemon("claude-code", "PostToolUse", &bash, true).is_none());
         // Nothing went ahead unchecked while it was on.
         assert!(!offline.exists());

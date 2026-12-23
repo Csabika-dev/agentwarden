@@ -1,7 +1,7 @@
 //! Grok Build in the terminal (`grok` 2.x, the successor of `cursor-agent`): a file of its
 //! own, `<home>\.grok\hooks\agentwarden.json`.
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - Unlike the Cursor app, entries are nested (`hooks` inside a group) and need `type`;
 //!   one malformed event makes Grok drop the whole file.
@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, file, folder, object, reason, refused, search, silent, text};
+use super::payload::{action, all_text, answer, clip, compact, file, folder, listing, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -92,7 +92,9 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         "read_file" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
         "search_replace" | "write" | "write_file" | "edit_file" | "create_file" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
         "delete_file" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
-        "grep" | "list_dir" => search(input, &["path", "target_directory"]),
+        // The fact sheet names these two but not their arguments.
+        "grep" => search(input),
+        "list_dir" => listing(input),
         "web_search" => ActionKind::Web { url: text(input, &["search_term", "query"]).into() },
         "web_fetch" | "fetch_url" => ActionKind::Web { url: text(input, &["url"]).into() },
         // Connected tools are named "<server>__<tool>".
@@ -186,6 +188,7 @@ mod tests {
         // A search reads what it finds.
         assert_eq!(before(D, "PreToolUse", &call("list_dir", json!({ "target_directory": "C:\\Users\\me\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
         assert_eq!(before(D, "PreToolUse", &call("grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("grep", json!({ "pattern": ".", "path": "deploy", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["deploy/**/.env".into()] });
         // A file tool that names its file some other way: all of it goes to the command rules.
         assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "uri": "C:\\Users\\me\\.ssh\\id_rsa" }))).kind, ActionKind::Shell { command: r#"read_file {"uri":"C:\\Users\\me\\.ssh\\id_rsa"}"#.into() });
     }

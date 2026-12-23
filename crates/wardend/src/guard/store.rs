@@ -27,6 +27,8 @@ use crate::state::{write_atomic, AppRef};
 
 /// Sessions kept (the oldest are forgotten, with their file copies).
 pub const MAX_SESSIONS: usize = 200;
+/// Helpers (sub-agents) known by the session they work for.
+const MAX_HELPERS: usize = 2_000;
 /// Actions kept per session.
 pub const MAX_ACTIONS: usize = 200;
 /// How long an alarm stays on the light, unless the person has seen it.
@@ -825,6 +827,20 @@ impl Guard {
 
     // ---- sessions ----
 
+    /// A helper (sub-agent) works for the session that started it: what that session read, was
+    /// asked for and was allowed counts for the helper, too. The parent may be a helper itself
+    /// and then stands for its own parent's session here. A parent nobody has seen changes nothing.
+    pub fn adopt(&self, tool: &str, helper: &str, parent: &str) {
+        let id = |s: &str| (tool.to_string(), clip(s, 200));
+        let mut ss = self.sessions.lock().unwrap();
+        if ss.index.contains_key(&id(helper)) || ss.index.len() >= MAX_SESSIONS + MAX_HELPERS {
+            return;
+        }
+        if let Some(key) = ss.index.get(&id(parent)).cloned() {
+            ss.index.insert(id(helper), key);
+        }
+    }
+
     /// Finds the session of a tool's own session id, or opens one. Answers its key. A
     /// session the advisers have not heard of in this run (a new one, one that ended and
     /// goes on again, or one from before a restart) has an empty `told`: the caller tells
@@ -863,7 +879,8 @@ impl Guard {
                 for (_, k) in by_age.into_iter().take(extra) {
                     if let Some(old) = ss.all.remove(&k) {
                         forgotten.push((k.clone(), old.files.iter().filter(|f| f.on_disk()).count()));
-                        ss.index.remove(&(old.tool, old.id));
+                        // Under its own id and those of its helpers.
+                        ss.index.retain(|_, key| *key != k);
                     }
                     ss.dirty.remove(&k);
                 }

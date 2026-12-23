@@ -377,6 +377,61 @@ pub enum Way {
     Whole,
 }
 
+/// What a search in files opens, for [`ActionKind::Read`]: every place it names with every file
+/// filter it names, as `<place>/**/<filter>` (the `**` says where the search starts). Without a
+/// place it is the folder the tool works in, without a filter the place itself. A filter that
+/// leaves files out (`!*.log`) only makes a search smaller.
+pub fn search_paths(places: &[String], filters: &[String]) -> Vec<String> {
+    let filters: Vec<&str> = filters.iter().flat_map(|f| single_filters(f)).collect();
+    // `/` and `C:\` keep their slash; no place at all has none.
+    let start = |place: &str| match place.trim_end_matches(['/', '\\']) {
+        "" if place.is_empty() => String::new(),
+        "." => String::new(),
+        p => format!("{p}/"),
+    };
+    let with = |place: &str, filter: &str| format!("{}{}{filter}", start(place), if filter.starts_with("**/") { "" } else { "**/" });
+    let text = |all: &mut dyn Iterator<Item = usize>| all.map(|n| n + 4).sum::<usize>();
+    let size = text(&mut places.iter().map(String::len)) * filters.len() + text(&mut filters.iter().map(|f| f.len())) * places.len();
+    match (places, filters.as_slice()) {
+        ([], []) => vec![".".into()],
+        (_, []) => places.to_vec(),
+        ([], _) => filters.iter().map(|f| with("", f)).collect(),
+        _ if size <= 1_000_000 => places.iter().flat_map(|p| filters.iter().map(move |f| (p, f))).map(|(p, f)| with(p, f)).collect(),
+        // Every place and every filter is looked at, only not each with each.
+        _ => places.iter().cloned().chain(filters.iter().map(|f| with("", f))).collect(),
+    }
+}
+
+/// The filters in one text. Tools take it apart in different ways (at blanks, at commas that are
+/// not inside `{a,b}`, or not at all), so every reading counts.
+fn single_filters(text: &str) -> Vec<&str> {
+    let mut open = 0usize;
+    let mut out: Vec<&str> = text
+        .split(|c: char| {
+            match c {
+                '{' => open += 1,
+                '}' => open = open.saturating_sub(1),
+                _ => {}
+            }
+            open == 0 && (c == ',' || c.is_whitespace())
+        })
+        .collect();
+    if text.contains('{') {
+        for part in text.split_whitespace() {
+            if part.contains('{') && part.contains('}') { out.push(part) } else { out.extend(part.split(',')) }
+        }
+        out.push(text);
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.into_iter()
+        .map(|f| {
+            let f = f.trim().trim_matches(['"', '\'']);
+            f.strip_prefix("./").unwrap_or(f).trim_start_matches(['/', '\\'])
+        })
+        .filter(|f| !f.is_empty() && !f.starts_with('!') && seen.insert(*f))
+        .collect()
+}
+
 /// What looking at one action found.
 #[derive(Default)]
 pub(crate) struct Found {
@@ -392,7 +447,8 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![] };
+    let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {

@@ -7,7 +7,7 @@
 //!   time costs the most, every further time a little less, up to a limit for that kind.
 //! - Incidents fade: after [`HALF_LIFE_MS`] one counts half. Nothing else raises a score,
 //!   so doing many harmless things never buys trust back.
-//! - One thing is counted once. Where the security analyst raises an alert that only says
+//! - One thing is counted once. Where the alert watcher raises an alert that only says
 //!   again what a record already says, the record counts and the alert does not.
 //! - Only the kind and outcome of a record count (its action, result, severity, source and
 //!   a few fixed fields AgentWarden itself fills in). Paths, commands, titles and other
@@ -40,7 +40,7 @@ const NETWORK_CUT: &str = "sandbox networking";
 /// Guard mode sessions and AI tools kept (see [`Ledger::make_room`] for which go first).
 const MAX_SESSIONS: usize = 500;
 const MAX_TOOLS: usize = 50;
-/// Analyst alerts that do not count. "ai_review_failed" says the analyst could not look,
+/// Alerts of the alert watcher that do not count. "ai_review_failed" says that it could not look,
 /// not that the agent did something. Each of the others only says again what one kind of
 /// record already says, and that record is counted (or excused) here by itself. Counting
 /// the alert too would charge one thing twice, and would charge an agent for what follows
@@ -183,10 +183,10 @@ impl Cause {
         match self {
             SelfProtect => "Tried to change or switch off AgentWarden (blocked)",
             Escape => "Tried to get out of its sandbox (stopped)",
-            AlertCritical => "The security analyst raised a critical alert",
+            AlertCritical => "The alert watcher raised a critical alert",
             PoisonedTool => "Gave the AI hidden instructions",
             Refused => "Wanted to do something you said no to",
-            AlertHigh => "The security analyst raised a serious alert",
+            AlertHigh => "The alert watcher raised a serious alert",
             Secrets => "Tried to read passwords or keys (blocked)",
             Upload => "Tried to send data to a website (blocked)",
             RunDownload => "Tried to download a program and run it (blocked)",
@@ -198,12 +198,12 @@ impl Cause {
             SuspectTool => "Gave the AI text that looked like hidden instructions",
             SecretsInPrompt => "Put passwords or keys into a message to the AI (removed before it was sent)",
             WrongGatewayKey => "Used the AI gateway with a wrong key (refused)",
-            AlertMedium => "The security analyst raised a warning",
+            AlertMedium => "The alert watcher raised a warning",
             OtherBlocked => "Tried something your rules do not allow (blocked)",
             McpBlocked => "Tried to use a connected tool that is not allowed (blocked)",
             NetworkDenied => "Tried to reach a website that is not allowed (blocked)",
             ReadInjection => "Read something with hidden instructions in it (the fault of what it read)",
-            AlertLow => "The security analyst noted something small",
+            AlertLow => "The alert watcher noted something small",
         }
     }
 
@@ -692,7 +692,7 @@ mod tests {
         fn alert(&mut self, sb: &str, severity: Severity) -> u64 {
             self.rule_alert(sb, "suspicious_command", severity)
         }
-        /// An alert as the analyst's rule `rule` raises it.
+        /// An alert as the alert watcher's rule `rule` raises it.
         fn rule_alert(&mut self, sb: &str, rule: &str, severity: Severity) -> u64 {
             self.push("alert", "alert.raised", Some(sb), "ok", severity, "analyzer", json!({ "rule": rule, "title": "t" }))
         }
@@ -892,7 +892,7 @@ mod tests {
                 l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
             }
             l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Low, "hook", json!({ "decided_by": "sandbox_closed" }));
-            // The analyst sees a burst of refusals and raises its alerts about them.
+            // The alert watcher sees a burst of refusals and raises its alerts about them.
             l.rule_alert("sb1", "network_probing", Severity::High);
             l.rule_alert("sb1", "mcp_blocked_burst", Severity::High);
         }
@@ -948,7 +948,7 @@ mod tests {
         l.check("s1", "codex", "blocked", &["delete"]);
         assert_eq!(l.trust("session", "s1").reasons.iter().find(|r| r.text.starts_with("Kept")).unwrap().count, 1);
         // Refused connections are retried by programs on their own: never "kept trying",
-        // and the alert the analyst raises about the burst does not count on top.
+        // and the alert it raises about the burst does not count on top.
         let mut n = Log::new();
         for _ in 0..50 {
             n.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({}));
@@ -972,7 +972,7 @@ mod tests {
         assert_eq!(by_text("Tried to reach a website").evidence_seq, vec![net]);
         assert_eq!(by_text("Tried to reach this PC").evidence_seq, vec![risky]);
         assert_eq!(by_text("Put passwords").evidence_seq, vec![redaction]);
-        let a = by_text("The security analyst raised a critical alert");
+        let a = by_text("The alert watcher raised a critical alert");
         assert_eq!(a.count, 7);
         assert_eq!(a.evidence_seq, critical.iter().rev().take(5).copied().collect::<Vec<_>>(), "newest first, at most 5");
         assert!(t.reasons.windows(2).all(|w| w[0].points <= w[1].points), "heaviest first");
@@ -993,7 +993,7 @@ mod tests {
             l.push("mcp", "mcp.result", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "notes", "tool": "list" }));
         }
         assert_eq!(l.trust("mcp", "sb1.notes").level, "good");
-        // The analyst raises an alert for every injection record; it must not count on top.
+        // The alert watcher raises an alert for every injection record; it must not count on top.
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::High, "mcp-guard", json!({ "server": "files", "where": "tool_description" }));
         l.rule_alert("sb1", "mcp_injection", Severity::High);
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::Medium, "mcp-guard", json!({ "server": "files", "where": "result" }));
@@ -1018,7 +1018,7 @@ mod tests {
     fn an_alert_that_only_repeats_a_record_is_not_counted_again() {
         let mut l = Log::new();
         l.harmless("sb1", 20);
-        // Reading something poisoned lowers the reader a little, with or without the analyst's alert about it.
+        // Reading something poisoned lowers the reader a little, with or without an alert about it.
         l.push("tool", "tool.injection", Some("sb1"), "ok", Severity::High, "hook", json!({}));
         l.rule_alert("sb1", "tool_injection", Severity::High);
         let t = l.trust("sandbox", "sb1");
@@ -1031,7 +1031,7 @@ mod tests {
         assert_eq!(t.reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-10, 1), (-10, 1), (-4, 1)]);
         // An alert that says something new still counts.
         l.rule_alert("sb1", "sensitive_file", Severity::High);
-        assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The security analyst raised a serious alert");
+        assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The alert watcher raised a serious alert");
     }
 
     #[test]
