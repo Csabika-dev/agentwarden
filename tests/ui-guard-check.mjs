@@ -234,7 +234,7 @@ await click('Strict');
 await until('document.querySelector("#toasts").innerText.includes("Saved: Strict")', 'the profile to be saved');
 check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.profile === 'strict', 'the chosen profile is stored');
 await click('Adjust the rules');
-await js('document.querySelector(".gd-rule input[value=\'ask\']").click()');
+await js('document.querySelector(".gd-rule input[value=\'block\']").click()'); // Strict asks before keys are read
 check((await text()).includes('Saving switches from “Strict” to your own rules'), 'changing a rule says that it switches to own rules');
 await js('const i = document.querySelector("#gd-sites"); i.value = "*.example"; i.nextElementSibling.click()');
 check((await text()).includes("doesn't look like a domain") || (await text()).includes('*.example'), 'a site is checked when added');
@@ -245,7 +245,7 @@ await shot('rules-1280-light');
 await click('Save changes');
 await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'own rules to be saved');
 const cfg = (await (await fetch(`${BASE}/api/guard/config`)).json()).config;
-check(cfg.profile === 'custom' && cfg.custom.secrets === 'ask' && cfg.local_ai, 'own rules are stored and nothing else is lost');
+check(cfg.profile === 'custom' && cfg.custom.secrets === 'block' && cfg.local_ai, 'own rules are stored and nothing else is lost');
 check((await text()).includes('My own rules'), 'own rules show as a fourth choice');
 // What could not be saved is not shown as chosen.
 await open('fine', { query: '&nosave=1' });
