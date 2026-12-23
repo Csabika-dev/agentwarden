@@ -134,6 +134,26 @@ fn other_installs_ask_no_more_than_before() {
     }
 }
 
+/// The value of an option is not named as one more package, with a blank or a "=" before it.
+#[test]
+fn the_sentence_names_the_packages_and_nothing_else() {
+    for (c, name) in [
+        ("cargo add serde --features derive", "serde"), ("cargo add serde --features=derive", "serde"), ("cargo add serde -F derive,rc", "serde"), ("cargo add --rename json serde_json", "serde_json"), ("cargo add -p api serde", "serde"),
+        ("cargo add serde --target wasm32-unknown-unknown", "serde"), ("cargo add serde --manifest-path api/Cargo.toml", "serde"), ("cargo add serde --optional --dev", "serde"), ("cargo add -Z unstable-options serde", "serde"),
+        ("npm install zod --omit dev -w web", "zod"), ("npm install --save-prefix=~ zod", "zod"), ("npm install zod --loglevel warn", "zod"), ("pnpm add zod --filter web", "zod"), ("pnpm add -F web -D zod", "zod"),
+        ("pnpm add zod --allow-build esbuild", "zod"), ("yarn add zod --cwd web", "zod"), ("bun add zod --cwd web -d", "zod"), ("pip install rich --upgrade-strategy eager", "rich"), ("pip install --timeout 60 rich", "rich"),
+        ("pip install --no-binary :all: rich", "rich"), ("uv add rich --group dev", "rich"), ("uv add rich --bounds=major", "rich"), ("uv pip install rich --python 3.12", "rich"), ("poetry add rich --group dev", "rich"),
+        ("poetry add rich -E x --python=^3.12", "rich"), ("composer require a/b -d web", "a/b"), ("go get -tags dev example.com/x", "example.com/x"),
+    ] {
+        let a = assess(&shell("Bash", c), &cfg("casual"), &ctx());
+        assert_eq!(a.findings.iter().map(|f| f.what.as_str()).collect::<Vec<_>>(), [format!("install a new package ({name})")], "{c}");
+    }
+    let what = |c: &str| assess(&shell("Bash", c), &cfg("casual"), &ctx()).findings[0].what.clone();
+    assert_eq!(what("cargo add serde tokio --features derive"), "install new packages (serde, tokio)");
+    assert_eq!(what("cargo add mine --path libs/mine"), "install a new package (mine)");
+    assert_eq!(what("pip install -e libs/mine"), "install the packages this project lists (their install scripts run)");
+}
+
 /// Forms of an install that went unseen before.
 #[test]
 fn an_install_is_seen_in_its_other_forms() {
