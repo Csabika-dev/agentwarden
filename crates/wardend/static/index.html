@@ -261,7 +261,6 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--hover); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.trunc { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-tr.expand-row td { background: var(--bg-2); }
 tr.hl td { background: color-mix(in srgb, var(--warn) 14%, transparent) !important; }
 pre.json { margin: 0; padding: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .hash { font-family: var(--mono); font-size: 12px; word-break: break-all; }
@@ -335,11 +334,10 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 
 /* Feeds, tree, terminal, timeline */
 .feed { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
-.feed li { display: grid; grid-template-columns: 78px 22px minmax(90px, 150px) minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.feed li { display: grid; grid-template-columns: 78px 22px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .feed li:last-child { border-bottom: 0; }
 .feed .t { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
-.feed .sbn { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-.feed .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .rec-check { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
 .rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 .rec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
@@ -436,7 +434,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .approval > .row { flex: 1 1 100%; }
   .approval .btn-sm { height: 44px; padding: 0 16px; font-size: 14px; }
   .term { height: 60vh; }
-  .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .sbn { display: none; }
+  .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .txt { -webkit-line-clamp: 4; }
   .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
   .cap-row { grid-template-columns: 1fr; }
 }
@@ -487,6 +485,9 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
 .alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
 .card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
+.tab-head > .grow { min-width: 240px; }
+.tab-head p { margin-top: 2px; font-size: 13px; color: var(--muted); max-width: 92ch; }
+
 .sb-header { padding-bottom: 0; }
 .sb-title h1 { overflow-wrap: anywhere; }
 .sb-controls { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -503,6 +504,7 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 [aria-expanded="true"] > svg.turn { transform: rotate(-90deg); }
 .sb-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .sb-over, .sb-over .stack { gap: 16px; }
+.sb-over > .toolbar { margin-bottom: 0; }
 .sb-now { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
 .now-light { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid; }
 .now-light svg { width: 28px; height: 28px; }
@@ -513,7 +515,10 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 .now-text h2 { font-size: 20px; line-height: 1.3; }
 .now-text p { margin-top: 4px; color: var(--muted); max-width: 92ch; overflow-wrap: anywhere; }
 .now-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-@media (max-width: 480px) { .sb-controls .sb-menu { right: auto; left: 0; } }
+@media (max-width: 480px) {
+  .sb-controls .sb-menu { right: auto; left: 0; }
+  .feed li { grid-template-columns: 18px minmax(0,1fr) auto; gap: 2px 10px; align-items: start; padding: 8px 12px; } .feed .t { grid-column: 2; grid-row: 2; } .feed .cat { grid-row: 1; }
+}
 @media (max-width: 1000px) { .sb-cols { grid-template-columns: minmax(0, 1fr); } .sb-now { grid-template-columns: 56px minmax(0, 1fr); } .now-actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; } }
 </style>
 </head>
@@ -598,13 +603,12 @@ const S = {
   maxSeq: 0,
   sse: 'connecting',
   es: null, sseBackoff: 1000,
-  feed: { items: [], paused: false, buffer: [], onlySelected: false, category: '' },
+  feed: { sandbox: '', items: [], buffer: [], paused: false, category: '', loading: false, error: null }, // the tab "Activity" of one sandbox
   cache: {},               // sandbox id -> per-sandbox event cache
   hist: {},                // sandbox id -> [{t, mem, cpu}]
   verify: null,            // /api/audit/verify result
   checking: false,         // true while a check somebody asked for runs
-  audit: { rows: [], filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, version: 0 },
-  record: { rows: [], fresh: [], open: new Set(), filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, error: null, version: 0 }, // the page "Activity"
+  record: { only: '', rows: [], fresh: [], open: new Set(), filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, error: null, version: 0 }, // the page "Activity", and the tab "Activity record" of the sandbox `only`
   timeline: { sandbox: '', events: [], evidence: new Set(), alert: null, loading: false, version: 0, key: '' },
   files: {},               // sandbox id -> {path, entries, error, loading}
   analyzerCfg: null,
@@ -1231,7 +1235,7 @@ async function backfill() {
     // If the daemon started with a fresh audit log, sequence numbers restart: drop local caches.
     const head = await api('GET', '/api/events?limit=1');
     if (Array.isArray(head) && (!head.length || head[0].seq < S.maxSeq)) {
-      S.maxSeq = 0; S.feed.items = []; S.feed.buffer = []; S.cache = {}; S.alerts = []; S.live.queue = [];
+      S.maxSeq = 0; S.feed.sandbox = ''; S.cache = {}; S.alerts = []; S.live.queue = [];
       S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
       seenAlerts = {}; try { localStorage.removeItem(LS_SEEN_BY); } catch (_) { /* ignore */ }
       await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
@@ -1352,37 +1356,31 @@ function procEvent(c, e) {
 }
 function ensureCache(id) { if (id && !S.cache[id]) loadCache(id); return id ? S.cache[id] : null; }
 
-// activity feed
+// activity feed: the newest entries of one sandbox
 function feedPush(e) {
   const f = S.feed;
+  if (!f.sandbox || e.sandbox_id !== f.sandbox) return;
   if (f.paused) { f.buffer.unshift(e); if (f.buffer.length > FEED_CAP) f.buffer.length = FEED_CAP; updatePauseBtn(); return; }
   f.items.unshift(e); if (f.items.length > FEED_CAP) f.items.length = FEED_CAP;
-  if (mounted.tab === 'activity' && mounted.el) {
-    const list = mounted.el.querySelector('[data-feed]');
-    if (list && feedPasses(e)) {
-      const empty = list.querySelector('[data-empty]'); if (empty) empty.remove();
-      list.prepend(feedRow(e));
-      while (list.children.length > FEED_CAP) list.lastElementChild.remove();
-    }
-  }
-}
-function feedPasses(e) {
-  if (S.feed.onlySelected && e.sandbox_id !== S.selectedId) return false;
-  if (S.feed.category && e.category !== S.feed.category) return false;
-  return true;
+  const list = mounted.tab === 'activity' && mounted.el && mounted.el.querySelector('[data-feed]');
+  if (!list) return;
+  if (!$('#feedCat')._kinds.includes(e.category)) feedKinds();
+  if (f.category && e.category !== f.category) return;
+  const empty = list.querySelector('[data-empty]'); if (empty) empty.remove();
+  list.prepend(feedRow(e));
+  while (list.children.length > FEED_CAP) list.lastElementChild.remove();
 }
 function feedRow(e) {
   return h('li', {},
     h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
     catIcon(e.category),
-    h('span', { class: 'sbn', title: e.sandbox_id || '' }, sbName(e.sandbox_id)),
     h('span', { class: 'txt ' + toneClass(e), title: describe(e) }, describe(e)),
     h('span', { class: 'row', style: 'gap:4px;flex-wrap:nowrap' }, e.result && e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
 }
+// "Pause" is what the control bar does to the agent: this button only keeps the list still.
 function updatePauseBtn() {
-  const b = mounted.el && mounted.el.querySelector('[data-pause]');
-  if (!b) return;
-  b.replaceChildren(icon(S.feed.paused ? 'play' : 'pause'), S.feed.paused ? `Resume feed${S.feed.buffer.length ? ' (' + S.feed.buffer.length + ' new)' : ''}` : 'Pause feed');
+  const b = mounted.el && mounted.el.querySelector('[data-pause]'), f = S.feed;
+  if (b) b.replaceChildren(icon(f.paused ? 'play' : 'pause'), f.paused ? (f.buffer.length ? `Show ${fmtNum(f.buffer.length)} new` : 'Go on') : 'Hold the list');
 }
 
 // timeline live append
@@ -1390,7 +1388,7 @@ function timelinePush(e) {
   const t = S.timeline;
   if (t.alert || !t.key) return;
   if (t.sandbox && e.sandbox_id !== t.sandbox) return;
-  t.events.push(e); if (t.events.length > 2000) t.events.shift();
+  t.events.push(e); if (t.events.length > 2000) { t.events.shift(); t.older = true; }
   t.version++;
 }
 
@@ -2023,36 +2021,61 @@ function welcome() {
       h('button', { type: 'button', class: 'btn btn-primary btn-lg', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox')));
 }
 
-// ---- Activity (global real-time feed)
+/** The name of a tab, what it shows, and on the right what belongs to both. */
+const tabHead = (title, lead, ...kids) => h('div', { class: 'toolbar tab-head' }, h('div', { class: 'grow' }, h('h2', {}, title), h('p', {}, lead)), ...kids);
+
+// ---- Activity: what this sandbox does, as it happens
 VIEWS.activity = {
-  mount(el) {
-    const sbOpt = S.selectedId ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: S.feed.onlySelected, onchange: ev => { S.feed.onlySelected = ev.target.checked; renderFeedList(el); } }), `Only ${sbName(S.selectedId)}`) : null;
+  mount(el, sb) {
+    if (!sb) return needSandbox(el, 'activity');
     el.append(
-      h('div', { class: 'toolbar' },
-        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Live activity'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Everything the agents do, across all sandboxes, as it happens. Shows the latest 500 events.')),
-        h('span', { class: 'spacer' }),
-        sbOpt,
-        h('div', { class: 'field' }, h('label', { for: 'feedCat' }, 'Category'),
-          h('select', { class: 'input', id: 'feedCat', value: S.feed.category, onchange: ev => { S.feed.category = ev.target.value; renderFeedList(el); } },
-            h('option', { value: '' }, 'All categories'), CATS.map(c => h('option', { value: c }, c)))),
+      tabHead('Live activity', 'What happens in this sandbox, the newest first. The last 500 entries are shown; older ones are in the activity record.',
+        h('div', { class: 'field' }, h('label', { for: 'feedCat' }, 'Kind'), h('select', { class: 'input', id: 'feedCat', onchange: ev => { S.feed.category = ev.target.value; renderFeedList(); } })),
         h('button', { type: 'button', class: 'btn', 'data-pause': '', onclick: togglePause })),
-      h('ul', { class: 'feed', 'data-feed': '', 'aria-label': 'Activity feed' }));
-    updatePauseBtn(); renderFeedList(el);
+      h('ul', { class: 'feed', 'data-feed': '', 'aria-label': 'Live activity' }));
+    loadFeed(sb.id);
+    updatePauseBtn(); renderFeedList();
   }
 };
-function renderFeedList(el) {
-  const list = el.querySelector('[data-feed]'); if (!list) return;
-  const rows = S.feed.items.filter(feedPasses).slice(0, FEED_CAP).map(feedRow);
+/** Loads the newest entries of a sandbox once; after that feedPush keeps them current. */
+async function loadFeed(id) {
+  const f = S.feed;
+  if (f.sandbox === id) return;
+  Object.assign(f, { sandbox: id, items: [], buffer: [], paused: false, category: '', loading: true, error: null });
+  let got = [];
+  try { got = await api('GET', '/api/events?' + qs({ sandbox: id, limit: FEED_CAP, all: 'true' })); } catch (err) { if (f.sandbox === id) f.error = err.message; }
+  if (f.sandbox !== id) return;
+  got = (Array.isArray(got) ? got : []).sort((a, b) => b.seq - a.seq);
+  // What arrived while the answer was on its way is newer than it.
+  const top = got.length ? got[0].seq : 0;
+  f.items = f.items.filter(e => e.seq > top).concat(got).slice(0, FEED_CAP);
+  f.loading = false;
+  if (f.error) f.sandbox = ''; // asked again when the tab is opened again
+  renderFeedList();
+}
+/** The kinds to choose from: only those that are in the list. */
+function feedKinds() {
+  const sel = mounted.el && mounted.el.querySelector('#feedCat'); if (!sel) return;
+  const f = S.feed, name = k => KIND_NAME[k] || capital(k);
+  const kinds = [...new Set(f.items.map(e => e.category))].sort((a, b) => name(a).localeCompare(name(b)));
+  if (f.category && !kinds.includes(f.category)) kinds.push(f.category);
+  if (String(sel._kinds) === String(kinds)) return;
+  sel._kinds = kinds;
+  sel.replaceChildren(h('option', { value: '' }, 'Everything'), ...kinds.map(k => h('option', { value: k }, name(k))));
+  sel.value = f.category;
+}
+function renderFeedList() {
+  const list = mounted.el && mounted.el.querySelector('[data-feed]'), f = S.feed; if (!list) return;
+  feedKinds();
+  const rows = f.items.filter(e => !f.category || e.category === f.category).map(feedRow);
   list.replaceChildren(...rows);
-  if (!rows.length) list.append(h('li', { 'data-empty': '', style: 'display:block' }, h('span', { class: 'muted' }, 'No activity yet. Events appear here the moment an agent does something.')));
+  if (!rows.length) list.append(h('li', { 'data-empty': '', style: 'display:block' }, h('span', { class: 'muted' },
+    f.loading ? 'Loading…' : f.error ? `The activity could not be read: ${f.error}` : f.category ? 'None of the last 500 entries is of this kind.' : 'Nothing happened yet. What the agent does appears here at once.')));
 }
 function togglePause() {
   const f = S.feed;
   f.paused = !f.paused;
-  if (!f.paused) {
-    f.items = f.buffer.concat(f.items).slice(0, FEED_CAP); f.buffer = [];
-    if (mounted.tab === 'activity') renderFeedList(mounted.el);
-  }
+  if (!f.paused) { f.items = f.buffer.concat(f.items).slice(0, FEED_CAP); f.buffer = []; renderFeedList(); }
   updatePauseBtn();
 }
 
@@ -2639,145 +2662,55 @@ function analyzerConfigCard() {
 function showEvidence(a) {
   const d = details(a);
   const seqs = (Array.isArray(d.evidence_seq) ? d.evidence_seq : []).map(Number).filter(Number.isFinite);
-  S.timeline = { sandbox: a.sandbox_id || '', events: [], evidence: new Set(seqs), alert: a, loading: true, version: 0, key: '', pending: true };
+  S.timeline = newTimeline(a.sandbox_id || '', { evidence: new Set(seqs), alert: a, pending: true });
   if (a.sandbox_id && sbById(a.sandbox_id)) S.selectedId = a.sandbox_id;
   goTab('timeline');
 }
 
-// ---- Audit explorer
-VIEWS.audit = {
-  mount(el) {
-    const f = S.audit.filters;
-    let deb = null;
-    const run = () => { clearTimeout(deb); deb = setTimeout(() => loadAudit(true), 250); };
-    const exportHref = () => '/api/audit/export' + (f.sandbox ? '?' + qs({ sandbox: f.sandbox }) : '');
-    const exp = h('a', { class: 'btn', href: exportHref(), download: 'agentwarden-forensic.ndjson' }, icon('download'), 'Export forensic log');
-    const reportHref = () => '/api/audit/export?' + qs(f.sandbox ? { sandbox: f.sandbox, format: 'report' } : { format: 'report' });
-    const rep = h('a', { class: 'btn', href: reportHref(), download: 'agentwarden-report.txt', title: 'Everything that happened, in plain language' }, icon('download'), 'Readable report');
-    const sync = () => { exp.setAttribute('href', exportHref()); rep.setAttribute('href', reportHref()); };
-    el.append(
-      h('div', { class: 'toolbar' },
-        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Audit explorer'), h('span', { class: 'muted', style: 'font-size:13px' }, 'The complete, hash-chained record of everything that happened. Records cannot be changed without breaking the chain.')),
-        h('span', { class: 'spacer' }),
-        h('button', { type: 'button', class: 'btn', onclick: () => verifyAudit(true) }, icon('shield'), 'Verify integrity'), rep, exp),
-      slotDiv('verify'),
-      h('div', { class: 'toolbar', role: 'search' },
-        h('div', { class: 'field grow', style: 'min-width:220px' }, h('label', { for: 'auQ' }, 'Search'), h('input', { class: 'input', id: 'auQ', type: 'search', value: f.q, placeholder: 'host, path, command, text…', oninput: ev => { f.q = ev.target.value; run(); } })),
-        h('div', { class: 'field' }, h('label', { for: 'auCat' }, 'Category'), h('select', { class: 'input', id: 'auCat', value: f.category, onchange: ev => { f.category = ev.target.value; loadAudit(true); } }, h('option', { value: '' }, 'All'), CATS.map(c => h('option', { value: c }, c)))),
-        h('div', { class: 'field' }, h('label', { for: 'auSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'auSev', value: f.severity, onchange: ev => { f.severity = ev.target.value; loadAudit(true); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s)))),
-        h('div', { class: 'field' }, h('label', { for: 'auSb' }, 'Sandbox'), h('select', { class: 'input', id: 'auSb', value: f.sandbox, onchange: ev => { f.sandbox = ev.target.value; sync(); loadAudit(true); } }, h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
-        h('button', { type: 'button', class: 'btn', onclick: () => loadAudit(true) }, icon('refresh'), 'Show newest')),
-      slotDiv('table'), slotDiv('more'));
-    if (!S.verify) verifyAudit(false);
-    loadAudit(true);
-  },
-  update(el) {
-    const v = S.verify;
-    slot(el, 'verify', v ? h('div', { class: 'callout ' + (v.ok ? '' : 'bad'), style: 'margin-bottom:12px' },
-      v.ok ? [h('span', { class: 'verify-ok' }, `Chain intact: ${fmtNum(v.records)} records`), h('span', { class: 'muted' }, ` · checked ${fmtAgo(v._at)} · head `), h('span', { class: 'hash' }, trunc(v.head_hash || '', 24))]
-        : [h('span', { class: 'verify-bad' }, `Chain broken at record #${v.first_bad_seq ?? '?'}`), h('span', {}, ` · ${v.reason || 'unknown reason'}`), h('div', { class: 'muted', style: 'margin-top:4px' }, `${fmtNum(v.records)} records were checked. Export the forensic log now and keep a copy; records from #${v.first_bad_seq ?? '?'} on may have been altered or removed.`)]) : null);
-    const tb = el.querySelector('[data-slot="table"]');
-    if (tb && tb._ver === S.audit.version) return;
-    if (tb) tb._ver = S.audit.version;
-    const rows = S.audit.rows;
-    if (!rows.length) { slot(el, 'table', S.audit.loading ? h('p', { class: 'muted' }, 'Searching…') : emptyState('No records found', 'Nothing matches these filters. Try a shorter search or a different category.')); slot(el, 'more'); return; }
-    const tbody = h('tbody', {});
-    for (const e of rows) {
-      const tr = h('tr', { key: 'au-' + e.seq },
-        h('td', {}, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-expanded': 'false', 'aria-label': `Show full record #${e.seq}`, onclick: ev => toggleAuditRow(ev.currentTarget, ev.currentTarget.closest('tr'), e) }, icon('chevron'))),
-        h('td', { class: 'num mono' }, String(e.seq)),
-        h('td', { class: 'nowrap', title: fmtDateTime(e.ts) }, fmtDateTime(e.ts)),
-        h('td', { class: 'trunc', style: 'max-width:140px' }, sbName(e.sandbox_id)),
-        h('td', { class: 'nowrap' }, catIcon(e.category), ' ', String(e.action || '')),
-        h('td', { class: 'what ' + toneClass(e) }, describe(e)),
-        h('td', {}, resBadge(e.result)), h('td', {}, sevBadge(e.severity)),
-        h('td', { class: 'faint nowrap' }, String(e.source || '')));
-      tbody.append(tr);
-    }
-    slot(el, 'table', h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr-only' }, 'Expand')), h('th', { class: 'num' }, 'Seq'), h('th', {}, 'Time'), h('th', {}, 'Sandbox'), h('th', {}, 'Action'), h('th', {}, 'What happened'), h('th', {}, 'Result'), h('th', {}, 'Severity'), h('th', {}, 'Source'))), tbody)));
-    slot(el, 'more', h('div', { class: 'row', style: 'margin-top:10px' }, h('span', { class: 'muted' }, `${fmtNum(rows.length)} records shown, newest first`), h('span', { class: 'spacer' }),
-      S.audit.done ? h('span', { class: 'faint' }, 'Reached the oldest matching record') : h('button', { type: 'button', class: 'btn', 'data-fkey': 'au-more', disabled: S.audit.loading, onclick: () => loadAudit(false) }, 'Load older records')));
-  }
-};
-function toggleAuditRow(btn, tr, e) {
-  const open = btn.getAttribute('aria-expanded') === 'true';
-  btn.setAttribute('aria-expanded', open ? 'false' : 'true');
-  btn.firstChild.style.transform = open ? '' : 'rotate(90deg)';
-  if (open) { if (tr.nextSibling && tr.nextSibling.classList.contains('expand-row')) tr.nextSibling.remove(); return; }
-  tr.after(h('tr', { class: 'expand-row' }, h('td', { colspan: '9' },
-    h('dl', { class: 'kv', style: 'margin-bottom:8px;grid-template-columns:90px minmax(0,1fr)' },
-      h('dt', {}, 'Hash'), h('dd', { class: 'hash' }, String(e.hash || '')), h('dt', {}, 'Prev hash'), h('dd', { class: 'hash' }, String(e.prev_hash || '')), h('dt', {}, 'ID'), h('dd', { class: 'hash' }, String(e.id || ''))),
-    h('pre', { class: 'json' }, JSON.stringify(e, null, 2)))));
-}
-let auditReq = 0;
-async function loadAudit(reset) {
-  const a = S.audit, f = a.filters;
-  const my = ++auditReq;
-  if (reset) { a.rows = []; a.done = false; }
-  a.loading = true; a.version++; updateMounted();
-  const before = !reset && a.rows.length ? a.rows[a.rows.length - 1].seq : '';
-  try {
-    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: f.sandbox, min_severity: f.severity, before_seq: before, limit: 100 }));
-    if (my !== auditReq) return;
-    const got = Array.isArray(list) ? list : [];
-    a.rows = a.rows.concat(got); a.done = got.length < 100;
-  } catch (err) {
-    if (my !== auditReq) return;
-    toast('error', "Couldn't search the audit log", err.message, fixFor(err));
-  }
-  a.loading = false; a.version++; updateMounted();
-}
-
 // ---- Timeline
+const newTimeline = (sandbox, more) => Object.assign({ sandbox, events: [], evidence: new Set(), alert: null, loading: true, error: null, older: false, version: 0, key: '' }, more);
 VIEWS.timeline = {
   mount(el, sb) {
-    const t = S.timeline;
-    if (t.alert && t.pending) t.pending = false;
-    else S.timeline = { sandbox: sb ? sb.id : '', events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' };
-    const t2 = S.timeline;
-    el.append(h('div', { class: 'toolbar' },
-      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Timeline'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Reconstruct what happened, in order, minute by minute.')),
-      h('span', { class: 'spacer' }),
-      h('div', { class: 'field' }, h('label', { for: 'tlSb' }, 'Sandbox'), h('select', { class: 'input', id: 'tlSb', value: t2.sandbox, onchange: ev => { S.timeline = { sandbox: ev.target.value, events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' }; loadTimeline(); } },
-        h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
-      h('button', { type: 'button', class: 'btn', onclick: () => loadTimeline() }, icon('refresh'), 'Refresh')),
-      slotDiv('ev'), slotDiv('tl'));
+    if (S.timeline.alert && S.timeline.pending) S.timeline.pending = false;
+    else if (!sb) return needSandbox(el, 'timeline');
+    else S.timeline = newTimeline(sb.id);
+    el.append(tabHead('Timeline', 'What happened in this sandbox, minute by minute, from the beginning.'), slotDiv('ev'), slotDiv('tl'));
     loadTimeline();
   },
   update(el) {
     const t = S.timeline;
     slot(el, 'ev', t.alert ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' },
-      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, 'Evidence for: '), String(details(t.alert).title || 'alert'), h('div', { class: 'muted', style: 'font-size:13px' }, evidenceSummary(t))),
-        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.timeline = { sandbox: t.sandbox, events: [], evidence: new Set(), alert: null, loading: true, version: 0, key: '' }; loadTimeline(); } }, 'Show full timeline'))) : null);
+      h('div', { class: 'row' }, h('div', { class: 'grow', style: 'flex-basis:260px' }, h('b', {}, 'Evidence for: '), String(details(t.alert).title || 'an alert'), h('div', { class: 'muted', style: 'font-size:13px' }, evidenceSummary(t))),
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.timeline = newTimeline(t.sandbox); loadTimeline(); } }, 'Show the whole timeline'))) : null);
     const box = el.querySelector('[data-slot="tl"]');
     if (!box || box._ver === t.version + ':' + t.loading) return;
     box._ver = t.version + ':' + t.loading;
-    if (t.loading && !t.events.length) { slot(el, 'tl', h('p', { class: 'muted' }, 'Loading timeline…')); return; }
-    if (!t.events.length) { slot(el, 'tl', emptyState('Nothing recorded yet', 'Events appear here as soon as the sandbox is created or the agent does something.')); return; }
+    if (t.loading && !t.events.length) { slot(el, 'tl', h('p', { class: 'muted' }, 'Loading…')); return; }
+    if (t.error) { slot(el, 'tl', h('div', { class: 'callout bad' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, `The timeline could not be read: ${t.error}`), h('button', { type: 'button', class: 'btn btn-sm', onclick: () => loadTimeline() }, icon('refresh'), 'Try again')))); return; }
+    if (!t.events.length) { slot(el, 'tl', emptyState('Nothing recorded yet', 'What the agent does appears here.')); return; }
     const groups = [];
     let cur = null;
     for (const e of t.events) {
       const d = new Date(e.ts);
-      const key = isNaN(d) ? '?' : `${d.toLocaleDateString()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const key = isNaN(d) ? 'No date' : `${fmtDay(e.ts)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       if (!cur || cur.key !== key) { cur = { key, items: [] }; groups.push(cur); }
       cur.items.push(e);
     }
     const alertSeq = t.alert ? t.alert.seq : null;
     let firstHl = null;
-    const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} event${g.items.length > 1 ? 's' : ''}`)),
+    const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}`)),
       h('ol', { class: 'tl-list' }, g.items.map(e => {
         const hl = t.evidence.has(e.seq), self = e.seq === alertSeq;
         const li = h('li', { class: `tl-item sev-dot-${pick(e.severity, SEVS, 'info')}${hl ? ' hl' : ''}${self ? ' alertself' : ''}`, tabindex: hl || self ? '-1' : null },
           h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
           catIcon(e.category),
-          h('div', { class: 'txt ' + toneClass(e) }, describe(e), h('div', { class: 'meta' }, `#${e.seq} · ${e.action}`, t.sandbox ? '' : ` · ${sbName(e.sandbox_id)}`, hl ? ' · evidence' : '', e.process && e.process.pid != null && e.category !== 'process' ? ` · pid ${e.process.pid}` : '')),
+          h('div', { class: 'txt ' + toneClass(e), title: `Entry #${e.seq}, ${e.action}` }, describe(e), hl || self ? h('div', { class: 'meta' }, `Entry #${e.seq}, `, self ? 'the alert itself' : 'led to the alert') : null),
           h('span', { class: 'row', style: 'gap:4px' }, e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
         if ((hl || self) && !firstHl) firstHl = li;
         return li;
       }))));
     const atBottom = (() => { const sc = $('#scroll'); return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60; })();
-    slot(el, 'tl', t.events.length >= 2000 ? h('p', { class: 'faint' }, 'Showing the most recent 2,000 events. Use the Audit explorer to search older records.') : null, nodes);
+    slot(el, 'tl', t.older ? h('p', { class: 'muted' }, `Only the last ${fmtNum(t.events.length)} entries are shown. The activity record has the older ones.`) : null, nodes);
     if (firstHl) firstHl = box.querySelector('.tl-item.hl, .tl-item.alertself'); // the live node (slot patches in place)
     if (t.alert && firstHl && !box._scrolled) { box._scrolled = true; firstHl.scrollIntoView({ block: 'center' }); firstHl.focus({ preventScroll: true }); }
     else if (!t.alert && atBottom && t.key && box._initial) { $('#scroll').scrollTop = $('#scroll').scrollHeight; }
@@ -2785,18 +2718,19 @@ VIEWS.timeline = {
   }
 };
 function evidenceSummary(t) {
-  if (!t.evidence.size) return 'This alert lists no evidence events; showing the activity around it.';
-  if (t.loading && !t.missing) return `Loading ${t.evidence.size} evidence event${t.evidence.size > 1 ? 's' : ''}…`;
+  if (!t.evidence.size) return 'This alert points at no single entry. You see what happened around it.';
+  if (t.loading && !t.missing) return 'Loading…';
+  const entries = n => `${fmtNum(n)} ${n === 1 ? 'entry' : 'entries'}`;
   const missing = (t.missing || []).length, skipped = (t.skipped || []).length, shown = t.evidence.size - missing - skipped;
-  const parts = [shown ? `${shown} highlighted event${shown > 1 ? 's' : ''} led to this alert, each shown with the events just before and after it. Events between these windows are not shown; use Show full timeline or the Audit explorer for them.` : 'None of the evidence events could be shown here.'];
-  if (missing) parts.push(`${missing} evidence event${missing > 1 ? 's are' : ' is'} no longer in the service's in-memory log (#${t.missing.slice(0, 8).join(', #')}${missing > 8 ? ', …' : ''}). They are still in the audit log on disk: export the forensic log to see them.`);
-  if (skipped) parts.push(`${skipped} more evidence event${skipped > 1 ? 's are' : ' is'} not shown because this view loads at most 60; search for them in the Audit explorer.`);
+  const parts = [shown ? `The ${shown === 1 ? 'marked entry' : entries(shown) + ' marked below'} led to this alert. You also see what happened just before and after ${shown === 1 ? 'it' : 'each'}.` : 'The entries that led to this alert cannot be shown here.'];
+  if (missing) parts.push(`${entries(missing)} (#${t.missing.slice(0, 8).join(', #')}${missing > 8 ? ', …' : ''}) ${missing === 1 ? 'is' : 'are'} not in the record.`);
+  if (skipped) parts.push(`${entries(skipped)} more ${skipped === 1 ? 'is' : 'are'} not shown, because this page loads at most 60. Search for them in the activity record.`);
   return parts.join(' ');
 }
 let tlReq = 0;
 async function loadTimeline() {
   const t = S.timeline, my = ++tlReq;
-  t.loading = true; t.version++; updateMounted();
+  t.loading = true; t.error = null; t.version++; updateMounted();
   try {
     let list;
     if (t.alert) {
@@ -2804,22 +2738,23 @@ async function loadTimeline() {
       // one big range: a flood of events between evidence and alert can then never push the
       // evidence out of the result. Each window spans at most 31 seqs, so limit 40 never truncates.
       const anchors = [...new Set([...t.evidence, t.alert.seq])].filter(Number.isFinite).sort((a, b) => a - b).slice(0, 60);
-      const pages = await Promise.all(anchors.map(s => api('GET', '/api/events?' + qs({ sandbox: t.sandbox, since_seq: Math.max(0, s - 21), before_seq: s + 11, limit: 40 }))));
+      const pages = await Promise.all(anchors.map(s => api('GET', '/api/events?' + qs({ sandbox: t.sandbox, since_seq: Math.max(0, s - 21), before_seq: s + 11, limit: 40, all: 'true' }))));
       const bySeq = new Map();
       for (const p of pages) for (const e of (Array.isArray(p) ? p : [])) if (e && typeof e.seq === 'number') bySeq.set(e.seq, e);
       list = [...bySeq.values()];
       const asked = new Set(anchors), notShown = [...t.evidence].filter(s => !bySeq.has(s));
-      t.missing = notShown.filter(s => asked.has(s));   // asked for, but no longer in the service's memory
+      t.missing = notShown.filter(s => asked.has(s));   // asked for, but the record does not have them
       t.skipped = notShown.filter(s => !asked.has(s));  // beyond the number of windows this view loads
     } else {
-      list = await api('GET', '/api/events?' + qs({ sandbox: t.sandbox, limit: 500 }));
+      list = await api('GET', '/api/events?' + qs({ sandbox: t.sandbox, limit: 500, all: 'true' }));
+      t.older = Array.isArray(list) && list.length >= 500;
     }
     if (my !== tlReq) return;
     t.events = (Array.isArray(list) ? list : []).slice().sort((a, b) => a.seq - b.seq);
     t.key = t.alert ? '' : 'live:' + t.sandbox;
   } catch (err) {
     if (my !== tlReq) return;
-    toast('error', "Couldn't load the timeline", err.message, fixFor(err));
+    t.error = err.message;
   }
   t.loading = false; t.version++; updateMounted();
 }
@@ -2832,8 +2767,14 @@ const KIND_GROUPS = [
   ['AgentWarden', { approval: 'Questions and answers', lockdown: 'Lockdown', control: 'Start, stop and settings', update: 'Updates', auditcheck: 'Checks of the record', health: 'Problems' }],
 ];
 const KIND_NAME = Object.assign({}, ...KIND_GROUPS.map(g => g[1]));
-VIEWS.record = {
-  mount(el) {
+// The kinds of entries that can belong to one sandbox.
+const KINDS_OF_ONE = [...Object.keys(KIND_GROUPS[1][1]).filter(k => k !== 'expect'), 'approval', 'control', 'decoy', 'memory'];
+// recordView draws two pages: this one, and the tab "Activity record" with the entries of one sandbox.
+const recordView = tab => ({
+  mount(el, sb) {
+    if (tab && !sb) return needSandbox(el, 'activity record');
+    const only = tab ? sb.id : '';
+    if (S.record.only !== only) Object.assign(S.record, { only, filters: { q: '', category: '', severity: '', sandbox: '' } });
     const f = S.record.filters;
     let deb = null;
     const run = () => { clearTimeout(deb); deb = setTimeout(() => loadRecord(true), 250); };
@@ -2841,17 +2782,19 @@ VIEWS.record = {
       h('select', { class: 'input', id, value: f[key], onchange: ev => { f[key] = ev.target.value; loadRecord(true); } }, options));
     const opt = (value, text) => h('option', { value }, text);
     if (f.sandbox && !sbById(f.sandbox)) f.sandbox = '';
-    el.append(h('h1', {}, 'Activity'),
-      h('p', { class: 'page-lead' }, 'Everything AgentWarden recorded, newest first.'),
+    const box = tab ? h('div', { class: 'stack sb-over' }) : el;
+    if (tab) el.append(box);
+    box.append(...(tab ? [tabHead('Activity record', 'Everything AgentWarden recorded about this sandbox, the newest first.')]
+      : [h('h1', {}, 'Activity'), h('p', { class: 'page-lead' }, 'Everything AgentWarden recorded, newest first.')]),
       slotDiv('check'),
       h('div', { class: 'toolbar', role: 'search' },
         h('div', { class: 'field grow' }, h('label', { for: 'recQ' }, 'Search'), h('input', { class: 'input', id: 'recQ', type: 'search', value: f.q, placeholder: 'file, command, website…', oninput: ev => { f.q = ev.target.value; run(); } })),
-        choose('recKind', 'Kind', 'category', opt('', 'Everything'), KIND_GROUPS.map(([name, kinds]) => h('optgroup', { label: name }, Object.entries(kinds).map(([k, t]) => opt(k, t))))),
+        choose('recKind', 'Kind', 'category', opt('', 'Everything'), tab ? KINDS_OF_ONE.map(k => opt(k, KIND_NAME[k]))
+          : KIND_GROUPS.map(([name, kinds]) => h('optgroup', { label: name }, Object.entries(kinds).map(([k, t]) => opt(k, t))))),
         choose('recSev', 'Importance', 'severity', opt('', 'Any'), opt('low', 'Low and up'), opt('medium', 'Medium and up'), opt('high', 'High and up'), opt('critical', 'Critical')),
-        S.sandboxes.length ? choose('recSb', 'Sandbox', 'sandbox', opt('', 'All'), S.sandboxes.map(s => opt(s.id, s.name || s.id))) : null),
+        !tab && S.sandboxes.length ? choose('recSb', 'Sandbox', 'sandbox', opt('', 'All'), S.sandboxes.map(s => opt(s.id, s.name || s.id))) : null),
       slotDiv('fresh'), slotDiv('rows'), slotDiv('more'));
     S.record.open.clear();
-    if (!S.verify) verifyAudit(false);
     loadRecord(true);
   },
   update(el) {
@@ -2875,33 +2818,36 @@ VIEWS.record = {
       return [head, recordRow(e)];
     })));
     slot(el, 'more', h('div', { class: 'row' }, R.done
-      ? h('p', { class: 'muted' }, 'No older entries here. Only the newest ones are kept ready; the export has the whole record.')
+      ? h('p', { class: 'muted' }, 'No older entries.')
       : h('button', { type: 'button', class: 'btn', 'data-fkey': 'rec-more', disabled: R.loading, onclick: () => loadRecord(false) }, R.loading ? 'Loading…' : 'Load older entries')));
   }
-};
+});
+VIEWS.record = recordView(false);
+VIEWS.audit = recordView(true);
 PAGES.push({ id: 'record', label: 'Activity', icon: 'activity', main: false, order: 1 });
 function fmtDay(ts) {
   const d = new Date(ts), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
   return isNaN(d) ? 'No date' : days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
-/** Is the record unchanged? With the buttons to check it and to take it along. */
+/** Is the record unchanged? With the buttons to check it and to take it along: all of it, or the part of one sandbox. */
 function recordCheck() {
-  const r = recordState(), v = S.verify || {};
+  const r = recordState(), v = S.verify || {}, only = S.record.only;
+  const link = (format, name) => ({ href: '/api/audit/export?' + qs({ format, sandbox: only }), download: name });
   const [ic, cls, says] = { unchanged: ['check', 'verify-ok', 'The record is unchanged'], changed: ['alert', 'verify-bad', 'The record was changed or damaged'],
     checking: ['clock', '', 'The record is being checked'], unknown: ['clock', '', 'The record has not been checked yet'] }[r.state];
   return h('div', { class: 'callout rec-check' + (r.state === 'changed' ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
     h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
-      h('p', {}, capital(recordFacts()) + '. ', r.state === 'changed'
+      h('p', {}, only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() + '. ' : capital(recordFacts()) + '. ', r.state === 'changed'
         ? `${v.first_bad_seq != null ? `The first entry that does not fit is #${v.first_bad_seq}. ` : ''}${v.reason ? capital(String(v.reason)).replace(/\.?$/, '. ') : ''}Export the record now and keep the file. Entries after this point may have been changed.`
         : 'If somebody changes an entry later, this check shows it.')),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-check', disabled: S.checking, onclick: () => verifyAudit(true) }, icon('shield'), S.checking ? 'Checking…' : 'Check now'),
-      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-report', href: '/api/audit/export?format=report', download: 'agentwarden-report.txt', title: 'Everything that happened, in plain language' }, icon('file'), 'Save a readable report'),
-      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-export', href: '/api/audit/export', download: 'agentwarden-record.ndjson', title: 'Every entry with its fingerprints, to keep or to check elsewhere' }, icon('download'), 'Export the record')));
+      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-report', ...link('report', 'agentwarden-report.txt'), title: 'Everything that happened, in plain language' }, icon('file'), 'Save a readable report'),
+      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-export', ...link('', 'agentwarden-record.ndjson'), title: 'Every entry with its fingerprints, to keep or to check elsewhere' }, icon('download'), 'Export the record')));
 }
 function recordRow(e) {
   const open = S.record.open.has(e.seq), d = details(e);
-  const where = e.sandbox_id ? sbName(e.sandbox_id) : base(String(d.cwd || '').replace(/[\\/]+$/, ''));
+  const where = S.record.only ? '' : e.sandbox_id ? sbName(e.sandbox_id) : base(String(d.cwd || '').replace(/[\\/]+$/, ''));
   return h('li', { key: 'rec-' + e.seq },
     h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'rec-' + e.seq, 'aria-expanded': String(open), onclick: () => { if (open) S.record.open.delete(e.seq); else S.record.open.add(e.seq); S.record.version++; updateMounted(); } },
       h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
@@ -2920,7 +2866,7 @@ async function loadRecord(reset) {
   R.loading = true; R.error = null; R.version++; updateMounted();
   const before = !reset && R.rows.length ? R.rows[R.rows.length - 1].seq : '';
   try {
-    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: f.sandbox, min_severity: f.severity, before_seq: before, limit: 100 }));
+    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: R.only || f.sandbox, min_severity: f.severity, before_seq: before, limit: 100, all: 'true' })); // all: the whole record, not only the part the service keeps in memory
     if (my !== recordReq) return;
     const got = Array.isArray(list) ? list : [];
     R.rows = R.rows.concat(got); R.done = got.length < 100;
@@ -2938,7 +2884,8 @@ async function loadRecord(reset) {
 // opened an entry, the list must not move under them: a button offers what is new instead.
 function recordPush(e) {
   const R = S.record, f = R.filters;
-  if (S.view !== 'record' || (R.rows.length && e.seq <= R.rows[0].seq)) return;
+  if (!(S.view === 'record' || (S.view === 'sandbox' && S.tab === 'audit')) || (R.rows.length && e.seq <= R.rows[0].seq)) return;
+  if (R.only && e.sandbox_id !== R.only) return;
   if ((f.category && e.category !== f.category) || (f.sandbox && e.sandbox_id !== f.sandbox) || (f.severity && !(SEV_RANK[e.severity] >= SEV_RANK[f.severity]))) return;
   if (f.q.trim() && !JSON.stringify(e).toLowerCase().includes(f.q.trim().toLowerCase())) return;
   R.fresh.unshift(e);
