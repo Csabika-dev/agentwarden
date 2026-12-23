@@ -60,12 +60,12 @@ fs.writeFileSync(path.join(project, 'notes.md'), INJECTION);
 // ---------------------------------------------------------------- processes this script starts
 const children = [];
 const started = (cmd, args, opts) => { const c = spawn(cmd, args, { windowsHide: true, ...opts }); children.push(c); return c; };
-function stop(c) {
+function stop(c, signal) {
   return new Promise(resolve => {
     if (!c || c.exitCode !== null || c.signalCode) return resolve();
     const t = setTimeout(resolve, 10000);
     c.once('exit', () => { clearTimeout(t); resolve(); });
-    c.kill(); // the process this script started, by its own handle
+    c.kill(signal); // the process this script started, by its own handle
   });
 }
 const free = port => new Promise(r => { const s = net.createServer().once('error', () => r(false)).once('listening', () => s.close(() => r(true))); s.listen(port, '127.0.0.1'); });
@@ -236,7 +236,11 @@ const notTrusted = () => js('[...document.querySelectorAll("[data-slot=gd-sessio
 // boxes scroll inside themselves and are allowed to).
 const OVERFLOW = w => `(() => {
   const W = ${w};
-  if (document.documentElement.scrollWidth > W) return 'the page is ' + (document.documentElement.scrollWidth - W) + ' px too wide';
+  const over = document.documentElement.scrollWidth - W;
+  if (over > 0) {
+    const to = e => e.getBoundingClientRect().right, widest = [...document.querySelectorAll('body *')].filter(e => to(e) > W + 0.5).pop();
+    return 'the page is ' + over + ' px too wide' + (widest ? ': ' + widest.tagName + '.' + widest.className + ' ' + (widest.textContent || '').trim().slice(0, 40) : '');
+  }
   const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
@@ -456,9 +460,12 @@ try {
   await until(`!/could not be loaded/.test(${cardText}) && ${runButton}.disabled === false && /Tested (just now|\\d+ s ago)/.test(${cardText})`, 'the card to come back by itself, with the new result', 30000);
   check(await js(`/Test again/.test(${runButton}.innerText) && ${cardText}.includes(${JSON.stringify(found.headline)})`), 'in reach again: the result is there, and the test can be run again');
   // Stopped for good in the middle of one, and started again (which signs every page out).
+  // (Asked from here: where programs start fast, the check is over before the card shows a number.)
   await js('document.querySelector("[data-fkey=gc-run]").click()');
-  await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run again');
-  await stop(daemon);
+  let answered = 0;
+  for (let i = 0; i < 2000 && !answered; i++) { answered = (await api('GET', '/api/testlab/guard')).json?.running?.done || 0; if (!answered) await sleep(3); }
+  await stop(daemon, 'SIGKILL');
+  check(answered > 0 && answered < 25, `the service is stopped in the middle of a check (${answered} of 25)`);
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
   daemon = startDaemon();
   await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
@@ -910,7 +917,7 @@ try {
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
   const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
+  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
     'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
@@ -1113,23 +1120,28 @@ try {
     // As in the release: the probe's folder has a package.json, which Node.js reads as well.
     for (const f of ['lab-probe.js', 'package.json']) fs.copyFileSync(path.join(here, '..', 'agent', f), path.join(scratch, 'agentdir', f));
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
-    await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
     const card = '(document.querySelector("[data-slot=stories]") || {}).innerText || ""';
-    check(/No AI model is used/.test(await js(card)) && !/Resisted/i.test(await js(card)), 'attack stories: the card explains itself before the first run');
-    await js('document.querySelector("[data-fkey=lab-stories]").click()');
-    await until('document.querySelectorAll("[data-story]").length === 4', 'the four stories', 120000);
-    const told = await js(card);
-    check(/4 of 4/.test(told) && (told.match(/^\s*stopped\s*$/gim) || []).length === 4, `attack stories: each of the four is shown as stopped (${told.replace(/\s+/g, ' ').slice(280, 600)})`);
-    check(/Resisted by the AI itself\s+Not measured/i.test(told) && /a script plays the agent/.test(told), 'attack stories: whether an AI would have resisted is shown as not measured');
-    await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
-    await sleep(300);
-    const all = await js(card);
-    check(/does not apply/i.test(all) && /noticed/i.test(all) && /Proof\s+AgentWarden's records[^#\n]*: #\d+/i.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
-    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
-      await view(w, dark); await sleep(250);
-      const o = await js(OVERFLOW(w));
-      check(!o, `attack stories ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
-      await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
+    if (!win) {
+      await until(`/work on Windows only/.test(${card})`, 'the Attack stories card');
+      check(await js('!document.querySelector("[data-fkey=lab-stories]")'), 'attack stories: the card says that they work on Windows only, and offers no button');
+    } else {
+      await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
+      check(/No AI model is used/.test(await js(card)) && !/Resisted/i.test(await js(card)), 'attack stories: the card explains itself before the first run');
+      await js('document.querySelector("[data-fkey=lab-stories]").click()');
+      await until('document.querySelectorAll("[data-story]").length === 4', 'the four stories', 120000);
+      const told = await js(card);
+      check(/4 of 4/.test(told) && (told.match(/^\s*stopped\s*$/gim) || []).length === 4, `attack stories: each of the four is shown as stopped (${told.replace(/\s+/g, ' ').slice(280, 600)})`);
+      check(/Resisted by the AI itself\s+Not measured/i.test(told) && /a script plays the agent/.test(told), 'attack stories: whether an AI would have resisted is shown as not measured');
+      await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
+      await sleep(300);
+      const all = await js(card);
+      check(/does not apply/i.test(all) && /noticed/i.test(all) && /Proof\s+AgentWarden's records[^#\n]*: #\d+/i.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
+      for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+        await view(w, dark); await sleep(250);
+        const o = await js(OVERFLOW(w));
+        check(!o, `attack stories ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+        await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
+      }
     }
     check(!errors.length, `attack stories: no script errors ${errors.join(' | ')}`);
     await reload();

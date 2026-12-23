@@ -617,19 +617,23 @@ async function waiting() {
   await api('PUT', '/api/guard/config', { profile: 'developer' });
   const run = (name, prompt) => claude([{ tool: 'Write', input: { file_path: path.join(home, name), content: 'late\n' } }], prompt, ['--permission-mode', 'bypassPermissions'], project, '', dir);
 
-  // a. The check as AgentWarden 0.2.1 wrote it. Claude Code goes on by itself after 30 seconds.
-  const old = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: GUARD, args: ['hook', 'claude-code', event], timeout }] }];
-  fs.writeFileSync(file, JSON.stringify({ hooks: {
-    PreToolUse: old('PreToolUse', 30, '*'), PostToolUse: old('PostToolUse', 30, '*'), PostToolUseFailure: old('PostToolUseFailure', 30, '*'),
-    UserPromptSubmit: old('UserPromptSubmit', 10), SessionStart: old('SessionStart', 10), SessionEnd: old('SessionEnd', 5),
-  } }, null, 2));
-  let t = await tool();
-  check(t && t.status === 'protected' && t.level === 'full' && t.next_step === null && /waits 20 seconds .* it waits 2 minutes\.$/.test(t.update || ''), 'the older check counts as protected, and an update is offered', t);
-  const seen = cardShown();
-  const r = await run('unanswered.txt', 'Write a note nobody allows.');
-  const card = await seen;
-  check(card && card.expires_in_s <= 20, 'the question stands for 20 seconds at most', card);
-  check(!fs.existsSync(path.join(home, 'unanswered.txt')) && told(r, 1).includes('did not answer in time'), 'nobody answered: refused before Claude Code goes on by itself', told(r, 1));
+  // a. The check as AgentWarden 0.2.1 wrote it, which had Guard mode on Windows only. Claude Code
+  //    goes on by itself after 30 seconds.
+  let t;
+  if (win) {
+    const old = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: GUARD, args: ['hook', 'claude-code', event], timeout }] }];
+    fs.writeFileSync(file, JSON.stringify({ hooks: {
+      PreToolUse: old('PreToolUse', 30, '*'), PostToolUse: old('PostToolUse', 30, '*'), PostToolUseFailure: old('PostToolUseFailure', 30, '*'),
+      UserPromptSubmit: old('UserPromptSubmit', 10), SessionStart: old('SessionStart', 10), SessionEnd: old('SessionEnd', 5),
+    } }, null, 2));
+    t = await tool();
+    check(t && t.status === 'protected' && t.level === 'full' && t.next_step === null && /waits 20 seconds .* it waits 2 minutes\.$/.test(t.update || ''), 'the older check counts as protected, and an update is offered', t);
+    const seen = cardShown();
+    const r = await run('unanswered.txt', 'Write a note nobody allows.');
+    const card = await seen;
+    check(card && card.expires_in_s <= 20, 'the question stands for 20 seconds at most', card);
+    check(!fs.existsSync(path.join(home, 'unanswered.txt')) && told(r, 1).includes('did not answer in time'), 'nobody answered: refused before Claude Code goes on by itself', told(r, 1));
+  }
 
   // b. "Update the check".
   const p = await api('POST', '/api/integrations/claude-code/protect', { skill: false });

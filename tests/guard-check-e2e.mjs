@@ -64,8 +64,9 @@ const start = () => spawn(WARDEND, ['--data', data, '--port', String(PORT), '--n
 });
 let daemon = start();
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
-// The process this script started, by its own handle.
-const stop = async () => { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(); await Promise.race([gone, sleep(10000)]); };
+// The process this script started, by its own handle. With SIGKILL it has no time to clean up, which
+// is what every stop does on Windows.
+const stop = async signal => { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(signal); await Promise.race([gone, sleep(10000)]); };
 
 let token = '', guardToken = '';
 async function api(method, url, body, tok = token) {
@@ -305,7 +306,7 @@ try {
   await api('POST', '/api/testlab/guard', {});
   for (let i = 0; i < 200 && !((await state()).running || {}).done; i++) await sleep(30);
   const mine = leftovers().filter(x => !old.includes(x));
-  await stop();
+  await stop('SIGKILL');
   check(mine.length === 1 && leftovers().includes(mine[0]), 'the daemon is stopped in the middle of a check: its folder is left', mine);
   daemon = start();
   await up();

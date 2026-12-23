@@ -92,6 +92,7 @@ done
 script(join(root, 'program.sh'), `#!/bin/sh
 case $0 in */wardend) ;; *) exit 0 ;; esac
 if [ "$1" = --version ]; then
+  [ -z "$AW_T_KILLED" ] || kill -9 $$
   [ -z "$AW_T_SAYS" ] || { echo "$AW_T_SAYS" >&2; exit 1; }
   echo "wardend 0.2.0"; exit 0
 fi
@@ -446,6 +447,8 @@ try {
     r = setup(P, { ...noCargo, AW_T_OS: os, AW_T_SAYS: says }, down);
     check(r.code === 1 && /do not run here\. Nothing was changed/.test(r.out) && answer.test(r.out), `programs that do not run here: "${says.slice(0, 60)}"`, r.out);
   }
+  r = setup(P, { ...noCargo, AW_T_OS: 'Darwin', AW_T_KILLED: '1' }, down);
+  check(r.code === 1 && /macOS did not let the programs of this download start\. Nothing was changed\./.test(r.out) && /with curl, as shown here: https:/.test(r.out) && !/xattr|quarantine/.test(r.out), 'programs that macOS ends at once: the reason and the way on, and nobody is told to take the mark off', r.out);
   rmSync(join(down, 'bin', 'warden-bridge')); rmSync(join(down, 'skills'), { recursive: true });
   r = setup(P, noCargo, down);
   check(r.code === 1 && /not complete: bin\/warden-bridge skills missing\. Unpack it again/.test(r.out), 'a download with something missing is refused, and all of it is named', r.out);
