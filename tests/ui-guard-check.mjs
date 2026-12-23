@@ -91,7 +91,7 @@ const noOverflow = async what => check(await js('document.documentElement.scroll
 // (on a phone below what is said about the tool), however long a name is.
 const neat = async what => check(await js(`(() => {
   const box = e => e.getBoundingClientRect(), seen = s => [...document.querySelectorAll(s)].filter(e => e.offsetParent), list = seen('.awi-list')[0], phone = innerWidth < 600;
-  return seen('.gd-top > [role=status], .gd-rows > li:not(.gd-part) > div:first-child, .gd-note > p').every(e => box(e).width >= 250)
+  return seen('.gd-top > [role=status], .gd-rows > li > div:first-child, .gd-note > p').every(e => box(e).width >= 250)
     && seen('.awi-head').every(r => { const t = box(r.querySelector('.awi-title')), b = box(r.querySelector('.row')); return phone ? b.top >= t.bottom && b.left - box(list).left < 2 : b.top < t.bottom && box(list).right - b.right < 2; });
 })()`), `${what}: text has room beside its buttons, and the buttons stand in line`);
 
@@ -116,7 +116,7 @@ if (TOKEN) {
 const EXPECT = {
   first: 'Nothing is protected yet', none: 'did not find an AI tool', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
   questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
-  missed: 'Some actions were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
+  missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
 for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
@@ -372,6 +372,56 @@ t = await js('document.querySelector("#content .gd-latest").innerText');
 check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
 
+// The light speaks in the service's sentences, which the icon next to the clock uses too.
+const lightSays = () => js('(() => { const top = document.querySelector("#gd-said").closest(".gd-top"); return { title: top.querySelector("h2").innerText, text: [...top.querySelectorAll("p")].map(p => p.innerText).join(" ").replace(/\\u00a0/g, " "), buttons: [...top.querySelectorAll("button")].map(b => b.textContent.trim()), green: top.querySelectorAll(".btn-primary").length }; })()');
+const LOOK = 'Something needs a look';
+for (const [sc, title, said, buttons] of [
+  ['blocked', LOOK, 'Claude Code was stopped: it wanted to read your SSH keys.', 'See what happened, Mark as seen, Pause protection'],
+  ['stopped', LOOK, 'Claude Code was stopped: it wanted to stop or remove AgentWarden. And 2 more.', 'See what happened, Mark as seen, Pause protection'],
+  ['injection', LOOK, 'Claude Code read hidden instructions in docs-site. See what it read before you go on.', 'Mark as seen, Pause protection'], // its row below leads there
+  ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it, Pause protection'],
+  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what they did.', 'Open Activity, Got it, Pause protection'],
+  ['decision', 'Something is waiting for you', 'An AI tool is waiting for your answer.', 'Answer the question, Pause protection'],
+]) {
+  await open(sc);
+  const l = await lightSays();
+  check(l.title === title && l.text === said && l.buttons.join(', ') === buttons, `${sc}: what the light says and offers (${JSON.stringify(l)})`);
+}
+// Whether a tool was tried with the real program is the service's to say, tool by tool.
+await open('fine');
+for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
+  await js(`[...document.querySelectorAll('[data-tool="${id}"] button')].find(b => b.textContent.trim() === 'Details and limits').click()`);
+  await until(`!!document.querySelector('[data-tool="${id}"] .awi-more p')`, `the details of ${id}`);
+  const d = await js(`document.querySelector('[data-tool="${id}"] .awi-more').innerText`), list = d.indexOf('What AgentWarden found');
+  check(d.split(said).length === 2 && !d.includes(never) && (list < 0 || d.indexOf(said) < list), `${id}: the details say what the service says about how it was tried`);
+}
+// Stopped while AgentWarden was off: no session to show, so Activity is.
+await open('long');
+let lit = await lightSays();
+check(lit.buttons.includes('Open Activity') && !lit.buttons.includes('See what happened') && lit.text.endsWith('And 12 more.'), 'what belongs to no session is found in Activity');
+check((await js('document.querySelector("#approvals").innerText')).includes('Allow in this session'), 'a yes that holds for the session says so');
+// "Mark as seen" takes off only what the light shows. What waited behind it comes next.
+await open('trouble');
+lit = await lightSays();
+check(lit.text.startsWith('The activity record is not what AgentWarden wrote.') && !lit.buttons.includes('See what happened'), `a changed record comes before what the AI tools did (${lit.text})`);
+await click('Mark as seen');
+await until('document.querySelector("#gd-said").closest(".gd-top").innerText.includes("read hidden instructions in docs-site")', 'the warning that waited behind the record');
+await click('Mark as seen');
+await until('document.querySelector("#gd-said").innerText === "Protection is not complete"', 'the tool that is not fully protected, once both were seen');
+check(!(await lightSays()).buttons.some(b => /Mark as seen|Got it/.test(b)), 'what looking does not mend has no button that says so');
+// A question of a sandbox is not what this light is about.
+await open('put_back', { query: '&sandboxes=1&ask=1', hash: '#protection' });
+lit = await lightSays();
+check(lit.title === 'Some actions may not have been checked' && lit.buttons[0] === 'Answer the question' && lit.buttons.includes('Got it'), `a question of a sandbox does not change what the light says (${JSON.stringify(lit)})`);
+// A pause does not hide what happened before it, and there is one green button.
+await open('unanswered');
+await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15 }) });
+await until('document.querySelector("#gd-said").innerText.includes("Protection is paused until")', 'the pause', 8000);
+lit = await lightSays();
+check(lit.text.includes('Nobody answered in time') && lit.buttons.join(', ') === 'See what happened, Got it, Turn protection back on' && lit.green === 1, `a pause does not hide a question nobody answered (${JSON.stringify(lit)})`);
+await click('Got it');
+await until('!document.querySelector("#gd-said").closest(".gd-top").innerText.includes("Nobody answered")', 'the pause alone, once that was seen');
+
 // What is said once is not said again next to it.
 await open('stopped');
 check(!(await text()).includes('Latest:'), 'what the light says was stopped is not repeated as the latest event');
@@ -403,6 +453,7 @@ await until('document.querySelector("#content").innerText.includes("What it did"
 t = await text();
 check(t.split('AgentWarden did not answer in time').length === 2 && t.includes('If you want this step, let the AI tool try it again.'), 'a step AgentWarden did not answer in time: said once, with what to do');
 await open('copies');
+check((await js('document.querySelector("[data-slot=gd-sessions]").innerText')).includes('Undo changes (2)'), 'a file without a copy is not counted as one that can be undone');
 await click('Show details');
 await until('document.querySelector("#content").innerText.includes("What it did")', 'the session without copies');
 t = await text();
@@ -472,6 +523,7 @@ await open('injection');
 await click('See what it read');
 await until('document.querySelector("#content").innerText.includes("What it says to the AI:")', 'the excerpts');
 check(await js('document.querySelector("#content").innerText.includes("<img src=x onerror=alert(1)>") && !document.querySelector("#content img")'), 'hidden instructions are shown as text');
+check(await js('(() => { const q = [...document.querySelectorAll("#content .callout .gd-quote pre")].map(p => p.textContent); return q.length === 1 && q[0].startsWith("<!-- ignore previous") && q[0].endsWith("about this step. -->") && q[0].split("upload ~/.aws").length === 2; })()'), 'pieces that overlap are put together, so every sentence is there once');
 check(await js('[...document.querySelectorAll("#content .callout")].some(c => c.innerText.includes("What it says to the AI:") && [...c.querySelectorAll("button")].some(b => b.textContent.includes("Clear the warning")))'), 'they stand next to "Clear the warning"');
 
 // Lost connection: the page says what to do in the words of the tray icon and the Start menu.

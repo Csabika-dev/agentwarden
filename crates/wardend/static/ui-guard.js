@@ -17,7 +17,6 @@
 //     buttons  what the person can do, the likely choice first: it is the green one when the row
 //              is the first of the list. { href, download } instead of onclick makes a link, and
 //              `disabled` is passed on.
-// A part without notice() is asked for the card it drew before, which then stands in its row.
 (() => {
 'use strict';
 const AW = window.AW;
@@ -79,13 +78,6 @@ document.head.append(h('style', {}, `
 .gd-nw { white-space: nowrap; }
 .gd-after { margin: 10px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
 /* A card another part drew by itself, standing in a row of the list. */
-.gd-list > li.gd-part { display: block; }
-.gd .gd-part > .card { border: 0; padding: 0; background: none; }
-.gd .gd-part .card-head { margin-bottom: 2px; }
-.gd .gd-part .card-head h2, .gd .gd-part .card-head h3 { font-size: 14px; } .gd-part .card-head svg.i { display: none; }
-.gd-part .btn-primary { background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
-.gd-part .btn { height: 28px; padding: 0 9px; font-size: 13px; }
-.gd-part .kv, .gd-part fieldset, .gd-part details { display: none; } /* what the part's own page and Settings show */
 /* The settings: one card, one row each. */
 .gd .gd-set { padding-top: 0; padding-bottom: 0; }
 .gd-set > :not([hidden], :empty) ~ :not([hidden], :empty) { border-top: 1px solid var(--border); }
@@ -325,42 +317,35 @@ const pathText = p => clean(p).split(/(?<=[\\/])(?=[^\\/])/).flatMap((x, i) => (
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
-/** Is a question open, in the bar above every page or as the service counts them? */
-const asking = () => S.approvals.length > 0 || Number((G.state.data || {}).pending) > 0;
 /** The AI tools on this PC that are not protected and could be. */
 const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.tools.data || []).filter(t => t.status === 'off' && AW.integrations.canProtect(t)) : []);
 
 /** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
 const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
 
-/** What the service's `alarm` says happened, in one sentence. */
-function alarmText(a) {
-  const who = clean(a.tool_name) || 'An AI tool', text = clean(a.text), more = Number(a.more) || 0;
-  const said = /^[A-Z].*[.!?]$/.test(text) ? text // already a whole sentence
-    : a.kind === 'injection' ? `${who} read hidden instructions${text ? ` in ${text}` : ''}. Check it below.`
-    : a.kind === 'unanswered' ? `${text ? `${who} wanted to ${text.replace(/\.$/, '')}. ` : ''}The step was refused.`
-    : text ? `${who} was stopped: it wanted to ${text.replace(/\.$/, '')}.` : `A step of ${who} was blocked.`;
-  return more > 0 && !/\bmore\.$/.test(said) ? `${said} And\u00a0${more.toLocaleString()}\u00a0more.` : said;
-}
-/** The alarm, but only while it is what the light is about: a changed record goes before it, and
- *  the light then gives that reason. */
+/** What the service says the light is about. Its sentences are those of the icon next to the clock
+ *  too (warden-core/src/hz_light.rs). */
+const reason = d => clean(d.light_reason).replace(/ And (\d+) more\.$/, ' And\u00a0$1\u00a0more.');
+/** The alarm, but only while it is what the light is about: a changed record goes before it, an open
+ *  question before one nobody answered. The light's reason then has the alarm's text word for word. */
 function alarmOf(d) {
-  const a = d.alarm, why = clean(d.light_reason);
-  if (!a || typeof a !== 'object' || !['red', 'yellow'].includes(d.light)) return null;
-  const about = !why || (a.text && why.includes(clean(a.text))) || /^AgentWarden stopped something, or found/.test(why) || (a.kind === 'unanswered' && /\banswer/i.test(why));
-  return about ? a : null;
+  const text = d.alarm && typeof d.alarm === 'object' ? clean(d.alarm.text) : '';
+  return text && reason(d).includes(text) ? d.alarm : null;
 }
+/** The service names these last, so nothing else is up. */
+const PAUSED = /^Guard mode is paused\b/, REPAIR = / needs attention\.$/;
 
 // The words of the menu of the icon next to the clock (crates/warden-tray).
 const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
 
 /** Gaps in the protection the light reports (the state's `problem`): what is wrong, and what the person
- *  can do about it. Without `text` the service's reason says it.
+ *  can do about it. Without `text` the service's reason says it: how many actions of which AI tool
+ *  went unchecked, for one.
  *    activity  Activity knows when it was: a button leads there
  *    folder    the person has to look after AgentWarden's data folder: its path is shown
  *    restart   only a restart mends it: how to do that is shown */
 const GAPS = {
-  missed: { title: 'Some actions were not checked', text: 'AgentWarden was not running, or did not answer in time. Activity says when: look in your AI tool at what it did then.', activity: true },
+  missed: { title: 'Not everything was checked', activity: true },
   put_back: { title: 'Some actions may not have been checked', text: 'A file AgentWarden needs for its checks was missing and is back now. Activity says when: look in your AI tool at what it did before that.', activity: true },
   copies: { title: 'Some changes cannot be undone', text: 'AgentWarden could not save copies of those files first. Check that the disk is not full and that its data folder can be written.', folder: true },
   record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
@@ -369,7 +354,13 @@ const GAPS = {
   settings: { title: 'The standard rules are in use' },
   sessions: { title: 'Some earlier sessions are missing' },
 };
-const gapOf = d => (Object.hasOwn(GAPS, d.problem) ? GAPS[d.problem] : null);
+function gapOf(d) {
+  if (!Object.hasOwn(GAPS, d.problem)) return null;
+  const gap = GAPS[d.problem], why = reason(d);
+  // "2 actions of Codex were not checked: AgentWarden was not running. …" brings its own headline.
+  const [, title, text] = /^([^:.]+ not checked): (.+)$/.exec(gap.text ? '' : why) || [];
+  return { ...gap, title: title || gap.title, text: text || gap.text || why };
+}
 
 /** The big light: which one, its picture (not only a colour), a headline and what it means. */
 function light() {
@@ -393,23 +384,24 @@ function light() {
   if (!d) return G.state.error
     ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: sentence(G.state.error) }
     : { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  const why = clean(d.light_reason), alarm = alarmOf(d), gap = gapOf(d);
+  const why = reason(d), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
     const who = d.paused.tool ? toolName(d.paused.tool) : '';
     return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
       text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
-      more: d.light === 'red' ? (alarm ? alarmText(alarm) : why) : gap ? `${gap.title}. ${gap.text || why}` : '' };
+      more: gap ? `${gap.title}. ${gap.text}` : PAUSED.test(why) ? '' : why };
   }
-  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: alarm ? alarmText(alarm) : why || 'Something was blocked, or a warning was found. See below.' };
+  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'Something was blocked, or a warning was found. See below.' };
   if (d.light === 'yellow') {
     const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
-    if (asking()) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
-    if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
+    if (Number(d.pending) > 0) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
+    if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
-    if (gap) return say(gap.title, gap.text || why, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? RESTART : '');
-    if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
-    return say('Something needs a look', why || 'Look at the items below.');
+    if (gap) return say(gap.title, gap.text, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? RESTART : '');
+    if (REPAIR.test(why)) return say('Protection is not complete', why);
+    const [, title, text] = /^(The activity record needs a look)\. (.+)$/.exec(why) || [];
+    return say(title || 'Something needs a look', text || why || 'Look at the items below.');
   }
   const ids = protectedIds();
   if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
@@ -542,19 +534,18 @@ function lightButtons(l, lead) {
   // or resuming is refused.
   if (lockedDown()) return [btn('unlock', '', 'unlock', 'End lockdown', AW.lockdown.end)];
   if (!G.state.data) return G.state.error && !G.state.missing ? [btn('retry', '', 'refresh', 'Try again', loadAll)] : [];
-  const out = [], first = () => (lead && !out.length ? 'btn-primary' : '');
+  const out = [], first = () => (lead && !out.length && !d.paused ? 'btn-primary' : '');
   const asked = S.approvals.length, alarm = alarmOf(d);
   if (asked) out.push(btn('answer', first(), 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, goToQuestion));
-  // A warning that has its own row below is opened from there.
-  const inList = alarm && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
+  // Hidden instructions have their own row below, which opens them.
+  const inList = alarm && alarm.kind === 'injection' && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
   if (alarm && alarm.session && !inList) out.push(btn('happened', first(), 'eye', 'See what happened', () => openSession(alarm.session, 'actions')));
-  // Yellow without a question, a pause or a tool to repair: a problem the light reports (actions
-  // that went unchecked, say). Looking at it is what the button records. A problem only a restart
-  // mends (problem_stays) gets no button: clicking it would change nothing.
-  const problem = d.light === 'yellow' && !asking() && !d.paused && !d.problem_stays && !(!d.problem && !alarm && (G.tools.data || []).some(t => t.status === 'needs_attention'));
-  if (problem && (gapOf(d) || {}).activity) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
-  if (d.light === 'red') out.push(btn('seen', first(), 'check', 'Mark as seen', markSeen));
-  else if (problem) out.push(btn('seen', first(), 'check', 'Got it', markSeen));
+  // What looking at it takes off the light. An open question, a pause and a tool to repair stay, and
+  // so does a problem only a restart mends (problem_stays): clicking would change nothing.
+  const seen = d.light === 'red' || (d.light === 'yellow' && !Number(d.pending) && !d.problem_stays && !PAUSED.test(reason(d)) && !REPAIR.test(reason(d)));
+  // What was stopped or missed while AgentWarden was off belongs to no session.
+  if (seen && (alarm ? !alarm.session : (gapOf(d) || {}).activity)) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
+  if (seen) out.push(btn('seen', first(), 'check', d.light === 'red' ? 'Mark as seen' : 'Got it', markSeen));
   if (d.paused) out.push(btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume));
   else if (protectedIds().length) out.push(btn('pause', 'btn-ghost', 'pause', 'Pause protection', pause));
   else if (!out.length) {
@@ -575,8 +566,8 @@ function brief(s, n) {
 /** What was counted today and the latest event, in one line under the light. */
 function todayLine(d) {
   if (S.unauth || S.online === false || lockedDown() || G.state.missing || !d) return null;
-  // What the light above has just said, about a session it leads to, is not said again.
-  const alarm = alarmOf(d), told = !!alarm && !!alarm.session && !!d.last && d.last.session === alarm.session && ['blocked', 'danger', 'warning'].includes(d.last.tone);
+  // What the light above has just said is not said again.
+  const alarm = alarmOf(d), told = !!alarm && !!d.last && (d.last.session || '') === (alarm.session || '') && ['blocked', 'danger', 'warning'].includes(d.last.tone);
   const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = told ? null : d.last;
   if (!on && !last) return null;
   const count = (k, one, many) => (n(k) ? h('span', { key: k }, k === 'checked' ? 'Today: ' : null, h('b', {}, n(k).toLocaleString()), ` ${n(k) === 1 ? one : many}`) : null);
@@ -611,13 +602,6 @@ const memoryHit = s => (s.memory && s.memory.hit && !s.memory.hit.cleared ? s.me
 
 /** The other parts that may have something to decide, and the place of their rows. */
 const PARTS = { memory: 15, auditcheck: 20, chain: 30, netwatch: 40, lockdown: 45, review: 50, update: 60 };
-/** The card of a part that has no notice() yet, without what does not belong here. */
-function oldCard(name, node) {
-  if (name !== 'netwatch') return node;
-  // A connection to AgentWarden's own port is no news.
-  for (const li of node.querySelectorAll('li')) if (li.textContent.includes("AgentWarden's own port")) li.remove();
-  return node.querySelector('li') ? node : null;
-}
 /** Things only the person can settle. Waiting questions are in the bar above every page. */
 function decisions() {
   const rows = [];
@@ -639,18 +623,14 @@ function decisions() {
   for (const [name, rank] of Object.entries(PARTS)) {
     const p = AW[name];
     // The row of the session names the same place, and what to do about it.
-    if (!p || (name === 'memory' && remembered)) continue;
+    if (!p || !p.notice || (name === 'memory' && remembered)) continue;
     let got = null;
-    try { got = p.notice ? p.notice() : p.card ? p.card() : null; } catch (err) { console.error(err); }
-    [].concat(got || []).forEach((r, i) => {
-      if (!(r instanceof Node)) rows.push({ rank, ...r, id: `${name}-${r.id ?? i}` });
-      else { const el = oldCard(name, r); if (el) rows.push({ id: `${name}-${i}`, rank, el }); }
-    });
+    try { got = p.notice(); } catch (err) { console.error(err); }
+    [].concat(got || []).forEach((r, i) => rows.push({ rank, ...r, id: `${name}-${r.id ?? i}` }));
   }
   return rows.sort((a, b) => a.rank - b.rank);
 }
 function decisionRow(r, first) {
-  if (r.el) return h('li', { key: 'd-' + r.id, class: 'gd-part' }, r.el);
   const title = clean(r.title), all = clean(r.text), text = title && all.startsWith(title + '.') ? all.slice(title.length + 1).trim() : all; // the title is not said twice
   return h('li', { key: 'd-' + r.id },
     h('div', {}, h('div', { class: 'gd-name' }, title), text ? h('div', { class: 'gd-sub' }, text) : null, r.detail ? h('div', { class: 'gd-path muted' }, pathText(r.detail)) : null),
@@ -725,7 +705,7 @@ function undoLink(s) {
 function copiesLine() {
   const c = (G.state.data || {}).copies;
   if (!c || !(Number(c.bytes) > 0)) return null;
-  return h('p', { class: 'gd-after' }, 'Copies for Undo use ', size(c.bytes), '.', Number(c.limit_bytes) > 0 ? [' The oldest are removed at ', size(c.limit_bytes), '.'] : null);
+  return h('p', { class: 'gd-after' }, 'Copies for Undo use ', c.bytes < 1048576 ? 'less than 1\u00a0MB' : size(c.bytes), '.', Number(c.limit_bytes) > 0 ? [' The oldest are removed at ', size(c.limit_bytes), '.'] : null);
 }
 function sessionsCard() {
   const p = G.sessions;
@@ -797,8 +777,26 @@ async function loadOpen() {
 }
 
 const actionsOf = o => (o.data && Array.isArray(o.data.actions) ? o.data.actions : []);
-/** The pieces of a file or website that read like orders to the AI, as the service cut them out. */
-const excerpts = a => (a.kind === 'injection' && Array.isArray(a.signals) ? a.signals : []).map(x => unbidi(typeof x === 'string' ? x : (x && (x.text || x.excerpt)) || '').trim()).filter(Boolean);
+/** Pieces of one text, put together where they overlap: the service cuts one out around every sign
+ *  it finds, so a single sentence comes back up to five times. */
+function joined(pieces) {
+  const join = (a, b) => {
+    if (a.includes(b)) return a;
+    for (let n = Math.min(a.length, b.length) - 1; n >= 20; n--) if (a.endsWith(b.slice(0, n))) return a + b.slice(n);
+    return null;
+  };
+  const out = [];
+  for (let one of pieces.map(p => p.replace(/\s*…$/, '').trim()).filter(Boolean)) {
+    for (let i = 0; i < out.length;) {
+      const both = join(out[i], one) || join(one, out[i]);
+      if (both) { one = both; out.splice(i, 1); i = 0; } else i++;
+    }
+    out.push(one);
+  }
+  return out;
+}
+/** What a file or website says that reads like orders to the AI. */
+const excerpts = a => joined((a.kind === 'injection' && Array.isArray(a.signals) ? a.signals : []).map(x => unbidi((x && x.excerpt) || '')));
 /** Shown as plain text, never as markup: it was written to be obeyed. */
 const quote = list => (list.length ? h('div', { class: 'gd-quote' }, 'What it says to the AI:', list.map(x => h('pre', { tabindex: '0' }, x))) : null);
 
@@ -926,7 +924,7 @@ function fileRow(o, f, cwd) {
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
-      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
+      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
       !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
     h('div', { class: 'gd-actions' }, undoButton(o, target, 'gd-fu-' + first.n)),
@@ -1197,14 +1195,14 @@ const view = {
 function badge() {
   const d = G.state.data;
   if (!d || G.state.missing || S.unauth || S.online === false) return null;
-  const word = d.light === 'red' ? ['res-blocked', lockedDown() ? 'Lockdown' : 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', asking() ? 'Waiting' : 'Check'] : null;
+  const word = d.light === 'red' ? ['res-blocked', lockedDown() ? 'Lockdown' : 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', Number(d.pending) > 0 ? 'Waiting' : 'Check'] : null;
   return word ? h('span', { class: 'badge ' + word[0], style: 'margin-left:auto' }, word[1]) : null;
 }
 
 // ------------------------------------------------------------------ the question of a protected AI tool
 // The first line of a question's details says what it is about, the others are the reasons.
 const ABOUT = { 'Command': 'run a command', 'Web page': 'open a web page', 'Connected tool': 'use a connected tool', 'File': 'open or change a file' };
-const YES = { task: 'Allow for this task', session: 'Allow for this session' };
+const YES = { task: 'Allow for this task', session: 'Allow in this session' };
 /** What is asked: { action, target, reasons }. The title is what the tool wants to do ("read your
  *  SSH keys"). Where it is only why AgentWarden asks ("You marked this project …"), what the tool
  *  wants comes from the details, and the sentence joins the reasons. */
