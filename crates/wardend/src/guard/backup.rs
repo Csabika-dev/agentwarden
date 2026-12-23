@@ -385,7 +385,7 @@ fn key_of(p: &Path) -> String {
 
 /// A path as text for comparing: only paths named as they are on disk (see [`pretty`],
 /// [`real_path`]) may be compared with each other.
-pub(super) fn norm_of(p: &Path) -> String {
+pub(crate) fn norm_of(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 

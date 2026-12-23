@@ -21,16 +21,18 @@
 //!   AI's answer with its request.
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use warden_core::event::Draft;
+use warden_core::event::{Draft, Severity};
 use warden_core::guard::{Action, ActionKind, Assessment, Category, Finding, Rule};
+use warden_core::taskplan::installs::{self, Install};
 use warden_core::taskplan::{self as core, Source, TaskPlan, EDITS};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
+use crate::guard::{norm_of, real_path};
 use crate::state::AppRef;
 
 /// Sessions whose plan is kept.
@@ -326,6 +328,47 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     a.cwd.is_some() && warden_core::guard::changes_in_project(&a, &cfg, &ctx)
 }
 
+/// Whether an install brings in nothing that is not the project's own already: a build or
+/// test tool from its `node_modules` run again (`npx vitest`), or the packages its own list
+/// names (`npm install`) while that list is as it was before this session. Every work on a
+/// project needs those, so they are part of any plan. Not in Strict, and not in a session
+/// that read hidden instructions. Anything unclear is not the project's own.
+fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding) -> bool {
+    let ActionKind::Shell { command } = &a.kind else { return false };
+    if f.category != Category::Install || f.severity != Severity::Low || s.tainted || strict(app) {
+        return false;
+    }
+    let install = installs::read(&f.target);
+    let Some(cwd) = a.cwd.as_deref().or(s.project.as_deref()).filter(|_| install != Install::Other) else { return false };
+    // Nothing on a network drive is looked at, as everywhere else.
+    let Some(dirs) = crate::fsafe::plain_dir(&cwd.to_string_lossy()).and_then(|_| installs::folders(&a.tool, command, cwd)) else { return false };
+    let ctx = crate::guard::context_for(app, &s.key, false, vec![], Some(cwd));
+    let top = norm_of(ctx.root.as_deref().unwrap_or(cwd));
+    let inside = |d: &Path| norm_of(d) == top || norm_of(d).starts_with(&format!("{}/", top.trim_end_matches('/')));
+    // Links are looked through first: a folder inside the project can lead out of it.
+    let dirs: Vec<PathBuf> = dirs.iter().map(|d| real_path(d)).collect();
+    if !dirs.iter().all(|d| inside(d)) {
+        return false;
+    }
+    let there = |p: PathBuf| crate::fsafe::entry(&p).is_some();
+    match install {
+        Install::Tool(t) => dirs.iter().any(|d| {
+            d.ancestors().take(12).take_while(|d| inside(d)).any(|d| {
+                let m = d.join("node_modules");
+                there(m.join(".bin").join(&t)) || there(m.join(".bin").join(format!("{t}.cmd"))) || there(m.join(&t).join("package.json"))
+            })
+        }),
+        Install::Listed { lists, beside } => {
+            let Some((started, changed)) = crate::guard::changed_since(app, &s.key) else { return false };
+            let as_before = |p: PathBuf| !changed.contains(&norm_of(&p)) && std::fs::symlink_metadata(&p).map_or(true, |m| m.is_file() && m.modified().is_ok_and(|t| t < started));
+            dirs.iter().any(|d| lists.iter().all(|l| there(d.join(l))))
+                && dirs.iter().all(|d| lists.iter().map(String::as_str).chain(beside.iter().copied()).all(|f| as_before(d.join(f))))
+                && installs::HOME_FILES.iter().all(|f| as_before(ctx.home.join(f)))
+        }
+        Install::Other => false,
+    }
+}
+
 impl Adviser for PlanAdviser {
     fn name(&self) -> &'static str {
         SOURCE
@@ -346,6 +389,9 @@ impl Adviser for PlanAdviser {
                 continue;
             }
             if !core::plannable(c) && fixed.rule != Rule::Allow {
+                continue;
+            }
+            if projects_own(app, s, a, f) {
                 continue;
             }
             outside.push(f);
@@ -416,7 +462,6 @@ impl Adviser for PlanAdviser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use warden_core::event::Severity;
     use warden_core::guard::GuardConfig;
 
     fn view(key: &str, project: &str) -> SessionView {

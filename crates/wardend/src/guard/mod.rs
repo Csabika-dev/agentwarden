@@ -39,6 +39,7 @@ mod tests;
 pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
+pub(crate) use backup::norm_of;
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
@@ -305,6 +306,12 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
         return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
     }
     Ok(g.config())
+}
+
+/// When a Guard session started, and the files on its list of changes (as [`norm_of`]).
+pub(crate) fn changed_since(app: &AppRef, key: &str) -> Option<(std::time::SystemTime, std::collections::HashSet<String>)> {
+    let (started, files) = store::of_session(app, key).session(key, |s| (s.started.clone(), s.files.iter().map(|f| norm_of(&f.path)).collect()))?;
+    Some((chrono::DateTime::parse_from_rfc3339(&started).ok()?.into(), files))
 }
 
 /// When a Guard session started (RFC 3339), for the parts that must tell what was there
