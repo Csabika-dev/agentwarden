@@ -109,6 +109,8 @@ struct Ctx {
     input: Vec<String>,
     /// Aliases followed so far (an alias may name another).
     depth: usize,
+    /// Commands that only start another one, of the command being read (`npx npx ...`).
+    layers: usize,
 }
 
 /// Steps one command line holds at most (the rest are not listed).
@@ -134,7 +136,7 @@ pub fn steps_with(command: &str, tool: &str, aliases: &[(String, String)], cwd: 
     let sh = Sh::guess(tool, command);
     let cmds = command_words(command, sh);
     let git_env = cmds.iter().any(|c| c.env.iter().any(|w| sets_git_env(w, true)) || c.words.iter().any(|w| sets_git_env(w, false)));
-    let mut ctx = Ctx { aliases: aliases.iter().take(200).cloned().collect(), dir: None, dirs: vec![], git_env, more_args: false, input: vec![], depth: 0 };
+    let mut ctx = Ctx { aliases: aliases.iter().take(200).cloned().collect(), dir: None, dirs: vec![], git_env, more_args: false, input: vec![], depth: 0, layers: 0 };
     let mut out = vec![];
     for Words { words, env, more_args, input, .. } in &cmds {
         if cd(words, &mut ctx) {
@@ -348,8 +350,18 @@ fn connection(p: &str, args: &[String]) -> String {
     }
 }
 
-/// One command (its words, the program first).
+/// One command (its words, the program first), or the one it only starts. In more layers than
+/// anybody writes it is not looked for: the rules ask about such a line (`shell::MAX_LAYERS`).
 fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
+    if ctx.layers > crate::guard::MAX_LAYERS {
+        return;
+    }
+    ctx.layers += 1;
+    this_or_inner(w, ctx, out);
+    ctx.layers -= 1;
+}
+
+fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let Some(first) = w.first() else { return };
     let p = prog(first);
     let args = &w[1..];
