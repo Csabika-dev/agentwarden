@@ -11,10 +11,11 @@ What is new in each version, in plain words. The full list of commits is on
   the address, so the next push there went through without a question. Now a "No" remembers nothing. On the first start,
   0.3.0 forgets the addresses that an older version saved, and says so under Settings, because it cannot tell which of
   them you really allowed.
-- **`../..` passed as "inside the project" on the Casual level.** Deleting a folder two steps up, even your home folder,
-  was not asked about.
-- **Ways to read a key without a question**, for example through a variable in the same line, a list in braces, or a
-  search with several places. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
+- **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
+  `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
+- **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
+  folder, or by asking the program that keeps the login (`gh auth token`). There were also ways to send a file away and
+  to start a downloaded program. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
   missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end.
@@ -28,11 +29,13 @@ What is new in each version, in plain words. The full list of commits is on
 - **AgentWarden could be ended by a few unusual commands**, for example with `.Kill()` on its process. Now every way we
   know is blocked, for the programs, the service and the entry that starts it.
 - **A key inside an address could end up in a question and in the record**, for example in
-  `git clone https://<key>@github.com/me/x`. Now everything in front of the `@` is hidden.
+  `git push https://<key>@github.com/me/x`. Now everything in front of the `@` is hidden.
 - **A command nested very deeply could end the program that answers.** The step was then not checked. Now such a command
   is asked about.
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused.
+- **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
+  computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
 
 ### New
 

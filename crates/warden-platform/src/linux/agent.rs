@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use warden_core::event::{Draft, ProcInfo, Severity};
@@ -18,6 +18,8 @@ use warden_core::platform::{PauseFailed, RunningAgent, Sink, Stats};
 
 /// How often the monitor looks at the sandbox's process list.
 pub const POLL: Duration = Duration::from_millis(100);
+/// How long the end of the main program waits for its exit code.
+const EXIT_CODE_WAIT: Duration = Duration::from_secs(1);
 const FREEZE_DEADLINE: Duration = Duration::from_secs(3);
 
 enum Hold {
@@ -306,6 +308,7 @@ pub(crate) fn read_output(master: OwnedFd, pid: u32, sb: String, sink: Sink) {
 pub(crate) fn monitor(agent: Weak<LinuxAgent>, sb: String, sink: Sink, isolation: &'static str) {
     let mut pids_max_seen = 0u64;
     let mut oom_seen = 0u64;
+    let mut main_gone: Option<Instant> = None;
     loop {
         let Some(a) = agent.upgrade() else { return };
         let exited = a.child.lock().unwrap().as_mut().map(|c| c.try_wait().ok().flatten()).unwrap_or(None);
@@ -327,7 +330,11 @@ pub(crate) fn monitor(agent: Weak<LinuxAgent>, sb: String, sink: Sink, isolation
             procs.insert(*pid, ProcRec { image });
             *a.total.lock().unwrap() += 1;
         }
-        let gone: Vec<u32> = procs.keys().filter(|p| !now.contains(p)).copied().collect();
+        // The main program's exit code comes from its parent, which ends a moment after it, or
+        // later when the program left others running. Until then it is not reported as ended.
+        let no_code_yet = exited.is_none() && procs.contains_key(&a.main) && !now.contains(&a.main)
+            && main_gone.get_or_insert_with(Instant::now).elapsed() < EXIT_CODE_WAIT;
+        let gone: Vec<u32> = procs.keys().filter(|p| !now.contains(p) && !(no_code_yet && **p == a.main)).copied().collect();
         for pid in gone {
             let rec = procs.remove(&pid);
             let image = rec.and_then(|r| r.image);

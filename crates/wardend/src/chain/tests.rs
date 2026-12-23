@@ -6,7 +6,6 @@ use axum::body::Body;
 use axum::http::Request;
 use serde_json::json;
 use tower::ServiceExt;
-use warden_core::guard::Finding as Risk;
 
 /// The dashboard's limits, without the wait for a file that is just being saved and
 /// without a time limit that a busy PC could reach.
@@ -949,7 +948,7 @@ async fn a_project_marked_not_trusted_is_asked_about_and_the_mark_is_refused_for
     let seq = decided.iter().find(|e| e.resource.as_deref().unwrap().to_lowercase().ends_with("shop")).unwrap().seq;
 
     // In that project, the risky kinds of action that the rules would allow are asked about.
-    for category in CAREFUL {
+    for category in warden_core::guard::TAINTED_ASKS {
         let (advice, rule) = opinion(&app, &view("s1", &shop), &fixed(Rule::Allow, Some(category)));
         let advice = advice.unwrap_or_else(|| panic!("{category:?}"));
         assert_eq!((advice.floor, advice.evidence_seq.as_slice()), (Rule::Ask, &[seq][..]));
@@ -961,6 +960,24 @@ async fn a_project_marked_not_trusted_is_asked_about_and_the_mark_is_refused_for
     // Ordinary work there is not interrupted: reading a file, running the tests.
     assert!(opinion(&app, &view("s1", &shop), &fixed(Rule::Allow, None)).0.is_none());
     assert!(opinion(&app, &view("s1", &shop), &fixed(Rule::Allow, Some(Category::OutsideProject))).0.is_none());
+    // A package that is new here is asked about too, and what the project's own list names is not.
+    // A yes to one holds for that command: the next package is a question of its own.
+    let install = |folder: &Path, command: &str, yes: &str| {
+        let a = Action { kind: ActionKind::Shell { command: command.into() }, tool: "Bash".into(), cwd: Some(folder.to_path_buf()), ..Default::default() };
+        let rules = warden_core::guard::assess(&a, &Default::default(), &Default::default());
+        assert!(rules.rule == Rule::Allow && rules.findings.iter().any(|f| f.category == Category::Install), "{command}: {rules:?}");
+        let said = crate::advise::advise(&app, &view("s1", folder), &a, &rules, &|src, key| src == "chain" && key == yes);
+        said.advice.into_iter().find(|x| x.source == "chain").map(|x| x.key)
+    };
+    for command in ["npm install", "npm ci", "npx vitest run"] {
+        assert_eq!(install(&shop, command, ""), None, "{command}");
+    }
+    let one = install(&shop, "npm install left-pad", "").expect("a new package is asked about");
+    assert_eq!(install(&shop, "npm install left-pad", &one), None, "the same command again");
+    for command in ["npm install evil-pad", "npm install left-pad && npm install evil-pad"] {
+        assert!(install(&shop, command, &one).is_some(), "{command}");
+    }
+    assert_eq!(install(&other, "npm install left-pad", ""), None);
     // Other projects are not touched, also one whose name starts the same.
     assert!(opinion(&app, &view("s2", &other), &upload).0.is_none());
     assert!(opinion(&app, &view("s2", &tmp.0), &upload).0.is_none(), "the folder above it");

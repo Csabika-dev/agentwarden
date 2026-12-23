@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::chain::{self as rules, FileKind, FileScan, ItemKind, Level, Scope};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{Action, Assessment, Category, Rule};
+use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -197,9 +197,6 @@ const SKIP_DIRS: [&str; 12] = ["node_modules", "target", "dist", "build", "vendo
 /// Windows: folders directly in the home folder that hold far more than one project.
 #[cfg(windows)]
 const BROAD_NAMES: [&str; 9] = ["documents", "desktop", "downloads", "appdata", "pictures", "music", "videos", "onedrive", "source"];
-/// The categories a session that read a prompt injection is asked about:
-/// a project marked "not trusted" gets the same care from its first step.
-const CAREFUL: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 
 /// The folders a person's own AI tool settings live in.
 #[derive(Debug, Clone)]
@@ -1297,17 +1294,27 @@ impl Adviser for ChainAdviser {
     /// In a project the person marked "not trusted", ask before the actions that are also
     /// asked about after a prompt injection. Never an opinion that loosens anything: the
     /// answer is "ask" or nothing. Memory only.
-    fn advise(&self, app: &AppRef, s: &SessionView, _a: &Action, fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         if s.origin != Origin::Guard || fixed.rule != Rule::Allow {
             return None;
         }
-        let category = fixed.findings.iter().map(|f| f.category).find(|c| CAREFUL.contains(c))?;
+        let careful: Vec<&Risk> = fixed.findings.iter().filter(|f| tainted_asks(f)).collect();
+        let category = careful.first()?.category;
         let marked = mark_of(app, s)?;
+        let covers = match &a.kind {
+            // A yes to one new package is none to the next one: it holds for this command in this
+            // folder. (As a hash, because the key is recorded.)
+            ActionKind::Shell { command } if careful.iter().any(|f| f.category == Category::Install) => {
+                let folder = a.cwd.as_ref().or(s.cwd.as_ref()).map(|p| p.to_string_lossy()).unwrap_or_default();
+                format!("install:{}", &rules::fingerprint(&[command, &folder])[..16])
+            }
+            _ => serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        };
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
             reason: format!("You marked this project ({}) as not trusted.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
-            key: format!("untrusted:{}", serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
+            key: format!("untrusted:{covers}"),
             evidence_seq: vec![marked.seq],
         })
     }

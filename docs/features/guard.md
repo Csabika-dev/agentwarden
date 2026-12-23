@@ -315,7 +315,7 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 - `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
 - `node tests/guard-day.mjs <folder with wardend>` answers two questions: how often does
   AgentWarden interrupt ordinary work, and does it notice what it is there for? It tells an
-  AgentWarden of its own about some 350 ordinary and 240 risky actions (`tests/guard-day.json`; none of
+  AgentWarden of its own about some 370 ordinary and 260 risky actions (`tests/guard-day.json`; none of
   them is run), prints the numbers for each profile, and fails when a goal is missed or an answer is
   not the one in the list. After a change that is meant, `--update` writes the new answers.
   `cargo test -p warden-core guard::tests::day` holds the rules alone against the same list
