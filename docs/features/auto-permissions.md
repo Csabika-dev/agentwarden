@@ -60,8 +60,9 @@ What your next message does to the plan:
 
 - **In Claude Code**: the plan line is shown once per task, under your request (Claude Code's hook
   message to the person). It is not passed to the AI.
-- **On the Protection page**: each session in **Recent sessions** shows the plan of its latest task in
-  one line. Point at it to see where the plan came from and what the local AI proposed.
+- **On the Protection page**: the newest running session in **Recent sessions** says what its task may do
+  in one sentence; point at it to see the rest, where the plan came from and what the local AI proposed.
+  The page of a session shows the whole plan.
 - **In the incident report**: "Permission plan" (the latest task's plan) and "Outside the plan" (how many
   actions went outside a plan, by kind). The plans also appear on the report's timeline.
 - **In the questions**: a question about a step outside the plan says so, for example "Deleting files is
