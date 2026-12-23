@@ -2,8 +2,10 @@
 //! (the tool's own "hooks"), so AgentWarden can check them.
 //!
 //! ```text
-//! warden-guard hook <tool id> <event>      (the tool's message on standard input)
+//! warden-guard hook <tool id> <event> [--limit <seconds>]
 //! ```
+//! with the tool's message on standard input, and how long the tool waits for the answer.
+//!
 //! It passes the message to the AgentWarden daemon (`POST /guard/hook`) and prints what
 //! the daemon answers, in the tool's own format. It finds the daemon through a small
 //! file next to itself (`warden-guard.json`: data folder, port), which the daemon writes
@@ -43,10 +45,11 @@ use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use warden_core::guard::{assess, target_of, tool_name, validate, Action, Context, Finding, GuardConfig, Rule};
+use warden_core::guard::words::{question, Question, Why};
+use warden_core::guard::{assess, target_of, validate, Action, Context, Finding, GuardConfig, Rule};
 
 // The daemon's own code for Claude Code's format, so both answer the same way.
 // The parts only the daemon needs are unused here.
@@ -69,6 +72,10 @@ const CONNECT: Duration = Duration::from_millis(300);
 /// How long the daemon gets for an ordinary answer. Questions to the person use the
 /// daemon's "hold" answer and wait as long as the daemon says.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How much longer than the daemon says this program waits for that answer, counted from its
+/// own start. The daemon keeps ten seconds free before the tool gives up: a daemon that hangs
+/// must not use them up, because after its limit the tool would just go on.
+const LATE: Duration = Duration::from_secs(6);
 /// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
 /// How deeply nested the message passed on may be. The JSON readers here and in the daemon
@@ -196,9 +203,8 @@ impl Daemon {
         TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), CONNECT).ok()
     }
 
-    /// One request to the daemon. None: no usable answer.
-    fn post(&self, mut s: TcpStream, token: &str, body: &[u8], wait: Duration) -> Option<Value> {
-        s.set_read_timeout(Some(wait)).ok()?;
+    /// One request to the daemon. None: no usable answer by `until`.
+    fn post(&self, mut s: TcpStream, token: &str, body: &[u8], until: Instant) -> Option<Value> {
         s.set_write_timeout(Some(ANSWER)).ok()?;
         let _ = s.set_nodelay(true);
         let head = format!(
@@ -208,8 +214,18 @@ impl Daemon {
         );
         s.write_all(head.as_bytes()).ok()?;
         s.write_all(body).ok()?;
+        // The time is for the whole answer. A read timeout alone would start again with each piece.
         let mut answer = Vec::new();
-        s.take(MAX_ANSWER).read_to_end(&mut answer).ok()?;
+        let mut piece = vec![0; 64 * 1024];
+        while (answer.len() as u64) < MAX_ANSWER {
+            s.set_read_timeout(Some(until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?)).ok()?;
+            match s.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => answer.extend_from_slice(&piece[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
         let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
         let head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
         if !head.starts_with("http/1.1 200") || head.contains("transfer-encoding") {
@@ -218,8 +234,9 @@ impl Daemon {
         serde_json::from_slice(&answer[end + 4..]).ok()
     }
 
-    /// Asks the daemon about this message.
-    fn ask(&self, tool: &str, event: &str, input: &[u8]) -> Asked {
+    /// Asks the daemon about this message. `limit`: the seconds the tool waits, as the hook's
+    /// entry says; `started`: when this program did.
+    fn ask(&self, tool: &str, event: &str, limit: Option<u64>, input: &[u8], started: Instant) -> Asked {
         if !self.may_be_running() {
             return Asked::Off;
         }
@@ -236,13 +253,13 @@ impl Daemon {
         let mut body = Vec::with_capacity(input.len() + 128);
         body.extend_from_slice(b"{\"payload\":");
         body.extend_from_slice(if input.iter().all(u8::is_ascii_whitespace) { b"null" } else { input });
-        body.extend_from_slice(format!(",\"tool\":{},\"event\":{}}}", json!(tool), json!(event)).as_bytes());
-        let Some(mut answer) = self.post(connection, token, &body, ANSWER) else { return Asked::NoAnswer };
+        body.extend_from_slice(format!(",\"tool\":{},\"event\":{},\"limit\":{}}}", json!(tool), json!(event), json!(limit)).as_bytes());
+        let Some(mut answer) = self.post(connection, token, &body, Instant::now() + ANSWER) else { return Asked::NoAnswer };
         // The daemon is asking the person, or copying files: come back and wait for the answer.
         if let Some(hold) = answer.get("hold") {
             let claim = || {
-                let wait = Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600) + 5);
-                self.post(self.connect()?, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), wait)
+                let until = started + Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600)) + LATE;
+                self.post(self.connect()?, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), until)
             };
             match claim() {
                 Some(a) => answer = a,
@@ -357,7 +374,7 @@ impl Daemon {
             return None;
         }
         self.note_blocked(&action, Some(first), off);
-        let what = does(first);
+        let what = does(&question(&action, &a, &cfg, &Why::default()));
         // Said as it is: "not running" sends a person looking for the wrong thing when
         // AgentWarden is only slow.
         let (state, then) = if off { ("is not running", "they can start AgentWarden, or do this themselves") } else { ("did not answer in time", "they can try again, or do this themselves") };
@@ -384,10 +401,16 @@ impl Daemon {
         }
         let first = a.findings.first();
         let late = format!("AgentWarden did not answer in time, so it could not check this{} first", if deletes { " or save the files" } else { "" });
-        let wants = format!("{} wants to {}.", tool_name(tool), first.map_or_else(|| format!("delete files: {}", target_of(&action)), does));
+        let q = question(&action, &a, &cfg, &Why::default());
+        let wants = match a.rule {
+            // Nothing the rules would ask about, only a delete nobody saved the files of.
+            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.target)),
+            Rule::Allow => ended(format!("{} wants to {}", q.tool, q.what())),
+            _ => q.text(),
+        };
         if d.asks_natively(event, &payload) {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "asked" }));
-            let for_user = format!("{late}. {wants} Allow it only if you are sure.");
+            let for_user = format!("AgentWarden: {wants} {late}. Allow it only if you are sure.");
             return Some(d.reply(event, &payload, &Outcome { rule: Rule::Ask, for_user, ..Default::default() }));
         }
         self.note_blocked(&action, first, false);
@@ -434,9 +457,14 @@ fn readable(tool: &str, event: &str, input: &[u8]) -> Option<(&'static dyn Diale
     Some((d, payload, action))
 }
 
-/// "read your SSH keys: ~/.ssh/id_rsa": what a finding says the action does.
-fn does(f: &Finding) -> String {
-    if f.target.is_empty() { f.what.clone() } else { format!("{}: {}", f.what, f.target) }
+/// "read your SSH keys (~/.ssh/id_rsa)": what the action does, for the middle of a sentence.
+fn does(q: &Question) -> String {
+    if q.about.is_empty() { q.action.clone() } else { format!("{} ({})", q.action, q.about) }
+}
+
+/// With a full stop, unless it ends with a mark of its own (`git checkout .`).
+fn ended(s: String) -> String {
+    if s.ends_with(['.', '!', '?', '…']) { s } else { s + "." }
 }
 
 /// How a person starts AgentWarden on this system.
@@ -468,7 +496,7 @@ fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str
     in_its_format.filter(|r| r.stdout.is_some()).unwrap_or(HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 })
 }
 
-fn hook(tool: &str, event: &str) -> Option<HookReply> {
+fn hook(tool: &str, event: &str, limit: Option<u64>, started: Instant) -> Option<HookReply> {
     let mut input = Vec::new();
     std::io::stdin().lock().take(MAX_INPUT as u64 + 1).read_to_end(&mut input).ok()?;
     let daemon = Daemon::find()?;
@@ -478,7 +506,7 @@ fn hook(tool: &str, event: &str) -> Option<HookReply> {
     // Some shells put a byte-order mark in front of what they pipe.
     let input = shallow(input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&input));
     let input = input.as_ref();
-    match daemon.ask(tool, event, input) {
+    match daemon.ask(tool, event, limit, input, started) {
         Asked::Answer(reply) => Some(reply),
         Asked::Lost => Some(daemon.lost(tool, event, input)),
         Asked::Off => daemon.without_daemon(tool, event, input, true),
@@ -487,18 +515,20 @@ fn hook(tool: &str, event: &str) -> Option<HookReply> {
 }
 
 fn main() {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [cmd, tool, event] = args.as_slice() else {
-        eprintln!("usage: warden-guard hook <tool id> <event>   (the AI tool's hook message on standard input)");
+    // More words than this version knows do not stop the check.
+    let [cmd, tool, event, more @ ..] = args.as_slice() else {
+        eprintln!("usage: warden-guard hook <tool id> <event> [--limit <seconds>]   (the AI tool's hook message on standard input)");
         return;
     };
     if cmd != "hook" {
         return;
     }
+    let limit = more.windows(2).find(|w| w[0] == "--limit").and_then(|w| w[1].parse().ok());
     // Whatever goes wrong in here, the tool gets "no opinion".
     std::panic::set_hook(Box::new(|_| {}));
-    let reply = std::panic::catch_unwind(|| hook(tool, event)).ok().flatten().unwrap_or_default();
+    let reply = std::panic::catch_unwind(|| hook(tool, event, limit, started)).ok().flatten().unwrap_or_default();
     // The whole answer in one write: a tool must never see half of it.
     if let Some(out) = &reply.stdout {
         let mut o = std::io::stdout().lock();
@@ -566,13 +596,13 @@ mod tests {
             let out = said(&d.without_daemon("claude-code", "PreToolUse", input, false).expect("asked"))["hookSpecificOutput"].clone();
             let why = out["permissionDecisionReason"].as_str().unwrap();
             assert_eq!(out["permissionDecision"], "ask", "{why}");
-            assert!(why.starts_with("AgentWarden did not answer in time, so it could not check this") && why.contains(" Claude Code wants to ") && why.ends_with(" Allow it only if you are sure."), "{why}");
+            assert!(why.starts_with("AgentWarden: Claude Code wants to ") && why.contains(". AgentWarden did not answer in time, so it could not check this") && why.ends_with(" first. Allow it only if you are sure."), "{why}");
         }
         assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "off").count(), risky.len());
         assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "asked").count(), risky.len());
         let why = |input: &[u8]| said(&d.without_daemon("claude-code", "PreToolUse", input, false).unwrap())["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
-        assert_eq!(why(&risky[0]), "AgentWarden did not answer in time, so it could not check this or save the files first. Claude Code wants to delete a file or folder in the project: one.txt. Allow it only if you are sure.");
-        assert!(why(&key).starts_with("AgentWarden did not answer in time, so it could not check this first. Claude Code wants to read your SSH keys"), "{}", why(&key));
+        assert_eq!(why(&risky[0]), "AgentWarden: Claude Code wants to delete a file or folder in the project: one.txt. AgentWarden did not answer in time, so it could not check this or save the files first. Allow it only if you are sure.");
+        assert!(why(&key).starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && why(&key).contains("so it could not check this first."), "{}", why(&key));
 
         // Everything harmless goes ahead, and is counted as not checked.
         let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
@@ -614,13 +644,55 @@ mod tests {
         let server = std::thread::spawn(move || (0..2).for_each(|_| drop(listener.accept().map(|(mut c, _)| c.read(&mut [0u8; 64])))));
         let delete = pre("Bash", json!({ "command": "rm -rf old-photos" }));
         // Its key file is gone, but it is there: not "off" (a cleaner may have removed the file).
-        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::NoAnswer));
+        let ask = |d: &Daemon| d.ask("claude-code", "PreToolUse", None, &delete, Instant::now());
+        assert!(matches!(ask(&d), Asked::NoAnswer));
         std::fs::create_dir_all(d.data.join("secrets")).unwrap();
         std::fs::write(d.data.join("secrets").join("guard.token"), "atokenmadeforthistest").unwrap();
-        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::NoAnswer));
+        assert!(matches!(ask(&d), Asked::NoAnswer));
         server.join().unwrap();
         // Nobody listens any more: it is off.
-        assert!(matches!(d.ask("claude-code", "PreToolUse", &delete), Asked::Off));
+        assert!(matches!(ask(&d), Asked::Off));
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn a_daemon_that_hangs_does_not_use_up_the_tools_time() {
+        let mut d = daemon("hangs");
+        std::fs::create_dir_all(d.data.join("secrets")).unwrap();
+        std::fs::write(d.data.join("secrets").join("guard.token"), "atokenmadeforthistest").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        d.port = listener.local_addr().unwrap().port();
+        // Says "come back for the answer", and then only a letter now and then: each piece
+        // comes in time, the answer never does.
+        let server = std::thread::spawn(move || {
+            let mut asked = String::new();
+            for n in 0..2 {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                while !asked.contains("\"limit\":150}") {
+                    let got = c.read(&mut buf).unwrap();
+                    asked.push_str(&String::from_utf8_lossy(&buf[..got]));
+                }
+                let hold = r#"{"hold":{"id":"x","seconds":2}}"#;
+                if n == 0 {
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{hold}", hold.len());
+                } else {
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\n\r\n");
+                    while c.write_all(b" ").is_ok() {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+        });
+        let delete = pre("Bash", json!({ "command": "rm -rf old-photos" }));
+        // It started 7.5 seconds ago: of the 2 + 6 it may take, half a second is left.
+        let started = Instant::now().checked_sub(Duration::from_millis(7500)).expect("the PC runs for longer than that");
+        let now = Instant::now();
+        assert!(matches!(d.ask("claude-code", "PreToolUse", Some(150), &delete, started), Asked::Lost));
+        assert!(now.elapsed() < Duration::from_secs(3), "{:?}", now.elapsed());
+        server.join().unwrap();
+        // Nobody said yes: refused.
+        assert_eq!(said(&d.lost("claude-code", "PreToolUse", &delete))["hookSpecificOutput"]["permissionDecision"], "deny");
         let _ = std::fs::remove_dir_all(&d.data);
     }
 

