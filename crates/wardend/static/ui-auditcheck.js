@@ -55,7 +55,7 @@ const count = (n, one, many) => `${Number(n || 0).toLocaleString()} ${Number(n) 
 
 const LOOK = {
   intact: ['', 'verify-ok', 'Unchanged'],
-  new: ['', '', 'New'],
+  new: ['', '', ''], // its sentence says already that the record is new
   unconfirmed: ['warn', 'tone-warning', 'Not confirmed'],
   unclear: ['warn', 'tone-warning', 'Have a look'],
   mismatch: ['bad', 'verify-bad', 'Changed'],
@@ -64,7 +64,7 @@ const LOOK = {
 function result(v, known) {
   const [box, cls, word] = LOOK[v.state] || LOOK.unconfirmed;
   return h('div', { class: ('callout ' + box).trim(), role: 'status', style: 'overflow-wrap:anywhere' },
-    h('span', { class: cls, style: 'font-weight:600' }, word + ': '), String(v.sentence || ''),
+    word ? h('span', { class: cls, style: 'font-weight:600' }, word + ': ') : null, String(v.sentence || ''),
     known ? h('div', { class: 'muted', style: 'margin-top:4px' }, `You said ${v.known ? `on ${fmtDateTime(v.known)} ` : ''}that you know about this. If that was not you, export the record and keep the file.`) : null);
 }
 
@@ -135,7 +135,17 @@ function cardEl(opts) {
   return card('The record checks itself', 'shield', null, ...body);
 }
 
-AW.auditcheck = { card: cardEl, reload: load };
+/** A row for "Needs your decision" on the Protection page, under the same conditions as the card. */
+function notice() {
+  const v = data && data.verdict;
+  if (!v || !['mismatch', 'unclear'].includes(v.state) || data.known || (!v.key && data.seen)) return null;
+  return { id: 'record', title: v.state === 'mismatch' ? 'The activity record was changed' : 'The activity record needs a look', text: String(v.sentence || ''),
+    buttons: [{ id: 'keep', label: 'Export the record', icon: 'download', href: '/api/audit/export', download: 'agentwarden-record.ndjson' },
+      { id: 'check', label: 'Check now', icon: 'refresh', disabled: data.phase === 'checking', onclick: checkNow },
+      v.key ? { id: 'known', label: 'I know about this', onclick: () => iKnow(v) } : null].filter(Boolean) };
+}
+
+AW.auditcheck = { card: cardEl, notice, reload: load };
 
 // Settings: the last card of "This installation".
 const sys = AW.VIEWS.system;

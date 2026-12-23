@@ -7,9 +7,10 @@
   const AW = window.AW;
   if (!AW) return;
   const { h, api, act, icon, card, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+  const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
+  const some = (n, one, many) => `${Number(n || 0).toLocaleString()} ${n === 1 ? one : many}`;
 
-  // data: the answer of GET /api/chain; open: which fold-outs the person opened.
-  const st = { data: null, at: 0, loading: false, error: null, showIgnored: false, open: {} };
+  const st = { data: null, at: 0, loading: false, error: null, showIgnored: false }; // data: the answer of GET /api/chain
 
   const TOOLS = {
     'claude-code': 'Claude Code', 'claude-desktop': 'Claude Desktop', vscode: 'VS Code', codex: 'Codex', copilot: 'GitHub Copilot',
@@ -118,7 +119,7 @@
     if (untrusted) {
       const yes = await AW.confirmDialog({
         title: 'Do not trust this project?', confirm: 'Do not trust it', danger: false,
-        body: [p.path, 'When an AI tool works in this folder, AgentWarden asks you before it uploads something, reads passwords or keys, runs something it downloaded, changes Windows settings, contacts a site it does not know or deletes files, even where your settings would allow it. You can take this back at any time.'],
+        body: [p.path, 'AgentWarden then asks you before every risky action in this folder, even where your settings allow it. Risky means: upload, read keys or passwords, run a download, change system settings, open an unknown site, delete files. You can undo this at any time.'],
       });
       if (!yes) return;
     }
@@ -136,14 +137,14 @@
           h('strong', {}, f.plain)),
         h('div', { class: 'muted' }, f.why),
         h('div', {}, h('strong', {}, 'What you can do: '), f.do),
-        f.excerpt ? h('div', {}, h('div', { class: 'faint' }, 'From the file:'), h('pre', { class: 'json' }, f.excerpt)) : null,
-        h('div', { class: 'faint mono' }, where + ' · ' + f.file),
+        f.excerpt ? h('pre', { class: 'json', 'aria-label': 'From the file' }, f.excerpt) : null,
+        h('div', { class: 'path' }, where + ' · ' + f.file),
         f.ignored ? h('div', { class: 'muted' }, 'You ignored this ' + fmtAgo(f.ignored.ts) + ': ' + f.ignored.reason) : null,
         h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn btn-sm', onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),
-          h('button', { type: 'button', class: 'btn btn-sm', onclick: () => copyPath(f.file) }, icon('file'), 'Copy path'),
-          f.ignored ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => unignore(f) }, 'Stop ignoring')
-            : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => ignore(f) }, f.rule === 'changed' ? 'I made this change' : 'Ignore…'))));
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-show-' + f.id, onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-copy-' + f.id, onclick: () => copyPath(f.file) }, icon('file'), 'Copy path'),
+          f.ignored ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => unignore(f) }, 'Stop ignoring')
+            : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-ign-' + f.id, onclick: () => ignore(f) }, f.rule === 'changed' ? 'I made this change' : 'Ignore…'))));
   }
 
   function headCard() {
@@ -154,17 +155,17 @@
     else if (!d) status = h('p', { class: 'muted' }, 'Loading…');
     else if (d.scanning) status = h('p', { class: 'muted' }, 'Checking… This reads files only and takes a few seconds.');
     else if (!d.last_scan) status = h('p', { class: 'muted' }, 'Not checked yet.');
-    else status = h('p', { class: 'muted', title: fmtDateTime(d.last_scan) }, `Last checked ${fmtAgo(d.last_scan)}: ${s.files} files read, ${s.items} servers, hooks and skills found.`);
+    else status = h('p', { class: 'muted', title: fmtDateTime(d.last_scan) }, `Last checked ${fmtAgo(d.last_scan)}: ${some(s.files, 'file', 'files')} read, ${s.items ? some(s.items, 'connected tool, start-up command or skill', 'connected tools, start-up commands and skills') + ' found' : 'no connected tools, start-up commands or skills found'}.`);
     const stopped = d && (d.scopes || []).filter(x => x.stopped);
     // The buttons are in the card's body, where they wrap on a narrow screen.
     return card('What your AI tools load', 'search', null,
-      h('p', {}, 'AI tools load extra parts when they start: servers that give them new abilities (MCP servers), skills, hooks that run commands, and rules files they follow. Anyone who can change those files can change what your AI tool does. AgentWarden reads them, never runs them, and tells you what looks risky.'),
-      h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn btn-primary', disabled: d && d.scanning, onclick: () => check() }, icon('refresh'), 'Check my AI tools'),
-        h('button', { type: 'button', class: 'btn', disabled: d && d.scanning, onclick: checkProject }, icon('folder'), 'Check a project…')),
+      h('p', {}, 'AI tools load extra parts when they start: connected tools (MCP servers), skills, start-up commands (hooks) and rules files. Whoever changes those files changes what your AI tool does. AgentWarden reads them, never runs them, and shows what looks risky.'),
       status,
-      ((d && d.problems) || []).map(text => h('div', { class: 'callout bad' }, text)),
-      (stopped || []).map(x => h('div', { class: 'callout warn' }, (x.scope === 'user' ? 'Your own settings: ' : x.name + ': ') + x.stopped)));
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'ch-all', disabled: d && d.scanning, onclick: () => check() }, icon('refresh'), 'Check my AI tools'),
+        h('button', { type: 'button', class: 'btn', 'data-fkey': 'ch-one', disabled: d && d.scanning, onclick: checkProject }, icon('folder'), 'Check a project…')),
+      ((d && d.problems) || []).map(text => h('div', { class: 'callout bad', style: 'margin-top:12px' }, text)),
+      (stopped || []).map(x => h('div', { class: 'callout warn', style: 'margin-top:12px' }, (x.scope === 'user' ? 'Your own settings: ' : x.name + ': ') + x.stopped)));
   }
 
   function findingsCard() {
@@ -172,7 +173,7 @@
     if (!d || !d.last_scan) return null;
     const shown = open(), hidden = findings().filter(f => f.ignored);
     const more = d.summary.more_findings ? h('p', { class: 'muted' }, `${d.summary.more_findings} more findings are not listed: the list holds 500 per place checked. Fix some of these and check again.`) : null;
-    const none = !shown.length ? h('p', {}, icon('check'), ` Nothing risky found in the ${d.summary.files} files that were read.`) : null;
+    const none = !shown.length ? h('p', {}, icon('check'), ` Nothing risky found in what was read (${some(d.summary.files, 'file', 'files')}).`) : null;
     const toggle = hidden.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => { st.showIgnored = !st.showIgnored; AW.updateMounted(); } },
       st.showIgnored ? 'Hide what you ignored' : `Show what you ignored (${hidden.length})`) : null;
     return card('Findings', 'alert', toggle,
@@ -196,7 +197,7 @@
           h('div', { class: 'muted' }, f.why),
           h('div', {}, h('strong', {}, 'What you can do: '), f.do),
           h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => ignoreAll(group) }, all)),
-          fold('group-' + f.rule, 'Show each of them', h('div', { class: 'stack' }, group.map(findingRow)))));
+          fold('chain-group-' + f.rule, 'Show each of them', h('div', { class: 'stack' }, group.map(findingRow)))));
     });
   }
 
@@ -204,23 +205,18 @@
     const list = (st.data && st.data.projects) || [];
     if (!list.length) return null;
     return card('Projects', 'folder', null,
-      h('p', { class: 'muted' }, 'A project is looked at when an AI tool with AgentWarden\'s protection starts working in it, and when you check it here. If you do not trust a project (for example one you just downloaded), say so: AgentWarden then asks you before an AI tool does something risky there.'),
-      h('div', { class: 'stack' }, list.map(p => h('div', { class: 'stack', key: p.path },
+      h('p', { class: 'muted' }, 'AgentWarden looks at a project when a protected AI tool starts working in it, and when you check it here. If you do not trust a project, for example one you just downloaded, say so: AgentWarden then asks you before every risky action there.'),
+      h('div', { class: 'items', style: 'margin-top:14px' }, list.map(p => h('div', { class: 'stack', style: 'gap:4px', key: p.path },
         h('div', { class: 'row' }, h('strong', {}, p.name), p.state === 'untrusted' ? h('span', { class: 'badge sev sev-medium' }, 'Not trusted') : null,
           p.high ? h('span', { class: 'badge sev sev-high' }, p.high + ' serious') : null, p.medium ? h('span', { class: 'badge sev sev-medium' }, p.medium + ' worth a look') : null),
-        h('div', { class: 'faint mono', style: 'overflow-wrap:anywhere' }, p.path),
-        h('div', { class: 'faint' }, !p.last_scan ? 'Not checked yet' : 'Checked ' + fmtAgo(p.last_scan) + (p.stopped ? ', not completely' : '')
+        h('div', { class: 'path' }, p.path),
+        h('div', { class: 'hint' }, !p.last_scan ? 'Not checked yet' : 'Checked ' + fmtAgo(p.last_scan) + (p.stopped ? ', not completely' : '')
           + (p.thorough ? '' : '. That was the quick look when an AI tool started here; "Check again" looks further.')),
         // On a line of their own, so they wrap below the name on a narrow screen.
-        h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn btn-sm', disabled: st.data.scanning, onclick: () => check(p.path) }, 'Check again'),
-          p.state === 'untrusted' ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => trust(p, false) }, 'Trust again')
-            : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => trust(p, true) }, 'Do not trust this project'))))));
-  }
-
-  function fold(id, title, ...body) {
-    return h('details', { class: 'adv', open: !!st.open[id], ontoggle: ev => { st.open[id] = ev.currentTarget.open; } },
-      h('summary', {}, icon('chevron'), title), h('div', { class: 'adv-body' }, ...body));
+        h('div', { class: 'row', style: 'margin-top:4px' },
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-again-' + p.path, disabled: st.data.scanning, onclick: () => check(p.path) }, p.last_scan ? 'Check again' : 'Check it'),
+          p.state === 'untrusted' ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-trust-' + p.path, onclick: () => trust(p, false) }, 'Trust this project again')
+            : h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-trust-' + p.path, onclick: () => trust(p, true) }, 'Do not trust this project'))))));
   }
 
   function checkedCard() {
@@ -229,13 +225,13 @@
     const c = d.caps || {};
     const scopes = (d.scopes || []).map(x => h('div', { class: 'stack', key: x.root || 'user' },
       h('strong', {}, x.scope === 'user' ? 'Your own AI tool settings' : 'Project ' + x.name),
-      h('div', { class: 'faint' }, `${x.files} files read in ${x.ms} ms` + (x.reused ? `, ${x.reused} of them unchanged since the last check` : '')
+      h('div', { class: 'muted' }, `${some(x.files, 'file', 'files')} read in ${x.ms} ms` + (x.reused ? `, ${x.reused} of them unchanged since the last check` : '')
         + (x.thorough ? '' : '. This was the quick look when an AI tool started here.')),
       x.checked_files.length ? h('pre', { class: 'json' }, x.checked_files.join('\n')) : h('div', { class: 'muted' }, 'No file of an AI tool was found here.'),
       x.not_checked.length ? h('div', {}, h('div', { class: 'muted' }, 'Not checked:'), h('pre', { class: 'json' }, x.not_checked.join('\n'))) : null));
-    return fold('checked', 'What was checked, and what was not',
+    return fold('chain-checked', 'What was checked, and what was not',
       h('div', { class: 'stack' },
-        h('p', {}, 'Checked: the settings, MCP server lists, hooks, skills and rules files of Claude Code, Claude Desktop, Codex, GitHub Copilot, VS Code, Cursor, Grok, Gemini CLI and Antigravity, in your own settings and in projects.'),
+        h('p', {}, 'Checked: the settings, lists of connected tools, start-up commands, skills and rules files of Claude Code, Claude Desktop, Codex, GitHub Copilot, VS Code, Cursor, Grok, Gemini CLI and Antigravity, in your own settings and in projects.'),
         h('p', {}, 'Where each tool keeps these files is taken from the tool\'s own documentation. AgentWarden has not yet been tried with every one of these programs installed, so a tool may load a file from a place that is not on this list.'),
         h('p', {}, `One check reads at most ${c.files} files of up to ${c.file_kb} KB each (a tool\'s settings file up to ${c.settings_mb} MB; ${c.total_mb} MB in all), looks at up to ${c.entries} files and folders, searches ${c.depth} folders deep for rules files and stops after ${c.seconds} seconds. If it stops early, it says so above. A file that is too big, locked or a link is listed as a finding.`),
         h('p', {}, 'Not checked: what a package or server does once it runs (nothing is installed or run to look inside), whether a version has a known security problem (AgentWarden ships no such list), editor extensions, Docker images, folders with other people\'s packages such as node_modules, and anything on a network drive or behind a link.'),
@@ -244,7 +240,7 @@
 
   const view = {
     mount(el) {
-      el.append(h('div', { class: 'stack' }, h('h1', { style: 'font-size:20px' }, 'AI add-ons'), slotDiv('head'), slotDiv('findings'), slotDiv('projects'), slotDiv('checked')));
+      el.append(h('h1', {}, 'AI add-ons'), slotDiv('head'), slotDiv('findings'), slotDiv('projects'), slotDiv('checked'));
       load(true);
     },
     update(el) {
@@ -264,6 +260,13 @@
 
   // For other pages. Everything returns null when there is nothing to say.
   AW.chain = {
+    // A row for "Needs your decision" on the Protection page.
+    notice() {
+      const n = open('high').length;
+      return n ? { id: 'high', title: n === 1 ? 'One thing your AI tools load looks risky' : `${n} things your AI tools load look risky`,
+        text: open('high')[0].plain + (n > 1 ? ` And ${n - 1} more.` : ''), detail: open('high')[0].file,
+        buttons: [{ id: 'open', label: n === 1 ? 'Look at it' : 'Look at them', icon: 'eye', onclick: () => AW.goPage('chain') }] } : null;
+    },
     // A card for the Protection page: only when something serious is open.
     card() {
       const n = open('high').length;
