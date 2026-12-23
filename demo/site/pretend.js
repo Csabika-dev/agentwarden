@@ -504,7 +504,7 @@ const api = globalThis.Pretend = {
   hear(f) { heard.add(f); return () => heard.delete(f); },
   locked: () => lock.on,
   /** Marks the place in the dashboard the visitor should look at (null: none), see `places`. */
-  point: () => {}, show: () => {}, home: () => {},
+  point: () => {}, label: () => '', show: () => {}, home: () => {},
   profile: () => config.profile,
   file: path => files.get(norm(path)) || null,
   counts: key => { const { checked, asked, blocked } = session(key); return { checked, asked, blocked }; },
@@ -521,15 +521,17 @@ if (typeof document === 'undefined') return;
 const $ = selector => document.querySelector(selector);
 /** The last main button of an open dialog. */
 const confirm = () => [...document.querySelectorAll('#dlg[open] :is(.btn-primary, .btn-danger, .btn-stop)')].pop();
+/** The first button in sight whose words start like this. */
+const button = words => [...document.querySelectorAll('button')].find(b => words.test(b.textContent.trim()) && b.checkVisibility({ visibilityProperty: true }));
 /** Where to look, by what the page around the dashboard says. */
 const places = {
   question: () => $('#approvals [data-aid]'),
   undo: key => confirm() || $('[data-fkey="gd-undoall"]') || $(`[data-fkey="gd-su-${key}"]`),
   light: () => $('[data-slot="gd-light"] > *'),
   care: () => $('[data-slot="gd-profiles"] > *'),
-  // The button at the top belongs to the sandboxes in 0.2.1, and to lockdown later.
-  stop: () => confirm() || [...document.querySelectorAll('.btn-stop')].find(b => /lockdown/i.test(b.textContent + b.title)) || $('#stopAll'),
-  unlock: () => confirm() || $('#lockdownBanner button'),
+  // The red button at the top belongs to the sandboxes in 0.2.1; lockdown has one of its own.
+  stop: () => confirm() || button(/^(start )?lockdown\b/i) || $('#stopAll'),
+  unlock: () => confirm() || button(/^end lockdown\b/i),
 };
 let wanted = null, marked = null;
 function mark() {
@@ -541,12 +543,14 @@ function mark() {
 }
 setInterval(mark, 250); // the dashboard draws its cards again and again
 api.point = (what, key) => { wanted = what ? { what, key } : null; mark(); };
+/** The words on the button the visitor should press. */
+api.label = () => (marked ? marked.textContent.trim() : '');
 /** Brings the place into view and puts the keyboard on its first button. */
 api.show = () => {
   mark();
   if (!marked) return;
   const first = marked.matches('button, a, input') ? marked : marked.querySelector('button, a, input') || marked;
-  marked.scrollIntoView({ block: 'start' });
+  marked.scrollIntoView({ block: first === marked ? 'center' : 'start' });
   first.scrollIntoView({ block: 'nearest' }); // a long question on a small screen: its buttons matter most
   first.focus({ preventScroll: true });
 };

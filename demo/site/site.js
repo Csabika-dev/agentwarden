@@ -26,9 +26,9 @@ function el(tag, props, ...kids) {
 
 /** One sentence, one button. `point`: a place in the dashboard (see `places` in pretend.js). */
 function say(text, { point = null, key, button = null, press = null, ask = false } = {}) {
-  hintLine.textContent = text;
-  strip.className = ask ? 'ask' : '';
   P.point(point, key);
+  hintLine.textContent = text.replace('{button}', `“${P.label()}”`);
+  strip.className = ask ? 'ask' : '';
   go.hidden = !(button || point);
   go.textContent = button || 'Show me';
   go.onclick = press || (() => { view('dashboard'); P.show(); });
