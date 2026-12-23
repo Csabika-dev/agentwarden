@@ -326,7 +326,7 @@ pub fn pins(list: &str) -> bool {
 }
 
 /// A list in the folder the command runs in, or below it.
-fn plain_file(f: &str) -> bool {
+pub fn plain_file(f: &str) -> bool {
     let f = f.replace('\\', "/");
     let f = f.strip_prefix("./").unwrap_or(&f);
     f.starts_with(|c: char| c.is_ascii_alphanumeric()) && !f.contains("..") && f.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
@@ -415,6 +415,8 @@ pub struct Places {
     pub steps: Vec<Step>,
     /// Files of virtual environments it runs or reads: what they say decides what comes after them.
     pub runs: Vec<PathBuf>,
+    /// It starts a script that belongs to an install itself (`npm run postinstall`, `npm rebuild`).
+    pub install_scripts: bool,
 }
 
 impl Places {
@@ -490,6 +492,14 @@ fn runs_own_scripts(p: &str, args: &[&str]) -> bool {
     }
 }
 
+/// See [`Places::install_scripts`]. For a command that is no install.
+fn runs_install_script(p: &str, args: &[&str]) -> bool {
+    let mut words = args.iter().filter(|w| !w.starts_with('-')).map(|w| w.to_lowercase());
+    let Some(c) = words.next().filter(|_| matches!(p, "npm" | "pnpm" | "yarn" | "bun")) else { return false };
+    let script = if matches!(c.as_str(), "run" | "run-script") { words.next() } else { Some(c.clone()).filter(|c| p != "npm" && c != "uninstall") };
+    matches!(c.as_str(), "rebuild" | "rb" | "explore") || script.is_some_and(|s| s.contains("install") || WITH_INSTALL.contains(&s.as_str()))
+}
+
 /// The names of all those files in a project.
 pub fn deciding() -> Vec<&'static str> {
     let mut all: Vec<&str> = [NPM, PNPM, YARN, BUN, COMPOSER, PIP, UV_PIP, UV, POETRY, PDM, PIPENV, CARGO].iter().flat_map(|f| f.list.into_iter().chain(f.locks.iter().copied()).chain(f.beside.iter().copied())).collect();
@@ -516,7 +526,7 @@ pub fn decides(name: &str, gone: bool) -> bool {
 /// a tool's name means (a variable, the settings of a package manager, a function).
 pub fn places(tool: &str, line: &str, cwd: &Path) -> Option<Places> {
     let sh = Sh::guess(tool, line);
-    let (mut dirs, mut steps, mut runs, mut untouched) = (vec![cwd.to_path_buf()], vec![], vec![], true);
+    let (mut dirs, mut steps, mut runs, mut untouched, mut install_scripts) = (vec![cwd.to_path_buf()], vec![], vec![], true, false);
     let commands = command_words(line, sh);
     if commands.len() > MAX_COMMANDS {
         return None;
@@ -560,13 +570,14 @@ pub fn places(tool: &str, line: &str, cwd: &Path) -> Option<Places> {
                 let what = read_words(&words);
                 let quiet = matches!(what, Install::Fetch(_)) || leaves_settings(p, &words[1..]);
                 let installs = crate::packages::does(p, &words[1..]).is_some();
+                install_scripts |= !installs && runs_install_script(p, &words[1..]);
                 let calm = quiet || installs || matches!(what, Install::Tool(_)) || runs_own_scripts(p, &words[1..]);
                 steps.push(Step { dir: dirs.last()?.clone(), first: untouched, looks: what.only_looks(&words.join(" ")), calm, installs, target: target_text(&c.whole), what });
                 untouched &= quiet;
             }
         }
     }
-    Some(Places { dirs, steps, runs })
+    Some(Places { dirs, steps, runs, install_scripts })
 }
 
 /// `dir` followed by a `cd` to a plain path. None: only known when the command runs.
@@ -766,6 +777,17 @@ mod tests {
         assert_eq!(runs("Bash", ". ../.venv/bin/activate && pip install rich"), ["/p/.venv/bin/activate"]);
         assert_eq!(runs("Bash", ".venv/Scripts/pip install rich"), ["/p/shop/.venv/Scripts/pip"]);
         assert_eq!(runs("Bash", "npm install"), <[&str; 0]>::default());
+    }
+
+    #[test]
+    fn a_script_that_belongs_to_an_install_is_seen_in_the_same_line() {
+        let has = |line: &str| places("Bash", line, Path::new("/p/shop")).unwrap().install_scripts;
+        for line in ["npm i zod && npm run postinstall", "npm i zod && npm run postinstall-of-something", "npm i zod --ignore-scripts && npm rebuild", "yarn add zod && yarn postinstall", "npm i zod; pnpm run -r prepare", "npm i zod && npm explore zod -- npm run x"] {
+            assert!(has(line), "{line}");
+        }
+        for line in ["npm i zod && npm run build", "npm ci && npm test", "pnpm add zod && pnpm lint", "yarn install && yarn build", "npm uninstall x && npm i zod", "pnpm uninstall x && pnpm add zod", "npm i zod"] {
+            assert!(!has(line), "{line}");
+        }
     }
 
     #[test]

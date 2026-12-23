@@ -4,8 +4,10 @@
 //! lock file name (`npm install`), and now and then a package that every second project has
 //! (`npm install zod`). What such a command would do is read word by word in
 //! `warden_core::taskplan::installs`. Here the rest is looked up on disk: that it works in the
-//! project, and that nothing this session changed decides what comes in. A list the session did
-//! change is compared with what stood there before: a package that everybody knows is fine there too.
+//! project, that nothing this session changed decides what comes in, and that the project's own
+//! settings and lock files take nothing from another place than the registry. A `package.json` the
+//! session did change is compared with what stood there before: a package that everybody knows is
+//! fine there too.
 //!
 //! Not in Strict, and not in a session that read hidden instructions. Anything unclear is not usual.
 //!
@@ -19,7 +21,7 @@ use std::time::SystemTime;
 
 use warden_core::event::Severity;
 use warden_core::guard::{Action, ActionKind, Category, Finding};
-use warden_core::packages::{known, Named, Registry};
+use warden_core::packages::{known, place, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
 use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
 
@@ -32,6 +34,9 @@ const MAX_LIST: u64 = 256 * 1024;
 const MAX_LOCK: u64 = 20 * 1024 * 1024;
 /// Folders inside a project that hold what others wrote, each with a list of its own.
 const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_party", "site-packages"];
+
+/// Files a command names that are looked at, to tell a yes to it from one to another list.
+const MAX_NAMED: usize = 20;
 
 /// What of an action's installs is not usual work and was not said yes to. None: no question.
 pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding], writes: bool) -> Option<Asked<'a>> {
@@ -55,7 +60,10 @@ fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) ->
     let cwd = a.cwd.clone().or_else(|| s.project.clone()).unwrap_or_default();
     let mut all = vec![command.clone(), id_of(&cwd)];
     if list && crate::fsafe::plain_dir(&cwd.to_string_lossy()).is_some() {
-        for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| installs::deciding().into_iter().map(|f| d.join(f))) {
+        // (`pip install -r dev.txt` names one more.)
+        let named = command.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ';' | '&' | '|' | '(' | ')')).filter(|w| w.contains('.') && installs::plain_file(w)).take(MAX_NAMED);
+        let files: Vec<&str> = installs::deciding().into_iter().chain(named).collect();
+        for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| files.iter().map(|f| d.join(f))) {
             match crate::fsafe::entry(&p) {
                 Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.same(&p)) => all.push(format!("{} {size} {mtime}", id_of(&p))),
                 _ => {}
@@ -63,6 +71,15 @@ fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) ->
         }
     }
     format!("cmd:{}", &warden_core::chain::fingerprint(&all.iter().map(String::as_str).collect::<Vec<_>>())[..16])
+}
+
+/// What a step brings in that the project did not have.
+#[derive(Default)]
+struct New {
+    names: Vec<Named>,
+    /// All of a list that this session wrote and no lock file goes with: which versions come in is
+    /// for nobody to see, however well known the names are.
+    written: bool,
 }
 
 /// What is looked up once for all installs of one action.
@@ -122,22 +139,31 @@ impl Look {
                 _ => Judged::Other,
             };
         }
-        let mut unknown: Vec<Named> = vec![];
+        let (mut unknown, mut written): (Vec<Named>, bool) = (vec![], false);
         for s in steps {
             let comes = match &s.what {
-                Install::Tool(t) if self.has_tool(t) && (writes || s.looks) => Some(vec![]),
+                Install::Tool(t) if self.has_tool(t) && (writes || s.looks) => Some(New::default()),
                 Install::Tool(t) | Install::Package(t) if writes => self.downloads(s, t),
                 Install::Fetch(x) if writes => self.fetches(s, x),
                 _ => None,
             };
-            let Some(names) = comes else { return Judged::Other };
+            let Some(new) = comes else { return Judged::Other };
             // Only the usual tools are quiet to run: a known package can open this PC to the internet.
-            if matches!(&s.what, Install::Package(_)) && names.iter().any(|n| known(n.registry, &n.name)) {
+            if matches!(&s.what, Install::Package(_)) && new.names.iter().any(|n| known(n.registry, &n.name)) {
                 return Judged::Other;
             }
-            unknown.extend(names.into_iter().filter(|n| !known(n.registry, &n.name)));
+            // Which scripts run with something new is not for the rest of the line to say.
+            if !new.names.is_empty() && self.at.install_scripts {
+                return Judged::Other;
+            }
+            written |= new.written;
+            unknown.extend(new.names.into_iter().filter(|n| !known(n.registry, &n.name)));
         }
-        if unknown.is_empty() { Judged::Usual } else { Judged::Unknown(unknown) }
+        match written {
+            _ if !unknown.is_empty() => Judged::Unknown(unknown),
+            true => Judged::Other,
+            false => Judged::Usual,
+        }
     }
 
     fn inside(&self, d: &Path) -> bool {
@@ -185,14 +211,25 @@ impl Look {
         !self.decides && self.up(d).all(|x| beside.iter().all(|f| self.same(&x.join(f)))) && *self.at_home.get_or_init(|| installs::HOME_FILES.iter().all(|f| self.same(&self.home.join(f))))
     }
 
+    /// Whether the project's own settings and lock files, also those from before the session, take these
+    /// packages from the registry and from nowhere else. A name says nothing otherwise.
+    fn from_registry(&self, d: &Path, files: &[&str], names: &[Named]) -> bool {
+        let names: Vec<&str> = names.iter().map(|n| n.name.as_str()).collect();
+        self.up(d).all(|x| files.iter().all(|f| {
+            let p = x.join(f);
+            !there(&p) || text_of(&p, MAX_LOCK).and_then(|t| place::in_file(f, &t, &names)).is_some_and(|other| other.is_empty())
+        }))
+    }
+
     /// A tool that is not there yet comes from the registry.
-    fn downloads(&self, s: &Step, name: &str) -> Option<Vec<Named>> {
-        (s.first && self.usual_places(&real_path(&s.dir), installs::NPM_SETTINGS)).then(|| vec![Named { registry: Registry::Npm, name: name.to_string() }])
+    fn downloads(&self, s: &Step, name: &str) -> Option<New> {
+        let (d, names) = (real_path(&s.dir), vec![Named { registry: Registry::Npm, name: name.to_string() }]);
+        (s.first && self.usual_places(&d, installs::NPM_SETTINGS) && self.from_registry(&d, installs::NPM_SETTINGS, &names)).then_some(New { names, written: false })
     }
 
     /// The packages an install brings in that the project did not have. None: nobody can say, or
     /// something decides it that this session changed.
-    fn fetches(&self, s: &Step, f: &Fetch) -> Option<Vec<Named>> {
+    fn fetches(&self, s: &Step, f: &Fetch) -> Option<New> {
         let d = real_path(&s.works_in()?);
         let mut names: Vec<Named> = f.names.iter().map(|n| Named { registry: f.registry, name: n.clone() }).collect();
         let by_name = !names.is_empty();
@@ -217,7 +254,7 @@ impl Look {
         if lists.is_empty() && !by_name {
             return None;
         }
-        let mut news = by_name;
+        let (mut news, mut written) = (by_name, false);
         for p in lists {
             if !self.own(p.parent()?) {
                 return None;
@@ -225,6 +262,7 @@ impl Look {
             let now = text_of(&p, MAX_LIST)?;
             let same = self.as_before(&p);
             news |= !same;
+            written |= own_list.is_none() && !self.same(&p);
             let before = if same { Some(now.clone()) } else { self.before(&p) };
             // What stood there before is no news with the exact versions it had, or when the command
             // is about another package.
@@ -232,8 +270,13 @@ impl Look {
             let new = installs::added(&p.file_name()?.to_string_lossy(), before.as_deref(), &now)?;
             names.extend(new.into_iter().map(|name| Named { registry: f.registry, name }));
         }
+        // (What its own list names is in `package.json` for the project itself, not for a new package.)
+        let files: Vec<&str> = f.locks.iter().chain(f.beside).copied().chain(own_list.map(String::as_str).filter(|l| *l != "package.json")).collect();
+        if !names.is_empty() && !self.from_registry(&d, &files, &names) {
+            return None;
+        }
         // What runs before it in the same line could change all this.
-        (!news || s.first).then_some(names)
+        (!news || s.first).then_some(New { names, written })
     }
 
     /// What a list held before the session changed it, or when the last install was done.
@@ -302,8 +345,12 @@ pub(super) fn forget(app: &AppRef, key: &str) {
 pub(super) fn remember(app: &AppRef, s: &SessionView, a: &Action) {
     let Some(look) = Look::new(app, s, a).filter(|l| !l.decides && l.at.calm()) else { return };
     let mut now = HashMap::new();
-    for d in look.at.steps.iter().filter_map(|s| s.works_in()).map(|d| real_path(&d)) {
-        for p in look.up(&d).flat_map(|x| installs::deciding().into_iter().filter(|f| !installs::decides(f, true)).map(|f| x.join(f))) {
+    for (d, s) in look.at.steps.iter().filter_map(|s| Some((real_path(&s.works_in()?), s))) {
+        let named = match &s.what {
+            Install::Fetch(f) => f.lists.iter().map(|l| d.join(l)).collect(),
+            _ => vec![],
+        };
+        for p in look.up(&d).flat_map(|x| installs::deciding().into_iter().filter(|f| !installs::decides(f, true)).map(|f| x.join(f))).chain(named) {
             if there(&p) && !look.as_before(&p) && now.len() < MAX_FILES {
                 if let Some(print) = print_of(&p, MAX_LOCK) {
                     now.insert(id_of(&p), Left { print, text: text_of(&p, MAX_LIST) });

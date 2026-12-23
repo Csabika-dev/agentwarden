@@ -17,6 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+pub mod place;
+
 /// Where a package comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Registry {
