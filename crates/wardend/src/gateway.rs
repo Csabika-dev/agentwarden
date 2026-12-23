@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 use warden_core::policy::GatewayPolicy;
 use warden_core::pricing::{self, Tokens};
+use warden_core::secretscan;
 
 use crate::state::{AppRef, Sandbox};
 
@@ -57,24 +58,25 @@ fn err_with_retry(status: StatusCode, kind: &str, msg: &str, retry: bool) -> Res
 fn secret_patterns() -> &'static [(&'static str, Regex)] {
     static P: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
     P.get_or_init(|| {
+        // A word has to begin with the key, or every "task-..." would be one. An escaped sign, an
+        // underscore or a color of the terminal may end right before it.
+        const START: &str = r"(?P<before>\b|_|\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|(?:\x1b|\\u001[bB])\[[0-9;]*[A-Za-z])";
         [
             ("private_key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
             ("anthropic_key", r"sk-ant-[A-Za-z0-9_\-]{20,}"),
-            // The word has to begin with it, or every "task-..." would be one. An escaped sign, or a
-            // color of the terminal, may end right before it.
-            ("openai_key", r"(?P<before>\b|\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|(?:\x1b|\\u001[bB])\[[0-9;]*[A-Za-z])sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
-            ("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-            ("github_token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b"),
-            ("slack_token", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b"),
-            ("google_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
-            ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+            ("openai_key", r"{START}sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
+            ("aws_access_key", r"{START}(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+            ("github_token", r"{START}(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b"),
+            ("slack_token", r"{START}xox[abprs]-[A-Za-z0-9\-]{10,}\b"),
+            ("google_api_key", r"{START}AIza[0-9A-Za-z_\-]{35}\b"),
+            ("jwt", r"{START}eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
             // where one may begin: `without_secrets` looks at the whole value
             ("connection_string_password", r"(?i)(?P<name>password|pwd)=[^;\s]{4}"),
         ]
         .into_iter()
         // Only plain letters make a word here: in Chinese or Japanese no space stands between the
         // text and a key.
-        .map(|(n, r)| (n, Regex::new(&r.replace(r"\b", r"(?-u:\b)")).unwrap()))
+        .map(|(n, r)| (n, Regex::new(&r.replace("{START}", START).replace(r"\b", r"(?-u:\b)")).unwrap()))
         .collect()
     })
 }
@@ -139,8 +141,10 @@ fn is_no_password(name: &str, value: &str) -> bool {
 }
 
 /// `text` with every secret replaced; each one is given to `removed` with its type. None if there
-/// is nothing to replace.
-fn without_secrets(text: &str, removed: &mut dyn FnMut(&'static str, &str)) -> Option<String> {
+/// is nothing to replace. After the list above come the formats that the search for keys is sure
+/// of, and in what goes `to_ai` also passwords in addresses (`DATABASE_URL`). Those stay elsewhere:
+/// a command with one is ordinary, and the person is asked about it only if it can be shown in full.
+fn without_secrets(text: &str, to_ai: bool, removed: &mut dyn FnMut(&'static str, &str)) -> Option<String> {
     // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
     let mut now = crate::decoy::hide_decoys(text);
     for (kind, re) in secret_patterns() {
@@ -173,26 +177,35 @@ fn without_secrets(text: &str, removed: &mut dyn FnMut(&'static str, &str)) -> O
             now = out;
         }
     }
+    type Replace = fn(&str, &mut dyn FnMut(&secretscan::Found) -> Option<String>) -> Option<String>;
+    let more: &[Replace] = if to_ai { &[secretscan::replace, secretscan::replace_in_addresses] } else { &[secretscan::replace] };
+    for replace in more {
+        let clean = replace(&now, &mut |f| {
+            removed(f.kind.id, f.value(&now));
+            Some(format!("[REDACTED:{}]", f.kind.id))
+        });
+        now = clean.unwrap_or(now);
+    }
     (now != text).then_some(now)
 }
 
 /// Replaces secrets in every string of the JSON value and counts them per type. Returns
 /// whether anything was changed (a decoy key is taken out, but not counted).
 pub fn redact(v: &mut Value, found: &mut Found) -> bool {
-    take_out(v, &mut |kind, _| *found.entry(kind).or_default() += 1)
+    take_out(v, false, &mut |kind, _| *found.entry(kind).or_default() += 1)
 }
 
-fn take_out(v: &mut Value, removed: &mut dyn FnMut(&'static str, &str)) -> bool {
+fn take_out(v: &mut Value, to_ai: bool, removed: &mut dyn FnMut(&'static str, &str)) -> bool {
     match v {
-        Value::String(s) => match without_secrets(s, removed) {
+        Value::String(s) => match without_secrets(s, to_ai, removed) {
             Some(clean) => {
                 *s = clean;
                 true
             }
             None => false,
         },
-        Value::Array(a) => a.iter_mut().fold(false, |c, x| take_out(x, removed) | c),
-        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| take_out(x, removed) | c),
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| take_out(x, to_ai, removed) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| take_out(x, to_ai, removed) | c),
         _ => false,
     }
 }
@@ -238,17 +251,17 @@ fn clean(v: &mut Value, removed: &mut Removed) -> bool {
             let changed = match x {
                 Value::String(s) if NAMES.contains(&k.as_str()) => {
                     let mut what = "decoy_key";
-                    if without_secrets(s, &mut |kind, _| what = kind).is_some() {
+                    if without_secrets(s, true, &mut |kind, _| what = kind).is_some() {
                         removed.in_name = Some(what);
                     }
                     false
                 }
-                x if TOOL_INPUT.contains(&k.as_str()) => take_out(x, &mut |kind, s| removed.add(kind, s)),
+                x if TOOL_INPUT.contains(&k.as_str()) => take_out(x, true, &mut |kind, s| removed.add(kind, s)),
                 x => clean(x, removed),
             };
             changed | c
         }),
-        text => take_out(text, &mut |kind, s| removed.add(kind, s)),
+        text => take_out(text, true, &mut |kind, s| removed.add(kind, s)),
     }
 }
 
@@ -2764,20 +2777,72 @@ mod tests {
     #[test]
     fn a_key_begins_where_a_word_begins() {
         const KEY: &str = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789AB";
-        // also behind an escaped sign, as in the text of a JSON file, and behind a color of the terminal
-        for before in ["", " ", "=", "\"", ":", "/", "\n", "\\n", "\\t", "%3D", "\\u003d", "\\x3d", "\u{1b}[32m", "\\u001b[1m"] {
-            let text = format!("key:{before}{KEY}.");
-            assert_eq!(sent_as(&text), (text.replace(KEY, "[REDACTED:openai_key]"), 1));
-        }
-        // Chinese and Japanese are written without spaces, so a key stands right in the text.
         let long = "a1B2c3D4".repeat(5);
         for (key, kind) in [(KEY, "openai_key"), ("AKIAABCDEFGHIJKLMNOP", "aws_access_key"), (&format!("ghp_{long}"), "github_token"), (&format!("xoxb-{long}"), "slack_token"),
             (&format!("AIza{}", &long[..35]), "google_api_key"), (&format!("eyJ{long}.{long}.{long}"), "jwt")] {
+            // also behind an escaped sign, as in the text of a JSON file, and behind a color of the terminal
+            for before in ["", " ", "=", "\"", ":", "/", "\n", "prod_", "\\n", "\\t", "%3D", "\\u003d", "\\x3d", "\u{1b}[32m", "\\u001b[1m"] {
+                let text = format!("key:{before}{key}.");
+                assert_eq!(sent_as(&text), (text.replace(key, &format!("[REDACTED:{kind}]")), 1));
+            }
+            // Chinese and Japanese are written without spaces, so a key stands right in the text.
             assert_eq!(sent_as(&format!("密钥是{key}请保存")), (format!("密钥是[REDACTED:{kind}]请保存"), 1));
         }
         for text in ["task-7f3c1e52-9a7b-4c1e-8f2d-0123456789ab", "feature/disk-usage-report-for-the-new-dashboard", "mcp__task-manager__create_task_with_dependencies", "risk-assessment-of-the-new-payment-provider-2026",
             "C:\\work\\ask-the-team-about-the-next-release-plan"] {
             assert_eq!(sent_as(text), (text.to_string(), 0));
+        }
+    }
+
+    #[test]
+    fn keys_of_other_services_are_taken_out_too() {
+        // Made up here, letter by letter: a search for keys in this file must not find one.
+        const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let mut n = 7u64;
+        let mut some = |len: usize, of: &str| -> String {
+            let mut next = || {
+                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                of.as_bytes()[(n >> 33) as usize % of.len()] as char
+            };
+            (0..len).map(|_| next()).collect()
+        };
+        let base64 = format!("{LETTERS}+/");
+        let capitals = &LETTERS[..26];
+        let lines = (0..11).map(|_| some(70, &base64)).collect::<Vec<_>>().join("\n");
+        for (kind, before, key, after) in [
+            ("aws_secret_key", "AWS_SECRET_ACCESS_KEY=", some(40, &base64), "\n"),
+            ("gitlab_token", "", format!("gl{}-{}", "pat", some(20, LETTERS)), ""),
+            ("slack_webhook", "https://hooks.slack.com/services/", format!("T{}/B{}/{}", some(8, capitals), some(10, capitals), some(24, LETTERS)), ""),
+            ("google_oauth_secret", "", format!("GO{}-{}", "CSPX", some(28, LETTERS)), ""),
+            ("stripe_key", "STRIPE=", format!("sk_{}_{}", "live", some(24, LETTERS)), ""),
+            ("npm_token", "//registry.npmjs.org/:_authToken=", format!("n{}_{}", "pm", some(36, LETTERS)), "\n"),
+            ("pypi_token", "password = ", format!("py{}-AgE{}", "pi", some(80, LETTERS)), ""),
+            ("huggingface_token", "token%3D", format!("h{}_{}", "f", some(34, LETTERS)), "&x"),
+            ("sendgrid_key", "\\n", format!("S{}.{}.{}", "G", some(22, LETTERS), some(43, LETTERS)), "\\n"),
+            ("digitalocean_token", "", format!("do{}_v1_{}", "p", some(64, "0123456789abcdef")), ""),
+            ("azure_storage_key", "AccountName=shop;AccountKey=", format!("{}==", some(86, &base64)), ";EndpointSuffix=core.windows.net"),
+            // the start of a file, without its last line
+            ("private_key", "", format!("-----BEGIN OPENSSH {}-----\n{lines}", "PRIVATE KEY"), "\n(not all of it)"),
+            ("connection_password", "DATABASE_URL=postgres://app:", "q7Vd2mXz9KtR".to_string(), "@db.example.org:5432/shop"),
+            ("connection_password", "mongodb+srv://app:", "Kims-Dog-2019".to_string(), "@cluster0.example.net/shop?x=1"),
+        ] {
+            let text = format!("x {before}{key}{after} y");
+            let hidden = format!("x {before}[REDACTED:{kind}]{after} y");
+            let (mut request, mut removed) = (json!([{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": text}]}]), Removed::default());
+            redact_messages(&mut request, &mut removed);
+            assert_eq!((request[0]["content"][0]["content"].as_str().unwrap(), removed.count()), (hidden.as_str(), Found::from([(kind, 1)])), "{kind}");
+            // Everywhere else in AgentWarden too, but for a password in an address: a command with
+            // one is ordinary, and it is only put to the person if it can be shown as it is.
+            assert_eq!(sent_as(&text), if kind == "connection_password" { (text.clone(), 0) } else { (hidden, 1) }, "{kind}");
+        }
+        for text in [
+            "postgres://user:password@localhost/shop", "postgres://postgres:postgres@db:5432/shop", "redis://:$REDIS_PW@cache", "https://${USER}:${TOKEN}@example.com/x.git", "f\"postgres://{user}:{password}@{host}/shop\"",
+            "HTTP_PROXY=http://warden:aw-sbx-0123456789abcdef0123@127.0.0.1:8123", "http://localhost:8080/a@b", "ssh://git@example.com:22/x.git", "https?://[^:]+:[^@]+@", "const u = req.body.user; password = req.body.password;", "var c = x; Password = Request.Form[\"pw\"];",
+            "npm_config_registry", "hf_hub_download(repo_id, filename)", "sk_live_your_key_here", "SG.xxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "let key = \"-----BEGIN PRIVATE KEY-----\"; // where one begins",
+        ] {
+            let mut request = json!([{"role": "user", "content": text}]);
+            redact_messages(&mut request, &mut Removed::default());
+            assert_eq!(request[0]["content"], text);
         }
     }
 

@@ -42,6 +42,20 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   - changes the same text in the same way in every request, and
   - leaves out the notes that follow a removed secret within the same answer, because the provider
     would refuse them (`thinking_left_out` in `api.request` says how many).
+- **These secrets are taken out** and replaced by a mark such as `[REDACTED:github_token]`, unless you
+  switch that off for the sandbox:
+  - keys in a format that one service uses: Anthropic, OpenAI and others that begin with `sk-`, AWS
+    (key id, and the secret key behind its name), GitHub, GitLab, Slack (tokens and webhook
+    addresses), Google (API keys and client secrets), Stripe (live keys), npm, PyPI, Hugging Face,
+    SendGrid, DigitalOcean, Azure storage (`AccountKey=`),
+  - signed sign-in tokens (JWT),
+  - private keys (PEM, OpenSSH, PGP, age), also when the end of the file is missing,
+  - the password in an address (`postgres://shop:...@db.example.com/shop`), unless it is one from a
+    manual (`password`, `postgres`) or has a `$` or a bracket in it, as a variable has,
+  - four or more characters after `password=` or `pwd=`.
+
+  Everything else is sent as it is: for example `password: ...` in a YAML or JSON file, a key in a
+  format that is not on this list, or a secret that is encoded.
 - **Only what looks like a secret is changed, and never a name.**
   - Secrets are looked for in the texts of the conversation, of the system prompt and of the tools,
     not in the settings of a request (for example `metadata` or `stop_sequences`) and not in the
@@ -219,7 +233,7 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - **Do not switch the removal of secrets on or off in the middle of a conversation.** If there was a
   secret in it, the text that was sent before changes, and newer Claude models then refuse to go
   on with that conversation. A new one works.
-- **An update can change what is taken out.** If AgentWarden recognizes secrets in another way after
+- **An update can change what is taken out.** If AgentWarden recognises secrets in another way after
   an update, the same can happen to a conversation that was started before it.
 - **Sealed notes are not searched for secrets.** The AI wrote them after the secrets were taken out
   of its prompt, but if you switch the removal on later, older notes can still mention one.
@@ -273,8 +287,9 @@ dropped, and records `approval.decided` with "the request was withdrawn".
     refusals, lowering `max_tokens` to fit, and what is booked: each model at its own speed,
     summaries, cache writes without a lifetime, and answers without a final usage (reported prompt
     plus full output for one pass; the full reserve otherwise). It also covers sealed notes in a
-    conversation that contained a secret, what is a password and what only looks like one, and
-    models without a price.
+    conversation that contained a secret, which keys are taken out, what is a password and what only
+    looks like one, and models without a price. The formats of the keys have their own tests
+    (`cargo test -p warden-core secretscan`).
   - Its part `whole_way` sends requests through the real gateway to a pretend provider: the
     provider's own fallbacks, a summary below and above its size, the count for a PDF (also when
     there is no answer, or AI access ends meanwhile), 30 PDFs at once that nobody counts, answers that
