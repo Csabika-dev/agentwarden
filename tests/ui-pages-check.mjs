@@ -956,8 +956,8 @@ try {
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
   const fromCodex = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(c => c.innerText.trim()).find(t => t.startsWith("Codex"))') || '';
   check(/^Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*You marked this project)/.test(fromCodex) && !/wants to You/.test(fromCodex), `the question whose reason is the title reads as a sentence (${fromCodex.slice(0, 300).replace(/\s+/g, ' ')})`);
-  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
-    'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
+  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before',
+    'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first', 'Answer the question', 'Answer 2 questions'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; const decide = t.indexOf("Needs your decision"); return decide > t.indexOf("Something needs a look") && decide < t.indexOf("Recent sessions"); })()'), 'trouble: the light, what needs a decision, then the sessions');
   await view(1280, false);
@@ -1465,7 +1465,7 @@ try {
       for (const el of document.querySelectorAll('#content p, #content li, #content .hint, #content .callout, #approvals p')) {
         if (!el.offsetParent || el.closest('pre, table, .mono') || ![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim().length > 20)) continue;
         const rows = new Map(), texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n; (n = texts.nextNode());) if (!n.parentElement.closest('code')) for (const m of n.data.matchAll(/\S+\s*/g)) {
+        for (let n; (n = texts.nextNode());) if (!n.parentElement.closest('code')) for (const m of n.data.matchAll(/\S{1,4}\s*/g)) { // in small pieces: a long path is broken anywhere
           const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
           const b = r.getClientRects()[0], line = b && Math.round(b.top / 6);
           if (b) rows.set(line, (rows.get(line) || 0) + m[0].length);
