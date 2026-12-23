@@ -77,4 +77,4 @@ end, and the planted file again through a failing command. The test checks:
   scans the result Claude Code reports, which is the text the model gets. When the model later
   reads the saved file, that read is scanned too.
 - Only Claude Code sandboxes have this. Command-line agents have no hooks. Guard mode has its own
-  check (`guard.injection`, part G).
+  check (`guard.injection`).

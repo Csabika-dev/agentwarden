@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 814" width="1200" height="814" role="img" aria-labelledby="t d">
   <title id="t">How AgentWarden works</title>
-  <desc id="d">On your computer, the AI tools you already use ask the AgentWarden daemon before each step (Guard mode, not a wall). An AI agent in a sandbox is closed in by the operating system; its only way out leads through the daemon's AI gateway and network checkpoint to the AI provider and to websites. The daemon also holds the fixed rules, undo copies, audit log and lockdown. A separate security analyst watches the sandboxes. The dashboard opens only on this computer.</desc>
+  <desc id="d">On your computer, the AI tools you already use ask the AgentWarden daemon before each step (Guard mode, not a wall). An AI agent in a sandbox is closed in by the operating system; its only way out leads through the daemon's AI gateway and network checkpoint to the AI provider and to websites. The daemon also holds the fixed rules, undo copies, activity record and lockdown. It can ask an optional local AI for an opinion, which can only make an answer stricter. A separate program raises alerts and can pause or stop a sandbox. The dashboard shows it all. Parts marked NEW were built since December 20, 2026: Guard mode, its rules and copies, the local AI, lockdown, the comparison with the system's log, and the Linux and macOS sandboxes.</desc>
   <defs>
     <marker id="ae" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475467"/></marker>
     <marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M10 0L0 5L10 10z" fill="#475467"/></marker>
@@ -36,8 +36,8 @@
   <text x="58" y="138" class="h">AI tools you already use</text>
   <rect x="302" y="123" width="42" height="19" rx="9.5" class="nb"/><text x="323" y="137" class="nt" text-anchor="middle">NEW</text>
   <text x="58" y="160" class="m">Guard mode, Windows only</text>
-  <text x="58" y="184" class="b">Tried with Claude Code. Codex, Cursor</text>
-  <text x="58" y="203" class="b">and others: built from their manuals.</text>
+  <text x="58" y="184" class="b">Claude Code best. Codex, Copilot,</text>
+  <text x="58" y="203" class="b">Gemini CLI, Cursor and others in part.</text>
   <text x="58" y="228" class="s">Asks before each step. Not a wall:</text>
   <text x="58" y="247" class="b">scripts the tool starts are not checked,</text>
   <text x="58" y="266" class="b">its internet traffic is not filtered.</text>
@@ -62,43 +62,53 @@
   <text x="58" y="700" class="b">Seatbelt</text>
   <text x="58" y="724" class="m">Linux and macOS: tested only on CI</text>
   <text x="58" y="752" class="s">No network, except to AgentWarden</text>
-  <rect x="450" y="110" width="215" height="96" rx="8" class="box"/>
-  <text x="466" y="134" class="h">Dashboard</text>
-  <text x="466" y="155" class="b">in your browser, only at</text>
-  <text x="466" y="174" class="b">127.0.0.1: live view, rules,</text>
-  <text x="466" y="193" class="b">questions from sandboxes</text>
-  <rect x="695" y="110" width="235" height="96" rx="8" class="box"/>
-  <text x="711" y="137" class="h">Security analyst</text>
-  <text x="711" y="161" class="b">separate program; can warn,</text>
-  <text x="711" y="181" class="b">pause or end a sandbox</text>
-  <rect x="450" y="256" width="480" height="516" rx="10" class="core"/>
-  <text x="468" y="285" class="h">wardend: the AgentWarden daemon</text>
-  <rect x="468" y="302" width="216" height="94" rx="6" class="part"/>
-  <text x="482" y="327" class="p">Fixed rules decide</text>
-  <text x="482" y="350" class="b">allow, ask you or block;</text>
-  <text x="482" y="370" class="b">Guard mode rules</text>
-  <rect x="628" y="355" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="369" class="nt" text-anchor="middle">NEW</text>
-  <rect x="696" y="302" width="216" height="94" rx="6" class="part"/>
-  <text x="710" y="327" class="p">Undo copies</text>
-  <text x="710" y="350" class="b">a sandbox's folders;</text>
-  <text x="710" y="370" class="b">files in Guard mode</text>
-  <rect x="856" y="355" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="369" class="nt" text-anchor="middle">NEW</text>
+  <rect x="450" y="110" width="152" height="114" rx="8" class="box"/>
+  <text x="464" y="134" class="h">Dashboard</text>
+  <text x="464" y="155" class="b">in your browser,</text>
+  <text x="464" y="174" class="b">only on this PC:</text>
+  <text x="464" y="193" class="b">live view, rules,</text>
+  <text x="464" y="212" class="b">questions to you</text>
+  <rect x="614" y="110" width="152" height="114" rx="8" class="box"/>
+  <text x="628" y="134" class="h">Local AI</text>
+  <rect x="710" y="119" width="42" height="19" rx="9.5" class="nb"/><text x="731" y="133" class="nt" text-anchor="middle">NEW</text>
+  <text x="628" y="155" class="b">optional, Ollama;</text>
+  <text x="628" y="174" class="b">can only make an</text>
+  <text x="628" y="193" class="b">answer stricter,</text>
+  <text x="628" y="212" class="b">never say yes</text>
+  <rect x="778" y="110" width="152" height="114" rx="8" class="box"/>
+  <text x="792" y="134" class="h">Alerts</text>
+  <text x="792" y="155" class="b">separate program,</text>
+  <text x="792" y="174" class="b">fixed rules; can</text>
+  <text x="792" y="193" class="b">warn, pause or</text>
+  <text x="792" y="212" class="b">stop a sandbox</text>
+  <rect x="450" y="272" width="480" height="500" rx="10" class="core"/>
+  <text x="468" y="300" class="h">wardend: the AgentWarden daemon</text>
+  <rect x="468" y="314" width="216" height="82" rx="6" class="part"/>
+  <text x="482" y="337" class="p">Fixed rules decide</text>
+  <text x="482" y="358" class="b">allow, ask you or block;</text>
+  <text x="482" y="378" class="b">Guard mode rules</text>
+  <rect x="628" y="363" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="377" class="nt" text-anchor="middle">NEW</text>
+  <rect x="696" y="314" width="216" height="82" rx="6" class="part"/>
+  <text x="710" y="337" class="p">Undo copies</text>
+  <text x="710" y="358" class="b">a sandbox's folders;</text>
+  <text x="710" y="378" class="b">files in Guard mode</text>
+  <rect x="856" y="363" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="377" class="nt" text-anchor="middle">NEW</text>
   <rect x="468" y="408" width="216" height="110" rx="6" class="part"/>
-  <text x="482" y="433" class="p">Audit log</text>
-  <text x="482" y="456" class="b">hash chain: edits show up;</text>
+  <text x="482" y="433" class="p">Activity record</text>
+  <text x="482" y="456" class="b">chained: edits show up;</text>
   <text x="482" y="476" class="b">fingerprints compared</text>
   <text x="482" y="496" class="b">with the system's log</text>
   <rect x="628" y="481" width="42" height="19" rx="9.5" class="nb"/><text x="649" y="495" class="nt" text-anchor="middle">NEW</text>
   <rect x="696" y="408" width="216" height="110" rx="6" class="part"/>
   <text x="710" y="433" class="p">Lockdown</text>
-  <text x="710" y="456" class="b">a click: sandboxes freeze,</text>
+  <text x="710" y="456" class="b">one click: sandboxes pause,</text>
   <text x="710" y="476" class="b">AI tools may only read</text>
   <rect x="856" y="418" width="42" height="19" rx="9.5" class="nb"/><text x="877" y="432" class="nt" text-anchor="middle">NEW</text>
   <rect x="468" y="528" width="444" height="108" rx="6" class="part"/>
   <text x="482" y="554" class="p">AI gateway</text>
   <text x="482" y="578" class="b">Keeps your real AI key out of the sandbox: the agent</text>
   <text x="482" y="598" class="b">holds a throwaway token. Sets a spending limit and</text>
-  <text x="482" y="618" class="b">removes the secrets it recognises.</text>
+  <text x="482" y="618" class="b">removes keys and passwords it recognises.</text>
   <rect x="468" y="658" width="444" height="100" rx="6" class="part"/>
   <text x="482" y="682" class="p">Network checkpoint</text>
   <text x="482" y="705" class="b">Allow list, block list, or ask you. Every connection is</text>
@@ -122,9 +132,11 @@
   <text x="407" y="697" class="m" text-anchor="middle">web</text>
   <path d="M916 582H1001" class="ln" marker-end="url(#ae)"/>
   <path d="M916 708H1001" class="ln" marker-end="url(#ae)"/>
-  <path d="M557 210V252" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
-  <text x="568" y="236" class="m">live view, answers</text>
-  <path d="M812 210V252" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
-  <text x="823" y="236" class="m">events, stop</text>
+  <path d="M478 228V268" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="488" y="253" class="m">live view, answers</text>
+  <path d="M642 228V268" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="652" y="253" class="m">asks for an opinion</text>
+  <path d="M806 228V268" class="ln" marker-start="url(#as)" marker-end="url(#ae)"/>
+  <text x="816" y="253" class="m">events, stop</text>
   <path d="M934 158H1001" class="ln" marker-end="url(#ae)"/>
 </svg>
