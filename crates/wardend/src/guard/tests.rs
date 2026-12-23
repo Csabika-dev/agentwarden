@@ -51,6 +51,12 @@ async fn hook(app: &AppRef, event: &str, payload: Value) -> Value {
     super::hook::handle(app, json!({ "tool": "claude-code", "event": event, "payload": payload })).await
 }
 
+/// As [`hook`], for a closure that makes several calls.
+fn hook_call(app: &AppRef, event: &'static str, payload: Value) -> impl std::future::Future<Output = Value> {
+    let app = app.clone();
+    async move { hook(&app, event, payload).await }
+}
+
 /// The JSON Claude Code would read from the hook's standard output.
 fn printed(reply: &Value) -> Value {
     assert_eq!(reply["exit"], 0, "{reply}");
@@ -328,7 +334,7 @@ fn a_folder_below_the_project_is_still_in_it() {
     // Where the session started, and without that the folder above with the .git.
     assert!(same(root(Some(&proj), &proj.join("web")), &proj));
     assert!(same(root(None, &proj.join("one/two/three")), &proj));
-    assert_eq!(root(Some(&proj), &proj), None, "the folder is the project itself");
+    assert!(same(root(Some(&proj), &proj), &proj));
     // A session that started in the home folder does not make all of it one project.
     let other = home.join("notes");
     std::fs::create_dir_all(&other).unwrap();
@@ -336,9 +342,16 @@ fn a_folder_below_the_project_is_still_in_it() {
     std::fs::create_dir_all(home.join(".git")).unwrap();
     assert_eq!(root(None, &other), None, "nor does a .git in the home folder");
     std::fs::remove_dir_all(home.join(".git")).unwrap();
-    // The rules get it with every action of the session.
+    // The rules get it with every action of the session, unless it is the folder itself.
     let key = of(&app).touch(&app, "claude-code", "s1", Some(&proj));
     assert!(same(super::context_for(&app, &key, false, vec![], Some(&proj.join("web"))).root, &proj));
+    assert_eq!(super::context_for(&app, &key, false, vec![], Some(&proj)).root, None, "the folder is the project itself");
+    // What a task's plan takes for the project: that, or the folder it works in, never the home folder.
+    let folder = |key: &str, cwd: &Path| super::project_folder(&app, key, cwd).map(|(_, top)| top);
+    assert!(same(folder(&key, &proj.join("web")), &proj));
+    let key = of(&app).touch(&app, "claude-code", "s2", Some(&home));
+    assert_eq!(folder(&key, &home), None);
+    assert!(same(folder(&key, &other), &other));
 }
 
 #[tokio::test]
@@ -401,16 +414,35 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         std::fs::write(p, text).unwrap();
         std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
     };
-    for f in ["package.json", "web/package.json", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma", "requirements.txt"] {
+    for dir in ["", "web/", "node_modules/evil/", "tools/other/"] {
+        old(&proj.join(dir).join("package.json"), "{}");
+        old(&proj.join(dir).join("package-lock.json"), "{}");
+    }
+    for f in ["nolock/package.json", "tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma"] {
         old(&proj.join(f), "{}");
     }
+    old(&proj.join("requirements.txt"), "requests==2.32.3\nuvicorn[standard]==0.34.0\n");
+    old(&proj.join("loose.txt"), "requests\n");
+    tokio::time::sleep(Duration::from_millis(20)).await; // all of it is from before the session
     let say = |s: &str, text: &str| json!({ "session_id": s, "cwd": proj, "prompt": text });
     let run = |s: &str, cmd: &str| message(s, &proj, "Bash", json!({ "command": cmd }));
     hook(&app, "UserPromptSubmit", say("s1", "Fix the failing test")).await;
     let asks = |s: &'static str, cmd: &'static str| { let (app, m) = (app.clone(), run(s, cmd)); async move { !silent(&hook(&app, "PreToolUse", m).await) } };
-    // Tests of the project, and the packages its own lists name.
+    // Tests of the project, and the exact packages its own lists name.
     for cmd in ["npx vitest run", "npx vitest run && npx prisma generate", "cd web && npx vitest run", "npm install", "npm ci --no-audit", "cd web && npm install", "pip install -r requirements.txt"] {
         assert!(!asks("s1", cmd).await, "{cmd}");
+    }
+    #[cfg(windows)]
+    {
+        // As Claude Code writes it in Git Bash.
+        let web = proj.join("web").to_string_lossy().replace('\\', "/");
+        let cmd = format!("cd \"/{}{}\" && npx vitest run && npm ci", &web[..1].to_lowercase(), &web[2..]);
+        assert!(silent(&hook(&app, "PreToolUse", run("s1", &cmd)).await), "{cmd}");
+    }
+    // A list alone fetches whatever is newest today, another program's lock file says nothing,
+    // and a package or another repository in the project's folder is not the project's own.
+    for cmd in ["cd nolock && npm install", "npm install && cd nolock && npm install", "pnpm install", "yarn install", "pip install -r loose.txt", "pip install -e .", "cd node_modules/evil && npm install", "cd tools/other && npm install"] {
+        assert!(asks("s1", cmd).await, "{cmd}");
     }
     // A new package, a tool the project does not have, one that opens this PC to the
     // internet, one that empties a database, a folder outside, another registry.
@@ -424,6 +456,18 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     for cmd in ["npx vitest run -u", "npx prisma generate", "npm install"] {
         assert!(asks("q", cmd).await, "{cmd}");
     }
+    // A folder that came during the session, with the dates it had elsewhere.
+    #[cfg(windows)]
+    {
+        old(&proj.join("unpacked/package.json"), "{}");
+        old(&proj.join("unpacked/package-lock.json"), "{}");
+        assert!(asks("s1", "cd unpacked && npm install").await, "it was not there before the session");
+    }
+    // Only the lock file changes: another version, or the same one from somewhere else.
+    std::fs::write(proj.join("web/package-lock.json"), r#"{ "packages": {} }"#).unwrap();
+    assert!(asks("s1", "cd web && npm install").await, "a lock file changed in this session");
+    std::fs::remove_file(proj.join("web/package-lock.json")).unwrap();
+    assert!(asks("s1", "cd web && npm install").await, "or taken away");
     // The AI changes the list: what it would install is no longer only the person's.
     std::fs::write(proj.join("package.json"), r#"{ "dependencies": { "evil": "1" } }"#).unwrap();
     assert!(asks("s1", "npm install").await, "a list changed in this session");
@@ -435,6 +479,28 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
     hook(&app, "UserPromptSubmit", say("s2", "Fix the failing test")).await;
     assert!(asks("s2", "npx vitest run").await, "strict");
+}
+
+/// "Why is it slow?", "ok": in Casual that lets the AI make the change it proposed. In Strict
+/// the message has to name the work.
+#[tokio::test]
+async fn a_bare_yes_after_a_question_allows_no_edits_in_strict() {
+    let (app, proj) = setup("g-bare-yes");
+    crate::taskplan::start(&app);
+    let edit = |s: &str| message(s, &proj, "Write", json!({ "file_path": proj.join("cart.js"), "content": "x" }));
+    let say = |s: &str, text: &str| hook_call(&app, "UserPromptSubmit", json!({ "session_id": s, "cwd": proj, "prompt": text }));
+    say("casual", "Why is the checkout so slow?").await;
+    assert!(!silent(&hook(&app, "PreToolUse", edit("casual")).await), "a question changes nothing");
+    say("casual", "ok").await;
+    assert!(silent(&hook(&app, "PreToolUse", edit("casual")).await));
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
+    say("strict", "Why is the checkout so slow?").await;
+    say("strict", "ok").await;
+    let r = printed(&hook(&app, "PreToolUse", edit("strict")).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "{r}");
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("not part of what you asked for"), "{r}");
+    say("strict", "yes, please fix it").await;
+    assert!(silent(&hook(&app, "PreToolUse", edit("strict")).await), "the work is named");
 }
 
 #[tokio::test]
