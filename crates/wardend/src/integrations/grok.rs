@@ -21,7 +21,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, file, folder, listing, object, reason, refused, search, silent, text};
+use super::payload::{action, all_text, answer, clip, compact, file, folder, kind_of, listing, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -114,6 +114,11 @@ fn field<'a>(p: &'a Value, camel: &str, snake: &str) -> &'a Value {
     p.get(camel).filter(|v| !v.is_null()).unwrap_or(&p[snake])
 }
 
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(field(p, "toolInput", "tool_input"), |input| Ok(kind(text(p, &["toolName", "tool_name"]), input)))
+}
+
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
 impl Dialect for GrokDialect {
     fn id(&self) -> &'static str {
@@ -125,7 +130,7 @@ impl Dialect for GrokDialect {
         let session = text(&p, &["sessionId", "session_id"]);
         let cwd = folder(&p, &["cwd", "workspaceRoot"]);
         let tool = text(&p, &["toolName", "tool_name"]);
-        let act = action(ID, session, cwd, tool, kind(tool, field(&p, "toolInput", "tool_input")));
+        let act = action(ID, session, cwd, tool, does(&p).unwrap_or(ActionKind::Other));
         match event {
             "PreToolUse" => Some(HookEvent::Before(act)),
             "PostToolUse" => {
@@ -137,6 +142,10 @@ impl Dialect for GrokDialect {
             }
             _ => None,
         }
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)).err() } else { None }
     }
 
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {

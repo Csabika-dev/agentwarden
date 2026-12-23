@@ -128,9 +128,9 @@ fn a_search_is_judged_by_its_place_too() {
         let a = one(place, filter);
         assert_eq!((a.rule, a.findings[0].category), (Rule::Ask, Category::Secrets), "{place} {filter}");
     }
-    // AgentWarden's own keys: never, unless the filter leaves them out.
+    // AgentWarden's own keys, and its logs, which can hold one: never, unless the filter leaves them out.
     for (place, filter, blocked) in [
-        (DATA, "", true), (DATA, "*", true), (DATA, "*.token", true), (DATA, "api.*", true), (DATA, "{x,guard.*}", true), (DATA, "*.log", false), (DATA, "*.json", false),
+        (DATA, "", true), (DATA, "*", true), (DATA, "*.token", true), (DATA, "api.*", true), (DATA, "{x,guard.*}", true), (DATA, "*.log", true), (DATA, "wardend*", true), (DATA, "*.json", false),
         (r"C:\Users\me\AppData\Local\AgentWarden\secrets", "", true), (r"C:\Users\me\AppData\Local\AgentWarden\logs", "", false), (r"C:\Users\me\AppData\Local\AgentWarden\logs", "*", false),
     ] {
         let a = one(place, filter);

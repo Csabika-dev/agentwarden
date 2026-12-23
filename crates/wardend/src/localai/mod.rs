@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{GuardConfig, LocalAiConfig};
+use warden_core::guard::LocalAiConfig;
 
 use crate::api::{Caller, Cred};
 use crate::guard::Expectation;
@@ -42,9 +42,9 @@ const MAX_SESSIONS: usize = 200;
 /// Longest task the "Try it" box accepts (Guard mode shortens longer prompts itself).
 const MAX_TRY_CHARS: usize = 8000;
 
-/// The local AI settings, as the user saved them. A missing or damaged file means off.
+/// The local AI settings, as the user saved them. Off when they saved none.
 pub fn config(data: &Path) -> LocalAiConfig {
-    std::fs::read_to_string(data.join("guard.json")).ok().and_then(|s| serde_json::from_str::<GuardConfig>(&s).ok()).map(|c| c.local_ai).unwrap_or_default()
+    warden_core::ownfile::settings(data).map(|c| c.local_ai).unwrap_or_default()
 }
 
 #[derive(Default)]

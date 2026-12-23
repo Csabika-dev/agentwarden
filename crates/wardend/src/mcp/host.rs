@@ -761,13 +761,13 @@ fn book_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
-fn load_book(sb_dir: &Path) -> Book {
-    std::fs::read_to_string(book_path(sb_dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn load_book(app: &AppRef, sb_dir: &Path) -> Book {
+    crate::follow::load(app, &book_path(sb_dir))
 }
 
 fn save_book(sb_dir: &Path, b: &Book) {
-    if let Ok(s) = serde_json::to_string_pretty(b) {
-        let _ = std::fs::write(book_path(sb_dir), s);
+    if let Err(e) = crate::follow::save_beside(&book_path(sb_dir), b) {
+        eprintln!("mcp: what the servers were given could not be noted: {e:#}");
     }
 }
 
@@ -883,7 +883,7 @@ fn provision_with(app: &AppRef, sb: &Sandbox, s: &super::McpServer, guard: Optio
     // `writable_conflict` looks at what the user named. The package.json nobody named follows the
     // same rule: one the agent may change could tell Node.js to run the server differently.
     want.retain(|(p, _, _)| p.file_name() != Some("package.json".as_ref()) || !writable.iter().any(|w| super::under(p, w)));
-    let mut book = load_book(sb_dir);
+    let mut book = load_book(app, sb_dir);
     let identity = app.iso.create_identity(&identity_key(sandbox_id, &s.name)).with_context(|| format!("creating the sandbox identity of the \"{}\" MCP server", s.name))?;
     let rec = book.servers.entry(s.name.clone()).or_default();
     rec.identity = Some(identity.clone());
@@ -1065,7 +1065,7 @@ pub fn sync(app: &AppRef, sb: &Arc<Sandbox>) -> Vec<String> {
     let enabled = |n: &str| policy.servers.iter().any(|s| s.enabled && s.name == n);
     stop_servers(&sb.id, |n| !enabled(n));
     let _g = book_lock().lock().unwrap();
-    let mut book = load_book(&sb.dir);
+    let mut book = load_book(app, &sb.dir);
     let gone: Vec<String> = book.servers.keys().filter(|n| !enabled(n)).cloned().collect();
     let mut errors = vec![];
     for n in gone {
@@ -1089,7 +1089,7 @@ pub fn release(app: &AppRef, sandbox_id: &str, sb_dir: &Path) -> Vec<String> {
         }
     }
     let _g = book_lock().lock().unwrap();
-    let book = load_book(sb_dir);
+    let book = load_book(app, sb_dir);
     let mut errors = vec![];
     for (n, rec) in &book.servers {
         errors.extend(unprovision(app, sb_dir, n, rec));
@@ -1788,7 +1788,7 @@ mod tests {
         provision(&sb);
         assert!(may_read(&package));
         // The server is removed, as when the sandbox is deleted.
-        let rec = load_book(&sb.dir).servers["notes"].clone();
+        let rec = load_book(&a, &sb.dir).servers["notes"].clone();
         assert!(unprovision(&a, &sb.dir, "notes", &rec).is_empty());
         assert!(acl.0.lock().unwrap().is_empty(), "{:?}", acl.0.lock().unwrap());
         let _ = std::fs::remove_dir_all(dir);

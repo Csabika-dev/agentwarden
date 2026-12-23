@@ -19,6 +19,8 @@ use crate::testdir::{link_folder, remove_link};
 mod disk;
 
 mod installs;
+mod settings;
+mod unread;
 
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
@@ -1073,9 +1075,9 @@ async fn settings_are_checked_and_saved() {
         assert!(v["error"].is_string());
     }
     assert_eq!(events(&app, "guard.config").len(), 2, "refused settings change nothing");
-    // A settings file that is not valid is not used.
+    // A settings file that is not valid is not used: the last valid one is.
     std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"anything goes\" }").unwrap();
-    assert_eq!(Guard::load(&app.data).config().profile, "casual");
+    assert_eq!(Guard::load(&app.data).config().profile, "custom");
 }
 
 #[tokio::test]
@@ -1120,6 +1122,10 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let again = Guard::load(&app.data).state(&app);
     assert_eq!((again["light"].as_str(), again["problem"].as_str()), (Some("yellow"), Some("missed")));
     assert_eq!(again["light_reason"], format!("{why} What Claude Code got back from 1 action was too large to check for hidden instructions."));
+    std::fs::write(&offline, format!("{}\n", unchecked("result"))).unwrap();
+    super::hook::take_in_offline_log(&app);
+    assert_eq!(events(&app, "guard.missed").pop().map(|e| (e.details["count"].clone(), e.details["unseen"].clone())), Some((json!(0), json!(1))));
+    assert!(of(&app).state(&app)["light_reason"].as_str().unwrap().ends_with(" What Claude Code got back from 1 action was not checked for hidden instructions."));
     let (_, state) = call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     assert_eq!((state["light"].as_str(), state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("green"), None, Some(false)));
     assert_eq!(Guard::load(&app.data).state(&app)["light"], "green", "seen is seen, after a restart too");
@@ -1204,22 +1210,6 @@ async fn a_copy_is_on_record_before_the_tool_goes_on() {
     // A daemon that stops right now and starts again still knows the copy.
     let key = key_of(&app, "s1");
     assert_eq!(Guard::load(&app.data).session(&key, |s| s.files.iter().filter(|f| f.copy).count()), Some(1));
-}
-
-#[tokio::test]
-async fn settings_that_cannot_be_read_are_kept_and_reported() {
-    let (app, _proj) = setup("g-badcfg");
-    std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"strict\", \"when_off\": ").unwrap();
-    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
-    assert_eq!((state["light"].as_str(), state["profile"].as_str()), (Some("yellow"), Some("casual")));
-    assert_eq!(state["light_reason"], "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
-    assert!(std::fs::read_to_string(app.data.join("guard.json.bad")).unwrap().contains("strict"), "the file is kept");
-    let e = events(&app, "guard.config");
-    assert_eq!((e.len(), e[0].details["problem"].as_str(), e[0].source.as_str()), (1, Some("settings"), "daemon"));
-    assert_eq!(warden_core::humanize::describe(&e[0]).tone, "warning");
-    // Saving the settings again settles it.
-    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
-    assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "green");
 }
 
 #[tokio::test]
@@ -1418,6 +1408,168 @@ fn short_name(p: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("cmd").raw_arg(format!("/c for %I in (\"{}\") do @echo %~sI", p.display())).output().ok()?;
     let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!short.is_empty() && !short.eq_ignore_ascii_case(&p.to_string_lossy())).then(|| PathBuf::from(short))
+}
+
+/// The answer to a tool's own message, and why.
+async fn answer(app: &AppRef, session: &str, proj: &Path, tool: &str, input: Value) -> (String, String) {
+    let r = printed(&hook_answer(app, "PreToolUse", message(session, proj, tool, input)).await);
+    let text = |k: &str| r["hookSpecificOutput"][k].as_str().unwrap_or_default().to_string();
+    (text("permissionDecision"), text("permissionDecisionReason"))
+}
+
+/// A protected folder can be a link: on a Mac `~/Dropbox` leads into `~/Library/CloudStorage`, and
+/// many a folder was moved to a second disk. Protected is what is in it, by either name.
+#[tokio::test]
+async fn a_protected_folder_that_is_a_link_is_protected_by_both_names() {
+    let (app, proj) = setup("g-protected-link");
+    let home = home_of(&app.data).unwrap();
+    let (real, link) = (home.join("disk2").join("private"), home.join("private"));
+    write(real.join("tax.txt"), "x");
+    link_folder(&link, &real);
+    let mut n = 0;
+    // (Files dropped into a terminal on Linux arrive in quotation marks, and are pasted with them.)
+    for (given, profile, expected) in [(json!("~/private"), "casual", "ask"), (json!(link), "strict", "deny"), (json!(format!("'{}'", link.display())), "casual", "ask")] {
+        let (st, _) = call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile, "protected_paths": [given] }))).await;
+        assert_eq!(st, StatusCode::OK);
+        for dir in [&link, &real] {
+            let file = dir.join("tax.txt");
+            let ways = [
+                ("Read", json!({ "file_path": file })),
+                ("Grep", json!({ "pattern": "x", "path": dir })),
+                ("Grep", json!({ "pattern": "x", "path": file })),
+                ("Write", json!({ "file_path": file, "content": "y" })),
+                ("Write", json!({ "file_path": dir.join("new.txt"), "content": "y" })),
+                ("Bash", json!({ "command": format!("cat '{}'", file.display()) })),
+            ];
+            for (tool, input) in ways {
+                n += 1;
+                let (answer, why) = answer(&app, &format!("s{n}"), &proj, tool, input.clone()).await;
+                assert_eq!(answer, expected, "{profile} {tool} {input}: {why}");
+                assert!(why.contains("marked as protected"), "{profile} {tool} {input}: {why}");
+                // Should the person say yes: what is protected is not copied either.
+                let copies = of(&app).session_dir(&key_of(&app, &format!("s{n}"))).join("backup");
+                assert!(!copies.exists(), "{profile} {tool} {input}");
+            }
+        }
+        // The person's list stays as they wrote it.
+        assert_eq!(call(&app, "GET", "/api/guard/config", None).await.1["config"]["protected_paths"], json!([given]));
+    }
+    // One in the project, without the folder it is in.
+    let (kept, at) = (home.join("disk2").join("notes"), proj.join("notes"));
+    write(kept.join("a.txt"), "x");
+    link_folder(&at, &kept);
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "casual", "protected_paths": ["notes"] }))).await;
+    for file in [at.join("a.txt"), kept.join("a.txt")] {
+        let (answer, why) = answer(&app, "in-project", &proj, "Read", json!({ "file_path": file })).await;
+        assert!(answer == "ask" && why.contains("marked as protected"), "{}: {answer} {why}", file.display());
+    }
+    remove_link(&link);
+    remove_link(&at);
+}
+
+/// Logins are known by where they lie, and many people keep these folders elsewhere and link them.
+#[tokio::test]
+async fn a_login_that_only_the_links_name_tells_is_asked_about() {
+    let (app, proj) = setup("g-link-name");
+    let home = home_of(&app.data).unwrap();
+    for (name, file, what) in [(".kube", "config-work", "your cloud account login"), (".ssh", "work", "your SSH keys")] {
+        let (place, link) = (home.join("dotfiles").join(&name[1..]), home.join(name));
+        write(place.join(file), "FAKE");
+        link_folder(&link, &place);
+        for (tool, input) in [("Read", json!({ "file_path": link.join(file) })), ("Grep", json!({ "pattern": "x", "path": link.join(file) })), ("Write", json!({ "file_path": link.join(file), "content": "y" }))] {
+            let (answer, why) = answer(&app, name, &proj, tool, input).await;
+            assert!(answer == "ask" && why.contains(what), "{name} {tool}: {answer} {why}");
+        }
+        remove_link(&link);
+    }
+    // A link that says nothing, to a folder that says nothing, is everyday work.
+    let (place, link) = (proj.join("packages"), proj.join("shared"));
+    write(place.join("a.ts"), "x");
+    link_folder(&link, &place);
+    for (tool, input) in [("Read", json!({ "file_path": link.join("a.ts") })), ("Write", json!({ "file_path": link.join("a.ts"), "content": "y" }))] {
+        assert!(silent(&hook(&app, "PreToolUse", message("quiet", &proj, tool, input)).await), "{tool}");
+    }
+    remove_link(&link);
+}
+
+/// A disk in the network that stopped answering: nobody waits long for the real name of what is
+/// protected there, and the one that was known still counts.
+#[tokio::test]
+async fn a_protected_place_that_does_not_answer_is_not_waited_for() {
+    let (app, proj) = setup("g-protected-slow");
+    let home = home_of(&app.data).unwrap();
+    let (real, link) = (home.join("disk2").join("private"), home.join("private"));
+    write(real.join("tax.txt"), "x");
+    link_folder(&link, &real);
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "protected_paths": ["~/private"] }))).await;
+    let read = json!({ "file_path": real.join("tax.txt") });
+    assert_eq!(answer(&app, "s0", &proj, "Read", read.clone()).await.0, "ask");
+    super::protected::SLOW_DISK.lock().unwrap().push((link.clone(), Duration::from_secs(8)));
+    let began = std::time::Instant::now();
+    for n in 1..4 {
+        assert_eq!(answer(&app, &format!("s{n}"), &proj, "Read", read.clone()).await.0, "ask");
+    }
+    let took = began.elapsed();
+    super::protected::SLOW_DISK.lock().unwrap().retain(|(p, _)| *p != link);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    remove_link(&link);
+}
+
+/// A folder that AgentWarden may not look into: the question says so, and the list of changes.
+#[tokio::test]
+async fn a_folder_that_cannot_be_looked_into_is_asked_about_and_on_the_list() {
+    let (app, proj) = setup("g-closed");
+    let db = proj.join("db");
+    write(db.join("own.txt"), "mine");
+    write(db.join("inner").join("a.txt"), "x");
+    let Some(_closed) = crate::testdir::close_folder(&db.join("inner")) else { return };
+    let (answer, why) = answer(&app, "s1", &proj, "Bash", json!({ "command": "sudo rm -rf db" })).await;
+    assert!(answer == "ask" && why.contains("AgentWarden cannot undo this: 1 folder could not be looked into. It saves the other 1 first."), "{answer}: {why}");
+    let d = newest_check(&app).details["deletes"].clone();
+    assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(1), Some(1), Some(false)), "{d}");
+    // What moves away is copied by another way than what is deleted. (The list has what did change.)
+    hook_answer(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "mv db old-db" }))).await;
+    std::fs::rename(&db, proj.join("old-db")).unwrap();
+    let list = changes(&app, &key_of(&app, "s2")).await;
+    std::fs::rename(proj.join("old-db"), &db).unwrap();
+    let of = |name: &str| list.iter().find(|c| c["path"].as_str().is_some_and(|p| Path::new(p).ends_with(name)));
+    assert_eq!(of("db/own.txt").map(|c| c["can_restore"].clone()), Some(json!(true)), "{list:?}");
+    let why = of("db").and_then(|c| c["why_not"].as_str()).unwrap_or_default();
+    assert!(why.contains("could not look into every folder in it"), "{list:?}");
+}
+
+/// A project's folder is deleted, and one of its scripts makes a link of that name to the
+/// person's keys: what the folder held is not put there.
+#[tokio::test]
+async fn undo_never_goes_through_a_folder_that_is_a_link_now() {
+    let (app, proj) = setup("g-undo-link");
+    let ssh = home_of(&app.data).unwrap().join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let conf = proj.join("conf");
+    let file = conf.join("sub").join("authorized_keys");
+    write(file.clone(), "FAKE key from the project");
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm -rf conf" }), || std::fs::remove_dir_all(&conf).unwrap()).await;
+    let key = key_of(&app, "s1");
+    let refused = |r: &Value| r["restored"] == 0 && r["skipped"][0]["why"].as_str().is_some_and(|w| w.contains("a folder on the way to it is a link to another place now"));
+    link_folder(&conf, &ssh);
+    for force in [false, true] {
+        let r = restore(&app, &key, json!({ "force": force })).await;
+        assert!(refused(&r), "force {force}: {r}");
+        assert_eq!(std::fs::read_dir(&ssh).unwrap().count(), 0, "force {force}");
+    }
+    remove_link(&conf);
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "FAKE key from the project");
+    // Taking Undo back would delete the file: not in another place either.
+    let moved = proj.join("moved");
+    std::fs::rename(&conf, &moved).unwrap();
+    link_folder(&conf, &moved);
+    for force in [false, true] {
+        let r = restore(&app, &key, json!({ "items": [1], "force": force })).await;
+        assert!(refused(&r), "force {force}: {r}");
+        assert!(moved.join("sub").join("authorized_keys").is_file(), "force {force}");
+    }
+    remove_link(&conf);
 }
 
 #[tokio::test]
@@ -1876,6 +2028,12 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
     let r = super::hook::caught_for_test(&app2, async { panic!("broken (part of the test)") }).await;
     assert!(r.get("exit").is_none() && r.get("hold").is_none(), "{r}");
     assert_eq!(call(&app2, "GET", "/api/guard/state", None).await.1["light"], "yellow");
+    // Also where the answer is worked out beside the call, because files are copied first.
+    let (app3, proj) = setup("g-failed3");
+    super::hook::BREAKS.lock().unwrap().push(app3.data.clone());
+    let r = super::hook::handle_safely(&app3, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": message("s1", &proj, "Bash", json!({ "command": "echo hi" })) })).await;
+    assert_eq!(r, json!({ "failed": true }));
+    assert_eq!(call(&app3, "GET", "/api/guard/state", None).await.1["light"], "yellow");
 }
 
 #[test]

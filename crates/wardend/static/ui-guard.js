@@ -116,6 +116,7 @@ document.head.append(h('style', {}, `
 .gd-quote { margin-top: 8px; font-size: 13px; }
 .gd-quote pre { margin: 4px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font: 13px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .gd-quote pre + pre { margin-top: 6px; }
+.gd-save { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 10px 0; background: var(--panel); border-top: 1px solid var(--border); }
 .gd-rule { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .gd-rule small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
@@ -238,7 +239,7 @@ async function refreshState(force) {
   const changed = sign !== lastSign;
   lastSign = sign;
   if (changed) AW.renderChrome(); // the mark next to "Protection" in the sidebar
-  if (shown() && (changed || force)) await Promise.all([load(G.sessions), G.open ? loadOpen() : null]);
+  if (shown() && (changed || force)) await Promise.all([load(G.sessions), load(G.tools), G.open ? loadOpen() : null]);
   redraw();
 }
 async function loadAll() {
@@ -286,7 +287,7 @@ AW.hooks.events.push(e => {
 /** Runs a change the user asked for and says what went wrong if it fails. Returns null then. */
 async function change(what, fn) {
   try { return (await fn()) || {}; } catch (err) {
-    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, 'Try again in a moment.');
+    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, err.status === 423 ? '' : 'Try again in a moment.');
     return null;
   }
 }
@@ -364,7 +365,9 @@ const GAPS = {
   no_start: { title: 'Protection is not complete' },
   failed: { title: 'Protection is not complete', restart: true },
   notes: { title: 'Some changes may not be undone', folder: true },
-  settings: { title: 'The standard rules are in use' },
+  settings: { title: 'Check your protection settings', folder: true },
+  settings_held: { title: 'Your protection settings cannot be read', folder: true },
+  state: { title: 'Something may be missing here', activity: true },
   sessions: { title: 'Some earlier sessions are missing' },
 };
 function gapOf(d) {
@@ -480,7 +483,8 @@ async function trust(s) {
       'Clear it only if you looked at what was read and it is harmless.'],
     confirm: 'Clear the warning', danger: false,
   });
-  if (!ok || !await change('clear the warning', () => api('POST', sessionUrl(s.key, '/trust')))) return;
+  const same = byMemory(s) ? (G.sessions.data || []).filter(x => x.tainted && byMemory(x) && placeOf(x) === placeOf(s)) : [s];
+  if (!ok || !await change('clear the warning', () => Promise.all(same.map(x => api('POST', sessionUrl(x.key, '/trust')))))) return;
   toast('ok', 'Warning cleared', 'Your normal rules apply to this session again.');
   await refreshState(true);
   AW.focusAfter('#gd-h');
@@ -527,7 +531,7 @@ function goTo(root) {
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'start' });
 }
-const runSandbox = () => AW.openNewSandbox();
+const runSandbox = () => (AW.openProtect ? AW.openProtect() : AW.openNewSandbox());
 // [attack lab] a page of its own (ui-attacklab.js). Nothing starts by itself there.
 const openLab = () => AW.attacklab.open();
 
@@ -581,7 +585,7 @@ const pathEnds = s => s.replace(/"[^"\n]+"|'[^'\n]+'|[^\s"']+/g, w => {
 function brief(s, n) {
   if (s.length > n) s = pathEnds(s);
   const end = s.length > n ? (/\. ([^.]{4,90}\.)$/.exec(s) || [])[1] || '' : '';
-  return end ? `${short(s.slice(0, -end.length), Math.max(40, n - end.length))} ${end}` : short(s, n);
+  return end ? `${short(s.slice(0, -end.length), Math.max(60, n - end.length))} ${end}` : short(s, n);
 }
 /** What was counted today and the latest event, in one line under the light. */
 function todayLine(d) {
@@ -619,6 +623,7 @@ function lightCard(buttons) {
 /** Why a session asks about more: it read hidden instructions itself, or security memory
  *  remembers that they were found where it works (and it read nothing of the kind itself). */
 const byMemory = s => !!s.tainted && Array.isArray(s.tainted_by) && s.tainted_by.length > 0 && s.tainted_by.every(b => b === 'memory');
+const placeOf = s => String(s.cwd || s.key).toLowerCase();
 const memoryHit = s => (s.memory && s.memory.hit && !s.memory.hit.cleared ? s.memory.hit : null);
 
 /** The other parts that may have something to decide, and the place of their rows. */
@@ -626,15 +631,18 @@ const PARTS = { memory: 15, auditcheck: 20, chain: 30, netwatch: 40, lockdown: 4
 /** Things only the person can settle. Waiting questions are in the bar above every page. */
 function decisions() {
   const rows = [];
+  const places = new Set();
   for (const s of (G.sessions.data || []).filter(s => s.tainted)) {
+    // The warning is about the folder: one row, however many sessions worked there.
+    if (byMemory(s)) { const at = placeOf(s); if (places.has(at)) continue; places.add(at); }
     // The service refuses to clear a warning during lockdown.
     const clear = lockedDown() ? null : { id: 'tt-' + s.key, label: 'Clear the warning', onclick: () => trust(s) };
     rows.push(byMemory(s) ? { id: 'taint-' + s.key, rank: 12, title: `${toolName(s.tool)} is in a folder where hidden instructions were found before`,
       text: `${memoryHit(s) ? short(memoryHit(s).plain, 400) : `They were found in ${folderName(s) || 'this folder'}.`} AgentWarden asks before risky actions there until you clear this.`,
       buttons: [{ id: 'tl-' + s.key, label: 'Show why', icon: 'eye', onclick: () => openSession(s.key) }, clear] }
       : { id: 'taint-' + s.key, rank: 10, title: `${toolName(s.tool)} may have read hidden instructions`,
-        text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI. AgentWarden asks before risky actions there until you clear this.`,
-        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key, 'actions') }, clear] });
+        text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI${s.task ? ` (your request: “${short(s.task, 60)}”)` : ''}. AgentWarden asks before risky actions there until you clear this.`,
+        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key) }, clear] });
   }
   for (const t of G.tools.data || []) {
     if (t.status === 'needs_attention') rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',
@@ -1088,6 +1096,7 @@ function levelSaid() {
 }
 
 const lines = s => [...new Set(String(s).split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
+let rulesDraft = null; // what was changed and not saved yet, kept when the page is left
 /** The form behind "Adjust the rules". Built once per stored version and never patched, so that
  *  a refresh of the page cannot touch what the user is typing. */
 function drawAdjust(box) {
@@ -1095,16 +1104,17 @@ function drawAdjust(box) {
   if (!box || !data || box._stored === stored) return;
   if (box._dirty && box._dirty()) return;
   const cfg = JSON.parse(stored), before = rulesOf(cfg);
-  const d = { rules: { ...before }, trusted_sites: [...(cfg.trusted_sites || [])], programs: (cfg.trusted_programs || []).join('\n'), paths: (cfg.protected_paths || []).join('\n'), scan_content: cfg.scan_content !== false, backups: cfg.backups !== false, when_off: cfg.when_off || 'allow' };
-  const start = JSON.stringify(d);
+  const fresh = { rules: { ...before }, trusted_sites: [...(cfg.trusted_sites || [])], programs: (cfg.trusted_programs || []).join('\n'), paths: (cfg.protected_paths || []).join('\n'), scan_content: cfg.scan_content !== false, backups: cfg.backups !== false, when_off: cfg.when_off || 'allow' };
+  const d = rulesDraft && rulesDraft.stored === stored ? rulesDraft.d : fresh;
+  const start = JSON.stringify(fresh);
   box._stored = stored;
   box._dirty = () => JSON.stringify(d) !== start;
   const rulesChanged = () => JSON.stringify(d.rules) !== JSON.stringify(before);
 
   const note = h('p', { class: 'muted', style: 'margin:0' }), err = h('div', { role: 'alert' });
   const save = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save changes');
-  const onEdit = () => { note.textContent = rulesChanged() && cfg.profile !== 'custom' ? `Saving switches from “${profileName(cfg.profile)}” to your own rules.` : box._dirty() ? 'You have changes that are not saved.' : ''; err.replaceChildren(); };
-  const discard = () => { box._stored = null; box._dirty = null; drawAdjust(box); focusFirst(box); };
+  const onEdit = () => { rulesDraft = box._dirty && box._dirty() ? { stored, d } : null; note.textContent = rulesChanged() && cfg.profile !== 'custom' ? `Saving switches from “${profileName(cfg.profile)}” to your own rules.` : box._dirty() ? 'You have changes that are not saved.' : ''; err.replaceChildren(); };
+  const discard = () => { rulesDraft = null; box._stored = null; box._dirty = null; drawAdjust(box); focusFirst(box); };
   const submit = async () => {
     // A site typed without choosing "Add" would be lost: add it the same way, or stop at its error.
     const site = box.querySelector('#gd-sites');
@@ -1116,7 +1126,7 @@ function drawAdjust(box) {
     try {
       await saveConfig(fields);
       toast('ok', 'Your rules are saved');
-      box._stored = null; box._dirty = null; // draw again from what is stored now
+      rulesDraft = null; box._stored = null; box._dirty = null; // draw again from what is stored now
       redraw();
       focusFirst(box);
     } catch (e) {
@@ -1147,9 +1157,9 @@ function drawAdjust(box) {
     h('div', { class: 'field' }, h('label', { for: 'gd-off' }, 'When AgentWarden is not running'),
       h('select', { class: 'input', id: 'gd-off', value: d.when_off, onchange: ev => { d.when_off = ev.target.value; } },
         h('option', { value: 'allow' }, 'AI tools work normally, without checks'), h('option', { value: 'block_risky' }, 'Block everything that would need a question (Claude Code only)'))),
-    err, note,
-    h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes')));
+    h('div', { class: 'gd-save' }, err, note, h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes'))));
   box.replaceChildren(form);
+  onEdit();
 }
 
 /** `lab`: the light has no button to the pretend attacks. */
@@ -1288,12 +1298,25 @@ AW.registerPage(PAGE, 'Protection', view, { icon: 'shield', badge, main: true })
 // The sidebar button always leads to the overview, also from a session.
 $('#navMain').addEventListener('click', ev => { if (ev.target.closest(`[data-fkey="page-${PAGE}"]`)) G.open = null; }, true);
 
-// Start here when there are no sandboxes, or when the link asks for it (…/auth?t=…#protection).
-// Never when the user already went somewhere else.
+// The dashboard starts here, at the light, also when there are sandboxes. A page that is loaded
+// again stays where it was, unless the link asks for this one (…/auth?t=…#protection).
 const asked = location.hash === '#' + PAGE;
 if (asked) history.replaceState(null, '', location.pathname);
-const untouched = () => S.view === 'sandbox' && S.tab === 'overview';
-if (asked) AW.goPage(PAGE);
-else if (!S.sbLoaded) AW.hooks.ready.push(() => { if (untouched() && !S.sandboxes.length) { S.view = PAGE; } });
-else if (untouched() && !S.sandboxes.length) AW.goPage(PAGE);
+let place = null;
+try { place = JSON.parse(sessionStorage.getItem('agentwarden.place')); } catch (_) { /* private mode */ }
+const [was, sandbox, tab] = !asked && Array.isArray(place) ? place : [PAGE];
+if (was !== 'sandbox') {
+  AW.goPage(PAGE);
+  // Most of the other pages register after this one. A click until then counts more: the person is
+  // already using what they see.
+  let used = false;
+  document.addEventListener('click', () => { used = true; }, { capture: true, once: true });
+  const go = () => { if (!used && S.view === PAGE && Object.hasOwn(AW.VIEWS, was)) AW.goPage(was); };
+  if (was !== PAGE) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go(); }
+} else if (S.view === 'sandbox') {
+  S.selectedId = sandbox;
+  if (Object.hasOwn(AW.VIEWS, tab)) S.tab = tab;
+  const gone = () => { if (S.view === 'sandbox' && !S.sandboxes.some(x => x.id === sandbox)) AW.goPage(PAGE); };
+  if (S.sbLoaded) gone(); else AW.hooks.ready.push(gone);
+}
 })();

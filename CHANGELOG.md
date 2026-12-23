@@ -11,6 +11,15 @@ What is new in each version, in plain words. The full list of commits is on
   the address, so the next push there went through without a question. Now a "No" remembers nothing. On the first start,
   0.3.0 forgets the addresses that an older version saved, and says so under Settings, because it cannot tell which of
   them you really allowed.
+- **Half an emoji in a message switched the check off.** A program that cuts a text in the middle of an emoji leaves half
+  of one. AgentWarden could not read such a message, and the step went ahead unchecked, in every AI tool. Now the message
+  is mended and checked like any other. One that still cannot be read is asked about or refused, never let through.
+- **Another program on AgentWarden's port could answer in its name.** Once AgentWarden had ended, any program on the
+  computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has to
+  prove who it is before it is told anything.
+- **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
+  program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
+  green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
 - **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
@@ -29,6 +38,14 @@ What is new in each version, in plain words. The full list of commits is on
   later delete of it was not asked about, and it was not saved first. Now it is.
 - **The spending limit of a sandbox could be passed.** Text that called itself an image was hardly counted. In a test with
   a limit of $1, 20 such requests went through that would have cost $73. Now none does: only real pictures count as pictures.
+  Many small PDFs at once were counted far too low as well: with a limit of $5, requests for $101 went through. Now a PDF
+  that nobody could measure counts as the longest one the model can read, and the same test ends at $1.81.
+- **A protected folder that is a link was open to a tool's own Read, Write and searches**, for example a folder you moved
+  to a second disk. Now it is protected under both names.
+- **Undo could write through a link.** When a program had put a link where a folder was, Undo wrote the file to the place
+  the link leads to. Now it refuses and says why.
+- **A folder that AgentWarden may not look into counted as empty.** A delete of it went ahead as "everything is saved".
+  Now you are asked, and the question says that it cannot be undone.
 - **AgentWarden could be ended by a few unusual commands**, for example with `.Kill()` on its process. Now every way we
   know is blocked, for the programs, the service and the entry that starts it.
 - **A key inside an address could end up in a question and in the record**, for example in
@@ -64,7 +81,8 @@ What is new in each version, in plain words. The full list of commits is on
 
 ### Better
 
-- **The Protection page** says one thing at a time: a light, what waits for you, and your sessions with Undo.
+- **The Protection page** says one thing at a time: a light, what waits for you, and your sessions with Undo. The
+  dashboard always opens there, not on a sandbox, and a page that you load again stays where it was.
 - **Questions** say who wants to do what, why it is asked, and what cannot be undone. They show the whole command. A
   double click or a held Enter key can no longer answer a question you have not read.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
@@ -87,7 +105,19 @@ What is new in each version, in plain words. The full list of commits is on
 - The incident report no longer lists a stopped theft under "What got through". It counts a step you refused in the AI
   tool's own window as refused (it said "allowed"), a step you allowed once instead of twice, and the files that a command
   deleted (it said "No files were changed").
-- On Linux, a program that failed in a sandbox could be recorded as if it had worked.
+- On Linux, a program that failed in a sandbox could be recorded as if it had worked. A program that a shell starts in its
+  own place (`exec`) was missing from the record, and nobody looked at its command.
+- An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
+  "Always allow" still put the site on its list.
+- An agent that cannot start says why in plain words ("Windows did not find the program ..."), on its page and in the
+  activity record, and what you can do. Before, it was a system error, and the record had nothing about it.
+- An agent whose program ended with an error is no longer reported as "Nothing worrying was recorded", and one that ended
+  by itself is no longer called "Stopped" after a restart of AgentWarden.
+- Cutting an agent's network yourself no longer raises the alert "Repeated blocked network attempts" about it.
+- "STOP ALL AGENTS" in a tab that is no longer signed in says so and names another way. Before, nothing happened.
+- Rules that you changed and did not save are kept while the page is open, and "Save changes" stays in view.
+- The incident report can be read in a narrow window.
+- The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
 - In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
