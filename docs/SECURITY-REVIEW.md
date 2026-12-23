@@ -7,7 +7,7 @@ To report a problem yourself: [SECURITY.md](../SECURITY.md).
 
 ## Before the event: two reviews of the code that became tag `pre-event`
 
-**The first review** had 9 independent reviewers (sandbox escape, proxy, gateway, web API, activity record, analyst, unsafe code,
+**The first review** had 9 independent reviewers (sandbox escape, proxy, gateway, web API, activity record, alerts, unsafe code,
 built-in agent, dashboard). Three more agents tried to refute every finding. 53 findings were confirmed and fixed, and each
 fix was checked by an agent that had not written it. The most important ones:
 
@@ -50,4 +50,5 @@ Most other parts had such reviews too; the Git history has the details
 
 ## December 23: an audit of the finished product
 
-Nine reviewers with different tasks looked at the running program, not only at its code. What they found and what came of it is in [HOW-IT-WAS-BUILT.md](HOW-IT-WAS-BUILT.md#the-audit-on-december-23).
+Nine reviewers with different tasks looked at the running program, not only at its code. What they found and what came of it
+is in [HOW-IT-WAS-BUILT.md](HOW-IT-WAS-BUILT.md#the-audit-on-december-23).

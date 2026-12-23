@@ -17,8 +17,8 @@ This page says how that went, also where it went wrong. What was built on which 
    found was fixed before the merge or right after it.
 5. **Tests on three systems.** GitHub Actions runs them for each change. The scripts with the real Claude Code run on my PC.
 
-Before the event (December 11 to 13) it was simpler: a base, then five parts at the same time, then two reviews of the whole code. In Git
-that is 41 commits before the event, and 280 more until the morning of December 23.
+Before the event (December 11 to 13) it was simpler: a base and a review of it, then five parts at the same time and a review of those. In
+Git that is 41 commits before the event, and about 280 more until the morning of December 23.
 
 ## The rules for every builder
 

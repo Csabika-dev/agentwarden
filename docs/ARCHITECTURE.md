@@ -19,12 +19,26 @@ Each operating system has its own sandbox behind one common interface, the `Isol
 **Alerts** come from a separate program outside the sandbox, the security analyst. It treats the events it reads as
 untrusted text ([more about alerts](SANDBOX.md#alerts)).
 
-**The local AI** is optional: a model in [Ollama](https://ollama.com) on the same PC. The daemon asks it for an opinion and never does
-more than its fixed rules allow because of the answer ([localai.md](features/localai.md),
+**The local AI** is optional: a model in [Ollama](https://ollama.com) on the same PC. The daemon asks it for an
+opinion, and the answer can only make the fixed rules' decision stricter ([localai.md](features/localai.md),
 [second-opinion.md](features/second-opinion.md)).
 
 **The dashboard** is served on 127.0.0.1 only. It needs a token that is new for each run, and requests that come from other
 websites are refused ([how sign-in works](API.md)).
+
+## What leaves this PC
+
+AgentWarden has no account and sends no usage data. By itself it contacts one address outside this PC, Claude's API, and only when
+you have stored an API key. Then Claude gets:
+
+- the AI requests of an agent in a sandbox;
+- the record of that agent's steps (programs, file names, websites), to explain alerts. Keys AgentWarden recognises are taken out
+  before anything is recorded;
+- the task you describe for a new sandbox, with the names of the agent and of the project folder.
+
+What Guard mode sees stays on this PC, and so does everything the local AI reads. An agent in a sandbox can reach the websites you
+allow. This version does not look for updates. Once it does, it asks GitHub about once a day, sends nothing about you, and can be
+switched off ([updates.md](features/updates.md)).
 
 ## Parts
 

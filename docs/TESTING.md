@@ -8,7 +8,8 @@ and are counted twice, and the macOS number includes one test that skipped itsel
 ([see below](#what-ci-proves-and-what-not)).
 
 The newest runs: [Windows and Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml),
-[macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Each run ends with a summary of its counts.
+[macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Each run ends with a summary of its counts. GitHub often has no
+free Mac. Such a run is marked as failed before its first step has started. It says nothing about the code, and it is started again.
 
 ## What CI proves, and what not
 

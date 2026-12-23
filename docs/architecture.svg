@@ -36,8 +36,8 @@
   <text x="58" y="138" class="h">AI tools you already use</text>
   <rect x="302" y="123" width="42" height="19" rx="9.5" class="nb"/><text x="323" y="137" class="nt" text-anchor="middle">NEW</text>
   <text x="58" y="160" class="m">Guard mode, Windows only</text>
-  <text x="58" y="184" class="b">Tried with Claude Code. Codex, Cursor</text>
-  <text x="58" y="203" class="b">and others: built from their manuals.</text>
+  <text x="58" y="184" class="b">Claude Code best. Codex, Copilot,</text>
+  <text x="58" y="203" class="b">Gemini CLI, Cursor and others in part.</text>
   <text x="58" y="228" class="s">Asks before each step. Not a wall:</text>
   <text x="58" y="247" class="b">scripts the tool starts are not checked,</text>
   <text x="58" y="266" class="b">its internet traffic is not filtered.</text>
@@ -108,7 +108,7 @@
   <text x="482" y="554" class="p">AI gateway</text>
   <text x="482" y="578" class="b">Keeps your real AI key out of the sandbox: the agent</text>
   <text x="482" y="598" class="b">holds a throwaway token. Sets a spending limit and</text>
-  <text x="482" y="618" class="b">removes the secrets it recognises.</text>
+  <text x="482" y="618" class="b">removes keys and passwords it recognises.</text>
   <rect x="468" y="658" width="444" height="100" rx="6" class="part"/>
   <text x="482" y="682" class="p">Network checkpoint</text>
   <text x="482" y="705" class="b">Allow list, block list, or ask you. Every connection is</text>
