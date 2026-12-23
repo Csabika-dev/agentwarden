@@ -538,7 +538,7 @@ try {
   // This check runs under an AI tool when an AI tool runs it (Claude Code does): its own
   // connections to the daemon are then really seen. AgentWarden's own port never stands out, so
   // the page stays quiet about them.
-  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', ['Lockdown: stop new actions', 'Lockdown: stop everything']],
+  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop new actions'],
     not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-sessions] .tr-badge")].some(b => b.textContent === "New")'), 'fine: a session without a score has no badge that says so');
   const pills = await js('[...document.querySelectorAll("#pills .pill")].map(p => p.textContent)');
