@@ -154,6 +154,7 @@ const about = (s, tool, input) => ({
  *  to the files (`write`, `remove`, `edit`) and prints (`out`); without it, what the command says. */
 async function act(key, tool, input, does) {
   const s = session(key);
+  if (tool === 'Read' && does && does.out == null) does = { ...does, out: files.get(norm(input.file_path))?.text ?? '' };
   s.last_seen = now();
   const c = ask('check', about(s, tool, input));
   s.sent = c.sent;
@@ -502,6 +503,8 @@ const api = globalThis.Pretend = {
   drop() { for (const id of [...questions.keys()]) close(id, 'no_answer', { allow: false, reason: 'the request was withdrawn (the sandbox stopped waiting for the answer)' }); },
   hear(f) { heard.add(f); return () => heard.delete(f); },
   locked: () => lock.on,
+  /** Marks the place in the dashboard the visitor should look at (null: none), see `places`. */
+  point: () => {}, show: () => {},
   profile: () => config.profile,
   file: path => files.get(norm(path)) || null,
   counts: key => { const { checked, asked, blocked } = session(key); return { checked, asked, blocked }; },
@@ -514,6 +517,42 @@ globalThis.EventSource = PretendEvents;
 
 // ------------------------------------------------------------------ in the page
 if (typeof document === 'undefined') return;
+
+const $ = selector => document.querySelector(selector);
+/** The last main button of an open dialog. */
+const confirm = () => [...document.querySelectorAll('#dlg[open] :is(.btn-primary, .btn-danger, .btn-stop)')].pop();
+/** Where to look, by what the page around the dashboard says. */
+const places = {
+  question: () => $('#approvals [data-aid]'),
+  undo: key => confirm() || $('[data-fkey="gd-undoall"]') || $(`[data-fkey="gd-su-${key}"]`),
+  light: () => $('[data-slot="gd-light"] > *'),
+  care: () => $('[data-slot="gd-profiles"] > *'),
+  // The button at the top belongs to the sandboxes in 0.2.1, and to lockdown later.
+  stop: () => confirm() || [...document.querySelectorAll('.btn-stop')].find(b => /lockdown/i.test(b.textContent + b.title)) || $('#stopAll'),
+  unlock: () => confirm() || $('#lockdownBanner button'),
+};
+let wanted = null, marked = null;
+function mark() {
+  const el = wanted && places[wanted.what](wanted.key);
+  if (marked && marked !== el) delete marked.dataset.awPoint;
+  if (el && !('awPoint' in el.dataset)) el.dataset.awPoint = '';
+  if (el && el !== marked) el.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  marked = el || null;
+}
+setInterval(mark, 250); // the dashboard draws its cards again and again
+api.point = (what, key) => { wanted = what ? { what, key } : null; mark(); };
+/** Brings the place into view and puts the keyboard there. */
+api.show = () => {
+  mark();
+  if (!marked) return;
+  marked.scrollIntoView({ block: 'center' });
+  (marked.matches('button, a, input') ? marked : marked.querySelector('button, a, input') || marked).focus({ preventScroll: true });
+};
+const style = document.createElement('style');
+style.textContent = `[data-aw-point] { outline: 3px solid var(--accent-strong) !important; outline-offset: 2px; border-radius: var(--radius); }
+#approvals [data-aw-point] { outline-offset: -4px; }
+@media (prefers-reduced-motion: no-preference) { [data-aw-point] { animation: aw-point 1.4s ease-in-out infinite; } @keyframes aw-point { 50% { outline-color: transparent; } } }`;
+document.head.append(style);
 
 /** Turns the dashboard's "Couldn't …" message about something only the real program can do
  *  into one friendly sentence with the link. */
