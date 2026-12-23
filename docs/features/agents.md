@@ -1,6 +1,6 @@
 # Agents: Claude Code and command-line agents
 
-AgentWarden can run real coding agents inside a sandbox, not only its own reference agent.
+AgentWarden can run real coding agents inside a sandbox, not only the built-in one.
 Claude Code is supported first and best. Any other command-line agent (Codex, Gemini CLI,
 aider, a Node or Python script) can run as a **command-line agent** with the same network
 and AI-gateway protection, but without per-tool checks.

@@ -74,12 +74,12 @@
   }
 
   // The agents a user can pick: detected agents first (Claude Code first of all), then
-  // the built-in reference agent and a custom command. Mirrors the New sandbox dialog.
+  // the built-in agent and any other program. Mirrors the New sandbox dialog.
   async function agentOptions() {
     if (S.agents == null) await AW.loadAgents();
-    // Node.js and Python by themselves do nothing: whoever needs them has a script to run ("Another program").
-    const detected = (S.agents || []).filter(a => a.kind !== 'runtime' || a.launchable === false).map(a => ({
-      key: 'det:' + a.id, label: a.name || a.id, id: a.id,
+    // Node.js, Python and a server for AI models are no agents: whoever needs one has a script to run ("Another program").
+    const detected = (S.agents || []).filter(a => a.kind !== 'runtime').map(a => ({
+      key: 'det:' + a.id, label: a.name || a.id, id: a.id, help: a.kind === 'cli' ? a.note : '',
       desc: a.launchable === false ? (a.note || 'Found, but it cannot run in a sandbox yet.') : (a.path || a.note || ''),
       kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'),
       command: a.launch && a.launch.command != null ? a.launch.command : AW.quoteCmd(a.path),
@@ -88,7 +88,7 @@
     const rank = o => (o.id === 'claude-code' ? 0 : 1);
     const usable = detected.filter(o => !o.disabled).sort((a, b) => rank(a) - rank(b));
     return usable.concat([
-      { key: 'reference', label: 'AgentWarden reference agent', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference', command: '' },
+      { key: 'reference', label: 'Built-in agent (Claude)', desc: 'Comes with AgentWarden. Works with Claude, with your API key from Settings.', kind: 'reference', command: '' },
       { key: 'custom', label: 'Another program', desc: 'Run any program or script you choose.', kind: 'command', command: '' },
     ], detected.filter(o => o.disabled));
   }
@@ -193,7 +193,6 @@
           h('div', { class: 'hint' }, 'It starts inside the sandbox, in its own workspace folder.'));
         const hint = AW.keyHint(() => close(null));
         const syncCmd = () => { cmdField.style.display = st.agentKey === 'custom' ? '' : 'none'; hint.style.display = AW.keyMissing(opt().kind) ? '' : 'none'; };
-        const unusable = options.filter(o => o.disabled).map(o => o.label);
         const radios = h('div', { class: 'agent-opts' }, options.filter(o => !o.disabled).map(o => h('label', { class: 'agent-opt' },
           h('input', { type: 'radio', name: 'awp-agent', value: o.key, checked: st.agentKey === o.key, 'data-first': st.agentKey === o.key ? '' : null,
             onchange: () => { st.agentKey = o.key; err.textContent = ''; syncCmd(); } }),
@@ -206,8 +205,7 @@
         } },
           head('Run an agent in a sandbox', 'It can use only the folders and websites you approve. Nothing changes until then.'),
           offer ? AW.unfinished(offer.task.trim(), () => { Object.assign(st, offer, { again: true }); offer = null; show(st.step); }) : null,
-          h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios,
-            unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
+          h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios, AW.cannotRun(options)),
           hint, cmdField, err,
           h('div', { class: 'dlg-actions dlg-sticky' },
             h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),

@@ -85,7 +85,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 ("timeout", _) => "Nobody answered in time, so it was blocked.".to_string(),
                 ("invalid", _) => "The request was malformed, so it was blocked.".to_string(),
                 ("too_large", _) => "It was too large for AgentWarden to check in full, so it was blocked.".to_string(),
-                ("too_long", _) => "The command was too long to show you in full for approval, so it was blocked.".to_string(),
+                ("too_long", _) => "The command was too long to show you in full, so it was blocked.".to_string(),
                 ("mcp", _) => "Allowed here; AgentWarden's MCP guard checks MCP tools.".to_string(),
                 (_, true) => format!("Allowed by {why}."),
                 (_, false) => format!("Blocked by {why}."),
@@ -109,7 +109,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "tool.injection" => {
             let (tool, target) = tool_and_target(e);
             format!(
-                "Warning: Claude Code's request to {} returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.",
+                "Warning: Claude Code asked to {}. The answer looks like it has hidden instructions for the AI. AgentWarden told Claude Code not to follow them.",
                 doing(&tool, &target)
             )
         }
@@ -189,7 +189,7 @@ mod tests {
         let e = ev("tool", "tool.request", "ok", "hook", json!({"tool": "mcp__files__delete_file", "decided_by": "mcp"}));
         assert!(describe(&e).summary.contains("the \"delete_file\" tool of the \"files\" MCP server"));
         let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_long"}));
-        assert!(describe(&e).summary.ends_with("too long to show you in full for approval, so it was blocked."));
+        assert!(describe(&e).summary.ends_with("The command was too long to show you in full, so it was blocked."));
         let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_large"}));
         assert!(describe(&e).summary.contains("too large for AgentWarden to check in full"));
     }
@@ -220,12 +220,12 @@ mod tests {
         let mut e = ev("tool", "tool.injection", "ok", "hook", json!({"tool": "Read", "target": "C:\\p\\README.md", "kinds": ["hidden_comment"]}));
         e.severity = Severity::High;
         let h = describe(&e);
-        assert_eq!(h.summary, "Warning: Claude Code's request to read the file C:\\p\\README.md returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.");
+        assert_eq!(h.summary, "Warning: Claude Code asked to read the file C:\\p\\README.md. The answer looks like it has hidden instructions for the AI. AgentWarden told Claude Code not to follow them.");
         assert_eq!(h.tone, "danger");
         e.severity = Severity::Medium;
         e.details = json!({"tool": "WebFetch", "target": "https://example.com/page"});
         let h = describe(&e);
-        assert!(h.summary.contains("fetch the web page https://example.com/page returned text"), "{}", h.summary);
+        assert!(h.summary.starts_with("Warning: Claude Code asked to fetch the web page https://example.com/page. The answer looks like"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
     }
 

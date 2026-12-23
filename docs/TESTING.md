@@ -46,7 +46,7 @@ stands in for it. This is what that leaves open:
 | Claude's suggestions for a new sandbox | A script with a hostile answer on purpose (`tests/setup-mock-ai.mjs`) | Whether the real suggestions are good |
 | Claude's explanation of alerts | Made-up answers in unit tests | The request itself: it was never sent |
 | Local AI, reading the task | A stand-in for Ollama (`tests/mock-ollama.mjs`), and 12 requests to a real local model ([measured](features/localai.md#measured)) | Other models |
-| Second opinion | The same stand-in; a real local model only by hand, with the exact questions AgentWarden builds ([measured](features/second-opinion.md#measured)) | The whole path with a real model |
+| Second opinion | The same stand-in; and the whole path with one real local model, 167 actions ([measured](features/second-opinion.md#measured)) | Other models |
 | Automatic updates | A local server that answers like GitHub's downloads | An update from GitHub |
 | Codex CLI (0.180.0), GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Each test prints what does not work yet <!-- REAL-TOOLS --> | How the real models word their commands; Codex's desktop app; Copilot in VS Code |
 | Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation <!-- REAL-TOOLS --> | The real programs |
@@ -54,7 +54,7 @@ stands in for it. This is what that leaves open:
 ## Measured: the Guard mode check
 
 The [README](../README.md#measured) quotes the check that is built into AgentWarden. To repeat it on your PC, open the test lab
-(from the Protection page: **Test it with pretend attacks**) and click **Check now**. It takes a few seconds. Nothing is carried out,
+(from the Protection page: **Test your protection**) and click **Start the test**. It takes a few seconds. Nothing is carried out,
 and no AI tool and no model is started. The numbers are for the Developer level with decoy keys off. A new install starts with
 Casual, which allows more; Strict refuses more. Decoy keys are off until you turn them on.
 
@@ -88,6 +88,8 @@ and, where it needs one, its own service. Your AgentWarden, your AI tools and th
 tests, `--only guard,mcp` picks some.
 
 - The tests with the real Claude Code are skipped, and the table says so, when it is not installed.
+- The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
+  the program. Otherwise they are skipped, and the table says so.
 - The large Guard mode test needs a debug build of `warden-guard.exe` (`cargo build`). With a release build it is skipped too.
 - Not part of it, because they need finished packages or builds of two versions: `package-check`, `upgrade-check`, `update-e2e`.
 
@@ -104,6 +106,7 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/injection-e2e.mjs`, `tests/incident-e2e.mjs` | Warnings about hidden instructions in a sandbox; the incident report of a scripted agent |
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
 | `tests/localai-e2e.mjs`, `tests/review-e2e.mjs` | Local AI and second opinion against the stand-in for Ollama |
+| `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
 | `tests/docs-check.mjs` | Links, anchors and pictures of these documents |
 | `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
