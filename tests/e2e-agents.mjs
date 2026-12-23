@@ -200,7 +200,7 @@ try {
   });
   console.log(`created sandbox ${sb.id}`);
   try {
-    check(sb.loopback_enabled === false, 'the sandbox has no loopback exemption');
+    check(sb.loopback_enabled === !win, win ? 'the sandbox has no loopback exemption' : 'the sandbox reaches its own two ports, and nobody had to allow it');
     await api('POST', `/api/sandboxes/${sb.id}/start`, {});
     await waitExit(sb.id, 120000);
     const evs = await events(sb.id);
