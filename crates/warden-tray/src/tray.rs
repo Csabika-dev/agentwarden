@@ -236,14 +236,14 @@ fn command(id: u16) {
         cmd::PAUSE_60 => ui.send(Cmd::Pause(60)),
         cmd::RESUME => ui.send(Cmd::Resume),
         cmd::STOP_SANDBOXES => {
-            if confirm("Stop every running sandbox now?\n\nThe agents in them stop at once. Their files and the activity log are kept.") {
+            if confirm("Stop every running sandbox now?\n\nThe agents in them stop at once. Your other AI tools keep running. Files and the activity record are kept.") {
                 ui.send(Cmd::StopSandboxes);
             }
         }
         // No question before starting: it destroys nothing, and in an emergency a second is too long.
         cmd::LOCKDOWN => ui.send(Cmd::Lockdown(true)),
         cmd::END_LOCKDOWN => {
-            if confirm("End lockdown?\n\nWhat lockdown refuses is allowed again right away. Sandboxes stay paused: look at what each one did, then resume it in AgentWarden, or stop it.") {
+            if confirm("End lockdown?\n\nYour AI tools can work again right away. Sandboxes stay paused until you resume or stop them in AgentWarden.") {
                 ui.send(Cmd::Lockdown(false));
             }
         }
