@@ -279,6 +279,10 @@ fn under(p: &str, root: &str) -> bool {
     p == root || p.starts_with(&format!("{root}\\"))
 }
 
+/// The system in sentences for the person, and a folder path as it writes them.
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+const EXAMPLE: &str = if cfg!(windows) { r"C:\Users\you\Projects\my-site" } else if cfg!(target_os = "macos") { "/Users/you/Projects/my-site" } else { "/home/you/projects/my-site" };
+
 /// Why a (normalised, see `norm`) folder must not be shared through the easy
 /// setup, or None if it may. Completes the sentence "This folder can't be shared: …".
 pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> Option<&'static str> {
@@ -286,10 +290,11 @@ pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> O
         return Some("it is a network folder. Use Advanced settings for network folders.");
     }
     let comps: Vec<&str> = p.split('\\').filter(|c| !c.is_empty()).collect();
+    let drive = comps.first().is_some_and(|c| c.ends_with(':'));
     if comps.len() <= 1 {
-        return Some("it is a whole drive.");
+        return Some(if drive || comps.is_empty() { "it is a whole drive." } else { "it is at the top of the disk, where a folder usually holds much more than one project. Choose a folder inside it." });
     }
-    if matches!(comps[1], "windows" | "program files" | "program files (x86)" | "programdata") {
+    if drive && matches!(comps[1], "windows" | "program files" | "program files (x86)" | "programdata") {
         return Some("it is a Windows or program folder.");
     }
     if comps.iter().any(|c| matches!(*c, ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".docker")) {
@@ -314,7 +319,8 @@ pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> O
         } else if let Some((parent, _)) = h.rsplit_once('\\') {
             if under(p, parent) {
                 let child = p[parent.len()..].trim_start_matches('\\').split('\\').next().unwrap_or("");
-                if child != "public" {
+                // The folder every account shares.
+                if child != "public" && !(cfg!(target_os = "macos") && child == "shared") {
                     return Some("it belongs to another account on this PC.");
                 }
             }
@@ -340,7 +346,7 @@ pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
     }
     let looks_absolute = raw.starts_with(r"\\") || (raw.len() >= 3 && raw.as_bytes()[0].is_ascii_alphabetic() && &raw[1..3] == ":\\") || Path::new(raw).is_absolute();
     if !looks_absolute {
-        return Err("Use a full path such as C:\\Users\\you\\Projects\\my-site.".into());
+        return Err(format!("Use a full path such as {EXAMPLE}."));
     }
     let canon = std::fs::canonicalize(raw).map_err(|_| "That folder was not found.".to_string())?;
     if !canon.is_dir() {
@@ -350,14 +356,14 @@ pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
     let clean = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
     let home = home_dir().map(|h| norm(&std::fs::canonicalize(&h).unwrap_or(h)));
     let data = norm(&std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()));
-    if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
-        return Err(format!("This folder can't be shared with an agent: {why}"));
-    }
-    // Linux and macOS: their system folders, keys and start-up files (path_problem knows
-    // Windows folders only).
+    // Linux and macOS: their system folders, keys and start-up files. Asked first, because
+    // path_problem knows Windows folders and its reasons fit those.
     #[cfg(not(windows))]
     if let Some(why) = crate::fsafe::refused_folder(&canon, &[std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())]) {
         return Err(format!("This folder can't be shared with an agent: it is {why}."));
+    }
+    if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
+        return Err(format!("This folder can't be shared with an agent: {why}"));
     }
     Ok(clean)
 }
@@ -829,14 +835,15 @@ fn review(shared: &[Shared], sites: &[String], mode: NetMode, project_given: boo
         }
     }
     let it = |what: String, why: &str| Item { what, why: why.into() };
+    let app_data = if cfg!(windows) { "AppData" } else if cfg!(target_os = "macos") { "Library" } else { ".config and the like" };
     let mut never = vec![];
     let others: Vec<String> = PERSONAL.iter().filter(|p| !touched.contains(&p.0)).map(|p| p.1.to_string()).collect();
     if !others.is_empty() {
-        never.push(it(format!("Your personal folders: {}", join_and(&others)), "Not needed for this task. Windows itself keeps the agent out."));
+        never.push(it(format!("Your personal folders: {}", join_and(&others)), &format!("Not needed for this task. {SYSTEM} itself keeps the agent out.")));
     }
     never.push(it("SSH keys and other sign-in keys".into(), "They would let it log in to your servers and accounts."));
     never.push(it("Browser passwords, cookies and history".into(), "They would let it act as you on websites."));
-    never.push(it("Other programs' settings and saved logins (AppData)".into(), "Windows keeps the agent out of them. It cannot change Windows or your installed programs directly either."));
+    never.push(it(format!("Other programs' settings and saved logins ({app_data})"), &format!("{SYSTEM} keeps the agent out of them. It cannot change {SYSTEM} or your installed programs directly either.")));
     never.push(it("Your AgentWarden settings and API key".into(), "The agent gets its own temporary pass for AI requests; your real key never enters the sandbox."));
     if block_private {
         never.push(it("Your home network (router, printers, other computers)".into(), "Private network addresses are always blocked."));
@@ -1861,6 +1868,25 @@ mod tests {
         assert_eq!(norm(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
     }
 
+    /// The reasons a person on Linux or macOS reads are about Linux or macOS.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_refused_folder_on_linux_and_macos_gets_a_reason_that_fits() {
+        let base = test_dir("reasons");
+        std::fs::create_dir_all(&base).unwrap();
+        for p in ["/", "/etc", "/tmp", "/usr/lib", "/var"] {
+            let why = check_folder(p, &base).unwrap_err();
+            assert!(why.contains("can't be shared") && !why.contains("drive") && !why.contains("Windows"), "{p}: {why}");
+        }
+        let why = check_folder("Projects/my-site", &base).unwrap_err();
+        assert!(why.contains(" /") && !why.contains(r"C:\"), "{why}");
+        let _ = std::fs::remove_dir_all(&base);
+        let home = Some(r"\home\pat");
+        assert!(path_problem(r"\data", home, None).unwrap().contains("top of the disk"));
+        // A Windows disk that is mounted here is not this system's Windows folder.
+        assert_eq!(path_problem(r"\mnt\windows\projects\site", home, None), None);
+    }
+
     #[test]
     fn check_folder_on_disk() {
         let base = test_dir("disk");
@@ -2159,8 +2185,8 @@ mod tests {
         assert!(bad(json!({ "allow": ["*"] })).contains("every website"));
         assert!(bad(json!({ "folders": [{ "path": data.display().to_string(), "access": "read" }] })).contains("AgentWarden"));
         // The top of the disk: `C:\` on Windows, `/` on Linux and macOS.
-        let top = if cfg!(windows) { "C:\\" } else { "/" };
-        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains("drive"));
+        let (top, whole) = if cfg!(windows) { ("C:\\", "whole drive") } else { ("/", "whole disk") };
+        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains(whole));
         assert!(bad(json!({ "folders": [{ "known": "secrets", "access": "read" }] })).contains("Unknown folder"));
         assert!(bad(json!({ "budget_usd": -1.0 })).contains("spending"));
         assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));

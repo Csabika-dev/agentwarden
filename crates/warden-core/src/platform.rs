@@ -156,6 +156,10 @@ pub trait Isolator: Send + Sync {
         Ok(AclReport::default())
     }
     fn launch(&self, id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<dyn RunningAgent>>;
+    /// Whether a sandbox is held to [`Limits::max_processes`] on this PC.
+    fn limits_processes(&self) -> bool {
+        true
+    }
     /// Whether this sandbox identity may reach host loopback (needed for
     /// third-party agents that use HTTP(S)_PROXY over TCP).
     fn loopback_enabled(&self, _id: &Identity) -> bool {

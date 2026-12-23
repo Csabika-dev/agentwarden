@@ -1104,7 +1104,7 @@ mod tests {
     #[test]
     fn a_push_is_named_once() {
         let plan = "Claude Code wants to send this project's code to a server (git push). Sending files or data to a website is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.";
-        let place = "Claude Code wants to send this project's code to github.com/x/y. That was not one of this project's destinations when the session started.";
+        let place = "Claude Code wants to send this project's code to github.com/x/y. github.com/x/y was not one of this project's destinations when the session started.";
         let advice = |source: &'static str, reason: &str| Advice { source, floor: Rule::Ask, reason: reason.into(), key: source.into(), evidence_seq: vec![] };
         let check = |advice: Vec<Advice>| {
             let view = SessionView { origin: Origin::Guard, key: "k".into(), tool_id: "claude-code".into(), cwd: None, project: None, task: None, tainted: false, lab: false };
@@ -1115,7 +1115,7 @@ mod tests {
         let (q, _) = question(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "");
         assert_eq!((q.text(), q.reasons), (format!("Claude Code wants to send this project's code to a server (git push): git push fork main. {not_asked_for}"), vec![not_asked_for.to_string()]));
         let (q, covers) = question(&check(vec![advice("publish", place), advice("plan", plan)]), &GuardConfig::default(), "");
-        assert_eq!(q.text(), format!("Claude Code wants to send this project's code to github.com/x/y: git push fork main. That was not one of this project's destinations when the session started. {not_asked_for}"));
+        assert_eq!(q.text(), format!("Claude Code wants to send this project's code to github.com/x/y: git push fork main. github.com/x/y was not one of this project's destinations when the session started. {not_asked_for}"));
         assert_eq!(covers.len(), 2, "both were read");
         // A no: why it was stopped, not what a yes would have allowed.
         let no = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "you");
