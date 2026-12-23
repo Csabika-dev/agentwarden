@@ -1,0 +1,132 @@
+# The end-to-end tests (tests/all.mjs) on Linux and macOS: the real service, real sandboxes, the
+# real Claude Code program and a real browser. Only the AI models are stand-ins: no account, no
+# key, no real AI service. The page of a run shows one table per system, with every test that was
+# skipped and why. (test.yml runs the unit tests and the sandbox's own tests.)
+name: End to end
+
+on:
+  push:
+    branches: [main, guard-unix, unix-tests]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push stops the older run, except on main: there every state is tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  e2e:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04, lanes: 4 }
+          - { name: macOS, os: macos-latest, lanes: 3 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      # Without debug information: every test gets its own copy of the programs.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CLAUDE_CODE_VERSION: 2.1.337
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Linux packages (OpenSSL for reqwest's native-tls)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      # As in test.yml: Ubuntu refuses unprivileged user namespaces unless a profile allows them.
+      # A user installs the one-time fix AgentWarden prints; here the restriction is switched off.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # As in test.yml: with a systemd user manager each sandbox gets a cgroup (freeze, limits).
+      - name: systemd user manager
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR=/run/user/$uid systemd-run --user --scope --quiet -p Delegate=yes -- cat /proc/self/cgroup
+
+      # Linux: a Node.js of its own version. macOS: the one that is installed with Homebrew, as on
+      # a person's Mac; the folder setup-node uses there is inside the home folder, which a sandbox
+      # cannot read.
+      - uses: actions/setup-node@v7
+        if: runner.os == 'Linux'
+        with:
+          node-version: 24
+
+      - name: What this machine has
+        run: |
+          uname -a
+          command -v node; node -e 'console.log(process.version, require("fs").realpathSync(process.execPath))'
+          ls -d /usr/bin/google-chrome /usr/bin/chromium* /Applications/*Chrom* 2>/dev/null || true
+          df -h . | tail -n 1
+
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
+
+      # A debug build: only that hook program accepts the data folder of a test.
+      - name: Build the programs
+        run: cargo build --locked -p wardend -p warden-analyzer -p warden-platform
+
+      # Kept also when a test fails later.
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Packages of the built-in agent
+        run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+
+      - name: Claude Code (the real program; its AI is tests/mock-anthropic.mjs)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          claude="$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+          file "$claude"
+          "$claude" --version
+          echo "CLAUDE_EXE=$claude" >> "$GITHUB_ENV"
+
+      - name: End-to-end tests
+        run: node tests/all.mjs target/debug --lanes ${{ matrix.lanes }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+
+      # The tests' folders are kept when something failed: their services' logs and records.
+      - name: Collect the logs
+        if: failure()
+        run: |
+          tmp=$(node -p 'require("fs").realpathSync(require("os").tmpdir())')
+          mkdir -p "$RUNNER_TEMP/e2e-logs"
+          cd "$tmp" && find aw-all-* \( -name '*.log' -o -name 'audit.jsonl' -o -name '*.ndjson' -o -name 'steps.txt' \) -size -20M -print0 2>/dev/null | tar -czf "$RUNNER_TEMP/e2e-logs/folders.tar.gz" --null -T - || true
+          if [ "$RUNNER_OS" = macOS ]; then
+            log show --last 40m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' 2>/dev/null | tail -n 3000 > "$RUNNER_TEMP/e2e-logs/sandbox-refusals.txt" || true
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-logs-${{ matrix.name }}
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 7
