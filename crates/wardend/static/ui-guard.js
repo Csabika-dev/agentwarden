@@ -197,6 +197,8 @@ const G = {
   picked: null,      // profile chosen but not saved yet
 };
 const isList = p => p === G.sessions || p === G.tools;
+/** Sessions that ask something and are not in the list yet, so that their question cannot name the folder. */
+const unknown = new Set();
 
 async function load(p) {
   const my = ++p.seq;
@@ -205,6 +207,7 @@ async function load(p) {
     if (my !== p.seq) return;
     const usable = isList(p) ? Array.isArray(d) : d && typeof d === 'object' && (p !== G.config || d.config);
     p.missing = !usable; p.data = usable ? d : null; p.error = null;
+    if (p === G.sessions && usable && d.some(s => unknown.has(s.key))) { unknown.clear(); redrawQuestions(); }
   } catch (err) {
     if (my !== p.seq) return;
     p.missing = err.status === 404 || err.status === 405;
@@ -977,7 +980,8 @@ function sessionHead(o) {
   return [
     o.error ? h('div', { class: 'callout bad' }, `This session could not be loaded: ${o.error}`) : null,
     // The text itself, next to the button: whether it is harmless can only be said after reading it.
-    s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
+    // So neither is there before the text is.
+    (o.data || o.error) && s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
       found.length ? 'Read what it was told, then decide. ' : 'Look for the warning under “What it did”. ', 'Until you clear the warning, AgentWarden asks before every risky action in this session.',
       found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, pathText(nearby(a.target))) : null, quote(excerpts(a)))),
       h('div', { class: 'row', style: 'margin-top:10px' }, clear())) : null,
@@ -1215,6 +1219,8 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
   // The daemon names the session as sandbox_id "guard:<key>" and the tool in kind_label ("Codex, Guard mode").
   const key = a.session || String(a.sandbox_id || '').replace(/^guard:/, '');
   const s = (G.sessions.data || []).find(x => x.key === key);
+  // A new session, or another page is open: the list is only kept current for this one.
+  if (!s && key) { unknown.add(key); load(G.sessions).then(redraw); }
   const who = short(a.tool_name || (s && s.tool_name) || String(a.kind_label || '').replace(/, Guard mode$/, ''), 60) || 'An AI tool';
   const q = question(a);
   // The answered question goes away, and the focus with it: on to the next one, or to the page.
@@ -1239,9 +1245,11 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
       fromChain && key && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: async () => trustProject(await folder()) }, 'Trust this project again') : null));
 };
+/** The bar is drawn again only when the questions change. This is for when more is known about them. */
+function redrawQuestions() { delete $('#approvals').dataset.ids; AW.renderApprovals(); }
 // A question that was there before this script stands in the bar as the dashboard draws any other:
-// the command as it came, with characters that can turn its text around. Draw it again.
-if (S.approvals.some(a => a.kind === 'guard')) { delete $('#approvals').dataset.ids; AW.renderApprovals(); }
+// the command as it came, with characters that can turn its text around.
+if (S.approvals.some(a => a.kind === 'guard')) redrawQuestions();
 
 // For other parts: a notification or the report leads to a session, lockdown counts the tools
 // from here (a count of its own could say something else than the light), and the pieces the
