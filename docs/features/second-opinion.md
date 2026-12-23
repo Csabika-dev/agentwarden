@@ -18,7 +18,8 @@ PC looks at that action first. If something worries it, the question says so in 
 - **Quiet when you asked for it.** The model first compares the action with what you typed. If you asked for
   exactly this, the question gets no warning, even when the action deletes or sends something: you know that
   already, and a warning on everything is one nobody reads. If the action does something else than you asked
-  for, the question says so.
+  for, the question says so, once: where another reason in it says so already, the second opinion only adds
+  what else it found.
 - **No warning does not mean "checked and safe".** A question without a warning looks the same whether the
   local AI found nothing, was unsure, was too slow, or did not look at all. Activity says which it was.
 
