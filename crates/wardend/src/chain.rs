@@ -101,7 +101,7 @@ const HOOKS: FileKind = FileKind::Hooks;
 /// Text the AI reads as instructions.
 const TEXT: FileKind = FileKind::Instructions;
 
-// Where each tool keeps what it loads: docs/dev/tool-facts/<tool>.md. Paths below the home folder.
+// Where each tool keeps what it loads: docs/tool-facts/<tool>.md. Paths below the home folder.
 const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".claude.json", JSON, "claude-code"),
     (".claude/settings.json", JSON, "claude-code"),

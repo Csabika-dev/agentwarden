@@ -3,7 +3,7 @@
 //!
 //! The terminal program was tried (Copilot CLI 1.0.129 on Windows, offline, with a stand-in
 //! model: tests/copilot-real-e2e.mjs). The VS Code part is built from
-//! docs/dev/tool-facts/copilot.md and not yet tested with the real program.
+//! docs/tool-facts/copilot.md and not yet tested with the real program.
 //! What shapes this file:
 //! - Two programs read the file and talk differently. The shared Copilot harness (CLI, and
 //!   VS Code with session target "Copilot") sends `toolName` / `toolArgs` and wants the

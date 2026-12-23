@@ -1,6 +1,6 @@
 //! Gemini CLI: `<home>\.gemini\settings.json`, a JSON file that may hold comments.
 //!
-//! Built from docs/dev/tool-facts/gemini.md and tried with the real Gemini CLI 0.74.1
+//! Built from docs/tool-facts/gemini.md and tried with the real Gemini CLI 0.74.1
 //! (tests/gemini-real-e2e.mjs).
 //! What shapes this file:
 //! - Time limits are in milliseconds here (seconds everywhere else).

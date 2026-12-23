@@ -81,7 +81,7 @@ fn hook(command: &str) -> String {
     json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": command }] }] } }).to_string()
 }
 
-/// Antigravity's hook file: a free name at the top, then the events (docs/dev/tool-facts/gemini.md).
+/// Antigravity's hook file: a free name at the top, then the events (docs/tool-facts/gemini.md).
 fn named_hook(command: &str) -> String {
     json!({ "my-hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }] } }).to_string()
 }
