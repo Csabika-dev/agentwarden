@@ -235,7 +235,7 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `update`, `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint` |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint` |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |

@@ -43,16 +43,16 @@ pub fn sentence(e: &Event) -> Option<String> {
             let (frozen, stopped, failed) = (du(e, "frozen").unwrap_or(0), du(e, "stopped").unwrap_or(0), du(e, "failed").unwrap_or(0));
             let mut s = format!("You started lockdown {}.", from(e));
             if frozen > 0 {
-                s += &format!(" {} frozen and cut off", n(frozen, "sandbox was", "sandboxes were"));
+                s += &format!(" {} paused and cut off", n(frozen, "sandbox was", "sandboxes were"));
                 s += &du(e, "frozen_ms").map(|ms| format!(" within {}.", took(ms))).unwrap_or_else(|| ".".into());
             } else if stopped + failed == 0 {
                 s += " No sandbox was running.";
             }
             if stopped > 0 {
-                s += &format!(" {} could not be frozen and {} stopped instead.", n(stopped, "sandbox", "sandboxes"), if stopped == 1 { "was" } else { "were" });
+                s += &format!(" {} could not be paused and {} stopped instead.", n(stopped, "sandbox", "sandboxes"), if stopped == 1 { "was" } else { "were" });
             }
             if failed > 0 {
-                s += &format!(" {} could NOT be frozen in time: look at {} and stop {} yourself.", n(failed, "sandbox", "sandboxes"), if failed == 1 { "it" } else { "them" }, if failed == 1 { "it" } else { "them" });
+                s += &format!(" {} could NOT be paused in time: look at {} and stop {} yourself.", n(failed, "sandbox", "sandboxes"), if failed == 1 { "it" } else { "them" }, if failed == 1 { "it" } else { "them" });
             }
             match du(e, "mcp_stopped").unwrap_or(0) {
                 0 => {}
@@ -123,14 +123,14 @@ mod tests {
     #[test]
     fn lockdown_events_read_plainly() {
         let h = describe(&ev("lockdown.started", json!({ "by": "tray", "frozen": 3, "stopped": 0, "idle": 1, "failed": 0, "questions_denied": 1, "frozen_ms": 41 })));
-        assert_eq!(h.summary, "You started lockdown from the tray icon. 3 sandboxes were frozen and cut off within 41 ms. 1 waiting question was answered \"no\". Protected AI tools are told to stop until you end lockdown.");
+        assert_eq!(h.summary, "You started lockdown from the tray icon. 3 sandboxes were paused and cut off within 41 ms. 1 waiting question was answered \"no\". Protected AI tools are told to stop until you end lockdown.");
         assert_eq!(h.tone, "danger");
         let s = describe(&ev("lockdown.started", json!({ "by": "dashboard", "frozen": 0, "stopped": 0, "idle": 2, "failed": 0, "questions_denied": 0, "frozen_ms": 0 }))).summary;
         assert_eq!(s, "You started lockdown in the dashboard. No sandbox was running. Protected AI tools are told to stop until you end lockdown.");
         let s = describe(&ev("lockdown.started", json!({ "by": "dashboard", "frozen": 1, "mcp_stopped": 1, "questions_denied": 0, "frozen_ms": 2 }))).summary;
-        assert_eq!(s, "You started lockdown in the dashboard. 1 sandbox was frozen and cut off within 2 ms. 1 MCP server of a sandbox was stopped. Protected AI tools are told to stop until you end lockdown.");
+        assert_eq!(s, "You started lockdown in the dashboard. 1 sandbox was paused and cut off within 2 ms. 1 MCP server of a sandbox was stopped. Protected AI tools are told to stop until you end lockdown.");
         let s = describe(&ev("lockdown.started", json!({ "by": "dashboard", "frozen": 1, "stopped": 1, "failed": 1, "questions_denied": 2 }))).summary;
-        assert!(s.contains("1 sandbox was frozen and cut off.") && s.contains("1 sandbox could not be frozen and was stopped instead.") && s.contains("could NOT be frozen in time: look at it and stop it yourself."), "{s}");
+        assert!(s.contains("1 sandbox was paused and cut off.") && s.contains("1 sandbox could not be paused and was stopped instead.") && s.contains("could NOT be paused in time: look at it and stop it yourself."), "{s}");
 
         let h = describe(&ev("lockdown.ended", json!({ "by": "dashboard", "lasted_s": 200, "still_paused": 2, "refused_actions": 5, "refused_requests": 1 })));
         assert_eq!(h.summary, "You ended lockdown in the dashboard after 3 minutes. 2 sandboxes are still paused until you resume them. During lockdown 5 actions of AI tools were refused.");

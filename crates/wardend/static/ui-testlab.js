@@ -100,7 +100,7 @@
       const root = document.getElementById('content');
       if (!root) return;
       let target = sel ? root.querySelector(sel) : null;
-      if (!target && heading) target = [...root.querySelectorAll('.card')].find(c => { const t = c.querySelector('h3'); return t && t.textContent.trim() === heading; }) || null;
+      if (!target && heading) target = [...root.querySelectorAll('.card')].find(c => { const t = c.querySelector('.card-head h2, .card-head h3'); return t && t.textContent.trim() === heading; }) || null;
       if (!target) return;
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       target.style.outline = '2px solid var(--warn)';
