@@ -24,7 +24,7 @@
     ['trusting', 'Allow almost everything', 'Commands and web tools run without asking; only tools AgentWarden does not know need your OK. The folder and network rules still apply.'],
   ];
   const RULE_LABEL = { allow: 'Allow', ask: 'Ask me', block: 'Block' };
-  const isWinPath = p => /^([a-zA-Z]:[\\/]|\\\\)/.test(String(p || '').trim());
+
 
   // ------------------------------------------------------------ new sandbox dialog
   AW.hooks.newSandboxFields.push((d, currentOption) => {
@@ -32,12 +32,12 @@
     d.aw_preset = d.aw_preset || 'auto';
     d.aw_cli = d.aw_cli == null ? null : d.aw_cli;
     const projErr = h('div', { class: 'err', role: 'alert' });
-    const projInp = h('input', { class: 'input mono', id: 'aw-project', value: d.aw_project, spellcheck: 'false', placeholder: 'C:\\Users\\you\\projects\\minecraft-site',
+    const projInp = h('input', { class: 'input mono', id: 'aw-project', value: d.aw_project, spellcheck: 'false', placeholder: AW.pathExample(),
       'aria-describedby': 'aw-project-hint',
       oninput: ev => { d.aw_project = ev.target.value; projErr.textContent = ''; projInp.removeAttribute('aria-invalid'); },
       onblur: () => {
-        const bad = d.aw_project.trim() && !isWinPath(d.aw_project);
-        projErr.textContent = bad ? 'Use a full Windows path, for example C:\\Users\\you\\projects\\site.' : '';
+        const bad = d.aw_project.trim() && !AW.isFullPath(d.aw_project.trim());
+        projErr.textContent = bad ? `Use the full path of the folder, for example ${AW.pathExample()}.` : '';
         if (bad) projInp.setAttribute('aria-invalid', 'true'); else projInp.removeAttribute('aria-invalid');
       } });
     const projField = h('div', { class: 'field' }, h('label', { for: 'aw-project' }, 'Project folder'), projInp, projErr,
@@ -54,7 +54,7 @@
       h('div', { class: 'field' }, h('div', { id: 'aw-preset-label', class: 'label', style: 'font-weight:600;margin-bottom:4px' }, 'Tool approvals'), presetBox));
 
     const cliInp = h('input', { class: 'input mono', id: 'aw-cli', spellcheck: 'false', value: '', oninput: ev => { d.aw_cli = ev.target.value; } });
-    const cliProj = h('input', { class: 'input mono', id: 'aw-cli-project', spellcheck: 'false', value: '', placeholder: 'Optional: C:\\Users\\you\\projects\\site',
+    const cliProj = h('input', { class: 'input mono', id: 'aw-cli-project', spellcheck: 'false', value: '', placeholder: `Optional: ${AW.pathExample()}`,
       oninput: ev => { d.aw_project = ev.target.value; } });
     const cliBox = h('fieldset', { 'data-aw': 'cli' }, h('legend', {}, 'Command-line agent'),
       h('div', { class: 'field' }, h('label', { for: 'aw-cli' }, 'Command line'), cliInp,
@@ -63,6 +63,7 @@
         h('div', { class: 'hint' }, 'Optional. The agent starts in this folder; AgentWarden adds it to Folder access with write permission.')));
 
     const wrap = h('div', { class: 'stack', style: 'gap:10px' }, claudeBox, cliBox);
+    wrap.at = 'agent'; // right below the choice of the agent
     const sync = () => {
       const o = currentOption() || {};
       claudeBox.style.display = o.kind === 'claude-code' ? '' : 'none';

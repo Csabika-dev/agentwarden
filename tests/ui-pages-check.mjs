@@ -435,6 +435,37 @@ try {
   await look('not-windows', 'protection', { want: ['Guard mode works on Windows only', why, 'run it in a sandbox'], not: ['Nothing is protected yet', 'Click Protect'] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  // The New sandbox form as on each system: it takes that system's paths, opens "Advanced settings" where
+  // something in it is missing, and says before the start that a key is missing. Without a name it sends nothing.
+  for (const [sys, good, bad] of [['windows', 'C:\\work\\shop', '/home/me/shop'], ['linux', '/home/me/shop', 'C:\\work\\shop'], ['macos', '/Users/me/shop', 'C:\\work\\shop']]) {
+    const as = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
+      const r = await real(u, o);
+      if (!r.ok || !String(u.url || u).endsWith('/api/status')) return r;
+      return new Response(JSON.stringify({ ...await r.json(), os: '${sys}', api_key_configured: false }), { headers: { 'content-type': 'application/json' } });
+    }; })()` });
+    await reload();
+    await until(`AW.S.status && AW.S.status.os === '${sys}'`, `the page to be on ${sys}`);
+    const form = open => js(`(async () => {
+      void ${open}; const d = document.querySelector('#dlg');
+      for (let i = 0; i < 50 && !d.querySelector('.key-hint'); i++) await new Promise(r => setTimeout(r, 100));
+      return { text: d.innerText, hint: !!d.querySelector('.key-hint')?.offsetParent, closed: d.querySelector('#nd-adv')?.open === false };
+    })()`);
+    const press = t => js(`[...document.querySelectorAll('#dlg button')].find(b => b.textContent.trim() === '${t}').click(), 0`);
+    const type = (sel, v) => js(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); return 0; })(document.querySelector('#dlg ${sel}'))`);
+    const seen = await form('AW.openNewSandbox()');
+    check(seen?.hint && seen.closed && seen.text.indexOf('Agent') < seen.text.indexOf('Task') && seen.text.indexOf('Task') < seen.text.indexOf('Folder access'), `New sandbox on ${sys}: agent, task and folder first, the rest closed, and the missing key is said`);
+    await press('Add folder'); await type('#nd-name', '');
+    for (const [p, fits] of [[bad, false], [good, true]]) {
+      await type('.grant-row input', p); await press('Create without starting');
+      check(await js(`(d => (d.querySelector('.grant-row input').getAttribute('aria-invalid') !== 'true') === ${fits} && (!${fits} || (d.querySelector('#nd-adv').open && document.activeElement.id === 'nd-name')))(document.querySelector('#dlg'))`), `New sandbox on ${sys}: ${fits ? 'takes' : 'refuses'} ${p}`);
+    }
+    await press('Cancel');
+    const wizard = await form('AW.openProtect()');
+    check(wizard?.hint && /Run an agent in a sandbox/.test(wizard.text) && !/Protect/.test(wizard.text), `the wizard on ${sys}: its name, and the missing key is said`);
+    await press('Cancel');
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: as.identifier });
+  }
   await reload();
 
   // ------------------------------------------------------------ 2. protected, everything fine
