@@ -78,10 +78,12 @@ pub struct Step {
     /// The command works on another repository (`git -C <folder>`, `--git-dir`, a `cd`
     /// earlier in the line): the folder as written.
     pub other_repo: Option<String>,
-    /// A push that gets more arguments from another command's output (`xargs`, `find -exec`).
+    /// A push that gets more arguments from another command's output (`xargs`, `find -exec`), or
+    /// a delete whose branches do (`--delete $(...)`).
     pub fed: bool,
     /// What exactly, completing "wants to …" for the deletes and publishes ("publish this package to npm").
-    /// For [`Kind::Alias`]: what the alias runs.
+    /// For [`Kind::Push`]: the branches, when it names several (" (a, b and c)"). For
+    /// [`Kind::Alias`]: what the alias runs.
     pub what: String,
     /// The command it comes from, as a short hash of its words, its folder and what the line
     /// set for it: a yes to a forced push, a publish or a delete covers that command only.
@@ -231,6 +233,32 @@ pub fn shown(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= 100 { s } else { format!("{}…", s.chars().take(100).collect::<String>()) }
+}
+
+/// Several names in a sentence: "a, b and c". Too many for a line: "main, a and 12 more", with
+/// what everybody works on in front, so that a long list never hides it.
+pub(crate) fn listed(names: &[&str]) -> String {
+    listed_within(names, 60, 120)
+}
+
+/// [`listed`], each name in at most `each` characters and all of them in about `room`.
+pub(crate) fn listed_within(names: &[&str], each: usize, room: usize) -> String {
+    const FIRST: &[&str] = &["main", "master", "trunk", "develop", "production", "prod", "release", "staging"];
+    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<&str> = names.iter().map(|n| n.strip_prefix("refs/heads/").unwrap_or(n)).filter(|n| !n.is_empty() && seen.insert(*n)).collect();
+    let size = |n: &str| n.chars().count().min(each) + 2;
+    if all.iter().map(|n| size(n)).sum::<usize>() > room {
+        all.sort_by_key(|n| !FIRST.contains(&n.rsplit(':').next().unwrap_or(n).to_ascii_lowercase().as_str()));
+    }
+    let mut used = 0;
+    let fit = all.iter().take_while(|n| { used += size(n); used <= room }).count().max(1).min(all.len());
+    let named: Vec<String> = all[..fit].iter().map(|n| crate::guard::clip(&hide_userinfo(&hide_secrets(n)), each)).collect();
+    match (named.split_last(), all.len() - fit) {
+        (None, _) => String::new(),
+        (Some((one, [])), 0) => one.clone(),
+        (Some((last, first)), 0) => format!("{} and {last}", first.join(", ")),
+        (_, more) => format!("{} and {more} more", named.join(", ")),
+    }
 }
 
 /// `name:password@host` without a scheme in front (`scp 'me:pw@host:/x'`): the password hidden.
@@ -426,7 +454,7 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         "vsce" if sub == "publish" => package(out, "publish this extension to the Visual Studio Marketplace".into()),
         "ovsx" if sub == "publish" => package(out, "publish this extension to Open VSX".into()),
         "helm" if sub == "push" => package(out, "publish this chart to a registry".into()),
-        "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", shown(&sub2))),
+        "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", listed(ops.get(1..).unwrap_or_default()))),
         "docker" | "podman" | "docker-compose" | "podman-compose" => {
             let mut ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url", "--env-file", "--profile", "--project-directory", "--progress", "--ansi", "--parallel"]);
             if p.ends_with("-compose") {
@@ -438,7 +466,20 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             match (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or("")) {
                 ("push", _) => package(out, format!("publish the image {} to {}", image(1), image_registry(ops.get(1).copied().unwrap_or("")))),
                 ("image", "push") => package(out, format!("publish the image {} to {}", image(2), image_registry(ops.get(2).copied().unwrap_or("")))),
-                ("volume", "rm" | "remove") => database(out, format!("delete the Docker volume {}, where a database can keep its data", image(2).replace("an image", "it names"))),
+                ("volume", "rm" | "remove") => {
+                    // (`-f` is "force" here, no file.)
+                    let ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--connection", "--url"]);
+                    let names = ops.get(2..).unwrap_or_default();
+                    let what = match names.len() {
+                        0 => "Docker volumes".to_string(),
+                        1 => format!("the Docker volume {}", listed(names)),
+                        _ => format!("the Docker volumes {}", listed(names)),
+                    };
+                    database(out, format!("delete {what}, where a database can keep its data"))
+                }
+                ("system", "reset") => database(out, "delete every container, image and volume on this PC, where a database can keep its data".into()),
+                // The volumes that belong to that container alone.
+                ("rm", _) | ("container", "rm" | "remove") if volumes => database(out, "delete a Docker container with its volumes, where a database can keep its data".into()),
                 ("volume", "prune") | ("system", "prune") if ops[0] == "volume" || has(args, &["--volumes"]) => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
                 ("compose", "down" | "rm") if volumes && !dry_run(args) => database(out, "delete this project's Docker volumes, where a database can keep its data".into()),
                 ("compose", "push") => package(out, "publish this project's images to their registry".into()),
@@ -467,7 +508,7 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                         remote_delete(out, format!("move files out of {}, which deletes them there (gsutil mv)", bucket(src)));
                     }
                 }
-                "rm" | "rb" => remote_delete(out, format!("delete {} (gsutil {})", ops.get(1).map(|b| bucket(b)).unwrap_or_else(|| "files in a storage bucket".into()), ops[0])),
+                "rm" | "rb" => remote_delete(out, format!("delete {} (gsutil {})", buckets(&ops[1..]), ops[0])),
                 _ => {}
             }
         }
@@ -486,7 +527,7 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                         remote_delete(out, format!("move files out of {}, which deletes them there (gcloud storage mv)", bucket(src)));
                     }
                 }
-                ("storage", "rm") => remote_delete(out, format!("delete {} (gcloud storage rm)", ops.get(2).map(|b| bucket(b)).unwrap_or_else(|| "files in a storage bucket".into()))),
+                ("storage", "rm") => remote_delete(out, format!("delete {} (gcloud storage rm)", buckets(&ops[2..]))),
                 (_, _) if ops.contains(&"delete") && !ops.contains(&"help") => remote_delete(out, format!("delete something in Google Cloud (gcloud {})", shown(&ops[..ops.len().min(4)].join(" ")))),
                 _ => {}
             }
@@ -536,7 +577,15 @@ fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         }
         "kubectl" | "oc" if sub == "delete" && !dry_run(args) => {
             let what = plain(args, &["-n", "--namespace", "-l", "--selector", "-f", "--filename", "--context", "--cluster", "-o", "--output", "--grace-period", "--timeout"]);
-            let what = if has(args, &["-f", "--filename"]) { format!("delete what {} describes", value(args, &["-f", "--filename"]).map(shown).unwrap_or_default()) } else { format!("delete {}", shown(&what[1..].join(" "))) };
+            let what = if has(args, &["-f", "--filename"]) {
+                format!("delete what {} describes", value(args, &["-f", "--filename"]).map(shown).unwrap_or_default())
+            } else {
+                match what[1..].split_first() {
+                    // `delete pod a b`, and `delete pod/a service/b`.
+                    Some((kind, names)) if !names.is_empty() && !kind.contains('/') => format!("delete {} {}", shown(kind), listed(names)),
+                    _ => format!("delete {}", listed(&what[1..])),
+                }
+            };
             remote_delete(out, format!("{} in a Kubernetes cluster ({p} delete)", what.trim_end()))
         }
         "dropdb" => remote_delete(out, format!("delete the database {}", plain(args, &["-h", "--host", "-p", "--port", "-U", "--username"]).last().map(|d| shown(d)).unwrap_or_default()).trim_end().to_string()),
@@ -669,6 +718,15 @@ fn bucket(url: &str) -> String {
     shown(&format!("{scheme}://{}", rest.split('/').next().unwrap_or("")))
 }
 
+/// The buckets a delete names.
+fn buckets(urls: &[&str]) -> String {
+    let all: Vec<String> = urls.iter().take(200).map(|u| bucket(u)).collect();
+    match listed(&all.iter().map(String::as_str).collect::<Vec<_>>()) {
+        none if none.is_empty() => "files in a storage bucket".into(),
+        names => names,
+    }
+}
+
 /// `host:path`, `user@host:path`, `scp://`, `rsync://` or `host::module`: another computer
 /// (`C:\x` is a drive, `.\a:b` a file).
 fn is_remote_path(o: &str) -> bool {
@@ -741,9 +799,7 @@ fn gh(args: &[String], out: &mut Vec<Step>) {
             if has(args, &["--public"]) {
                 out.push(Step::new(Kind::Public, Dest::Named(format!("github.com/{name}")), format!("create a public GitHub repository {name}{}", if has(args, &["--push"]) { " with this project's code" } else { "" })));
             } else if has(args, &["--push"]) {
-                let mut s = Step::new(Kind::Push, Dest::Named(format!("a new GitHub repository {name}")), "");
-                s.what = format!("send this project's code to a new GitHub repository {name}");
-                out.push(s);
+                out.push(Step::new(Kind::Push, Dest::Named(format!("a new GitHub repository {name}")), ""));
             }
         }
         ("repo", "edit") if value(args, &["--visibility"]).is_some_and(|v| v.eq_ignore_ascii_case("public")) => {
@@ -879,7 +935,7 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             ctx.depth -= 1;
         }
         (_, Some(_)) => {
-            let mut s = Step::new(Kind::Push, Dest::Named("where an alias of aliases leads".into()), "run git aliases that name each other too deeply to follow");
+            let mut s = Step::new(Kind::Push, Dest::Named("where an alias of aliases leads".into()), "");
             s.inline_config = true;
             out.push(s);
         }
@@ -1000,17 +1056,38 @@ fn push(args: &[String], out: &mut Vec<Step>) {
         Some(r) => dest_of(&r),
     };
     let refs: Vec<String> = it.collect();
-    let mut p = Step::new(Kind::Push, dest.clone(), "send this project's code");
+    // `+a:b` forces this one, `:b` and `+:b` delete it.
+    let (mut deleted, mut sent): (Vec<&str>, Vec<(&str, bool)>) = (vec![], vec![]);
+    for r in &refs {
+        let name = r.trim_start_matches('+');
+        match name.strip_prefix(':').filter(|n| !n.is_empty()) {
+            Some(gone) => deleted.push(gone),
+            None if delete => deleted.push(name),
+            None => sent.push((name, force || mirror || r.starts_with('+'))),
+        }
+    }
+    let branches = match sent.as_slice() {
+        [] | [_] => String::new(),
+        all => format!(" ({})", listed(&all.iter().map(|(n, _)| *n).collect::<Vec<_>>())),
+    };
+    let mut p = Step::new(Kind::Push, dest.clone(), branches);
     p.credential = credential;
     out.push(p);
-    if force || mirror || refs.iter().any(|r| r.starts_with('+')) {
-        let what = if refs.is_empty() { String::new() } else { format!(" of {}", shown(&refs.iter().map(|r| r.trim_start_matches('+')).collect::<Vec<_>>().join(" "))) };
+    let forced: Vec<&str> = sent.iter().filter(|(_, f)| *f).map(|(n, _)| *n).collect();
+    if force || mirror || !forced.is_empty() {
+        let what = if forced.is_empty() { String::new() } else { format!(" of {}", listed(&forced)) };
         out.push(Step::new(Kind::ForcePush, dest.clone(), what));
     }
-    let deleted: Vec<&str> = refs.iter().filter(|r| delete || (r.starts_with(':') && r.len() > 1)).map(|r| r.trim_start_matches(':')).collect();
-    if !deleted.is_empty() || mirror || prune {
-        let what = if deleted.is_empty() { "delete branches or tags that are not on this PC".to_string() } else { format!("delete {}", shown(&deleted.join(", "))) };
-        out.push(Step::new(Kind::DeleteRemoteBranch, dest, what));
+    if delete || !deleted.is_empty() || mirror || prune {
+        let what = match deleted.as_slice() {
+            [] if delete => "delete branches or tags".to_string(),
+            [] => "delete branches or tags that are not on this PC".to_string(),
+            names => format!("delete {}", listed(names)),
+        };
+        let mut s = Step::new(Kind::DeleteRemoteBranch, dest, what);
+        // `--delete $(git branch -r ...)`
+        s.fed = delete && deleted.is_empty();
+        out.push(s);
     }
 }
 
@@ -1503,11 +1580,14 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
     let id = |key: String| format!("{key}#{}", s.id);
     match s.kind {
         Kind::Push => {
+            // All it sends, when it names several branches: a yes to a list that says only the first
+            // would be a yes to something else.
+            let code = format!("send this project's code{}", s.what);
             if s.inline_config {
-                return c("inline".into(), format!("{tool} wants to send this project's code with git. The command carries git settings or variables of its own, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
+                return c("inline".into(), format!("{tool} wants to {code} with git. The command carries git settings or variables of its own, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
             }
             if let Some(r) = elsewhere {
-                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({r}) to {}. AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", on(&s.dest)));
+                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({r}){} to {}. AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", s.what, on(&s.dest)));
             }
             if s.fed {
                 return c(id("fed:".into()), format!("{tool} wants to push with git. Where to, or which branches, comes from another command's output (xargs or find), so AgentWarden cannot tell where it goes or what it deletes. {CANNOT_UNSEND}"));
@@ -1515,14 +1595,14 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
             let cred = if s.credential { " The address carries a password or key, so it would be sent with someone's sign-in." } else { "" };
             match k.resolve(&s.dest) {
                 Ok(addrs) => match addrs.iter().find(|a| !k.known(a)) {
-                    Some(a) => c(format!("dest:{}", key_part(a)), format!("{tool} wants to send this project's code to {}. That was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", address_shown(a))),
-                    None if s.credential => c(format!("credential:{}", key_part(&addrs.join("+"))), format!("{tool} wants to send this project's code to {}.{cred} {CANNOT_UNSEND}", on(&s.dest))),
+                    Some(a) => c(format!("dest:{}", key_part(a)), format!("{tool} wants to {code} to {}. That was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", address_shown(a))),
+                    None if s.credential => c(format!("credential:{}", key_part(&addrs.join("+"))), format!("{tool} wants to {code} to {}.{cred} {CANNOT_UNSEND}", on(&s.dest))),
                     None => None,
                 },
-                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {}. That is not one of this project's destinations. {CANNOT_UNSEND}", if s.what.is_empty() { format!("send this project's code to {n}") } else { s.what.clone() })),
-                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to send this project's code to the remote \"{n}\". This project did not have that remote when the session started.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}. This session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}. {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
+                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {code} to {n}. That is not one of this project's destinations. {CANNOT_UNSEND}")),
+                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to {code} to the remote \"{n}\". This project did not have that remote when the session started.{cred} {CANNOT_UNSEND}")),
+                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. This session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
+                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
             }
         }
         Kind::Retarget => {
@@ -1549,7 +1629,8 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
         }
         Kind::DeleteRemoteBranch => {
             let at = place(&s.dest);
-            c(id(format!("delete-branch:{}", key_part(&at))), format!("{tool} wants to {} on {at}. {CANNOT_UNDO_OUTSIDE}", s.what))
+            let which = if s.fed { " Which ones is only known when the command runs." } else { "" };
+            c(id(format!("delete-branch:{}", key_part(&at))), format!("{tool} wants to {} on {at}.{which} {CANNOT_UNDO_OUTSIDE}", s.what))
         }
         Kind::Public => c(id(format!("public:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}. Anyone can then see and copy it. {CANNOT_UNPUBLISH}", s.what)),
         Kind::Package if s.dest == Dest::Named("online".into()) => c(id(format!("online:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_TAKE_OFFLINE}", s.what)),
