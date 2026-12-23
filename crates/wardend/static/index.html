@@ -241,7 +241,6 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .st-partial { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
 .st-needs_admin { color: var(--sev-low); border-color: color-mix(in srgb, var(--sev-low) 50%, transparent); }
 .st-unsupported { color: var(--faint); border-style: dashed; background: transparent; }
-.status-pill { text-transform: capitalize; }
 .status-running { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: var(--ok-soft); }
 .status-paused { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
 .status-created { color: var(--sev-low); }
@@ -464,6 +463,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
 
 /* sandbox pages */
+.sb-cols .card > .kv { margin: 0; } .sb-cols .card > .kv > dd:last-child { margin-bottom: 0; }
 .fold > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 0; color: var(--muted); font-size: 13px; border-radius: var(--radius-sm); }
 .fold > summary::-webkit-details-marker { display: none; }
 .fold > summary:hover { color: var(--text); }
@@ -485,6 +485,15 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .welcome > p { margin-top: 8px; color: var(--muted); }
 .welcome > ol { margin: 14px 0 20px; padding-left: 22px; line-height: 1.8; }
 .welcome > h3 { margin: 28px 0 4px; padding-top: 18px; border-top: 1px solid var(--border); }
+.toolbar > select.input { width: auto; max-width: 100%; }
+.rec-more > .kv { margin: 0; font-size: 13px; } .rec-more dd { white-space: pre-wrap; }
+.lab-list strong.mono { overflow-wrap: anywhere; }
+td.wrap { overflow-wrap: anywhere; }
+.term { word-break: normal; overflow-wrap: anywhere; }
+.alert-card .title.grow { flex: 1 1 0; }
+.approval .ask-part { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+#approvals .ask-part + .ap-detail { margin-top: 2px; }
+.file-row .size { text-align: right; } .file-row .when { font-size: 12px; } .file-row .name { overflow-wrap: anywhere; }
 .sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
 .sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
 .sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
@@ -508,6 +517,8 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 [aria-expanded="true"] > svg.turn { transform: rotate(-90deg); }
 .sb-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.sb-cols.did-rules { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.did-rules .rec-list { max-height: 640px; overflow: auto; }
 .sb-over, .sb-over .stack { gap: 16px; }
 .sb-over > .toolbar { margin-bottom: 0; }
 .sb-now { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
@@ -522,10 +533,15 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 .now-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 480px) {
   .card.welcome { padding: 18px; }
+  /* A table whose rows become blocks, each value on a line of its own. */
+  .stack-table thead { display: none; } .stack-table tr { display: block; padding: 8px 12px; border-bottom: 1px solid var(--border); } .stack-table tr:last-child { border-bottom: 0; }
+  .stack-table td { display: block; padding: 3px 0; border: 0; max-width: none; min-width: 0 !important; white-space: normal; overflow-wrap: anywhere; } .stack-table td:empty { display: none; }
+  .file-row { grid-template-columns: 22px minmax(0,1fr) auto; gap: 0 8px; } .file-row .when { grid-column: 2 / -1; grid-row: 2; }
+  .grant-row { grid-template-columns: minmax(0,1fr) auto; } .grant-row > :first-child { grid-column: 1 / -1; }
   .sb-controls .sb-menu { right: auto; left: 0; }
   .feed li { grid-template-columns: 18px minmax(0,1fr) auto; gap: 2px 10px; align-items: start; padding: 8px 12px; } .feed .t { grid-column: 2; grid-row: 2; } .feed .cat { grid-row: 1; }
 }
-@media (max-width: 1000px) { .sb-cols { grid-template-columns: minmax(0, 1fr); } .sb-now { grid-template-columns: 56px minmax(0, 1fr); } .now-actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; } }
+@media (max-width: 1000px) { .sb-cols, .sb-cols.did-rules { grid-template-columns: minmax(0, 1fr); } .sb-now { grid-template-columns: 56px minmax(0, 1fr); } .now-actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; } }
 </style>
 </head>
 <body>
@@ -573,11 +589,12 @@ const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'cla
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const ALLOW_SUGGEST = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com', 'githubusercontent.com', 'crates.io', 'nuget.org'];
 const BLOCK_SUGGEST = ['pastebin.com', 'transfer.sh', 'webhook.site', 'ngrok.io'];
-const NET_MODES = [['ask', 'Ask me'], ['allowlist', 'Allowlist only'], ['blocklist', 'Blocklist']];
+// What happens with a website that is on neither list.
+const NET_MODES = [['ask', 'Ask me'], ['allowlist', 'Block it'], ['blocklist', 'Allow it']];
 const NET_MODE_HELP = {
-  ask: 'Domains on the allow list connect, blocked ones are refused, and anything else waits for you to decide.',
-  allowlist: 'Only domains on the allow list can be reached. Everything else is refused without asking.',
-  blocklist: 'Everything is allowed except domains on the block list. Least strict.'
+  ask: 'The agent waits until you allow or block the website.',
+  allowlist: 'The agent reaches only the allowed websites. Everything else is blocked without asking.',
+  blocklist: 'The agent reaches every website except the blocked ones. This is the least strict choice.'
 };
 const ANALYZER_MODES = [
   ['alert_only', 'Alert only', 'Raise alerts, never act on its own.'],
@@ -840,7 +857,7 @@ function fmtBytes(n) {
   do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
   return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + ' ' + u[i];
 }
-const fmtCost = n => '$' + (Number(n) || 0).toFixed(4);
+const fmtCost = n => { n = Number(n) || 0; return '$' + n.toFixed(n && n < 0.1 ? 4 : 2); }; // a request can cost less than a cent
 const fmtNum = n => (Number(n) || 0).toLocaleString();
 function fmtTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleTimeString(); }
 function fmtDateTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleString(); }
@@ -864,7 +881,8 @@ const RES_WORD = { ok: 'OK', denied: 'Blocked', blocked: 'Blocked', error: 'Fail
 const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
 const sevBadge = s => { const v = pick(s, SEVS, 'info'); return h('span', { class: 'badge sev sev-' + v }, capital(v)); };
 const resBadge = r => { const v = pick(r, RESULTS, 'ok'); return h('span', { class: 'badge res-' + v }, RES_WORD[v]); };
-const statusBadge = s => { const v = pick(s, SB_STATUSES, 'created'); return h('span', { class: 'badge status-pill status-' + v }, v); };
+const STATUS_WORD = { created: 'Not started', running: 'Running', paused: 'Paused', stopped: 'Stopped', exited: 'Ended' };
+const statusBadge = s => { const v = pick(s, SB_STATUSES, 'created'); return h('span', { class: 'badge status-' + v }, STATUS_WORD[v]); };
 function sbById(id) { return S.sandboxes.find(s => s.id === id) || null; }
 function sbName(id) { if (!id) return 'System'; const s = sbById(id); return s ? s.name : id; }
 const selected = () => sbById(S.selectedId);
@@ -1353,7 +1371,7 @@ function procEvent(c, e) {
   const p = e.process || {};
   if (p.pid == null) return;
   if (e.action === 'process.start') {
-    c.procs.set(p.pid, { pid: p.pid, ppid: p.ppid, image: p.image || e.resource || '', cmdline: p.cmdline || '', started: e.ts, running: true, exit: null, ended: null });
+    c.procs.set(p.pid, { pid: p.pid, ppid: p.ppid, image: p.image || e.resource || '', cmdline: p.cmdline || '', started: e.ts, seq: e.seq, running: true, exit: null, ended: null });
   } else if (e.action === 'process.exit') {
     const x = c.procs.get(p.pid) || { pid: p.pid, ppid: p.ppid, image: p.image || e.resource || '', cmdline: p.cmdline || '', started: null };
     x.running = false; x.ended = e.ts; x.exit = exitCode(details(e));
@@ -1750,8 +1768,18 @@ function tabBar() {
 }
 const renderTabs = gated(() => {
   const tb = $('#tabbar');
-  if (tb) patch(tb, ...tabBar());
+  if (tb) { patch(tb, ...tabBar()); showOpenTab(); }
 });
+// On a phone the bar is wider than the screen: the open tab has to be in view, also when a link or the menu
+// opened it. Once for each change, so that nobody's own scrolling is undone.
+let shownTab = '';
+function showOpenTab() {
+  const list = $('#tablist'), b = $('#tab-' + S.tab), key = [S.selectedId, S.tab, list && list.clientWidth].join();
+  if (!list || !b || key === shownTab) return;
+  shownTab = key;
+  const box = list.getBoundingClientRect(), r = b.getBoundingClientRect();
+  if (r.left < box.left) list.scrollLeft -= box.left - r.left; else if (r.right > box.right) list.scrollLeft += r.right - box.right;
+}
 function tabKeys(ev) {
   const tabs = shownTabs(), i = tabs.findIndex(t => t[0] === S.tab);
   let j = null;
@@ -1859,8 +1887,8 @@ VIEWS.overview = {
     // What to know first; then what happened, beside what the agent is and may do.
     el.append(h('div', { class: 'stack sb-over' }, slotDiv('now'),
       h('div', { class: 'sb-cols' },
-        h('div', { class: 'stack' }, slotDiv('alerts'), slotDiv('changes'), slotDiv('report'), slotDiv('test')),
-        h('div', { class: 'stack' }, slotDiv('net'), slotDiv('agent'), slotDiv('ext', { class: 'stack' }), slotDiv('cost'), slotDiv('res'), slotDiv('snaps'))),
+        h('div', { class: 'stack' }, slotDiv('alerts'), slotDiv('changes'), slotDiv('snaps'), slotDiv('report'), slotDiv('test'), slotDiv('cost')),
+        h('div', { class: 'stack' }, slotDiv('net'), slotDiv('agent'), slotDiv('ext', { class: 'stack' }), slotDiv('res'))),
       slotDiv('tech')));
   },
   update(el, sb) {
@@ -1877,40 +1905,42 @@ VIEWS.overview = {
     const cpuSeries = [];
     for (let i = 1; i < hist.length; i++) { const dt = hist[i].t - hist[i - 1].t; cpuSeries.push(dt > 0 ? Math.min(100, Math.max(0, (hist[i].cpu - hist[i - 1].cpu) / dt * 100 / ncpu)) : 0); }
     const cpuNow = cpuSeries.length ? cpuSeries[cpuSeries.length - 1] : 0;
-    slot(el, 'res', card('Resources', 'cpu', h('span', { class: 'faint', style: 'font-size:12px' }, 'updates every 2 s'),
+    const disk = tile('Disk', fmtBytes((st.io_read_bytes || 0) + (st.io_write_bytes || 0)), `${fmtBytes(st.io_read_bytes)} read · ${fmtBytes(st.io_write_bytes)} written`);
+    const ran = isActive(sb) || Number(st.total_processes) > 0; // before the first start there is nothing to measure
+    slot(el, 'res', !ran ? null : !isActive(sb) ? card('What the last run used', 'cpu', null, h('div', { class: 'tiles' },
+      tile('Memory', fmtBytes(st.peak_memory_bytes), 'at the most'), tile('Processor', fmtDur(st.cpu_time_ms), 'of work in total'), tile('Programs', fmtNum(st.total_processes), 'started'), disk))
+      : card('Resources', 'cpu', h('span', { class: 'faint', style: 'font-size:12px' }, 'updates every 2 s'),
       h('div', { class: 'tiles' },
-        tile('Memory', fmtBytes(st.memory_bytes), `peak ${fmtBytes(st.peak_memory_bytes)}${memLimit ? ' · limit ' + fmtBytes(memLimit) : ''}`),
-        tile('CPU', cpuNow.toFixed(1) + '%', `of total CPU (${ncpu} logical processor${ncpu === 1 ? '' : 's'}${ncpuGuess ? ', as reported by this browser' : ''}) · limit ${lim.cpu_percent ?? '—'}% · total ${fmtDur(st.cpu_time_ms)}`),
-        tile('Processes', `${fmtNum(st.active_processes)} running`, `${fmtNum(st.total_processes)} started · max ${lim.max_processes ?? '—'}`),
-        tile('Disk I/O', fmtBytes((st.io_read_bytes || 0) + (st.io_write_bytes || 0)), `${fmtBytes(st.io_read_bytes)} read · ${fmtBytes(st.io_write_bytes)} written`)),
+        tile('Memory', fmtBytes(st.memory_bytes), `most so far ${fmtBytes(st.peak_memory_bytes)}${memLimit ? ' · limit ' + fmtBytes(memLimit) : ''}`),
+        tile('Processor', cpuNow.toFixed(1) + '%', `limit ${lim.cpu_percent ?? '—'}% · ${fmtDur(st.cpu_time_ms)} used in total`),
+        tile('Programs', `${fmtNum(st.active_processes)} running`, `${fmtNum(st.total_processes)} started · at most ${lim.max_processes ?? '—'}`), disk),
       h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, 'Memory', h('span', { class: 'spacer' }), memLimit ? memPct.toFixed(0) + '% of limit' : ''),
-        bar(memPct), spark(hist.map(x => x.mem), memLimit || 0)),
-      h('div', { class: 'section' }, h('div', { class: 'muted', style: 'font-size:12px' }, 'CPU (% of total CPU, last 3 min)'), spark(cpuSeries, 100))));
+        bar(memPct, '', 'Memory used'), spark(hist.map(x => x.mem), memLimit || 0)),
+      h('div', { class: 'section' }, h('div', { class: 'muted', style: 'font-size:12px' }, `Processor, last 3 minutes (100% is all ${ncpu} cores${ncpuGuess ? ' this browser reports' : ''})`), spark(cpuSeries, 100))));
     const a = sb.agent || {};
     slot(el, 'agent', card('Agent', 'sandbox', null, h('dl', { class: 'kv' },
-      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : a.kind === 'claude-code' ? 'Claude Code' : a.kind === 'cli' ? 'Command-line agent' : 'Custom command'), // [feature A] agent kind labels
+      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : a.kind === 'claude-code' ? 'Claude Code' : a.kind === 'cli' ? 'Command-line agent' : 'A program you chose'), // [feature A] agent kind labels
       a.kind !== 'reference' ? [h('dt', {}, 'Command'), h('dd', {}, h('code', {}, a.command || '—'))] : null,
-      h('dt', {}, 'Model'), h('dd', {}, h('code', {}, a.model || '—')),
+      a.kind !== 'command' ? [h('dt', {}, 'AI model'), h('dd', {}, h('code', {}, a.model || '—'))] : null,
       h('dt', {}, 'Task'), h('dd', { style: 'white-space:pre-wrap' }, a.task ? trunc(a.task, 600) : h('span', { class: 'faint' }, 'No task given')),
       h('dt', {}, 'Workspace'), h('dd', {}, h('code', {}, sb.workspace || '—')),
-      h('dt', {}, 'Folder access'), h('dd', {}, (sb.grants || []).length ? (sb.grants || []).map(g => h('div', {}, h('code', {}, g.path), ' ', h('span', { class: 'badge' }, g.access))) : h('span', { class: 'faint' }, 'Workspace only')))));
+      h('dt', {}, 'Folder access'), h('dd', {}, (sb.grants || []).length ? (sb.grants || []).map(g => h('div', {}, h('code', {}, g.path), ' ', h('span', { class: 'badge' }, g.access === 'write' ? 'Read and write' : 'Read only'))) : h('span', { class: 'faint' }, 'Workspace only')))));
     const u = sb.usage || {}, g = sb.gateway || {};
     slot(el, 'cost', card('API cost', 'dollar', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-usage', onclick: () => goTab('usage') }, 'Show details'),
-      h('div', { class: 'tiles' }, tile('Spent', fmtCost(u.cost_usd), g.budget_usd ? `of ${fmtCost(g.budget_usd)} budget` : 'no budget limit'),
-        tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked`)),
+      h('div', { class: 'tiles' }, spentTile(u, g), tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked`)),
       budgetBar(u.cost_usd, g.budget_usd)));
     const net = sb.network || {}, c = S.cache[sb.id];
     const pend = S.approvals.filter(x => x.sandbox_id === sb.id && isNetAsk(x));
     const blockedN = c ? c.net.filter(e => e.result === 'blocked' || e.result === 'denied').length : null;
     slot(el, 'net', card('Network', 'globe', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-net', onclick: () => goTab('network') }, 'Show connections'),
       h('dl', { class: 'kv' },
-        h('dt', {}, 'Status'), h('dd', {}, net.connected === false ? h('span', { class: 'verify-bad' }, 'Disconnected (all traffic refused)') : 'Connected through the AgentWarden proxy'),
-        h('dt', {}, 'Mode'), h('dd', {}, (NET_MODES.find(m => m[0] === net.mode) || [0, net.mode || '—'])[1]),
-        h('dt', {}, 'Allowed'), h('dd', {}, (net.allow || []).length ? (net.allow || []).join(', ') : h('span', { class: 'faint' }, 'none')),
-        h('dt', {}, 'Blocked'), h('dd', {}, (net.block || []).length ? (net.block || []).join(', ') : h('span', { class: 'faint' }, 'none')),
-        h('dt', {}, 'Private addresses'), h('dd', {}, net.block_private === false ? 'Allowed' : 'Blocked'),
-        blockedN != null ? [h('dt', {}, 'Refused so far'), h('dd', {}, fmtNum(blockedN))] : null),
-      pend.length ? h('div', { class: 'callout warn section' }, `${pend.length} connection request${pend.length > 1 ? 's are' : ' is'} waiting for your decision (see the banner above).`) : null));
+        h('dt', {}, 'Connection'), h('dd', {}, net.connected === false ? h('span', { class: 'verify-bad' }, 'Cut: the agent reaches no website') : 'Only through AgentWarden, which checks every website'),
+        h('dt', {}, 'Allowed websites'), h('dd', {}, (net.allow || []).length ? (net.allow || []).join(', ') : h('span', { class: 'faint' }, 'none')),
+        h('dt', {}, 'Blocked websites'), h('dd', {}, (net.block || []).length ? (net.block || []).join(', ') : h('span', { class: 'faint' }, 'none')),
+        h('dt', {}, 'Other websites'), h('dd', {}, ({ ask: 'You are asked', allowlist: 'Blocked', blocklist: 'Allowed' })[net.mode] || net.mode || '—'),
+        h('dt', {}, 'Home network'), h('dd', {}, net.block_private === false ? 'Allowed' : 'Blocked'),
+        blockedN != null ? [h('dt', {}, 'Blocked so far'), h('dd', {}, fmtNum(blockedN))] : null),
+      askedNow(pend)));
     const alerts = S.alerts.filter(x => x.sandbox_id === sb.id).slice(0, 3);
     slot(el, 'alerts', card('Latest alerts', 'alert', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-alerts', onclick: () => goTab('alerts') }, 'Show all alerts'),
       alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, 'The alert watcher has not raised any alerts for this sandbox.')));
@@ -1944,7 +1974,7 @@ const needsKey = kind => kind === 'reference' || kind === 'claude-code';
 const keyMissing = kind => needsKey(kind) && !!S.status && S.status.api_key_configured === false;
 // Said in a form before the start; leave() closes the form.
 const keyHint = leave => h('div', { class: 'callout warn key-hint' }, h('span', {}, 'This agent needs an Anthropic API key, and none is set yet. Without one it stops right after the start.'),
-  h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { leave(); goPage('system'); } }, 'Add a key'));
+  h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { leave(); goSettings('keystate'); } }, 'Add a key'));
 function nowCard(sb) {
   const c = S.cache[sb.id] || { ctl: [], api: [], procs: new Map(), bySeq: new Map() };
   const start = c.ctl.find(e => e.action === 'sandbox.start'), since = start ? start.seq : 0;
@@ -1960,7 +1990,7 @@ function nowCard(sb) {
 
   const kind = (sb.agent || {}).kind;
   const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && details(e).reason === NO_KEY) && !c.api.some(e => e.seq > since && e.action === 'api.response');
-  const addKey = b('key', 'btn-primary', 'Add a key', () => goPage('system'));
+  const addKey = b('key', 'btn-primary', 'Add a key', () => goSettings('keystate'));
 
   if (sb.status === 'created') {
     const needs = keyMissing(kind);
@@ -2002,7 +2032,7 @@ function runReport(sb, key) {
   return c.run.data;
 }
 function tile(k, v, s) { return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null); }
-function bar(pct, cls) { const p = Math.max(0, Math.min(100, pct || 0)); return h('div', { class: 'bar ' + (cls || (p >= 90 ? 'bad' : p >= 70 ? 'warn' : '')), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(p)) }, h('span', { style: `width:${p.toFixed(1)}%` })); }
+function bar(pct, cls, label) { const p = Math.max(0, Math.min(100, pct || 0)); return h('div', { class: 'bar ' + (cls || (p >= 90 ? 'bad' : p >= 70 ? 'warn' : '')), role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(p)) }, h('span', { style: `width:${p.toFixed(1)}%` })); }
 // A closed part of a card. Every redraw builds the card again, so what a person opened is remembered here.
 const openFolds = new Set();
 function fold(key, label, ...kids) {
@@ -2012,8 +2042,23 @@ function fold(key, label, ...kids) {
 function budgetBar(cost, budget) {
   if (!budget) return h('p', { class: 'faint section', style: 'font-size:12.5px' }, 'No spending limit is set for this sandbox.');
   const pct = (Number(cost) || 0) / budget * 100;
-  return h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, `Budget used: ${pct.toFixed(1)}%`, h('span', { class: 'spacer' }), `${fmtCost(Math.max(0, budget - (cost || 0)))} left`), bar(pct),
-    pct >= 100 ? h('p', { class: 'verify-bad', style: 'font-size:12.5px;margin-top:6px' }, 'Budget reached: the gateway now refuses further AI requests.') : null);
+  return h('div', { class: 'section' }, h('div', { class: 'row muted', style: 'font-size:12px' }, `${pct.toFixed(pct && pct < 10 ? 1 : 0)}% of the spending limit`, h('span', { class: 'spacer' }), `${fmtCost(Math.max(0, budget - (cost || 0)))} left`), bar(pct, '', 'Spending limit used'),
+    pct >= 100 ? h('p', { class: 'verify-bad', style: 'font-size:12.5px;margin-top:6px' }, 'The spending limit is reached: AgentWarden refuses further AI requests of this sandbox.') : null);
+}
+const spentTile = (u, g) => tile('Spent', fmtCost(u.cost_usd), g.budget_usd ? `of ${fmtCost(g.budget_usd)}` : 'no spending limit');
+/** The websites the agent waits for: the questions themselves are above the page. */
+const askedNow = pend => pend.length ? h('div', { class: 'callout warn section' }, 'The agent waits for your answer: may it reach ', pend.map((a, i) => [i ? ', ' : '', h('b', {}, a.host || hostPort(a))]), `? The question${pend.length > 1 ? 's are' : ' is'} at the top of the page.`) : null;
+// One entry in a sentence, for the lists of Network, API usage and MCP. The rest (addresses, numbers) opens with a click.
+// facts: (event, its details) => [[name, value], …]. under: what belongs right below the sentence.
+function factRow(e, facts, under) {
+  const id = 'fact-' + e.seq, open = openFolds.has(id), more = open ? facts(e, details(e)).filter(f => f[1] != null && f[1] !== '') : [];
+  return h('li', { key: id },
+    h('button', { type: 'button', class: 'rec-row', 'data-fkey': id, 'aria-expanded': String(open), onclick: () => { if (open) openFolds.delete(id); else openFolds.add(id); updateMounted(); } },
+      h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)), catIcon(e.category),
+      h('span', { class: 'said' }, h('span', { class: toneClass(e) }, describe(e)), under ? h('span', { class: 'in' }, under) : null),
+      h('span', { class: 'marks' }, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null), // blocked or failed: the sentence says it
+      icon('chevron')),
+    open ? h('div', { class: 'rec-more' }, h('dl', { class: 'kv' }, h('dt', {}, 'When'), h('dd', {}, fmtDateTime(e.ts)), more.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]), h('dt', {}, 'Entry'), h('dd', {}, '#' + e.seq))) : null);
 }
 // Shown while there is no sandbox. Its steps are the steps of the wizard that the button opens.
 function welcome() {
@@ -2090,21 +2135,22 @@ VIEWS.processes = {
   mount(el, sb) {
     if (!sb) return needSandbox(el, 'processes');
     ensureCache(sb.id);
-    el.append(h('div', { class: 'toolbar' },
-      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Process tree'), h('span', { class: 'muted', style: 'font-size:13px' }, 'Every program the agent started, nested under the program that launched it.')),
-      h('span', { class: 'spacer' }),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: S.showExited, onchange: ev => { S.showExited = ev.target.checked; updateMounted(); } }), 'Show exited processes')),
+    el.append(tabHead('Programs the agent started', 'Each one stands under the program that started it.',
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: S.showExited, onchange: ev => { S.showExited = ev.target.checked; updateMounted(); } }), 'Show programs that have ended')),
       slotDiv('sum'), slotDiv('tree'));
   },
   update(el, sb) {
     if (!sb) return;
     const c = S.cache[sb.id];
-    if (!c || c.loading) { slot(el, 'tree', h('p', { class: 'muted' }, 'Loading process history…')); return; }
+    if (!c || c.loading) { slot(el, 'tree', h('p', { class: 'muted' }, 'Loading the list of programs…')); return; }
     const procs = [...c.procs.values()];
-    const running = procs.filter(p => p.running).length;
-    slot(el, 'sum', h('div', { class: 'tiles', style: 'margin-bottom:12px' }, tile('Running now', fmtNum(running)), tile('Started in total', fmtNum(procs.length)), tile('Exited', fmtNum(procs.length - running)), tile('Exited with error', fmtNum(procs.filter(p => !p.running && p.exit != null && Number(p.exit) !== 0).length))));
-    const visible = S.showExited ? procs : procs.filter(p => p.running);
-    if (!visible.length) { slot(el, 'tree', emptyState('No processes', procs.length ? 'All processes have exited. Tick "Show exited processes" to see them.' : 'Processes appear here when the agent starts running.')); return; }
+    // Programs that end together with their sandbox have no entry of their own about it.
+    const end = c.ctl.find(e => e.action === 'sandbox.exited'), runs = p => p.running && isActive(sb) && !(end && end.seq > p.seq);
+    const failed = p => !p.running && p.exit != null && Number(p.exit) !== 0;
+    const running = procs.filter(runs).length;
+    slot(el, 'sum', h('div', { class: 'tiles', style: 'margin-bottom:12px' }, tile('Running now', fmtNum(running)), tile('Started in total', fmtNum(procs.length)), tile('Ended', fmtNum(procs.length - running)), tile('Ended with an error', fmtNum(procs.filter(failed).length))));
+    const visible = S.showExited ? procs : procs.filter(runs);
+    if (!visible.length) { slot(el, 'tree', emptyState(procs.length ? 'No program is running' : 'No programs yet', procs.length ? 'All of them have ended. Tick "Show programs that have ended" to see them.' : 'Programs appear here when the agent starts.')); return; }
     const byPid = new Map(visible.map(p => [p.pid, p]));
     const kids = new Map();
     const roots = [];
@@ -2113,23 +2159,24 @@ VIEWS.processes = {
       else roots.push(p);
     }
     const order = (a, b) => String(a.started || '').localeCompare(String(b.started || '')) || a.pid - b.pid;
-    const rows = [h('div', { class: 'proc head', role: 'row' }, h('span', {}, 'Program'), h('span', {}, 'PID'), h('span', { class: 'c-ppid' }, 'Parent'), h('span', { class: 'c-start' }, 'Started'), h('span', {}, 'State'))];
+    const col = (name, cls) => h('span', { role: 'columnheader', class: cls }, name);
+    const rows = [h('div', { class: 'proc head', role: 'row' }, col('Program'), col('Process ID'), col('Started by', 'c-ppid'), col('Started', 'c-start'), col('State'))];
     const seen = new Set();
     const walk = (p, depth) => {
       if (seen.has(p.pid) || rows.length > 3000) return; seen.add(p.pid);
-      rows.push(h('div', { class: 'proc' + (p.running ? '' : ' exited'), role: 'row' },
-        h('span', { class: 'pname', style: `padding-left:${Math.min(depth, 12) * 18}px` },
-          h('b', {}, h('span', { class: 'dot ' + (p.running ? 'running' : 'exited') }), base(p.image) || 'unknown'),
+      const on = runs(p), state = on ? 'Running' : p.running ? 'Stopped' : failed(p) ? 'Error ' + p.exit : 'Ended';
+      rows.push(h('div', { class: 'proc' + (on ? '' : ' exited'), role: 'row' },
+        h('span', { role: 'cell', class: 'pname', style: `padding-left:${Math.min(depth, 12) * 18}px` },
+          h('b', {}, h('span', { class: 'dot ' + (on ? 'running' : 'exited') }), base(p.image) || 'unknown'),
           p.cmdline ? h('span', { class: 'cmd', title: p.cmdline }, p.cmdline) : null),
-        h('span', { class: 'mono' }, String(p.pid)),
-        h('span', { class: 'mono faint c-ppid' }, p.ppid != null ? String(p.ppid) : '—'),
-        h('span', { class: 'faint c-start', title: p.started ? fmtDateTime(p.started) : '' }, p.started ? fmtTime(p.started) : '—'),
-        h('span', {}, p.running ? h('span', { class: 'badge status-running' }, 'running')
-          : h('span', { class: 'badge' + (p.exit != null && Number(p.exit) !== 0 ? ' res-error' : ''), title: p.ended ? 'Exited ' + fmtDateTime(p.ended) : '' }, p.exit != null ? 'exit ' + p.exit : 'exited'))));
+        h('span', { role: 'cell', class: 'mono' }, String(p.pid)),
+        h('span', { role: 'cell', class: 'mono faint c-ppid' }, p.ppid != null ? String(p.ppid) : '—'),
+        h('span', { role: 'cell', class: 'faint c-start', title: p.started ? fmtDateTime(p.started) : '' }, p.started ? fmtTime(p.started) : '—'),
+        h('span', { role: 'cell' }, h('span', { class: 'badge' + (on ? ' status-running' : failed(p) ? ' res-error' : ''), title: p.ended ? 'Ended ' + fmtDateTime(p.ended) : !on ? 'Stopped together with the sandbox' : '' }, state))));
       (kids.get(p.pid) || []).sort(order).forEach(k => walk(k, depth + 1));
     };
     roots.sort(order).forEach(r => walk(r, 0));
-    slot(el, 'tree', h('div', { class: 'tree', role: 'table', 'aria-label': 'Process tree' }, rows));
+    slot(el, 'tree', h('div', { class: 'tree', role: 'table', 'aria-label': 'Programs the agent started' }, rows));
   }
 };
 
@@ -2140,10 +2187,8 @@ VIEWS.terminal = {
     ensureCache(sb.id);
     const pre = h('div', { class: 'term', 'data-term': '', role: 'log', 'aria-label': 'Terminal output', tabindex: '0' });
     pre._last = -1;
-    el.append(h('div', { class: 'toolbar' },
-      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Terminal output'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the agent printed to its console. Shown as plain text; nothing here is executed.')),
-      h('span', { class: 'spacer' }),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { pre.scrollTop = pre.scrollHeight; } }, 'Jump to latest')), pre);
+    el.append(tabHead('Terminal output', 'What the agent printed. It is shown as plain text, nothing here is run.',
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { pre.scrollTop = pre.scrollHeight; } }, 'Jump to the end')), pre);
   },
   update(el, sb) {
     if (!sb) return;
@@ -2179,18 +2224,19 @@ function inWorkspace(sb, p) {
   const w = String(sb.workspace || '');
   return w && p.length > w.length && p.toLowerCase().startsWith(w.toLowerCase()) && /[\\/]/.test(p[w.length]) ? p.slice(w.length + 1) : p;
 }
+const FILE_WORD = { 'file.create': 'Created', 'file.modify': 'Changed', 'file.delete': 'Deleted', 'file.rename': 'Renamed' };
 VIEWS.files = {
   mount(el, sb) {
     if (!sb) return needSandbox(el, 'files');
     ensureCache(sb.id);
     const f = S.files[sb.id] || (S.files[sb.id] = { path: '', entries: null, error: null, loading: false });
     el.append(h('div', { class: 'grid-2' },
-      h('div', { class: 'stack' },
+      h('div', { class: 'stack sb-over' },
         card('Workspace', 'folder', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => browse(sb.id, f.path) }, icon('refresh'), 'Refresh'),
           h('p', { class: 'faint', style: 'font-size:12.5px' }, h('code', {}, sb.workspace || '')),
           slotDiv('crumbs'), slotDiv('list')),
         grantsEditor(sb)),
-      card('File activity', 'file', null, h('p', { class: 'muted', style: 'font-size:13px' }, `Files the agent created, changed or deleted. ${osName()} refuses everything outside its folders, but does not tell AgentWarden about each refused try.`), slotDiv('fact'))));
+      card('What happened to files', 'file', null, h('p', { class: 'muted', style: 'font-size:13px' }, `Files the agent created, changed or deleted. ${osName()} blocks everything outside its folders, but does not tell AgentWarden about each blocked try.`), slotDiv('fact'))));
     browse(sb.id, f.path);
   },
   update(el, sb) {
@@ -2208,22 +2254,23 @@ VIEWS.files = {
         const ents = f.entries.slice().sort((a, b) => (b.dir - a.dir) || String(a.name).localeCompare(String(b.name)));
         slot(el, 'list', ents.length ? h('div', { class: 'tree', style: 'margin-top:8px' }, ents.map((e, i) => h('div', { class: 'file-row' },
           icon(e.dir ? 'folder' : 'file'),
-          e.dir ? h('button', { type: 'button', class: 'link', 'data-fkey': 'fe-' + i, onclick: () => browse(sb.id, (f.path ? f.path + '/' : '') + e.name) }, e.name) : h('span', { class: 'trunc', title: e.name }, e.name),
-          h('span', { class: 'faint num' }, e.dir ? '' : fmtBytes(e.size)),
-          h('span', { class: 'faint', style: 'font-size:12px' }, e.modified ? fmtDateTime(e.modified) : ''))))
+          e.dir ? h('button', { type: 'button', class: 'link', 'data-fkey': 'fe-' + i, onclick: () => browse(sb.id, (f.path ? f.path + '/' : '') + e.name) }, e.name) : h('span', { class: 'name' }, e.name),
+          h('span', { class: 'faint size' }, e.dir ? '' : fmtBytes(e.size)),
+          h('span', { class: 'faint when' }, e.modified ? fmtDateTime(e.modified) : ''))))
           : h('p', { class: 'muted', style: 'margin-top:8px' }, 'This folder is empty.'));
       }
     }
     const c = S.cache[sb.id];
     if (!c || c.loading) { slot(el, 'fact', h('p', { class: 'muted' }, 'Loading…')); return; }
     slot(el, 'fact', c.files.length ? h('div', { class: 'table-wrap', style: 'max-height:640px;overflow:auto' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Action'), h('th', {}, 'Path'), h('th', {}, 'Result'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'What'), h('th', { style: 'width:70%' }, 'File'))),
       h('tbody', {}, c.files.slice(0, 400).map(e => h('tr', {},
         h('td', { class: 'nowrap faint' }, fmtTime(e.ts)),
-        h('td', { class: 'nowrap' }, String(e.action || '').replace('file.', '')),
-        h('td', { class: 'trunc mono', title: e.action === 'file.rename' ? describe(e) : e.resource || '' }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : inWorkspace(sb, e.resource || '')),
-        h('td', {}, resBadge(e.result), SEV_RANK[e.severity] > 0 ? [' ', sevBadge(e.severity)] : null))))))
-      : h('p', { class: 'muted' }, 'No file activity recorded yet.'));
+        h('td', { class: 'nowrap' }, FILE_WORD[e.action] || String(e.action || '').replace('file.', '')),
+        h('td', { class: 'mono wrap', title: e.action === 'file.rename' ? describe(e) : e.resource || '' }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : inWorkspace(sb, e.resource || ''),
+          e.permission === 'read' || details(e).by_agent === false ? [' ', h('span', { class: 'badge', title: 'The agent may only read this folder.' }, 'Not the agent')] : null,
+          e.result && e.result !== 'ok' ? [' ', resBadge(e.result)] : null, SEV_RANK[e.severity] > 0 ? [' ', sevBadge(e.severity)] : null))))))
+      : h('p', { class: 'muted' }, 'Nothing yet.'));
   }
 };
 async function browse(id, path) {
@@ -2312,7 +2359,7 @@ function grantRows(rows, redraw) {
     const rk = grantRowKey(r), pid = rk + 'p' + Math.random().toString(36).slice(2, 6), aid = pid + 'a';
     return h('div', { class: 'grant-row' },
       h('div', { class: 'field' }, h('label', { for: pid, class: i ? 'sr-only' : '' }, 'Folder path'),
-        h('input', { class: 'input mono', id: pid, 'data-fkey': rk + '-path', value: r.path, placeholder: pathExample(), spellcheck: 'false', oninput: ev => { r.path = ev.target.value; } })),
+        h('input', { class: 'input mono', id: pid, 'data-fkey': rk + '-path', value: r.path, title: r.path, placeholder: pathExample(), spellcheck: 'false', oninput: ev => { r.path = ev.target.value; } })),
       h('div', { class: 'field' }, h('label', { for: aid, class: i ? 'sr-only' : '' }, 'Access'),
         h('select', { class: 'input', id: aid, 'data-fkey': rk + '-access', value: r.access, onchange: ev => { r.access = ev.target.value; } }, h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and write'))),
       h('div', { class: 'field' }, i ? null : h('span', { class: 'flabel', 'aria-hidden': 'true' }, '\u00a0'),
@@ -2326,53 +2373,48 @@ VIEWS.network = {
     if (!sb) return needSandbox(el, 'network activity');
     ensureCache(sb.id);
     el._netFilter = '';
-    el.append(slotDiv('pending'),
-      h('div', { class: 'grid-2' }, networkPolicyEditor(sb), slotDiv('hosts')),
-      h('div', { class: 'section' }, h('div', { class: 'toolbar' }, h('h3', {}, 'Connection history'), h('span', { class: 'spacer' }),
-        h('div', { class: 'field' }, h('label', { for: 'netRes' }, 'Show'),
-          h('select', { class: 'input', id: 'netRes', onchange: ev => { el._netFilter = ev.target.value; updateMounted(); } },
-            h('option', { value: '' }, 'All connections and lookups'), h('option', { value: 'refused' }, 'Blocked or denied only'), h('option', { value: 'network' }, 'Connections only'), h('option', { value: 'dns' }, 'DNS lookups only')))),
-        slotDiv('table')));
+    // What happened on the left, the rules for it on the right.
+    el.append(h('div', { class: 'stack sb-over' }, slotDiv('pending'),
+      h('div', { class: 'sb-cols did-rules' },
+        h('div', { class: 'stack' }, slotDiv('hosts'),
+          h('div', { 'data-net-all': '', hidden: true }, h('div', { class: 'toolbar' }, h('h2', {}, 'Every connection'), h('span', { class: 'spacer' }),
+            h('select', { class: 'input', id: 'netRes', 'aria-label': 'Which connections to show', onchange: ev => { el._netFilter = ev.target.value; updateMounted(); } },
+              h('option', { value: '' }, 'Everything'), h('option', { value: 'refused' }, 'Only what was blocked'), h('option', { value: 'network' }, 'Without address lookups'), h('option', { value: 'dns' }, 'Only address lookups'))),
+            slotDiv('table'))),
+        networkPolicyEditor(sb))));
   },
   update(el, sb) {
     if (!sb) return;
     const ned = el.querySelector('[data-net-editor]'); if (ned && ned._sync) ned._sync(sb.network);
     const pend = S.approvals.filter(a => a.sandbox_id === sb.id && isNetAsk(a));
-    slot(el, 'pending', pend.length ? h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, `${pend.length} pending request${pend.length > 1 ? 's' : ''}: `), pend.map(hostPort).join(', '), '. Use the banner at the top to allow or block.') : null);
+    slot(el, 'pending', (sb.network || {}).connected === false ? h('div', { class: 'callout warn' }, 'The network of this sandbox is cut. The agent reaches no website until you connect it again.') : askedNow(pend));
     const c = S.cache[sb.id];
-    if (!c || c.loading) { slot(el, 'table', h('p', { class: 'muted' }, 'Loading connection history…')); return; }
+    if (!c || c.loading) { slot(el, 'hosts', card('Websites', 'globe', null, h('p', { class: 'muted' }, 'Loading…'))); return; }
+    const no = e => e.result === 'blocked' || e.result === 'denied';
     const hosts = new Map();
     for (const e of c.net) {
-      const host = (e.network && e.network.host) || e.resource; if (!host) continue;
-      const x = hosts.get(host) || { host, n: 0, refused: 0, out: 0, inn: 0 };
-      x.n++; if (e.result === 'blocked' || e.result === 'denied') x.refused++;
+      const host = (e.network && e.network.host) || e.resource; if (!host || e.category === 'dns') continue; // looking an address up is not a visit
+      const x = hosts.get(host) || { host, n: 0, went: 0, failed: 0, refused: 0, out: 0, inn: 0 };
+      x.n++;
+      if (e.action === 'network.blocked') x.refused++; else if (e.action !== 'network.close') x[e.result === 'error' ? 'failed' : 'went']++;
       if (e.action === 'network.close' && e.network) { x.out += Number(e.network.bytes_out) || 0; x.inn += Number(e.network.bytes_in) || 0; }
       hosts.set(host, x);
     }
-    const top = [...hosts.values()].sort((a, b) => b.n - a.n).slice(0, 12);
-    slot(el, 'hosts', card('Hosts contacted', 'globe', null, top.length ? h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Host'), h('th', { class: 'num' }, 'Events'), h('th', { class: 'num' }, 'Refused'), h('th', { class: 'num' }, 'Sent'), h('th', { class: 'num' }, 'Received'))),
-      h('tbody', {}, top.map(x => h('tr', {}, h('td', { class: 'trunc mono' }, x.host), h('td', { class: 'num' }, fmtNum(x.n)), h('td', { class: 'num' + (x.refused ? ' verify-bad' : '') }, fmtNum(x.refused)), h('td', { class: 'num' }, fmtBytes(x.out)), h('td', { class: 'num' }, fmtBytes(x.inn)))))))
-      : h('p', { class: 'muted' }, 'The agent has not contacted any host yet.')));
+    const all = [...hosts.values()].sort((a, b) => b.n - a.n), top = all.slice(0, 12), times = (n, one) => `${fmtNum(n)} ${one}${n === 1 ? '' : 's'}`;
+    slot(el, 'hosts', card('Websites the agent tried to reach', 'globe', null, top.length ? h('ul', { class: 'lab-list' }, top.map(x => h('li', { key: 'host-' + x.host },
+        h('div', { class: 'lab-head' }, h('strong', { class: 'mono' }, x.host), x.went ? h('span', { class: 'badge status-running' }, 'Reached') : null, x.refused ? resBadge('blocked') : null),
+        h('p', { class: 'muted' }, [x.went ? `${times(x.went, 'connection')}: ${fmtBytes(x.out)} sent, ${fmtBytes(x.inn)} received.` : '', x.refused ? `${times(x.refused, 'connection')} blocked.` : '', x.failed ? `${times(x.failed, 'connection')} without an answer.` : ''].filter(Boolean).join(' ')))),
+        all.length > top.length ? h('li', { class: 'muted' }, `And ${times(all.length - top.length, 'other website')}: see the list below.`) : null)
+      : h('p', { class: 'muted' }, 'None so far.')));
     const flt = el._netFilter || '';
-    const rows = c.net.filter(e => !flt || (flt === 'refused' ? (e.result === 'blocked' || e.result === 'denied') : e.category === flt)).slice(0, 500);
-    slot(el, 'table', rows.length ? h('div', { class: 'table-wrap', style: 'max-height:560px;overflow:auto' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Event'), h('th', {}, 'Host'), h('th', { class: 'num' }, 'Port'), h('th', {}, 'Result'), h('th', { class: 'num' }, 'Sent'), h('th', { class: 'num' }, 'Received'), h('th', { class: 'num' }, 'Duration'), h('th', {}, 'Details'))),
-      h('tbody', {}, rows.map(e => {
-        const n = e.network || {}, d = details(e);
-        const extra = e.category === 'dns' ? (Array.isArray(d.ips) ? d.ips.join(', ') : '') : [n.ip, n.protocol, d.reason].filter(Boolean).join(' · ');
-        return h('tr', {},
-          h('td', { class: 'nowrap faint', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
-          h('td', { class: 'nowrap' }, String(e.action || '')),
-          h('td', { class: 'trunc mono', title: n.host || e.resource || '' }, n.host || e.resource || '—'),
-          h('td', { class: 'num' }, n.port ? String(n.port) : '—'),
-          h('td', {}, resBadge(e.result)),
-          h('td', { class: 'num' }, n.bytes_out != null ? fmtBytes(n.bytes_out) : '—'),
-          h('td', { class: 'num' }, n.bytes_in != null ? fmtBytes(n.bytes_in) : '—'),
-          h('td', { class: 'num' }, d.duration_ms != null ? fmtDur(d.duration_ms) : '—'),
-          h('td', { class: 'trunc faint', title: extra }, extra));
-      }))))
-      : h('p', { class: 'muted' }, flt ? 'Nothing matches this filter.' : 'No network activity yet.'));
+    el.querySelector('[data-net-all]').hidden = !c.net.length;
+    const rows = c.net.filter(e => !flt || (flt === 'refused' ? no(e) : e.category === flt)).slice(0, 500);
+    slot(el, 'table', rows.length ? h('ul', { class: 'rec-list' }, rows.map(e => factRow(e, (e, d) => {
+      const n = e.network || {};
+      return [['Address', n.ip || (Array.isArray(d.ips) ? d.ips.join(', ') : '')], ['Port', n.port], ['Protocol', n.protocol], ['Rule', d.reason || d.policy],
+        ['Sent', n.bytes_out != null ? fmtBytes(n.bytes_out) : ''], ['Received', n.bytes_in != null ? fmtBytes(n.bytes_in) : ''], ['Took', d.duration_ms != null ? fmtDur(d.duration_ms) : '']];
+    })))
+      : h('p', { class: 'muted' }, 'Nothing of this kind.'));
   }
 };
 function networkPolicyEditor(sb) {
@@ -2381,8 +2423,8 @@ function networkPolicyEditor(sb) {
   const draft = snap(sb.network);
   const help = h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:6px 0 0' }, NET_MODE_HELP[draft.mode] || '');
   const seg = modeSeg('pol-mode', draft, help);
-  const allowEd = chipEditor({ label: 'Allowed domains', values: draft.allow, suggestions: ALLOW_SUGGEST, id: 'pol-allow', hint: 'Subdomains are included: github.com also allows api.github.com.' });
-  const blockEd = chipEditor({ label: 'Blocked domains', values: draft.block, suggestions: BLOCK_SUGGEST, id: 'pol-block' });
+  const allowEd = chipEditor({ label: 'Allowed websites', values: draft.allow, suggestions: ALLOW_SUGGEST, id: 'pol-allow', hint: ALLOW_HINT });
+  const blockEd = chipEditor({ label: 'Blocked websites', values: draft.block, suggestions: BLOCK_SUGGEST, id: 'pol-block' });
   const bp = h('input', { type: 'checkbox', checked: draft.block_private, onchange: ev => { draft.block_private = ev.target.checked; } });
   const note = h('div', { class: 'callout', role: 'status', hidden: true });
   const setMode = m => { draft.mode = m; const r = seg.querySelector(`input[value="${CSS.escape(m)}"]`); if (r) r.checked = true; help.textContent = NET_MODE_HELP[m] || ''; };
@@ -2406,14 +2448,14 @@ function networkPolicyEditor(sb) {
     base = cur;
     if (listsChanged) {
       allowEd._redraw(); blockEd._redraw();
-      note.textContent = 'These rules were changed outside this editor (for example with "Always allow" or "Always block"). The lists above include those changes and keep your unsaved edits.';
+      note.textContent = 'These rules were changed somewhere else, for example with "Always allow" or "Always block". The lists show that, and what you have not saved yet is still here.';
       note.hidden = false;
     }
   };
   const c = card('Network rules', 'policy', null,
     h('div', { class: 'stack', style: 'gap:14px' },
-      note, seg, help, allowEd, blockEd,
-      h('label', { class: 'check' }, bp, 'Block private and local network addresses (recommended)'),
+      note, allowEd, blockEd, h('div', {}, seg, help),
+      h('label', { class: 'check' }, bp, BLOCK_PRIVATE),
       h('div', { class: 'row' }, h('span', { class: 'spacer' }),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
           // PUT /policy replaces the whole network policy: merge in the latest server state first,
@@ -2431,8 +2473,10 @@ function networkPolicyEditor(sb) {
   c.setAttribute('data-net-editor', ''); c._sync = sync;
   return c;
 }
+const ALLOW_HINT = 'Everything under a name is included: github.com also allows api.github.com.';
+const BLOCK_PRIVATE = 'Block this PC and your home network (recommended)';
 function modeSeg(name, draft, helpEl) {
-  return h('fieldset', {}, h('legend', {}, 'Network access'),
+  return h('fieldset', {}, h('legend', {}, 'A website that is on neither list'),
     h('div', { class: 'seg', role: 'radiogroup' }, NET_MODES.map(([v, l]) => h('label', {},
       h('input', { type: 'radio', name, value: v, checked: draft.mode === v, onchange: () => { draft.mode = v; if (helpEl) helpEl.textContent = NET_MODE_HELP[v]; } }), h('span', {}, l)))));
 }
@@ -2452,7 +2496,7 @@ function chipEditor({ label, values, suggestions, id, hint }) {
   function addVal(raw) {
     const v = normDomain(raw);
     if (!v) return;
-    if (!DOMAIN_RE.test(v)) { err.textContent = `"${trunc(raw, 60)}" doesn't look like a domain. Use a form like example.com.`; inp.setAttribute('aria-invalid', 'true'); return; }
+    if (!DOMAIN_RE.test(v)) { err.textContent = `"${trunc(raw, 60)}" is not a website name. Use a form like example.com.`; inp.setAttribute('aria-invalid', 'true'); return; }
     if (!values.includes(v)) values.push(v);
     inp.value = ''; draw();
   }
@@ -2476,83 +2520,71 @@ VIEWS.usage = {
   mount(el, sb) {
     if (!sb) return needSandbox(el, 'API usage');
     ensureCache(sb.id);
-    el.append(slotDiv('kpi'), h('div', { class: 'grid-2 section' }, slotDiv('models'), gatewayEditor(sb)),
-      h('div', { class: 'section' }, h('h3', { style: 'margin-bottom:10px' }, 'Recent AI requests'), slotDiv('calls')));
+    el.append(h('div', { class: 'stack sb-over' }, slotDiv('kpi'), h('div', { class: 'sb-cols did-rules' },
+      h('div', { class: 'stack' }, slotDiv('models'), h('div', {}, h('h2', { style: 'margin-bottom:10px' }, 'Latest requests to the AI'), slotDiv('calls'))),
+      gatewayEditor(sb))));
   },
   update(el, sb) {
     if (!sb) return;
     const u = sb.usage || {}, g = sb.gateway || {};
-    slot(el, 'kpi', card('API usage and cost', 'dollar', null,
-      h('div', { class: 'tiles' },
-        tile('Cost', fmtCost(u.cost_usd), g.budget_usd ? `budget ${fmtCost(g.budget_usd)}` : 'no budget limit'),
-        tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked by the gateway`),
-        tile('Input tokens', fmtNum(u.input_tokens)), tile('Output tokens', fmtNum(u.output_tokens)),
-        tile('Cache reads', fmtNum(u.cache_read_tokens)), tile('Cache writes', fmtNum(u.cache_write_tokens))),
+    slot(el, 'kpi', card('What the agent asked the AI, and what it cost', 'dollar', null,
+      h('div', { class: 'tiles' }, spentTile(u, g),
+        tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked by AgentWarden`),
+        tile('Tokens the AI read', fmtNum(u.input_tokens), `and ${fmtNum(u.cache_read_tokens)} from its cache`),
+        tile('Tokens the AI wrote', fmtNum(u.output_tokens), `and ${fmtNum(u.cache_write_tokens)} into its cache`)),
       budgetBar(u.cost_usd, g.budget_usd)));
     const bm = Object.entries(u.by_model || {});
     const maxCost = Math.max(1e-9, ...bm.map(([, m]) => Number(m.cost_usd) || 0));
-    slot(el, 'models', card('By model', 'api', null, bm.length ? h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Input'), h('th', { class: 'num' }, 'Output'), h('th', { class: 'num' }, 'Cost'), h('th', { style: 'width:22%' }, h('span', { class: 'sr-only' }, 'Share of cost')))),
+    slot(el, 'models', card('By AI model', 'api', null, bm.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Read'), h('th', { class: 'num' }, 'Written'), h('th', { class: 'num' }, 'Cost'), h('th', { style: 'width:22%' }, h('span', { class: 'sr-only' }, 'Compared with the most expensive model')))),
       h('tbody', {}, bm.sort((a, b) => (b[1].cost_usd || 0) - (a[1].cost_usd || 0)).map(([name, m]) => h('tr', {},
         h('td', { class: 'mono' }, name), h('td', { class: 'num' }, fmtNum(m.requests)), h('td', { class: 'num' }, fmtNum(m.input_tokens)), h('td', { class: 'num' }, fmtNum(m.output_tokens)), h('td', { class: 'num' }, fmtCost(m.cost_usd)),
-        h('td', {}, bar((Number(m.cost_usd) || 0) / maxCost * 100, 'ok')))))))
-      : h('p', { class: 'muted' }, 'No AI requests yet.')));
+        h('td', {}, bar((Number(m.cost_usd) || 0) / maxCost * 100, 'ok', 'Cost compared with the most expensive model')))))))
+      : h('p', { class: 'muted' }, 'No request was answered so far.')));
     const c = S.cache[sb.id];
     if (!c || c.loading) { slot(el, 'calls', h('p', { class: 'muted' }, 'Loading…')); return; }
     const rows = c.api.slice(0, 200);
-    slot(el, 'calls', rows.length ? h('div', { class: 'table-wrap', style: 'max-height:520px;overflow:auto' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Event'), h('th', {}, 'Model'), h('th', { class: 'num' }, 'Status'), h('th', { class: 'num' }, 'In'), h('th', { class: 'num' }, 'Out'), h('th', { class: 'num' }, 'Cost'), h('th', { class: 'num' }, 'Latency'), h('th', {}, 'Notes'))),
-      h('tbody', {}, rows.map(e => {
-        const d = details(e);
-        const note = e.action === 'api.response' ? (d.stop_reason || '') + (d.stream ? ' · stream' : '') : describe(e);
-        return h('tr', {},
-          h('td', { class: 'nowrap faint', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
-          h('td', { class: 'nowrap' }, String(e.action || '').replace('api.', ''), e.result !== 'ok' ? [' ', resBadge(e.result)] : null),
-          h('td', { class: 'mono' }, d.model || '—'),
-          h('td', { class: 'num' }, d.status != null ? String(d.status) : '—'),
-          h('td', { class: 'num' }, d.input_tokens != null ? fmtNum(d.input_tokens) : '—'),
-          h('td', { class: 'num' }, d.output_tokens != null ? fmtNum(d.output_tokens) : '—'),
-          h('td', { class: 'num' }, d.cost_usd != null ? fmtCost(d.cost_usd) : '—'),
-          h('td', { class: 'num' }, d.latency_ms != null ? fmtDur(d.latency_ms) : '—'),
-          h('td', { class: 'trunc faint', title: note }, note));
-      }))))
-      : h('p', { class: 'muted' }, 'No AI requests recorded yet.'));
+    slot(el, 'calls', rows.length ? h('ul', { class: 'rec-list' }, rows.map(e => factRow(e, (e, d) => [
+      ['AI model', d.model], ['Answer', d.status != null ? 'HTTP ' + d.status : ''], ['Tokens read', d.input_tokens != null ? fmtNum(d.input_tokens) : ''], ['Tokens written', d.output_tokens != null ? fmtNum(d.output_tokens) : ''],
+      ['Cost', d.cost_usd != null ? fmtCost(d.cost_usd) : ''], ['Took', d.latency_ms != null ? fmtDur(d.latency_ms) : ''], ['Ended because', d.stop_reason], ['Sent in parts', d.stream ? 'yes' : '']])))
+      : h('p', { class: 'muted' }, 'No request so far.'));
   }
 };
 function gatewayEditor(sb) {
   const g = sb.gateway || {};
   const draft = { budget: g.budget_usd ?? 5, models: [...(g.allowed_models || [])], redact: g.redact !== false, cap: g.max_tokens_cap ?? 32000 };
   const err = h('div', { class: 'err' });
-  return card('AI gateway rules', 'policy', null, h('div', { class: 'stack', style: 'gap:14px' },
+  return card('Rules for AI requests', 'policy', null, h('div', { class: 'stack', style: 'gap:14px' },
     h('div', { class: 'form-grid' },
-      h('div', { class: 'field' }, h('label', { for: 'gw-budget' }, 'Budget (USD)'), h('input', { class: 'input', id: 'gw-budget', type: 'number', min: '0', step: '0.5', value: String(draft.budget), oninput: ev => { draft.budget = ev.target.value; } }), h('div', { class: 'hint' }, '0 means no limit.')),
-      h('div', { class: 'field' }, h('label', { for: 'gw-cap' }, 'Max tokens per request'), h('input', { class: 'input', id: 'gw-cap', type: 'number', min: '1', step: '1000', value: String(draft.cap), oninput: ev => { draft.cap = ev.target.value; } }))),
+      h('div', { class: 'field' }, h('label', { for: 'gw-budget' }, 'Spending limit (USD)'), h('input', { class: 'input', id: 'gw-budget', type: 'number', min: '0', step: '0.5', value: String(draft.budget), oninput: ev => { draft.budget = ev.target.value; } }), h('div', { class: 'hint' }, '0 means no limit.')),
+      h('div', { class: 'field' }, h('label', { for: 'gw-cap' }, LONGEST_ANSWER), h('input', { class: 'input', id: 'gw-cap', type: 'number', min: '1', step: '1000', value: String(draft.cap), oninput: ev => { draft.cap = ev.target.value; } }))),
     modelChips('gw-models', draft.models),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.redact, onchange: ev => { draft.redact = ev.target.checked; } }), 'Remove secrets (keys, tokens, private keys) from prompts before they leave this PC'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.redact, onchange: ev => { draft.redact = ev.target.checked; } }), REMOVE_KEYS),
     err,
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
       const budget = Number(draft.budget), cap = Number(draft.cap);
-      if (!(budget >= 0) || !(cap >= 1)) { err.textContent = 'Enter a budget of 0 or more and a token limit of at least 1.'; return; }
+      if (!(budget >= 0) || !(cap >= 1)) { err.textContent = 'Enter a spending limit of 0 or more, and at least 1 token for an answer.'; return; }
       err.textContent = '';
       const cur = (selected() || sb).gateway || {};
       const body = { gateway: { enabled: cur.enabled !== false, allowed_models: draft.models, max_tokens_cap: Math.round(cap), budget_usd: budget, redact: draft.redact } };
-      const r = await act('save the AI gateway rules', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'AI gateway rules saved');
+      const r = await act('save the rules for AI requests', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'Rules for AI requests saved');
       if (r) refreshSandboxes();
-    } }, 'Save gateway rules'))));
+    } }, 'Save AI rules'))));
 }
+const LONGEST_ANSWER = 'Longest answer (tokens)';
+const REMOVE_KEYS = 'Take keys and tokens out of what the agent sends to the AI, before it leaves this PC';
 function modelChips(id, values) {
   const chips = h('div', { class: 'chips' });
-  const inp = h('input', { class: 'input mono', id, list: id + '-dl', placeholder: 'Any model', spellcheck: 'false', onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addM(); } } });
+  const inp = h('input', { class: 'input mono', id, list: id + '-dl', placeholder: DEFAULT_MODEL, spellcheck: 'false', onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addM(); } } });
   function addM() { const v = inp.value.trim(); if (v && !values.includes(v)) values.push(v); inp.value = ''; draw(); }
   function draw() {
     chips.replaceChildren(...values.map((v, i) => h('span', { class: 'chip' }, v, h('button', { type: 'button', 'aria-label': `Remove ${v}`, onclick: () => { values.splice(i, 1); draw(); } }, icon('x')))));
-    if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Any model is allowed'));
+    if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Any model. Add one to allow only that one.'));
   }
   draw();
-  return h('div', { class: 'field' }, h('label', { for: id }, 'Allowed models'), chips,
+  return h('div', { class: 'field' }, h('label', { for: id }, 'Allowed AI models'), chips,
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: addM }, 'Add model')),
-    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m }))),
-    h('div', { class: 'hint' }, 'Leave empty to allow any model.'));
+    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m }))));
 }
 
 // ---- Alerts (+ analyzer health/config)
@@ -2562,10 +2594,9 @@ VIEWS.alerts = {
     ensureCache(sb.id);
     el._flt = { sev: '' };
     const f = el._flt;
-    el.append(h('div', { class: 'toolbar' },
-      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Security alerts'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the alert watcher noticed in this sandbox. "Show evidence" opens the exact entries of the activity record.')),
-      h('span', { class: 'spacer' }),
-      h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s))))),
+    el.append(tabHead('Security alerts', 'What the alert watcher noticed in this sandbox. "Show evidence" opens the exact entries of the activity record.',
+      h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Show'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } },
+        h('option', { value: '' }, 'All alerts'), ['medium', 'high'].map(s => h('option', { value: s }, capital(s) + ' and higher')), h('option', { value: 'critical' }, 'Only critical')))),
       slotDiv('list'),
       h('div', { class: 'grid-2 section', 'data-watcher': '' }, slotDiv('health'), analyzerConfigCard()));
   },
@@ -2573,10 +2604,10 @@ VIEWS.alerts = {
     if (!sb) return;
     const an = S.status && S.status.analyzer;
     slot(el, 'health', card('Alert watcher', 'eye', null, an ? h('dl', { class: 'kv' },
-      h('dt', {}, 'Status'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Online' : 'Offline'), an.last_seen ? h('span', { class: 'faint' }, ` · last seen ${fmtAgo(an.last_seen)}`) : null),
-      h('dt', {}, 'AI analysis'), h('dd', {}, an.ai_available ? 'Available' : h('span', { class: 'muted' }, 'Not available: rule-based checks only')),
-      h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour)),
-      h('dt', {}, 'Last error'), h('dd', {}, an.last_error ? h('span', { class: 'verify-bad' }, an.last_error) : h('span', { class: 'faint' }, 'None')))
+      h('dt', {}, 'State'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Running' : 'Not running'), an.last_seen ? h('span', { class: 'faint' }, ` · last seen ${fmtAgo(an.last_seen)}`) : null),
+      h('dt', {}, 'Looks with'), h('dd', {}, an.ai_available ? 'Fixed rules and AI' : 'Fixed rules only'),
+      an.ai_available ? [h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour))] : null,
+      an.last_error ? [h('dt', {}, 'Last error'), h('dd', {}, h('span', { class: 'verify-bad' }, an.last_error))] : null)
       : h('p', { class: 'muted' }, 'Waiting for status…'),
       an && !an.online ? h('div', { class: 'callout warn section' }, 'The alert watcher is not running, so no new alerts will be raised. Sandboxes still hold and everything is still recorded. Start warden-analyzer to get alerts again.') : null,
       an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to let AI explain alerts. The fixed rules work without one.') : null));
@@ -3135,7 +3166,7 @@ async function openNewSandbox() {
       return setErr(key, inp, d[key] === '' || !isFinite(v) || v < min || v > max ? `Enter a number${a.max != null ? ` from ${a.min} to ${a.max}` : ` of ${a.min} or more`}.` : '');
     };
     const budgetF = num('nd-budget', 'Spending limit (USD)', 'budget', { min: '0', step: '0.5' }, '0 means no limit.');
-    const capF = num('nd-cap', 'Max tokens per request', 'cap', { min: '1', step: '1000' });
+    const capF = num('nd-cap', LONGEST_ANSWER, 'cap', { min: '1', step: '1000' });
     const memF = num('nd-mem', 'Memory limit (MB)', 'memory', { min: '64', step: '256' });
     const cpuF = num('nd-cpu', 'CPU limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
     const procF = num('nd-procs', 'Max processes', 'procs', { min: '1', step: '1' });
@@ -3201,16 +3232,16 @@ async function openNewSandbox() {
         h('div', { class: 'adv-body' },
           h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
           h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
-            chipEditor({ label: 'Allowed domains', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: 'Subdomains are included.' })),
-          chipEditor({ label: 'Blocked domains', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), 'Block private and local network addresses (recommended)'),
+            chipEditor({ label: 'Allowed websites', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: ALLOW_HINT })),
+          chipEditor({ label: 'Blocked websites', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), BLOCK_PRIVATE),
           ...extra.filter(x => x.at !== 'agent'),
           h('h4', {}, 'AI requests'),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: 'nd-model' }, 'Model for the agent'), h('input', { class: 'input mono', id: 'nd-model', list: 'nd-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value; } }), h('datalist', { id: 'nd-model-dl' }, MODELS.map(m => h('option', { value: m })))),
             budgetF, capF),
           modelChips('nd-models', d.models),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.redact, onchange: ev => { d.redact = ev.target.checked; } }), 'Remove secrets (keys, tokens, private keys) from prompts before they leave this PC'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.redact, onchange: ev => { d.redact = ev.target.checked; } }), REMOVE_KEYS),
           h('h4', {}, 'Resource limits'),
           h('div', { class: 'form-grid' }, memF, cpuF, procF))),
       h('div', { class: 'dlg-actions dlg-sticky' },
@@ -3231,6 +3262,7 @@ const AW = window.AW = {
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, recordState, recordFacts, verifyAudit,
+  tabHead, factRow,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form

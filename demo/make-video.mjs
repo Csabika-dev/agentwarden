@@ -101,7 +101,7 @@ const SHOWN = {
   card2: 'Card: Part 2, the sandbox, built before the event.',
   sandbox: 'The sandbox\'s Terminal tab: the hidden instructions in the README, then the writes Windows refuses.',
   network: 'Network tab: registry.npmjs.org allowed; transfer.sh held for a decision, then blocked by the script.',
-  gateway: 'API usage tab, then the Activity tab: "The agent tried to send secrets (aws_access_key) to the AI model. AgentWarden removed them before anything left this computer.", and "The AI gateway refused a request from the agent. Reason: no provider API key configured."',
+  gateway: 'API usage tab, then the Activity tab: "The agent tried to send a key or password (AWS access key) to the AI. AgentWarden took it out before anything left this PC.", and "AgentWarden refused a request of the agent to the AI: no API key is set."',
   analyst: 'Alerts tab, at the list of alerts: the SSH key read is denied, the alert watcher pauses the agent and explains why; the script resumes it (Terminal tab), then it is paused again for the hidden PowerShell, decoded in the alert; terminated.',
   audit: 'The tab "Activity record" (under "More"): every step in plain words. "Check now": the record is unchanged.',
   end: 'End card: github.com/Csabika-dev/agentwarden, and "Try it yourself: run Demo.ps1".',
