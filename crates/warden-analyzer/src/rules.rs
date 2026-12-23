@@ -105,18 +105,18 @@ pub fn rule_title(rule: &str) -> &'static str {
         "sensitive_file" => "Sensitive file touched",
         "sensitive_file_in_command" => "Command refers to sensitive files",
         "network_probing" => "Repeated blocked network attempts",
-        "process_storm" => "Unusual burst of new processes",
+        "process_storm" => "Unusual burst of new programs",
         "mass_deletion" => "Many files deleted at once",
         "ransomware_like" => "Ransomware-like file activity",
         "large_upload" => "Large upload (possible data theft)",
         "suspicious_domain" => "Contact with a suspicious website",
-        "secrets_in_prompt" => "Secrets were found in an AI prompt",
-        "gateway_auth_failed" => "AI gateway used with a wrong token",
+        "secrets_in_prompt" => "Keys or passwords were found in a request to the AI",
+        "gateway_auth_failed" => "A request to the AI used a wrong access token",
         "policy_limit" => "Sandbox resource limit reached",
         "sandbox_escape_attempt" => "Possible sandbox escape attempt",
-        "mcp_injection" => "Possible prompt injection from an MCP tool",
-        "tool_injection" => "Possible prompt injection in what the agent read",
-        "mcp_blocked_burst" => "Repeated blocked MCP tool calls",
+        "mcp_injection" => "Possible hidden instructions from a connected tool",
+        "tool_injection" => "Possible hidden instructions in what the agent read",
+        "mcp_blocked_burst" => "Repeated blocked calls of connected tools",
         "ai_review" => "AI review found risky behaviour",
         "ai_review_failed" => "AI review could not assess recent activity",
         _ => "Security finding",
@@ -164,8 +164,8 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
             "Find out where the agent read them, and replace them.",
         ),
         "gateway_auth_failed" => (
-            "Something inside the sandbox called the AI gateway with a wrong token. The agent's own token is set up automatically, so this may be another program trying to use your AI account.",
-            "Check which program made the call. Pause the agent if you cannot explain it.",
+            "Something in the sandbox sent a request to the AI with a wrong access token. The agent gets its own token automatically, so this may be another program trying to use your AI account.",
+            "Check which program sent it. Pause the agent if you cannot explain it.",
         ),
         "policy_limit" => (
             "The sandbox hit a resource limit (memory, processes or spending), so Windows or AgentWarden refused the request.",
@@ -184,8 +184,8 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
             "Look at what the agent read and at what it did right after. If you did not expect this text in that file or page, remove it or keep the agent away from it, and pause the sandbox if the agent starts touching files or sites that have nothing to do with its task.",
         ),
         "mcp_blocked_burst" => (
-            "The agent keeps trying to use MCP tools that your rules do not allow. That can be harmless trial and error, but it is also what an agent that was talked into misusing its tools looks like.",
-            "Check which tools it tried to use in the MCP tab. Only allow the tools the task needs, and pause the sandbox if you cannot explain the attempts.",
+            "The agent keeps trying to use connected tools that your rules do not allow. That can be harmless trial and error, but it is also what an agent that was talked into misusing its tools looks like.",
+            "The MCP tab shows which tools it tried to use. Allow only the tools the task needs, and pause the agent if you cannot explain the attempts.",
         ),
         "ai_review_failed" => (
             "The periodic AI review is the only check for risky behaviour that no rule covers, and it could not assess this sandbox's recent activity. Content in the events (which the agent controls) can cause this.",
@@ -965,7 +965,7 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     sb,
                     "process_storm",
                     Severity::High,
-                    format!("{n} processes started within 10 seconds"),
+                    format!("{n} programs started within 10 seconds"),
                     st.procs.last_seqs(20),
                 ));
             }
@@ -1118,17 +1118,17 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             sb,
             "secrets_in_prompt",
             Severity::Medium,
-            "The AI gateway removed secrets from a prompt the agent sent".into(),
+            "AgentWarden removed keys or passwords from a request the agent sent to the AI".into(),
             vec![seq],
         )),
         "api.auth_failed" => out.push(Finding::new(
             sb,
             "gateway_auth_failed",
             Severity::High,
-            "A request reached the AI gateway with an invalid token".into(),
+            "A request to the AI came with a wrong access token".into(),
             vec![seq],
         )),
-        // MCP security gateway (wardend mcp.rs): suspected prompt injection in a tool
+        // MCP security gateway (wardend mcp.rs): possible hidden instructions in a tool
         // answer or tool description, and repeated tool calls refused by policy.
         "mcp.injection" => {
             let d = &ev.details;
@@ -1141,10 +1141,10 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 .map(|a| a.iter().filter_map(|x| x.get("excerpt").and_then(|e| e.as_str())).take(MAX_EXCERPTS).map(|e| head_tail(e, 240)).collect())
                 .unwrap_or_default();
             let target = match place.as_str() {
-                "tool_description" => format!("the description of the MCP tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
-                "server_instructions" => format!("the instructions the MCP server {} gives the AI", trunc(&server, 60)),
-                "prompt_description" | "resource_description" => format!("a {} description of the MCP server {}", if place == "prompt_description" { "prompt" } else { "resource" }, trunc(&server, 60)),
-                _ => format!("an answer from the MCP tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
+                "tool_description" => format!("the description of the connected tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
+                "server_instructions" => format!("the instructions the connected tool {} gives the AI", trunc(&server, 60)),
+                "prompt_description" | "resource_description" => format!("a {} description of the connected tool {}", if place == "prompt_description" { "prompt" } else { "resource" }, trunc(&server, 60)),
+                _ => format!("an answer from the connected tool {}/{}", trunc(&server, 60), trunc(&tool, 80)),
             };
             out.push(
                 Finding::new(
@@ -1158,7 +1158,7 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 .with_excerpts(excerpts),
             );
         }
-        // Claude Code hooks (wardend agents.rs): a tool result that looks like a prompt injection.
+        // Claude Code hooks (wardend agents.rs): a tool result that looks like instructions for the AI.
         "tool.injection" => {
             let d = &ev.details;
             let s = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1189,7 +1189,7 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     sb,
                     "mcp_blocked_burst",
                     if n >= 8 { Severity::High } else { Severity::Medium },
-                    format!("{n} MCP tool calls refused within 60 seconds (latest: {})", trunc(resource, 120)),
+                    format!("{n} calls of connected tools refused within 60 seconds (latest: {})", trunc(resource, 120)),
                     st.mcp_blocked.last_seqs(10),
                 ));
             }
@@ -1666,8 +1666,8 @@ pub mod tests {
         for i in 0..10 {
             assert!(e.ingest(&ev(i, i as i64 * 100, "mcp.call")).is_empty());
         }
-        assert_eq!(rule_title("mcp_injection"), "Possible prompt injection from an MCP tool");
-        assert!(rule_guidance("mcp_blocked_burst").0.contains("MCP tools"));
+        assert_eq!(rule_title("mcp_injection"), "Possible hidden instructions from a connected tool");
+        assert!(rule_guidance("mcp_blocked_burst").0.contains("connected tools"));
     }
 
     #[test]
@@ -1690,7 +1690,7 @@ pub mod tests {
         let mut low = ev(4, 0, "tool.injection");
         low.details = json!({ "tool": "WebFetch", "target": "https://example.com", "kinds": ["override"] });
         assert_eq!(e.ingest(&low)[0].severity, Severity::Medium);
-        assert_eq!(rule_title("tool_injection"), "Possible prompt injection in what the agent read");
+        assert_eq!(rule_title("tool_injection"), "Possible hidden instructions in what the agent read");
         assert!(rule_guidance("tool_injection").0.contains("untrusted"));
     }
 

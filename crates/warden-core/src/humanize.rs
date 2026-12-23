@@ -345,7 +345,7 @@ fn sentence(e: &Event) -> String {
             let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
             let name = program_name(&image);
             if file_name(&image).eq_ignore_ascii_case("conhost.exe") {
-                return "Windows opened a console window for the agent (a normal helper process).".into();
+                return "Windows opened a console window for the agent (a normal helper program).".into();
             }
             let cmd = e.process.as_ref().and_then(|p| p.cmdline.clone()).unwrap_or_default();
             match explain_command(&cmd) {
@@ -500,7 +500,7 @@ fn sentence(e: &Event) -> String {
             Some(n) => format!("{who} created the sandbox \"{n}\"."),
             None => format!("{who} created a new sandbox."),
         },
-        "sandbox.start" => format!("{who} started the agent inside its sandbox (no network, no access to your files unless granted)."),
+        "sandbox.start" => format!("{who} started the agent in its sandbox. It reaches no website and none of your files unless you allow it."),
         "sandbox.exited" => "The agent's program ended.".into(),
         // The alert watcher names itself in the reason it sends: the sentence already says who.
         "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
@@ -508,7 +508,7 @@ fn sentence(e: &Event) -> String {
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
         "sandbox.network" => {
             if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
-                format!("{who} reconnected the agent to the network checkpoint.")
+                format!("{who} let the agent use the network again. AgentWarden checks every website.")
             } else {
                 format!("{who} cut the agent off from the network, including open connections.")
             }
