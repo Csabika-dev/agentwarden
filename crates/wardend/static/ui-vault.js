@@ -76,7 +76,8 @@ function searchCard() {
       h('button', { type: 'submit', class: 'btn btn-primary', 'data-fkey': 'vault-search', style: 'align-self:flex-end', disabled: !!running }, icon('search'), 'Look for keys')),
     st.refused ? h('div', { class: 'callout bad', role: 'alert' }, st.refused) : null,
     known.length ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Projects your AI tools used:'),
-      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', key: p, 'data-fkey': 'vault-in-' + p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'), AW.trunc(AW.base(p), 40)))) : null,
+      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', style: 'max-width:100%', key: p, 'data-fkey': 'vault-in-' + p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'),
+        h('span', { style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, AW.trunc(AW.base(p), 40))))) : null,
     running ? h('p', { class: 'muted', role: 'status' }, `Looking in ${running.folder}…`) : null,
     h('p', { class: 'hint' }, `One search looks at up to ${Number(c.files || 0).toLocaleString()} files of up to ${c.file_mb || 0} MB each and stops after ${c.seconds || 0} seconds. Links and files kept only in a cloud service are not opened.`));
 }
