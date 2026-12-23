@@ -267,14 +267,26 @@ pub fn router(app: AppRef) -> Router {
         .with_state(app)
 }
 
-const NO_SESSION_PAGE: &str = "<!doctype html><meta charset=utf-8><title>AgentWarden</title>\
-<body style=\"font-family:system-ui,sans-serif;max-width:40em;margin:4em auto;line-height:1.5\">\
-<h1>AgentWarden</h1><p>This browser is not signed in to the AgentWarden dashboard.</p>\
-<p>Open AgentWarden from the <b>Dashboard</b> link that the launcher (AgentWarden.ps1) or the wardend console printed when it started. \
-That link is new every time the service starts.</p></body>";
+/// What a browser without a session gets, in the dashboard's colours: what happened, and the way
+/// back in the words of the dashboard's own banner. {open} is that way on this system.
+const NO_SESSION_PAGE: &str = r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>AgentWarden</title>
+<style>
+body { margin: 0; padding: 64px 16px; background: #f5f6f8; color: #1b1f24; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: 24px; background: #fff; border: 1px solid #dde1e7; border-radius: 8px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+svg { width: 24px; height: 24px; color: #0d7f72; }
+h1 { margin: 16px 0 8px; font-size: 20px; } p { margin: 0 0 12px; }
+details { color: #57606a; font-size: 13px; } summary { cursor: pointer; } details p { margin: 8px 0 0; }
+@media (prefers-color-scheme: dark) { body { background: #0e1014; color: #e7e9ed; } main { background: #171a20; border-color: #2a2f38; } svg { color: #3fb6a8; } details { color: #a3aab5; } }
+</style>
+<main><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>AgentWarden</div>
+<h1>This page is not signed in</h1>
+<p>AgentWarden was restarted, or it was never opened in this browser. Open it again: {open}. You can close this tab.</p>
+<details><summary>Details</summary><p>If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, open the Dashboard link it printed there. That link is new every time AgentWarden starts.</p></details></main></html>"##;
 
 fn no_session_page() -> Response {
-    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE)).into_response()
+    let open = if cfg!(windows) { "click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu &gt; AgentWarden" } else { "run setup.sh --open in AgentWarden's bin folder" };
+    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE.replace("{open}", open))).into_response()
 }
 
 async fn index(State(app): State<AppRef>, h: HeaderMap) -> Response {
