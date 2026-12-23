@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::*;
 
 mod braces;
+mod brackets;
 mod calls;
 mod day;
 mod in_variables;
