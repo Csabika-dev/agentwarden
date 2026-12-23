@@ -138,25 +138,30 @@
       } finally { setBusy(false); }
     };
     const useTyped = async () => {
-      if (busy) return;
+      if (busy) return false;
       const raw = inp.value.trim();
-      if (!raw) { err.textContent = 'Type a folder path first, or choose a folder.'; inp.setAttribute('aria-invalid', 'true'); inp.focus(); return; }
+      if (!raw) { err.textContent = 'Type a folder path first, or choose a folder.'; inp.setAttribute('aria-invalid', 'true'); inp.focus(); return false; }
       setBusy(true, 'Checking the folder…');
-      try { accept(await api('POST', '/api/setup/check-folder', { path: raw })); }
-      catch (e) { err.textContent = e.message; }
+      try { return accept(await api('POST', '/api/setup/check-folder', { path: raw })); }
+      catch (e) { err.textContent = e.message; return false; }
       finally { setBusy(false); }
     };
     useBtn.onclick = useTyped;
     inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); useTyped(); } });
     inp.addEventListener('input', () => { err.textContent = ''; inp.removeAttribute('aria-invalid'); });
-    return h('div', { class: 'stack', style: 'gap:6px' },
+    const el = h('div', { class: 'stack', style: 'gap:6px' },
       h('div', { class: 'row' }, pickBtn, h('span', { class: 'faint', style: 'font-size:12.5px' }, 'or type the path:')),
       h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, useBtn),
       status, err,
       hint ? h('div', { class: 'hint', id: id + '-hint', style: 'font-size:12px;color:var(--faint)' }, hint) : null);
+    // A path that was typed but not confirmed: whoever goes on means it. False when it cannot be used.
+    el._take = async () => !inp.value.trim() || await useTyped() || (inp.focus(), false);
+    return el;
   }
 
   // ------------------------------------------------------------ the guided flow
+  // What somebody entered and closed without creating a sandbox. Offered the next time; only in memory.
+  let draft = null;
   async function openProtect(preset) {
     preset = preset || {};
     const [options] = await Promise.all([agentOptions(), loadProfiles()]);
@@ -168,8 +173,9 @@
       proposal: null, folders: [], allow: [], profile: 'casual', low: false, budget: 2, name: '',
     };
     const opt = () => options.find(o => o.key === st.agentKey) || options[0];
+    let offer = draft;
 
-    await openDialog(close => {
+    const made = await openDialog(close => {
       const root = h('div', { class: 'dlg-body' });
       const show = n => {
         st.step = n;
@@ -199,6 +205,7 @@
           show(1);
         } },
           head('Run an agent in a sandbox', 'It can use only the folders and websites you approve. Nothing changes until then.'),
+          offer ? AW.unfinished(offer.task.trim(), () => { Object.assign(st, offer, { again: true }); offer = null; show(st.step); }) : null,
           h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios,
             unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
           hint, cmdField, err,
@@ -213,10 +220,11 @@
         const taskInp = h('textarea', { class: 'input', id: 'awp-task', rows: 4, maxlength: String(TASK_MAX), 'data-first': '',
           placeholder: 'For example: Make me a website for my Minecraft server', oninput: ev => { st.task = ev.target.value; err.textContent = ''; } }, st.task);
         const projBox = h('div');
+        let chooser = null;
         const drawProject = () => projBox.replaceChildren(st.project
           ? h('div', { class: 'aw-pick' }, icon('folder'), h('div', { style: 'flex:1;min-width:0' }, h('strong', {}, st.project.name), h('div', { class: 'aw-path' }, st.project.path)),
             h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { st.project = null; drawProject(); } }, 'Change'))
-          : folderChooser({ id: 'awp-proj', title: 'Choose the project folder', onChosen: f => { st.project = f; drawProject(); },
+          : chooser = folderChooser({ id: 'awp-proj', title: 'Choose the project folder', onChosen: f => { st.project = f; drawProject(); },
             hint: 'Optional. The agent will be allowed to work in this folder. Windows folders, whole drives, sign-in keys and app settings are refused.' }));
         drawProject();
         let busy = false;
@@ -227,6 +235,7 @@
           if (busy) return;
           if (!st.task.trim()) { err.textContent = 'Describe the task in a sentence or two, so AgentWarden can work out what the agent needs.'; taskInp.setAttribute('aria-invalid', 'true'); taskInp.focus(); return; }
           busy = true; go.disabled = true;
+          if (!st.project && !(await chooser._take())) { busy = false; go.disabled = false; return; }
           busyBox.replaceChildren(spinner(ai ? 'Asking Claude what this task needs… this can take up to a minute.' : 'Working out what this task needs…'));
           const o = opt();
           try {
@@ -290,10 +299,10 @@
               readOnly && !/Read only/.test(f.why || '') ? `${f.why ? ' ' : ''}Shared as “Read only”, because files written in ${f.label} could run outside the sandbox later. To let the agent change files, add a folder inside ${f.label} instead.` : '') : null);
         }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace.')]));
         drawFolders();
-        let addingFolder = false;
+        let addingFolder = false, chooser = null;
         const addFolderBox = h('div');
         const drawAddFolder = () => addFolderBox.replaceChildren(addingFolder
-          ? folderChooser({ id: 'awp-addf', title: 'Choose a folder the agent may use', label: 'Folder to add (full path)', onChosen: f => {
+          ? chooser = folderChooser({ id: 'awp-addf', title: 'Choose a folder the agent may use', label: 'Folder to add (full path)', onChosen: f => {
             if (!st.folders.some(x => x.path === f.path)) st.folders.push({ known: null, path: f.path, label: f.name, access: 'read', why: 'You added this folder.', personal: false, checked: true });
             addingFolder = false; drawFolders(); drawAddFolder(); refreshReview();
           } })
@@ -314,11 +323,12 @@
         const siteInp = h('input', { class: 'input mono', id: 'awp-site', placeholder: 'example.com', spellcheck: 'false', autocomplete: 'off', oninput: () => { siteErr.textContent = ''; } });
         const addSite = () => {
           let v = siteInp.value.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/\.$/, '');
-          if (!v) return;
-          if (!/^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(v)) { siteErr.textContent = `“${trunc(siteInp.value, 60)}” is not a website name. Use a form like example.com.`; return; }
+          if (!v) return true;
+          if (!/^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(v)) { siteErr.textContent = `“${trunc(siteInp.value, 60)}” is not a website name. Use a form like example.com.`; return false; }
           v = v.replace(/^\*\./, '');
           if (!st.allow.some(d => domainLabel(d.domain) === v)) st.allow.push({ domain: v, why: 'You added this website.', checked: true });
           siteInp.value = ''; drawSites(); refreshReview();
+          return true;
         };
         siteInp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addSite(); } });
 
@@ -403,6 +413,13 @@
           if (busy) return;
           const b = Number(st.budget);
           if (st.budget === '' || !isFinite(b) || b < 0 || b > 1000) { err.textContent = 'The spending limit must be a number from 0 to 1000.'; budgetInp.focus(); return; }
+          // Typed but not added: it goes on the list, and one more click approves the list with it.
+          const more = [siteInp.value.trim(), addingFolder && chooser.querySelector('input').value.trim()].filter(Boolean);
+          if (more.length) {
+            const taken = addSite() && (!addingFolder || await chooser._take());
+            err.replaceChildren(taken ? h('span', { style: 'color:var(--text)' }, `Added to the list: ${more.join(' and ')}. Check it, then select the button again.`) : 'One of your additions could not be used. Correct it or clear its box.');
+            return;
+          }
           busy = true; buttons.forEach(x => { x.disabled = true; });
           err.replaceChildren(spinner(start ? 'Creating the sandbox and starting the agent…' : 'Creating the sandbox…'));
           const body = Object.assign(bodyFor(start), { budget_usd: b });
@@ -426,6 +443,7 @@
             busy = false; buttons.forEach(x => { x.disabled = false; });
           }
         };
+        if (st.again) { st.again = false; refreshReview(); } // the summary has to describe the ticks as they were left
         const mk = (cls, label, fn, ic) => { const b = h('button', { type: 'button', class: cls, onclick: fn }, ic ? icon(ic) : null, label); buttons.push(b); return b; };
 
         return h('div', { class: 'stack', style: 'gap:16px' },
@@ -462,10 +480,12 @@
       show(0);
       return root;
     }, true);
+    if (made === true) draft = null;
+    else if (st.task.trim() || st.project || (st.agentKey === 'custom' && st.command.trim())) draft = st;
   }
 
   // ------------------------------------------------------------ hand-off to the New sandbox dialog
-  // "Advanced settings" opens the existing dialog with the reviewed values filled in.
+  // "Advanced settings" opens the existing dialog with the reviewed values filled in (and so without its own offer).
   let prefill = null;
   function setVal(sel, v, evName) {
     const el = $(sel);
@@ -476,7 +496,7 @@
   async function openAdvanced(st, o) {
     const pr = profileById(st.profile);
     prefill = { profile: st.profile, low: st.low };
-    const p = AW.openNewSandbox();
+    const p = AW.openNewSandbox({});
     // The dialog is built synchronously once the agent list is loaded; fill it on the next tick.
     const known = st.folders.some(f => f.checked && f.known) ? await knownFolders() : [];
     setTimeout(() => {
@@ -519,7 +539,7 @@
       if (proj && BRIDGED.includes(o.kind)) setVal(o.kind === 'claude-code' ? '#aw-project' : '#aw-cli-project', proj.path);
       const nm = $('#nd-name'); if (nm) nm.focus();
     }, 0);
-    await p;
+    if (await p) draft = null;
     prefill = null;
   }
   let foldersCache = null;
@@ -531,8 +551,8 @@
   // Low-impact mode in the New sandbox dialog.
   AW.hooks.newSandboxFields.push(d => {
     loadProfiles();
-    d.lowImpact = prefill ? !!prefill.low : false;
-    d.setupProfile = prefill ? prefill.profile : null;
+    d.lowImpact = prefill ? !!prefill.low : !!d.lowImpact;
+    d.setupProfile = prefill ? prefill.profile : d.setupProfile || null;
     const li = lowInfo();
     return h('label', { class: 'check', style: 'align-items:flex-start' },
       h('input', { type: 'checkbox', checked: d.lowImpact, onchange: ev => { d.lowImpact = ev.target.checked; } }),

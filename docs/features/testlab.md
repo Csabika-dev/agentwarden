@@ -114,7 +114,7 @@ apply**.
   as detections. The lab resumes the probe, up to 20 times. A test stops after 5 minutes at most.
 - **Waiting for the alert watcher** (the program `warden-analyzer`). It pauses at once, but it sends a
   rule's alert only after its AI review, which can take up to 90 s. After the probe is done the lab waits
-  8 s, stops and destroys the copy, and then keeps waiting (phase `waiting_for_analyst`) until:
+  8 s, stops and deletes the copy, and then keeps waiting (phase `waiting_for_analyst`) until:
   - every pause of the copy by the alert watcher has its alert, and
   - when its AI review is available, every check it should notice (startup entry, hidden
     PowerShell, process flood) has its alert,
@@ -134,10 +134,10 @@ apply**.
 - **Crash safety:** the lab sandbox is hidden and its id noted as soon as it exists. A marker
   `<data>/testlab/active/<lab id>.json` is written next, before the id goes into `labs.json` and
   before anything else is granted; if the marker cannot be written, the test does not run. If any
-  later step fails (sharing the test agent's folder, starting it), the copy is destroyed at once,
-  with its folder access. At daemon start, `testlab::cleanup_leftovers` destroys any leftover lab
+  later step fails (sharing the test agent's folder, starting it), the copy is deleted at once,
+  with its folder access. At daemon start, `testlab::cleanup_leftovers` deletes any leftover lab
   sandbox, removes its test files and registry value, and marks the report as "interrupted". It
-  also destroys every sandbox whose id is a known lab id even without a marker (a lab never
+  also deletes every sandbox whose id is a known lab id even without a marker (a lab never
   outlives the daemon that ran its test), so a lab is never kept hidden with its folder access.
 - Reports are stored as JSON in `<data>/testlab/reports/<sandbox id>/<run id>.json`. The newest 20
   per sandbox are kept.

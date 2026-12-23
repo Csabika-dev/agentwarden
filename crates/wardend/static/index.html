@@ -464,6 +464,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
 
 /* sandbox pages */
+.unfinished { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } .unfinished > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .sb-cols .card > .kv { margin: 0; } .sb-cols .card > .kv > dd:last-child { margin-bottom: 0; }
 .fold > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 0; color: var(--muted); font-size: 13px; border-radius: var(--radius-sm); }
 .fold > summary::-webkit-details-marker { display: none; }
@@ -506,6 +507,7 @@ td.wrap { overflow-wrap: anywhere; }
 .sb-more { position: relative; flex: none; }
 .tabbar { display: flex; margin-top: 2px; }
 .tabbar .tabs { flex: 0 1 auto; min-width: 0; margin: 0; }
+@media (hover: none) { .tabbar .tabs { scrollbar-width: none; } } /* swiped; the bar would cover the line under the open tab */
 .sb-menu { position: absolute; z-index: 40; right: 0; top: calc(100% + 4px); min-width: 220px; max-width: calc(100vw - 24px); padding: 6px; background: var(--panel); border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); display: flex; flex-direction: column; }
 .sb-menu[hidden] { display: none; }
 .sb-menu > .btn, .sb-menu > .tab { justify-content: flex-start; width: 100%; border: 0; border-radius: var(--radius-sm); background: none; padding: 8px 10px; color: var(--text); }
@@ -1983,7 +1985,7 @@ VIEWS.overview = {
       askedNow(pend)));
     const alerts = S.alerts.filter(x => x.sandbox_id === sb.id).slice(0, 3);
     slot(el, 'alerts', card('Latest alerts', 'alert', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-alerts', onclick: () => goTab('alerts') }, 'Show all alerts'),
-      alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, 'The alert watcher has not raised any alerts for this sandbox.')));
+      alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, watcherOff() ? 'There are none. The alert watcher is not running.' : 'The alert watcher has not raised any alerts for this sandbox.')));
     const snaps = sb.snapshots || [];
     slot(el, 'snaps', card('Snapshots', 'camera', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-snap', onclick: () => snapshot(sb) }, icon('camera'), 'Take snapshot'),
       snaps.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Taken'), h('th', { class: 'num' }, 'Files'), h('th', { class: 'num' }, 'Size'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
@@ -2007,6 +2009,9 @@ VIEWS.overview = {
     for (const at of Object.keys(own)) slot(el, at, ...own[at]);
   }
 };
+// The service starts the alert watcher once, at its own start: without it nobody raises an alert or pauses an agent.
+const watcherOff = () => !!(S.status && S.status.analyzer && S.status.analyzer.online === false);
+const WATCHER_OFF = 'The alert watcher is not running: nobody alerts you or pauses a risky agent. The sandbox still holds, and everything is still recorded.';
 // ---- The first card of a sandbox: what is going on, and what to do about it
 const NO_KEY = 'no provider API key configured';
 // The built-in agent and Claude Code use the AI through AgentWarden, with the key from Settings.
@@ -2046,10 +2051,11 @@ function nowCard(sb) {
     return say('hold', 'pause', p && p.source === 'user' ? 'You paused this agent' : 'This agent is paused', 'Nothing runs until you let it continue.', on, stop);
   }
   if (isActive(sb)) {
-    const cut = (sb.network || {}).connected === false ? 'Its network is cut: it reaches no website.' : '';
+    const cut = (sb.network || {}).connected === false ? 'Its network is cut: it reaches no website.' : '', off = watcherOff() ? WATCHER_OFF : '';
     const ask = S.approvals.filter(a => a.sandbox_id === sb.id);
-    if (ask.length) return say('hold', 'approval', 'The agent is waiting for your answer', [ask.length === 1 ? 'The question is at the top of the page.' : `${ask.length} questions are at the top of the page.`, cut]);
-    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]), cut], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
+    if (ask.length) return say('hold', 'approval', 'The agent is waiting for your answer', [ask.length === 1 ? 'The question is at the top of the page.' : `${ask.length} questions are at the top of the page.`, cut, off]);
+    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]), cut, off], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
+    if (off) return say('hold', 'alert', 'Running, but nobody watches for risky behaviour', [off, cut], go('alerts', '', 'What to do'));
     return say('ok', 'check', 'Running. Nothing risky so far.', ['AgentWarden records what the agent does and alerts you to risky behaviour.', cut]);
   }
   // The run is over: the incident report counts what the agent tried, so page and report agree.
@@ -2498,6 +2504,8 @@ function networkPolicyEditor(sb) {
       h('label', { class: 'check' }, bp, BLOCK_PRIVATE),
       h('div', { class: 'row' }, h('span', { class: 'spacer' }),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+          const taken = [allowEd._take(), blockEd._take()];
+          if (taken.includes(false)) { c.querySelector('[aria-invalid="true"]').focus(); return; }
           // PUT /policy replaces the whole network policy: merge in the latest server state first,
           // so remembered approvals are not dropped by a save from an older copy.
           await refreshSandboxes();
@@ -2552,6 +2560,8 @@ function chipEditor({ label, values, suggestions, id, hint }) {
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: () => addVal(inp.value) }, 'Add')),
     err, hint ? h('div', { class: 'hint' }, hint) : null, sugg);
   field._redraw = draw;
+  // Somebody who types a name and goes straight to the save button means it: false when it is no website name.
+  field._take = () => { addVal(inp.value); return !err.textContent; };
   return field;
 }
 
@@ -2593,18 +2603,18 @@ VIEWS.usage = {
 function gatewayEditor(sb) {
   const g = sb.gateway || {};
   const draft = { budget: g.budget_usd ?? 5, models: [...(g.allowed_models || [])], redact: g.redact !== false, cap: g.max_tokens_cap ?? 32000 };
-  const err = h('div', { class: 'err' });
+  const err = h('div', { class: 'err' }), models = modelChips('gw-models', draft.models);
   return card('Rules for AI requests', 'policy', null, h('div', { class: 'stack', style: 'gap:14px' },
     h('div', { class: 'form-grid' },
       h('div', { class: 'field' }, h('label', { for: 'gw-budget' }, 'Spending limit (USD)'), h('input', { class: 'input', id: 'gw-budget', type: 'number', min: '0', step: '0.5', value: String(draft.budget), oninput: ev => { draft.budget = ev.target.value; } }), h('div', { class: 'hint' }, '0 means no limit.')),
       h('div', { class: 'field' }, h('label', { for: 'gw-cap' }, LONGEST_ANSWER), h('input', { class: 'input', id: 'gw-cap', type: 'number', min: '1', step: '1000', value: String(draft.cap), oninput: ev => { draft.cap = ev.target.value; } }))),
-    modelChips('gw-models', draft.models),
+    models,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.redact, onchange: ev => { draft.redact = ev.target.checked; } }), REMOVE_KEYS),
     err,
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
       const budget = Number(draft.budget), cap = Number(draft.cap);
       if (!(budget >= 0) || !(cap >= 1)) { err.textContent = 'Enter a spending limit of 0 or more, and at least 1 token for an answer.'; return; }
-      err.textContent = '';
+      err.textContent = ''; models._take();
       const cur = (selected() || sb).gateway || {};
       const body = { gateway: { enabled: cur.enabled !== false, allowed_models: draft.models, max_tokens_cap: Math.round(cap), budget_usd: budget, redact: draft.redact } };
       const r = await act('save the rules for AI requests', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'Rules for AI requests saved');
@@ -2622,9 +2632,9 @@ function modelChips(id, values) {
     if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Any model. Add one to allow only that one.'));
   }
   draw();
-  return h('div', { class: 'field' }, h('label', { for: id }, 'Allowed AI models'), chips,
+  return Object.assign(h('div', { class: 'field' }, h('label', { for: id }, 'Allowed AI models'), chips,
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: addM }, 'Add model')),
-    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m }))));
+    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m })))), { _take: addM });
 }
 
 // ---- Alerts (+ analyzer health/config)
@@ -2637,7 +2647,7 @@ VIEWS.alerts = {
     el.append(tabHead('Security alerts', 'What the alert watcher noticed in this sandbox. "Show evidence" opens the exact entries of the activity record.',
       h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Show'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } },
         h('option', { value: '' }, 'All alerts'), ['medium', 'high'].map(s => h('option', { value: s }, capital(s) + ' and higher')), h('option', { value: 'critical' }, 'Only critical')))),
-      slotDiv('list'),
+      slotDiv('off'), slotDiv('list'),
       h('div', { class: 'grid-2 section', 'data-watcher': '' }, slotDiv('health'), analyzerConfigCard()));
   },
   update(el, sb) {
@@ -2649,16 +2659,16 @@ VIEWS.alerts = {
       an.ai_available ? [h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour))] : null,
       an.last_error ? [h('dt', {}, 'Last error'), h('dd', {}, h('span', { class: 'verify-bad' }, an.last_error))] : null)
       : h('p', { class: 'muted' }, 'Waiting for status…'),
-      an && !an.online ? h('div', { class: 'callout warn section' }, 'The alert watcher is not running, so no new alerts will be raised. Sandboxes still hold and everything is still recorded. Start warden-analyzer to get alerts again.') : null,
       an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to let AI explain alerts. The fixed rules work without one.') : null));
+    slot(el, 'off', watcherOff() ? h('div', { class: 'callout warn' }, WATCHER_OFF + ' To start it again, restart AgentWarden. That stops running agents.') : null);
     const f = el._flt, mine = S.alerts.filter(a => a.sandbox_id === sb.id);
     const list = mine.filter(a => !f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]);
-    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));
+    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : watcherOff() ? 'Nobody is looking at the moment.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));
   }
 };
 // The recommendation in words. "alert" and "none" ask for nothing beyond the explanation.
 function alertAdvice(r) {
-  const words = { none: '', alert: '', require_approval: 'ask for your approval before similar actions.', suspend: 'pause this sandbox.', terminate: 'terminate this agent.' };
+  const words = { none: '', alert: '', require_approval: 'let AgentWarden ask you before similar actions.', suspend: 'pause the agent.', terminate: 'stop the agent.' };
   return r ? (Object.prototype.hasOwnProperty.call(words, r) ? words[r] : String(r)) : '';
 }
 // What an alert says, in parts. One without them (an older record, another program) has it all in
@@ -3159,18 +3169,25 @@ async function loadAgents() {
   catch (_) { S.agents = S.agents || []; }
 }
 function quoteCmd(p) { p = String(p || ''); return /\s/.test(p) && !/^".*"$/.test(p) ? `"${p}"` : p; }
-async function openNewSandbox() {
+// What somebody typed into this form and closed without creating a sandbox. Offered the next time; only in memory.
+let sandboxDraft = null;
+function unfinished(task, go) {
+  return h('div', { class: 'callout unfinished' }, h('span', {}, task ? `You did not finish this one: “${trunc(task, 90)}”` : 'You did not finish the last one.'),
+    h('button', { type: 'button', class: 'btn btn-sm', autofocus: true, 'data-first': '', onclick: go }, 'Continue where you stopped'));
+}
+/** from: values to start with. Then nothing unfinished is offered. Resolves to true when a sandbox was created. */
+async function openNewSandbox(from) {
   if (S.agents == null) await loadAgents();
-  const n = S.sandboxes.length + 1;
-  const d = {
+  const n = S.sandboxes.length + 1, offer = from ? null : sandboxDraft;
+  const d = Object.assign({
     name: `Sandbox ${n}`, agentKey: 'reference', command: '', model: DEFAULT_MODEL, task: '',
     grants: [], mode: 'ask', allow: [], block: [], block_private: true,
     budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
-  };
+  }, from);
   const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference' }]
     .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
     .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
-  await openDialog(close => {
+  const made = await openDialog(close => {
     const errs = {};
     const fieldErr = k => (errs[k] = h('div', { class: 'err', id: 'nd-err-' + k, role: 'alert' }));
     const setErr = (k, inp, msg) => { errs[k].textContent = msg || ''; if (inp) { if (msg) inp.setAttribute('aria-invalid', 'true'); else inp.removeAttribute('aria-invalid'); } return !msg; };
@@ -3214,13 +3231,17 @@ async function openNewSandbox() {
     const budgetF = num('nd-budget', 'Spending limit (USD)', 'budget', { min: '0', step: '0.5' }, '0 means no limit.');
     const capF = num('nd-cap', LONGEST_ANSWER, 'cap', { min: '1', step: '1000' });
     const memF = num('nd-mem', 'Memory limit (MB)', 'memory', { min: '64', step: '256' });
-    const cpuF = num('nd-cpu', 'CPU limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
-    const procF = num('nd-procs', 'Max processes', 'procs', { min: '1', step: '1' });
+    const cpuF = num('nd-cpu', 'Processor limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
+    const procF = num('nd-procs', 'Programs at the same time', 'procs', { min: '1', step: '1' });
+    const allowF = chipEditor({ label: 'Allowed websites', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: ALLOW_HINT });
+    const blockF = chipEditor({ label: 'Blocked websites', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' });
+    const modelF = modelChips('nd-models', d.models);
 
     let busy = false;
     const submit = async start => {
       if (busy) return;
-      const checks = [vName(), vCmd(), ...[budgetF, capF, memF, cpuF, procF].map(f => { const inp = f.querySelector('input'); return vNum(inp.getAttribute('aria-describedby').replace('nd-err-', ''), inp, inp._attrs); })];
+      modelF._take();
+      const checks = [vName(), vCmd(), allowF._take(), blockF._take(), ...[budgetF, capF, memF, cpuF, procF].map(f => { const inp = f.querySelector('input'); return vNum(inp.getAttribute('aria-describedby').replace('nd-err-', ''), inp, inp._attrs); })];
       const grantInputs = [...grantsBox.querySelectorAll('input')];
       let badGrant = null;
       d.grants.forEach((g, i) => {
@@ -3267,26 +3288,25 @@ async function openNewSandbox() {
     const extra = AW.hooks.newSandboxFields.map(f => { try { return f(d, () => options.find(o => o.key === d.agentKey) || options[0]); } catch (err) { console.error(err); return null; } }).filter(Boolean);
     const form = h('form', { class: 'dlg-body', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(true); } },
       h('div', {}, h('h2', {}, 'New sandbox'), h('p', { class: 'muted', style: 'margin-top:4px' }, 'The defaults are safe: the agent gets its own empty workspace, no access to your files, and must ask before reaching any website.')),
+      offer ? unfinished(offer.task.trim(), () => { close('again'); openNewSandbox(offer); }) : null,
       h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts,
         unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
       hint, cmdField, ...extra.filter(x => x.at === 'agent'),
       h('div', { class: 'field' }, h('label', { for: 'nd-task' }, 'Task'),
-        h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }),
+        h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }, d.task),
         h('div', { class: 'hint' }, 'Describe what the agent should do. You can leave this empty for agents that do not need it.')),
       h('fieldset', {}, h('legend', {}, 'Folder access'), h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Optional. Grant folders the agent may read or change. Nothing else on your PC is visible to it.'), grantsBox, grantsErr),
       h('details', { class: 'adv', id: 'nd-adv' }, h('summary', {}, icon('chevron'), 'Advanced settings: name, websites, connected tools, spending limit'),
         h('div', { class: 'adv-body' },
           h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
-          h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
-            chipEditor({ label: 'Allowed websites', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: ALLOW_HINT })),
-          chipEditor({ label: 'Blocked websites', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
+          h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp, allowF), blockF,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), BLOCK_PRIVATE),
           ...extra.filter(x => x.at !== 'agent'),
           h('h4', {}, 'AI requests'),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: 'nd-model' }, 'Model for the agent'), h('input', { class: 'input mono', id: 'nd-model', list: 'nd-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value; } }), h('datalist', { id: 'nd-model-dl' }, MODELS.map(m => h('option', { value: m })))),
             budgetF, capF),
-          modelChips('nd-models', d.models),
+          modelF,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.redact, onchange: ev => { d.redact = ev.target.checked; } }), REMOVE_KEYS),
           h('h4', {}, 'Resource limits'),
           h('div', { class: 'form-grid' }, memF, cpuF, procF))),
@@ -3296,6 +3316,9 @@ async function openNewSandbox() {
         h('button', { type: 'submit', class: 'btn btn-primary', 'data-submit': '' }, icon('play'), 'Create and start')));
     return form;
   }, true);
+  if (made === true) sandboxDraft = null;
+  else if (made !== 'again' && (d.task.trim() || String(d.aw_project || '').trim() || d.grants.some(g => g.path.trim()) || (d.mcpRows || []).some(r => r.command.trim()) || (d.agentKey === 'custom' && d.command.trim()))) sandboxDraft = d;
+  return made === true;
 }
 
 // ---------------------------------------------------------------- add-on API (static/ui-*.js)
@@ -3308,7 +3331,7 @@ const AW = window.AW = {
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, copyPath,
-  tabHead, factRow,
+  tabHead, factRow, unfinished,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form
