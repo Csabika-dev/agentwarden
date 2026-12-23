@@ -259,8 +259,9 @@ fn a_repeated_check_reads_what_was_added_and_a_full_one_everything() {
     let log = AuditLog::open_with(&d.log(), "test", Limits { full_after: Duration::ZERO, ..SMALL }).unwrap();
     assert!(log.check().report.ok);
     d.change(150);
-    // Not before a multiple of the time that the last one took.
-    let c = (0..2000).map(|_| { std::thread::sleep(Duration::from_millis(10)); log.check() }).find(|c| c.full).unwrap();
+    // Not before a multiple of the time that the last one took: on a busy PC that is long.
+    let end = std::time::Instant::now() + Duration::from_secs(180);
+    let c = std::iter::from_fn(|| { std::thread::sleep(Duration::from_millis(10)); (std::time::Instant::now() < end).then(|| log.check()) }).find(|c| c.full).unwrap();
     assert_eq!(c.report.first_bad_seq, Some(150));
 }
 
