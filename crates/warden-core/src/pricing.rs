@@ -42,6 +42,9 @@ const TABLE: &[(&str, f64, f64)] = &[
 /// Models whose rate rises once the prompt (input + cache reads + cache writes) exceeds a threshold.
 const LONG_CONTEXT: &[(&str, u64, f64, f64)] = &[("claude-haiku-5-5", 100_000, 0.50, 2.50)];
 
+/// Models that read at most 200,000 tokens at once. The others in the table read a million.
+const SMALL_WINDOW: &[&str] = &["claude-opus-4-5", "claude-haiku-4-5"];
+
 /// What a cache read costs as a share of the input rate, for the models where it is less than the
 /// usual tenth ([`CACHE_READ_SHARE`]).
 const CACHE_READ: &[(&str, f64)] = &[
@@ -96,6 +99,17 @@ pub fn default_fallback_targets(model: &str) -> Option<&'static [&'static str]> 
 /// Whether `model` may run in fast mode. A model that is not in the price table might.
 pub fn may_run_fast(model: &str) -> bool {
     lookup(FAST_MODE, model, |id| id).is_some() || price(model).is_none()
+}
+
+/// The most tokens a prompt of `model` can be billed for: its context window. The provider refuses
+/// a longer one. A model that is not in the table counts as one of those that read the most.
+pub fn context_window(model: &str) -> u64 {
+    if lookup(SMALL_WINDOW, model, |id| id).is_some() { 200_000 } else { 1_000_000 }
+}
+
+/// The length of a prompt, in tokens, above which `model` costs more per token. Most have none.
+pub fn long_prompt_from(model: &str) -> Option<u64> {
+    lookup(LONG_CONTEXT, model, |e| e.0).map(|e| e.1)
 }
 
 /// Whether both names stand for the same model: the same id, or one a dated snapshot of the other.
@@ -166,7 +180,7 @@ pub const US_ONLY_MULTIPLIER: f64 = 1.1;
 
 impl Tokens {
     pub fn prompt(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h
+        self.input.saturating_add(self.cache_read).saturating_add(self.cache_write_5m).saturating_add(self.cache_write_1h)
     }
 }
 
@@ -289,6 +303,17 @@ mod tests {
         assert!(same_model("claude-opus-5-5", "claude-opus-5-5-20261201") && same_model("claude-opus-5-5-20261201", "claude-opus-5-5"));
         assert!(same_model("mystery-1", "mystery-1"));
         assert!(!same_model("claude-opus-5", "claude-opus-5-5") && !same_model("claude-opus-5-5-20261201", "claude-opus-5-5-20261202"));
+    }
+
+    #[test]
+    fn a_prompt_is_at_most_as_long_as_the_model_can_read() {
+        for id in SMALL_WINDOW {
+            assert!(price(id).is_some(), "{id}");
+        }
+        assert_eq!((context_window("claude-haiku-4-5-20251001"), context_window("claude-opus-4-5")), (200_000, 200_000));
+        assert_eq!((context_window(DEFAULT_MODEL), context_window("claude-haiku-5-5"), context_window("mystery-1")), (1_000_000, 1_000_000, 1_000_000));
+        assert_eq!((long_prompt_from("claude-haiku-5-5"), long_prompt_from(DEFAULT_MODEL)), (Some(100_000), None));
+        assert_eq!(Tokens { input: u64::MAX, cache_read: 1, ..Default::default() }.prompt(), u64::MAX);
     }
 
     #[test]

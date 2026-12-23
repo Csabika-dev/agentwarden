@@ -104,8 +104,8 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 ## How to use it
 
-Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
-on the newest sandbox. *Protection* is always the first entry in the menu, above the
+Open AgentWarden. It starts on this page; a page that you load again stays where it was.
+*Protection* is always the first entry in the menu, above the
 sandboxes. The pages that go into detail (Activity, Connections, AI add-ons, Keys, Trust scores,
 Memory) are listed below them under *Look closer*, then *Local AI* and *Settings* under *Set up*. On
 a narrow screen the *Menu* button in the row above the page opens the list. A link that ends in
@@ -152,7 +152,7 @@ for a question), *Check*, *Paused* or *Lockdown*.
   *Add*; if it is not a valid site it stops there with the message, instead of dropping it.
 
 Two small edits to `index.html`, marked `[feature U]`: a hook `AW.hooks.ready` (runs once when
-the sandbox list is first known, so the start page can be chosen without a flash of another
+the sandbox list is first known: a page loaded again at a sandbox that is gone moves to this
 page), and the toast after "Always allow" on a guard question no longer says "for this sandbox".
 
 ### What other parts need to know

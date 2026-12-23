@@ -86,6 +86,7 @@ const tabTo = async (label, max = 80) => { for (let i = 0; i < max; i++) { await
 
 await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 async function open(scenario, { width = 1280, dark = false, query = '', hash = '' } = {}) {
+  await js('try { sessionStorage.clear(); } catch { /* no page yet */ }'); // where the page before was, is no matter for this one
   await fetch(`${BASE}/mock/use?s=${scenario}${query}`);
   await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
@@ -166,11 +167,22 @@ for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
 
 // --- start page --------------------------------------------------------------------------
 await open('fine', { query: '&sandboxes=1' });
-check(await js('AW.S.view') === 'sandbox', 'with a sandbox the dashboard starts on the sandbox');
+check(await js('AW.S.view') === 'protection', 'the dashboard starts on Protection, also with a sandbox');
 await open('fine', { query: '&sandboxes=1', hash: '#protection' });
 check(await js('AW.S.view') === 'protection' && await js('location.hash') === '', 'the link …#protection opens the Protection page');
 await open('fine');
 check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
+// A page that is loaded again stays where it was: at a sandbox's tab, at another page, but not at a sandbox that is gone.
+const reload = async query => { await fetch(`${BASE}/mock/use?s=fine${query}`); await send('Page.reload'); await sleep(200); await until('window.AW && AW.S.sbLoaded && AW.VIEWS.record && document.readyState === "complete"', 'the page to load again'); };
+await open('fine', { query: '&sandboxes=1' });
+await js('AW.selectSandbox(AW.S.sandboxes[0].id); AW.goTab("network")');
+await reload('&sandboxes=1');
+check(await js('AW.S.view === "sandbox" && AW.S.tab === "network" && AW.selected().id === AW.S.sandboxes[0].id'), 'loaded again, a sandbox shows the same tab');
+await reload('');
+check(await js('AW.S.view') === 'protection', 'loaded again without that sandbox, the dashboard is on Protection');
+await js('AW.goPage("record")');
+await reload('');
+check(await js('AW.S.view') === 'record', 'loaded again, another page stays');
 check((await js('document.querySelector("#navMain").innerText')).includes('Protection') && !(await js('document.querySelector("#navViews").innerText')).includes('Protection'), 'Protection is in the sidebar, above the sandboxes');
 
 // --- the parts of other engineers, as stand-ins ---------------------------------------------

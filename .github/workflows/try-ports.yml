@@ -1,4 +1,4 @@
-# Temporary: a program that knows only HTTP_PROXY, in a sandbox on a Mac.
+# Temporary: a program that knows only HTTP_PROXY, in a sandbox on a Mac; and short programs in the record on Linux.
 name: Try ports
 on:
   push:
@@ -45,7 +45,7 @@ jobs:
       - run: node tests/all.mjs target/debug --only gateway,testlab,command-line-agent --lanes 2 --out "$RUNNER_TEMP/logs"
       - if: always()
         run: cat "$RUNNER_TEMP"/logs/*.log
-  exitcode:
+  starts:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -53,8 +53,6 @@ jobs:
       AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: polish-all
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
@@ -71,16 +69,39 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
-      - name: the cases with a program that ignores the hangup, if they are not there yet
+      - name: all tests of the sandbox
+        run: cargo test --locked -p warden-platform --test linux_sandbox -- --nocapture
+      - name: add the measure, 3,000 programs that live for 0.3 seconds each
         run: |
-          f=crates/warden-platform/tests/linux_sandbox.rs
-          git log --oneline -1
-          grep -q "trap '' HUP" $f || sed -i "s/^    for (n, script, code) in .*/    for (n, script, code) in [(1, \"sleep 0.5; exit 3\", Some(3)), (2, \"sleep 0.5; sleep 3 \& exit 3\", Some(3)), (3, \"trap '' HUP; sleep 0.5; sleep 0.3 \& exit 3\", Some(3)), (4, \"trap '' HUP; sleep 0.5; sleep 3 \& exit 3\", None)] {/" $f
-          grep -n "for (n, script, code)" -A6 $f
-      - name: ten times
-        run: for i in 1 2 3 4 5 6 7 8 9 10; do cargo test --locked -p warden-platform --test linux_sandbox -- --nocapture || exit 1; done
-      - name: and without the repair it must fail
+          cat >> crates/warden-platform/tests/linux_sandbox.rs <<'RS'
+
+          #[test]
+          #[ignore]
+          fn measure_short_programs() {
+              let mut missing = 0;
+              for round in 1..=10 {
+                  let script = format!("i=0; while [ $i -lt 300 ]; do sleep 0.3{round}$i & i=$((i+1)); [ $((i % 10)) -ne 0 ] || sleep 0.11; done; wait");
+                  let ev = recorded(&format!("many{round}"), &script).unwrap();
+                  let seen: std::collections::HashSet<String> = ev.iter().filter(|d| d.action == "process.start").filter_map(|d| d.process.as_ref()?.cmdline.clone()).collect();
+                  missing += (0..300).filter(|i| !seen.contains(&format!("sleep 0.3{round}{i}"))).count();
+              }
+              println!("MEASURE: {missing} of 3000 programs are not in the record");
+          }
+          RS
+      - name: with the repair
         run: |
-          sed -i 's/const EXIT_CODE_WAIT: Duration = Duration::from_secs(1)/const EXIT_CODE_WAIT: Duration = Duration::ZERO/' crates/warden-platform/src/linux/agent.rs
-          grep -n "const EXIT_CODE_WAIT" crates/warden-platform/src/linux/agent.rs
-          if cargo test --locked -p warden-platform --test linux_sandbox the_end_of; then echo "it does not notice"; exit 1; fi
+          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
+          for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & echo $! >> busy; done
+          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
+          kill $(cat busy); rm busy
+          for i in $(seq 1 15); do cargo test --locked -p warden-platform --test linux_sandbox a_program_that || exit 1; done
+      - name: and without it
+        if: success() || failure()
+        run: |
+          sed -i 's/Some(known) if args == (0, 0) || args == known.args => continue/Some(_) => continue/' crates/warden-platform/src/linux/agent.rs
+          grep -n "Some(_) => continue" crates/warden-platform/src/linux/agent.rs
+          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
+          for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & echo $! >> busy; done
+          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
+          kill $(cat busy); rm busy
+          if cargo test --locked -p warden-platform --test linux_sandbox a_program_that; then echo "it does not notice"; exit 1; fi
