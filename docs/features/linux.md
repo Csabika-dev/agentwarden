@@ -22,7 +22,7 @@ The rules, the pages and the [limits](guard.md#honest-limits) are the same as on
 | `setup.sh --uninstall` gives a protected Claude Code its settings back byte for byte, also while AgentWarden is stopped | `tests/setup-unix-real.sh` |
 | The command in a tool's settings starts the check through sh, bash, zsh, dash and fish, from folders with spaces, quotes, `$` or `ü` in their names | `integrations/hooktest/unix.rs` |
 | Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
-| One check takes about 10 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 9.4 ms, the median of 200 |
+| One check takes about 10 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 8.3 ms, the median of 200 |
 
 **No other AI tool was run on Linux.** Codex, Copilot CLI and Gemini CLI were tried with the real programs on Windows
 only, and the page says so for each tool. What is written into their settings on Linux follows their source code and
