@@ -1030,6 +1030,8 @@ try {
           check(!p.bars && !p.cells, `${tag}: every bar has a name, every cell of a table a role (${p.bars}, ${p.cells})`);
           if (['activity', 'timeline', 'audit'].includes(t)) check(!p.text.includes(`"${notName}"`) && (state === 'running' || p.text.includes(`"${name}"`)), `${tag}: shows this sandbox and no other`);
           if (t === 'audit') check(p.links.length === 2 && p.links.every(x => x.includes('sandbox=' + id)) && ['Check now', 'Save a readable report', 'Export the record'].every(x => p.buttons.includes(x)), `${tag}: the buttons of the Activity page, for this sandbox (${p.links.join(' ')})`);
+          // This service runs without the part that raises alerts: a page must not promise any.
+          if (state === 'running' && ['overview', 'alerts'].includes(t)) check(p.text.includes('The alert watcher is not running') && !/alerts you to risky behaviour|Alerts appear here at once/.test(p.text), `${tag}: says that nobody watches for risky behaviour`);
           if (t === 'processes' && state === 'stopped') check(/Running now\s+0\b/.test(p.text) && !/^Running$/m.test(p.text), `${tag}: no program is running any more`);
           await shot(`sandbox-${state}-${t}-${w}`);
         }

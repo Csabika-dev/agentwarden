@@ -509,6 +509,7 @@ td.wrap { overflow-wrap: anywhere; }
 .sb-more { position: relative; flex: none; }
 .tabbar { display: flex; margin-top: 2px; }
 .tabbar .tabs { flex: 0 1 auto; min-width: 0; margin: 0; }
+@media (hover: none) { .tabbar .tabs { scrollbar-width: none; } } /* swiped; the bar would cover the line under the open tab */
 .sb-menu { position: absolute; z-index: 40; right: 0; top: calc(100% + 4px); min-width: 220px; max-width: calc(100vw - 24px); padding: 6px; background: var(--panel); border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); display: flex; flex-direction: column; }
 .sb-menu[hidden] { display: none; }
 .sb-menu > .btn, .sb-menu > .tab { justify-content: flex-start; width: 100%; border: 0; border-radius: var(--radius-sm); background: none; padding: 8px 10px; color: var(--text); }
@@ -1944,7 +1945,7 @@ VIEWS.overview = {
       askedNow(pend)));
     const alerts = S.alerts.filter(x => x.sandbox_id === sb.id).slice(0, 3);
     slot(el, 'alerts', card('Latest alerts', 'alert', h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-alerts', onclick: () => goTab('alerts') }, 'Show all alerts'),
-      alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, 'The alert watcher has not raised any alerts for this sandbox.')));
+      alerts.length ? alerts.map(alertCard) : h('p', { class: 'muted' }, watcherOff() ? 'There are none. The alert watcher is not running.' : 'The alert watcher has not raised any alerts for this sandbox.')));
     const snaps = sb.snapshots || [];
     slot(el, 'snaps', card('Snapshots', 'camera', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-snap', onclick: () => snapshot(sb) }, icon('camera'), 'Take snapshot'),
       snaps.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Taken'), h('th', { class: 'num' }, 'Files'), h('th', { class: 'num' }, 'Size'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
@@ -1968,6 +1969,9 @@ VIEWS.overview = {
     for (const at of Object.keys(own)) slot(el, at, ...own[at]);
   }
 };
+// The service starts the alert watcher once, at its own start: without it nobody raises an alert or pauses an agent.
+const watcherOff = () => !!(S.status && S.status.analyzer && S.status.analyzer.online === false);
+const WATCHER_OFF = 'The alert watcher is not running: nobody alerts you or pauses a risky agent. The sandbox still holds, and everything is still recorded.';
 // ---- The first card of a sandbox: what is going on, and what to do about it
 const NO_KEY = 'no provider API key configured';
 // The built-in agent and Claude Code use the AI through AgentWarden, with the key from Settings.
@@ -2007,10 +2011,11 @@ function nowCard(sb) {
     return say('hold', 'pause', p && p.source === 'user' ? 'You paused this agent' : 'This agent is paused', 'Nothing runs until you let it continue.', on, stop);
   }
   if (isActive(sb)) {
-    const cut = (sb.network || {}).connected === false ? 'Its network is cut: it reaches no website.' : '';
+    const cut = (sb.network || {}).connected === false ? 'Its network is cut: it reaches no website.' : '', off = watcherOff() ? WATCHER_OFF : '';
     const ask = S.approvals.filter(a => a.sandbox_id === sb.id);
-    if (ask.length) return say('hold', 'approval', 'The agent is waiting for your answer', [ask.length === 1 ? 'The question is at the top of the page.' : `${ask.length} questions are at the top of the page.`, cut]);
-    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]), cut], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
+    if (ask.length) return say('hold', 'approval', 'The agent is waiting for your answer', [ask.length === 1 ? 'The question is at the top of the page.' : `${ask.length} questions are at the top of the page.`, cut, off]);
+    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]), cut, off], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
+    if (off) return say('hold', 'alert', 'Running, but nobody watches for risky behaviour', [off, cut], go('alerts', '', 'What to do'));
     return say('ok', 'check', 'Running. Nothing risky so far.', ['AgentWarden records what the agent does and alerts you to risky behaviour.', cut]);
   }
   // The run is over: the incident report counts what the agent tried, so page and report agree.
@@ -2602,7 +2607,7 @@ VIEWS.alerts = {
     el.append(tabHead('Security alerts', 'What the alert watcher noticed in this sandbox. "Show evidence" opens the exact entries of the activity record.',
       h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Show'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } },
         h('option', { value: '' }, 'All alerts'), ['medium', 'high'].map(s => h('option', { value: s }, capital(s) + ' and higher')), h('option', { value: 'critical' }, 'Only critical')))),
-      slotDiv('list'),
+      slotDiv('off'), slotDiv('list'),
       h('div', { class: 'grid-2 section', 'data-watcher': '' }, slotDiv('health'), analyzerConfigCard()));
   },
   update(el, sb) {
@@ -2614,16 +2619,16 @@ VIEWS.alerts = {
       an.ai_available ? [h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour))] : null,
       an.last_error ? [h('dt', {}, 'Last error'), h('dd', {}, h('span', { class: 'verify-bad' }, an.last_error))] : null)
       : h('p', { class: 'muted' }, 'Waiting for status…'),
-      an && !an.online ? h('div', { class: 'callout warn section' }, 'The alert watcher is not running, so no new alerts will be raised. Sandboxes still hold and everything is still recorded. Start warden-analyzer to get alerts again.') : null,
       an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to let AI explain alerts. The fixed rules work without one.') : null));
+    slot(el, 'off', watcherOff() ? h('div', { class: 'callout warn' }, WATCHER_OFF + ' To start it again, restart AgentWarden. That stops running agents.') : null);
     const f = el._flt, mine = S.alerts.filter(a => a.sandbox_id === sb.id);
     const list = mine.filter(a => !f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]);
-    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));
+    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : watcherOff() ? 'Nobody is looking at the moment.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));
   }
 };
 // The recommendation in words. "alert" and "none" ask for nothing beyond the explanation.
 function alertAdvice(r) {
-  const words = { none: '', alert: '', require_approval: 'ask for your approval before similar actions.', suspend: 'pause this sandbox.', terminate: 'terminate this agent.' };
+  const words = { none: '', alert: '', require_approval: 'let AgentWarden ask you before similar actions.', suspend: 'pause the agent.', terminate: 'stop the agent.' };
   return r ? (Object.prototype.hasOwnProperty.call(words, r) ? words[r] : String(r)) : '';
 }
 // What an alert says, in parts. One without them (an older record, another program) has it all in
