@@ -1,9 +1,11 @@
 name: Try the Mac again
 
 # GitHub often has no free Mac and gives the job up after 15 minutes, before its first step ("The
-# job was not acquired by Runner of type hosted"). That says nothing about our code, so such a run
-# is started again. A run in which a step did start is left alone: a failed test stays a failed
-# test. A run that was cancelled (a newer push to the same pull request) is left alone too.
+# job was not acquired by Runner of type hosted"). That says nothing about our code, so such a job
+# is started again. A run is left alone when
+# - a job that had a Mac did not succeed: a failed test stays a failed test;
+# - it was cancelled, or its branch has a newer commit: Macs are scarce, and the old run would stop
+#   the newer one.
 on:
   workflow_run:
     workflows: ["CI on macOS", "End to end on macOS"]
@@ -11,6 +13,7 @@ on:
 
 permissions:
   actions: write
+  contents: read
 
 jobs:
   again:
@@ -21,11 +24,19 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.event.workflow_run.id }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          # Of a fork as well, whose branch can have any name: values here, never a part of a command.
+          FROM: ${{ github.event.workflow_run.head_repository.full_name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=latest" --jq '[.jobs[].steps | length] | add // 0')
-          if [ "$started" = 0 ]; then
-            echo "No Mac was free. Starting the run again."
-            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY"
+          newest=$(gh api "repos/$FROM/commits/$BRANCH" --jq .sha || true)
+          # Of the jobs that did not succeed: how many never took a step, and how many did?
+          read -r waiting failed < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=latest" --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .steps | length] | "\(map(select(. == 0)) | length) \(map(select(. > 0)) | length)"')
+          if [ "$newest" != "$COMMIT" ]; then
+            echo "The branch has a newer commit. Nothing to do."
+          elif [ "$failed" = 0 ] && [ "$waiting" != 0 ]; then
+            echo "Jobs for which no Mac was free: $waiting. Starting them again."
+            gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
           else
-            echo "$started steps ran, so this is a real result. Nothing to do."
+            echo "Jobs that ran and did not succeed: $failed. This is a real result, nothing to do."
           fi

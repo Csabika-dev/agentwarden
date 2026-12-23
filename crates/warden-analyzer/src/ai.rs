@@ -13,6 +13,9 @@ use warden_core::event::{Event, Severity};
 const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// The provider says with this stop reason that the answer does not have the form that was
+/// asked for (models after Claude 5.5). The request was fine, so it is sent once more.
+const WRONG_FORM: &str = "schema_enforcement_failed";
 const MAX_TOKENS: u32 = 4000;
 const MAX_RETRIES: u32 = 2;
 /// Command lines of ordinary context events are shown up to this many chars
@@ -193,6 +196,9 @@ pub fn parse_response(v: &Value) -> Result<Verdict, AiError> {
             .and_then(|c| c.as_str())
             .unwrap_or("unspecified");
         return Err(AiError::new(AiErrorKind::Refusal, format!("model declined to analyze (refusal, category {cat})")));
+    }
+    if stop == WRONG_FORM {
+        return Err(AiError::new(AiErrorKind::Malformed, "the answer did not have the expected form"));
     }
     let text = v
         .get("content")
@@ -468,6 +474,7 @@ impl Ai {
         let mut retries = 0u32;
         let mut dropped_fallbacks = false;
         let mut force_no_fallbacks = false;
+        let mut asked_again = false;
         loop {
             let (key, fb_ok) = self.reserve(cfg).map_err(|m| AiError::new(Unavailable, m))?;
             let with_fallbacks = fb_ok && !force_no_fallbacks;
@@ -501,6 +508,10 @@ impl Ai {
             let text = resp.text().await.map_err(|e| AiError::new(Transient, format!("error reading API response: {}", e.without_url())))?;
             if status.is_success() {
                 let v: Value = serde_json::from_str(&text).map_err(|e| AiError::new(Transient, format!("API returned invalid JSON: {e}")))?;
+                if !asked_again && v.get("stop_reason").and_then(Value::as_str) == Some(WRONG_FORM) {
+                    asked_again = true;
+                    continue;
+                }
                 return parse_response(&v);
             }
             let code = status.as_u16();
@@ -603,14 +614,18 @@ mod tests {
         let e = parse_response(&bad).unwrap_err();
         assert!(e.msg.contains("max_tokens"));
         assert_eq!(e.kind, AiErrorKind::Malformed);
+        // a complete answer that the provider itself calls wrong is not used
+        let wrong_form = json!({"content": [{"type": "text", "text": "{\"risk\":\"none\",\"title\":\"\",\"explanation\":\"\",\"recommended_action\":\"none\",\"evidence_seq\":[],\"confidence\":1}"}], "stop_reason": "schema_enforcement_failed"});
+        let e = parse_response(&wrong_form).unwrap_err();
+        assert_eq!((e.kind, e.msg.contains("expected form")), (AiErrorKind::Malformed, true));
         let wrong_enum = json!({"content": [{"type": "text", "text": "{\"risk\":\"severe\",\"title\":\"\",\"explanation\":\"\",\"recommended_action\":\"none\",\"evidence_seq\":[],\"confidence\":1}"}], "stop_reason": "end_turn"});
         assert!(parse_response(&wrong_enum).is_err());
     }
 
     #[test]
     fn request_body_shape() {
-        let b = build_request_body("claude-opus-5-5", "hello", true);
-        assert_eq!(b["model"], "claude-opus-5-5");
+        let b = build_request_body(crate::client::DEFAULT_MODEL, "hello", true);
+        assert_eq!(b["model"], crate::client::DEFAULT_MODEL);
         assert_eq!(b["max_tokens"], 4000);
         assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["output_config"]["effort"], "low");
@@ -621,7 +636,7 @@ mod tests {
         for forbidden in ["thinking", "temperature", "top_p", "top_k"] {
             assert!(b.get(forbidden).is_none());
         }
-        let b = build_request_body("claude-opus-5-5", "hello", false);
+        let b = build_request_body(crate::client::DEFAULT_MODEL, "hello", false);
         assert!(b.get("fallbacks").is_none());
         let req: Vec<String> = serde_json::from_value(output_schema()["required"].clone()).unwrap();
         assert_eq!(req.len(), 6);

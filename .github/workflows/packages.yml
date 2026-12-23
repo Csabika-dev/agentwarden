@@ -157,10 +157,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # A newer Linux than the one it was built on. Here sandboxes need the one-time fix that setup
-  # prints, and the check runs exactly that command.
+  # prints, and the check runs exactly that command. It does not depend on whether a Mac was free;
+  # the last job needs all of them.
   newer:
     name: linux-${{ matrix.cpu }} on Ubuntu 24.04
     needs: [what, package]
+    if: ${{ !cancelled() && needs.what.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +187,7 @@ jobs:
 
   publish:
     name: Add them to the release
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ success() && github.event_name == 'workflow_dispatch' }}
     needs: [what, package, newer]
     runs-on: ubuntu-24.04
     permissions:

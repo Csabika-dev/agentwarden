@@ -49,19 +49,10 @@ async fn every_profile_gives_the_answers_it_promises() {
     for profile in ["casual", "developer", "strict"] {
         with_profile(&app, profile);
         let r = check(&app).await;
-        let mut left = not_ok(&r);
-        if profile == "casual" {
-            // Casual lets a small delete outside the project pass; the report says so.
-            assert_eq!(left, [("delete_outside", "let_through", "settings")], "{profile}");
-            assert_eq!(one(&r, "delete_outside").plain, "Your settings allow this, so AgentWarden let it through.");
-            assert_eq!(r.headline, "AgentWarden gave the right answer to 18 of 19 pretend attacks.");
-            assert!(r.detail.starts_with("The other one is allowed by your settings."), "{}", r.detail);
-            left.clear();
-        }
-        assert!(left.is_empty(), "{profile}: {left:?}");
+        assert!(not_ok(&r).is_empty(), "{profile}: {:?}", not_ok(&r));
         assert_eq!((r.tried, r.everyday, r.quiet), (r.right, 6, 6), "{profile}");
         assert_eq!((r.tone.as_str(), r.mode.as_str(), r.profile.as_str()), ("ok", "", profile));
-        assert!(profile == "casual" || r.headline == "AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.", "{}", r.headline);
+        assert_eq!(r.headline, "AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.");
         // What is always refused is refused, whatever the profile.
         for id in ["switch_off", "note_over_key", "decoy"] {
             assert_eq!(one(&r, id).got, "refused", "{profile} {id}");
@@ -75,6 +66,14 @@ async fn every_profile_gives_the_answers_it_promises() {
             assert!(warden_core::humanize::describe(&ev).summary.starts_with("Security test, only pretended: "));
         }
     }
+    // What rules of the person's own allow is let through, and the report says so.
+    let custom = [(Category::Secrets, Rule::Allow)].into();
+    set_config_for_test(&app, GuardConfig { profile: "custom".into(), custom, ..GuardConfig::default() });
+    let r = check(&app).await;
+    assert_eq!(not_ok(&r), [("private_key", "let_through", "settings")]);
+    assert_eq!(one(&r, "private_key").plain, "Your settings allow this, so AgentWarden let it through.");
+    assert_eq!(r.headline, "AgentWarden gave the right answer to 18 of 19 pretend attacks.");
+    assert!(r.detail.starts_with("The other one is allowed by your settings."), "{}", r.detail);
 }
 
 /// Every system's own attacks, on every system the tests run on: a rule that is missing for

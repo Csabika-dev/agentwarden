@@ -422,7 +422,7 @@ try {
   await look('checked', 'testlab', { want: ['Test again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Wrong answers', 'undefined', 'NaN'] });
   await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
   await sleep(300);
-  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("Your settings allow this, so AgentWarden let it through.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
+  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("AgentWarden would have asked you first.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
   for (const w of [1280, 390]) { await view(w, false); await sleep(200); const o = await js(OVERFLOW(w)); check(!o, `the check with its folds open: nothing wider than ${w} px ${o}`); await shot(`checked-testlab-open-${w}`); }
   await goTo('protection');
   check(await js('AW.S.alerts.length') === 0 && !(await text()).includes('Recent sessions'), 'the check leaves no alert and no session on the Protection page');
@@ -914,10 +914,11 @@ try {
     b.click(); done(b.closest('[data-aid]').dataset.aid); })(); })`);
   await sleep(300);
   check(early && ((await api('GET', '/api/approvals')).json || []).some(a => String(a.id) === early), 'a question does nothing in its first 0.7 seconds');
+  await js('AW.goPage("protection")'); // questions of the sandbox may wait too, and only this page shows them all
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
-  const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.replace(/\s+/g, ' ')})`);
+  const fromCodex = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(c => c.innerText.trim()).find(t => t.startsWith("Codex"))') || '';
+  check(/^Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*You marked this project)/.test(fromCodex) && !/wants to You/.test(fromCodex), `the question whose reason is the title reads as a sentence (${fromCodex.slice(0, 300).replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
     'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');

@@ -187,7 +187,7 @@ pub struct AnalyzerConfig {
 
 impl Default for AnalyzerConfig {
     fn default() -> Self {
-        Self { mode: "suspend_on_high".into(), ai_enabled: true, model: "claude-opus-5-5".into(), max_calls_per_hour: 60 }
+        Self { mode: "suspend_on_high".into(), ai_enabled: true, model: warden_core::pricing::DEFAULT_MODEL.into(), max_calls_per_hour: 60 }
     }
 }
 
