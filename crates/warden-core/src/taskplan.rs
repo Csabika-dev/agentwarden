@@ -72,6 +72,10 @@ const LINE: &[(&str, &str, &str)] = &[
 /// The key a plan's question uses for edits in the project, which have no category.
 pub const EDITS: &str = "changes_files";
 
+/// What a question says of a step the person's request does not name. One that says it does not
+/// say it again in other words (`guard::words`).
+pub const NOT_ASKED_FOR: &str = "not part of what you asked for";
+
 /// Categories that are never part of any plan. The fixed rules alone decide about them.
 pub const NEVER: [Category; 6] = [Category::Secrets, Category::System, Category::RunDownload, Category::Disguised, Category::SelfProtect, Category::Unexpected];
 
@@ -158,6 +162,15 @@ impl TaskPlan {
     /// task the lists do not know.
     pub fn kind_note(&self) -> String {
         KINDS.iter().find(|k| k.0 == self.kind).map_or_else(String::new, |k| format!(" ({})", k.2))
+    }
+
+    /// "Installing packages is not part of what you asked for in this task (publishing a
+    /// project)." `steps`: what lies outside the plan, in the words of [`NEEDS`].
+    pub fn not_asked_for(&self, steps: &[&str]) -> String {
+        let all = steps.join(" and ");
+        let mut rest = all.chars();
+        let first: String = rest.next().into_iter().flat_map(char::to_uppercase).collect();
+        format!("{first}{} {} {NOT_ASKED_FOR} in this task{}.", rest.as_str(), if steps.len() == 1 { "is" } else { "are" }, self.kind_note())
     }
 
     /// Whether the local AI proposed a category that is not in the plan.
@@ -917,6 +930,14 @@ mod tests {
         assert_eq!(plan("What is this?  Explain it to me").line(true), "For this task: read files in this project. Refused: edits, installing, deleting, uploading, new websites, other folders, connected services.");
         let all = TaskPlan { needs: NEEDS.iter().map(|n| n.0.to_string()).collect(), ..Default::default() };
         assert!(!all.line(false).contains("Asked first"));
+    }
+
+    #[test]
+    fn what_was_not_asked_for_is_one_sentence() {
+        let p = plan("Publish it to npm");
+        assert_eq!(p.not_asked_for(&["installing packages"]), "Installing packages is not part of what you asked for in this task (publishing a project).");
+        let other = plan("Please take care of the thing we talked about yesterday afternoon");
+        assert_eq!(other.not_asked_for(&["deleting files", "installing packages"]), "Deleting files and installing packages are not part of what you asked for in this task.");
     }
 
     #[test]
