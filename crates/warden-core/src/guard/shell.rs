@@ -3941,7 +3941,7 @@ impl Look<'_> {
         // What is new here has a name; without one, the project's own list is installed.
         let small = installs_what(p, args);
         let small = small.as_str();
-        let run = |tool: &str| format!("run {tool} with {p} (downloaded first if this project does not have it)");
+        let run = |tool: &str| format!("run {} with {p} (downloaded first if this project does not have it)", super::hide_secrets(tool));
         let runs = run(l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
         // Tools the project already has: these never download one.
         if matches!((p, s.as_str()), ("pnpm" | "yarn", "exec")) || (p == "npx" && has(l, &["--no-install", "--no"])) {
