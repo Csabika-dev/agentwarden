@@ -116,7 +116,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         return Some(match e.action.as_str() {
             // A question of one of AgentWarden's parts is a sentence of its own ("This would delete …").
             "approval.requested" if title.starts_with(char::is_uppercase) => format!("An AI tool waits for you to allow or block a step: {title}."),
-            "approval.requested" => format!("An AI tool wants to {title}. Waiting for you to allow or block it."),
+            "approval.requested" => format!("An AI tool wants to {title}. AgentWarden asked you whether to allow it."),
             _ if e.source == "user" && flag(e, "allow") => "You allowed what the AI tool asked for.".to_string(),
             _ if e.source == "user" => "You blocked what the AI tool asked for.".to_string(),
             _ => match ds(e, "reason").as_deref() {
@@ -470,7 +470,7 @@ mod tests {
 
         // Guard mode's own questions in AgentWarden.
         let ask = ev("approval.requested", "daemon", json!({ "kind": "guard", "title": "delete your Documents folder" }));
-        assert_eq!(sentence(&ask).unwrap(), "An AI tool wants to delete your Documents folder. Waiting for you to allow or block it.");
+        assert_eq!(sentence(&ask).unwrap(), "An AI tool wants to delete your Documents folder. AgentWarden asked you whether to allow it.");
         assert_eq!(tone(&ask), Some("warning"));
         assert_eq!(tone(&ev("approval.decided", "user", json!({ "kind": "guard", "allow": true }))), Some("ok"));
         assert!(sentence(&ev("approval.decided", "daemon", json!({ "kind": "guard", "allow": false, "reason": "no answer within 110 s" }))).unwrap()== "Nobody answered in time, so what the AI tool asked for was blocked.");

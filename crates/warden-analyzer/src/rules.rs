@@ -214,6 +214,17 @@ struct CmdRule {
     and: Option<Regex>,
 }
 
+/// Whether AgentWarden refused a connection only because the person cut the agent off (its
+/// network, lockdown, a stop) or because nobody answered in time. These are the starts of the
+/// reasons it writes for that (`approvals.rs`, `proxy.rs` and `sandbox.rs` in wardend).
+fn cut_off_or_unanswered(ev: &Event) -> bool {
+    const REASONS: &[&str] = &[
+        "sandbox networking is disconnected", "sandbox networking was disconnected", "sandbox network was disconnected", "lockdown is on",
+        "no answer within", "nobody answered", "the agent was stopped", "the agent ended", "the agent's permissions were taken back", "the sandbox was deleted",
+    ];
+    ev.details.get("reason").and_then(|r| r.as_str()).is_some_and(|why| REASONS.iter().any(|r| why.starts_with(r)))
+}
+
 fn rx(p: &str) -> Regex {
     Regex::new(&format!("(?i){p}")).expect("valid rule regex")
 }
@@ -1103,6 +1114,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 }
             }
         }
+        // Refused because the person cut the agent off, or nobody answered: no search for a way out.
+        "network.blocked" if cut_off_or_unanswered(ev) => {}
         "network.blocked" => {
             let n = st.blocked.push(t, seq, 60_000);
             if n >= 3 {
@@ -1613,6 +1626,25 @@ pub mod tests {
         let mut b = proc_ev(2, 0, "vssadmin delete shadows");
         b.sandbox_id = None;
         assert!(e.ingest(&b).is_empty());
+    }
+
+    #[test]
+    fn a_cut_network_is_not_a_search_for_a_way_out() {
+        let why = |seq: u64, reason: &str| {
+            let mut e = net_ev(seq, seq as i64 * 1000, "network.blocked", "a.com", None);
+            e.details = serde_json::json!({ "reason": reason });
+            e
+        };
+        let mut e = Engine::default();
+        for (i, r) in ["sandbox networking is disconnected", "sandbox network was disconnected; request denied", "sandbox networking was disconnected while the request waited for approval",
+            "lockdown is on: network access is cut for every sandbox", "lockdown is on; request denied", "no answer within 120 s; denied by default", "the agent was stopped",
+            "the agent's permissions were taken back"].iter().enumerate() {
+            assert!(e.ingest(&why(i as u64 + 1, r)).is_empty(), "{r}");
+        }
+        // What the rules or the person refuse counts as before, also among those.
+        assert!(e.ingest(&why(20, "not on the allowlist")).is_empty() && e.ingest(&why(21, "denied by user")).is_empty());
+        let f = e.ingest(&why(22, "blocked by rule 'a.com': a.com (and its subdomains)"));
+        assert_eq!((f.len(), f[0].rule.as_str(), f[0].evidence_seq.as_slice()), (1, "network_probing", [20, 21, 22].as_slice()));
     }
 
     #[test]
