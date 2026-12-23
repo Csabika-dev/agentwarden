@@ -919,6 +919,11 @@ fn saved(sh: &Shared, app: &AppRef) -> Result<(), (StatusCode, Json<Value>)> {
     Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "This is in effect now, but AgentWarden could not write it to its disk, so it would be lost when AgentWarden restarts. It keeps trying. Check that the disk is not full."))
 }
 
+/// A [`mem::path_key`] with the separators this system writes. (Small letters are all a key keeps.)
+fn shown_folder(key: &str) -> String {
+    if cfg!(windows) { key.to_string() } else { key.replace('\\', "/") }
+}
+
 fn entry_json(e: &Entry) -> Value {
     let mut tools: Vec<&str> = e.evidence.iter().filter(|x| !x.tool.is_empty()).map(|x| mem::tool_name(&x.tool)).collect();
     tools.dedup();
@@ -928,7 +933,7 @@ fn entry_json(e: &Entry) -> Value {
     json!({
         "id": e.id, "kind": e.kind, "label": e.label(), "state": e.state, "origin": e.origin, "effect": e.effect(true), "warn_only": e.warn_only, "reopened": e.reopened,
         "first_seen": e.first_seen, "last_seen": e.last_seen, "expires": e.expires, "count": e.count, "cleared": e.cleared, "tainted": e.tainted, "sessions": e.sessions.len(), "portable": e.portable(),
-        "paths": e.paths, "files": e.evidence.iter().filter_map(|x| x.file.as_ref()).map(|f| mem::display_name(&f.rel)).collect::<Vec<_>>(), "tools": tools, "kinds": kinds,
+        "paths": e.paths.iter().map(|p| shown_folder(p)).collect::<Vec<_>>(), "files": e.evidence.iter().filter_map(|x| x.file.as_ref()).map(|f| mem::display_name(&f.rel)).collect::<Vec<_>>(), "tools": tools, "kinds": kinds,
         "evidence": e.evidence.iter().map(|x| json!({ "ts": x.ts, "tool": x.tool, "who": mem::tool_name(&x.tool), "file": x.file.as_ref().map(|f| mem::display_name(&f.rel)), "source": x.source, "kinds": x.kinds, "seq": x.seq })).collect::<Vec<_>>(),
         "imported": e.imported,
     })

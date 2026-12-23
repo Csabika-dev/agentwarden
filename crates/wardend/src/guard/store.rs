@@ -326,7 +326,7 @@ fn problem_text(kind: &str) -> &'static str {
     match kind {
         "settings" => "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
         "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
-        "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The page AI tools says why, and what helps.",
+        "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The list of AI tools on the Protection page says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
         "failed" => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",

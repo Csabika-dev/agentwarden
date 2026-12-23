@@ -5,12 +5,13 @@
 //! copied (the file of an edit, the targets of an `rm`); a script that changes files
 //! without naming them is not seen.
 //!
-//! Never copied: links, files that count as secrets (also when a link in the path leads
-//! to them), files over 20 MB, anything once a session's copies reach 500 MB, and folders
-//! a command rebuilds (`node_modules`, build output). Of a deleted folder the first 300
-//! files are copied, the nearest first; the list of changes then names the folder as
-//! not fully copied. Copies are kept for the 20 newest sessions, and take at most 2 GB
-//! together: the oldest session's go first, never those of a session that is still running.
+//! Never copied: links (where something is written through one, the file it leads to is),
+//! files that count as secrets (also when a link in the path leads to them), files over
+//! 20 MB, anything once a session's copies reach 500 MB, and folders a command rebuilds
+//! (`node_modules`, build output). Of a deleted folder the first 300 files are copied, the
+//! nearest first; the list of changes then names the folder as not fully copied. Copies are
+//! kept for the 20 newest sessions, and take at most 2 GB together: the oldest session's go
+//! first, never those of a session that is still running.
 //!
 //! Putting a file back first keeps the present version (`<n>.now.bin`), so it can be
 //! undone, and refuses when the file changed again after the tool's own change unless
@@ -29,7 +30,8 @@ use warden_core::deletes::Why;
 use crate::fsafe;
 use crate::state::{private_dir, AppRef};
 
-/// A link of any kind (on Windows also a junction): never followed, never copied.
+/// A link of any kind (on Windows also a junction): never copied, and followed only for what is
+/// written through it ([`through`]).
 fn is_link(md: &std::fs::Metadata) -> bool {
     md.file_type().is_symlink()
 }
@@ -263,25 +265,52 @@ pub fn on_local_disk(p: &Path) -> bool {
 
 /// The file a path really leads to: links and the short names Windows keeps for old
 /// programs (`SSH~1`) resolved, as far as the path exists. `assess` compares paths as
-/// text, so another name for a protected file has to be turned into its own first.
+/// text, so another name for a protected file has to be turned into its own first. A link to
+/// a file that is not there yet counts too: what is written through it is made there.
 pub fn real_path(p: &Path) -> PathBuf {
-    if !on_local_disk(p) {
-        return p.to_path_buf();
+    let mut p = p.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        if !on_local_disk(&p) {
+            break;
+        }
+        match resolved(&p) {
+            Ok(real) => return real,
+            Err(Some(behind)) => p = behind,
+            Err(None) => break,
+        }
     }
+    p
+}
+
+/// Links that lead to the next one, before a path is taken as it is (as many as Linux follows).
+const MAX_LINKS: usize = 40;
+
+/// One step of [`real_path`]: the real path, or the one behind a link that leads to nothing.
+fn resolved(p: &Path) -> Result<PathBuf, Option<PathBuf>> {
     let mut rest = vec![];
     let mut at = p;
     loop {
+        let whole = |start: PathBuf| rest.iter().rev().fold(start, |path, name| path.join(name));
         if let Ok(c) = std::fs::canonicalize(at) {
-            return rest.iter().rev().fold(clean(c), |path, name| path.join(name));
+            return Ok(whole(clean(c)));
         }
-        match (at.parent(), at.file_name()) {
-            (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => {
-                rest.push(name);
-                at = dir;
-            }
-            _ => return p.to_path_buf(),
+        let (Some(dir), Some(name)) = (at.parent().filter(|d| !d.as_os_str().is_empty()), at.file_name()) else { return Err(None) };
+        if let Ok(to) = std::fs::read_link(at) {
+            return Err(Some(whole(clean(dir.join(to)))));
         }
+        rest.push(name);
+        at = dir;
     }
+}
+
+/// Where a link leads, for what is written through it; None for a path that is no link. `p`: named
+/// as it is on disk ([`pretty`]).
+fn through(p: &Path) -> Option<PathBuf> {
+    if !on_local_disk(p) || !std::fs::symlink_metadata(p).is_ok_and(|m| is_link(&m)) {
+        return None;
+    }
+    let to = real_path(p);
+    (to != p && on_local_disk(&to)).then_some(to)
 }
 
 /// The path with the names as they are on disk (`assess` compares in lowercase): its folders
@@ -347,8 +376,9 @@ pub(super) fn can_write(dir: &Path) -> bool {
 const SAID_ONE_BY_ONE: usize = 20;
 
 /// The plain files in a folder, the nearest first, without following links and without
-/// the folders a command rebuilds (`skip`). False if there were more than are copied.
-fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) -> bool {
+/// the folders a command rebuilds (`skip`). `before`: how many files the action's list has
+/// already. False if there were more than are copied.
+fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, before: usize, out: &mut Vec<PathBuf>) -> bool {
     let mut folders = std::collections::VecDeque::from([dir.to_path_buf()]);
     while let Some(folder) = folders.pop_front() {
         for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
@@ -360,7 +390,7 @@ fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) -> boo
                 if !skip(&e.path()) {
                     folders.push_back(e.path());
                 }
-            } else if out.len() >= MAX_FOLDER_FILES {
+            } else if before + out.len() >= MAX_FOLDER_FILES {
                 return false;
             } else {
                 out.push(e.path());
@@ -387,7 +417,7 @@ fn coming(c: &Announced, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf
         out.extend(files.map(|e| e.file_name()).filter(|n| later::fits_name(&name, &n.to_string_lossy())).map(|n| folder.join(n)));
     } else if std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
         let mut files = vec![];
-        walk(from, skip, &mut files);
+        walk(from, skip, 0, &mut files);
         out.extend(files.iter().filter_map(|f| f.strip_prefix(from).ok()).map(|f| to.join(f)));
     }
     out.retain(|p| later::by_path(&p.to_string_lossy()).is_some());
@@ -404,13 +434,20 @@ const MAX_CASES: usize = 8;
 /// only so. Where the disk tells capital letters apart, everything there that is called so
 /// without them is meant, and the name as it is; else the path itself.
 fn in_own_case(p: &Path) -> Vec<PathBuf> {
-    let lower = p.to_str().filter(|s| s.to_lowercase() == *s && on_local_disk(p));
-    let Some(text) = lower.filter(|_| fsafe::tells_case_apart(p)) else { return vec![p.to_path_buf()] };
+    let as_written = p.to_str().is_none_or(|s| s.to_lowercase() != *s);
+    if as_written || !on_local_disk(p) || !fsafe::tells_case_apart(p) { vec![p.to_path_buf()] } else { every_case(p) }
+}
+
+/// Every place on disk that `p` can mean where its names in small letters may be only that: a
+/// name with a capital letter in it is known as it is.
+fn every_case(p: &Path) -> Vec<PathBuf> {
+    let text = p.to_string_lossy();
     let mut here = vec![PathBuf::from("/")];
     let parts: Vec<&str> = text.split('/').filter(|n| !n.is_empty()).collect();
     for (i, name) in parts.iter().enumerate() {
+        let small = name.to_lowercase() == *name;
         let next = here.iter().flat_map(|dir| {
-            let mut found = fsafe::in_any_case(dir, name);
+            let mut found = if small { fsafe::in_any_case(dir, name) } else { vec![] };
             let plain = dir.join(name);
             if (found.is_empty() || i == parts.len() - 1) && !found.contains(&plain) {
                 found.push(plain);
@@ -443,7 +480,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let cwd = action.cwd.as_deref();
     // Build output and package folders are remade by a command: no copy.
     let rebuilt = |p: &Path| core::is_junk_path(p, cwd, cfg, ctx);
-    let mut files: Vec<PathBuf> = vec![];
+    let mut files: Vec<(PathBuf, bool)> = vec![]; // whether it is written, not deleted
     let mut partly: Vec<PathBuf> = vec![];
     let mut announced = core::announced_changes(action, cfg, ctx);
     // Should there be too many: the ones that run later are not the ones left out.
@@ -460,32 +497,44 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         if rebuilt(&path) || !on_local_disk(&path) || covered {
             continue;
         }
-        match std::fs::symlink_metadata(&path) {
+        // A link that is deleted is only that; what is written to it goes where it leads.
+        let behind = if c.delete { None } else { through(&path) };
+        if behind.as_deref().is_some_and(&rebuilt) {
+            continue;
+        }
+        match std::fs::symlink_metadata(behind.as_ref().unwrap_or(&path)) {
             Ok(md) if md.is_dir() && !is_link(&md) => {
                 if c.delete {
-                    if !walk(&path, &rebuilt, &mut files) {
+                    let mut inside = vec![];
+                    if !walk(&path, &rebuilt, files.len(), &mut inside) {
                         partly.push(path);
                     }
+                    files.extend(inside.into_iter().map(|p| (p, false)));
                     continue;
                 }
                 // A copy to a folder: the files get their own names in it.
+                let mut written = vec![];
                 for name in c.into.iter().filter(|n| !n.contains(['*', '?'])) {
                     let to = c.named.join(name);
                     if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
-                        files.push(to.clone());
+                        written.push(to.clone());
                     }
-                    files.extend(coming(&c, &to, &rebuilt));
+                    written.extend(coming(&c, &to, &rebuilt));
                 }
                 if c.into.is_empty() || c.way == Way::Whole {
-                    files.extend(coming(&c, &c.named, &rebuilt));
+                    written.extend(coming(&c, &c.named, &rebuilt));
+                }
+                files.extend(written.into_iter().map(|p| (p, true)));
+                if behind.is_some() {
+                    note_link(g, key, path);
                 }
             }
-            _ if c.delete => files.push(path),
+            _ if c.delete => files.push((path, false)),
             _ => {
-                files.extend(coming(&c, &c.named, &rebuilt));
+                files.extend(coming(&c, &c.named, &rebuilt).into_iter().map(|p| (p, true)));
                 // `*.json` is no file of its own.
                 if !path.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?'])) {
-                    files.push(c.named);
+                    files.push((c.named, true));
                 }
             }
         }
@@ -493,8 +542,13 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     if files.is_empty() && partly.is_empty() && planned.is_none_or(|f| f.save.is_empty() && f.lost.is_empty()) {
         return 0;
     }
-    for p in files {
-        copy_one(app, g, key, action, cfg, ctx, &p, true);
+    for (p, written) in files {
+        let own = pretty(&p);
+        let behind = if written { through(&own) } else { None };
+        copy_one(app, g, key, action, cfg, ctx, behind.as_ref().unwrap_or(&p), &p, true);
+        if behind.is_some() {
+            note_link(g, key, own);
+        }
     }
     let unsaved = planned.map_or(0, |f| save_planned(app, g, key, action, cfg, ctx, f));
     // A folder with more files than are copied is on the list itself, as not restorable,
@@ -510,6 +564,14 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     // The record of a copy is all that leads back to it: saved now, not a moment later.
     g.flush();
     unsaved
+}
+
+/// A link that something is written through. A program that saves by giving a new file this
+/// name (`sed -i`, `mv`) replaces the link instead, so it is on the session's list too. (What is
+/// shown of that list is only what did change.)
+fn note_link(g: &Guard, key: &str, link: PathBuf) {
+    let rec = FileRec { ts: warden_core::now_rfc3339(), norm: id_of(&link), path: link, existed: true, why_not: Some(why_text("link").to_string()), ..Default::default() };
+    g.session(key, |s| add(s, rec));
 }
 
 /// Copies are kept for the newest sessions only, and up to a total: the oldest session's go
@@ -591,7 +653,7 @@ fn is_command(action: &Action) -> bool {
 fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, f: &Found) -> u64 {
     let (mut copied, mut bytes, mut unsaved) = (0u64, 0u64, 0u64);
     for (i, p) in f.save.iter().enumerate() {
-        match copy_one(app, g, key, action, cfg, ctx, p, i < SAID_ONE_BY_ONE) {
+        match copy_one(app, g, key, action, cfg, ctx, p, p, i < SAID_ONE_BY_ONE) {
             Some((true, size)) if i >= SAID_ONE_BY_ONE => {
                 copied += 1;
                 bytes += size;
@@ -632,10 +694,11 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
     unsaved
 }
 
-/// Copies one file, unless the session has it already. `say`: record the copy on its own.
-/// Answers whether a copy was made, and the file's size; None when nothing was to be done.
+/// Copies one file, unless the session has it already. `given`: the name the action has for it,
+/// which can be a link's. `say`: record the copy on its own. Answers whether a copy was made, and
+/// the file's size; None when nothing was to be done.
 #[allow(clippy::too_many_arguments)]
-fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
+fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, given: &Path, say: bool) -> Option<(bool, u64)> {
     let path = pretty(p);
     let norm = id_of(&path); // as `key_of`
     let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm && f.restored.is_none()), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
@@ -644,7 +707,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     }
     // One that was put back and is changed again gets a line of its own, with its own copy.
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };
-    rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(p).is_some()).then(|| p.to_path_buf());
+    rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(given).is_some()).then(|| given.to_path_buf());
     let mut skipped = None;
     match std::fs::symlink_metadata(p) {
         Err(_) => {} // about to be created
@@ -715,7 +778,8 @@ pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ct
         in_it: bool,
     }
     let command = is_command(action);
-    let changed: Vec<Changed> = core::announced_changes(action, cfg, ctx).iter().map(|c| {
+    let announced = core::announced_changes(action, cfg, ctx);
+    let mut changed: Vec<Changed> = announced.iter().map(|c| {
         let id = key_of(&c.named);
         // As `in_own_case`: what is gone now cannot be looked up on disk any more.
         let any_case = command && c.named.to_str().is_some_and(|n| n.to_lowercase() == n) && fsafe::tells_case_apart(&c.named);
@@ -726,19 +790,29 @@ pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ct
     if changed.is_empty() {
         return;
     }
-    let hit = |f: &FileRec| changed.iter().any(|c| {
+    // What was written through a link is on the list by its own name.
+    for c in announced.iter().filter(|c| !c.delete) {
+        let named = if command { in_own_case(&c.named) } else { vec![c.named.clone()] };
+        for p in named.iter().flat_map(|n| std::iter::once(n.clone()).chain(c.into.iter().map(|i| n.join(i)))) {
+            if let Some(to) = through(&pretty(&p)) {
+                changed.push(Changed { id: id_of(&to), any_case: false, in_it: c.way != Way::Folder });
+            }
+        }
+    }
+    let is = |f: &FileRec, c: &Changed| {
         let norm: std::borrow::Cow<str> = if c.any_case { f.norm.to_lowercase().into() } else { f.norm.as_str().into() };
         norm == c.id || (c.in_it && norm.starts_with(&format!("{}/", c.id)))
-    });
+    };
     g.session(key, |s| {
         let listed: std::collections::HashSet<String> = s.files.iter().map(|f| f.norm.clone()).collect();
-        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && hit(f)) {
+        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && changed.iter().any(|c| is(f, c))) {
             if !f.existed {
                 // It has the name now that the tool gave it: also where the command only said it
-                // in lower case, which no file had before (those are on the list).
-                let made = command && f.after.is_none() && now_at(&f.path) == Now::Missing;
-                let there = if made { in_own_case(&f.path) } else { vec![] };
-                let there: Vec<PathBuf> = there.iter().map(|p| pretty(p)).filter(|p| now_at(p) != Now::Missing && !listed.contains(&id_of(p))).collect();
+                // in lower case, which no file had before (those are on the list; not where there
+                // were more than are looked for).
+                let made = f.after.is_none() && now_at(&f.path) == Now::Missing && changed.iter().any(|c| c.any_case && is(f, c));
+                let there = if made { every_case(&f.path) } else { vec![] };
+                let there: Vec<PathBuf> = there.iter().filter(|_| there.len() < MAX_CASES).map(|p| pretty(p)).filter(|p| now_at(p) != Now::Missing && !listed.contains(&id_of(p))).collect();
                 f.path = match <[PathBuf; 1]>::try_from(there) {
                     Ok([own]) => own,
                     Err(_) => pretty(&f.path),
