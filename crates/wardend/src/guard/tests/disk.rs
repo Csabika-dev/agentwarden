@@ -281,7 +281,7 @@ async fn names_that_windows_does_not_allow_are_saved_and_put_back() {
     }
     // A command that writes to one: its name could be a pattern, but there is a file called so.
     write(proj.join("new").join("star*.txt"), "from new");
-    for (session, command, name) in [("s4", "echo changed > 'odd/what?.txt'", "what?.txt"), ("s5", "cp 'new/star*.txt' odd/", "star*.txt")] {
+    for (session, command, name) in [("s4", "echo changed > 'odd/what?.txt'", "what?.txt"), ("s5", "cp 'new/star*.txt' odd/", "star*.txt"), ("s6", "cp 'new/star*.txt' odd", "star*.txt")] {
         tool_does(&app, session, &proj, "Bash", json!({ "command": command }), || write(dir.join(name), "changed")).await;
         assert_eq!(listed(&app, session).await, [line(name, "modify")], "{command}");
         assert_eq!(restore(&app, &key_of(&app, session), json!({})).await["restored"], 1, "{command}");
@@ -289,8 +289,8 @@ async fn names_that_windows_does_not_allow_are_saved_and_put_back() {
     }
     // One that a tool makes, too.
     let made = dir.join("new?.txt");
-    tool_does(&app, "s6", &proj, "Write", json!({ "file_path": made, "content": "x" }), || write(made.clone(), "x")).await;
-    assert_eq!(listed(&app, "s6").await, [line("new?.txt", "create")]);
+    tool_does(&app, "s7", &proj, "Write", json!({ "file_path": made, "content": "x" }), || write(made.clone(), "x")).await;
+    assert_eq!(listed(&app, "s7").await, [line("new?.txt", "create")]);
 }
 
 /// Security memory knows a project by the files that hidden instructions were found in.
