@@ -77,7 +77,10 @@ impl Tool for Cursor {
     }
 
     fn limits(&self) -> Vec<&'static str> {
-        let mut out = vec!["After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced)."];
+        let mut out = vec![
+            "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
+            "If AgentWarden is not running, Cursor goes on without the check, and nothing in Cursor tells you.",
+        ];
         if cfg!(windows) {
             out.extend([
                 "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",

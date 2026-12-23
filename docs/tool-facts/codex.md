@@ -359,6 +359,8 @@ BLOCK A PROMPT (UserPromptSubmit): {"decision":"block","reason":"..."} or exit 2
 Shared fields: continue, stopReason, systemMessage. SubagentStart cannot stop the subagent.
 Nothing to say: exit 0, empty stdout.
 
+SEEN with the real program (0.180.0, 2026-12-23, `tests/codex-real-e2e.mjs`): {"systemMessage":"..."} from SessionStart is shown in the terminal, in a line that begins with "Hook". Codex runs this hook with the first request, not when its window opens: so the line comes then, once in a session, and again after /new. `codex exec` does not show it, with or without --json, and still ends with 0. A sub-agent runs SubagentStart instead (source: core/src/hook_runtime.rs).
+
 **fail_behaviour:**
 
 Continues on failure by default. onFailure is accepted for these events in source; the exact blocking effect per event was not checked.

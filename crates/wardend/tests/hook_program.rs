@@ -294,20 +294,51 @@ fn it_finds_the_daemon_when_it_is_started_through_a_link() {
     daemon.join().unwrap();
 }
 
+/// The number of a process that has ended.
+fn ended() -> u32 {
+    let mut c = if cfg!(windows) { Command::new("cmd").args(["/C", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
+    c.wait().unwrap();
+    c.id()
+}
+
 /// The port of a daemon that is gone can belong to any other program by now.
 #[test]
 fn a_daemon_that_is_gone_is_not_asked() {
     let (place, listener) = Place::new("gone");
-    let mut ended = if cfg!(windows) { Command::new("cmd").args(["/C", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
-    ended.wait().unwrap();
-    place.leads_to(ended.id());
-    drop(ended);
+    place.leads_to(ended());
     let out = run(&place.program, "PreToolUse", &message());
     assert_eq!((out.stdout.len(), out.stderr.len(), out.status.code()), (0, 0, Some(0)), "no opinion");
     listener.set_nonblocking(true).unwrap();
     assert!(listener.accept().is_err(), "nobody was asked");
     let kept = place.noted();
     assert!(kept.contains(r#""unchecked":"off""#), "{kept}");
+}
+
+/// As a session starts, the person hears that AgentWarden is off, in the tools that show them a
+/// message then (docs/tool-facts). The others are told nothing, and none is held up.
+#[test]
+fn a_session_that_starts_while_agentwarden_is_off_is_told_so() {
+    let (place, _listener) = Place::new("start");
+    place.leads_to(ended());
+    let start = |tool: &str, event: &str, source: &str| {
+        let mut c = Command::new(&place.program);
+        c.args(["hook", tool, event]).env_remove("WARDEN_GUARD_DATA").env_remove("WARDEN_GUARD_PORT").env_remove("WARDEN_HOME");
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "source": source }).to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!((out.status.code(), out.stderr.len()), (Some(0), 0), "{tool}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for tool in ["claude-code", "codex", "gemini"] {
+        let said: Value = serde_json::from_str(&start(tool, "SessionStart", "startup")).unwrap();
+        assert_eq!(said.as_object().unwrap().len(), 1, "for the person only: {said}");
+        assert!(said["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, so nothing is checked or saved. Start it"), "{tool}: {said}");
+        assert_eq!(start(tool, "SessionStart", "compact"), "", "{tool}: this session has heard it");
+    }
+    for (tool, event) in [("copilot", "sessionStart"), ("cursor", "sessionStart"), ("antigravity", "SessionStart"), ("grok", "SessionStart")] {
+        assert_eq!(start(tool, event, "startup"), "", "{tool}");
+    }
+    assert_eq!(place.noted(), "", "no action went ahead unchecked");
 }
 
 /// After the daemon has ended, its port can belong to anybody, and its process number too: to

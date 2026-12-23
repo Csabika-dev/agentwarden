@@ -182,6 +182,7 @@ impl Tool for ClaudeCode {
             "In a folder you have not marked as trusted in Claude Code, Claude Code runs no checks at all.",
             "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare.",
             "If the check itself fails or takes too long, Claude Code goes on without it (the Strict profile makes it stop instead).",
+            "If AgentWarden is not running, Claude Code goes on without the check, unless you chose to block risky steps then. It tells you so when a session starts.",
             "An installed mod can approve a step that AgentWarden refused.",
             "Sessions that run in Anthropic's cloud, and ordinary chats in the Claude desktop app, are not covered.",
             "If you moved Claude Code's settings folder (CLAUDE_CONFIG_DIR), AgentWarden does not find it.",
