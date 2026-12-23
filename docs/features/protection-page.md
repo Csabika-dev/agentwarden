@@ -87,9 +87,10 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 ## How to use it
 
 Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
-on the newest sandbox. *Protection* is always the first entry in the sidebar, above the
-sandboxes; the pages that go into detail (Connections, AI add-ons, Trust scores, Memory, Local
-AI) are listed under *In detail* at the bottom, above *Settings*. A link that ends in
+on the newest sandbox. *Protection* is always the first entry in the menu, above the
+sandboxes. The pages that go into detail (Activity, Connections, AI add-ons, Keys, Trust scores,
+Memory) are listed below them under *Look closer*, then *Local AI* and *Settings* under *Set up*. On
+a narrow screen the *Menu* button in the row above the page opens the list. A link that ends in
 `#protection` (for example `/auth?t=<token>#protection` from the tray or setup) always opens it;
 the browser keeps the `#protection` through the sign-in redirect.
 
@@ -136,7 +137,7 @@ page), and the toast after "Always allow" on a guard question no longer says "fo
 
 - A part that has something to decide gives `AW.<part>.notice()`: null, a row, or a list of rows
   `{ id, title, text, detail, rank, buttons: [{ id, label, icon, onclick }] }`. The top of `ui-guard.js`
-  says what each field does. A part that still has only `card()` is shown inside the same card.
+  says what each field does.
 - `AW.integrations.section()` is called on every update of the page,
   like the Overview cards: return a new element drawn from your own state, or always the same
   element (it is then left alone). An element whose inputs hold state of their own is replaced
