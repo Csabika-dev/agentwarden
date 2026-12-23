@@ -217,8 +217,10 @@ impl Session {
     /// Without what its files look like now: see [`with_changes`].
     fn summary(&self) -> Value {
         let project = self.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // For `known_about`, which takes it out again.
+        let note = (self.tainted && !self.memory_note.is_empty()).then_some(&self.memory_note);
         json!({
-            "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
+            "memory_note": note, "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
             "started": self.started, "last_seen": self.last_seen, "ended": self.ended.then(|| self.ended_at.as_ref().unwrap_or(&self.last_seen)),
             "checked": self.checked, "asked": self.asked, "blocked": self.blocked, "injections": self.injections, "tainted": self.tainted, "tainted_by": self.tainted_by,
         })
@@ -239,7 +241,14 @@ fn with_changes(v: &mut Value, files: &[FileRec]) {
 /// expects its task to need.
 fn known_about(app: &AppRef, v: &mut Value) {
     let key = v["key"].as_str().unwrap_or_default().to_string();
-    v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": crate::memory::session_hit(app, &key) });
+    let note = v.as_object_mut().and_then(|o| o.remove("memory_note"));
+    let mut hit = json!(crate::memory::session_hit(app, &key));
+    // After a restart memory does not know the session any more, but the session still knows
+    // what it was told. Without an id: "false alarm" is said on the Memory page then.
+    if let (true, Some(Value::String(plain))) = (hit.is_null(), note) {
+        hit = json!({ "id": "", "kind": null, "effect": "taint", "label": "", "plain": plain, "evidence_seq": [], "cleared": false });
+    }
+    v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": hit });
     v["trust"] = json!(crate::trust::brief(app, "session", &key));
     v["expected"] = json!(crate::localai::expectation(&key));
     v["plan"] = crate::taskplan::brief(app, &key);

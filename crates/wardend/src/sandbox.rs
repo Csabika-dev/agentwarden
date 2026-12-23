@@ -96,7 +96,12 @@ fn strip_unc(p: PathBuf) -> PathBuf {
     }
 }
 
-pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
+pub fn create(app: &AppRef, req: CreateReq) -> Result<Arc<Sandbox>> {
+    create_by(app, req, "user")
+}
+
+/// `by`: who the record says made it ("daemon" for the security test's own sandbox).
+pub fn create_by(app: &AppRef, mut req: CreateReq, by: &str) -> Result<Arc<Sandbox>> {
     if let Some(n) = req.network.as_mut() {
         n.normalize_rules().map_err(|e| anyhow!("invalid network rule: {e}"))?;
     }
@@ -155,6 +160,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         gateway_token: format!("aw-sbx-{}{}", warden_core::short_id(), warden_core::short_id()),
         snapshots: vec![],
         usage: Default::default(),
+        ended_alone: false,
         ext: crate::state::SandboxExt {
             tools: req.tools.unwrap_or_default(),
             mcp: req.mcp.unwrap_or_default(),
@@ -167,7 +173,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     let sb = install(app, dir, meta)?;
     sb.save();
     let m = sb.meta.read().unwrap().clone();
-    app.record(Draft::new("sandbox", "sandbox.create", "user").sandbox(&id).resource(m.workspace.display().to_string()).permission(if cfg!(windows) { "appcontainer" } else { ISOLATION_LABEL })
+    app.record(Draft::new("sandbox", "sandbox.create", by).sandbox(&id).resource(m.workspace.display().to_string()).permission(if cfg!(windows) { "appcontainer" } else { ISOLATION_LABEL })
         .details(json!({ "name": m.name, "agent": m.agent.kind, "sid": m.identity.sid, "grants": m.grants, "network": m.network, "gateway": m.gateway, "limits": m.limits })));
     Ok(sb)
 }
@@ -230,12 +236,13 @@ fn load_one(app: &AppRef, dir: &Path) -> std::result::Result<(), (String, String
             let name = meta.name.clone();
             // Every start saves a checkpoint, or notes that it could not.
             let ran = !meta.ext.changes.checkpoints.is_empty();
+            let end = if meta.ended_alone { "exited" } else { "stopped" };
             if !ran {
                 NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(meta.id.clone());
             }
             let sb = install(app, dir.to_path_buf(), meta).map_err(|e| (name, format!("Its settings file is fine, but AgentWarden could not set the sandbox up: {e:#}.")))?;
             if ran {
-                sb.set_status("stopped");
+                sb.set_status(end);
             }
             return Ok(());
         }
@@ -447,13 +454,61 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
             m.agent.task = t;
         }
+        m.ended_alone = false;
         m.clone()
     };
     sb.save();
+    let (pid, cmdline) = launch(app, sb, &m).map_err(|e| {
+        // What did not start leaves a trace too, with the reason.
+        let mut why = json!(format!("{e:#}"));
+        crate::gateway::redact(&mut why, &mut Default::default());
+        app.record(Draft::new("sandbox", "sandbox.start_failed", "daemon").sandbox(&sb.id).result("error").severity(Severity::Low).details(json!({ "reason": why, "agent": m.agent.kind })));
+        e
+    })?;
+    // [lockdown] The emergency stop may have been pressed while this agent was being set
+    // up: it found nothing to freeze here then. Stop the agent before it does anything.
+    if crate::lockdown::runs_again(app, sb) {
+        if terminate(app, sb, "lockdown was started while this agent was starting", "user").is_err() {
+            let _ = pause(app, sb, "emergency lockdown", "user");
+        }
+        bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
+    }
+    // The same for a daemon that began to stop meanwhile (see `stop_all_agents`).
+    if app.stopping.load(Ordering::SeqCst) {
+        let _ = terminate(app, sb, "AgentWarden was stopping while this agent was starting", "daemon");
+        bail!("AgentWarden is stopping: the agent was stopped again");
+    }
+    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
+    let mut logged = serde_json::Value::String(cmdline);
+    crate::gateway::redact(&mut logged, &mut Default::default());
+    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
+    if m.gateway_token.len() >= 8 {
+        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
+    }
+    app.record(Draft::new("sandbox", "sandbox.start", by_whom(&sb.id)).sandbox(&m.id).resource(cmdline).permission(ISOLATION_LABEL)
+        .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
+    Ok(())
+}
+
+/// Who starts, resumes or deletes this sandbox. The security test does that with its own.
+fn by_whom(id: &str) -> &'static str {
+    if crate::testlab::is_lab(id) { "daemon" } else { "user" }
+}
+
+/// The agent's program ended by itself. The sandbox's file keeps that: after a restart of
+/// AgentWarden the list would call it "stopped" otherwise.
+pub fn ended_alone(sb: &Sandbox) {
+    sb.set_status("exited");
+    sb.meta.write().unwrap().ended_alone = true;
+    sb.save();
+}
+
+/// Sets the sandbox up for `m` and starts the agent in it: its process id and the command line.
+fn launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<(u32, String)> {
     let ws = &m.workspace;
     // No agent process is running now, so nothing can swap these paths between this
     // check and AgentWarden's own work on them below.
-    refuse_links(app, sb, &m)?;
+    refuse_links(app, sb, m)?;
     crate::agents::revoke_legacy_node_grant(app, &m.identity, &m.agent);
     // Re-apply the sandbox's own grants before every start. SET_ACCESS replaces
     // the ACE, so sandboxes created by older builds (FILE_ALL_ACCESS, which
@@ -526,7 +581,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     };
     let mut cmdline = cmdline;
     let mut cwd = ws.clone();
-    crate::agents::prepare_launch(app, sb, &m, &mut cmdline, &mut cwd, &mut env)?;
+    crate::agents::prepare_launch(app, sb, m, &mut cmdline, &mut cwd, &mut env)?;
     // From here on a failure must not leave the project drive of prepare_launch behind.
     let undo = |e: anyhow::Error| {
         crate::agents::agent_exited(&m.id);
@@ -550,10 +605,13 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         let ev = app2.record(d);
         if ev.action == "sandbox.exited" {
             crate::agents::agent_exited(&sid); // [feature A] removes the project drive letter
-            if let Some(sb) = app2.sandbox(&sid) {
-                if sb.status() != "destroyed" {
-                    sb.set_status("exited");
+            // Unless the agent runs again by now: this is about the run before.
+            if let Some(sb) = app2.sandbox(&sid).filter(|sb| !sb.running_agent().is_some_and(|a| a.alive())) {
+                // It was stopped, or its sandbox is gone: that stays the last word.
+                if !matches!(sb.status().as_str(), "destroyed" | "stopped") {
+                    ended_alone(&sb);
                 }
+                drop_questions(&app2, &sb, "the agent ended");
             }
         }
     });
@@ -563,29 +621,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
-    // [lockdown] The emergency stop may have been pressed while this agent was being set
-    // up: it found nothing to freeze here then. Stop the agent before it does anything.
-    if crate::lockdown::runs_again(app, sb) {
-        if terminate(app, sb, "lockdown was started while this agent was starting", "user").is_err() {
-            let _ = pause(app, sb, "emergency lockdown", "user");
-        }
-        bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
-    }
-    // The same for a daemon that began to stop meanwhile (see `stop_all_agents`).
-    if app.stopping.load(Ordering::SeqCst) {
-        let _ = terminate(app, sb, "AgentWarden was stopping while this agent was starting", "daemon");
-        bail!("AgentWarden is stopping: the agent was stopped again");
-    }
-    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
-    let mut logged = serde_json::Value::String(cmdline);
-    crate::gateway::redact(&mut logged, &mut Default::default());
-    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
-    if m.gateway_token.len() >= 8 {
-        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
-    }
-    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission(ISOLATION_LABEL)
-        .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
-    Ok(())
+    Ok((pid, cmdline))
 }
 
 /// Pauses the agent. If the platform could not suspend every process it has
@@ -638,7 +674,7 @@ pub fn resume(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         bail!("Lockdown is on: end it first, then resume this agent");
     }
     notify_network_watchers(sb);
-    app.record(Draft::new("control", "sandbox.resume", "user").sandbox(&sb.id));
+    app.record(Draft::new("control", "sandbox.resume", by_whom(&sb.id)).sandbox(&sb.id));
     Ok(())
 }
 
@@ -691,17 +727,30 @@ fn acl_noteworthy(r: &AclReport) -> bool {
     r.repaired_count > 0 || !r.warnings.is_empty()
 }
 
+/// Takes back the open questions of an agent that is stopped or cut off, or has ended. They must
+/// not stay on the screen, and a yes that comes later must not count, least of all "always".
+fn drop_questions(app: &AppRef, sb: &Sandbox, why: &str) {
+    crate::asks::cancel_for(app, &sb.id, why);
+    crate::approvals::cancel_for(app, &sb.id, why);
+}
+
 pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox was terminated");
+    const WHY: &str = "the agent was stopped";
+    drop_questions(app, sb, WHY);
+    let ran = sb.running_agent().is_some_and(|a| a.alive());
     if let Err(e) = end_agent(sb) {
         app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).result("error").severity(Severity::Critical)
             .details(json!({ "reason": format!("{reason}, but the agent could not be stopped; it may still be running"), "error": format!("{e:#}") })));
         return Err(e);
     }
-    // Unless the monitor has said "exited" by now, which stays the last word as before.
-    if sb.status() != "exited" {
+    // One that had ended by itself before this was not stopped: that stays the last word.
+    if ran || sb.status() != "exited" {
         sb.set_status("stopped");
+        if std::mem::take(&mut sb.meta.write().unwrap().ended_alone) {
+            sb.save();
+        }
     }
+    drop_questions(app, sb, WHY); // what it asked while it was being stopped
     app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).severity(if by == "analyzer" { Severity::Critical } else { Severity::Info }).details(json!({ "reason": reason })));
     Ok(())
 }
@@ -730,14 +779,14 @@ pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
 
 /// What taking a folder back from a running agent does, as each system does it.
 #[cfg(windows)]
-const REVOKE_NOTE: &str = "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop.";
+const REVOKE_NOTE: &str = "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Stop the agent for a hard stop.";
 #[cfg(target_os = "linux")]
 const REVOKE_NOTE: &str = "Linux takes the folders out of the running sandbox at once; files the agent has open stay open until it closes them. Stop the agent for a hard stop.";
 #[cfg(not(any(windows, target_os = "linux")))]
 const REVOKE_NOTE: &str = "macOS cannot change the rules of a running sandbox: an agent that runs now keeps its folders until it stops. Stop the agent for a hard stop.";
 
 pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox's permissions were revoked");
+    drop_questions(app, sb, "the agent's permissions were taken back");
     let (identity, grants) = {
         let mut m = sb.meta.write().unwrap();
         // [mcp] set first, so no MCP server is prepared or started from now on.
@@ -1231,11 +1280,11 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
 }
 
 pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox was destroyed");
+    drop_questions(app, sb, "the sandbox was deleted");
     // Nothing is taken back or deleted under programs that still run, and a sandbox with such
     // programs stays in the list.
     if let Err(e) = end_agent(sb) {
-        app.record(Draft::new("control", "sandbox.destroy", "user").sandbox(&sb.id).result("error").severity(Severity::Critical)
+        app.record(Draft::new("control", "sandbox.destroy", by_whom(&sb.id)).sandbox(&sb.id).result("error").severity(Severity::Critical)
             .details(json!({ "reason": "nothing was deleted, because the agent could not be stopped; it may still be running", "error": format!("{e:#}") })));
         bail!("nothing was deleted, because the agent could not be stopped: {e:#}");
     }
@@ -1295,7 +1344,7 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     }
     app.sandboxes.write().unwrap().remove(&sb.id);
     let clean = revoke_errors.is_empty() && cleanup_errors.is_empty();
-    app.record(Draft::new("control", "sandbox.destroy", "user").sandbox(&sb.id)
+    app.record(Draft::new("control", "sandbox.destroy", by_whom(&sb.id)).sandbox(&sb.id)
         .result(if clean { "ok" } else { "error" })
         .severity(if !revoke_errors.is_empty() { Severity::High } else if !cleanup_errors.is_empty() { Severity::Medium } else { Severity::Info })
         .details(json!({ "name": m.name, "sid": m.identity.sid,
@@ -1977,6 +2026,46 @@ mod tests {
         }
         fn stats(&self) -> warden_core::platform::Stats {
             Default::default()
+        }
+    }
+
+    /// A question that stays on the screen after its agent is gone could still be answered, and
+    /// "always allow" would then hold for the next run.
+    #[tokio::test]
+    async fn a_stopped_agent_asks_nothing_any_more() {
+        use crate::approvals::testutil;
+        type End = fn(&AppRef, &Arc<Sandbox>);
+        let ends: [(&str, End, &str, &str); 3] = [
+            ("askgone001", |app, sb| terminate(app, sb, "test", "user").unwrap(), "the agent was stopped", "stopped"),
+            ("askgone002", |app, sb| revoke(app, sb).unwrap(), "the agent's permissions were taken back", "running"),
+            ("askgone003", |app, sb| destroy(app, sb).unwrap(), "the sandbox was deleted", "destroyed"),
+        ];
+        for (id, end, why, status) in ends {
+            let app = testutil::app(id);
+            let sb = testutil::sandbox(&app, id, Default::default());
+            *sb.agent.lock().unwrap() = Some(Arc::new(Busy(std::sync::atomic::AtomicBool::new(true))));
+            let (a2, a3) = (app.clone(), app.clone());
+            let site = tokio::spawn(async move { crate::approvals::ask(&a2, id, "files.example", 443, Draft::new("approval", "approval.requested", "proxy").sandbox(id)).await });
+            let spec = crate::asks::AskSpec {
+                sandbox_id: id.into(), kind: "tool".into(), title: "run a command: npm install".into(), detail: String::new(),
+                kind_label: "test".into(), can_remember: true, timeout: Duration::from_secs(600), resource: "Bash: npm install".into(),
+            };
+            let tool = tokio::spawn(async move { crate::asks::ask(&a3, spec).await });
+            testutil::wait_pending(&app, 1).await;
+            while !crate::asks::list().iter().any(|q| q["sandbox_id"] == id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let card = crate::approvals::list(&app)[0]["id"].as_str().unwrap().to_string();
+            end(&app, &sb);
+            assert_eq!(sb.status(), status);
+            assert!(crate::approvals::list(&app).is_empty() && !crate::asks::list().iter().any(|q| q["sandbox_id"] == id), "{id}: nothing is asked any more");
+            assert!(!crate::approvals::decide(&app, &card, true, true), "{id}: a late yes finds nothing to answer");
+            assert_eq!(site.await.unwrap(), Err(why.to_string()));
+            assert_eq!(tool.await.unwrap(), crate::asks::Answer { allow: false, remember: false, by_user: false }, "nobody said no");
+            assert!(sb.meta.read().unwrap().network.allow.is_empty());
+            let said: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("approval".into()), ..Default::default() }).into_iter()
+                .filter(|e| e.action == "approval.decided").map(|e| (e.source.clone(), e.details["reason"].as_str().unwrap_or("").to_string())).collect();
+            assert_eq!(said, vec![("daemon".to_string(), why.to_string()); 2], "{id}");
         }
     }
 
