@@ -203,6 +203,42 @@ fn every_tool_is_told_no_in_its_own_form() {
     all_are_told("AgentWarden lockdown is on");
 }
 
+/// A step there is nothing to say about goes on, also while AgentWarden is off or was removed.
+/// To Cursor that has to be said: with `failClosed`, which AgentWarden's entries have on the
+/// Strict profile so that a check that breaks lets nothing through, it stops a step whose hook
+/// prints nothing as well, so closing AgentWarden would stop its every step.
+#[test]
+fn cursor_is_told_to_go_on_and_the_others_by_silence() {
+    let (place, listener) = Place::new("go-on");
+    let said = |tool: &str, event: &str| {
+        let out = run_for(tool, &place.program, event, br#"{"tool_name":"Shell","toolName":"bash","tool_input":{"command":"git status"}}"#);
+        assert_eq!((out.status.code(), out.stderr.len()), (Some(0), 0), "{tool}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let go_on = r#"{"permission":"allow"}"#;
+    // The daemon has nothing to say.
+    let daemon = answer(listener, vec![json!({ "stdout": null, "stderr": null, "exit": 0 }); 2]);
+    assert_eq!((said("cursor", "preToolUse"), said("cursor", "postToolUse")), (go_on.to_string(), "{}".to_string()));
+    daemon.join().unwrap();
+    // It is switched off.
+    let mut ended = if cfg!(windows) { Command::new("cmd").args(["/C", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
+    ended.wait().unwrap();
+    place.leads_to(ended.id());
+    drop(ended);
+    for event in ["preToolUse", "beforeMCPExecution", "beforeShellExecution", "beforeReadFile"] {
+        assert_eq!(said("cursor", event), go_on, "{event}");
+    }
+    for event in ["postToolUse", "sessionStart"] {
+        assert_eq!(said("cursor", event), "{}", "{event}");
+    }
+    for (tool, before, after) in [("claude-code", "PreToolUse", "PostToolUse"), ("codex", "PreToolUse", "PostToolUse"), ("gemini", "BeforeTool", "AfterTool"), ("copilot", "preToolUse", "postToolUse"), ("antigravity", "PreToolUse", "PostToolUse"), ("grok", "PreToolUse", "PostToolUse")] {
+        assert_eq!((said(tool, before).as_str(), said(tool, after).as_str()), ("", ""), "{tool}");
+    }
+    // Nothing leads to it any more.
+    std::fs::remove_file(place.program.with_file_name("warden-guard.json")).unwrap();
+    assert_eq!(said("cursor", "preToolUse"), go_on);
+}
+
 /// `~/bin/warden-guard`, or a program folder that is itself behind a link (as everything below
 /// /tmp and /var is on a Mac): the small file lies next to the real program.
 #[cfg(unix)]

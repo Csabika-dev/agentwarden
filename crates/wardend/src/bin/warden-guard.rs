@@ -15,7 +15,8 @@
 //! `WARDEN_GUARD_TIMING` makes it report how long it ran.
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
-//! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
+//! exits with 0, which the tools read as "no opinion". (Cursor would stop, so it is told to go
+//! on, see `payload::go_on`.) When the daemon is not running,
 //! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
 //! (the default), or block what the same rules would ask about or block.
 //!
@@ -652,7 +653,10 @@ fn main() {
     let limit = more.windows(2).find(|w| w[0] == "--limit").and_then(|w| w[1].parse().ok());
     // Whatever goes wrong in here, the tool gets "no opinion".
     std::panic::set_hook(Box::new(|_| {}));
-    let reply = std::panic::catch_unwind(|| hook(tool, event, limit, started)).ok().flatten().unwrap_or_default();
+    let mut reply = std::panic::catch_unwind(|| hook(tool, event, limit, started)).ok().flatten().unwrap_or_default();
+    if reply == HookReply::default() {
+        reply = payload::go_on(tool, event);
+    }
     // The whole answer in one write: a tool must never see half of it.
     if let Some(out) = &reply.stdout {
         let mut o = std::io::stdout().lock();

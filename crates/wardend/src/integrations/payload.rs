@@ -269,6 +269,22 @@ pub fn harness(message: &Value) -> Option<Harness> {
     }
 }
 
+/// The events in which Cursor waits for a decision.
+pub fn decides_in_cursor(event: &str) -> bool {
+    matches!(event, "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile")
+}
+
+/// Go on, about a step there is nothing to say about. Most tools read no output that way. Cursor
+/// stops a step whose hook says nothing, by its documentation surely where the entry says
+/// `failClosed` (AgentWarden's do on the Strict profile), so it is told each time.
+pub fn go_on(tool: &str, event: &str) -> HookReply {
+    match tool {
+        "cursor" if decides_in_cursor(event) => answer(json!({ "permission": "allow" })),
+        "cursor" => answer(json!({})),
+        _ => silent(),
+    }
+}
+
 /// Nothing on stdout, exit 0: "no opinion" for the tools that read it that way.
 pub fn silent() -> HookReply {
     HookReply::default()
