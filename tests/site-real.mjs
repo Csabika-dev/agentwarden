@@ -141,9 +141,8 @@ export async function pretend({ dist }) {
     open: async () => P.open(),
     prompt: async (key, text) => P.prompt(key, text),
     async act(key, tool, input, does = {}, yes = false) {
-      const out = tool === 'Read' && !does.out ? (P.file(input.file_path) || {}).text : does.out;
       const forget = P.hear(e => { if (e.type === 'question') api('POST', `/api/approvals/${e.id}`, { allow: yes, remember: false }); });
-      try { return await P.act(key, tool, input, { ...does, out }); } finally { forget(); }
+      try { return await P.act(key, tool, input, does); } finally { forget(); }
     },
   };
 }

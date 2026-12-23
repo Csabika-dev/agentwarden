@@ -504,7 +504,7 @@ const api = globalThis.Pretend = {
   hear(f) { heard.add(f); return () => heard.delete(f); },
   locked: () => lock.on,
   /** Marks the place in the dashboard the visitor should look at (null: none), see `places`. */
-  point: () => {}, show: () => {},
+  point: () => {}, show: () => {}, home: () => {},
   profile: () => config.profile,
   file: path => files.get(norm(path)) || null,
   counts: key => { const { checked, asked, blocked } = session(key); return { checked, asked, blocked }; },
@@ -541,12 +541,21 @@ function mark() {
 }
 setInterval(mark, 250); // the dashboard draws its cards again and again
 api.point = (what, key) => { wanted = what ? { what, key } : null; mark(); };
-/** Brings the place into view and puts the keyboard there. */
+/** Brings the place into view and puts the keyboard on its first button. */
 api.show = () => {
   mark();
   if (!marked) return;
-  marked.scrollIntoView({ block: 'center' });
-  (marked.matches('button, a, input') ? marked : marked.querySelector('button, a, input') || marked).focus({ preventScroll: true });
+  const first = marked.matches('button, a, input') ? marked : marked.querySelector('button, a, input') || marked;
+  marked.scrollIntoView({ block: 'start' });
+  first.scrollIntoView({ block: 'nearest' }); // a long question on a small screen: its buttons matter most
+  first.focus({ preventScroll: true });
+};
+/** Back to the Protection page, before a story. */
+api.home = () => {
+  const open = $('#dlg[open]'), back = $('.gd-back');
+  if (open) open.close();
+  if (back) back.click();
+  if (location.hash !== '#protection') location.hash = '#protection';
 };
 const style = document.createElement('style');
 style.textContent = `[data-aw-point] { outline: 3px solid var(--accent-strong) !important; outline-offset: 2px; border-radius: var(--radius); }
