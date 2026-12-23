@@ -151,9 +151,14 @@ impl Next {
     }
 }
 
-/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`; and `f{1..3}`: `f1`, `f2`, `f3`.
-fn braces(w: &str) -> Vec<String> {
-    let list = (!w.starts_with(['$', '@'])).then(|| w.find('{').and_then(|a| w[a..].find('}').map(|b| (a, a + b)))).flatten();
+/// `a/{b,c}` as Bash expands it: `a/b`, `a/c`; and `f{1..3}`: `f1`, `f2`, `f3`. `quoted`: the
+/// parts of the word that stood in quotes, in order. What is in them stays as it is (a JSON
+/// text, a GraphQL request, the code after `bash -c`).
+fn braces(w: &str, quoted: &[(usize, usize)]) -> Vec<String> {
+    let free = |at: usize| quoted.get(quoted.partition_point(|(_, end)| *end <= at)).is_none_or(|(start, _)| *start > at);
+    let next = |from: usize, c: char| w[from..].match_indices(c).map(|(k, _)| from + k).find(|k| free(*k) && (c == '}' || !w[..*k].ends_with(['$', '@'])));
+    // (`${HOME}/{a,b}`: the first pair is the variable's; `@{a = 1}` is a table.)
+    let list = next(0, '{').and_then(|a| next(a, '}').map(|b| (a, b)));
     let parts: Option<Vec<String>> = match list {
         Some((a, b)) if w[a + 1..b].contains(',') => Some(w[a + 1..b].split(',').take(2000).map(str::to_string).collect()),
         Some((a, b)) => brace_range(&w[a + 1..b]),
@@ -203,6 +208,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut seg = Seg::default();
     let mut word = String::new();
     let mut mark = Mark::default();
+    // The parts of the word that stood in quotes.
+    let mut quoted: Vec<(usize, usize)> = vec![];
     // Open brackets, each with the variable that gets what is in it.
     let mut open: Vec<(Option<String>, bool)> = vec![];
     let mut ticks = false;
@@ -227,6 +234,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             if in_word {
                 let mut w = std::mem::take(&mut word);
                 let m = std::mem::take(&mut mark);
+                let in_quotes = std::mem::take(&mut quoted);
                 counted = (0, 0);
                 in_word = false;
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
@@ -240,7 +248,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
-                        let all = braces(&w);
+                        let all = braces(&w, &in_quotes);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
                     }
@@ -279,7 +287,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 in_word = true;
                 if ch == '"' { mark.quoted = true } else { mark.plain = true }
                 let end = (i + 1..c.len().saturating_sub(1)).find(|j| c[*j] == '\n' && c[*j + 1] == ch && c.get(*j + 2) == Some(&'@')).unwrap_or(c.len());
+                let start = word.len();
                 word.extend(&c[(i + 1).min(end)..end]);
+                quoted.push((start, word.len()));
                 i = end + 2;
             }
             '\'' if sh != Sh::Cmd => {
@@ -290,6 +300,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 mark.text |= !in_word || word.ends_with('=');
                 in_word = true;
+                let start = word.len();
                 i += 1;
                 while i < c.len() {
                     mark.plain |= c[i] == '$';
@@ -303,6 +314,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     word.push(c[i]);
                     i += 1;
                 }
+                quoted.push((start, word.len()));
             }
             '"' => {
                 mark.text |= !in_word || word.ends_with('=');
@@ -331,6 +343,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     i += 1;
                 }
                 inner_commands(&word[start..], sh, &mut out.inner);
+                quoted.push((start, word.len()));
             }
             '\\' if sh == Sh::Bash => match next {
                 Some('\r') if c.get(i + 2) == Some(&'\n') => i += 2,
@@ -342,6 +355,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     escaped = true;
                 }
                 Some(n) => {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     mark.plain |= n == '$';
                     in_word = true;
