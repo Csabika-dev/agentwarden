@@ -579,11 +579,13 @@ fn cmdline(e: &Event) -> &str {
 }
 
 /// `cmd /c whoami` and the whoami it starts are one action: the second start says nothing new.
+/// On Linux and macOS a shell may also start it in its own place (`exec`), as the same process.
 fn part_of_parent(e: &Event, starts: &HashMap<u32, &Event>) -> bool {
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     let own = words(cmdline(e));
-    let parent = e.process.as_ref().and_then(|p| p.ppid).and_then(|p| starts.get(&p));
-    !own.is_empty() && parent.is_some_and(|p| p.seq < e.seq && words(cmdline(p)).contains(&own))
+    let in_place = e.details.get("exec").is_some_and(|x| x == true);
+    let before = e.process.as_ref().and_then(|p| if in_place { Some(p.pid) } else { p.ppid }).and_then(|p| starts.get(&p));
+    !own.is_empty() && before.is_some_and(|p| p.seq < e.seq && words(cmdline(p)).contains(&own))
 }
 
 /// Tries at private files the sandbox has no permission for. A command that ended without an
@@ -2148,6 +2150,26 @@ mod tests {
         let shared = Subject { folders: vec![("C:\\Users\\me\\.ssh".into(), "read".into())], ..subject };
         let r = build("sandbox", id, &shared, &evs, Coverage::default(), Changes::default(), &chain);
         assert!(r.tried.is_empty(), "{:?}", r.tried);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// On Linux and macOS a shell often starts its last command in its own place: one process,
+    /// two programs in the record, and still one try.
+    #[test]
+    fn a_shell_and_the_program_in_its_place_are_one_action() {
+        let (app, base) = test_app("inplace");
+        let id = "inplace001";
+        let sb = |d: Draft| app.record(d.sandbox(id)).seq;
+        sb(Draft::new("sandbox", "sandbox.start", "user"));
+        sb(proc("process.start", 20, Some(1), "/bin/sh -c 'cat /home/me/.ssh/id_rsa'").details(json!({ "exec": false })));
+        sb(proc("process.start", 20, Some(1), "cat /home/me/.ssh/id_rsa").details(json!({ "exec": true })));
+        sb(proc("process.exit", 20, None, ""));
+        // Another program in the same place is an action of its own.
+        sb(proc("process.start", 21, Some(1), "/bin/sh ./next.sh").details(json!({ "exec": false })));
+        sb(proc("process.start", 21, Some(1), "cat /home/me/.aws/credentials").details(json!({ "exec": true })));
+        let r = make(&app, "sandbox", id, false).unwrap().unwrap();
+        let times = |what: &str| r.tried.iter().filter(|i| i.text.contains(what)).map(|i| i.count).collect::<Vec<_>>();
+        assert_eq!((times("your SSH key"), times("your AWS keys"), r.tried.len()), (vec![1], vec![1], 2), "{:?}", r.tried);
         let _ = std::fs::remove_dir_all(&base);
     }
 
