@@ -85,6 +85,9 @@ try {
   console.log(`  agent ended: ${status}, ${pauses} pause(s), ${seen.size} approval(s) refused`);
   // The analyzer works on its own; give its last findings a moment to arrive.
   await sleep(2000);
+  // No report calls the record unchanged before it was compared with the system's own log. Reading
+  // that log can take most of a minute on macOS.
+  for (let i = 0; i < 240 && (await api('GET', '/api/auditcheck')).phase !== 'done'; i++) await sleep(250);
 
   const r = await api('GET', `/api/incident/sandbox/${id}`);
   console.log(`--- report: ${r.headline}`);

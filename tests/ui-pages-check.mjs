@@ -6,7 +6,7 @@
 // page whose first Tab stop has no visible focus. Writes screenshots and prints PASS / FAIL.
 //
 //   node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>]
-//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep] [--live] [--quick]
+//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep] [--live] [--quick] [--slow]
 //
 // Everything happens in the scratch folder (default: a new folder in %TEMP%): AgentWarden's
 // data, a home folder (WARDEN_HOME) with a project, and Claude Code's settings folder
@@ -15,7 +15,8 @@
 // way warden-guard.exe does; the sandbox runs tests/lockdown-agent.js. Only processes this
 // script started are stopped, by their own handle. --keep leaves the scratch folder. --live shows
 // this checkout's pages in front of the given service (tests/ui-live.mjs): no compiling needed.
-// --quick leaves out dark mode.
+// --quick leaves out dark mode. --slow makes the browser as slow as on a very busy computer: it finds
+// the places where this test reads a page too early, which otherwise fail by chance on a slow machine.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -170,6 +171,11 @@ const key = async (k, mods = 0) => {
   await sleep(40);
 };
 await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
+if (process.argv.includes('--slow')) {
+  await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await send('Network.enable');
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 900, downloadThroughput: -1, uploadThroughput: -1 });
+}
 
 // The emulated width. With mobile emulation the page's own width grows to fit what is too wide,
 // so overflow is measured against this, never against innerWidth.
@@ -206,13 +212,19 @@ const PAGES = {
 };
 // The other parts' cards say nothing while everything is fine.
 const QUIET = ['Connections that stand out', 'your AI tools load', 'Hidden instructions were found here before', 'questions get none right now', 'An update was refused'];
+/** The parts load their data when the page is shown, and say "Loading…" until it is there. Where it
+ *  never comes, that is for the test to say. */
+async function loaded() {
+  for (let t = 0; t < 10000 && await js('/Loading[^.]{0,30}…/.test(document.querySelector("#content").innerText)'); t += 150) await sleep(150);
+}
 async function goTo(page) {
   const p = PAGES[page];
   if (p.via) await goTo(p.via);
   await js(`(() => { const b = document.querySelector('[data-fkey="${p.open}"]') || document.getElementById('${p.open}'); if (b) b.click(); return !!b; })()`);
   await sleep(150);
   await until(`document.querySelector("#content").innerText.trim().length > 0 && !/^Loading/.test(document.querySelector("#content").innerText.trim())`, `${page} to draw`);
-  await sleep(1200); // the parts load their data when the page is shown
+  await sleep(1200);
+  await loaded();
 }
 
 // The dashboard, with every script. Before that it has not gone back to the page it was on yet
@@ -328,10 +340,10 @@ async function look(state, page, { want = [], not = [] } = {}) {
     errors.length = 0;
     await goTo(page);
     // Parts load on their own (the AI tools are detected on the first look, which takes longer
-    // on a busy PC): give the wanted pieces time to arrive, then judge what is there.
+    // on a busy PC): give the wanted pieces time to arrive, and the others to go, then judge what is there.
     let t = await text();
     const says = w => [].concat(w).some(x => t.includes(x));
-    for (let waited = 0; waited < 15000 && !want.every(says); waited += 150) { await sleep(150); t = await text(); }
+    for (let waited = 0; waited < 15000 && !(want.every(says) && !not.some(n => t.includes(n))); waited += 150) { await sleep(150); t = await text(); }
     const tag = `${state} ${page} ${width}${dark ? ' dark' : ''}`;
     if (!dark) {
       check(PAGES[page].has.some(x => t.includes(x)), `${tag}: the page is there`);
@@ -851,6 +863,12 @@ try {
     check(/goes on saying here what is wrong/.test(await js('document.querySelector("#dlg").innerText') || ''), 'a known change: the question says what it does');
     await key('Escape');
   }, '*/api/auditcheck');
+  // Entries are missing: that can have a harmless reason, so it has other words than a change.
+  const gone = 'The newest entries are missing: AgentWarden had written up to #310, but when it started on Dec 5, 14:02, the record ended at #306. A power cut, a full disk or an older copy that was put back can cause that, and so can somebody who removes entries.';
+  await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'cut', sentence: gone, key: 'test', from_seq: 307, to_seq: 310 } }, async () => {
+    await reload();
+    await look('record-missing', 'protection', { want: ['Entries of the activity record are missing', gone, 'I know about this', 'Export the record'], not: ['was changed'] });
+  }, '*/api/auditcheck');
   // Where a harmless explanation cannot be told from the other one.
   const doubt = 'An earlier record is gone: on Dec 5, 14:02, it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
   await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
@@ -871,7 +889,8 @@ try {
   // What the service says about its record, on the page and in the row at the top. A long record,
   // one that was changed and a full disk cannot be had here: the page is given such answers.
   const PILLS = '[...document.querySelectorAll("#pills .pill")].map(p => p.textContent).join()';
-  for (const [name, audit, verify, pill, words] of [
+  const known = '2026-12-05T13:30:00Z';
+  for (const [name, audit, verify, pill, words, found] of [
     ['checking', { state: 'checking', checked: null }, null, 'AgentWarden is running',
       { want: ['The record is being checked', 'AgentWarden reads all 200,000 entries (189 MB) once after every start, and goes on recording meanwhile.'], not: ['Check now', 'unchanged', 'damaged', 'not complete'] }],
     ['changed', { state: 'changed' }, { ok: false, first_bad_seq: 412, reason: 'record content does not match its hash (record modified)' }, 'AgentWarden is running,Activity record changed',
@@ -879,8 +898,27 @@ try {
     // Nobody changed anything while new entries wait for a full disk: that is said differently.
     ['disk-full', { state: 'changed' }, { ok: false, first_bad_seq: 199988, reason: 'audit log writes have been failing since 2026-12-23T10:00:00Z (no space): 12 record(s) from #199988 exist only in memory and are not on disk yet' }, 'AgentWarden is running,Activity record not complete',
       { want: ['The record is not complete', 'The entries from #199988 on wait in memory and are lost when it stops.', 'Check that the disk is not full'], not: ['was changed', 'unchanged'] }],
+    // Only the comparison with the system's own log knows these two. Neither may be called unchanged.
+    ['needs-a-look', { state: 'unclear' }, null, 'AgentWarden is running,Activity record needs a look',
+      { want: ['The record needs a look', 'Settings shows what was compared.', '200,000 entries (189 MB), checked', 'Check now'], not: ['unchanged', 'damaged'] }],
+    ['not-confirmed', { state: 'unconfirmed', checked_seq: 199000 }, null, 'AgentWarden is running',
+      { want: ['The entries fit together', 'AgentWarden cannot say whether entries were changed or removed while it was stopped.'], not: ['unchanged', 'damaged'], settings: 'Not confirmed' }],
+    // The number is today's and the check is older: it says how far that check went.
+    ['longer-since', { state: 'intact', checked_seq: 199000 }, null, 'AgentWarden is running',
+      { want: ['The record is unchanged', '200,000 entries (189 MB), the first 199,000 checked', 'ago, 1,000 written since.'], not: ['(189 MB), checked'], settings: 'Unchanged' }],
+    ['entries-missing', { state: 'changed' }, { ok: false, first_bad_seq: 307, reason: gone, state: 'not_complete', says: gone }, 'AgentWarden is running,Activity record not complete',
+      { want: ['Entries of the record are missing', gone, 'Export the record now and keep the file. If you know the reason, say so in Settings.'], not: ['changed', 'damaged'] },
+      { state: 'mismatch', kind: 'cut', sentence: gone, key: 'test' }],
+    // The person said that they know: no alarm at the top of every page, and it is still told.
+    ['gap-known', { state: 'gap', checked_seq: 199000 }, null, 'AgentWarden is running',
+      { want: ['Unchanged, apart from what you know about', gone, 'the first 199,000 checked'], not: ['The record is unchanged', 'damaged', 'Export the record now'], settings: 'Unchanged, apart from what you know about', compared: 'Apart from what you know about, the record is unchanged since Dec 3. ' + gone + ' You said ' },
+      { state: 'intact', kind: null, key: null, sentence: 'Apart from what you know about, the record is unchanged since Dec 3.', past: [{ kind: 'cut', sentence: gone, known }] }],
+    ['change-known', { state: 'changed', known: true }, { ok: false, first_bad_seq: 412, reason: 'record content does not match its hash (record modified)' }, 'AgentWarden is running',
+      { want: ['The record was changed or damaged', 'Record #412 was changed after Dec 5, 14:02. You said that you know about this.'], not: ['unchanged', 'Export the record now'], compared: 'Changed: Record #412 was changed after Dec 5, 14:02. You said ' },
+      { state: 'mismatch', kind: 'changed', sentence: 'Record #412 was changed after Dec 5, 14:02.', key: 'test', known }],
   ]) {
-    await withState(url => (url.includes('/verify') ? verify : { audit: { seq: 200000, bytes: 198000000, head_hash: 'x', checked: new Date().toISOString(), ...audit } }), async () => {
+    await withState(url => (url.includes('/verify') ? verify : url.includes('/auditcheck') ? { phase: 'done', known: !!found.known, seen: false, verdict: { ...ac.verdict, ...found } }
+      : { audit: { seq: 200000, bytes: 198000000, head_hash: 'x', checked: new Date().toISOString(), ...audit } }), async () => {
       await reload();
       await look('record-' + name, 'record', { want: words.want });
       const card = await js('document.querySelector("[data-slot=check]").innerText') || ''; // the entries below it may use the same words
@@ -889,12 +927,14 @@ try {
       await view(1280, false);
       await goTo('settings');
       const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
-      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.settings || words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
       // The card below it compared the record earlier: it must not go on saying "Unchanged" in green.
       const compared = (await js('document.querySelector("[data-slot=auditcheck]").innerText') || '').replace(/\s+/g, ' ');
       const late = compared.includes('Not any more: The record was unchanged at this check, but something is wrong with it now.');
-      check(name === 'checking' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
-    }, ['*/api/status*', '*/api/audit/verify*']);
+      check(audit.state !== 'changed' ? !late : !compared.includes('Unchanged: ') && late === ((found || second.verdict).state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
+      if (words.compared) check(compared.includes(words.compared), `record ${name}: the card about the last comparison says "${words.compared}" (${compared.slice(150, 900)})`);
+      if (found) await shot(`record-${name}-settings`);
+    }, ['*/api/status*', '*/api/audit/verify*', ...(found ? ['*/api/auditcheck'] : [])]);
   }
   // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
   // where its files are. (When the service calls one damaged: crates/wardend/src/sandbox/load_tests.rs.)
@@ -1370,6 +1410,7 @@ try {
           await js(`AW.goTab('${t}')`);
           await until(`!/^Loading|Loading…$/.test(document.querySelector('#content').innerText.trim())`, `${t} to draw`);
           await sleep(350);
+          await loaded();
           const tag = `${state} ${t} ${w}`;
           const p = await js(`(() => {
             const c = document.querySelector('#content'), tab = document.querySelector('#tablist [aria-selected="true"]'), bar = document.querySelector('#tablist').getBoundingClientRect(), b = tab ? tab.getBoundingClientRect() : { left: -9, right: 0 };
@@ -1590,12 +1631,13 @@ try {
       check(f.open && f.task === task, `${what}: goes on with what was typed (${f.task})`);
       if (wizard) {
         await fill('#awp-proj', path.join(scratch, 'not-there'));
-        await press('Suggest permissions'); await sleep(1200);
+        // The button is off until the answer about the folder is there.
+        await press('Suggest permissions'); await until(`[...document.querySelectorAll('#dlg button')].some(b => b.textContent.trim() === 'Suggest permissions' && !b.disabled)`, 'the answer about the folder', 20000);
         check((await form()).task === task, 'openProtect: a folder that does not exist is not dropped silently');
         errors.length = 0; // the refusal is an answer with an error status, which the browser logs
         await fill('#awp-proj', ''); await press('Suggest permissions');
         await until('/Review the permissions/.test(document.querySelector("#dlg").innerText)', 'the review', 20000);
-        await fill('#awp-site', 'example.org'); await press('Create only'); await sleep(600);
+        await fill('#awp-site', 'example.org'); await press('Create only'); await until('/Added to the list/.test(document.querySelector("#dlg").innerText)', 'the website on the list'); await sleep(200);
         check((await form()).open && /Added to the list: example\.org/.test((await form()).text), 'openProtect: a website that was only typed is put on the list to be checked first');
         await press('Create only');
       } else {
@@ -1762,6 +1804,7 @@ try {
   await sleep(4500);
   await view(1280, false);
   await goTo('protection');
+  await until('/Lockdown: stop (new actions|everything)/.test(document.querySelector("#content").innerText)', 'the page to see that lockdown has ended', 15000);
   check(/Lockdown: stop (new actions|everything)/.test(await text()), 'after lockdown the switch is offered again');
   check((await text()).includes('Lockdown was on, so AgentWarden refused it'), 'the latest line says lockdown refused it');
   await openOne(calmKey, 'the session lockdown refused');
