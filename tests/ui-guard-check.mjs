@@ -91,6 +91,7 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
   await send('Page.navigate', { url: 'about:blank' });
   await sleep(100);
+  asked.clear(); // the page before is gone, and what it still waited for with it
   await send('Page.navigate', { url: `${BASE}/${hash}` });
   await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
   // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
