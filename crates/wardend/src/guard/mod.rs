@@ -216,7 +216,7 @@ pub fn home_of(app: &AppRef) -> PathBuf {
 pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
     let home = home_of(app);
     let real = backup::real_path(&home);
-    Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![] }.also_named(&home, real)
+    Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![], root: None }.also_named(&home, real)
 }
 
 /// As [`context`], for a tool that works in `cwd` as it said so: a command may name its own
@@ -227,6 +227,35 @@ pub(crate) fn context_in(app: &AppRef, tainted: bool, session_files: Vec<PathBuf
         Some(c) => ctx.also_named(c, backup::real_path(c)),
         None => ctx,
     }
+}
+
+/// As [`context_in`], for an action of a session: with the folder of its whole project, when
+/// the tool now works in a folder below it.
+pub(crate) fn context_for(app: &AppRef, key: &str, tainted: bool, session_files: Vec<PathBuf>, cwd: Option<&Path>) -> Context {
+    let mut ctx = context_in(app, tainted, session_files, cwd);
+    let first = store::of_session(app, key).session(key, |s| s.cwd.clone()).flatten().map(|f| backup::real_path(&f));
+    ctx.root = cwd.and_then(|c| project_root(&ctx.home, first.as_deref(), &backup::real_path(c)));
+    ctx
+}
+
+/// The project a tool works in, when that is more than the folder it reports: Claude Code
+/// says `shop\web` after a `cd web`, and `shop\api` is still the same project. The folder the
+/// session started in, when the tool is somewhere inside it; otherwise the nearest folder
+/// above with a `.git`. Never one that holds far more than a project (a drive, the home
+/// folder, Documents, Desktop): what lies there is not "in the project".
+fn project_root(home: &Path, first: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+    let (h, here) = (backup::norm_of(home), backup::norm_of(cwd));
+    let inside = |p: &str, dir: &str| p == dir || p.starts_with(&format!("{}/", dir.trim_end_matches('/')));
+    let broad = |d: &Path| {
+        let n = backup::norm_of(d);
+        d.parent().is_none() || (!h.is_empty() && inside(&h, &n)) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
+    };
+    let top = match first.filter(|f| !broad(f) && inside(&here, &backup::norm_of(f))) {
+        Some(f) => f.to_path_buf(),
+        // At most 8 folders up, as the publish guard looks for the repository.
+        None => cwd.ancestors().take(9).take_while(|d| !broad(d)).find(|d| crate::fsafe::entry(&d.join(".git")).is_some())?.to_path_buf(),
+    };
+    (backup::norm_of(&top) != here).then_some(top)
 }
 
 /// The path with its folders named as they are on disk (links and short names resolved),

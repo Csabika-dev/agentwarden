@@ -340,7 +340,7 @@ impl Daemon {
 
     fn context(&self) -> Context {
         let home = test_var("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![] }
+        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![], root: None }
     }
 
     /// The daemon is not running (`off`) or did not answer: what the person chose for

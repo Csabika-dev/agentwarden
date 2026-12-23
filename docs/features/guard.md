@@ -81,7 +81,9 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    as not checked.
 
 The light: **red** when something was blocked or hidden instructions were found
-in the last 15 minutes and you have not looked yet; **yellow** when a question
+in the last 15 minutes and you have not looked yet (a text that only talks about
+instructions for an AI, such as notes about security, is counted and listed but
+does not turn it red); **yellow** when a question
 waits for you, when actions went unchecked, when something keeps Guard mode
 from working as you set it (your settings could not be read, the hook program
 could not be set up or a file it needs was missing, copies of changed files could not be kept, the activity
@@ -322,8 +324,10 @@ tool ask about because no answer came in time).
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
   in web addresses). A secret in an unusual form stays as typed in the audit
   log and the session file on this PC.
-- **The project folder** is the folder the tool reports for each action. If a
-  tool changes into a sub-folder, files above it count as "outside the project".
+- **The project folder** is the folder the session started in. For a tool that
+  works somewhere else it is the nearest folder above with a `.git`, and without
+  one the folder the tool reports. A drive, your home folder, Documents, Desktop
+  and Downloads never count as one project.
 - **Hidden instructions** are found by patterns. New wordings can slip through,
   and a text that only talks about prompt injection can cause a warning (it then
   warns without tainting the session). The warning asks the AI to ignore the
