@@ -49,12 +49,18 @@ const LOW = win ? 'BelowNormal' : '10', NORMAL = win ? 'Normal' : '0';
 const priority = pid => (win ? ps(`(Get-Process -Id ${pid}).PriorityClass`) : unixPs('-o', 'nice=', '-p', String(pid)));
 const childPriorities = pid => (win ? ps(`Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { (Get-Process -Id $_.ProcessId).PriorityClass }`)
   : unixPs('-A', '-o', 'ppid=,nice=').split('\n').map(l => l.trim().split(/\s+/)).filter(([p]) => Number(p) === pid).map(([, n]) => n).join('\n'));
-// The processor time a process has used, in milliseconds.
+// The processor time the agent has used, in milliseconds. On Linux and macOS the process named by
+// the API is the shell that runs the command, so the processes below it count too.
 function cpuMs(pid) {
   if (win) return Number(ps(`(Get-Process -Id ${pid}).TotalProcessorTime.TotalMilliseconds`));
-  if (linux) { const f = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' '); return (Number(f[11]) + Number(f[12])) * 10; } // utime + stime, 100 a second
-  return unixPs('-o', 'cputime=', '-p', String(pid)).split(/[:-]/).reduce((a, x) => a * 60 + Number(x), 0) * 1000;
+  const all = unixPs('-A', '-o', 'pid=,ppid=,cputime=').split('\n').map(l => l.trim().split(/\s+/));
+  const mine = new Set([pid]);
+  for (let n = 0; n !== mine.size;) { n = mine.size; for (const [p, parent] of all) if (mine.has(Number(parent))) mine.add(Number(p)); }
+  return all.filter(([p]) => mine.has(Number(p))).reduce((sum, [p, , time]) => sum + (linux ? jiffies(p) * 10 : seconds(time) * 1000), 0);
 }
+// Linux: utime + stime, 100 a second (ps shows whole seconds there). macOS: ps shows hundredths.
+const jiffies = pid => { try { const f = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' '); return Number(f[11]) + Number(f[12]); } catch { return 0; } };
+const seconds = time => time.split(/[:-]/).reduce((a, x) => a * 60 + Number(x), 0);
 const NODE = process.execPath;
 const SYSTEM_DIR = win ? 'C:\\Windows' : '/usr/lib';
 const CLAUDE = win ? '"C:\\Users\\me\\.local\\bin\\claude.exe"' : '/home/me/.local/bin/claude';
@@ -267,7 +273,10 @@ async function aiMode() {
       check(prio === LOW, `real process ${pid} runs at lower priority (${LOW})`, prio);
       const kids = childPriorities(pid);
       check(kids.split(/\s+/).filter(Boolean).length >= 1 && kids.split(/\s+/).filter(Boolean).every(k => k === LOW), 'its child process runs at lower priority too', kids);
-      const share = lowShare = await cpuShare(pid);
+      // On a busy PC a program of lower priority may get no processor time for a while: look again.
+      let share = await cpuShare(pid);
+      for (let i = 0; i < 3 && share <= 0.03; i++) share = await cpuShare(pid);
+      lowShare = share;
       if (mac) console.log(`       ${SYSTEM} has no processor cap for a sandbox (docs/features/macos.md): only the priority is lower`);
       else check(share > 0.03 && share <= 0.165, 'CPU share capped at about 15% of the PC', share);
     }

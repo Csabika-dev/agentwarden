@@ -141,7 +141,8 @@ async function claudeScenario(withKey) {
         check(!res, 'the denied command did not run');
         check(has(e => e.action === 'terminal.output' && /^Finished: The command was not run/.test(e.details.line)), 'Claude was told the command was declined');
       }
-      const exit = evs.find(e => e.action === 'process.exit' && isProgram(e.process?.image, 'warden-bridge'));
+      // The agent's first process: the bridge, or the shell that runs it and ends with its exit code.
+      const exit = evs.find(e => e.action === 'process.exit' && e.process?.pid === start?.details.pid);
       check(exit && exit.details.exit_code === 0, 'the bridge (and Claude Code) exited cleanly', exit && `exit ${exit.details.exit_code}`);
       if (mockLog) {
         const lines = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).slice(mockBefore).map(l => JSON.parse(l));
