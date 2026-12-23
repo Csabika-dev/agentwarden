@@ -198,6 +198,7 @@ impl Context {
 pub(crate) mod paths;
 mod shell;
 mod vars;
+pub mod words;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.

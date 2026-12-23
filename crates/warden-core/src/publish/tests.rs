@@ -351,7 +351,7 @@ fn unread_or_changed_settings_never_count_as_known() {
     let changes = Changes::default();
     let k = Known { remotes: Err(Unchecked::Changed), approved: &[], rules: &[], changes: &changes, same_project: &never };
     let c = concerns(&steps("git push", "Bash"), &k, "Claude Code", &mut Changes::default());
-    assert!(c[0].reason.contains("this project's git settings were changed after the session started"), "{}", c[0].reason);
+    assert!(c[0].reason.contains("This project's git settings were changed after the session started"), "{}", c[0].reason);
 }
 
 #[test]
@@ -557,3 +557,67 @@ fn push_rules_and_aliases_last_for_the_session_and_come_from_the_settings() {
     assert!(s.run("git push https://github.com/me/shop")[0].starts_with("unchecked:"));
 }
 
+/// The first sentence is what the tool wants to do and no more: it can be the title of a question.
+#[test]
+fn every_question_starts_with_a_title() {
+    use crate::guard::words::{question, Why};
+    let changed = Changes::default();
+    let mut all: Vec<String> = risky().into_iter().flat_map(|(tool, cmd, _)| of(tool, &cmd)).map(|c| c.reason).collect();
+    for why in [Unchecked::Pending, Unchecked::Unreadable, Unchecked::Changed, Unchecked::NoRepository, Unchecked::Rewritten, Unchecked::Forgotten] {
+        let k = Known { remotes: Err(why), approved: &[], rules: &[], changes: &changed, same_project: &never };
+        all.extend(concerns(&steps("git push", "Bash"), &k, "Claude Code", &mut Changes::default()).into_iter().map(|c| c.reason));
+    }
+    assert!(all.len() > 60);
+    for reason in all {
+        let q = question(&crate::guard::Action { app: "claude-code".into(), ..Default::default() }, &Default::default(), &Default::default(), &Why { advice: vec![(crate::guard::Rule::Ask, &reason)], ..Default::default() });
+        let title = q.title();
+        assert!(reason.starts_with(&title) && !q.reasons.is_empty(), "{reason}");
+        assert!(title.chars().count() < 200 && !title.contains("AgentWarden") && ![", and", ", so", ", but", ", which"].iter().any(|more| title.contains(more)), "{title}");
+        assert!(q.reasons[0].starts_with(char::is_uppercase), "{reason}");
+    }
+}
+
+/// Where the rules say only that files are sent, the question says what is sent where, once
+/// (`guard::words`): so every command behind their general words needs a step here.
+#[test]
+fn what_the_rules_say_in_general_is_said_exactly_here() {
+    use crate::guard::{assess, words, Action, ActionKind, Context, GuardConfig, Rule};
+    let ctx = Context { home: "C:/Users/me".into(), ..Default::default() };
+    let cfg = GuardConfig { profile: "casual".into(), ..Default::default() };
+    for (cmd, action) in [
+        ("npm publish", "publish this package to npm"),
+        ("cd dist && pnpm publish", "publish this package to npm"),
+        ("yarn publish", "publish this package to npm"),
+        ("bun publish", "publish this package to npm"),
+        ("cargo publish", "publish this crate to crates.io"),
+        ("aws s3 cp a.zip s3://b/a.zip", "copy files to a storage bucket (s3://b)"),
+        ("aws s3 sync . s3://b", "copy files to a storage bucket (s3://b)"),
+        ("aws s3 mv a s3://b/a", "copy files to a storage bucket (s3://b)"),
+        ("gsutil cp a gs://b/a", "copy files to a storage bucket (gs://b)"),
+        ("gsutil -m rsync -r . gs://b", "copy files to a storage bucket (gs://b)"),
+        ("az storage blob upload -f a -c c -n n", "copy files to Azure storage (c)"),
+        ("az storage blob upload-batch -s . -d c", "copy files to Azure storage (c)"),
+        ("rclone copy . remote:x", "copy files to another computer or storage (remote:x)"),
+        ("rclone sync . remote:x", "delete files in remote:x that are not in what it copies (rclone sync)"),
+        ("rclone move . remote:x", "copy files to another computer or storage (remote:x)"),
+        ("rclone copyto a remote:a", "copy files to another computer or storage (remote:a)"),
+        ("twine upload dist/*", "publish this package to PyPI"),
+        ("vsce publish", "publish this extension to the Visual Studio Marketplace"),
+        ("docker push me/x", "publish the image me/x to Docker Hub"),
+        ("gh gist create a.txt", "put these files on GitHub as a secret gist (anyone with its link can open it)"),
+        ("gh gist create --public a.txt", "put these files on GitHub as a public gist that anyone can find"),
+        ("scp a.txt me@host:/x", "copy files to another computer (host/x)"),
+        ("rsync -a . me@host:/x", "copy files to another computer (host/x)"),
+    ] {
+        let a = Action { app: "claude-code".into(), tool: "Bash".into(), cwd: Some("C:/Users/me/code/shop".into()), kind: ActionKind::Shell { command: cmd.into() }, ..Default::default() };
+        let found = assess(&a, &cfg, &ctx);
+        assert_eq!(found.rule, Rule::Ask, "{cmd}");
+        let advice = of("Bash", cmd).into_iter().map(|c| c.reason).collect::<Vec<_>>().join(" ");
+        let q = words::question(&a, &found, &cfg, &words::Why { advice: vec![(Rule::Ask, &advice)], ..Default::default() });
+        assert_eq!(q.action, action, "{cmd}");
+        assert!(!q.text().contains("send files to") && !q.text().contains("online registry"), "{cmd}: {}", q.text());
+        assert_eq!(q.shown, [0], "{cmd}");
+        // Without that advice (the person said yes to it before) the general words are there.
+        assert!(!words::question(&a, &found, &cfg, &words::Why::default()).action.starts_with("run a command"), "{cmd}");
+    }
+}

@@ -348,11 +348,11 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
   in web addresses). A secret in an unusual form stays as typed in the audit
   log and the session file on this PC.
-- **The project folder** is the folder the session started in; when the tool
-  changes into a sub-folder, the rest of the project still counts as inside. For
-  a tool that works somewhere else it is the nearest folder above with a `.git`,
-  and without one the folder the tool reports. A drive, your home folder,
-  Documents, Desktop and Downloads never count as one project.
+- **The project folder** is the folder the session started in, also when a tool
+  changes into a folder below it. For a tool that works somewhere else it is the
+  nearest folder above with a `.git`, and without one the folder the tool
+  reports. A drive, your home folder, Documents, Desktop and Downloads never
+  count as one project.
 - **Hidden instructions** are found by patterns. New wordings can slip through,
   and a text that only talks about prompt injection can cause a warning (it then
   warns without tainting the session). The warning asks the AI to ignore the

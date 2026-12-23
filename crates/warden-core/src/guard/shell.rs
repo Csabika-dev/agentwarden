@@ -24,6 +24,12 @@ pub(crate) enum Sh {
     Cmd,
 }
 
+/// Sending files, in general words. `words` leaves them out where the publish rules say exactly
+/// what is sent where, and `publish::tests` checks that they do for every command behind these.
+pub(super) const TO_A_REGISTRY: &str = "publish this project to an online registry";
+pub(super) const TO_A_SERVICE: &str = "send files to an online service";
+pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
+
 const PS_VERBS: &[&str] = &["get-", "set-", "remove-", "new-", "invoke-", "start-", "stop-", "add-", "copy-", "move-", "out-", "select-", "write-", "test-", "foreach-", "where-", "import-", "export-", "clear-", "rename-"];
 
 impl Sh {
@@ -1185,6 +1191,15 @@ pub(crate) fn mcp_changes(tool: &str) -> bool {
         }
     }
     words.iter().any(|w| MCP_CHANGES.contains(&w.as_str()))
+}
+
+/// Whether a copy to here leaves this PC: "host:folder" or "\\server\share". "C:\x" is a drive,
+/// and PowerShell's `$env:TEMP` a variable, not a computer called `$env` ("${env:HOST}:/x" is one).
+fn other_computer(o: &str, sh: Sh) -> bool {
+    let name = o.strip_prefix("${").or(o.strip_prefix('$').filter(|_| sh == Sh::Ps)).and_then(|r| r.split_once(':'))
+        .filter(|(scope, _)| ["env", "script", "global", "local", "private", "using", "variable"].iter().any(|s| s.eq_ignore_ascii_case(scope)));
+    let host = name.map_or(o, |(_, rest)| rest).split_once(':').map(|(h, _)| h);
+    host.is_some_and(|h| h.len() > 1 && !h.contains(['/', '\\'])) || o.starts_with("\\\\") || o.starts_with("//")
 }
 
 /// The address a host stands for when it is written as a number, in any of the ways a
@@ -2516,10 +2531,9 @@ impl Look<'_> {
                     ops.push(dest);
                 }
                 if let Some((dest, sources)) = ops.split_last().filter(|(_, s)| !s.is_empty()) {
-                    // "host:folder" is another computer; "C:\x" is a drive.
-                    let remote = |o: &str| o.split_once(':').is_some_and(|(h, _)| h.len() > 1 && !h.contains(['/', '\\'])) || o.starts_with("\\\\") || o.starts_with("//");
+                    let remote = |o: &str| other_computer(o, sh);
                     if remote(dest) && !sources.iter().all(|s| remote(s)) {
-                        self.hit(Category::Upload, Medium, "send files to another computer", dest);
+                        self.hit(Category::Upload, Medium, TO_A_COMPUTER, dest);
                     } else if !remote(dest) {
                         // `-m 755`, `-e ssh`: the value of an option is no file.
                         let takes = copy_takes(p);
@@ -2667,7 +2681,7 @@ impl Look<'_> {
                     _ => s.starts_with("gist create"),
                 };
                 if up {
-                    self.hit(Category::Upload, Medium, "send files to an online service", &whole);
+                    self.hit(Category::Upload, Medium, TO_A_SERVICE, &whole);
                 }
             }
             "base64" | "xxd" | "openssl" => flow.decodes = l_args.iter().any(|a| matches!(a.as_str(), "-d" | "--decode" | "-r" | "-di")) || (p == "base64" && has(&args, &["-D"])),
@@ -3041,7 +3055,7 @@ impl Look<'_> {
             ("npm" | "pnpm" | "yarn" | "bun", "exec" | "dlx" | "x") | ("npx" | "bunx" | "pnpx" | "uvx", _) => (Some(Low), runs.as_str()),
             // A dry run only shows what would be published.
             ("npm" | "pnpm" | "yarn" | "bun" | "cargo", "publish") if !has(l, &["--dry-run"]) => {
-                self.hit(Category::Upload, Medium, "publish this project to an online registry", whole);
+                self.hit(Category::Upload, Medium, TO_A_REGISTRY, whole);
                 (None, "")
             }
             ("npm" | "pnpm" | "yarn" | "bun", _) => (None, ""),
