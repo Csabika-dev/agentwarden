@@ -1676,7 +1676,7 @@ impl Look<'_> {
             self.hit(Category::SelfProtect, High, "delete AgentWarden's own files or the hook that connects it to your AI tool", raw);
         } else if let Some(what) = pl.precious(p).filter(|_| whole) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
-        } else if pl.cwd.as_deref() == Some(p) && whole {
+        } else if pl.whole_project(p) && whole {
             let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, "delete every file in the project folder") };
             self.hit(Category::Delete, sev, what, raw);
         } else if pl.temp(p) {

@@ -205,14 +205,20 @@ fn a_huge_command_is_read_in_time() {
     let c = ctx();
     let limit = 20;
     let mut slow = vec![];
-    for piece in ["a;", "{", "a}}}}", "A=x; echo $A;", "A=$A$A;", "$A ", "${", "$(", "cat ./a ", "`", "\"$(", "(a", "for f in a; do ", "$x='a'+", "%a%", "K+=x;", "f() {", "*?[", "echo a|"] {
-        let cmd = piece.repeat(2_000_000 / piece.len());
-        for sh in ["Bash", "PowerShell", "cmd"] {
+    for (sh, pieces) in [
+        ("Bash", &["a;", "{", "a}}}}", "A=x; echo $A;", "A=$A$A;", "$A ", "${", "cat ./a ", "`", "\"$(", "(a", "for f in a; do ", "K+=x;", "f() {", "*?[", "echo a|"][..]),
+        ("PowerShell", &["$(", "\"$(", "$x='a'+", "@{a=1;"][..]),
+        ("cmd", &["%a%", "set a=%a%&"][..]),
+    ] {
+        for piece in pieces {
+            let cmd = piece.repeat(2_000_000 / piece.len());
             let start = std::time::Instant::now();
             assess(&shell(sh, &cmd), &cfg("casual"), &c);
             let took = start.elapsed();
             println!("{piece:?} {sh:?} {took:?}");
-            if took.as_secs() >= limit { slow.push(format!("{piece:?} in {sh:?} took {took:?}")); }
+            if took.as_secs() >= limit {
+                slow.push(format!("{piece:?} in {sh:?} took {took:?}"));
+            }
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));

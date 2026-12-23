@@ -15,6 +15,8 @@ pub(crate) struct Places {
     pub home: String,
     /// The folder the tool works in (the project), if it said so.
     pub cwd: Option<String>,
+    /// The project's own folder, where the tool now works in one below it.
+    root: Option<String>,
     /// The same two in the letter case they were given (see [`Places::named`]).
     home_named: String,
     cwd_named: Option<String>,
@@ -94,7 +96,8 @@ fn tidy_as(s: &str, lower: bool) -> String {
             ".." => {
                 if parts.last().is_some_and(|l| !l.ends_with(':') && *l != "..") {
                     parts.pop();
-                } else if !rooted && parts.is_empty() {
+                } else if !rooted && parts.last().is_none_or(|l| *l == "..") {
+                    // Each one counts: `../..` is two folders up, not one.
                     parts.push("..");
                 }
             }
@@ -205,6 +208,7 @@ impl Places {
         let mut pl = Places {
             home: t(&ctx.home),
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
+            root: None,
             home_named: named(&ctx.home),
             cwd_named: cwd.map(named).filter(|c| is_absolute(c)),
             other_names: vec![],
@@ -220,6 +224,8 @@ impl Places {
         };
         pl.other_names = ctx.other_names.iter().map(|(given, real)| (t(given), t(real), named(real))).filter(|(g, r, _)| g != r && g.len() > 1 && is_absolute(g) && is_absolute(r)).collect();
         pl.other_names.sort_by_key(|(g, ..)| std::cmp::Reverse(g.len()));
+        // Never as wide as the home folder, Documents or a drive: what lies there is not the project's.
+        pl.root = ctx.root.as_deref().map(t).filter(|r| is_absolute(r) && pl.cwd.as_deref().is_some_and(|c| inside(c, r)) && pl.precious(r).is_none());
         pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
     }
@@ -474,7 +480,12 @@ impl Places {
     }
 
     pub fn in_project(&self, p: &str) -> bool {
-        self.cwd.as_deref().is_some_and(|c| inside(p, c))
+        [&self.cwd, &self.root].into_iter().flatten().any(|c| inside(p, c))
+    }
+
+    /// The project's folder, the one the tool works in, or one between them.
+    pub fn whole_project(&self, p: &str) -> bool {
+        self.in_project(p) && self.cwd.as_deref().is_some_and(|c| inside(c, p))
     }
 
     /// A folder for throwaway files. A system temp folder never covers the person's own home:
@@ -563,7 +574,10 @@ impl Places {
         let rel = match &self.cwd {
             Some(c) if inside(p, c) => &p[c.len()..],
             _ if !is_absolute(p) => p,
-            _ => return false,
+            _ => match &self.root {
+                Some(r) if inside(p, r) => &p[r.len()..],
+                _ => return false,
+            },
         };
         rel.split('/').any(is_junk_dir_name)
     }
