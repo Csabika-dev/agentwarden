@@ -182,6 +182,8 @@ fn claude_code_starts_the_program_directly() {
             let args: Vec<&str> = entry["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
             let exit = if event == "PreToolUse" { 2 } else { 0 };
             let ran = run(&s, Command::new(text(&entry, "command")).args(&args), MESSAGE.as_bytes(), exit);
+            // Before an action, the entry also tells the program how long Claude Code waits.
+            let event = if event == "PreToolUse" { format!("{event} --limit 150") } else { event };
             assert_ran(&ran, "claude-code", &event, exit, &program.display().to_string());
         }
     }
