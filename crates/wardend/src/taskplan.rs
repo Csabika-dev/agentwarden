@@ -286,8 +286,10 @@ pub fn brief(app: &AppRef, key: &str) -> Value {
 /// Whether all installs an action would do are usual work on the project, whatever the task is
 /// (see [`usual`]): no surprise for the local AI either.
 pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Finding]) -> bool {
-    let writes = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.writes())).unwrap_or(true);
-    usual::news(app, s, a, findings, writes).is_none()
+    let plan = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.clone()));
+    // (Without one: as in a task that changes files.)
+    let plan = plan.unwrap_or_else(|| TaskPlan { needs: [EDITS.to_string()].into(), ..Default::default() });
+    usual::news(app, s, a, findings, &plan).is_none()
 }
 
 /// Sandbox mode: the access a task gets to a folder the person granted. A task that only
@@ -362,7 +364,7 @@ impl Adviser for PlanAdviser {
         let few = fixed.findings.len() <= MAX_LOOKED_UP;
         // Installs that are no usual work on the project: all of them are one question.
         let called_for = plan.allows(Category::Install);
-        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, plan.writes()) };
+        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, &plan) };
         for f in &fixed.findings {
             let c = f.category;
             if c == Category::Install {
@@ -377,7 +379,7 @@ impl Adviser for PlanAdviser {
             }
             // A few single files of the project, every one saved first: undone with a click. As
             // with an edit, not in a task that only asks something.
-            if few && plan.writes() && c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
+            if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
             outside.push(f);
