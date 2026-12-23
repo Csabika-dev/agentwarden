@@ -17,7 +17,9 @@ part reads those fingerprints back and compares.
 - **While the page is open**, the record's own chain is looked at again about once a minute. Up to where it was
   found to fit, that reads only what was added. The whole record is read again after five minutes, or later
   when it is so long that this would keep the PC busy (a reading of 2 seconds is repeated after 10 minutes).
-  Asking for a check, an export and an incident report always read all of it.
+  Asking for a check, an export and an incident report always read all of it. Whichever of them finds that the
+  file is not as the last comparison left it starts a comparison at once, so that the light, the tray, Settings
+  and the record know it too. The same finding does that once.
 - **On one click**: **Settings > The record checks itself > Check now**. This also works during lockdown.
 - **It says one sentence**, for example:
   - "The record is unchanged since Dec 3."
@@ -176,7 +178,7 @@ not be read to its end, the page says that too.
   file is missing or damaged. It is written before anything else, with a `key` that later starts know it by.
 - `auditcheck.checked` once per start, with the sentence and the numbers. With `settled`, it also says that a
   fingerprint explained what a start had found; the keys are in it, and it has a fingerprint of its own.
-- `auditcheck.mismatch` (critical), once per finding and start.
+- `auditcheck.mismatch` (critical), once per finding and start, also when it is found while AgentWarden runs.
 - `auditcheck.unclear` (medium), once per finding and start, until you say that you know about it.
 - `auditcheck.known` when you say that you know about a finding, with a fingerprint of its own in the system's
   log. `also` names what belongs to the same finding.

@@ -250,6 +250,10 @@ pub struct Check {
     /// The last record that was there at that full reading.
     #[serde(skip)]
     pub checked_seq: u64,
+    /// Names the damage to the file: the same for the same damage, whatever is written after it.
+    /// Empty when the file is as it was left, also while records wait for the disk.
+    #[serde(skip)]
+    pub mark: String,
 }
 
 /// What is known about the record without reading anything (see [`AuditLog::standing`]).
@@ -769,7 +773,7 @@ impl AuditLog {
         let mut checks = Checks::default();
         if all_read == Some(good_len) {
             let report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: last_hash.clone() };
-            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len, checked_seq: seq };
+            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len, checked_seq: seq, mark: String::new() };
             checks = Checks {
                 seen: Seen::UpTo { len: good_len, seq, hash: last_hash.clone() },
                 full: Some(Full { began: Instant::now(), took: Duration::ZERO, check: check.clone() }),
@@ -1357,7 +1361,8 @@ impl AuditLog {
         };
         self.judge(&mut report, &at);
         let checked_seq = read.as_ref().ok().and_then(|r| r.last.as_ref()).map_or(0, |l| l.0.min(at.seq));
-        let check = Check { report, full: true, checked, bytes: at.len, checked_seq };
+        let mark = read.as_ref().map_or_else(|_| "file".into(), |r| r.digest((at.pending == 0).then_some((at.seq, at.hash.as_str()))));
+        let check = Check { report, full: true, checked, bytes: at.len, checked_seq, mark };
         let full = Some(Full { began, took: began.elapsed(), check: check.clone() });
         *lock(&self.checks) = Checks { seen, full, last: Some(check.clone()), ended: Some(Instant::now()) };
         (check, at, read)
@@ -1383,7 +1388,7 @@ impl AuditLog {
                 let mut report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: hash.clone() };
                 self.judge(&mut report, &at);
                 lock(&self.checks).seen = Seen::UpTo { len: at.len, seq, hash };
-                Check { report, full: false, checked, bytes: at.len, checked_seq }
+                Check { report, full: false, checked, bytes: at.len, checked_seq, mark: String::new() }
             }
         };
         let mut c = lock(&self.checks);

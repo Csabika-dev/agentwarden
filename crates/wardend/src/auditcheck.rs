@@ -7,7 +7,9 @@
 //!
 //! The comparison is `warden_core::auditcheck`; reading the system's log back is
 //! `warden_platform::oslog`. This module runs both in the background, so a start never waits
-//! for them, and turns what they find into:
+//! for them. It also runs them when a check of the chain alone, which a page, an export or a report
+//! asked for, finds the file in another state than the last comparison did ([`noticed`]). It turns
+//! what they find into:
 //! - `GET /api/auditcheck`: "checking", then the last result in plain sentences;
 //! - a critical `auditcheck.mismatch` record and a red light, once per finding and start,
 //!   until the person says "I know about this" (which is recorded, and hides nothing: the
@@ -85,8 +87,11 @@ struct Now {
     ms: u64,
     verdict: Option<Verdict>,
     error: Option<String>,
-    /// The finding recorded last in this run (see `name_of`).
-    recorded: Option<String>,
+    /// The findings recorded in this run (see `name_of`).
+    recorded: Vec<String>,
+    /// How the file was when it was last compared, or when somebody noticed that it is not like
+    /// that any more: `Check::mark`.
+    mark: Option<String>,
     /// The finding that was on the light when the person clicked "Mark as seen". In this run
     /// only, and by what was found, not by a record's number: a record that became shorter
     /// uses the same numbers again.
@@ -193,6 +198,24 @@ fn begin_anew(app: &AppRef) {
     begin(app, false);
 }
 
+/// A check of the chain has read the file. If it is damaged in a way that the last comparison did
+/// not know, or not any more, that is compared now, once: only the comparison writes a finding
+/// down and turns the light on and off. What needs no comparison is not in the mark: records that
+/// wait for the disk, and what the start found.
+fn noticed(app: &AppRef, c: &Check) {
+    let Some(p) = there(app) else { return };
+    {
+        let mut n = p.now.lock().unwrap();
+        // The one that belongs to the start is still to come.
+        let as_known = n.mark.as_ref().map_or(c.mark.is_empty(), |m| *m == c.mark);
+        if as_known {
+            return;
+        }
+        n.mark = Some(c.mark.clone());
+    }
+    begin_anew(app);
+}
+
 fn run(app: &AppRef, p: &Part, at_start: bool) {
     let t = std::time::Instant::now();
     let source = p.source.read().unwrap().clone();
@@ -230,7 +253,7 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
     let name = name_of(&v);
     let (known, already) = {
         let n = p.now.lock().unwrap();
-        (name.as_ref().is_some_and(|name| n.knows(&v, name)), n.recorded == name)
+        name.as_ref().map_or((false, false), |name| (n.knows(&v, name), n.recorded.contains(name)))
     };
     let mut details = json!({
         "sentence": v.sentence, "state": v.state, "kind": v.kind, "from_seq": v.from_seq, "to_seq": v.to_seq, "records": v.records,
@@ -268,8 +291,9 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
     let mut n = p.now.lock().unwrap();
     n.answered.extend(v.explained.iter().map(|k| Answered { key: k.clone(), at: Utc::now(), person: false }));
     if found {
-        n.recorded = name;
+        n.recorded.extend(name);
     }
+    n.mark = Some(own.mark);
     n.ms = ms;
     n.error = None;
     n.verdict = Some(v);
@@ -474,12 +498,20 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_millis(if cfg!(t
 /// Reads and checks the whole record for a person, an export or a report. Blocking.
 pub fn full(app: &AppRef) -> (Told, Check) {
     let c = app.audit.check_full();
+    noticed(app, &c);
     if let Some(p) = there(app) {
         let t = std::time::Instant::now();
-        while p.busy.load(Ordering::SeqCst) && t.elapsed() < PATIENCE {
+        while (p.busy.load(Ordering::SeqCst) || p.again.load(Ordering::SeqCst)) && t.elapsed() < PATIENCE {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+    (with_comparison(app, c.report.clone()), c)
+}
+
+/// The check that is repeated while a page is open: mostly reads only what was added. Blocking.
+pub fn quick(app: &AppRef) -> (Told, Check) {
+    let c = app.audit.check();
+    noticed(app, &c);
     (with_comparison(app, c.report.clone()), c)
 }
 

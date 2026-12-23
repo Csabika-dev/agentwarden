@@ -493,6 +493,71 @@ async fn the_closing_fingerprint_ends_an_alarm_about_nothing() {
     }
 }
 
+/// Whoever finds it, a page, a file or a report: light, card and an entry follow, once.
+#[tokio::test]
+async fn what_is_found_while_it_runs_reaches_the_light_and_the_record() {
+    let ways: [(&str, &str); 5] = [
+        ("verify", "/api/audit/verify"), ("quick", "/api/audit/verify?quick=1"), ("export", "/api/audit/export"),
+        ("report", "/api/audit/export?format=report"), ("incident", "/api/incident/sandbox/sb1"),
+    ];
+    for (tag, uri) in ways {
+        let (data, log) = earlier_run(&format!("ac-found-{tag}"), 35, 5);
+        let path = record_of(&data);
+        let app = open(&data, &log);
+        app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox("sb1"));
+        started(&app, &log);
+        // Asked without a change: nothing is compared again and nothing is written.
+        let look = || { let app = app.clone(); async move { text(&app, uri).await; end(app.clone()); wait(&app) } };
+        let at = look().await["finished"].clone();
+        assert_eq!((look().await["finished"].clone(), light(&app).await.0.as_str()), (at, "green"), "{tag}");
+
+        let good = std::fs::read_to_string(&path).unwrap();
+        let change = |seq: u64| std::fs::write(&path, good.replacen(&format!("program-{seq}."), &format!("Program-{seq}."), 1)).unwrap();
+        // A page that asks again and again reads only what is new, so for it the end is changed.
+        let n = lines(&path).len();
+        if tag == "quick" { std::fs::write(&path, good.lines().take(n - 1).map(|l| format!("{l}\n")).collect::<String>()).unwrap() } else { change(15) }
+        for _ in 0..3 {
+            let v = look().await;
+            assert_eq!(state(&v), if tag == "quick" { ("mismatch", "cut") } else { ("mismatch", "changed") }, "{tag}: {v}");
+            assert_eq!((light(&app).await.0.as_str(), super::standing(&app).state, events(&app, "auditcheck.mismatch").len()), ("red", Condition::Changed, 1), "{tag}");
+        }
+        if tag != "quick" {
+            // More damage is another finding.
+            let now = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, now.replacen("program-5.", "Program-5.", 1)).unwrap();
+            assert_eq!((look().await["verdict"]["from_seq"].as_u64(), events(&app, "auditcheck.mismatch").len()), (Some(5), 2), "{tag}");
+            // As it was again, with all that was written since: the light goes, and the entries stay.
+            std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("Program-", "program-")).unwrap();
+            let v = look().await;
+            assert_eq!((state(&v).0, light(&app).await.0.as_str(), events(&app, "auditcheck.mismatch").len()), ("intact", "green", 2), "{tag}: {v}");
+        }
+        done(app);
+    }
+}
+
+/// Found in the first seconds, while the comparison of the start is still at work and has read
+/// the file already: it is not lost.
+#[tokio::test]
+async fn what_is_found_during_a_comparison_is_compared_after_it() {
+    let (data, log) = earlier_run("ac-found-busy", 35, 5);
+    let path = record_of(&data);
+    let app = open(&data, &log);
+    let p = part(&app);
+    started(&app, &log);
+    let good = std::fs::read_to_string(&path).unwrap();
+    // As if one were running: it has read the record, and only has to say so.
+    p.busy.store(true, Ordering::SeqCst);
+    std::fs::write(&path, good.replacen("program-15.", "Program-15.", 1)).unwrap();
+    call(&app, "GET", "/api/audit/verify", None).await;
+    assert!(p.again.load(Ordering::SeqCst) && light(&app).await.0 == "green");
+    p.busy.store(false, Ordering::SeqCst);
+    begin(&app, false);
+    end(app.clone());
+    let v = wait(&app);
+    assert_eq!((state(&v), light(&app).await.0.as_str(), events(&app, "auditcheck.mismatch").len()), (("mismatch", "changed"), "red", 1), "{v}");
+    done(app);
+}
+
 /// An answer that comes while the record is being read is not lost, and what it hid is shown.
 #[tokio::test]
 async fn an_answer_uncovers_the_next_finding() {
