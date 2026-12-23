@@ -23,7 +23,7 @@ const walk = dir => fs.readdirSync(path.join(root, dir), { withFileTypes: true }
 const files = ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', ...walk('docs').sort()];
 
 const failures = [];
-const fail = (file, line, what) => failures.push(`${file}:${line}  ${what}`);
+const fail = (file, line, what) => failures.push(`${file}${line ? `:${line}` : ''}  ${what}`); // line 0: the whole page
 
 // GitHub's links are case-sensitive and Windows' files are not, so the names are compared letter by letter.
 const folders = new Map();
