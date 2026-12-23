@@ -69,7 +69,7 @@ const droppedLine = a => a.dropped ? h('p', { class: 'hint', style: 'margin-top:
 
 function sandboxCard(a) {
   const rows = a.hosts.map(x => h('tr', {},
-    firstCell((x.host || 'A site name with unusual characters') + (x.port != null && x.port !== 443 ? ':' + x.port : ''), null,
+    firstCell((x.host || 'Other sites, not listed by name') + (x.port != null && x.port !== 443 ? ':' + x.port : ''), null,
       x.refused ? note(h('span', { class: 'badge sev sev-low' }, icon('lock'), 'Blocked'), ' ' + AW.trunc(x.reason || 'by the sandbox\'s network rules', 160)) : null),
     h('td', { class: 'num' }, num(x.count)),
     h('td', { class: 'num' + (x.refused ? ' verify-bad' : '') }, num(x.refused)),
