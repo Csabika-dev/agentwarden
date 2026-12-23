@@ -53,9 +53,14 @@ version and run its `Setup.cmd`. Such a copy never asks GitHub, so the releases 
 
 ## For the publisher: making a release
 
-There are two things to publish. `Package.ps1` makes the zip that people download by hand (see
-[tray-and-setup.md](tray-and-setup.md#the-download)); it needs no key. The rest of this section is about the signed
-files that installed copies fetch by themselves.
+There are three things to publish. `Package.ps1` makes the zip for Windows that people download by hand (see
+[tray-and-setup.md](tray-and-setup.md#the-download)); it needs no key. GitHub's machines make the downloads for Linux and
+macOS. The rest of this section is about the signed files that installed copies fetch by themselves.
+
+**The downloads for Linux and macOS:** push the commit of the new version as the branch `release-candidate`. GitHub runs its
+tests on it, and [packages.yml](../../.github/workflows/packages.yml) builds and checks the four downloads. When all is green,
+fetch them with `gh run download`, merge the commit into `main` without squashing it (the downloads name it), and attach them to
+the release beside the zip for Windows. For a release that is out already, start `packages.yml` by hand with its tag.
 
 `Release.ps1` builds the programs, writes the signed list of files and prints the command that
 publishes the release. It never publishes anything itself.
