@@ -237,6 +237,15 @@ const OVERFLOW = w => `(() => {
   const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
+// A list with a class of its own holds rows. They are as wide as their card, so that the buttons
+// at their end stand in one line with those of the other cards (a limit for text once cut them short).
+const ROWS = `(() => {
+  for (const ul of document.querySelectorAll('.content.page ul[class]:not(.plain)')) {
+    const c = getComputedStyle(ul), room = ul.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight);
+    if (c.display === 'block') for (const li of ul.children) { const w = li.getBoundingClientRect().width; if (w && w < room - 2) return ul.className + ': ' + Math.round(w) + ' of ' + Math.round(room) + ' px, ' + li.textContent.slice(0, 40); }
+  }
+  return '';
+})()`;
 // Tab from the page heading until the focus is inside the page; the element (or the box its
 // hidden radio button draws) must show a focus ring.
 const FOCUS = `(() => {
@@ -264,6 +273,7 @@ async function look(state, page, { want = [], not = [] } = {}) {
       for (const n of not) check(!t.includes(n), `${tag}: does not say "${n}"`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
+      if (width > 1000) { const r = await js(ROWS); check(!r, `${tag}: rows fill their card ${r}`); }
       if (width === 390) {
         // A 390 px browser window that shows a scroll bar leaves 375 px for the page.
         await view(375, false);
