@@ -7,12 +7,12 @@
 const AW = window.AW;
 if (!AW) return;
 const { h, api, act, card, confirmDialog } = AW;
+const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 
 let data = null;     // the last answer of GET /api/anomaly
 let failed = null;   // why the last load did not work
 let loading = false;
 const picked = {};   // profile id -> the key chosen in its "mark as normal" list
-const opened = {};   // profile id (or "sessions") -> that list is unfolded (a re-render must not fold it again)
 
 function redraw() { if (AW.S.view === 'system') AW.updateMounted(); }
 
@@ -38,7 +38,7 @@ function normalLine(p, n) {
   const how = n.by === 'answers' ? 'you allowed it on two different days' : 'you marked it';
   return h('li', {},
     String(n.plain || ''), ' ',
-    h('span', { class: 'faint' }, `(${how}, ${String(n.since || '')}${n.everywhere ? `; holds for ${String(p.tool_name || 'this tool')} in every project` : ''}) `),
+    h('span', { class: 'muted' }, `(${how}, ${String(n.since || '')}${n.everywhere ? `; holds for ${String(p.tool_name || 'this tool')} in every project` : ''}) `),
     h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': `an-ask-${p.id}-${n.key}`,
       onclick: () => change('change this', 'AgentWarden will ask about this again', 'DELETE', url(p, 'normal/' + encodeURIComponent(n.key))) }, 'Ask again'));
 }
@@ -70,15 +70,14 @@ function profileBlock(p) {
     h('p', { class: 'muted', style: 'font-size:13px;margin:4px 0' }, status),
     learned.length ? h('p', { style: 'font-size:13px;margin:4px 0' }, 'Normal here, learned by watching: ', learned.map(String).join('; '), '.') : null,
     normal.length ? h('div', { style: 'font-size:13px' }, 'Normal here because you said so:', h('ul', { style: 'margin:4px 0;padding-left:20px' }, normal.map(n => normalLine(p, n)))) : null,
-    canMark.length ? h('details', { style: 'font-size:13px', open: !!opened[p.id], ontoggle: ev => { opened[p.id] = ev.target.open; } },
-      h('summary', {}, 'Tell AgentWarden what else is normal here'),
-      h('div', { class: 'row', style: 'margin-top:6px' },
+    canMark.length ? fold('anomaly-' + p.id, 'Tell AgentWarden what else is normal here',
+      h('div', { class: 'row' },
         h('label', { for: selId }, 'This is normal here:'),
         h('select', { class: 'input', id: selId, style: 'max-width:460px', value: picked[p.id], onchange: ev => { picked[p.id] = ev.target.value; } },
           canMark.map(k => h('option', { value: String(k.key) }, String(k.plain || k.key)))),
         h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'an-mark-' + p.id,
           onclick: () => { if (picked[p.id]) change('mark this as normal', 'Marked as normal. AgentWarden will not ask about it', 'POST', url(p, 'normal'), { key: picked[p.id] }); } }, 'Mark as normal')),
-      h('p', { class: 'faint', style: 'font-size:12px;margin:4px 0 0' }, 'This only stops the extra question about unusual behaviour. Keys, passwords, system settings and everything else the fixed rules check cannot be marked as normal.')) : null);
+      h('p', { class: 'muted', style: 'margin:6px 0 0' }, 'This only stops the extra question about unusual behaviour. Keys, passwords, system settings and everything else the fixed rules check cannot be marked as normal.')) : null);
 }
 
 // Why sessions taught nothing, so that "still learning" after weeks of use can be understood.
@@ -86,9 +85,8 @@ function sessionsBlock(s) {
   const why = s && Array.isArray(s.not_learned) ? s.not_learned : [];
   if (!why.length) return null;
   const total = why.reduce((n, w) => n + Number(w.count || 0), 0);
-  return h('details', { style: 'font-size:13px;margin-top:8px', open: !!opened.sessions, ontoggle: ev => { opened.sessions = ev.target.open; } },
-    h('summary', {}, `AgentWarden learned from ${plural(s.counted, 'session')}. ${plural(total, 'session')} taught it nothing`),
-    h('p', { class: 'muted', style: 'margin:6px 0 2px' }, 'It learns only from sessions in which nothing went wrong:'),
+  return fold('anomaly-sessions', `Learned from ${plural(s.counted, 'session')}, not from ${plural(total, 'other')}`,
+    h('p', { class: 'muted', style: 'margin:0 0 2px' }, 'It learns only from sessions in which nothing went wrong:'),
     h('ul', { style: 'margin:4px 0;padding-left:20px' }, why.map(w => h('li', {}, `${plural(w.count, 'session')}: ${String(w.plain || w.why || '')}`))));
 }
 
@@ -99,28 +97,28 @@ function cardEl(opts) {
   const notes = data && Array.isArray(data.notes) ? data.notes : [];
   if (!profiles.length && !notes.length && !(opts && opts.always)) return null;
   const body = [];
-  body.push(h('p', { class: 'muted', style: 'font-size:13px' },
-    'AgentWarden watches what each protected AI tool does in each project. Once it knows what is normal there, it asks you first when the tool does something it does not normally do, such as opening files in your Documents folder.'));
+  body.push(h('p', { class: 'muted' },
+    'AgentWarden learns what each protected AI tool normally does in each project. When the tool does something unusual there, such as opening files in your Documents folder, AgentWarden asks you first.'));
   if (failed && !data) body.push(h('div', { class: 'callout bad' }, `Couldn't load this: ${failed}`));
   else if (!data) body.push(h('p', { class: 'muted' }, 'Loading…'));
   for (const n of notes) body.push(h('div', { class: 'callout warn', style: 'margin-top:8px' }, String(n)));
-  if (data && !profiles.length) body.push(h('p', { style: 'font-size:13px' }, 'Nothing learned yet. This starts by itself once a protected AI tool has worked in a project.'));
+  if (data && !profiles.length) body.push(h('p', {}, 'Nothing learned yet. This starts by itself once a protected AI tool has worked in a project.'));
   for (const p of profiles) body.push(profileBlock(p));
   body.push(sessionsBlock(data && data.sessions));
-  body.push(h('p', { class: 'faint', style: 'font-size:12px;margin-top:12px' },
-    'Learning only makes AgentWarden ask more, never less. What it blocks stays blocked whatever it learns. It knows only what an AI tool reports about its own actions, and it cannot see which files a typed command touches.'));
+  body.push(fold('anomaly-limits', 'What this cannot do',
+    h('p', {}, 'Learning only makes AgentWarden ask more, never less. What it blocks stays blocked, whatever it learns. It knows only what an AI tool reports about its own actions, and it cannot see which files a typed command touches.')));
   return card('What is normal for your AI tools', 'shield', null, ...body);
 }
 
 AW.anomaly = { card: cardEl, reload: load };
 
-// Settings: one card at the end of the page.
+// Settings: one card in the group "Protection".
 const sys = AW.VIEWS.system;
 if (sys) {
   const mount = sys.mount, update = sys.update;
   sys.mount = function (el, sb) {
     mount.call(this, el, sb);
-    el.append(h('div', { class: 'section', 'data-slot': 'anomaly' }));
+    if (!(AW.settingsSlot && AW.settingsSlot('protection', 'anomaly', 20))) el.append(h('div', { class: 'section', 'data-slot': 'anomaly' }));
     load();
   };
   sys.update = function (el, sb) {
