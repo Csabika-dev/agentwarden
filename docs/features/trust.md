@@ -37,10 +37,10 @@ whatever its score; there the score is information for you.
   next to the page name says how many are risky.
 - **Why this score** (on every card and row) opens all reasons. Each reason says how
   many points it takes off now, how often it happened and, once time has given some
-  points back, what it took off at first. "Show the records" lists the audit records
-  behind it with their numbers, so you can find them in the Audit explorer. The lines
+  points back, what it took off at first. "Show the newest entries" lists what the
+  activity record holds about it, with the entry numbers. The lines
   add up: 100 minus all of them is the score (never below 0).
-- When a level changes, the Activity feed says so, for example: *The sandbox
+- When a level changes, the **Activity** page says so, for example: *The sandbox
   "Compromised coding agent" now counts as risky (trust score 44 of 100). Main reason:
   wanted to do something you said no to. Look at what it did before you let it continue.*
 
@@ -238,5 +238,5 @@ servers that are no longer in their sandbox's settings are not listed.
 - Until the log has been read once after a start there are no scores, the dashboard
   says so, and Guard mode asks about every risky action. That takes longer with a long
   log.
-- A level change is in the Activity feed and the Audit explorer under "All sandboxes".
-  It belongs to no sandbox, so it is not shown when the feed is set to one sandbox only.
+- A level change is on the **Activity** page. It belongs to no sandbox, so it is not shown
+  when that page is set to one sandbox only.

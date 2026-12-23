@@ -10,12 +10,14 @@
 <style>
 :root {
   --bg: #0e1014; --bg-2: #12151a; --panel: #171a20; --panel-2: #1c2027; --hover: #232833;
-  --border: #2a2f38; --border-strong: #3a414d;
-  --text: #e7e9ed; --muted: #a3aab5; --faint: #737b88;
+  --border: #2a2f38; --border-strong: #3a414d; --border-input: #666e7b;
+  /* --faint is for times and numbers. It passes 4.5:1 on every background; limits still use --muted. */
+  --text: #e7e9ed; --muted: #a3aab5; --faint: #8a929f;
   --accent: #3fb6a8; --accent-strong: #63d1c3; --accent-ink: #062320; --accent-soft: rgba(63,182,168,.14);
   --ok: #3fb950; --ok-soft: rgba(63,185,80,.14);
   --warn: #d29922; --warn-soft: rgba(210,153,34,.14);
   --danger: #f0524b; --danger-strong: #ff6b64; --danger-soft: rgba(240,82,75,.13); --danger-ink: #fff;
+  --danger-fill: #d8362f; --danger-fill-hover: #c42d27; /* under white text; --danger is for edges */
   --sev-info: #8b949e; --sev-low: #58a6ff; --sev-medium: #d4a72c; --sev-high: #f0883e; --sev-critical: #f85149;
   --radius: 8px; --radius-sm: 6px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -26,13 +28,14 @@
 @media (prefers-color-scheme: light) {
   :root {
     --bg: #f5f6f8; --bg-2: #eef0f3; --panel: #ffffff; --panel-2: #f7f8fa; --hover: #eef1f5;
-    --border: #dde1e7; --border-strong: #c4cad3;
-    --text: #1b1f24; --muted: #57606a; --faint: #7d8590;
-    --accent: #0f8a7c; --accent-strong: #0b7266; --accent-ink: #ffffff; --accent-soft: rgba(15,138,124,.1);
-    --ok: #1a7f37; --ok-soft: rgba(26,127,55,.1);
-    --warn: #9a6700; --warn-soft: rgba(154,103,0,.1);
+    --border: #dde1e7; --border-strong: #c4cad3; --border-input: #858d98;
+    --text: #1b1f24; --muted: #57606a; --faint: #646c77;
+    --accent: #0d7f72; --accent-strong: #0b7266; --accent-ink: #ffffff; --accent-soft: rgba(15,138,124,.1);
+    --ok: #187533; --ok-soft: rgba(26,127,55,.1);
+    --warn: #855900; --warn-soft: rgba(154,103,0,.1);
     --danger: #cf222e; --danger-strong: #a40e26; --danger-soft: rgba(207,34,46,.08);
-    --sev-info: #6e7781; --sev-low: #0969da; --sev-medium: #9a6700; --sev-high: #bc4c00; --sev-critical: #cf222e;
+    --danger-fill: #cf222e; --danger-fill-hover: #a40e26;
+    --sev-info: #646c77; --sev-low: #085cbf; --sev-medium: #855900; --sev-high: #a84300; --sev-critical: #cf222e;
     --shadow: 0 10px 30px rgba(20,30,40,.15);
   }
 }
@@ -41,12 +44,13 @@ html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent-strong); }
-code, .mono { font-family: var(--mono); font-size: 12.5px; }
+code, .mono { font-family: var(--mono); font-size: 13px; }
 h1, h2, h3, h4 { margin: 0; font-weight: 600; letter-spacing: -.005em; }
 h2 { font-size: 18px; } h3 { font-size: 15px; } h4 { font-size: 13px; color: var(--muted); font-weight: 600; }
 p { margin: 0 0 8px; }
 :focus { outline: none; }
-:focus-visible { box-shadow: var(--focus); border-radius: var(--radius-sm); }
+/* Windows contrast themes remove shadows: the outline, invisible otherwise, is the ring there. */
+:focus-visible { box-shadow: var(--focus); border-radius: var(--radius-sm); outline: 2px solid transparent; outline-offset: 2px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--muted); } .faint { color: var(--faint); }
 .nowrap { white-space: nowrap; }
@@ -62,8 +66,9 @@ svg.i { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; margin-right: 8px; white-space: nowrap; }
 .brand svg { width: 22px; height: 22px; color: var(--accent); }
 .pills { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
-.pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); white-space: nowrap; font-size: 12.5px; cursor: default; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); white-space: nowrap; font-size: 13px; cursor: default; }
 button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); color: var(--text); }
+.pill.warn { border-color: var(--warn); color: var(--warn); } .pill.bad { border-color: var(--danger); color: var(--danger-strong); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
 .dot.ok, .dot.running { background: var(--ok); } .dot.warn, .dot.paused { background: var(--warn); }
 .dot.bad { background: var(--danger); } .dot.created { background: var(--sev-low); }
@@ -72,33 +77,59 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63,185,80,.5); } 70% { box-shadow: 0 0 0 6px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
 
 .sidebar { border-right: 1px solid var(--border); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
-.sidebar-head { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 10px; }
-.sidebar-head .label, .sidebar-foot .label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; }
-.sb-list { list-style: none; margin: 0; padding: 4px 8px; overflow-y: auto; flex: 1; }
+.menu-row { display: none; }
+.menu { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 10px; display: flex; flex-direction: column; }
+.menu > * { flex: none; }
+.menu .label { padding: 16px 10px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; }
+/* A long list scrolls by itself, so that the pages below it stay in view. */
+.sb-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: max(128px, calc(100vh - 600px)); }
+.sb-new { margin: 6px 0 0; display: flex; flex-direction: column; gap: 2px; }
+.sb-new .btn-ghost { justify-content: flex-start; padding: 0 10px; }
 .sb-item { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 4px 10px; align-items: center; text-align: left; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius); background: none; cursor: pointer; margin-bottom: 2px; }
 .sb-item:hover { background: var(--hover); }
-.sb-item[aria-current="true"] { background: var(--panel-2); border-color: var(--border-strong); }
 .sb-item .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-item .cost { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.sb-item .sub { grid-column: 2 / -1; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-empty { padding: 16px 12px; color: var(--faint); font-size: 13px; }
-.sidebar-foot { border-top: 1px solid var(--border); padding: 8px; }
-.sidebar-foot .label { padding: 4px 4px 6px; }
-.nav-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
-.nav-btn:hover, .nav-btn[aria-current="true"] { background: var(--hover); color: var(--text); }
+.sb-item .cost { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.sb-item .sub { grid-column: 2 / -1; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-empty { padding: 2px 10px 6px; color: var(--muted); font-size: 13px; }
+.nav-btn { width: 100%; min-height: 36px; margin-bottom: 1px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
+.nav-btn:hover { background: var(--hover); color: var(--text); }
+.nav-btn > .badge, .nav-btn > .count { margin-left: auto; }
+.nav-btn > .count { min-width: 20px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; }
+.nav-btn > .count.hot { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-strong); }
+/* Where you are: the background, the weight and the edge say it, in light and in dark. */
+.nav-btn[aria-current="page"], .sb-item[aria-current="true"] { background: var(--panel); color: var(--text); box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--border); }
+.nav-btn[aria-current="page"], .sb-item[aria-current="true"] .name { font-weight: 600; }
+.nav-btn[aria-current]:focus-visible, .sb-item[aria-current]:focus-visible { box-shadow: var(--focus); }
 
 main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .main-scroll { overflow-y: auto; flex: 1; min-height: 0; }
 .banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .banner.offline { background: var(--danger-soft); color: var(--text); border-color: var(--danger); }
 .banner.offline strong { color: var(--danger-strong); }
-.approvals { border-bottom: 2px solid var(--warn); background: var(--warn-soft); max-height: 36vh; overflow-y: auto; flex: none; }
-.approval { display: flex; align-items: center; gap: 12px; padding: 10px 16px; flex-wrap: wrap; }
-.approval + .approval { border-top: 1px solid var(--border); }
-.approval .what { flex: 1 1 320px; min-width: 0; }
-.approval .what strong { font-family: var(--mono); font-size: 13.5px; word-break: break-all; }
-.approval .ttl { font-size: 12px; color: var(--muted); }
-.approval svg.i { color: var(--warn); width: 20px; height: 20px; }
+/* A question: what is wanted on the left, the answers on the right, on a narrow screen below it. */
+.approvals { border-bottom: 2px solid var(--warn); background: var(--warn-soft); max-height: max(36vh, 260px); overflow-y: auto; flex: none; }
+.approval { display: flex; align-items: flex-start; gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
+.approval + .approval { border-top: 1px solid var(--border-strong); }
+.approval > svg.i { color: var(--warn); width: 20px; height: 20px; margin-top: 1px; }
+.approval .what { flex: 1 1 360px; min-width: 0; max-width: 92ch; }
+.approval .what strong { font-weight: 600; overflow-wrap: anywhere; }
+.approval .ask-title { font-size: 15px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.approval .ask-why { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.approval .ask-why p { margin: 4px 0 0; }
+.approval .ask-warn { color: var(--danger-strong); font-weight: 600; }
+.approval .ttl { margin-top: 4px; font-size: 13px; color: var(--muted); }
+#approvals .ap-detail { margin: 6px 0 0; padding: 7px 10px; font-size: 13px; background: var(--panel); border: 1px solid var(--border); overflow-wrap: anywhere; word-break: normal; }
+.approval > .row { flex: 0 1 292px; gap: 8px; }
+.approval > .row .btn { background: var(--panel); }
+.approval > .row .btn-main { flex: 1 1 120px; border-color: var(--border-input); }
+/* No answer is recommended by its colour: the lasting ones are the quiet ones. */
+.approval > .row .btn-primary, .approval > .row .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.approval > .row .btn-danger { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--danger-ink); }
+.approval > .row .btn:hover { background: var(--hover); color: var(--text); }
+.approval > .row .btn-danger:hover { background: var(--danger-fill-hover); color: var(--danger-ink); }
+/* For a moment after a question appears or moves its buttons do nothing, and look like it. */
+.approval[data-rest] > .row .btn { opacity: .55; cursor: default; }
+.approval > .row .btn { transition: opacity .15s; }
 
 .sb-header { padding: 14px 20px 0; display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .sb-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -120,8 +151,8 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn-primary:hover { background: var(--accent-strong); }
-.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-ink); }
-.btn-danger:hover { background: var(--danger-strong); }
+.btn-danger { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--danger-ink); }
+.btn-danger:hover { background: var(--danger-fill-hover); }
 .btn-danger-outline { border-color: var(--danger); color: var(--danger-strong); background: transparent; }
 .btn-danger-outline:hover { background: var(--danger-soft); }
 .btn-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
@@ -129,19 +160,56 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .btn-ghost:hover { color: var(--text); background: var(--hover); }
 .btn-sm { height: 28px; padding: 0 9px; font-size: 13px; }
 .btn-lg { height: 38px; padding: 0 14px; }
-.btn-stop { height: 36px; padding: 0 14px; background: var(--danger); border: 1px solid var(--danger); color: #fff; font-weight: 700; letter-spacing: .03em; border-radius: var(--radius-sm); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.btn-stop:hover { background: var(--danger-strong); }
+.btn-stop { height: 36px; padding: 0 14px; background: var(--danger-fill); border: 1px solid var(--danger-fill); color: #fff; font-weight: 700; letter-spacing: .03em; border-radius: var(--radius-sm); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.btn-stop:hover { background: var(--danger-fill-hover); }
+
+/* One frame for every page that is not a sandbox: a readable width, the same distances, four text sizes. */
+.page { max-width: 920px; display: flex; flex-direction: column; gap: 16px; }
+.content.page { max-width: 960px; }
+.content.page > * { max-width: none; }
+.page > *, .page .stack > * { min-width: 0; }
+.page [data-slot]:empty { display: none; }
+.page h1 { font-size: 20px; line-height: 28px; }
+.page p, .page li, .page .hint { overflow-wrap: anywhere; }
+/* Text keeps a readable width. A list with a class of its own is a list of rows and fills its card. */
+.page p, .page .hint, .page ul:not([class]) > li, .page ul.plain > li { max-width: 92ch; }
+.page .page-lead { margin: -10px 0 0; color: var(--muted); }
+.page .toolbar { margin-bottom: -4px; }
+/* Settings: a group is a title, one line that says what it is for, and its cards. */
+.set-group { display: flex; flex-direction: column; gap: 12px; }
+.set-group + .set-group { margin-top: 12px; }
+.set-head { display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
+.set-head h2 { font-size: 15px; } .set-head p { margin: 0; font-size: 13px; }
+.set-group form { margin-top: 12px; }
+.set-group > *, .set-group > .section { margin-top: 0; }
+.page .kv { margin: 0; } .page p + .kv { margin-top: 8px; }
+.caps .fold > summary { font-size: 14px; } .caps .fold > summary strong { font-size: 15px; font-weight: 600; color: var(--text); margin-right: 4px; }
+/* A list inside a card: a line tells the items apart, not a box in a box. */
+.items { list-style: none; margin: 0; padding: 0; }
+.items > * { padding: 14px 0; border-top: 1px solid var(--border); min-width: 0; }
+.items > :first-child { border-top: 0; padding-top: 0; } .items > :last-child { padding-bottom: 0; }
+.path { font: 13px/19px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.page ul.plain { margin: 0; padding-left: 18px; } .page ul.plain li + li { margin-top: 4px; }
+.page .sub-title { font-size: 14px; margin-bottom: 4px; }
+.hint { font-size: 13px; color: var(--muted); }
+.fold > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 0; color: var(--muted); font-size: 13px; border-radius: var(--radius-sm); }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { color: var(--text); }
+.fold > summary svg { width: 14px; height: 14px; transition: transform .15s; }
+.fold[open] > summary svg { transform: rotate(90deg); }
+.fold > .fold-body { padding: 6px 0 2px 18px; font-size: 13px; }
 
 /* Cards & grid */
 .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .grid-2 { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 @media (max-width: 1100px) { .grid-2 { grid-template-columns: minmax(0,1fr); } }
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; min-width: 0; }
 .card + .card { margin-top: 0; }
 .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; }
+.card-head h2, .card-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.card p:last-child { margin-bottom: 0; }
 .section { margin-top: 16px; }
-.kv { display: grid; grid-template-columns: 140px minmax(0,1fr); gap: 6px 12px; font-size: 13.5px; }
+.kv { display: grid; grid-template-columns: 140px minmax(0,1fr); gap: 6px 12px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
 .tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 .tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
@@ -155,20 +223,20 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
 .spark polygon { fill: var(--accent-soft); stroke: none; }
 .empty { text-align: center; padding: 36px 16px; color: var(--muted); }
-.empty h3 { color: var(--text); margin-bottom: 6px; }
+.empty h2, .empty h3 { font-size: 15px; color: var(--text); margin-bottom: 6px; }
 .empty .btn { margin-top: 12px; }
-.callout { border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13.5px; }
+.callout { border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: var(--radius-sm); padding: 10px 14px; }
 .callout.warn { border-left-color: var(--warn); }
 .callout.bad { border-left-color: var(--danger); }
+.callout.plain { border-left-color: var(--border-strong); }
 
 /* Badges */
-.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border-strong); color: var(--muted); background: var(--panel-2); white-space: nowrap; text-transform: none; }
-.sev { text-transform: uppercase; letter-spacing: .03em; font-size: 10.5px; }
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 12px; font-weight: 600; border: 1px solid var(--border-strong); color: var(--muted); background: var(--panel-2); white-space: nowrap; text-transform: none; }
 .sev-info { color: var(--sev-info); border-color: color-mix(in srgb, var(--sev-info) 50%, transparent); }
 .sev-low { color: var(--sev-low); border-color: color-mix(in srgb, var(--sev-low) 50%, transparent); background: color-mix(in srgb, var(--sev-low) 10%, transparent); }
 .sev-medium { color: var(--sev-medium); border-color: color-mix(in srgb, var(--sev-medium) 55%, transparent); background: color-mix(in srgb, var(--sev-medium) 12%, transparent); }
 .sev-high { color: var(--sev-high); border-color: color-mix(in srgb, var(--sev-high) 60%, transparent); background: color-mix(in srgb, var(--sev-high) 13%, transparent); }
-.sev-critical { color: #fff; border-color: var(--sev-critical); background: var(--sev-critical); }
+.sev-critical { color: #fff; border-color: var(--danger-fill); background: var(--danger-fill); }
 .st-working { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: var(--ok-soft); }
 .st-partial { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
 .st-needs_admin { color: var(--sev-low); border-color: color-mix(in srgb, var(--sev-low) 50%, transparent); }
@@ -188,7 +256,7 @@ td.what { white-space: normal; min-width: 320px; line-height: 1.4; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-th { font-weight: 600; color: var(--muted); font-size: 12px; background: var(--panel-2); position: sticky; top: 0; z-index: 1; white-space: nowrap; }
+th { font-weight: 600; color: var(--muted); font-size: 13px; background: var(--panel-2); position: sticky; top: 0; z-index: 1; white-space: nowrap; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--hover); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -201,18 +269,17 @@ pre.json { margin: 0; padding: 10px; font: 12px/1.5 var(--mono); white-space: pr
 /* Forms */
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > label, .field > .flabel, fieldset > legend { font-size: 13px; font-weight: 560; color: var(--text); }
-.field .hint { font-size: 12px; color: var(--faint); }
-.field .err { font-size: 12.5px; color: var(--danger-strong); min-height: 0; }
-.input, select.input, textarea.input { width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
+.field .err { font-size: 13px; color: var(--danger-strong); min-height: 0; }
+.input, select.input, textarea.input { width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-input); background: var(--bg); color: var(--text); }
 textarea.input { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; line-height: 1.45; }
 .input:focus-visible { box-shadow: none; border-color: var(--accent-strong); outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 0; }
 .input[aria-invalid="true"] { border-color: var(--danger); }
 .form-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset > legend { padding: 0; margin-bottom: 6px; }
-.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; }
+.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
-.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--border-input); border-radius: var(--radius-sm); overflow: hidden; flex-wrap: wrap; }
 .seg label { position: relative; }
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg span { display: block; padding: 7px 12px; cursor: pointer; color: var(--muted); border-right: 1px solid var(--border); }
@@ -231,9 +298,9 @@ fieldset > legend { padding: 0; margin-bottom: 6px; }
 .agent-opts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .agent-opt { position: relative; }
 .agent-opt input { position: absolute; opacity: 0; }
-.agent-opt .box { display: block; height: 100%; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); cursor: pointer; background: var(--bg); }
+.agent-opt .box { display: block; height: 100%; padding: 10px 12px; border: 1px solid var(--border-input); border-radius: var(--radius); cursor: pointer; background: var(--bg); }
 .agent-opt .box strong { display: block; font-weight: 600; }
-.agent-opt .box small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.agent-opt .box small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
 .agent-opt input:checked + .box { border-color: var(--accent); background: var(--accent-soft); }
 .agent-opt input:focus-visible + .box { box-shadow: var(--focus); }
 .agent-opt input:disabled + .box { opacity: .5; cursor: not-allowed; }
@@ -273,6 +340,23 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .feed .t { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .feed .sbn { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .feed .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-check { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
+.rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.rec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.rec-list > li { border-bottom: 1px solid var(--border); }
+.rec-list > li:last-child { border-bottom: 0; }
+.rec-list .day { padding: 6px 16px; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 600; }
+.rec-row { width: 100%; display: grid; grid-template-columns: 72px 18px minmax(0,1fr) auto 16px; gap: 10px; align-items: start; padding: 8px 12px 8px 16px; background: none; border: 0; text-align: left; cursor: pointer; }
+.rec-row:hover { background: var(--hover); }
+.rec-row:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; outline-offset: -3px; }
+.rec-row .t { color: var(--faint); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-row .said { min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
+.rec-row .said .tone-danger { font-weight: 400; }
+.rec-row .in { display: block; font-size: 13px; line-height: 18px; color: var(--muted); }
+.rec-row .marks { display: flex; gap: 4px; }
+.rec-row > svg.i { margin-top: 2px; color: var(--faint); transition: transform .15s; }
+.rec-row[aria-expanded="true"] > svg.i { transform: rotate(90deg); }
+.rec-more { padding: 2px 16px 14px 116px; } .rec-more p { margin: 0 0 6px; font-size: 13px; }
 .cat { color: var(--muted); display: inline-flex; }
 .cat-alert { color: var(--sev-high); } .cat-approval { color: var(--warn); } .cat-network, .cat-dns { color: var(--sev-low); } .cat-control { color: var(--danger-strong); }
 .tree { font-size: 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
@@ -320,29 +404,63 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .toolbar .field { min-width: 150px; }
 .verify-ok { color: var(--ok); font-weight: 600; } .verify-bad { color: var(--danger-strong); font-weight: 600; }
 .cap-area { margin-top: 14px; }
-.cap-row { display: grid; grid-template-columns: minmax(160px, 260px) 120px minmax(0,1fr); gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--border); align-items: start; font-size: 13.5px; }
+.cap-row { display: grid; grid-template-columns: minmax(150px, 220px) 104px minmax(0,1fr); gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--border); align-items: start; }
 .cap-row:last-child { border-bottom: 0; }
-.cap-row.unsupported { color: var(--faint); }
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.cap-row.unsupported { color: var(--muted); }
+.legend { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
 @media (max-width: 820px) {
-  #app { grid-template-columns: 1fr; grid-template-rows: 56px auto auto; height: auto; min-height: 100vh; }
-  main, .main-scroll { overflow: visible; }
+  /* First what needs an answer, then one row that opens the menu, then the page. */
+  #app { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
+  main { display: contents; }
+  .topbar { order: -3; min-height: 56px; }
+  #offline, #lockdownBanner, #approvals { order: -2; }
+  .sidebar { order: -1; border-right: 0; border-bottom: 1px solid var(--border); }
+  .main-scroll { overflow: visible; }
+  .menu-row { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 8px 0 20px; }
+  .menu-row strong { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu-row .btn { height: 36px; }
+  .menu-row .btn[aria-expanded="true"] svg.i { transform: rotate(90deg); }
+  .menu { display: none; padding-top: 0; }
+  .menu.open { display: flex; }
+  .nav-btn { min-height: 44px; }
+  .sb-list { max-height: 40vh; }
+  .sb-empty { display: none; }
+  .sb-new .btn { height: 44px; }
+  .content { padding-top: 12px; }
+  /* The row above already shows the page's name. The heading stays for screen readers and for the keyboard. */
+  .same-name .page-lead { margin-top: 0; }
+  .same-name h1:not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .approvals { max-height: none; overflow: visible; }
+  .approval { padding: 12px 16px; }
+  .approval .what { flex-basis: calc(100% - 40px); }
+  .approval > .row { flex: 1 1 100%; }
+  .approval .btn-sm { height: 44px; padding: 0 16px; font-size: 14px; }
   .term { height: 60vh; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
-  .sb-list { flex: none; max-height: 30vh; }
-  #navMain, #navViews { display: flex; flex-wrap: wrap; gap: 2px 4px; }
-  #navMain .nav-btn, #navViews .nav-btn { width: auto; }
   .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .sbn { display: none; }
   .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
   .cap-row { grid-template-columns: 1fr; }
 }
 /* A phone: the brand and the stop button need the whole first line, the status pills go below them. */
 @media (max-width: 480px) {
-  #app { grid-template-rows: auto auto auto; }
   .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
   .brand { margin-right: auto; }
-  .pills { order: 3; flex: 1 1 100%; }
+  .pills { order: 3; flex: 1 1 100%; flex-wrap: wrap; }
   .btn-stop { padding: 0 10px; }
+  .menu-row { padding-left: 16px; }
+  .content { padding-left: 12px; padding-right: 12px; }
+  .card { padding: 14px; }
+  .page td .badge { white-space: normal; }
+  .kv { grid-template-columns: minmax(0,1fr); gap: 0; } .kv dd { margin-bottom: 8px; }
+  .rec-row { grid-template-columns: 18px minmax(0,1fr) auto 16px; gap: 2px 10px; padding: 8px 12px; } .rec-row .t { grid-column: 2; grid-row: 2; } .rec-row .cat { grid-row: 1; }
+  .rec-more { padding: 4px 12px 12px; }
+}
+/* Windows contrast themes: their own colours, but the focus and the place in the menu stay visible. */
+@media (forced-colors: active) {
+  :focus-visible, .agent-opt input:focus-visible + .box, .seg input:focus-visible + span { outline: 3px solid Highlight; }
+  .nav-btn[aria-current="page"], .sb-item[aria-current="true"] { border: 1px solid Highlight; }
+  .sb-item:not([aria-current="true"]) { border-color: Canvas; }
+  .agent-opt input:checked + .box, .seg input:checked + span { outline: 2px solid Highlight; outline-offset: -2px; }
+  .dot { forced-color-adjust: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
@@ -356,23 +474,28 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
     <button type="button" class="btn-stop" id="stopAll"></button>
   </header>
   <aside class="sidebar" aria-label="Pages and sandboxes">
-    <div class="sidebar-head">
+    <div class="menu-row"><strong id="menuName"></strong><button type="button" class="btn" id="menuBtn" aria-expanded="false" aria-controls="menu"></button></div>
+    <div class="menu" id="menu">
       <div id="navMain"></div>
       <div class="label" id="sbLabel">Sandboxes</div>
-      <button type="button" class="btn btn-primary btn-lg" id="newSb"></button>
+      <ul class="sb-list" id="sbList" aria-labelledby="sbLabel"></ul>
+      <div class="sb-new"><button type="button" class="btn" id="protectPc"></button><button type="button" class="btn btn-ghost btn-sm" id="newSb"></button></div>
+      <div class="label" id="navMoreLabel">Look closer</div>
+      <div id="navViews" role="group" aria-labelledby="navMoreLabel"></div>
+      <div class="label" id="navSetLabel">Set up</div>
+      <div role="group" aria-labelledby="navSetLabel"><div id="navSet"></div><button type="button" class="nav-btn" data-fkey="page-system" id="navSystem"></button></div>
     </div>
-    <ul class="sb-list" id="sbList" aria-labelledby="sbLabel"></ul>
-    <div class="sidebar-foot"><div class="label" id="navMoreLabel" hidden>In detail</div><div id="navViews" role="group" aria-labelledby="navMoreLabel"></div><button type="button" class="nav-btn" id="navSystem"></button></div>
   </aside>
   <main>
     <div id="offline"></div>
-    <div id="approvals" role="region" aria-label="Pending network approval requests" aria-live="polite"></div>
+    <div id="approvals" role="region" aria-label="Questions waiting for your answer"></div>
     <div id="header"></div>
     <div class="main-scroll" id="scroll"><div class="content" id="content"></div></div>
   </main>
 </div>
 <dialog id="dlg" aria-modal="true"></dialog>
 <div id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+<div id="announce" class="sr-only" role="alert"></div>
 <script>
 'use strict';
 (() => {
@@ -383,7 +506,7 @@ const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'san
 const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
-const CAP_LABEL = { working: 'Working', partial: 'Partial', needs_admin: 'Needs admin', unsupported: 'Unsupported' };
+const CAP_LABEL = { working: 'Working', partial: 'Partial', needs_admin: 'Needs admin', unsupported: 'Not available' };
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-sonnet-4-6', 'claude-haiku-4-5'];
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const ALLOW_SUGGEST = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com', 'githubusercontent.com', 'crates.io', 'nuget.org'];
@@ -425,7 +548,9 @@ const S = {
   cache: {},               // sandbox id -> per-sandbox event cache
   hist: {},                // sandbox id -> [{t, mem, cpu}]
   verify: null,            // /api/audit/verify result
+  checking: false,         // true while a check somebody asked for runs
   audit: { rows: [], filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, version: 0 },
+  record: { rows: [], fresh: [], open: new Set(), filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, error: null, version: 0 }, // the page "Activity"
   timeline: { sandbox: '', events: [], evidence: new Set(), alert: null, loading: false, version: 0, key: '' },
   files: {},               // sandbox id -> {path, entries, error, loading}
   analyzerCfg: null,
@@ -437,6 +562,7 @@ const mounted = { key: '', tab: null, el: null };
 const $ = (sel, root = document) => root.querySelector(sel);
 function h(tag, props, ...kids) {
   const el = document.createElement(tag);
+  if (tag === 'h1') el.tabIndex = -1; // a page's title can be given the focus when what had it is gone
   let value;
   if (props) {
     for (const [k, v] of Object.entries(props)) {
@@ -457,6 +583,7 @@ function h(tag, props, ...kids) {
 function add(el, kids) {
   for (const k of kids.flat(Infinity)) {
     if (k == null || k === false) continue;
+    if (typeof k === 'object' && !(k instanceof Node)) { console.error('h(): not a node', k); continue; }
     el.append(k instanceof Node ? k : String(k));
   }
   return el;
@@ -522,16 +649,57 @@ window.addEventListener('click', () => { if (deferredRenders.size) releasePtr();
 const gated = fn => { const g = () => { if (ptrHeld) { deferredRenders.add(g); return; } deferredRenders.delete(g); fn(); }; return g; };
 function preserveFocus(container, fn) {
   const a = document.activeElement;
-  const key = a && container.contains(a) ? a.dataset.fkey : null;
+  const inside = a && a !== container && container.contains(a);
+  const key = inside ? a.dataset.fkey : null;
+  const around = [];
+  if (inside) for (let p = a.parentElement; p; p = p.parentElement) around.push(p);
   let sel = null;
   try { if (key && typeof a.selectionStart === 'number') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { /* not a text control */ }
   fn();
-  if (!key) return;
-  const n = container.querySelector(`[data-fkey="${CSS.escape(key)}"]`);
-  if (!n) return;
-  if (n !== document.activeElement) n.focus({ preventScroll: true });
-  if (sel && n !== a) try { n.setSelectionRange(sel[0], sel[1], sel[2] || 'none'); } catch { /* not a text control */ }
+  if (!inside) return;
+  const n = key ? container.querySelector(`[data-fkey="${CSS.escape(key)}"]`) : null;
+  if (n) {
+    if (n !== document.activeElement) n.focus({ preventScroll: true });
+    if (sel && n !== a) try { n.setSelectionRange(sel[0], sel[1], sel[2] || 'none'); } catch { /* not a text control */ }
+    return;
+  }
+  // What had the focus is gone: its question was answered, its button did its work. The title
+  // nearest to where it was takes over, so the keyboard does not start again at the top.
+  if (focusLost()) around.some(p => p.isConnected && landIn(p));
 }
+const focusLost = () => { const a = document.activeElement; return !a || a === document.body || !a.isConnected; };
+/** Gives the focus to the first question or title in `root`. Titles, never buttons: a key that is still held down must not press anything. */
+function landIn(root) {
+  return [...root.querySelectorAll('[data-aid][tabindex], h1[tabindex], h2[tabindex], h3[tabindex]')].some(n => {
+    if (!n.getClientRects().length) return false;
+    n.focus({ preventScroll: true });
+    return document.activeElement === n;
+  });
+}
+const landOnTitle = () => landIn($('#header')) || landIn($('#content'));
+/** After an action: gives the focus to the first of these that is there, else to the page's title. Does nothing while something has the focus. */
+function focusAfter(...selectors) {
+  if (!focusLost()) return;
+  for (const s of selectors) {
+    const n = $(s);
+    if (!n || !n.getClientRects().length) continue;
+    if (n.tabIndex < 0 && !n.hasAttribute('tabindex')) n.tabIndex = -1;
+    n.focus({ preventScroll: true });
+    if (!focusLost()) return;
+  }
+  landOnTitle();
+}
+/** Says one sentence to a screen reader, once. */
+function announce(text) {
+  const el = $('#announce');
+  el.textContent = '';
+  setTimeout(() => { el.textContent = text; }, 60);
+}
+// A key that is held down presses what it is on once, not again and again: what has the focus may
+// have become something else meanwhile, for example a question.
+document.addEventListener('keydown', ev => {
+  if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ') && ev.target instanceof Element && ev.target.closest('button, a, summary')) ev.preventDefault();
+}, true);
 const NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
   shield: ['M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z', 'M9 12l2 2 4-4'],
@@ -628,8 +796,10 @@ function fmtAgo(ts) {
 function base(p) { if (!p) return ''; const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return s.slice(i + 1) || s; }
 function trunc(s, n) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function qs(o) { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== '' && v != null) p.set(k, v); return p.toString(); }
-const sevBadge = s => { const v = pick(s, SEVS, 'info'); return h('span', { class: 'badge sev sev-' + v }, v); };
-const resBadge = r => { const v = pick(r, RESULTS, 'ok'); return h('span', { class: 'badge res-' + v }, v); };
+const RES_WORD = { ok: 'OK', denied: 'Blocked', blocked: 'Blocked', error: 'Failed', pending: 'Waiting' };
+const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
+const sevBadge = s => { const v = pick(s, SEVS, 'info'); return h('span', { class: 'badge sev sev-' + v }, capital(v)); };
+const resBadge = r => { const v = pick(r, RESULTS, 'ok'); return h('span', { class: 'badge res-' + v }, RES_WORD[v]); };
 const statusBadge = s => { const v = pick(s, SB_STATUSES, 'created'); return h('span', { class: 'badge status-pill status-' + v }, v); };
 function sbById(id) { return S.sandboxes.find(s => s.id === id) || null; }
 function sbName(id) { if (!id) return 'System'; const s = sbById(id); return s ? s.name : id; }
@@ -712,8 +882,8 @@ function exitCode(d) { const v = d.exit_code ?? d.code ?? d.exit_status; return 
 // ---------------------------------------------------------------- API
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 async function api(method, path, body) {
-  // After a 401 nothing is sent again until the page is reloaded (see setUnauthorized).
-  if (S.unauth) throw new ApiError(401, 'This browser session is not authorised to use AgentWarden.');
+  // After a 401 nothing is sent again until the page is opened again (see setUnauthorized).
+  if (S.unauth) throw new ApiError(401, 'This page is not signed in.');
   const init = { method, headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' };
   if (method !== 'GET') {
     init.headers['X-Warden'] = '1';
@@ -721,9 +891,9 @@ async function api(method, path, body) {
     init.body = JSON.stringify(body ?? {});
   }
   let res;
-  try { res = await fetch(path, init); } catch (_) { setOnline(false); throw new ApiError(0, 'The AgentWarden service could not be reached.'); }
+  try { res = await fetch(path, init); } catch (_) { setOnline(false); throw new ApiError(0, 'AgentWarden is not running.'); }
   setOnline(true);
-  if (res.status === 401) { setUnauthorized(); throw new ApiError(401, 'This browser session is not authorised to use AgentWarden.'); }
+  if (res.status === 401) { setUnauthorized(); throw new ApiError(401, 'This page is not signed in.'); }
   const text = await res.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch (_) { data = null; } }
@@ -733,15 +903,18 @@ async function api(method, path, body) {
   }
   return data;
 }
+// The icon next to the clock and the Start menu entry are there on Windows only.
+const onWindows = () => !S.status || !S.status.os || S.status.os === 'windows';
+const howToStart = () => onWindows() ? 'Start menu > AgentWarden' : 'run setup.sh --open in AgentWarden\'s bin folder';
 function fixFor(err) {
-  if (err.status === 0) return 'Check that the AgentWarden service (wardend) is running on this PC, then try again.';
-  if (err.status === 403) return 'The service refused the request as a safety precaution. Reload this page and try again.';
+  if (err.status === 0) return onWindows() ? 'Start AgentWarden from the Start menu, then try again.' : 'Start AgentWarden (run setup.sh --open in its bin folder), then try again.';
+  if (err.status === 403) return 'AgentWarden refused this as a safety measure. Reload this page and try again.';
   if (err.status === 404) return 'It may already have been removed. The list has been refreshed.';
   if (err.status === 409) return 'The sandbox is not in a state that allows this right now. Wait a moment and try again.';
   if (err.status === 423) return 'Use "End lockdown" in the red banner at the top of this page.'; // [lockdown]
-  if (err.status === 400 || err.status === 422) return 'The service could not accept these values. Adjust them and try again.';
-  if (err.status === 401) return 'Open AgentWarden from the link printed by the launcher or the wardend console, then reload this page.';
-  if (err.status >= 500) return 'Something went wrong inside the service. Try again; if it keeps happening, check the wardend log in the data folder.';
+  if (err.status === 400 || err.status === 422) return 'AgentWarden could not accept these values. Change them and try again.';
+  if (err.status === 401) return onWindows() ? 'Click the AgentWarden icon next to the clock and choose Open AgentWarden.' : 'Open AgentWarden again: ' + howToStart() + '.';
+  if (err.status >= 500) return 'Something went wrong inside AgentWarden. Try again. If it keeps happening, look at wardend.log in AgentWarden\'s data folder.';
   return 'Try again in a moment.';
 }
 async function act(what, fn, okMsg) {
@@ -756,26 +929,28 @@ async function act(what, fn, okMsg) {
   }
 }
 // C1: every /api request needs the session cookie set by /auth?t=<token>. Without it the service
-// answers 401. Show one clear banner and stop all polling and the event stream until reload.
+// answers 401, on an open page nearly always because the service was started again. Show one
+// clear banner and stop all polling and the event stream: only opening it again signs in.
 function setUnauthorized() {
   if (S.unauth) return;
   S.unauth = true;
   if (S.es) { S.es.close(); S.es = null; }
   S.sse = 'stopped'; S.approvals = [];
   renderApprovals(); renderOffline(); renderPills();
+  updateMounted(); // no page may go on saying that all is well
 }
 function setOnline(v) {
   if (S.online === v) return;
   const was = S.online;
   S.online = v;
   if (!v) { S.approvals = []; renderApprovals(); }
-  renderOffline(); renderPills();
+  renderOffline(); renderPills(); updateMounted();
   if (v && was === false && !S.unauth) { refreshAll(); connectSSE(); }
 }
 
 // ---------------------------------------------------------------- toasts
 function toast(kind, title, msg, fix, opts = {}) {
-  if (kind === 'error' && S.unauth) return; // the "not authorised" banner already explains every failure
+  if (kind === 'error' && S.unauth) return; // the "not signed in" banner already explains every failure
   // A modal dialog sits in the top layer, so while one is open show toasts inside it.
   const dlg = $('#dlg');
   let box = $('#toasts');
@@ -806,10 +981,16 @@ function openDialog(build, wide) {
     const close = v => {
       if (done) return; done = true;
       dlg.close(); dlg.replaceChildren();
+      dlg.removeAttribute('aria-labelledby'); dlg.removeAttribute('aria-describedby');
       resolve(v);
       if (prev && document.contains(prev)) prev.focus();
+      setTimeout(focusAfter, 0); // the button that opened it can be gone
     };
     dlg.append(build(close));
+    // Its title is its name, and what it warns about is read before the buttons.
+    const title = dlg.querySelector('h2');
+    if (title) { title.id = title.id || 'dlgTitle'; dlg.setAttribute('aria-labelledby', title.id); }
+    if (dlg.querySelector('#dlgBody')) dlg.setAttribute('aria-describedby', 'dlgBody');
     dlg.oncancel = ev => { ev.preventDefault(); close(null); };
     dlg.showModal();
     const f = dlg.querySelector('[autofocus]') || dlg.querySelector('input,select,textarea,button');
@@ -819,7 +1000,7 @@ function openDialog(build, wide) {
 function confirmDialog({ title, body, confirm, danger = true }) {
   return openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(true); } },
     h('h2', { id: 'dlgTitle' }, title),
-    [].concat(body).map(p => typeof p === 'string' ? h('p', { class: 'muted' }, p) : p),
+    h('div', { id: 'dlgBody', class: 'stack' }, [].concat(body).map(p => typeof p === 'string' ? h('p', { class: 'muted' }, p) : p)),
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(false) }, 'Cancel'),
       h('button', { type: 'submit', class: danger ? 'btn btn-danger' : 'btn btn-primary' }, confirm))));
@@ -849,8 +1030,11 @@ function loop(fn, interval) {
 }
 async function pollStatus() {
   try { S.status = await api('GET', '/api/status'); } catch (_) { /* offline handled */ }
+  // The service checks its record by itself: when it finds a change, ask what exactly is wrong.
+  const a = S.status && S.status.audit;
+  if (a && a.state === 'changed' && (!S.verify || S.verify.ok)) verifyAudit(false);
   renderPills(); renderStopAll();
-  if (S.view === 'system' || S.tab === 'alerts') updateMounted();
+  if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts') updateMounted();
 }
 async function refreshSandboxes() {
   if (S.online === false) return;
@@ -883,10 +1067,9 @@ async function pollApprovals() {
   const prevIds = new Set(S.approvals.map(a => a.id));
   S.approvals = list.map(a => ({ ...a, _recv: now }));
   const fresh = S.approvals.filter(a => !prevIds.has(a.id));
-  if (fresh.length && document.hidden) document.title = `(${S.approvals.length}) Approval needed · AgentWarden`;
-  if (!S.approvals.length) document.title = 'AgentWarden';
   renderApprovals();
-  renderPills();
+  renderPills(); renderTitle();
+  if (fresh.length) announce(fresh.map(a => `${askTitle(a)}. Blocked in ${Math.round(Number(a.expires_in_s) || 0)} seconds if you do not answer.`).join(' '));
   if (S.tab === 'network' || S.tab === 'overview') updateMounted();
 }
 async function loadAlerts() {
@@ -909,22 +1092,43 @@ async function loadInitialFeed() {
     }
   } catch (_) { /* offline */ }
 }
+// "Check now" has the whole record read again. The check this page repeats by itself asks for less:
+// the service then reads what was added since the last one. A service that does not know the
+// parameter always reads everything.
+const QUICK_CHECK = '?quick=1';
 async function verifyAudit(showToast) {
+  if (showToast) { S.checking = true; updateMounted(); }
   try {
-    const v = await api('GET', '/api/audit/verify');
+    const v = await api('GET', '/api/audit/verify' + (showToast ? '' : QUICK_CHECK));
     S.verify = Object.assign({}, v || {}, { _at: Date.now() });
     if (showToast) {
-      if (S.verify.ok) toast('ok', 'Audit chain intact', `${fmtNum(S.verify.records)} records verified.`);
-      else toast('error', 'Audit chain is broken', `First bad record: #${S.verify.first_bad_seq ?? '?'}. ${S.verify.reason || ''}`, 'Export the forensic log now and keep a copy; records after this point may have been altered.');
+      if (S.verify.ok) toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
+      else if (S.verify.ok == null) toast('ok', 'The record is being checked', 'The result shows here when the check is through.');
+      else toast('error', 'The record was changed or damaged', `First entry that does not fit: #${S.verify.first_bad_seq ?? '?'}. ${S.verify.reason || ''}`, 'Export the record now and keep the file. Entries after this point may have been changed.');
     }
   } catch (err) {
-    if (showToast) toast('error', "Couldn't verify the audit log", err.message, fixFor(err));
+    if (showToast) toast('error', "Couldn't check the record", err.message, fixFor(err));
   }
+  if (showToast) S.checking = false;
   renderPills();
-  if (S.tab === 'audit') updateMounted();
+  if (S.tab === 'audit' || S.view !== 'sandbox') updateMounted();
 }
-// Keeps the "Audit chain intact" pill current. The daemon holds back new records while it
-// checks the log, so a log that is slow to check is checked less often (at most 1% of the time).
+/** What is known about the activity record: unchanged, changed, checking (the service reads it right now) or unknown. */
+function recordState() {
+  const a = (S.status && S.status.audit) || {}, v = S.verify;
+  const state = a.state === 'changed' || (v && v.ok === false) ? 'changed' : a.state === 'checking' ? 'checking'
+    : a.state === 'intact' || (!a.state && v && v.ok) ? 'unchanged' : 'unknown';
+  return { state, bytes: a.bytes, entries: a.seq ?? (v && v.records), checked: a.checked || (v && v._at) || null };
+}
+/** Its size, its entries and the last check in words: "189 MB, 200,000 entries, checked 2 minutes ago". */
+function recordFacts() {
+  const r = recordState();
+  const ago = String(fmtAgo(r.checked)).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
+  return [r.bytes ? fmtBytes(r.bytes) : '', r.entries != null ? `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}` : '',
+    r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
+}
+// Checks the record again and again. The service holds back new entries while it checks, so a
+// record that is slow to check is checked less often (at most 1% of the time).
 function keepVerifying(tookMs = 0) {
   setTimeout(async () => {
     const t = performance.now();
@@ -975,6 +1179,7 @@ async function backfill() {
     if (Array.isArray(head) && (!head.length || head[0].seq < S.maxSeq)) {
       S.maxSeq = 0; S.feed.items = []; S.feed.buffer = []; S.cache = {}; S.alerts = []; S.live.queue = [];
       S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
+      seenAlerts = {}; try { localStorage.removeItem(LS_SEEN_BY); } catch (_) { /* ignore */ }
       await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
       return;
     }
@@ -1031,7 +1236,7 @@ function ingest(e, quiet) {
   for (const f of AW.hooks.events) { try { f(e); } catch (err) { console.error(err); } }
   if (typeof e.seq !== 'number' || e.seq <= S.maxSeq) return;
   S.maxSeq = e.seq;
-  feedPush(e);
+  feedPush(e); recordPush(e);
   if (e.sandbox_id && S.cache[e.sandbox_id]) cacheAdd(S.cache[e.sandbox_id], e);
   if (e.category === 'alert' && !e.lab && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report (the service marks them "lab")
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
@@ -1137,70 +1342,104 @@ function timelinePush(e) {
 const renderChrome = gated(() => { renderSidebar(); renderPills(); renderStopAll(); renderHeader(); renderTabs(); });
 function renderBrand() {
   $('#brand').replaceChildren(icon('shield'), h('span', {}, 'AgentWarden'));
-  $('#newSb').replaceChildren(icon('plus'), 'New sandbox');
+  $('#protectPc').replaceChildren(icon('sandbox'), 'Run an agent in a sandbox');
+  $('#protectPc').onclick = () => (AW.openProtect ? AW.openProtect() : openNewSandbox());
+  $('#newSb').replaceChildren(icon('plus'), 'New sandbox, all options');
   $('#newSb').onclick = () => openNewSandbox();
-  $('#navSystem').replaceChildren(icon('settings'), 'Settings & capabilities');
-  $('#navSystem').onclick = () => { S.view = 'system'; renderChrome(); remount(); };
+  $('#navSystem').replaceChildren(icon('settings'), h('span', {}, 'Settings'));
+  $('#navSystem').onclick = () => goPage('system');
+  // On a narrow screen the list of pages is closed until somebody asks for it.
+  $('#menuBtn').replaceChildren(icon('chevron'), 'Menu');
+  $('#menuBtn').onclick = () => setMenu(!menuOpen());
+  $('#menu').addEventListener('click', ev => {
+    if (!menuOpen() || !ev.target.closest('.nav-btn, .sb-item')) return;
+    setMenu(false);
+    landOnTitle(); // the button that was pressed is hidden now
+  });
+}
+const menuOpen = () => $('#menu').classList.contains('open');
+function setMenu(open) {
+  $('#menu').classList.toggle('open', open);
+  $('#menuBtn').setAttribute('aria-expanded', String(open));
 }
 function renderOffline() {
   const el = $('#offline');
+  const banner = (ic, title, text, more, button) => el.replaceChildren(h('div', { class: 'banner offline', role: 'alert', tabindex: '-1' }, icon(ic),
+    h('div', { class: 'grow' }, h('strong', {}, title), text, more), button));
   if (S.unauth) {
-    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('lock'),
-      h('div', { class: 'grow' }, h('strong', {}, 'This session is not authorised. '),
-        'The AgentWarden service refused this page because it was not opened with the sign-in link. Open AgentWarden from the link printed by the launcher or in the wardend console window. Live updates have stopped, so the information below may be out of date.'),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => location.reload() }, icon('refresh'), 'Reload page')));
+    banner('lock', 'This page is not signed in. ', onWindows()
+      ? 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.'
+      : `AgentWarden was restarted, so this page is no longer connected. Open it again: ${howToStart()}. You can close this tab.`,
+      fold('signin', 'Details', 'If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, open the Dashboard link it printed there.'));
     return;
   }
   if (S.live.incomplete) {
-    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('alert'),
-      h('div', { class: 'grow' }, h('strong', {}, 'The live view is incomplete. '),
-        `${fmtNum(S.live.incomplete)} event${S.live.incomplete === 1 ? '' : 's'} could not be loaded into this page (they are no longer in the service's in-memory window). They are still in the audit log on disk: export the forensic log to see them. Reload the page to start a fresh live view.`),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.live.incomplete = 0; renderOffline(); } }, 'Dismiss')));
+    const n = S.live.incomplete;
+    banner('alert', `${fmtNum(n)} ${n === 1 ? 'entry is' : 'entries are'} missing on this page. `,
+      'They came faster than the page could load them. The activity record has them all: export it on the Activity page. Reload this page to start again.', null,
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { S.live.incomplete = 0; renderOffline(); focusAfter(); } }, 'Dismiss'));
     if (S.online !== false) return;
   }
   if (S.online === false) {
-    el.replaceChildren(h('div', { class: 'banner offline', role: 'alert' }, icon('power'),
-      h('div', { class: 'grow' }, h('strong', {}, 'The AgentWarden service is offline. '),
-        `This page cannot reach wardend at ${location.host || '127.0.0.1:7878'}, so the information below may be out of date. Start the AgentWarden service; this page reconnects automatically.`),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Retry now')));
+    banner('power', 'AgentWarden is not running, so nothing is checked. ',
+      onWindows() ? 'Start it: Start menu > AgentWarden. This page then connects again by itself.' : `Start it: ${howToStart()}. This page then connects again by itself.`,
+      fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, start it there again. What you see below may be out of date.`),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
   } else el.replaceChildren();
 }
+// All is well: one pill. Everything else is an exception with a pill of its own, and each one opens the place that helps.
 const renderPills = gated(() => {
-  const st = S.status, an = st && st.analyzer;
-  const pills = [];
-  pills.push(h('span', { key: 'conn', class: 'pill', title: 'Connection to the AgentWarden service' },
-    h('span', { class: 'dot ' + (S.unauth || S.online === false ? 'bad' : S.online ? 'ok' : '') }), S.unauth ? 'Not authorised' : S.online === false ? 'Service offline' : S.online ? 'Service connected' : 'Connecting…'));
-  pills.push(h('span', { key: 'sse', class: 'pill', title: 'Real-time event stream' },
-    h('span', { class: 'dot ' + (S.unauth ? 'bad' : S.sse === 'live' ? 'ok pulse' : 'warn') }), S.unauth ? 'Live updates stopped' : S.sse === 'live' ? (S.live.syncing ? 'Live · catching up…' : 'Live') : 'Reconnecting stream…'));
-  if (an && S.online !== false && !S.unauth) {
-    const aiTxt = an.online ? (an.ai_available ? ' · AI on' : ' · rules only') : '';
-    pills.push(h('button', { key: 'an', type: 'button', class: 'pill', title: an.last_error ? 'Last error: ' + an.last_error : 'Security analyst status', onclick: () => goTab('alerts') },
-      h('span', { class: 'dot ' + (an.online ? (an.last_error ? 'warn' : 'ok') : 'bad') }), `Analyst ${an.online ? 'online' : 'offline'}${aiTxt}`));
+  const an = S.status && S.status.analyzer, pills = [];
+  const pill = (key, tone, text, title, onclick) => pills.push(h('button', { key, type: 'button', class: 'pill' + (tone === 'ok' || !tone ? '' : ' ' + tone), 'data-fkey': 'pill-' + key, title, onclick }, h('span', { class: 'dot ' + tone }), text));
+  const toBanner = () => { const b = $('#offline .banner'); if (b) b.focus(); };
+  if (S.unauth) pill('conn', 'bad', 'Not signed in', 'This page is no longer connected. Open AgentWarden again.', toBanner);
+  else if (S.online === false) pill('conn', 'bad', 'AgentWarden is off', 'Nothing is checked until AgentWarden runs again.', toBanner);
+  else if (!S.online) pill('conn', '', 'Connecting…', '', () => pollStatus());
+  else {
+    pill('conn', 'ok', 'AgentWarden is running', 'Show its version, live updates and the activity record', () => goSettings('about'));
+    // The first connection of a page takes a moment: that is not an exception.
+    if (S.sse === 'reconnecting' || (S.sse === 'connecting' && S.sseBackoff > 1000)) pill('sse', 'warn', 'Reconnecting…', 'Live updates stopped for a moment. The page catches up by itself.', () => goSettings('about'));
+    // last_seen is empty when the part that raises alerts was never started, on purpose or because it is not installed.
+    if (an && an.last_seen && !an.online) pill('an', 'bad', 'Alerts are off', 'The part that watches sandboxes has stopped answering.', () => goSettings('about'));
+    const fresh = S.alerts.filter(alertIsNew).length;
+    if (fresh) pill('alerts', S.alerts.some(a => alertIsNew(a) && SEV_RANK[a.severity] >= 3) ? 'bad' : 'warn', `${fresh} new alert${fresh === 1 ? '' : 's'}`, 'Show them', () => openAlerts());
+    const asked = S.approvals.length;
+    if (asked) pill('appr', 'warn', `${asked} question${asked === 1 ? '' : 's'} for you`, 'Go to the question', () => { const c = $('#approvals [data-aid]'); if (c) { c.scrollIntoView({ block: 'nearest' }); c.focus({ preventScroll: true }); } });
+    if (recordState().state === 'changed') pill('audit', 'bad', 'Activity record changed', 'Show what does not fit', () => goPage('record'));
   }
-  const unseen = S.alerts.filter(a => a.seq > S.alertsSeenSeq);
-  const maxSev = unseen.reduce((m, a) => Math.max(m, SEV_RANK[a.severity] || 0), -1);
-  pills.push(h('button', { key: 'alerts', type: 'button', class: 'pill', onclick: () => goTab('alerts') },
-    h('span', { class: 'dot ' + (maxSev >= 3 ? 'bad' : maxSev >= 1 ? 'warn' : unseen.length ? '' : 'ok') }),
-    unseen.length ? `${unseen.length} new alert${unseen.length === 1 ? '' : 's'}` : 'No new alerts'));
-  if (S.approvals.length) pills.push(h('span', { key: 'appr', class: 'pill', style: 'color:var(--warn);border-color:var(--warn)' }, h('span', { class: 'dot warn' }), `${S.approvals.length} waiting for approval`));
-  const v = S.verify;
-  pills.push(h('button', { key: 'audit', type: 'button', class: 'pill', title: 'Open the audit explorer', onclick: () => goTab('audit') },
-    h('span', { class: 'dot ' + (!v ? '' : v.ok ? 'ok' : 'bad') }),
-    !v ? 'Audit chain not checked' : v.ok ? `Audit chain intact · ${fmtNum(v.records)}` : 'Audit chain BROKEN'));
   patch($('#pills'), pills);
 });
+const lockdownOn = () => { const L = AW.lockdown; return !!(L && L.on && L.on()); };
 function renderStopAll() {
-  const b = $('#stopAll');
-  const n = S.sandboxes.filter(isActive).length;
-  patch(b, icon('stop'), 'STOP ALL AGENTS' + (n ? ` (${n})` : ''));
-  b.title = n ? `Terminate all ${n} running or paused sandboxes` : 'No agents are running';
+  const b = $('#stopAll'), on = lockdownOn();
+  patch(b, icon(on ? 'lock' : 'stop'), on ? 'LOCKDOWN IS ON' : 'STOP ALL AGENTS');
+  b.title = on ? 'Nothing new can start. You end it on the Protection page.' : 'Pause every sandbox and refuse new actions of your protected AI tools. You are asked first.';
   b.onclick = stopAll;
+}
+// The sidebar in one place: the group of each page, its order and the word people see. A page
+// that is not listed goes to the end of "Look closer" under the name it registered.
+const NAV = {
+  record: ['look', 1], connections: ['look', 2], chain: ['look', 3], vault: ['look', 4], trust: ['look', 5], memory: ['look', 6],
+  review: ['set', 1, 'Local AI'],
+};
+const navName = p => (NAV[p.id] && NAV[p.id][2]) || p.label;
+/** What the open page is called in the sidebar. */
+function pageName() {
+  if (S.view === 'sandbox') { const sb = selected(); return sb ? sb.name || sb.id : 'Sandboxes'; }
+  if (S.view === 'system') return 'Settings';
+  const p = PAGES.find(x => x.id === S.view);
+  return p ? navName(p) : 'AgentWarden';
+}
+function renderTitle() {
+  const n = S.approvals.length;
+  document.title = (n ? `(${n}) Question${n === 1 ? '' : 's'} for you` : pageName()) + ' · AgentWarden';
+  $('#menuName').textContent = pageName();
 }
 const renderSidebar = gated(() => {
   const ul = $('#sbList');
   const items = S.sandboxes.map(sb => {
-    const u = sb.usage || {};
-    const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && a.seq > S.alertsSeenSeq).length;
+    const cost = Number((sb.usage || {}).cost_usd) || 0;
+    const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && alertIsNew(a)).length;
     return h('li', { key: 'sb-' + sb.id }, h('button', {
       type: 'button', class: 'sb-item', 'data-fkey': 'sb-' + sb.id,
       'aria-current': S.view === 'sandbox' && sb.id === S.selectedId ? 'true' : 'false',
@@ -1208,19 +1447,19 @@ const renderSidebar = gated(() => {
     },
       h('span', { class: 'dot ' + pick(sb.status, SB_STATUSES, '') + (sb.status === 'running' ? ' pulse' : ''), title: sb.status }),
       h('span', { class: 'name' }, sb.name || sb.id),
-      h('span', { class: 'cost', title: 'API cost so far' }, fmtCost(u.cost_usd)),
-      h('span', { class: 'sub' }, `${sb.status || 'unknown'} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · offline' : ''}`)));
+      cost > 0 ? h('span', { class: 'cost', title: 'Spent on AI so far' }, fmtCost(cost)) : null,
+      h('span', { class: 'sub' }, `${capital(sb.status || 'unknown')} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
   });
-  patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet. Create one to run an AI agent safely.' : 'Loading sandboxes…'));
-  $('#navSystem').setAttribute('aria-current', S.view === 'system' ? 'true' : 'false');
-  // "Is everything fine?" first, above the sandboxes; the pages that look closer at one thing below them.
+  if (typeof damagedRows === 'function') items.push(...damagedRows());
+  patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet' : 'Loading…'));
+  const place = p => p.main ? ['main', p.order] : NAV[p.id] || ['look', 100 + p.order];
   const navBtn = p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
-    'aria-current': S.view === p.id ? 'true' : 'false', onclick: () => goPage(p.id) }, icon(p.icon), p.label, p.badge ? p.badge() : null);
-  const sorted = PAGES.slice().sort((a, b) => a.order - b.order);
-  patch($('#navMain'), sorted.filter(p => p.main).map(navBtn));
-  const more = sorted.filter(p => !p.main);
-  $('#navMoreLabel').hidden = !more.length;
-  patch($('#navViews'), more.map(navBtn));
+    'aria-current': S.view === p.id ? 'page' : null, onclick: () => goPage(p.id) }, icon(p.icon), h('span', {}, navName(p)), p.badge ? p.badge() : null);
+  for (const [group, box] of [['main', '#navMain'], ['look', '#navViews'], ['set', '#navSet']]) {
+    patch($(box), PAGES.filter(p => place(p)[0] === group).sort((a, b) => place(a)[1] - place(b)[1]).map(navBtn));
+  }
+  if (S.view === 'system') $('#navSystem').setAttribute('aria-current', 'page'); else $('#navSystem').removeAttribute('aria-current');
+  renderTitle();
 });
 function agentLabel(sb) {
   const a = sb.agent || {};
@@ -1228,6 +1467,7 @@ function agentLabel(sb) {
   const cmd = String(a.command || '').trim();
   return cmd ? trunc(base(cmd.replace(/^"([^"]+)".*$/, '$1').split(' ')[0]), 28) : 'Custom command';
 }
+// ---- questions
 function renderApprovals() {
   const box = $('#approvals');
   // With the names: a question can arrive before the list of sandboxes knows its sandbox.
@@ -1236,56 +1476,128 @@ function renderApprovals() {
     box.dataset.ids = ids;
     // Patched in place by approval id, so a new request never replaces the buttons of another one.
     box.className = S.approvals.length ? 'approvals' : '';
-    patch(box, S.approvals.map(a => {
-        if (a.kind && a.kind !== 'network') return genericApproval(a);
-        const target = hostPort(a);
-        return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
-          icon('approval'),
-          h('div', { class: 'what' },
-            h('div', {}, h('span', { class: 'muted' }, `${sbName(a.sandbox_id)} wants to connect to `), h('strong', {}, target || 'an unknown host')),
-            h('div', { class: 'ttl', 'data-ttl': '' }, '')),
-          h('div', { class: 'row' },
-            h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
-            h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow'),
-            h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
-            h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, title: 'Block now and add the host to the block list', onclick: () => decide(a, false, true) }, 'Always block')));
-    }));
+    patch(box, S.approvals.map(askCard));
   }
   tickApprovals();
 }
-// Approvals other than network connections (tool calls, MCP calls, permission proposals): see asks.rs.
-function genericApproval(a) {
-  const custom = AW.hooks.approvalKinds[a.kind];
-  if (custom) { try { const el = custom(a, decide); if (el) return el; } catch (err) { console.error(err); } }
-  return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
+function askCard(a) {
+  const custom = !isNetAsk(a) && AW.hooks.approvalKinds[a.kind];
+  let el = null;
+  if (custom) { try { el = custom(a, decide); } catch (err) { console.error(err); } }
+  if (!el) el = isNetAsk(a) ? networkAsk(a) : question(a, { title: `${askWho(a)} wants to ${askWish(a) || 'do something it needs your yes for'}`, box: a.detail, why: askWish(a) ? [] : [a.title], decide });
+  // Also a card that another script built is a group with a name, which the focus can be put on.
+  const name = el.querySelector('.ask-title, .what > *');
+  if (name) { name.id = name.id || 'ask-' + a.id; el.setAttribute('aria-labelledby', name.id); }
+  el.setAttribute('role', 'group'); el.tabIndex = -1;
+  return el;
+}
+/** Who asks: the sandbox by its name, or the AI tool ("Codex", not "Codex, Guard mode"). */
+function askWho(a) {
+  const sb = sbById(a.sandbox_id);
+  return sb ? sb.name || sb.id : a.tool_name || String(a.kind_label || '').replace(/,? *Guard mode$/, '') || 'An AI tool';
+}
+/** What it wants, to be read after "wants to". Empty when the title is AgentWarden's reason for asking ("You marked this project …"). */
+function askWish(a) { const t = String(a.title || '').trim(); return /^[A-Z]/.test(t) ? '' : t; }
+function askTitle(a) {
+  const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"]`), name = el && document.getElementById(el.getAttribute('aria-labelledby'));
+  return (name ? name.textContent : `${askWho(a)} has a question`).trim();
+}
+/**
+ * The card of one question, for every kind of question (other scripts use it as AW.question).
+ * title: what is wanted, a sentence. box: the command, path or text it is about. why: AgentWarden's
+ * reasons, one sentence each. extra: quiet buttons of the caller's own. The two answers look the
+ * same: neither is recommended, except when AgentWarden has a reason to warn (a.suspicious).
+ */
+function question(a, { title, box, why = [], extra = [], decide: answer = decide }) {
+  const id = String(a.id), forTask = { task: 'Allow for this task', session: 'Allow in this session' }[a.scope];
+  const btn = (key, cls, label, allow, remember) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${id}`, onclick: () => answer(a, allow, remember) }, label);
+  const more = a.can_remember || isNetAsk(a) ? [btn('always', 'btn-ghost', 'Always allow', true, true), btn('blockall', 'btn-ghost', 'Always block', false, true)] : [];
+  const own = extra.flat().filter(Boolean), has = b => own.some(x => x.dataset && x.dataset.fkey === b.dataset.fkey);
+  return h('div', { key: 'ap-' + id, class: 'approval', 'data-aid': id },
     icon('approval'),
     h('div', { class: 'what' },
-      h('div', {}, h('span', { class: 'muted' }, `${sbName(a.sandbox_id)} wants to `), h('strong', {}, a.title || 'do something that needs your approval')),
-      a.detail ? h('pre', { class: 'ap-detail' }, trunc(a.detail, 1200)) : null,
+      h('div', { class: 'ask-title', id: 'ask-' + id }, title),
+      box ? h('pre', { class: 'ap-detail', tabindex: '0' }, trunc(box, 1200)) : null,
+      h('div', { class: 'ask-why' }, a.suspicious ? h('p', { class: 'ask-warn' }, 'Often used to pass data to strangers.') : null, why.filter(Boolean).map(w => h('p', {}, w))),
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
-      a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow') : null,
-      h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
-      a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, onclick: () => decide(a, false, true) }, 'Always block') : null));
+      btn('once', 'btn-main', forTask || 'Allow once', true, false),
+      btn('block', 'btn-main' + (a.suspicious ? ' btn-danger' : ''), 'Block', false, false),
+      more.filter(b => !has(b)), own));
+}
+/** The site a sandbox wants to reach. The port only when it is not the usual one. */
+const askSite = a => a.host ? a.host + (a.port && a.port !== 443 ? ':' + a.port : '') : 'an unknown site';
+function networkAsk(a) {
+  const sb = sbById(a.sandbox_id), folders = sb && Array.isArray(sb.grants) ? sb.grants.length : 0;
+  return question(a, {
+    title: `${sbName(a.sandbox_id)} wants to connect to ${askSite(a)}`,
+    why: [`Not on your lists. If you allow it, the agent can send anything it can read${folders ? `, including the ${folders === 1 ? 'folder' : folders + ' folders'} you shared` : ''}.`],
+  });
 }
 function tickApprovals() {
   for (const a of S.approvals) {
     const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
     if (!el) continue;
     const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
-    el.textContent = `${a.kind && a.kind !== 'network' ? (a.kind_label || 'Request') : 'Sandbox network request'} · ${left > 0 ? `blocked automatically in ${left} s if you don't answer` : 'expiring…'}`;
+    const says = `${isNetAsk(a) ? 'Sandbox' : String(a.kind_label || 'Question').replace(/,? *Guard mode$/, '')} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
+    if (el.textContent !== says) el.textContent = says;
+    // Said once more shortly before the end, unless the question was that short from the start.
+    if (left > 30) askLong.add(a.id);
+    else if (left > 0 && askLong.delete(a.id)) announce(`${left} seconds left to answer: ${askTitle(a)}`);
   }
+  settleAsks();
 }
+const askLong = new Set();
+
+// For a moment after a question appears or moves, its buttons do nothing. Otherwise the second
+// click of a double click, or a click meant for what was there before, answers something nobody read.
+const ASK_REST = 700;
+const askAt = new Map(); // question id -> where its buttons are, and since when
+function settleAsks() {
+  const now = performance.now(), cards = [...$('#approvals').querySelectorAll('[data-aid]')];
+  for (const id of askAt.keys()) if (!cards.some(c => c.dataset.aid === id)) askAt.delete(id);
+  for (const c of cards) {
+    // The place in the page, not on the screen: scrolling is the person's own doing.
+    const at = [...c.querySelectorAll('button')].map(b => [b.offsetLeft, b.offsetTop, b.textContent]), was = askAt.get(c.dataset.aid);
+    const same = was && was.at.length === at.length && at.every((p, i) => Math.abs(p[0] - was.at[i][0]) < 5 && Math.abs(p[1] - was.at[i][1]) < 5 && p[2] === was.at[i][2]);
+    askAt.set(c.dataset.aid, { at, since: same ? was.since : now });
+  }
+  showRest();
+}
+const askRests = card => { const q = askAt.get(card.dataset.aid); return !q || performance.now() - q.since < ASK_REST; };
+let restTimer = null;
+function showRest() {
+  const resting = [...$('#approvals').querySelectorAll('[data-aid]')].filter(c => { const r = askRests(c); c.toggleAttribute('data-rest', r); return r; });
+  clearTimeout(restTimer);
+  if (resting.length) restTimer = setTimeout(showRest, 100);
+}
+let pressedInRest = false;
+function askGuard(ev) {
+  const card = ev.target instanceof Element && ev.target.closest('button') && ev.target.closest('[data-aid]');
+  if (!card) return;
+  settleAsks();
+  if (ev.type === 'pointerdown') { pressedInRest = askRests(card); return; }
+  const tooSoon = askRests(card) || (ev.detail > 0 && pressedInRest);
+  pressedInRest = false;
+  if (tooSoon) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+}
+
+const deciding = new Set();
 async function decide(a, allow, remember) {
-  const generic = a.kind && a.kind !== 'network';
-  const ok = await act(allow ? (generic ? 'allow the request' : 'allow the connection') : (generic ? 'block the request' : 'block the connection'), () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
-  if (ok) {
-    toast('ok', `${allow ? 'Allowed' : 'Blocked'} ${generic ? trunc(a.title || 'the request', 80) : hostPort(a)}`, remember ? (a.kind === 'guard' ? 'AgentWarden will remember this choice.' /* [feature U] no sandbox involved */ : generic ? 'AgentWarden will remember this choice for this sandbox.' : `Saved to the ${allow ? 'allow' : 'block'} list of ${sbName(a.sandbox_id)}.`) : 'This decision applies once.');
-    S.approvals = S.approvals.filter(x => x.id !== a.id);
-    renderApprovals(); renderPills();
-    if (remember) refreshSandboxes();
-  } else pollApprovals();
+  if (deciding.has(a.id)) return;
+  deciding.add(a.id);
+  const net = isNetAsk(a), who = askWho(a), wish = trunc(askWish(a), 120);
+  const ok = await act(net ? (allow ? 'allow the connection' : 'block the connection') : 'send your answer', () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
+  deciding.delete(a.id);
+  if (!ok) return pollApprovals();
+  const until = { task: ', until this task ends', session: ', in this session' }[a.scope] || '';
+  const said = net
+    ? (remember ? `${askSite(a)} is now on the list of ${allow ? 'allowed' : 'blocked'} sites of ${sbName(a.sandbox_id)}.` : allow ? `${sbName(a.sandbox_id)} may connect to ${askSite(a)} this time.` : `${sbName(a.sandbox_id)} was not connected to ${askSite(a)}.`)
+    : (allow ? `${who} may now ${wish || 'go on'}${until}.` : `${who} was told no.`) + (remember ? ' AgentWarden will remember this choice.' : '');
+  toast('ok', allow ? 'Allowed' : 'Blocked', said);
+  S.approvals = S.approvals.filter(x => x.id !== a.id);
+  renderApprovals(); renderPills(); renderTitle();
+  if (remember) refreshSandboxes();
 }
 
 const renderHeader = gated(() => {
@@ -1364,9 +1676,26 @@ function selectSandbox(id) {
   S.selectedId = id; S.view = 'sandbox';
   if (changed) { renderChrome(); remount(); }
 }
+// Alerts nobody has looked at yet. The mark is kept for each sandbox: opening the alerts of one
+// says nothing about those of another. Alerts of a deleted sandbox have no page left to open.
+const LS_SEEN_BY = 'agentwarden.alertsSeenBySandbox';
+let seenAlerts = {};
+try { seenAlerts = JSON.parse(localStorage.getItem(LS_SEEN_BY)) || {}; } catch (_) { /* nothing kept yet */ }
+function alertIsNew(a) {
+  return a.seq > Math.max(S.alertsSeenSeq, seenAlerts[a.sandbox_id] || 0) && S.sandboxes.some(sb => sb.id === a.sandbox_id);
+}
 function markAlertsSeen() {
-  const top = S.alerts.reduce((m, a) => Math.max(m, a.seq), 0);
-  if (top > S.alertsSeenSeq) { S.alertsSeenSeq = top; try { localStorage.setItem(LS_SEEN, String(top)); } catch (_) { /* ignore */ } }
+  const newest = S.alerts.find(a => a.sandbox_id === S.selectedId);
+  if (!newest || !alertIsNew(newest)) return;
+  seenAlerts[newest.sandbox_id] = newest.seq;
+  for (const id of Object.keys(seenAlerts)) if (!S.sandboxes.some(sb => sb.id === id)) delete seenAlerts[id];
+  try { localStorage.setItem(LS_SEEN_BY, JSON.stringify(seenAlerts)); } catch (_) { /* private mode */ }
+}
+// The alerts page of the sandbox with the newest alert nobody has looked at.
+function openAlerts() {
+  const a = S.alerts.find(alertIsNew);
+  if (a) S.selectedId = a.sandbox_id;
+  goTab('alerts');
 }
 
 // ---------------------------------------------------------------- tab mounting
@@ -1375,30 +1704,42 @@ function remount() {
   const page = S.view !== 'sandbox';
   const key = page ? S.view : S.tab + ':' + (S.selectedId || '');
   mounted.key = key; mounted.tab = page ? S.view : S.tab; mounted.el = el;
+  const hadFocus = el.contains(document.activeElement);
+  el.className = page ? 'content page' : 'content';
   el.replaceChildren();
   el.setAttribute('role', page ? 'region' : 'tabpanel');
   if (S.view === 'sandbox') el.setAttribute('aria-labelledby', 'tab-' + S.tab); else el.removeAttribute('aria-labelledby');
   const view = VIEWS[mounted.tab];
   view.mount(el, selected());
   view.update && view.update(el, selected());
+  sameName();
   $('#scroll').scrollTop = 0;
+  if (hadFocus) focusAfter(); // what was pressed in the old page is gone: the new page's title is read out
+}
+// On a narrow screen the row with "Menu" already shows the page's name: its title is not shown twice.
+function sameName() {
+  const t = mounted.el.querySelector('h1');
+  mounted.el.classList.toggle('same-name', !!t && t.textContent.trim() === pageName());
 }
 const updateMounted = gated(() => {
   if (!mounted.el) return;
   const view = VIEWS[mounted.tab];
   if (view && view.update) view.update(mounted.el, selected());
+  sameName();
 });
 function needSandbox(el, what) {
   el.replaceChildren(emptyState(S.sandboxes.length ? 'Select a sandbox' : 'No sandboxes yet',
-    S.sandboxes.length ? `Choose a sandbox on the left to see its ${what}.` : 'A sandbox runs an AI agent in an isolated Windows AppContainer, with only the folders and websites you allow.', !S.sandboxes.length));
+    S.sandboxes.length ? `Choose a sandbox in the menu to see its ${what}.` : 'A sandbox runs an AI agent apart from the rest of your PC, with only the folders and websites you allow.' + (onWindows() ? ' Windows enforces this.' : ''), !S.sandboxes.length));
 }
 function emptyState(title, text, cta) {
-  return h('div', { class: 'empty card' }, h('h3', {}, title), h('p', {}, text),
+  return h('div', { class: 'empty card' }, h(cardTitle(), {}, title), h('p', {}, text),
     cta ? h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox') : null);
 }
+// The title of a card comes right after the page's own title, except where groups come between them.
+const cardTitle = () => ['sandbox', 'protection', 'system'].includes(S.view) ? 'h3' : 'h2';
 function card(title, iconName, actions, ...body) {
   return h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('h3', {}, iconName ? icon(iconName) : null, title), actions || null), ...body);
+    h('div', { class: 'card-head' }, h(cardTitle(), { tabindex: '-1' }, iconName ? icon(iconName) : null, title), actions || null), ...body);
 }
 function slotDiv(name, extra) { return h('div', Object.assign({ 'data-slot': name }, extra || {})); }
 
@@ -1406,6 +1747,12 @@ const VIEWS = {};
 // Pages of their own in the sidebar (not a tab of a sandbox), added with AW.registerPage.
 const PAGES = [];
 function goPage(id) { S.view = id; renderChrome(); remount(); }
+/** Opens Settings at one of its cards, by the name of its slot. */
+function goSettings(name) {
+  goPage('system');
+  const s = $(`#content [data-slot="${name}"]`);
+  if (s) { s.scrollIntoView({ block: 'start' }); landIn(s); }
+}
 
 // ---- Overview
 VIEWS.overview = {
@@ -1485,6 +1832,12 @@ VIEWS.overview = {
 };
 function tile(k, v, s) { return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null); }
 function bar(pct, cls) { const p = Math.max(0, Math.min(100, pct || 0)); return h('div', { class: 'bar ' + (cls || (p >= 90 ? 'bad' : p >= 70 ? 'warn' : '')), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(p)) }, h('span', { style: `width:${p.toFixed(1)}%` })); }
+// A closed part of a card. Every redraw builds the card again, so what a person opened is remembered here.
+const openFolds = new Set();
+function fold(key, label, ...kids) {
+  return h('details', { class: 'fold', key: 'fold-' + key, 'data-fold': key, open: openFolds.has(key), ontoggle: ev => { if (ev.currentTarget.open) openFolds.add(key); else openFolds.delete(key); } },
+    h('summary', { 'data-fkey': 'fold-' + key }, icon('chevron'), label), h('div', { class: 'fold-body' }, ...kids));
+}
 function budgetBar(cost, budget) {
   if (!budget) return h('p', { class: 'faint section', style: 'font-size:12.5px' }, 'No spending limit is set for this sandbox.');
   const pct = (Number(cost) || 0) / budget * 100;
@@ -2268,16 +2621,147 @@ async function loadTimeline() {
   t.loading = false; t.version++; updateMounted();
 }
 
-// ---- System: settings & capabilities
+// ---- Activity: everything AgentWarden recorded, about every AI tool and every sandbox (a page of its own)
+// What each kind of entry is about, in the words of the other pages.
+const KIND_GROUPS = [
+  ['Your AI tools', { guard: 'Checks and warnings', integration: 'Protection on or off', publish: 'Publishing', chain: 'AI add-ons', memory: 'Remembered warnings', decoy: 'Decoy keys', anomaly: 'Unusual for a tool', review: 'Local AI', trust: 'Trust scores', netwatch: 'Connections seen', vault: 'Keys and passwords' }],
+  ['Sandboxes', { sandbox: 'Sandboxes', alert: 'Alerts', tool: 'Actions of agents', mcp: 'Connected tools (MCP)', process: 'Programs', terminal: 'Program output', filesystem: 'Files', changes: 'Project changes', runlater: 'Files that run later', network: 'Connections', dns: 'Website lookups', api: 'AI requests', policy: 'Rules', expect: 'Expected actions', setup: 'Guided setup', lab: 'Test lab' }],
+  ['AgentWarden', { approval: 'Questions and answers', lockdown: 'Lockdown', control: 'Start, stop and settings', update: 'Updates', auditcheck: 'Checks of the record', health: 'Problems' }],
+];
+const KIND_NAME = Object.assign({}, ...KIND_GROUPS.map(g => g[1]));
+VIEWS.record = {
+  mount(el) {
+    const f = S.record.filters;
+    let deb = null;
+    const run = () => { clearTimeout(deb); deb = setTimeout(() => loadRecord(true), 250); };
+    const choose = (id, label, key, ...options) => h('div', { class: 'field' }, h('label', { for: id }, label),
+      h('select', { class: 'input', id, value: f[key], onchange: ev => { f[key] = ev.target.value; loadRecord(true); } }, options));
+    const opt = (value, text) => h('option', { value }, text);
+    if (f.sandbox && !sbById(f.sandbox)) f.sandbox = '';
+    el.append(h('h1', {}, 'Activity'),
+      h('p', { class: 'page-lead' }, 'Everything AgentWarden recorded, newest first.'),
+      slotDiv('check'),
+      h('div', { class: 'toolbar', role: 'search' },
+        h('div', { class: 'field grow' }, h('label', { for: 'recQ' }, 'Search'), h('input', { class: 'input', id: 'recQ', type: 'search', value: f.q, placeholder: 'file, command, website…', oninput: ev => { f.q = ev.target.value; run(); } })),
+        choose('recKind', 'Kind', 'category', opt('', 'Everything'), KIND_GROUPS.map(([name, kinds]) => h('optgroup', { label: name }, Object.entries(kinds).map(([k, t]) => opt(k, t))))),
+        choose('recSev', 'Importance', 'severity', opt('', 'Any'), opt('low', 'Low and up'), opt('medium', 'Medium and up'), opt('high', 'High and up'), opt('critical', 'Critical')),
+        S.sandboxes.length ? choose('recSb', 'Sandbox', 'sandbox', opt('', 'All'), S.sandboxes.map(s => opt(s.id, s.name || s.id))) : null),
+      slotDiv('fresh'), slotDiv('rows'), slotDiv('more'));
+    S.record.open.clear();
+    if (!S.verify) verifyAudit(false);
+    loadRecord(true);
+  },
+  update(el) {
+    const R = S.record, f = R.filters;
+    slot(el, 'check', recordCheck());
+    slot(el, 'fresh', R.fresh.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-fresh', onclick: showFresh }, icon('refresh'), `Show ${fmtNum(R.fresh.length)} new ${R.fresh.length === 1 ? 'entry' : 'entries'}`) : null);
+    const box = el.querySelector('[data-slot="rows"]');
+    if (!box || box._ver === R.version) return; // built again only when something changed
+    box._ver = R.version;
+    const filtered = f.q.trim() || f.category || f.severity || f.sandbox;
+    if (!R.rows.length) {
+      slot(el, 'rows', R.loading ? h('p', { class: 'muted' }, 'Loading…') : R.error ? h('div', { class: 'callout bad' }, `The record could not be read: ${R.error}`)
+        : filtered ? emptyState('Nothing found', 'No entry fits this search. Try a shorter word or another kind.') : emptyState('Nothing recorded yet', 'What your AI tools and sandboxes do appears here.'));
+      slot(el, 'more');
+      return;
+    }
+    let day = '';
+    slot(el, 'rows', h('ul', { class: 'rec-list', 'aria-label': 'Recorded activity' }, R.rows.map(e => {
+      const d = fmtDay(e.ts), head = d === day ? null : h('li', { key: 'day-' + d, class: 'day' }, d);
+      day = d;
+      return [head, recordRow(e)];
+    })));
+    slot(el, 'more', h('div', { class: 'row' }, R.done
+      ? h('p', { class: 'muted' }, 'No older entries here. Only the newest ones are kept ready; the export has the whole record.')
+      : h('button', { type: 'button', class: 'btn', 'data-fkey': 'rec-more', disabled: R.loading, onclick: () => loadRecord(false) }, R.loading ? 'Loading…' : 'Load older entries')));
+  }
+};
+PAGES.push({ id: 'record', label: 'Activity', icon: 'activity', main: false, order: 1 });
+function fmtDay(ts) {
+  const d = new Date(ts), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  return isNaN(d) ? 'No date' : days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+/** Is the record unchanged? With the buttons to check it and to take it along. */
+function recordCheck() {
+  const r = recordState(), v = S.verify || {};
+  const [ic, cls, says] = { unchanged: ['check', 'verify-ok', 'The record is unchanged'], changed: ['alert', 'verify-bad', 'The record was changed or damaged'],
+    checking: ['clock', '', 'The record is being checked'], unknown: ['clock', '', 'The record has not been checked yet'] }[r.state];
+  return h('div', { class: 'callout rec-check' + (r.state === 'changed' ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
+    h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
+      h('p', {}, capital(recordFacts()) + '. ', r.state === 'changed'
+        ? `${v.first_bad_seq != null ? `The first entry that does not fit is #${v.first_bad_seq}. ` : ''}${v.reason ? capital(String(v.reason)).replace(/\.?$/, '. ') : ''}Export the record now and keep the file. Entries after this point may have been changed.`
+        : 'If somebody changes an entry later, this check shows it.')),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-check', disabled: S.checking, onclick: () => verifyAudit(true) }, icon('shield'), S.checking ? 'Checking…' : 'Check now'),
+      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-report', href: '/api/audit/export?format=report', download: 'agentwarden-report.txt', title: 'Everything that happened, in plain language' }, icon('file'), 'Save a readable report'),
+      h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-export', href: '/api/audit/export', download: 'agentwarden-record.ndjson', title: 'Every entry with its fingerprints, to keep or to check elsewhere' }, icon('download'), 'Export the record')));
+}
+function recordRow(e) {
+  const open = S.record.open.has(e.seq), d = details(e);
+  const where = e.sandbox_id ? sbName(e.sandbox_id) : base(String(d.cwd || '').replace(/[\\/]+$/, ''));
+  return h('li', { key: 'rec-' + e.seq },
+    h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'rec-' + e.seq, 'aria-expanded': String(open), onclick: () => { if (open) S.record.open.delete(e.seq); else S.record.open.add(e.seq); S.record.version++; updateMounted(); } },
+      h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+      catIcon(e.category),
+      h('span', { class: 'said' }, h('span', { class: toneClass(e) }, describe(e)), where ? h('span', { class: 'in' }, 'in ' + where) : null),
+      h('span', { class: 'marks' }, e.result && e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null),
+      icon('chevron')),
+    open ? h('div', { class: 'rec-more' },
+      h('p', { class: 'muted' }, `Entry #${e.seq}, ${fmtDateTime(e.ts)}. Kind: ${KIND_NAME[e.category] || e.category || 'other'}.`),
+      h('pre', { class: 'json', tabindex: '0' }, JSON.stringify(e, null, 2))) : null);
+}
+let recordReq = 0;
+async function loadRecord(reset) {
+  const R = S.record, f = R.filters, my = ++recordReq;
+  if (reset) { R.rows = []; R.fresh = []; R.done = false; }
+  R.loading = true; R.error = null; R.version++; updateMounted();
+  const before = !reset && R.rows.length ? R.rows[R.rows.length - 1].seq : '';
+  try {
+    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: f.sandbox, min_severity: f.severity, before_seq: before, limit: 100 }));
+    if (my !== recordReq) return;
+    const got = Array.isArray(list) ? list : [];
+    R.rows = R.rows.concat(got); R.done = got.length < 100;
+    // What arrived while the answer was on its way is newer than it.
+    const top = R.rows.length ? R.rows[0].seq : 0;
+    R.fresh = R.fresh.filter(e => e.seq > top);
+    if (reset) { R.rows = R.fresh.concat(R.rows); R.fresh = []; }
+  } catch (err) {
+    if (my !== recordReq) return;
+    R.error = err.message;
+  }
+  R.loading = false; R.version++; updateMounted();
+}
+// A new entry goes in at the top while the person looks at the top. Once they scrolled down or
+// opened an entry, the list must not move under them: a button offers what is new instead.
+function recordPush(e) {
+  const R = S.record, f = R.filters;
+  if (S.view !== 'record' || (R.rows.length && e.seq <= R.rows[0].seq)) return;
+  if ((f.category && e.category !== f.category) || (f.sandbox && e.sandbox_id !== f.sandbox) || (f.severity && !(SEV_RANK[e.severity] >= SEV_RANK[f.severity]))) return;
+  if (f.q.trim() && !JSON.stringify(e).toLowerCase().includes(f.q.trim().toLowerCase())) return;
+  R.fresh.unshift(e);
+  if (!R.loading && !R.open.size && Math.max($('#scroll').scrollTop, window.scrollY) < 120) showFresh();
+}
+function showFresh() {
+  const R = S.record;
+  R.rows = R.fresh.concat(R.rows); R.fresh = [];
+  if (R.rows.length > 500) { R.rows.length = 500; R.done = false; }
+  R.version++; updateMounted();
+}
+
+// ---- System: settings
+// Three groups of cards. Feature scripts put theirs into a group with AW.settingsSlot.
 VIEWS.system = {
   mount(el) {
     const keyInp = h('input', { class: 'input mono', id: 'apiKey', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…' });
     const err = h('div', { class: 'err' });
-    el.append(h('h2', { style: 'margin-bottom:14px' }, 'Settings & capabilities'),
-      h('div', { class: 'grid-2' },
-        card('Anthropic API key', 'lock', null,
-          slotDiv('keystate'),
-          h('p', { class: 'muted', style: 'font-size:13px' }, 'Used by the AI gateway and the security analyst. It is stored encrypted with Windows DPAPI and never shown again. Agents never see it: each sandbox gets its own temporary gateway token instead.'),
+    const group = (id, title, lead, ...cards) => h('section', { class: 'set-group', 'data-group': id, 'aria-labelledby': 'set-' + id }, h('div', { class: 'set-head' }, h('h2', { id: 'set-' + id }, title), h('p', { class: 'muted' }, lead)), cards);
+    el.append(h('h1', {}, 'Settings'),
+      group('protection', 'Protection', 'For the AI tools you already use.'),
+      group('installation', 'This installation', 'The program itself and what it recorded.', slotDiv('about', { 'data-order': '20' })),
+      group('sandboxes', 'Sandboxes', 'Only for agents you run in a sandbox.',
+        h('div', { 'data-order': '10' }, card('Anthropic API key', 'lock', slotDiv('keystate'),
+          h('p', {}, 'For agents in a sandbox, and for AI explanations of alerts. Protecting Claude Code does not need it.'),
+          slotDiv('keystore'),
           h('form', { class: 'stack', onsubmit: async ev => {
             ev.preventDefault();
             const key = keyInp.value.trim();
@@ -2288,42 +2772,72 @@ VIEWS.system = {
             if (r) pollStatus();
           } },
             h('div', { class: 'field' }, h('label', { for: 'apiKey' }, 'New API key'), keyInp, err),
-            h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save API key'), h('span', { class: 'spacer' }), slotDiv('keydel'))),
-          ),
-        slotDiv('about')),
-      h('section', { class: 'card section' },
-        h('div', { class: 'card-head' }, h('h3', {}, icon('shield'), 'Protection capabilities on this PC')),
-        h('p', { class: 'muted', style: 'font-size:13px' }, 'What AgentWarden can enforce here, reported honestly by the service. Anything not marked Working is limited or unavailable.'),
-        h('div', { class: 'legend' }, CAP_STATUSES.map(s => h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'badge st-' + s }, CAP_LABEL[s]),
-          { working: 'active and enforced', partial: 'works with a known limitation', needs_admin: 'needs a one-time admin step', unsupported: 'not available in this build or OS' }[s]))),
-        slotDiv('caps')));
+            h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn' }, 'Save API key'), slotDiv('keydel'))))),
+        slotDiv('caps', { 'data-order': '90' })));
   },
   update(el) {
     const st = S.status;
-    slot(el, 'keystate', st ? h('p', {}, 'Status: ', st.api_key_configured ? h('span', { class: 'verify-ok' }, 'Configured') : h('span', { class: 'verify-bad' }, 'Not configured')) : h('p', { class: 'muted' }, 'Checking…'));
+    // Cards that a script put at the end belong above the long list of what a sandbox can do.
+    const caps0 = el.querySelector('[data-slot="caps"]'), sbGroup = caps0.parentNode;
+    for (const n of [...el.children]) if (n.tagName !== 'H1' && !n.dataset.group) sbGroup.insertBefore(n, caps0);
+    while (caps0.nextSibling) sbGroup.insertBefore(caps0.nextSibling, caps0);
+
+    slot(el, 'keystate', !st ? null : st.api_key_configured ? h('span', { class: 'badge st-working' }, icon('check'), 'Set') : h('span', { class: 'muted' }, 'Optional. Not set'));
+    const os = st && st.os;
+    slot(el, 'keystore', h('p', { class: 'muted' }, os === 'linux' ? 'The key is kept in a file that only you can read. The file is not encrypted.' : os === 'macos' ? 'The key is kept in your login keychain.' : 'The key is stored encrypted on this PC.', ' It is never shown again, and agents never see it.'),
+      fold('keystore', 'Details', h('p', {}, (os && os !== 'windows' ? '' : 'Windows encrypts it for your Windows account (DPAPI). ') + 'Each sandbox gets a temporary token instead of the key, and AgentWarden adds the key to the AI requests it passes on.')));
     slot(el, 'keydel', st && st.api_key_configured ? h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'key-del', onclick: async () => {
-      if (!await confirmDialog({ title: 'Remove the stored API key?', body: ['The AI gateway and the AI analyst stop working until you add a key again. Running agents will get errors on their next AI request.'], confirm: 'Remove API key' })) return;
+      if (!await confirmDialog({ title: 'Remove the stored API key?', body: ['Agents in a sandbox and the AI explanations of alerts stop working until you add a key again. Agents that run now get an error on their next AI request.'], confirm: 'Remove API key' })) return;
       const r = await act('remove the API key', () => api('DELETE', '/api/settings/api-key'), 'API key removed');
       if (r) pollStatus();
     } }, icon('trash'), 'Remove stored key') : null);
-    slot(el, 'about', card('About this installation', 'settings', null, st ? h('dl', { class: 'kv' },
-      h('dt', {}, 'Version'), h('dd', {}, String(st.version || '—')),
-      h('dt', {}, 'Operating system'), h('dd', {}, String(st.os || '—')),
-      h('dt', {}, 'Data folder'), h('dd', {}, h('code', {}, String(st.data_dir || '—'))),
-      h('dt', {}, 'Audit records'), h('dd', {}, st.audit ? fmtNum(st.audit.seq) : '—'),
-      h('dt', {}, 'Audit head hash'), h('dd', { class: 'hash' }, st.audit ? String(st.audit.head_hash || '') : '—'),
-      h('dt', {}, 'Integrity'), h('dd', {}, S.verify ? (S.verify.ok ? h('span', { class: 'verify-ok' }, 'Chain intact') : h('span', { class: 'verify-bad' }, 'Chain broken')) : 'Not checked yet', ' ', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-verify', onclick: () => verifyAudit(true) }, 'Verify integrity')))
-      : h('p', { class: 'muted' }, S.online === false ? 'The service is offline.' : 'Loading…')));
-    const caps = (st && Array.isArray(st.capabilities)) ? st.capabilities : [];
-    if (!caps.length) { slot(el, 'caps', h('p', { class: 'muted' }, st ? 'The service reported no capabilities.' : 'Loading…')); return; }
-    const areas = new Map();
-    for (const c of caps) { const a = c.area || 'other'; if (!areas.has(a)) areas.set(a, []); areas.get(a).push(c); }
-    const counts = CAP_STATUSES.map(s => [s, caps.filter(c => c.status === s).length]).filter(x => x[1]);
-    slot(el, 'caps', h('p', { class: 'section' }, counts.map(([s, n]) => h('span', { class: 'badge st-' + s, style: 'margin-right:6px' }, `${n} ${CAP_LABEL[s].toLowerCase()}`))),
-      [...areas.entries()].map(([area, list]) => h('div', { class: 'cap-area' }, h('h4', { style: 'text-transform:capitalize;margin-bottom:6px' }, area),
-        h('div', { class: 'tree' }, list.map(c => { const s = pick(c.status, CAP_STATUSES, 'unsupported'); return h('div', { class: 'cap-row ' + s }, h('b', {}, String(c.name || '')), h('span', {}, h('span', { class: 'badge st-' + s }, CAP_LABEL[s])), h('span', { class: s === 'unsupported' ? 'faint' : 'muted' }, String(c.detail || ''))); })))));
+    slot(el, 'about', aboutCard(st));
+    slot(el, 'caps', capsCard(st));
   }
 };
+/** The container of a group on the Settings page ('protection', 'installation', 'sandboxes'), or with a name the place of one card in it (lower order first). Null while Settings is not open. */
+function settingsSlot(group, name, order = 50) {
+  const g = mounted.tab === 'system' && mounted.el ? mounted.el.querySelector(`[data-group="${group}"]`) : null;
+  if (!g || !name) return g;
+  let s = g.querySelector(`:scope > [data-slot="${name}"]`);
+  if (!s) {
+    s = slotDiv(name, { 'data-order': String(order) });
+    g.insertBefore(s, [...g.children].find(c => Number(c.dataset.order) > order) || null);
+  }
+  return s;
+}
+function aboutCard(st) {
+  if (!st) return card('About this installation', 'settings', null, h('p', { class: 'muted' }, S.online === false ? 'AgentWarden is not running.' : 'Loading…'));
+  const r = recordState(), an = st.analyzer || {}, off = S.unauth || S.online === false;
+  const line = (label, ...says) => [h('dt', {}, label), h('dd', {}, says)];
+  const [cls, says] = { unchanged: ['verify-ok', 'Unchanged'], changed: ['verify-bad', 'Changed or damaged'], checking: ['muted', 'Being checked'], unknown: ['muted', 'Not checked yet'] }[r.state];
+  return card('About this installation', 'settings', null, h('dl', { class: 'kv' },
+    line('AgentWarden', off ? h('span', { class: 'verify-bad' }, 'Not running') : 'Running', `, version ${st.version || 'unknown'}`),
+    line('Live updates', off ? 'Stopped' : S.sse === 'live' ? 'On' : 'Connecting…'),
+    line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ' + fmtAgo(an.last_seen)) : 'Off. The part that watches sandboxes is not running'),
+    line('Activity record', recordFacts(), h('div', { class: 'row', style: 'margin-top:4px' }, h('span', { class: cls }, says),
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-verify', disabled: S.checking, onclick: () => verifyAudit(true) }, S.checking ? 'Checking…' : 'Check now'),
+      h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
+  fold('about', 'Details', h('dl', { class: 'kv' },
+    line('Operating system', { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[st.os] || String(st.os || 'unknown')),
+    line('Data folder', h('code', {}, String(st.data_dir || 'unknown'))),
+    line('Fingerprint of the newest record', h('span', { class: 'hash' }, st.audit ? String(st.audit.head_hash || '') : 'unknown')),
+    an.last_error ? line('Last error of the alerts', String(an.last_error)) : null)));
+}
+/** Everything a sandbox can and cannot do here, as the service reports it. Closed until somebody wants to know. */
+function capsCard(st) {
+  const caps = (st && Array.isArray(st.capabilities)) ? st.capabilities : [];
+  if (!caps.length) return h('section', { class: 'card' }, h('p', { class: 'muted' }, st ? 'AgentWarden did not report what a sandbox can do here.' : 'Loading…'));
+  const areas = new Map();
+  for (const c of caps) { const a = c.area || 'other'; if (!areas.has(a)) areas.set(a, []); areas.get(a).push(c); }
+  const counts = CAP_STATUSES.map(s => [caps.filter(c => c.status === s).length, CAP_LABEL[s].toLowerCase()]).filter(x => x[0]).map(x => x.join(' '));
+  return h('section', { class: 'card caps' }, fold('caps', [h('strong', {}, 'What a sandbox can do on this PC'), ` (${counts.join(', ')})`],
+    h('p', { class: 'muted' }, 'Anything not marked Working is limited or not available.'),
+    h('div', { class: 'legend' }, CAP_STATUSES.map(s => h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'badge st-' + s }, CAP_LABEL[s]),
+      { working: 'active and enforced', partial: 'works, with a known limit', needs_admin: 'needs one step by an administrator', unsupported: 'not in this version or not on this system' }[s]))),
+    [...areas.entries()].map(([area, list]) => h('div', { class: 'cap-area' }, h('h4', { style: 'margin-bottom:6px' }, capital(area)),
+      h('div', { class: 'tree' }, list.map(c => { const s = pick(c.status, CAP_STATUSES, 'unsupported'); return h('div', { class: 'cap-row ' + s }, h('b', {}, String(c.name || '')), h('span', {}, h('span', { class: 'badge st-' + s }, CAP_LABEL[s])), h('span', { class: 'muted' }, String(c.detail || ''))); }))))));
+}
 
 // ---------------------------------------------------------------- sandbox actions
 const sbPath = (sb, p) => `/api/sandboxes/${encodeURIComponent(sb.id)}${p || ''}`;
@@ -2374,16 +2888,35 @@ async function startSandbox(sb) {
   const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`);
   if (r) refreshSandboxes();
 }
+/** How many AI tools are protected, or null when nobody can say. */
+async function protectedTools() {
+  const L = AW.lockdown, n = L && L.tools ? L.tools() : null;
+  if (n != null) return n;
+  try { const g = await api('GET', '/api/guard/state'); return Array.isArray(g && g.protected) ? g.protected.length : null; } catch (_) { return null; }
+}
+async function startLockdown() {
+  if (AW.lockdown && AW.lockdown.start) await AW.lockdown.start();
+  else if (await act('start the lockdown', () => api('POST', '/api/lockdown/start', { by: 'dashboard' }))) { pollApprovals(); refreshSandboxes(); }
+  renderStopAll();
+  focusAfter('#lockdownBanner [tabindex="-1"]', '#lockdownBanner');
+}
 async function stopAll() {
-  const targets = S.sandboxes.filter(isActive);
-  if (!targets.length) { toast('ok', 'No agents are running', 'There is nothing to stop.'); return; }
-  const ok = await confirmDialog({ title: `Stop all ${targets.length} agent${targets.length > 1 ? 's' : ''}?`,
-    body: ['Every running or paused sandbox is terminated immediately:', h('ul', {}, targets.map(t => h('li', {}, t.name || t.id))), 'Workspaces, snapshots and the audit log are kept.'], confirm: 'Stop all agents' });
-  if (!ok) return;
+  if (lockdownOn()) { goPage(VIEWS.protection ? 'protection' : 'system'); return; }
+  const targets = S.sandboxes.filter(isActive), n = targets.length, tools = await protectedTools();
+  if (!n && tools === 0) { toast('warn', 'Nothing to stop', 'No sandbox is running and no AI tool is protected.'); return; }
+  const choice = await openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close('lockdown'); } },
+    h('h2', { id: 'dlgTitle' }, 'Stop all agents?'),
+    h('p', { id: 'dlgBody' }, 'Sandboxes are paused and cut off. Protected AI tools are refused new commands and file changes when they ask. A command that is already running continues.'),
+    h('div', { class: 'dlg-actions' },
+      h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(null) }, 'Cancel'),
+      n ? h('button', { type: 'button', class: 'btn', onclick: () => close('sandboxes') }, n === 1 ? 'Only stop the sandbox' : `Only stop the ${n} sandboxes`) : null,
+      h('button', { type: 'submit', class: 'btn btn-danger' }, icon('lock'), 'Start lockdown'))));
+  if (choice === 'lockdown') return startLockdown();
+  if (choice !== 'sandboxes') return;
   const res = await Promise.allSettled(targets.map(t => api('POST', sbPath(t, '/terminate'), { reason: 'stop all' })));
   const failed = res.map((r, i) => r.status === 'rejected' ? targets[i] : null).filter(Boolean);
-  if (failed.length) toast('error', `Couldn't stop ${failed.length} agent${failed.length > 1 ? 's' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Try Terminate on each sandbox, or restart the AgentWarden service.');
-  else toast('ok', 'All agents stopped', `${targets.length} sandbox${targets.length > 1 ? 'es' : ''} terminated.`);
+  if (failed.length) toast('error', `Couldn't stop ${failed.length} sandbox${failed.length > 1 ? 'es' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Open each sandbox and stop it there, or restart AgentWarden.');
+  else toast('ok', n === 1 ? 'The sandbox is stopped' : 'All sandboxes stopped', 'Their files, snapshots and the activity record are kept.');
   refreshSandboxes();
 }
 
@@ -2534,6 +3067,9 @@ const AW = window.AW = {
   fmtBytes, fmtTime, fmtDateTime, fmtAgo, trunc, base, qs, sbById, sbName, describe, toneClass, details,
   goTab, selectSandbox, selected, refreshSandboxes, updateMounted, remount, renderChrome, renderApprovals,
   chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
+  // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
+  // settingsSlot: a place in one of the groups on the Settings page.
+  question, focusAfter, announce, settingsSlot, goSettings, recordState, recordFacts, verifyAudit,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form
@@ -2562,12 +3098,19 @@ const AW = window.AW = {
   },
 };
 
+Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
+
 // ---------------------------------------------------------------- boot
 function boot() {
   renderBrand(); renderChrome(); renderOffline(); remount();
   setInterval(tickApprovals, 1000);
   setInterval(() => { if (S.verify && S.view === 'sandbox' && S.tab === 'audit') updateMounted(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = 'AgentWarden'; });
+  // A question that came while nobody was looking appears when the person comes back.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { askAt.clear(); settleAsks(); } });
+  for (const type of ['pointerdown', 'click']) $('#approvals').addEventListener(type, askGuard, true);
+  const moved = new ResizeObserver(settleAsks);
+  for (const s of ['.topbar', '#offline', '#approvals']) moved.observe($(s));
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && menuOpen() && !$('#dlg').open) { setMenu(false); $('#menuBtn').focus(); } });
   (async () => {
     await pollStatus();
     await refreshSandboxes();

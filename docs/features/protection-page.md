@@ -111,7 +111,8 @@ or *Paused*.
 `crates/wardend/static/ui-guard.js`, through `window.AW` only:
 
 - `AW.registerPage('protection', 'Protection', view, { badge, main: true })`. `main` puts a page
-  in the top group of the sidebar; other pages take `order` (smaller first) in *In detail*.
+  in the top group of the sidebar. The group, order and word of every other page stand in one table,
+  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*.
 - Lockdown comes from `AW.lockdown.on()` (true, false, or null while not known); the lockdown
   script repaints the page when it changes.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the

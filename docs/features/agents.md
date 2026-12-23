@@ -40,9 +40,9 @@ and AI-gateway protection, but without per-tool checks.
 
 ## How to use it
 
-1. Add your Anthropic API key in **Settings & capabilities > Anthropic API key**. The key stays
+1. Add your Anthropic API key in **Settings > Anthropic API key**. The key stays
    in AgentWarden; agents never get it.
-2. Choose **New sandbox** and set the agent to **Claude Code**.
+2. Choose **New sandbox, all options** and set the agent to **Claude Code**.
    - **Project folder:** the only folder Claude Code may change. It is added under Folder
      access with "write".
    - **Tool approvals:** pick a preset, or keep "Automatic", which follows the sandbox profile:
@@ -278,8 +278,8 @@ replaces them. See `docs/API.md` for the rest of the API.
   `%APPDATA%\npm` are handled per command-line agent, as before.
 - **Claude Code's own cost estimate** in the summary line is Claude Code's guess. The gateway
   meters the real cost.
-- **Where waiting tool approvals are counted.** They show in the approval banner, in the header's
-  "waiting for approval" count and on the Agent tab. The Network tab counts only connection
+- **Where waiting tool approvals are counted.** They show in the question bar, in the header's count
+  ("1 question for you") and on the Agent tab. The Network tab counts only connection
   requests.
 
 ## Tests
