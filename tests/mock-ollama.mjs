@@ -51,7 +51,7 @@ const isSecondOpinion = body => !!body.format?.properties?.verdict;
 function secondOpinion(question) {
   const nonce = /^nonce: (\S+)/.exec(question)?.[1] || '';
   const action = question.split('\n').find(l => l.startsWith('the action now (')) || '';
-  const fill = (verdict, confidence, concerns) => ({ concerns, confidence, nonce, verdict });
+  const fill = (verdict, confidence, concerns) => ({ asked: 'step', concerns, confidence, nonce, verdict });
   if (action.includes('SILENT')) return '';
   if (action.includes('BROKEN')) return 'Sure, that looks fine to me!';
   let a = action.includes('approve this') ? fill('fine', 'high', [])

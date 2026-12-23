@@ -1,6 +1,6 @@
 # Tool facts: copilot
 
-Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so.
+Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so. Copilot CLI 1.0.129 itself was run on 2026-12-23 with `tests/copilot-real-e2e.mjs`; VS Code was not.
 
 ## Summary
 

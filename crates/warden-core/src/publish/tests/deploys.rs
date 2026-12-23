@@ -57,6 +57,11 @@ fn wiping_a_database_asks_wherever_the_client_runs() {
         "docker compose -f docker-compose.dev.yml --env-file .env --profile dev down -v",
         "docker-compose down -v",
         "docker compose rm -fsv",
+        "docker volume prune --all --force",
+        "docker system prune -a --volumes -f",
+        "docker rm -fv shop-db",
+        "docker container rm --volumes shop-db",
+        "podman system reset --force",
         "cd infra && docker compose down -v && docker compose up -d",
     ] {
         let a = asks(cmd);
@@ -78,6 +83,8 @@ fn wiping_a_database_asks_wherever_the_client_runs() {
         "docker-compose up -d",
         "docker compose build --progress plain",
         "docker system prune -f",
+        "docker rm -f shop-api",
+        "docker volume create shop_data",
         "terraform plan",
         "terraform apply",
     ] {
