@@ -132,6 +132,15 @@ struct KnownFile {
     format: u32,
     #[serde(default)]
     projects: Vec<KnownProject>,
+    /// What was left out of an older version's list, for the Settings page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forgotten: Option<Forgotten>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Forgotten {
+    removed: usize,
+    ts: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,9 +189,9 @@ fn shared(app: &AppRef) -> Option<Arc<Shared>> {
 }
 
 /// The saved destinations, checked: a damaged or edited file never adds an address that
-/// does not look like one, nor more than the caps. Also how many were left out because an
-/// older version may have saved them after a no (see [`YES_ONLY`]).
-fn checked(mut k: KnownFile) -> (KnownFile, usize) {
+/// does not look like one, nor more than the caps. The second value says that some were left
+/// out because an older version may have saved them after a no (see [`YES_ONLY`]).
+fn checked(mut k: KnownFile) -> (KnownFile, bool) {
     k.projects.retain(|p| !p.key.is_empty() && p.key.len() <= 1000);
     k.projects.truncate(MAX_PROJECTS);
     let mut left_out = 0;
@@ -199,19 +208,21 @@ fn checked(mut k: KnownFile) -> (KnownFile, usize) {
     }
     if left_out > 0 {
         k.projects.retain(|p| !p.destinations.is_empty());
+        k.forgotten = Some(Forgotten { removed: left_out, ts: warden_core::now_rfc3339() });
     }
     k.format = YES_ONLY;
-    (k, left_out)
+    (k, left_out > 0)
 }
 
 fn install(app: &AppRef) -> Arc<Shared> {
     let file = app.data.join("publish").join("known.json");
-    let (known, left_out) = checked(crate::follow::load(app, &file));
+    let (known, some_left_out) = checked(crate::follow::load(app, &file));
+    let removed = known.forgotten.as_ref().map_or(0, |f| f.removed);
     let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(known) });
     all().lock().unwrap().insert(app.data.clone(), sh.clone());
-    if left_out > 0 {
+    if some_left_out {
         save(app, &sh);
-        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": left_out })));
+        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": removed })));
     }
     sh
 }
@@ -833,7 +844,7 @@ fn listing(sh: &Shared) -> Value {
             "key": p.key, "folder": p.folder, "last": p.last,
             "destinations": p.destinations.iter().map(|d| json!({ "address": d.address, "shown": core::address_shown(&d.address), "added": d.added, "from": d.from })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS,
+        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS, "forgotten": k.forgotten,
     })
 }
 

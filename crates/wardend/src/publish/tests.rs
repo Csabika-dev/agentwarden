@@ -198,6 +198,7 @@ fn a_list_from_a_version_that_learned_from_a_no_is_forgotten_once() {
     let shown = |sh: &Shared| listing(sh)["projects"].as_array().unwrap().iter().flat_map(|p| p["destinations"].as_array().unwrap().clone()).map(|d| d["address"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(shown(&install(&app)), ["yes.example/a"], "only what is certainly a yes stays");
     assert_eq!(events(&app), [2]);
+    assert_eq!(listing(&install(&app))["forgotten"]["removed"], 2, "the Settings page can say why");
     // The next start has nothing left to forget, and what is learned now stays.
     let sh = install(&app);
     learn(&app, &sh, &find_repo(&project(&app, "shop", CONFIG)).unwrap(), &["new.example/a".into()], "guard");
