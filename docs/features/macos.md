@@ -128,11 +128,8 @@ counterpart of the Windows named pipes: one for the network proxy, one for the A
   Mac without going through the proxy. `warden-bridge` only starts the agent and makes its output
   readable, as on Linux.
 - **The built-in agent** talks to the sockets directly.
-- **Another program** (a script or command of your own) has no bridge: its `HTTP_PROXY` names the daemon's own two
-  ports, which the profile allows only after you click **Allow** on the sandbox's page: **Technical details**, "Local network
-  for other programs". No administrator is needed. It counts from the next start of that sandbox, and **AgentWarden does not
-  save it**: after AgentWarden itself was restarted (an update, a restart of the Mac) you allow it again. Until then the
-  program has no network.
+- **Another program** (a script or command of your own) has no bridge: its `HTTP_PROXY` and `ANTHROPIC_BASE_URL` name the
+  same two ports, and nobody has to allow them first.
 
 The agent's command line runs with `/bin/sh -c` and is quoted the POSIX way; its `PATH` is
 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus Node.js's folder), `HOME`
@@ -212,7 +209,9 @@ user of the Mac can change, and files of other users, are reported and left unch
 - **Start at login**: `wardend --data DIR --port 7878 --install-autostart` writes the LaunchAgent
   `~/Library/LaunchAgents/dev.agentwarden.daemon.plist` (it starts `wardend` with those arguments
   when you log in, and again if it crashes; its output goes to `DIR/wardend-login.log`) and loads
-  it with `launchctl bootstrap`, which also starts it now. Running it again (for example with
+  it with `launchctl bootstrap`, which also starts it now. The file also names the folders in which
+  the terminal finds programs, so Node.js is found after a log-in too, and of two copies that would
+  answer on one port the second ends by itself. Running it again (for example with
   another `--port`) first stops the login item that is loaded and then loads the new one. If a
   daemon is already running (it holds the data folder or answers on the port), the file is
   written but launchd is not asked to start a second copy now, and the command says so. If launchd
@@ -291,8 +290,8 @@ The sandbox: `cargo test -p warden-platform` on a Mac runs, in temporary folders
 - it cannot open a TCP connection to 127.0.0.1 or reach the internet (a control connection
   without the sandbox proves the test port works);
 - it reaches its own channel socket and not another socket;
-- its own AgentWarden port on 127.0.0.1 is reachable only after loopback is turned on, other
-  ports never;
+- it reaches the two ports of its own AgentWarden proxy and gateway on 127.0.0.1, and no other
+  port;
 - pause freezes the group and a child that left the group (files they write stop growing),
   resume continues them, terminate kills every one of them;
 - a child that leaves the group a second after its start is reported once;

@@ -206,7 +206,9 @@ matching `sysctl.d` fix.
   as you can read it. Sandboxed agents cannot read it, because it is not in their file tree, and
   they never receive it. The dashboard and the audit log say so.
 - **Start at login:** `./setup.sh --autostart`, or by hand: `wardend --data DIR --port 7878 --install-autostart` writes
-  `~/.config/systemd/user/agentwarden.service` and enables it. Where no systemd user manager runs,
+  `~/.config/systemd/user/agentwarden.service` and enables it. The file also names the folders in which
+  the terminal finds programs, so Node.js is found after a log-in too, and of two copies that would
+  answer on one port the second ends by itself. Where no systemd user manager runs,
   it writes `~/.config/autostart/agentwarden.desktop` instead (never both).
   `wardend --uninstall-autostart` removes either one, unless it starts another copy of AgentWarden.
 - **`--open`** uses `xdg-open`, with an address that signs in once and only for 60 seconds.
