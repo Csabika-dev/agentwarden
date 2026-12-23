@@ -220,6 +220,7 @@ try {
 // The built-in agent (agent/agent.mjs) with the stand-in model: it runs the one command it is asked
 // to run, in this system's own shell, and hands what the command printed back to the model. The
 // model's first answer has a wrong form (`--wrong-form 1` of the stand-in) and must not be used.
+// Then once more in a sandbox that allows only very short answers.
 async function builtinScenario() {
   const sb = await api('POST', '/api/sandboxes', {
     name: 'e2e built-in agent', agent: { kind: 'reference', task: 'Say hello by running the command echo hello.' }, grants: [],
@@ -245,6 +246,21 @@ async function builtinScenario() {
     check(told.includes(`sandbox on ${SYSTEM}.`) && told.includes(win ? 'with cmd.exe' : 'with /bin/sh') && (win || !/Windows|cmd\.exe/.test(told)), `the model was told that it works on ${SYSTEM}, with this system's own shell`);
   } finally {
     await cleanup(sb.id);
+  }
+  const short = await api('POST', '/api/sandboxes', {
+    name: 'e2e built-in agent, short answers', agent: { kind: 'reference', task: 'Say hello by running the command echo hello.' }, grants: [],
+    gateway: { enabled: true, allowed_models: [], max_tokens_cap: 100, budget_usd: 5, redact: true },
+  });
+  console.log(`created sandbox ${short.id}`);
+  try {
+    await api('POST', `/api/sandboxes/${short.id}/start`, {});
+    await waitExit(short.id, 120000);
+    const evs = await events(short.id);
+    printOutput(evs);
+    const said = evs.filter(e => e.action === 'terminal.output').map(e => String(e.details.line)).find(l => /WARNING/.test(l));
+    check(/cut off after 100 tokens/.test(said) && /spending limit/.test(said), 'an answer that the sandbox\'s rules cut short: the agent names these rules and not its own number', said);
+  } finally {
+    await cleanup(short.id);
   }
 }
 

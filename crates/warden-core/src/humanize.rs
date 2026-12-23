@@ -473,19 +473,26 @@ fn sentence(e: &Event) -> String {
         "approval.flood" => "The agent is asking for permission too often; extra requests are refused automatically so you are not spammed.".into(),
         // ---- AI API
         "api.request" if ds(e, "path").as_deref() == Some("/v1/messages/count_tokens") => format!("The agent asked how long a request to the AI model ({}) would be. That is free.", res.trim_start_matches("anthropic:")),
-        "api.request" => format!("The agent sent a request to the AI model ({}).", res.trim_start_matches("anthropic:")),
+        "api.request" => {
+            let short = match (du(e, "max_tokens_budget_clamped_from"), du(e, "max_tokens")) {
+                (Some(_), Some(n)) => format!(" To stay within the spending limit, the answer can have at most {n} tokens."),
+                _ => String::new(),
+            };
+            format!("The agent sent a request to the AI model ({}).{short}", res.trim_start_matches("anthropic:"))
+        }
         "api.response" => {
             let model = ds(e, "model").unwrap_or_else(|| res.trim_start_matches("anthropic:").to_string());
             let status = du(e, "status").unwrap_or(0);
+            let cost = d(e, "cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+            if d(e, "usage_complete") == Some(&Value::Bool(false)) {
+                return format!("The answer of the AI model ({model}) broke off or did not say what it used. AgentWarden counted the most it could have cost: about ${cost:.4}.");
+            }
             if status != 0 && status != 200 {
                 return format!("The AI service ({model}) answered with an error (HTTP {status}).");
             }
-            let cost = d(e, "cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
-            format!(
-                "The AI model ({model}) replied. It read {} tokens and wrote {}; this cost about ${cost:.4}.",
-                du(e, "input_tokens").unwrap_or(0),
-                du(e, "output_tokens").unwrap_or(0)
-            )
+            // Of a long conversation nearly everything is in the AI's cache, and the provider names that apart.
+            let read = ["input_tokens", "cache_read_tokens", "cache_write_tokens"].iter().filter_map(|k| du(e, k)).fold(0, u64::saturating_add);
+            format!("The AI model ({model}) replied. It read {read} tokens and wrote {}; this cost about ${cost:.4}.", du(e, "output_tokens").unwrap_or(0))
         }
         "api.redaction" => {
             let what = match d(e, "redacted") {
@@ -717,6 +724,18 @@ mod tests {
         assert_eq!(api("api.blocked", json!({"reason": "no provider API key configured"})), "AgentWarden refused a request of the agent to the AI: no API key is set.");
         assert_eq!(api("api.blocked", json!({"reason": "request names no model", "repeated": 37})), "AgentWarden refused a request of the agent to the AI: request names no model. (37 times within 10 seconds)");
         assert!(api("api.request", json!({"path": "/v1/messages/count_tokens"})).starts_with("The agent asked how long a request to the AI model"));
+        let asked = |more: Value| api("api.request", json!({"path": "/v1/messages", "max_tokens": 3_513, "max_tokens_budget_clamped_from": more}));
+        assert!(asked(json!(null)).ends_with("AI model ()."), "{}", asked(json!(null)));
+        assert!(asked(json!(32_000)).ends_with(" To stay within the spending limit, the answer can have at most 3513 tokens."), "{}", asked(json!(32_000)));
+        // What the AI's cache held of the prompt is named apart from the rest, and was read all the same.
+        let answered = |status: u16, complete: bool| {
+            api("api.response", json!({"model": "claude-opus-5-6", "status": status, "input_tokens": 4, "cache_write_tokens": 5_200, "cache_read_tokens": 24_800, "output_tokens": 812, "cost_usd": 0.0472, "usage_complete": complete}))
+        };
+        assert_eq!(answered(200, true), "The AI model (claude-opus-5-6) replied. It read 30004 tokens and wrote 812; this cost about $0.0472.");
+        for status in [200, 502, 504] {
+            assert_eq!(answered(status, false), "The answer of the AI model (claude-opus-5-6) broke off or did not say what it used. AgentWarden counted the most it could have cost: about $0.0472.");
+        }
+        assert_eq!(api("api.response", json!({"model": "claude-opus-5-6", "status": 529, "error": {}})), "The AI service (claude-opus-5-6) answered with an error (HTTP 529).");
         assert_eq!(api("api.blocked", json!({"reason": "budget of $5.00 reached ($5.0123 spent); further requests will be refused"})), "AgentWarden refused a request of the agent to the AI: the spending limit of $5.00 is reached.");
         assert_eq!(api("api.blocked", json!({"reason": "request names no model"})), "AgentWarden refused a request of the agent to the AI: request names no model.");
     }
