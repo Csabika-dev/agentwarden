@@ -174,6 +174,7 @@ pub struct Pending {
     pub port: u16,
     pub created: String,
     pub created_at: Instant,
+    pub written: crate::asks::Written,
     pub tx: Option<oneshot::Sender<bool>>,
 }
 

@@ -61,10 +61,14 @@ const LOOK = {
   mismatch: ['bad', 'verify-bad', 'Changed'],
 };
 
+/** Something is wrong with the record that was not there at this check: the row at the top says so, and Activity says what. */
+const since = v => v.state === 'intact' && ((AW.S.status && AW.S.status.audit) || {}).state === 'changed';
+
 function result(v, known) {
-  const [box, cls, word] = LOOK[v.state] || LOOK.unconfirmed;
+  const [box, cls, word] = since(v) ? ['bad', 'verify-bad', 'Not any more'] : LOOK[v.state] || LOOK.unconfirmed;
   return h('div', { class: ('callout ' + box).trim(), role: 'status', style: 'overflow-wrap:anywhere' },
-    word ? h('span', { class: cls, style: 'font-weight:600' }, word + ': ') : null, String(v.sentence || ''),
+    word ? h('span', { class: cls, style: 'font-weight:600' }, word + ': ') : null,
+    since(v) ? 'The record was unchanged at this check, but something is wrong with it now. Activity says what.' : String(v.sentence || ''),
     known ? h('div', { class: 'muted', style: 'margin-top:4px' }, 'You said ', v.known ? [when(v.known, fmtAt), ' '] : null, 'that you know about this. If that was not you, export the record and keep the file.') : null);
 }
 
