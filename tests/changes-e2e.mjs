@@ -77,7 +77,8 @@ const outsideBefore = snapshot(outside);
 let sb = null;
 try {
   // ---------------------------------------------------------------- sandbox + run
-  const cmd = `"${node}" --preserve-symlinks --preserve-symlinks-main "${path.join(agentDir, 'changes-agent.js')}" "${proj}" "${path.join(outside, 'pwned.txt')}"`;
+  // A plain command, as a person types it: on Windows the sandbox gives Node the flags it needs in there.
+  const cmd = `"${node}" "${path.join(agentDir, 'changes-agent.js')}" "${proj}" "${path.join(outside, 'pwned.txt')}"`;
   const cr = await api('POST', '/api/sandboxes', { name: 'Changes e2e', agent: { kind: 'command', command: cmd, task: 'edit the project' },
     grants: [{ path: proj, access: 'write' }, { path: agentDir, access: 'read' }] });
   ok(cr.status === 200, 'create a command sandbox with a write grant', cr.text);
@@ -85,6 +86,11 @@ try {
   const S = p => `/api/sandboxes/${sb}${p}`;
   const none = await api('GET', S('/changes'));
   ok(none.status === 200 && none.json.checkpoint === null, 'before the first run there is no checkpoint', none.json);
+  // The file monitor reports a moment later: it has said this one before the agent starts.
+  fs.writeFileSync(path.join(data, 'sandboxes', sb, 'workspace', 'put-in.txt'), 'here before the agent\n');
+  const files = async () => (await api('GET', `/api/events?${new URLSearchParams({ sandbox: sb, category: 'filesystem', limit: '500' })}`)).json || [];
+  const whose = async name => [...new Set((await files()).filter(e => path.basename(e.resource || '') === name).map(e => e.details.by_agent))].join();
+  for (let i = 0; i < 40 && !(await whose('put-in.txt')); i++) await sleep(250);
   const st = await api('POST', S('/start'), {});
   ok(st.status === 200, 'start the agent', st.text);
 
@@ -106,6 +112,8 @@ try {
     fs.symlinkSync(outside, path.join(proj, 'docs-link'), 'junction');
   } else ok(fs.lstatSync(path.join(proj, 'docs-link')).isSymbolicLink(), 'the agent left a link to a folder outside its grants');
   const list = (await api('GET', S('/changes'))).json;
+  const by = { 'put-in.txt': await whose('put-in.txt'), 'result.txt': await whose('result.txt') };
+  ok(by['put-in.txt'] === 'false' && by['result.txt'] === 'true', 'a file that was there before the first start is not called the agent\'s', by);
 
   const evs = (await api('GET', `/api/events?${new URLSearchParams({ sandbox: sb, category: 'changes' })}`)).json;
   const cpEv = evs.find(e => e.action === 'changes.checkpoint');
