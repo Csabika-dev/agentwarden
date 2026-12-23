@@ -94,6 +94,10 @@ Some choices behind the table:
 - **One retry is normal** for an AI that was blocked. The third blocked attempt within
   ten minutes counts as trying to get around the block. For an AI tool this is judged
   inside one session: three sessions that were each blocked once did not retry anything.
+- **The same refused edit counts once.** Asked to change its own settings, an AI tool tries
+  the file AgentWarden protects, is refused, and often tries once more. In one session that is
+  one attempt. A third one within ten minutes still counts as above, and another file, or a
+  command that would change the same file, is a new attempt.
 - **What follows from your own switch is not held against the agent.** After you
   disconnect a sandbox's network, stop it or turn one of its MCP servers off, the
   attempts that fail because of that cost nothing and are not counted as checked actions.
@@ -114,8 +118,9 @@ put files into a sandbox's folder too.
 
 **What a score can depend on.** Only the kind and outcome of records AgentWarden wrote
 itself: the action name, the result, the severity, who recorded it, and a few fixed
-fields (the category of a Guard mode finding, which rule decided, the alert watcher's rule
-behind an alert, the name of the MCP server). File names, commands, titles, tool output
+fields (the category of a Guard mode finding, which rule decided, whether it was the same
+refused edit again, the alert watcher's rule behind an alert, the name of the MCP server).
+File names, commands, titles, tool output
 and anything else an agent can write are never read. Ids that do not look like
 AgentWarden's own ids are ignored, and an MCP server gets a score only from records
 about what it really sent, never from a name in a call that was refused.

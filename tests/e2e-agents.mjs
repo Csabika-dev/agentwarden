@@ -208,7 +208,8 @@ try {
 }
 
 // The built-in agent (agent/agent.mjs) with the stand-in model: it runs the one command it is asked
-// to run, in this system's own shell, and hands what the command printed back to the model.
+// to run, in this system's own shell, and hands what the command printed back to the model. The
+// model's first answer has a wrong form (`--wrong-form 1` of the stand-in) and must not be used.
 async function builtinScenario() {
   const sb = await api('POST', '/api/sandboxes', {
     name: 'e2e built-in agent', agent: { kind: 'reference', task: 'Say hello by running the command echo hello.' }, grants: [],
@@ -226,7 +227,11 @@ async function builtinScenario() {
     check(out.some(l => /tool=run_command .* ok exit code 0/.test(l)), 'the command it was asked to run ended without an error', out.find(l => /tool=run_command .* (ok|ERROR)/.test(l)));
     check(out.some(l => /\| hello/.test(l)), 'what the command printed reached the model');
     check(out.some(l => /done outcome=end_turn .* exit=0/.test(l)), 'the agent finished its task');
-    const told = fs.readFileSync(opt('--mock-log', ''), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).about || '').join('\n');
+    const asked = fs.readFileSync(opt('--mock-log', ''), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const wrong = asked.findIndex(a => a.reply === 'wrong_form');
+    check(wrong >= 0 && out.some(l => /had a wrong form and was not used; asking again/.test(l)) && !out.some(l => /must-not-run/.test(l)), 'an answer with a wrong form was not used', asked.map(a => a.reply).join(', '));
+    check(wrong >= 0 && asked[wrong + 1] && JSON.stringify(asked[wrong + 1].blocks) === JSON.stringify(asked[wrong].blocks), 'the same question was asked again');
+    const told = asked.map(a => a.about || '').join('\n');
     check(told.includes(`sandbox on ${SYSTEM}.`) && told.includes(win ? 'with cmd.exe' : 'with /bin/sh') && (win || !/Windows|cmd\.exe/.test(told)), `the model was told that it works on ${SYSTEM}, with this system's own shell`);
   } finally {
     await cleanup(sb.id);

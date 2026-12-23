@@ -32,7 +32,7 @@ const FLAGS = {
 const weight = f => (f === 'metadata' ? 2 : f === 'own_port' ? 1 : 0);
 const num = n => Number(n || 0).toLocaleString();
 const plural = (n, one, many) => `${num(n)} ${Number(n) === 1 ? one : many}`;
-const when = ts => h('span', { class: 'nowrap muted', title: AW.fmtDateTime(ts) }, AW.fmtAgo(ts));
+const when = ts => h('span', { class: 'nowrap muted' }, AW.when(ts, AW.fmtAgo));
 const noAnswer = x => x.count > 0 && x.unanswered >= x.count;
 
 // A note sits under the address, in the first column, so it stays in view on a narrow
@@ -128,7 +128,7 @@ function statusBox() {
   const body = data.watching
     ? [h('b', {}, 'Watching the connections of AI tools on this PC. '),
       every > 3 ? `This PC is busy, so AgentWarden looks only every ${every} seconds for now. ` : `It looks every ${every} seconds. `,
-      `Last look: ${AW.fmtAgo(data.last_look)}.`,
+      'Last look: ', AW.when(data.last_look, AW.fmtAgo), '.',
       others ? ` ${plural(others, 'other open connection comes', 'other open connections come')} from programs that are not under a known AI tool and ${others === 1 ? 'is' : 'are'} not listed.` : '']
     : [h('b', {}, 'Not watching connections outside sandboxes right now. '), data.why_not ? `Reason: ${AW.trunc(data.why_not, 200)}. ` : '', 'Sandboxes are not affected: their connections are still checked and listed.'];
   if (data.watching && !problems.length) return h('p', { class: 'page-lead' }, body);

@@ -3,6 +3,7 @@
 //! `guard/store.rs`; every function keeps its name. The words of a question are the core's
 //! own (`warden_core::guard::words`).
 use serde_json::{json, Value};
+use warden_core::envfile;
 use warden_core::guard::words::{self, Loss, Question, Why};
 use warden_core::guard::{self as core, ActionKind, GuardConfig, Rule};
 use warden_core::hz_light::{self, Called};
@@ -29,6 +30,11 @@ pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)
             *text = without_name(text, core::tool_name(&c.action.app));
         }
     }
+    // The rules ask, and a yes is worth more than this once: said like an adviser's.
+    let lasting = rules_decide(c) && !c.env.is_empty();
+    if lasting {
+        advice.push((Rule::Ask, envfile::said(c.env.len())));
+    }
     let q = words::question(&c.action, &c.mine, cfg, &Why {
         tainted: c.tainted,
         trust: c.risky,
@@ -37,6 +43,9 @@ pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)
         ..Default::default()
     });
     let mut covers: Vec<(String, String)> = q.shown.iter().filter_map(|i| c.advice.get(*i)).map(|x| (x.source.to_string(), x.key.clone())).collect();
+    if lasting && q.shown.contains(&c.advice.len()) {
+        covers.extend(c.env.iter().map(|k| (envfile::SOURCE.to_string(), k.clone())));
+    }
     if q.trust_shown {
         covers.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
     }
@@ -45,13 +54,13 @@ pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)
 
 /// Whether what the fixed rules found is a reason to ask (or to block).
 fn rules_decide(c: &Check) -> bool {
-    c.fixed.rule >= Rule::Ask
+    c.fixed.rule >= Rule::Ask && !c.allowed_before
 }
 
 /// How long a yes to this question holds: "once", for this "task" or for the "session".
 fn holds(c: &Check) -> &'static str {
     let shown = |source: &str, key: Option<&str>| c.shown.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
-    let asks_again = rules_decide(c) || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key))) || (c.risky.is_some() && !shown(TRUST, None));
+    let asks_again = (rules_decide(c) && !shown(envfile::SOURCE, None)) || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key))) || (c.risky.is_some() && !shown(TRUST, None));
     if asks_again {
         "once"
     } else if shown("plan", None) {

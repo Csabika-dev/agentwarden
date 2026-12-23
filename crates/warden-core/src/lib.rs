@@ -9,6 +9,7 @@
 //! - `chain`: the supply chain check's rules for the files AI tools load
 //! - `decoy`: decoy keys (fake credentials in real formats) and how to find them in a text
 //! - `deletes`: what a delete command would hit, from its text, and the sentence about it
+//! - `envfile`: what a yes to reading a project's own `.env` covers, for the rest of a session
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
 //! - `lockdown`: the emergency stop's file and what may still run while it is on
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
@@ -17,6 +18,7 @@
 //! - `review`: the question to a local model about an action, and the check of its answer
 //! - `taskplan`: the permission plan of a task, made from the person's own request
 //! - `publish`: commands that send a project somewhere or cannot be taken back outside this PC
+//! - `packages`: the well-known packages of npm, PyPI and crates.io, and names that only look like one
 //! - `runlater`: files that a program runs by itself later, or that change what an AI tool may do
 //! - `secretscan`: finds keys and passwords in a text by their format
 //! - `humanize`: plain-language sentences for audit events
@@ -26,6 +28,7 @@ pub mod auditcheck;
 pub mod chain;
 pub mod decoy;
 pub mod deletes;
+pub mod envfile;
 pub mod event;
 pub mod guard;
 pub mod humanize;
@@ -55,6 +58,7 @@ pub mod hz_auditcheck;
 pub mod inject;
 pub mod lockdown;
 pub mod netwatch;
+pub mod packages;
 pub mod memory;
 pub mod platform;
 pub mod policy;

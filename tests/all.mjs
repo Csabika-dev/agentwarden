@@ -118,7 +118,7 @@ const TESTS = [
   } },
   { name: 'built-in-agent', packages: true, minutes: 1, run: async t => {
     const log = path.join(t.dir, 'mock.ndjson');
-    await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log, '--log-text'], { port: t.mock });
+    await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log, '--log-text', '--wrong-form', '1'], { port: t.mock });
     await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}`, ...t.homeNode() });
     await t.post('/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
     return t.run('e2e-agents.mjs', ['builtin', '--port', t.port, '--data', t.data, '--mock-log', log]);
