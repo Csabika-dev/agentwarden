@@ -462,6 +462,8 @@ try {
     const list = (await r.json()).map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null, why: ${JSON.stringify(why)} } : {}) }));
     return new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } });
   }; })()` });
+  // While the service was stopped above, an action may have gone unchecked: that light comes first.
+  await api('POST', '/api/guard/seen', {});
   await reload();
   await look('not-windows', 'protection', { want: ['works on Windows only', [why, 'cannot check the AI tools you already use on this system'], ['run it in a sandbox', 'Run an agent in a sandbox instead']], not: ['Nothing is protected yet', 'Click Protect'] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
