@@ -59,9 +59,10 @@
 .awi-diff .gap { color: var(--muted); }
 `));
 
-  // The label every tool carries whose format was only read in its documentation. The details
-  // begin with it, so it is left out of the list of checks there.
-  const FROM_DOCS = "Built from the tool's documentation; not yet tested with the real program.";
+  // Whether a tool was tried with the real program is the service's to say, tool by tool ("Built from
+  // the tool's documentation; …", "Tried with the real Codex …"). It is among the checks, but it is
+  // nothing AgentWarden found on this PC: the details say it before that list.
+  const TRIED = /\bdocumentation\b|\btried with the real\b/i;
 
   const STATUS = {
     protected: ['Protected', 'st-working'],
@@ -154,8 +155,7 @@
   const toggle = id => { if (open.has(id)) open.delete(id); else open.add(id); paint(); };
   function row(t, nowhere) {
     const [word, cls] = STATUS[t.status] || [t.status, ''];
-    const checks = (t.checks || []).filter(c => c !== FROM_DOCS);
-    const fromDocs = t.built_from_docs || (t.checks || []).includes(FROM_DOCS);
+    const tried = (t.checks || []).find(c => TRIED.test(c)), checks = (t.checks || []).filter(c => c !== tried);
     const broken = t.status === 'needs_attention', isOpen = open.has(t.id), said = nowhere ? '' : underName(t);
     const remove = () => h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog([t], true) }, hasHooks(t) ? 'Remove protection' : 'Remove safety skill');
     return h('li', { class: 'awi-tool', key: 't-' + t.id, 'data-tool': t.id, tabindex: '-1' },
@@ -171,7 +171,7 @@
       h('div', { class: 'awi-more', id: 'awi-more-' + t.id, hidden: !isOpen }, isOpen ? [
         nowhere ? h('p', {}, underName(t)) : null,
         t.status === 'protected' ? h('p', {}, t.level === 'full' ? 'AgentWarden checks each action before it happens and reads the result afterwards.' : 'AgentWarden checks actions before they happen, except where the tool leaves a gap.') : null,
-        fromDocs && t.status !== 'not_supported' ? h('p', {}, FROM_DOCS) : null,
+        tried && t.status !== 'not_supported' ? h('p', {}, tried) : null,
         t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
         hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
         checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
