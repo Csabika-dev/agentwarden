@@ -79,8 +79,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
    stops while it works on the answer, that is not the same as switched off:
    Claude Code asks you about every delete (nothing was saved first) and
-   everything the rules would ask about. Harmless steps go on, and are counted
-   as not checked.
+   everything the rules would ask about; in the other tools these are refused
+   and can be tried again. Harmless steps go on, and are counted as not checked.
 
 The light: **red** when AgentWarden blocked something or found hidden
 instructions in the last 15 minutes and you have not looked yet (a text that
@@ -370,8 +370,10 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   program allows.
 - **A busy PC.** If AgentWarden does not answer a tool within five seconds, a
   harmless step goes ahead unchecked; it is counted and shown. A delete or a
-  risky step is asked about in Claude Code; other tools are allowed, because the
-  hook program knows only Claude Code's format.
+  risky step is asked about in Claude Code. In other tools it is refused, and can
+  be tried again. The hook program knows only Claude Code's format, so there it
+  goes by the command line, the patch or the files it finds in the message: a
+  step that shows none of these goes ahead.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts
