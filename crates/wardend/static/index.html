@@ -306,7 +306,7 @@ fieldset > legend { padding: 0; margin-bottom: 6px; }
 .chip-suggest { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px dashed var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
 .chip-suggest:hover { color: var(--accent-strong); border-color: var(--accent); }
 .chip-suggest svg { width: 12px; height: 12px; }
-.grant-row { display: grid; grid-template-columns: minmax(0,1fr) 130px auto; gap: 8px; align-items: start; }
+.grant-row { display: grid; grid-template-columns: minmax(0,1fr) 150px auto; gap: 8px; align-items: start; }
 .agent-opts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .agent-opt { position: relative; }
 .agent-opt input { position: absolute; opacity: 0; }
@@ -742,6 +742,7 @@ window.addEventListener('blur', releasePtr);
 window.addEventListener('click', () => { if (ptrHeld) { ptrHeld = false; clearTimeout(ptrTimer); } }, true);
 window.addEventListener('click', () => { if (deferredRenders.size) releasePtr(); });
 const gated = fn => { const g = () => { if (ptrHeld) { deferredRenders.add(g); return; } deferredRenders.delete(g); fn(); }; return g; };
+let offKey = null; // the button that had the focus and is switched off while it works
 function preserveFocus(container, fn) {
   const a = document.activeElement;
   const inside = a && a !== container && container.contains(a);
@@ -751,9 +752,13 @@ function preserveFocus(container, fn) {
   let sel = null;
   try { if (key && typeof a.selectionStart === 'number') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { /* not a text control */ }
   fn();
-  if (!inside) return;
+  if (!inside) {
+    if (offKey && focusLost()) { const m = container.querySelector(`[data-fkey="${CSS.escape(offKey)}"]`); if (m && !m.disabled) { m.focus({ preventScroll: true }); offKey = null; } }
+    return;
+  }
   const n = key ? container.querySelector(`[data-fkey="${CSS.escape(key)}"]`) : null;
   if (n) {
+    offKey = n.disabled ? key : null;
     if (n !== document.activeElement) n.focus({ preventScroll: true });
     if (sel && n !== a) try { n.setSelectionRange(sel[0], sel[1], sel[2] || 'none'); } catch { /* not a text control */ }
     return;
@@ -1882,7 +1887,7 @@ function tabKeys(ev) {
   const b = $('#tab-' + tabs[j][0]); if (b) { b.focus(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 }
 function goTab(id) {
-  S.view = 'sandbox'; S.tab = id; openMenu = null;
+  S.view = 'sandbox'; S.tab = id; openMenu = null; keepPlace();
   if (id === 'alerts') markAlertsSeen();
   renderChrome(); remount();
 }
@@ -1890,6 +1895,7 @@ function selectSandbox(id) {
   const changed = S.selectedId !== id || S.view !== 'sandbox';
   S.selectedId = id; S.view = 'sandbox';
   if (!shownTabs().some(t => t[0] === S.tab)) S.tab = 'overview';
+  keepPlace();
   if (changed) { renderChrome(); remount(); }
 }
 // Alerts nobody has looked at yet. The mark is kept for each sandbox: opening the alerts of one
@@ -1967,7 +1973,9 @@ function slotDiv(name, extra) { return h('div', Object.assign({ 'data-slot': nam
 const VIEWS = {};
 // Pages of their own in the sidebar (not a tab of a sandbox), added with AW.registerPage.
 const PAGES = [];
-function goPage(id) { S.view = id; renderChrome(); remount(); }
+// The page one is on, for a reload of this tab.
+const keepPlace = () => { try { sessionStorage.setItem('agentwarden.place', JSON.stringify([S.view, S.selectedId, S.tab])); } catch (_) { /* private mode */ } };
+function goPage(id) { S.view = id; keepPlace(); renderChrome(); remount(); }
 /** Opens Settings at one of its cards, by the name of its slot. */
 function goSettings(name) {
   goPage('system');
@@ -3320,6 +3328,11 @@ async function startLockdown() {
 }
 async function stopAll() {
   if (lockdownOn()) { goPage(VIEWS.protection ? 'protection' : 'system'); return; }
+  if (S.unauth) return void openDialog(close => h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, 'This page cannot stop anything'),
+    h('p', { id: 'dlgBody' }, 'AgentWarden was restarted, so this page is no longer connected. ' + (onWindows()
+      ? 'Right-click the AgentWarden icon next to the clock: “Lockdown: stop new actions” and “Stop all sandboxes” are in its menu. Or open AgentWarden from the Start menu and use the button there.'
+      : `Open AgentWarden again and use the button there: ${howToStart()}.`)),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
   const targets = S.sandboxes.filter(isActive), n = targets.length, tools = await protectedTools();
   if (!n && tools === 0) { toast('warn', 'Nothing to stop', 'No sandbox is running and no AI tool is protected.'); return; }
   const choice = await openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close('lockdown'); } },

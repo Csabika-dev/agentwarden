@@ -85,6 +85,7 @@ async function end() {
   if (!ok) return false;
   const r = await act('end lockdown', () => api('POST', '/api/lockdown/end', { by: 'dashboard' }), 'Lockdown ended');
   if (!r) return false;
+  st = r; if (AW.guard) await AW.guard.refresh();
   took(r);
   AW.focusAfter('#gd-h', '#content h1');
   return !r.on;
