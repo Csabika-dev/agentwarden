@@ -181,7 +181,7 @@ function resultView(r) {
     stands.length
       ? [h('p', {}, 'These would stand out for this task, so AgentWarden can ask you first:'), h('ul', {}, stands.map(s => h('li', {}, s)))]
       : h('p', {}, 'None of the usual risky steps would stand out for this task.'),
-    h('p', { class: 'hint' }, 'Reading passwords and keys, changing Windows settings, running downloaded programs and hidden commands are never treated as normal, whatever the task.'),
+    h('p', { class: 'hint' }, 'Reading passwords and keys, changing system settings, running downloaded programs and hidden commands are never treated as normal, whatever the task.'),
     by);
 }
 

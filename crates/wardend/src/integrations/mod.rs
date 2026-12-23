@@ -21,11 +21,12 @@ mod cursor;
 mod gemini;
 mod grok;
 mod hookfile;
-// Starts the Windows shells each tool uses (PowerShell, cmd.exe).
-#[cfg(all(test, windows))]
+// Starts the shells the tools use, on each system.
+#[cfg(test)]
 mod hooktest;
 mod jsonedit;
 mod payload;
+mod places;
 mod shell;
 
 use std::collections::{BTreeMap, HashMap};
@@ -46,10 +47,11 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 
 use crate::api::{Caller, Cred};
-use crate::guard::Dialect;
+use crate::guard::{hook_program, hook_program_now, Dialect, NotUsable};
 use crate::state::{App, AppRef};
 use hookfile::{Layout, Ours};
 use jsonedit::J;
+use places::this_pc;
 
 #[allow(unused_imports)] // for Guard mode's hook program: turns what a tool wrote into the payload
 pub use payload::stdin_to_payload;
@@ -66,14 +68,19 @@ const SCAN_TIMEOUT: u64 = 30;
 /// What the entries of today bring where the older ones only checked each action ([`Tool::earlier`]).
 const MORE_RECORDED: &str = "Update the check, and AgentWarden also records what you asked for and when a session ends.";
 
+/// This system, as a person calls it.
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+
 /// The folders the tools keep their settings in, and what kind of entry to write.
 #[derive(Clone)]
 pub(crate) struct Env {
     pub home: PathBuf,
+    /// See `guard::SETTINGS` and `guard::LOCAL_SETTINGS`.
     pub appdata: PathBuf,
     pub local_appdata: PathBuf,
-    /// Folders outside the home folder where npm puts programs for every user (Linux, macOS).
-    pub npm_global: Vec<PathBuf>,
+    /// Where programs for every user are installed (Linux, macOS), and a Mac's apps.
+    pub prefixes: Vec<PathBuf>,
+    pub apps: Vec<PathBuf>,
     /// AgentWarden's own data folder: what it remembers about the changes it made.
     pub data: PathBuf,
     /// The Strict profile: tell each tool to refuse an action when the check itself fails.
@@ -83,17 +90,14 @@ pub(crate) struct Env {
 
 impl Env {
     fn current(data: &Path) -> Env {
-        Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), npm_global: npm_global(), data: data.to_path_buf(), strict: strict_profile(data) }
+        let home = crate::guard::home();
+        Env { prefixes: places::shared_prefixes(), apps: places::app_folders(&home), data: data.to_path_buf(), strict: strict_profile(data), ..Env::settings_only(home) }
     }
-}
 
-/// npm's usual global folders on Linux (its own, Debian's and Homebrew's) and macOS. Looked up
-/// by name: npm itself is never started.
-fn npm_global() -> Vec<PathBuf> {
-    if cfg!(windows) {
-        return vec![];
+    /// Only where the settings are: enough to say which files are AgentWarden's to protect.
+    fn settings_only(home: PathBuf) -> Env {
+        Env { appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), prefixes: vec![], apps: vec![], data: PathBuf::new(), strict: false, home }
     }
-    ["/usr/local/lib/node_modules", "/usr/lib/node_modules", "/opt/homebrew/lib/node_modules", "/home/linuxbrew/.linuxbrew/lib/node_modules"].map(PathBuf::from).to_vec()
 }
 
 /// Whether the person chose the Strict profile (`<data>\guard.json`).
@@ -137,9 +141,10 @@ pub(crate) trait Tool: Sync {
     fn level(&self) -> &'static str {
         "partial"
     }
-    /// Whether the settings format was tried with the real program, not only read in its documentation.
-    fn tested(&self) -> bool {
-        false
+    /// The systems on which the settings format was tried with the real program, and not only
+    /// read in its documentation (`notes` says how).
+    fn tested_on(&self) -> &'static [&'static str] {
+        &[]
     }
     fn installed(&self, env: &Env) -> bool;
     /// The settings file that holds the tool's hooks.
@@ -168,8 +173,8 @@ pub(crate) trait Tool: Sync {
     fn notes(&self, _env: &Env) -> Vec<String> {
         vec![]
     }
-    /// What AgentWarden cannot see or stop in this tool, in plain words.
-    fn limits(&self) -> &'static [&'static str];
+    /// What AgentWarden cannot see or stop in this tool on this system, in plain words.
+    fn limits(&self) -> Vec<&'static str>;
     /// Whether the hook file is AgentWarden's alone (a file of its own in the tool's hooks
     /// folder), as opposed to the tool's or the person's settings file.
     fn owns_file(&self) -> bool {
@@ -210,19 +215,19 @@ const NOT_COVERED: [NotCovered; 2] = [
     NotCovered {
         id: "chatgpt",
         name: "ChatGPT (app and website)",
-        installed: |env| has_entry(&env.local_appdata.join("Packages"), "OpenAI.ChatGPT") || env.local_appdata.join("Programs").join("ChatGPT").is_dir(),
+        installed: |env| has_entry(&env.local_appdata.join("Packages"), "OpenAI.ChatGPT") || env.local_appdata.join("Programs").join("ChatGPT").is_dir() || places::app(env, "ChatGPT"),
         limits: &[
-            "ChatGPT's chats and tasks run on OpenAI's servers. Nothing on this PC sees what they do, so AgentWarden cannot check or stop them.",
-            "Codex working on this PC is a separate tool, and AgentWarden can protect it.",
+            concat!("ChatGPT's chats and tasks run on OpenAI's servers. Nothing on ", this_pc!(), " sees what they do, so AgentWarden cannot check or stop them."),
+            concat!("Codex working on ", this_pc!(), " is a separate tool, and AgentWarden can protect it."),
         ],
     },
     NotCovered {
         id: "claude-desktop",
         name: "Claude desktop app (ordinary chat)",
-        installed: |env| env.appdata.join("Claude").is_dir() || has_entry(&env.local_appdata.join("Packages"), "Claude_"),
+        installed: |env| env.appdata.join("Claude").is_dir() || has_entry(&env.local_appdata.join("Packages"), "Claude_") || places::app(env, "Claude"),
         limits: &[
             "Ordinary chats in the Claude desktop app do not run checks from other programs, so AgentWarden cannot see the tools they use.",
-            "The Code tab of the same app, when it works on this PC, is covered by protecting Claude Code.",
+            concat!("The Code tab of the same app, when it works on ", this_pc!(), ", is covered by protecting Claude Code."),
         ],
     },
 ];
@@ -299,7 +304,7 @@ pub fn managed_paths() -> Vec<PathBuf> {
             return paths.clone();
         }
     }
-    let paths = managed_in(&Env { home: crate::guard::home(), appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), npm_global: vec![], data: PathBuf::new(), strict: false });
+    let paths = managed_in(&Env::settings_only(crate::guard::home()));
     *cache = Some((Instant::now(), paths.clone()));
     paths
 }
@@ -325,33 +330,9 @@ fn managed_in(env: &Env) -> Vec<PathBuf> {
 /// Every known tool with its protection status.
 pub fn list(app: &AppRef) -> Vec<Value> {
     let env = Env::current(&app.data);
-    let program = crate::guard::hook_program().ok();
-    let (entries, broken) = list_with(&env, program.as_deref());
+    let (entries, broken) = list_with(&env, hook_program().ok().as_deref());
     report_broken(app, broken);
-    entries.into_iter().map(|e| here(e, crate::guard::UNSUPPORTED)).collect()
-}
-
-/// A tool's entry as it holds on this system. Where Guard mode does not work (`why`), nothing
-/// offers to protect the tool; entries that came from another PC can still be taken out.
-fn here(mut entry: Value, why: Option<&str>) -> Value {
-    let Some(why) = why else { return entry };
-    entry["can_protect"] = json!(false);
-    match entry["status"].as_str() {
-        Some("off") => {
-            entry["status"] = json!("not_supported");
-            entry["next_step"] = Value::Null;
-            entry["why"] = json!(why);
-        }
-        Some("protected" | "needs_attention") => {
-            entry["status"] = json!("needs_attention");
-            entry["level"] = json!("none");
-            entry["update"] = Value::Null;
-            entry["next_step"] = json!("Click Remove protection to take AgentWarden's entries out of the tool's settings.");
-            entry["why"] = json!(why);
-        }
-        _ => {}
-    }
-    entry
+    entries
 }
 
 // ---------------------------------------------------------------------------
@@ -380,8 +361,10 @@ fn remember(data: &Path, id: &str, protected: bool) -> Result<()> {
     save_lines(&protected_list(data), &ids)
 }
 
+/// Whether two paths that AgentWarden wrote down name the same file. Only Windows writes one
+/// in several ways: on Linux `Aw` and `aw` are two folders.
 fn same_file(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let norm = |p: &Path| if cfg!(windows) { p.to_string_lossy().replace('/', "\\").to_lowercase() } else { p.to_string_lossy().into_owned() };
     norm(a) == norm(b)
 }
 
@@ -394,8 +377,11 @@ fn skill_text() -> String {
 }
 
 /// What updating the check brings, when AgentWarden's entries in the file are exactly those an
-/// earlier version wrote (see [`Tool::earlier`]).
+/// earlier version wrote (see [`Tool::earlier`]). Up to 0.2.1 it wrote some on Windows only.
 fn update_offer(tool: &dyn Tool, env: &Env, doc: &Value, found: &[Ours]) -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
     let (entries, brings) = tool.earlier(env, &found.first()?.program)?;
     (found.len() == entries.len() && tool.layout().in_place(doc, &entries).len() == entries.len()).then_some(brings)
 }
@@ -411,6 +397,8 @@ fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, fou
             format!("The check in {name}'s settings starts a program that is no longer there ({}).", missing.display()),
             "Click Protect to point it at this copy of AgentWarden. If you removed AgentWarden, click Remove protection instead.",
         ));
+    } else if let Some(why) = found.iter().find_map(|o| crate::guard::cannot_start(&o.program)) {
+        out.push(Problem::broken(format!("The check in {name}'s settings does not run: {why}."), format!("{}, then click Protect.", why.fix)));
     } else if let Some(other) = program.and_then(|current| found.iter().map(|o| &o.program).find(|p| !same_file(p, current))) {
         out.push(Problem::out_of_date(format!("The check in {name}'s settings starts another copy of AgentWarden ({}).", other.display()), "Click Protect to point it at this copy."));
     }
@@ -479,11 +467,11 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         _ => vec![],
     };
 
-    let mut checks = vec![if installed { format!("{name} was found on this PC.") } else { format!("{name} was not found on this PC.") }];
+    let mut checks = vec![format!(concat!("{} was {} on ", this_pc!(), "."), name, if installed { "found" } else { "not found" })];
     if !found.is_empty() {
         checks.push(format!("AgentWarden's check is in {}.", file.display()));
-        if found.iter().all(|o| o.program.is_file()) {
-            checks.push("The check program is in place.".into());
+        if found.iter().all(|o| o.program.is_file() && crate::guard::cannot_start(&o.program).is_none()) {
+            checks.push("AgentWarden's helper program is in place.".into());
         }
     } else if installed {
         checks.push(if unreadable {
@@ -497,8 +485,11 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         checks.push(if skill { "The safety skill is installed.".into() } else { "The safety skill is not installed.".into() });
         checks.extend(tool.notes(env));
     }
-    if !tool.tested() {
+    let tried = tool.tested_on();
+    if tried.is_empty() {
         checks.push("Built from the tool's documentation; not yet tested with the real program.".into());
+    } else if !tried.contains(&SYSTEM) {
+        checks.push(format!("Tested with the real program on {}, not yet on {SYSTEM}.", tried.join(" and ")));
     }
 
     let status = match (problems.is_empty(), found.is_empty(), installed) {
@@ -535,7 +526,8 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "next_step": next_step,
         "files": [file, skill_file],
         "skill": skill,
-        "built_from_docs": !tool.tested(),
+        "built_from_docs": tried.is_empty(),
+        "tested_on": tried,
         "restart_hint": tool.restart_hint(),
     });
     let broken = problems.iter().position(|p| p.broken).map(|i| problems.swap_remove(i));
@@ -553,12 +545,13 @@ fn not_covered_entry(tool: &NotCovered, env: &Env) -> Value {
         "update": null,
         "level": "none",
         "best_level": "none",
-        "checks": [if installed { "Found on this PC." } else { "Not found on this PC." }],
+        "checks": [if installed { concat!("Found on ", this_pc!(), ".") } else { concat!("Not found on ", this_pc!(), ".") }],
         "limits": tool.limits,
         "next_step": null,
         "files": [],
         "skill": false,
         "built_from_docs": false,
+        "tested_on": [],
         "restart_hint": "",
     })
 }
@@ -676,7 +669,7 @@ fn plan_remove(tool: &dyn Tool, env: &Env, skill: bool) -> Result<Vec<Change>> {
     let mut changes = vec![];
     if let Some(before) = read(&file)? {
         let (whole, made) = own_lists(tool, env, &file, &before);
-        let removed = tool.layout().remove(&before, &made).with_context(|| format!("AgentWarden could not safely change {} and left it as it is. Remove the entries that start warden-guard.exe by hand.", file.display()))?;
+        let removed = tool.layout().remove(&before, &made).with_context(|| format!("AgentWarden could not safely change {} and left it as it is. Remove the entries that start {} by hand.", file.display(), crate::guard::PROGRAM))?;
         changes.push(Change { after: (!(removed.empty && whole)).then_some(removed.text), path: file, before: Some(before), made: vec![] });
     }
     // Several tools read the same skill folder: it stays while another protected tool uses it.
@@ -696,7 +689,7 @@ fn plan_remove(tool: &dyn Tool, env: &Env, skill: bool) -> Result<Vec<Change>> {
 fn back_up(data: &Path, label: &str, changes: &[Change]) -> Result<()> {
     let root = data.join("integrations").join("backups");
     let dir = root.join(format!("{}-{label}", chrono::Utc::now().format("%Y%m%d-%H%M%S%3f")));
-    std::fs::create_dir_all(&dir)?;
+    crate::state::private_dir(&dir)?; // settings can hold a person's keys
     let mut index = String::new();
     for (n, change) in changes.iter().enumerate() {
         let name = format!("{n}-{}", change.path.file_name().unwrap_or_default().to_string_lossy());
@@ -724,8 +717,15 @@ fn write(path: &Path, text: &str) -> Result<()> {
     }
     // Where the file is a link (into a dotfiles folder, say), the file it leads to is
     // written. Replacing the link would cut the person's own file off from the tool.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    crate::state::write_atomic(&target, text.as_bytes())
+    let target = match std::fs::canonicalize(path) {
+        Ok(file) => file,
+        Err(_) => {
+            let link = std::fs::read_link(path);
+            ensure!(link.is_err(), "it is a link to {}, and nothing is there now", link.unwrap_or_default().display());
+            path.to_path_buf()
+        }
+    };
+    crate::state::write_atomic_as_it_was(&target, text.as_bytes())
 }
 
 /// Backs the files up, then writes them one after the other, adding each to `done` once
@@ -826,7 +826,7 @@ fn protect(app: &App, env: &Env, program: &Path, id: &str, skill: bool, actor: &
     // A tool that was protected before can be protected again even if it no longer looks
     // installed: its settings file may be what went missing.
     if !tool.installed(env) && !remembered(&env.data, id) {
-        return Err(Fail(StatusCode::CONFLICT, format!("{} was not found on this PC, so there is nothing to protect.", tool.name())));
+        return Err(Fail(StatusCode::CONFLICT, format!(concat!("{} was not found on ", this_pc!(), ", so there is nothing to protect."), tool.name())));
     }
     let changes = plan_protect(tool, env, program, skill).map_err(refuse)?;
     carry_out(app, tool, env, Some(program), &changes, false, actor)
@@ -852,15 +852,9 @@ fn hide_secrets(text: &str) -> String {
     value.as_str().unwrap_or_default().to_string()
 }
 
-fn preview(env: &Env, program: Option<&Path>, id: &str, skill: bool, remove: bool) -> R<Value> {
+fn preview(env: &Env, program: Result<&Path, &NotUsable>, id: &str, skill: bool, remove: bool) -> R<Value> {
     let tool = known(id)?;
-    let changes = if remove {
-        plan_remove(tool, env, skill)
-    } else {
-        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into()))?;
-        plan_protect(tool, env, program, skill)
-    }
-    .map_err(refuse)?;
+    let changes = if remove { plan_remove(tool, env, skill) } else { plan_protect(tool, env, program.map_err(no_program)?, skill) }.map_err(refuse)?;
     let files: Vec<Value> = changes
         .iter()
         .map(|c| json!({ "path": c.path, "exists": c.before.is_some(), "before": c.before.as_deref().map(hide_secrets), "after": c.after.as_deref().map(hide_secrets) }))
@@ -872,13 +866,10 @@ fn preview(env: &Env, program: Option<&Path>, id: &str, skill: bool, remove: boo
 // HTTP
 // ---------------------------------------------------------------------------
 
-const MISSING_PROGRAM: &str = "AgentWarden's check program (warden-guard.exe) is missing next to wardend.exe. Install AgentWarden again, then click Protect.";
-
-/// Why there is no check program: on this system there never is, or it got lost.
-const NO_PROGRAM: &str = match crate::guard::UNSUPPORTED {
-    Some(why) => why,
-    None => MISSING_PROGRAM,
-};
+/// Why nothing can be protected: what is wrong with the program every tool would start.
+fn no_program(why: &NotUsable) -> Fail {
+    Fail(StatusCode::CONFLICT, format!("AgentWarden's helper program ({}) {}. {}, then click Protect.", crate::guard::PROGRAM, why.what, why.fix))
+}
 
 /// One change at a time: two clicks must not write the same file at once.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -918,12 +909,12 @@ fn user_only(c: &Caller) -> R<()> {
 /// Runs file work off the async threads, one request at a time. The turn is taken inside
 /// the work itself: a request that goes away (a closed tab) leaves its work running, and
 /// the next one must still wait for it.
-async fn blocking<T: Send + 'static>(app: &AppRef, work: impl FnOnce(&App, Env, Option<PathBuf>) -> R<T> + Send + 'static) -> R<T> {
+async fn blocking<T: Send + 'static>(app: &AppRef, work: impl FnOnce(&App, Env) -> R<T> + Send + 'static) -> R<T> {
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
         let _busy = BUSY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let env = Env::current(&app.data);
-        work(&app, env, crate::guard::hook_program().ok())
+        work(&app, env)
     })
     .await
     .map_err(|e| Fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -937,35 +928,31 @@ async fn get_list(State(app): State<AppRef>) -> R<Json<Vec<Value>>> {
 async fn post_preview(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |_, env, program| preview(&env, program.as_deref(), &id, req.skill, req.remove)).await.map(Json)
+    blocking(&app, move |_, env| preview(&env, hook_program().as_deref(), &id, req.skill, req.remove)).await.map(Json)
 }
 
 async fn post_protect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |app, env, program| {
-        let program = program.ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into()))?;
-        protect(app, &env, &program, &id, req.skill, caller.actor)
-    })
-    .await
-    .map(Json)
+    blocking(&app, move |app, env| protect(app, &env, hook_program_now().as_deref().map_err(no_program)?, &id, req.skill, caller.actor)).await.map(Json)
 }
 
 async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |app, env, program| unprotect(app, &env, program.as_deref(), &id, req.skill, caller.actor)).await.map(|e| Json(here(e, crate::guard::UNSUPPORTED)))
+    blocking(&app, move |app, env| unprotect(app, &env, hook_program().ok().as_deref(), &id, req.skill, caller.actor)).await.map(Json)
 }
 
 async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extension<Caller>, body: Bytes) -> R<Json<Vec<Value>>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |app, env, program| {
+    blocking(&app, move |app, env| {
+        let program = hook_program_now();
         let ids = req.ids.unwrap_or_else(|| tools().into_iter().filter(|t| t.installed(&env)).map(|t| t.id().to_string()).collect());
         Ok(ids
             .iter()
             .map(|id| {
-                let done = program.as_deref().ok_or_else(|| Fail(StatusCode::CONFLICT, NO_PROGRAM.into())).and_then(|program| protect(app, &env, program, id, req.skill, caller.actor));
+                let done = program.as_deref().map_err(no_program).and_then(|program| protect(app, &env, program, id, req.skill, caller.actor));
                 match done {
                     Ok(_) => json!({ "id": id, "ok": true, "error": null }),
                     Err(Fail(_, why)) => json!({ "id": id, "ok": false, "error": why }),

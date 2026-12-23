@@ -4,7 +4,8 @@
 //! (tests/gemini-real-e2e.mjs).
 //! What shapes this file:
 //! - Time limits are in milliseconds here (seconds everywhere else).
-//! - The command runs through PowerShell: the call operator and a path in single quotes.
+//! - The command runs through PowerShell: the call operator and a path in single quotes. On
+//!   Linux and macOS it runs through bash. The commands of the AI run through the same shells.
 //! - A refusal must be JSON on exit 0 (exit code 2 stops the step too, but Gemini CLI calls it
 //!   a failed hook). After a timeout Gemini CLI throws the answer away and goes on, and a
 //!   missing program counts as "allow".
@@ -19,6 +20,7 @@ use warden_core::guard::ActionKind;
 use super::hookfile::{group, Layout};
 use super::jsonedit::{obj, J};
 use super::payload::{action, all_text, answer, compact, file, folder, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
+use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -43,14 +45,17 @@ impl Tool for GeminiCli {
         "Gemini CLI"
     }
 
-    /// On Windows. `notes` says how.
-    fn tested(&self) -> bool {
-        true
+    /// `notes` says how.
+    fn tested_on(&self) -> &'static [&'static str] {
+        &["Windows"]
     }
 
     fn installed(&self, env: &Env) -> bool {
-        // The .gemini folder alone does not say it: Antigravity keeps its settings there too.
-        self.hook_file(env).is_file() || env.appdata.join("npm").join("gemini.cmd").is_file()
+        // The .gemini folder alone does not say it: Antigravity keeps its settings there too. Nor
+        // does a program called "gemini": others have that name.
+        self.hook_file(env).is_file()
+            || env.appdata.join("npm").join("gemini.cmd").is_file()
+            || places::found(env, &Traces { npm: "@google/gemini-cli", homebrew: &["Cellar/gemini-cli"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -63,7 +68,7 @@ impl Tool for GeminiCli {
 
     fn entries(&self, _env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
         let entry = |(event, name, seconds): (&'static str, &'static str, u64)| {
-            let hook = obj([("name", name.into()), ("type", "command".into()), ("command", shell::powershell(program, ID, event).into()), ("timeout", (seconds * 1000).into())]);
+            let hook = obj([("name", name.into()), ("type", "command".into()), ("command", shell::here(program, ID, event, shell::powershell).into()), ("timeout", (seconds * 1000).into())]);
             (event, group(Some("*"), hook))
         };
         Ok(CHECKS.into_iter().map(entry).collect())
@@ -99,8 +104,8 @@ impl Tool for GeminiCli {
         vec!["Tried with the real Gemini CLI 0.74.1 in a Windows terminal, with a stand-in for the AI.".into()]
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        vec![
             "In a folder you have not marked as trusted in Gemini CLI, Gemini CLI runs no checks at all.",
             "While AgentWarden waits for your answer, Gemini CLI only shows \"Executing Hook: agentwarden-pre\". Answer in AgentWarden; without an answer the step is blocked after about 100 seconds.",
             "A file you name with @ in your request, or that one of your custom commands puts into it, goes to the AI without a check: hidden instructions in it are not noticed.",
@@ -132,8 +137,15 @@ fn command(input: &Value) -> String {
     let command = text(input, &["command"]);
     match text(input, &["dir_path"]) {
         "" => command.into(),
-        dir => format!("Set-Location -LiteralPath '{}'; {command}", dir.replace('\'', "''")),
+        dir if cfg!(windows) => format!("Set-Location -LiteralPath '{}'; {command}", dir.replace('\'', "''")),
+        dir => format!("cd '{}' && {command}", dir.replace('\'', r"'\''")),
     }
+}
+
+/// The tool's name does not say which shell its commands are for: on Windows PowerShell, which
+/// is how the rules read this name, elsewhere bash.
+fn shell_name(tool: &str) -> &str {
+    if tool == "run_shell_command" && !cfg!(windows) { "bash" } else { tool }
 }
 
 /// The person's own words. Gemini CLI puts the text of files named with "@" behind them, and
@@ -206,7 +218,7 @@ impl Dialect for GeminiDialect {
         let p = object(payload);
         let session = text(&p, &["session_id"]);
         let cwd = folder(&p, &["cwd"]);
-        let act = || action(ID, session, cwd.clone(), text(&p, &["tool_name"]), kind(&p).unwrap_or(ActionKind::Other));
+        let act = || action(ID, session, cwd.clone(), shell_name(text(&p, &["tool_name"])), kind(&p).unwrap_or(ActionKind::Other));
         match event {
             "BeforeTool" => Some(HookEvent::Before(act())),
             "AfterTool" => {
@@ -254,7 +266,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, SPACED};
 
     const D: &GeminiDialect = &GeminiDialect;
 
@@ -265,11 +277,13 @@ mod tests {
     #[test]
     fn reads_the_actions_of_the_fact_sheet() {
         let a = before(D, "BeforeTool", &call("run_shell_command", json!({ "command": "npm test", "description": "…", "is_background": false })));
-        assert_eq!((a.app.as_str(), a.session.as_str(), a.tool.as_str(), a.cwd.clone()), ("gemini", "s-1", "run_shell_command", Some(PathBuf::from("C:\\proj"))));
+        // The name says which shell the rules read the command for.
+        assert_eq!((a.app.as_str(), a.session.as_str(), a.tool.as_str(), a.cwd.clone()), ("gemini", "s-1", if cfg!(windows) { "run_shell_command" } else { "bash" }, Some(PathBuf::from("C:\\proj"))));
         assert_eq!(a.kind, ActionKind::Shell { command: "npm test".into() });
         // A folder of its own is a change of folder: the project stays the project.
         let a = before(D, "BeforeTool", &call("run_shell_command", json!({ "command": "Remove-Item a.txt", "dir_path": "it's here" })));
-        assert_eq!((a.cwd, a.kind), (Some(PathBuf::from("C:\\proj")), ActionKind::Shell { command: "Set-Location -LiteralPath 'it''s here'; Remove-Item a.txt".into() }));
+        let there = if cfg!(windows) { "Set-Location -LiteralPath 'it''s here'; Remove-Item a.txt" } else { r"cd 'it'\''s here' && Remove-Item a.txt" };
+        assert_eq!((a.cwd, a.kind), (Some(PathBuf::from("C:\\proj")), ActionKind::Shell { command: there.into() }));
 
         assert_eq!(before(D, "BeforeTool", &call("write_file", json!({ "file_path": "C:\\proj\\a.txt", "content": "x" }))).kind, ActionKind::Write { paths: vec!["C:\\proj\\a.txt".into()] });
         assert_eq!(before(D, "BeforeTool", &call("replace", json!({ "file_path": "a.txt", "instruction": "…", "old_string": "a", "new_string": "b" }))).kind, ActionKind::Write { paths: vec!["a.txt".into()] });
@@ -352,18 +366,19 @@ mod tests {
     #[test]
     fn writes_the_entries_of_the_fact_sheet_and_keeps_comments() {
         let s = scratch("gemini-entries");
-        let entries = GeminiCli.entries(&s.env, Path::new(r"C:\Program Files\Jo's\warden-guard.exe")).unwrap();
+        let entries = GeminiCli.entries(&s.env, Path::new(SPACED)).unwrap();
+        let run = |event: &str| line(SPACED, &format!("hook gemini {event}"), "& '{}'");
         let original = "{\n  // my theme\n  \"ui\": { \"theme\": \"dark\" }, /* keep */\n}\n";
         let added = GeminiCli.layout().add(Some(original), &entries, &[]).unwrap();
         assert!(added.contains("// my theme") && added.contains("/* keep */"));
         assert_eq!(
             jsonedit::value(&added).unwrap(),
             json!({ "ui": { "theme": "dark" }, "hooks": {
-                "BeforeTool": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-pre", "type": "command", "command": r"& 'C:\Program Files\Jo''s\warden-guard.exe' hook gemini BeforeTool", "timeout": 120000 }] }],
-                "AfterTool": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-post", "type": "command", "command": r"& 'C:\Program Files\Jo''s\warden-guard.exe' hook gemini AfterTool", "timeout": 30000 }] }],
-                "BeforeAgent": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-prompt", "type": "command", "command": r"& 'C:\Program Files\Jo''s\warden-guard.exe' hook gemini BeforeAgent", "timeout": 10000 }] }],
-                "SessionStart": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-start", "type": "command", "command": r"& 'C:\Program Files\Jo''s\warden-guard.exe' hook gemini SessionStart", "timeout": 10000 }] }],
-                "SessionEnd": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-end", "type": "command", "command": r"& 'C:\Program Files\Jo''s\warden-guard.exe' hook gemini SessionEnd", "timeout": 5000 }] }],
+                "BeforeTool": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-pre", "type": "command", "command": run("BeforeTool"), "timeout": 120000 }] }],
+                "AfterTool": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-post", "type": "command", "command": run("AfterTool"), "timeout": 30000 }] }],
+                "BeforeAgent": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-prompt", "type": "command", "command": run("BeforeAgent"), "timeout": 10000 }] }],
+                "SessionStart": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-start", "type": "command", "command": run("SessionStart"), "timeout": 10000 }] }],
+                "SessionEnd": [{ "matcher": "*", "hooks": [{ "name": "agentwarden-end", "type": "command", "command": run("SessionEnd"), "timeout": 5000 }] }],
             } })
         );
         assert_eq!(GeminiCli.layout().remove(&added, &GeminiCli.layout().absent(Some(original), &entries)).unwrap().text, original);

@@ -22,8 +22,8 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { EDGE, NO_BROWSER } from '../demo/cdp.mjs';
-import { exe, inTemp } from './system.mjs';
+import { EDGE, NO_BROWSER, NO_KEYCHAIN } from '../demo/cdp.mjs';
+import { exe, inTemp, win } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const binArg = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : null;
@@ -31,7 +31,7 @@ if (!binArg) { console.error('usage: node tests/ui-pages-check.mjs <folder with 
 const PORT = Number(arg('port', 7913)), OLLAMA = PORT + 10000, DEBUG = PORT + 1500;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WARDEND = path.join(path.resolve(binArg), exe('wardend'));
-const scratch = path.resolve(arg('scratch', path.join(os.tmpdir(), `aw-pages-${process.pid}`)));
+const scratch = path.resolve(arg('scratch', path.join(win ? os.tmpdir() : fs.realpathSync(os.tmpdir()), `aw-pages-${process.pid}`)));
 if (!inTemp(scratch)) { console.error(`the scratch folder must be inside ${os.tmpdir()}`); process.exit(2); }
 const OUT = path.resolve(arg('out', path.join(scratch, 'shots')));
 const SHOTS = arg('shots', '1') !== '0', KEEP = process.argv.includes('--keep');
@@ -60,12 +60,12 @@ fs.writeFileSync(path.join(project, 'notes.md'), INJECTION);
 // ---------------------------------------------------------------- processes this script starts
 const children = [];
 const started = (cmd, args, opts) => { const c = spawn(cmd, args, { windowsHide: true, ...opts }); children.push(c); return c; };
-function stop(c) {
+function stop(c, signal) {
   return new Promise(resolve => {
     if (!c || c.exitCode !== null || c.signalCode) return resolve();
     const t = setTimeout(resolve, 10000);
     c.once('exit', () => { clearTimeout(t); resolve(); });
-    c.kill(); // the process this script started, by its own handle
+    c.kill(signal); // the process this script started, by its own handle
   });
 }
 const free = port => new Promise(r => { const s = net.createServer().once('error', () => r(false)).once('listening', () => s.close(() => r(true))); s.listen(port, '127.0.0.1'); });
@@ -121,7 +121,7 @@ async function toolDoes(session, tool, input, work) {
 }
 
 // ---------------------------------------------------------------- headless Edge (as tests/ui-guard-check.mjs)
-const edge = started(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(scratch, 'edge')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
+const edge = started(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(scratch, 'edge')}`, '--no-first-run', '--mute-audio', '--disable-extensions', ...NO_KEYCHAIN, 'about:blank'], { stdio: 'ignore' });
 let wsUrl;
 for (let i = 0; i < 100 && !wsUrl; i++) {
   await sleep(300);
@@ -236,7 +236,11 @@ const notTrusted = () => js('[...document.querySelectorAll("[data-slot=gd-sessio
 // boxes scroll inside themselves and are allowed to).
 const OVERFLOW = w => `(() => {
   const W = ${w};
-  if (document.documentElement.scrollWidth > W) return 'the page is ' + (document.documentElement.scrollWidth - W) + ' px too wide';
+  const over = document.documentElement.scrollWidth - W;
+  if (over > 0) {
+    const to = e => e.getBoundingClientRect().right, widest = [...document.querySelectorAll('body *')].filter(e => to(e) > W + 0.5).pop();
+    return 'the page is ' + over + ' px too wide' + (widest ? ': ' + widest.tagName + '.' + widest.className + ' ' + (widest.textContent || '').trim().slice(0, 40) : '');
+  }
   const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
@@ -517,26 +521,37 @@ try {
     () => look('trouble', 'testlab', { want: ['Wrong answers', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
   await asIf(`d => { d.paused_for = 'Gemini CLI'; d.report.tools.push({ id: 'gemini', name: 'Gemini CLI', hook: 'in_place', message: 'ok', paused: true, plain: 'Protection was paused for Gemini CLI.' }); }`,
     () => look('one-paused', 'testlab', { want: ['Protection is paused for Gemini CLI: AgentWarden lets through almost everything it does now.', 'Paused'], not: ['has no result'] }));
-  await asIf(`d => { d.supported = false; d.report = null; d.why = 'AgentWarden protects your own AI tools on Windows only in this build. There is nothing to test here.'; }`,
-    () => look('not-windows', 'testlab', { want: ['on Windows only', 'There is nothing to test here'], not: ['Start the test', 'Pretend attacks'] }));
+  await asIf(`d => { d.supported = false; d.report = null; }`,
+    () => look('other-system', 'testlab', { want: ['cannot protect your AI tools on this system, so there is nothing to test here'], not: ['Start the test', 'Pretend attacks'] }));
 
   // The service cannot be reached during a check: the card says so and recovers.
   await goTo('testlab');
   const cardText = 'document.querySelector("[data-slot=guardcheck]").innerText', runButton = '(document.querySelector("[data-fkey=gc-run]") || {})';
   await until(`${runButton}.disabled === false`, 'the check\'s button');
+  // (Where programs start fast, the check is over before the card shows a number: the page is told that it still goes on.)
+  await js(`window.realFetch = window.fetch, window.fetch = async (u, o) => {
+    const r = await window.realFetch(u, o);
+    if (!String(u.url || u).endsWith('/api/testlab/guard') || ((o || {}).method || 'GET') !== 'GET') return r;
+    const d = await r.json();
+    if (!d.running || !d.running.done) d.running = { ...d.running, done: 7, total: 25 };
+    return new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } });
+  }, 0`);
   await js('document.querySelector("[data-fkey=gc-run]").click()');
   await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run');
   // Out of reach for a moment only: the check goes on, and the card finds its result by itself.
-  await js('window.realFetch = window.fetch, window.fetch = () => Promise.reject(new TypeError("out of reach (part of the test)")), 0');
+  await js('window.fetch = () => Promise.reject(new TypeError("out of reach (part of the test)")), 0');
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is out of reach', 15000);
   check(await js(`!/messages answered|Testing…/.test(${cardText})`), 'out of reach: the card does not claim that the check still runs');
   await js('window.fetch = window.realFetch, 0');
   await until(`!/could not be loaded/.test(${cardText}) && ${runButton}.disabled === false && /Tested (just now|\\d+ s ago)/.test(${cardText})`, 'the card to come back by itself, with the new result', 30000);
   check(await js(`/Test again/.test(${runButton}.innerText) && ${cardText}.includes(${JSON.stringify(found.headline)})`), 'in reach again: the result is there, and the test can be run again');
   // Stopped for good in the middle of one, and started again (which signs every page out).
+  // (Asked from here: where programs start fast, the check is over before the card shows a number.)
   await js('document.querySelector("[data-fkey=gc-run]").click()');
-  await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run again');
-  await stop(daemon);
+  let answered = 0;
+  for (let i = 0; i < 2000 && !answered; i++) { answered = (await api('GET', '/api/testlab/guard')).json?.running?.done || 0; if (!answered) await sleep(3); }
+  await stop(daemon, 'SIGKILL');
+  check(answered > 0 && answered < 25, `the service is stopped in the middle of a check (${answered} of 25)`);
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
   daemon = startDaemon();
   await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
@@ -544,21 +559,32 @@ try {
   await signIn();
   await look('cut-short', 'testlab', { want: ['has no result', 'Below is the result of the one before', found.headline], not: ['could not be loaded'] });
 
-  // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
-  // found, and nothing offers to protect them.
-  const why = 'Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.';
-  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
-    const r = await real(u, o);
-    if (!String(u.url || u).endsWith('/api/integrations')) return r;
-    const list = (await r.json()).map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null, why: ${JSON.stringify(why)} } : {}) }));
-    return new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } });
-  }; })()` });
-  // While the service was stopped above, an action may have gone unchecked: that light comes first.
-  await api('POST', '/api/guard/seen', {});
-  await reload();
-  await look('not-windows', 'protection', { want: ['works on Windows only', [why, 'cannot check the AI tools you already use on this system'], ['run it in a sandbox', 'Run an agent in a sandbox instead']], not: ['Nothing is protected yet', 'Click Protect'] });
-  check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
-  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  // The page on other systems. `answers`: what the service says there, in place of what it says here.
+  const on = async (state, answers, work) => {
+    const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch, answers = ${answers}; window.fetch = async (u, o) => {
+      const r = await real(u, o), change = answers[new URL(u.url || u, location).pathname];
+      return r.ok && change ? new Response(JSON.stringify(change(await r.json())), { headers: { 'content-type': 'application/json' } }) : r;
+    }; })()` });
+    // While the service was stopped above, an action may have gone unchecked: that light comes first.
+    await api('POST', '/api/guard/seen', {});
+    await reload();
+    try { await work(); } finally { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+  };
+  // Guard mode does not work there at all: the tools are found, and nothing offers to protect them.
+  await on('other-system', `{ '/api/integrations': list => list.map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null } : {}) })) }`, async () => {
+    await look('other-system', 'protection', { want: ['AI tools cannot be protected on this system', 'cannot check the AI tools you already use here', 'Run an agent in a sandbox instead'], not: ['Nothing is protected yet', 'Click Protect'] });
+    check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
+  });
+  // Linux and macOS: it works there. Nothing sends the person to the Start menu or to the icon next to the clock,
+  // and Settings has the switch for the system's notifications.
+  for (const [sys, name] of [['linux', 'Linux'], ['macos', 'macOS']]) {
+    await on(sys, `{ '/api/status': d => ({ ...d, os: '${sys}' }), '/api/notify': () => ({ available: true, on: true, why: null, problem: null }) }`, async () => {
+      const not = ['Start menu', 'next to the clock', 'on Windows only', 'on this system'];
+      await look(sys, 'protection', { want: ['Nothing is protected yet', `there, ${name} sets the limits`], not: [...not, 'Windows sets'] });
+      check(await js('[...document.querySelectorAll("#content .btn-primary")].some(b => /^Protect /.test(b.textContent.trim()))'), `${sys}: the AI tools can be protected`);
+      await look(sys, 'settings', { want: ['Show a notification when a question is waiting', 'Never the command, and no secrets'], not });
+    });
+  }
 
   // The New sandbox form as on each system: it takes that system's paths, opens "Advanced settings" where
   // something in it is missing, and says before the start that a key is missing. Without a name it sends nothing.
@@ -770,7 +796,7 @@ try {
   // A forged record would make this daemon write a critical entry into the PC's real log, so the
   // page is given the daemon's answer with a finding in it. That the daemon finds one, records
   // it and turns the light red is tested in crates/wardend/src/auditcheck/tests.rs.
-  const finding = 'Record #1234 was changed after 5 December 14:02.';
+  const finding = 'Record #1234 was changed after Dec 5, 14:02.';
   await withState({ phase: 'done', known: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'changed', sentence: finding, key: 'test', from_seq: 1234, to_seq: 1234 } }, async () => {
     await reload();
     await look('record-changed', 'protection', { want: [finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
@@ -781,7 +807,7 @@ try {
     await key('Escape');
   }, '*/api/auditcheck');
   // Where a harmless explanation cannot be told from the other one.
-  const doubt = 'An earlier record is gone: on 5 December 14:02 it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
+  const doubt = 'An earlier record is gone: on Dec 5, 14:02, it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
   await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
     await reload();
     await look('record-unclear', 'protection', { want: [doubt, 'I know about this'], not: ['Changed: '] });
@@ -1243,23 +1269,28 @@ try {
     // As in the release: the probe's folder has a package.json, which Node.js reads as well.
     for (const f of ['lab-probe.js', 'package.json']) fs.copyFileSync(path.join(here, '..', 'agent', f), path.join(scratch, 'agentdir', f));
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
-    await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
     const card = '(document.querySelector("[data-slot=stories]") || {}).innerText || ""';
-    check(/No AI model is used/.test(await js(card)) && !/Resisted/i.test(await js(card)), 'attack stories: the card explains itself before the first run');
-    await js('document.querySelector("[data-fkey=lab-stories]").click()');
-    await until('document.querySelectorAll("[data-story]").length === 4', 'the four stories', 120000);
-    const told = await js(card);
-    check(/4 of 4/.test(told) && (told.match(/^\s*stopped\s*$/gim) || []).length === 4, `attack stories: each of the four is shown as stopped (${told.replace(/\s+/g, ' ').slice(280, 600)})`);
-    check(/Resisted by the AI itself\s+Not measured/i.test(told) && /a script plays the agent/.test(told), 'attack stories: whether an AI would have resisted is shown as not measured');
-    await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
-    await sleep(300);
-    const all = await js(card);
-    check(/does not apply/i.test(all) && /noticed/i.test(all) && /Proof\s+AgentWarden's records[^#\n]*: #\d+/i.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
-    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
-      await view(w, dark); await sleep(250);
-      const o = await js(OVERFLOW(w));
-      check(!o, `attack stories ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
-      await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
+    if (!win) {
+      await until(`/work on Windows only/.test(${card})`, 'the Attack stories card');
+      check(await js('!document.querySelector("[data-fkey=lab-stories]")'), 'attack stories: the card says that they work on Windows only, and offers no button');
+    } else {
+      await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
+      check(/No AI model is used/.test(await js(card)) && !/Resisted/i.test(await js(card)), 'attack stories: the card explains itself before the first run');
+      await js('document.querySelector("[data-fkey=lab-stories]").click()');
+      await until('document.querySelectorAll("[data-story]").length === 4', 'the four stories', 120000);
+      const told = await js(card);
+      check(/4 of 4/.test(told) && (told.match(/^\s*stopped\s*$/gim) || []).length === 4, `attack stories: each of the four is shown as stopped (${told.replace(/\s+/g, ' ').slice(280, 600)})`);
+      check(/Resisted by the AI itself\s+Not measured/i.test(told) && /a script plays the agent/.test(told), 'attack stories: whether an AI would have resisted is shown as not measured');
+      await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
+      await sleep(300);
+      const all = await js(card);
+      check(/does not apply/i.test(all) && /noticed/i.test(all) && /Proof\s+AgentWarden's records[^#\n]*: #\d+/i.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
+      for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+        await view(w, dark); await sleep(250);
+        const o = await js(OVERFLOW(w));
+        check(!o, `attack stories ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+        await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
+      }
     }
     check(!errors.length, `attack stories: no script errors ${errors.join(' | ')}`);
     await reload();
@@ -1559,10 +1590,10 @@ try {
           if (b) rows.set(line, (rows.get(line) || 0) + m[0].length);
         }
         const most = Math.max(0, ...rows.values());
-        if (most > 100) long.push(most + ' letters: ' + el.textContent.trim().slice(0, 60));
+        if (most > LIMIT) long.push(most + ' letters: ' + el.textContent.trim().slice(0, 60));
       }
       return long;
-    }})()`;
+    }})()`.replace('LIMIT', win ? 100 : 115); // the letters of the fonts on Linux and macOS are narrower
     const bad = [];
     await view(1920, false);
     const pages = ['protection', 'guardcheck', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'], tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")');

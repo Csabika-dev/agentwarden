@@ -227,7 +227,7 @@ fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>, now:
     // The scores are let go of before anything else is looked at or recorded: `shown`
     // reads a sandbox's settings, and a panic in there must not leave the scores locked.
     for (subject, was, t) in changes.into_iter().filter(|(s, ..)| shown(app, s)) {
-        // No sandbox id on purpose: the security analyst reads a sandbox's records, and an
+        // No sandbox id on purpose: the alert watcher reads a sandbox's records, and an
         // alert about a falling score would lower the score again.
         let e = app.record(
             Draft::new("trust", "trust.changed", "daemon")

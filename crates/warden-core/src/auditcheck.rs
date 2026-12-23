@@ -167,16 +167,16 @@ fn local(t: DateTime<Utc>) -> DateTime<Local> {
     t.with_timezone(&Local)
 }
 
-/// "5 December 14:02", with the year when it is not this one.
+/// "Dec 5, 14:02", with the year when it is not this one: dates as the dashboard writes them.
 fn moment<Tz: TimeZone>(t: DateTime<Tz>, now: DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
     use chrono::Datelike;
-    t.format(if t.year() == now.year() { "%-d %B %H:%M" } else { "%-d %B %Y %H:%M" }).to_string()
+    t.format(if t.year() == now.year() { "%b %-d, %H:%M" } else { "%b %-d, %Y, %H:%M" }).to_string()
 }
 
-/// "3 December", or "today, 10:02".
+/// "Dec 3", or "today, 10:02".
 fn day<Tz: TimeZone>(t: DateTime<Tz>, now: DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
@@ -185,7 +185,7 @@ where
     if t.date_naive() == now.date_naive() {
         return t.format("today, %H:%M").to_string();
     }
-    t.format(if t.year() == now.year() { "%-d %B" } else { "%-d %B %Y" }).to_string()
+    t.format(if t.year() == now.year() { "%b %-d" } else { "%b %-d, %Y" }).to_string()
 }
 
 fn count(n: u64) -> String {
@@ -244,7 +244,7 @@ fn gone(earlier: &[&Anchor], first: Option<DateTime<Utc>>, when: &dyn Fn(DateTim
     let last = earlier.iter().map(|a| a.time).max().unwrap_or_default();
     let reached = earlier.iter().map(|a| a.seq).max().unwrap_or(0);
     let begins = first.map_or("the present one is empty".into(), |f| format!("the present one begins {}", when(f)));
-    format!("An earlier record is gone: on {} it went up to #{reached}, {begins}.", when(last))
+    format!("An earlier record is gone: on {}, it went up to #{reached}, {begins}.", when(last))
 }
 
 /// What the comparison notes about each record while the file is read, so that one reading
@@ -399,11 +399,11 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         if ours.iter().all(|a| a.seq > end) && kept == end {
             v.kind = Some("cut");
             (v.from_seq, v.to_seq) = (Some(end + 1), Some(reached));
-            v.sentence = format!("The newest records are missing: on {} the record went up to #{reached}, now it ends at #{end}.", when(t));
+            v.sentence = format!("The newest records are missing: on {}, the record went up to #{reached}, now it ends at #{end}.", when(t));
         } else {
             v.kind = Some("cut_and_continued");
             (v.from_seq, v.to_seq) = (Some(kept + 1), Some(reached));
-            v.sentence = format!("Records were removed from the end: on {} the record went up to #{reached}, but only #1 to #{kept} are left of what it held then. Everything after that is newer.", when(t));
+            v.sentence = format!("Records were removed from the end: on {}, the record went up to #{reached}, but only #1 to #{kept} are left of what it held then. Everything after that is newer.", when(t));
         }
     } else if let Some((s, _)) = i.head.as_ref().filter(|(s, h)| i.pending == 0 && (*s != end || *h != end_hash)) {
         if *s > end {

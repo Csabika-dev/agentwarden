@@ -35,7 +35,7 @@
   <rect x="40" y="110" width="320" height="280" rx="8" class="guard"/>
   <text x="58" y="138" class="h">AI tools you already use</text>
   <rect x="302" y="123" width="42" height="19" rx="9.5" class="nb"/><text x="323" y="137" class="nt" text-anchor="middle">NEW</text>
-  <text x="58" y="160" class="m">Guard mode, Windows only</text>
+  <text x="58" y="160" class="m">Guard mode</text>
   <text x="58" y="184" class="b">Claude Code best. Codex, Copilot,</text>
   <text x="58" y="203" class="b">Gemini CLI, Cursor and others in part.</text>
   <text x="58" y="228" class="s">Asks before each step. Not a wall:</text>
