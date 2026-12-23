@@ -1652,6 +1652,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "hex",
+ "icu_normalizer",
  "regex",
  "serde",
  "serde_json",

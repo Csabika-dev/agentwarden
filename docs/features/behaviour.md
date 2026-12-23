@@ -214,9 +214,9 @@ change something (tested).
   `<data>\anomaly\`, a `health.file_damaged` event is recorded, and learning starts again. The
   card says so for 30 days. Until AgentWarden has watched a project long enough again it does not
   ask about unusual behaviour there. The fixed rules are not affected.
-  If the file cannot even be moved aside (another program holds it open), AgentWarden does not
-  overwrite it: it keeps what it learns in memory, says so on the card, and moves the file aside
-  as soon as it can.
+  A file that another program holds open is tried again for a moment and then left where it is.
+  AgentWarden does not overwrite it: it keeps what it learns in memory, says so on the card, and
+  moves the file aside as soon as it can.
   To put an older file back by hand: stop AgentWarden, copy the `.bad-` file (or a backup) over
   `profiles.json`, start AgentWarden. A file that is damaged is set aside again.
 - **The learner is behind or was away.** The card says how far behind it is, and

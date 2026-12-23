@@ -167,11 +167,13 @@ fn current() -> Option<Arc<Watch>> {
     WATCH.read().unwrap().clone()
 }
 
-/// The strict profile and the trusted sites, as Guard core uses them. Settings it could not
-/// use are an error, and the caller keeps what it had: a damaged file must not quietly
-/// switch the strict profile off.
+/// The strict profile and the trusted sites, as Guard core uses them. An error while nobody knows
+/// what the person chose: the caller keeps what it had, or is strict as Guard core is then.
 fn guard_settings(app: &AppRef) -> Result<(bool, Vec<String>), String> {
-    let cfg = crate::guard::settings(app)?;
+    if crate::guard::settings_lost(app) {
+        return Err("guard.json cannot be used, and there are no earlier settings".into());
+    }
+    let cfg = crate::guard::settings(app);
     Ok((cfg.profile == "strict", cfg.trusted_sites))
 }
 
@@ -189,7 +191,7 @@ impl Watch {
         let own_dir = crate::guard::own_program().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
         let settings = guard_settings(app);
         let status = Status { settings_error: settings.clone().err(), ..Default::default() };
-        let (strict, trusted) = settings.unwrap_or_default();
+        let (strict, trusted) = settings.unwrap_or((true, vec![]));
         let inner = Inner { book, dirty: false, last_save: None, settings: Settings { strict, trusted, own_ports: vec![] }, live: core::Live::new(), names: Names::default(), status, hour: (Instant::now(), HashMap::new()) };
         let ask_cache = dnscache::AVAILABLE.then(|| Box::new(dnscache::names_for) as AskCache);
         Watch { file, me: std::process::id(), own_dir, ask_cache, inner: Mutex::new(inner) }
@@ -522,7 +524,7 @@ impl Watch {
         // What the person should know while the page still shows a list: plain sentences.
         let mut problems: Vec<String> = s.problems.iter().map(|p| format!("Part of this computer's list of connections could not be read ({p}). Some connections are not seen.")).collect();
         if let Some(e) = &s.settings_error {
-            problems.push(format!("The protection settings could not be read ({e}). AgentWarden keeps using the last settings it could read."));
+            problems.push(format!("The protection settings could not be read ({e}). Until you save them again, AgentWarden also asks about devices in your own network, as with the Strict level."));
         }
         if let Some(e) = &s.save_error {
             problems.push(format!("This list could not be saved ({e}). What is new in it would be lost if AgentWarden stopped now."));
@@ -791,13 +793,14 @@ mod tests {
         set(r#"{"profile":"developer"}"#);
         assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact, true), None);
 
-        // Settings Guard core could not use are said, and the defaults apply until they are saved.
+        // Settings Guard core could not use are said, and it is strict until they are saved.
         let damaged = crate::api::test_app_for("netwatch-damaged");
         std::fs::write(damaged.data.join("guard.json"), "{ not json").unwrap();
         let w = Watch::load(&damaged);
         assert!(w.status()["guard_settings_error"].is_string());
         let problems = w.agents(&damaged)["problems"].to_string();
         assert!(problems.contains("The protection settings could not be read"), "{problems}");
+        assert!(w.before("claude-code", &router, Mention::Contact, true).is_some(), "a strict level that was lost is not a casual one");
         crate::guard::set_config_for_test(&damaged, serde_json::from_str(r#"{"profile":"strict"}"#).unwrap());
         w.look(&damaged);
         assert!(w.status()["guard_settings_error"].is_null() && !w.agents(&damaged)["problems"].to_string().contains("settings"));

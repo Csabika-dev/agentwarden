@@ -25,7 +25,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, compact, file, listing, object, paths, reason, refused, search, text};
+use super::payload::{action, all_text, answer, arguments, compact, file, folder, kind_of, listing, object, paths, reason, refused, search, stdin_to_payload, text};
 use super::places::{self, this_pc, Traces};
 use super::{shell, Env, Tool, ASK_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -123,8 +123,24 @@ fn workspace(root: &str) -> PathBuf {
 }
 
 fn cwd(p: &Value) -> Option<PathBuf> {
-    let given = [text(p, &["cwd"]), text(&p["tool_input"], &["cwd"])].into_iter().find(|s| !s.is_empty());
-    given.map(PathBuf::from).or_else(|| p["workspace_roots"].get(0).and_then(Value::as_str).filter(|s| !s.is_empty()).map(workspace))
+    let of_call = || folder(&*arguments(&p["tool_input"]).ok()?, &["cwd"]);
+    folder(p, &["cwd"]).or_else(of_call).or_else(|| p["workspace_roots"].get(0).and_then(Value::as_str).filter(|s| !s.is_empty()).map(workspace))
+}
+
+/// What a step does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(event: &str, p: &Value) -> Result<ActionKind, &'static str> {
+    let (tool, input) = (text(p, &["tool_name"]), &p["tool_input"]);
+    match event {
+        // Here the arguments are documented to be JSON text.
+        "beforeMCPExecution" => Ok(ActionKind::Mcp { server: text(p, &["mcp_server_name"]).into(), tool: tool.into(), arguments: compact(&*arguments(input)?) }),
+        "postToolUse" => kind_of(input, |input| Ok(mcp(tool, input).unwrap_or_else(|| kind(tool, input)))),
+        // Not registered by AgentWarden, but answered properly if the person adds them.
+        "beforeShellExecution" => Ok(ActionKind::Shell { command: text(p, &["command"]).into() }),
+        "beforeReadFile" => Ok(ActionKind::Read { paths: paths(p, &["file_path"]) }),
+        // preToolUse. A call to a connected tool also passes here, as "MCP:<tool>". It is checked
+        // in beforeMCPExecution, so it counts as nothing to check here: once is enough.
+        _ => kind_of(input, |input| Ok(kind(tool, input))),
+    }
 }
 
 fn kind(tool: &str, input: &Value) -> ActionKind {
@@ -149,12 +165,13 @@ fn mcp(tool: &str, input: &Value) -> Option<ActionKind> {
     Some(ActionKind::Mcp { server: String::new(), tool: tool.strip_prefix("MCP:")?.into(), arguments: compact(input) })
 }
 
-/// Cursor sends a tool's output as JSON text inside a text field.
+/// Cursor sends a tool's output as JSON text inside a text field. (What is no JSON comes back
+/// from `stdin_to_payload` as the text it is.)
 fn output(raw: &Value) -> String {
-    match raw.as_str().map(serde_json::from_str::<Value>) {
-        Some(Ok(Value::String(s))) => s,
-        Some(Ok(v)) => all_text(&v),
-        _ => compact(raw),
+    match raw.as_str().map(|s| stdin_to_payload(s.as_bytes())) {
+        Some(Value::String(s)) => s,
+        Some(v) => all_text(&v),
+        None => compact(raw),
     }
 }
 
@@ -171,22 +188,18 @@ impl Dialect for CursorDialect {
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent> {
         let p = object(payload);
         let session = text(&p, &["conversation_id", "session_id"]);
-        let tool = text(&p, &["tool_name"]);
-        let act = |tool: &str, kind: ActionKind| action(ID, session, cwd(&p), tool, kind);
+        let act = |tool: &str| action(ID, session, cwd(&p), tool, does(event, &p).unwrap_or(ActionKind::Other));
         match event {
-            // A call to a connected tool also passes here, as "MCP:<tool>". It is checked in
-            // beforeMCPExecution, so it counts as nothing to check here: once is enough.
-            "preToolUse" => Some(HookEvent::Before(act(tool, kind(tool, &p["tool_input"])))),
-            "beforeMCPExecution" => Some(HookEvent::Before(act(tool, ActionKind::Mcp { server: text(&p, &["mcp_server_name"]).into(), tool: tool.into(), arguments: compact(&p["tool_input"]) }))),
-            "postToolUse" => {
-                let input = &p["tool_input"];
-                Some(HookEvent::After { action: act(tool, mcp(tool, input).unwrap_or_else(|| kind(tool, input))), output: output(&p["tool_output"]), failed: false })
-            }
-            // Not registered by AgentWarden, but answered properly if the person adds them.
-            "beforeShellExecution" => Some(HookEvent::Before(act("Shell", ActionKind::Shell { command: text(&p, &["command"]).into() }))),
-            "beforeReadFile" => Some(HookEvent::Before(act("Read", ActionKind::Read { paths: paths(&p, &["file_path"]) }))),
+            "preToolUse" | "beforeMCPExecution" => Some(HookEvent::Before(act(text(&p, &["tool_name"])))),
+            "beforeShellExecution" => Some(HookEvent::Before(act("Shell"))),
+            "beforeReadFile" => Some(HookEvent::Before(act("Read"))),
+            "postToolUse" => Some(HookEvent::After { action: act(text(&p, &["tool_name"])), output: output(&p["tool_output"]), failed: false }),
             _ => None,
         }
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if decides(event) { does(event, &object(payload)).err() } else { None }
     }
 
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {

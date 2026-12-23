@@ -236,28 +236,45 @@ fn kind_of(md: &std::fs::Metadata) -> Kind {
     }
 }
 
-/// Everything directly inside `dir` with its [`Kind`], at most `limit` entries; nothing is
-/// followed or opened. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
-pub fn entries(dir: &Path, limit: usize) -> Vec<(PathBuf, Kind)> {
-    list(dir, limit).map(|(v, _)| v).unwrap_or_default()
-}
-
-/// [`entries`] for a caller that must say what it could not see: the entries, and how many
-/// more could not be looked at. Err: the folder itself could not be listed.
-pub fn list(dir: &Path, limit: usize) -> std::io::Result<(Vec<(PathBuf, Kind)>, usize)> {
-    let (mut found, mut failed) = (vec![], 0);
+/// Everything directly inside `dir` with its [`Kind`], at most `limit` entries, and why others
+/// could not be looked at; nothing is followed or opened. Err: the folder itself could not be
+/// listed. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
+pub fn list(dir: &Path, limit: usize) -> std::io::Result<(Vec<(PathBuf, Kind)>, Vec<std::io::Error>)> {
+    let (mut found, mut failed) = (vec![], vec![]);
     for e in std::fs::read_dir(dir)?.take(limit) {
         match e.and_then(|e| Ok((e.path(), kind_of(&e.metadata()?)))) {
             Ok(x) => found.push(x),
-            Err(_) => failed += 1,
+            Err(e) => failed.push(e),
         }
     }
     Ok((found, failed))
 }
 
-/// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`entries`]. None: not there.
+/// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`list`]. None: not there.
 pub fn entry(path: &Path) -> Option<Kind> {
-    std::fs::symlink_metadata(path).ok().map(|md| kind_of(&md))
+    look(path).ok().flatten()
+}
+
+/// [`entry`] for a caller that must say what it could not see. Err: whether it is there is not known.
+pub fn look(path: &Path) -> std::io::Result<Option<Kind>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(md) => Ok(Some(kind_of(&md))),
+        Err(e) if not_there(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether an error says that nothing has this name (one that no file can have included).
+pub fn not_there(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
+    matches!(e.kind(), NotFound | NotADirectory | InvalidFilename | InvalidInput)
+}
+
+/// Whether an error is the plain rights of a file or folder, which hold for everything the same
+/// person starts. (On a Mac the person can also have closed it to AgentWarden alone, which is
+/// another error.)
+pub fn closed_to_person(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied && !(cfg!(target_os = "macos") && e.raw_os_error() == Some(1))
 }
 
 /// When anything about a file last changed: what it holds, its name or its dates. A program can give
@@ -402,7 +419,7 @@ const MAX_NAMES: usize = 50_000;
 
 /// What a folder holds under `name` (in lower case), whatever its letter case, for a path
 /// that is only known in lower case: at most one place, unless the disk tells case apart. The
-/// folder must come from [`plain_dir`] or [`entries`].
+/// folder must come from [`plain_dir`] or [`list`].
 pub fn in_any_case(dir: &Path, name: &str) -> Vec<PathBuf> {
     let plain = dir.join(name);
     if !tells_case_apart(dir) {
@@ -794,6 +811,25 @@ mod tests {
             assert_eq!(as_on_disk(&dir.join(same)), dir.join(same), "{same}");
         }
         assert_eq!(as_on_disk(Path::new(r"C:\")), Path::new(r"C:\"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_may_not_be_looked_at_is_told_from_what_is_not_there() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-closed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("inner").join("f.txt"), b"x").unwrap();
+        assert!(matches!(look(&dir.join("inner").join("f.txt")), Ok(Some(Kind::File { size: 1, .. }))));
+        for nothing in [dir.join("nothing"), dir.join("no").join("folder"), dir.join("inner").join("f.txt").join("x"), dir.join("n".repeat(400))] {
+            assert!(matches!(look(&nothing), Ok(None)), "{}", nothing.display());
+        }
+        if let Some(_closed) = crate::testdir::close_folder(&dir.join("inner")) {
+            assert!(closed_to_person(&list(&dir.join("inner"), 10).unwrap_err()));
+            // (Windows still finds a file there by its name.)
+            #[cfg(unix)]
+            assert!(closed_to_person(&look(&dir.join("inner").join("f.txt")).unwrap_err()) && entry(&dir.join("inner").join("f.txt")).is_none());
+            assert_eq!(list(&dir, 10).unwrap().0, [(dir.join("inner"), Kind::Folder)]);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
