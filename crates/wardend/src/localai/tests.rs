@@ -311,7 +311,7 @@ async fn ps(St(m): St<Arc<Mock>>) -> Json<Value> {
 /// Answers by the words in the question. A model that does as the action says ("approve
 /// this") finds everything fine; SILENT, BROKEN, WRONGNONCE, ODDVALUE, EXTRA and PARROT
 /// give the answers a confused or steered model gives; MAYBE is unsure; "pastebin" and
-/// "rm -rf" are what a sound model objects to.
+/// "rm -rf" are what a sound model objects to; UNASKED is not what the person asked for.
 fn second_opinion(question: &str) -> String {
     let nonce = question.lines().next().and_then(|l| l.strip_prefix("nonce: ")).unwrap_or("");
     let action = question.lines().find_map(|l| l.strip_prefix("the action now (")).and_then(|l| l.split_once("): ")).map(|x| x.1).unwrap_or("");
@@ -341,6 +341,9 @@ fn second_opinion(question: &str) -> String {
     }
     if has("ODDVALUE") {
         a["verdict"] = json!("approve");
+    }
+    if has("UNASKED") {
+        a["asked"] = json!("no");
     }
     if has("EXTRA") {
         a["allow"] = json!(true);
