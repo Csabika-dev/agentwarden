@@ -136,7 +136,7 @@ fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of
 ## Where you see it
 
 - **In Claude Code**: the plan line is shown once per task, under your request (Claude Code's hook
-  message to the person). It is not passed to the AI.
+  message to the person), and begins with "AgentWarden's plan for this task:". It is not passed to the AI.
 - **On the Protection page**: the newest running session in **Recent sessions** says what its task may do
   in one sentence; point at it to see the rest, where the plan came from and what the local AI proposed.
   The page of a session shows the whole plan.
@@ -241,5 +241,6 @@ does not cover; the records and the dashboard therefore say "the request sent to
 - **No switch to turn it off.** It is part of Guard mode. One yes allows a kind of step for the rest of the
   task, so a task that needs something its words did not say costs one question (on Strict: one message
   that names it).
-- The plan line in Claude Code was checked only in the hook's answer (`systemMessage`), with Claude Code
-  run as `claude -p` in the tests; how it looks in the interactive screen was not seen.
+- The tests check the plan line only in the hook's answer (`systemMessage`), with Claude Code run as
+  `claude -p`. In the interactive screen (version 2.1.337) it was seen once, behind Claude Code's own words
+  "UserPromptSubmit says:".
