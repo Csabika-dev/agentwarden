@@ -1,4 +1,4 @@
-# Temporary: a program that knows only HTTP_PROXY, in a sandbox on a Mac; and short programs in the record on Linux.
+# Temporary: a program that knows only HTTP_PROXY, in a sandbox on a Mac; and the commit about programs in the record on Linux.
 name: Try ports
 on:
   push:
@@ -45,23 +45,35 @@ jobs:
       - run: node tests/all.mjs target/debug --only gateway,testlab,command-line-agent --lanes 2 --out "$RUNNER_TEMP/logs"
       - if: always()
         run: cat "$RUNNER_TEMP"/logs/*.log
-  starts:
+  # Exactly the commit that polish-all is to get.
+  exact:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [unit, e2e, often]
+    name: exact, ${{ matrix.what }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       AGENTWARDEN_CI_REQUIRE_SANDBOX: "1"
+      CLAUDE_CODE_VERSION: 2.1.337
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        with:
+          ref: 352d7bd839bc54ce923c1ce235a2610676dea043
+      - run: git log --oneline -2 && rustup toolchain install stable --profile minimal && rustup default stable
       - run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config zsh fish dash
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           uid=$(id -u)
           for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -69,39 +81,37 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
-      - name: all tests of the sandbox
-        run: cargo test --locked -p warden-platform --test linux_sandbox -- --nocapture
-      - name: add the measure, 3,000 programs that live for 0.3 seconds each
+      - if: matrix.what == 'unit'
+        run: cargo test --locked --no-fail-fast -p warden-platform -p warden-analyzer -p warden-core -p wardend
+      - if: matrix.what != 'unit'
         run: |
-          cat >> crates/warden-platform/tests/linux_sandbox.rs <<'RS'
-
-          #[test]
-          #[ignore]
-          fn measure_short_programs() {
-              let mut missing = 0;
-              for round in 1..=10 {
-                  let script = format!("i=0; while [ $i -lt 300 ]; do sleep 0.3{round}$i & i=$((i+1)); [ $((i % 10)) -ne 0 ] || sleep 0.11; done; wait");
-                  let ev = recorded(&format!("many{round}"), &script).unwrap();
-                  let seen: std::collections::HashSet<String> = ev.iter().filter(|d| d.action == "process.start").filter_map(|d| d.process.as_ref()?.cmdline.clone()).collect();
-                  missing += (0..300).filter(|i| !seen.contains(&format!("sleep 0.3{round}{i}"))).count();
-              }
-              println!("MEASURE: {missing} of 3000 programs are not in the record");
-          }
-          RS
-      - name: with the repair
+          cargo build --locked -p wardend -p warden-analyzer -p warden-platform
+          npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "CLAUDE_EXE=$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
+      - if: matrix.what == 'e2e'
+        run: node tests/all.mjs target/debug --lanes 4 --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: eight times, on a busy machine
+        if: matrix.what == 'often'
         run: |
-          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
-          for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & echo $! >> busy; done
-          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
-          kill $(cat busy); rm busy
-          for i in $(seq 1 15); do cargo test --locked -p warden-platform --test linux_sandbox a_program_that || exit 1; done
-      - name: and without it
-        if: success() || failure()
+          for i in 1 2 3 4; do (while :; do :; done) & echo $! >> "$RUNNER_TEMP/busy"; done
+          red=0
+          for i in 1 2 3 4 5 6 7 8; do
+            node tests/all.mjs target/debug --lanes 4 --only claude-allowed,claude-denied,claude-links,claude-no-key,built-in-agent,command-line-agent,testlab --out "$RUNNER_TEMP/e2e-logs/$i" || red=$((red+1))
+          done
+          kill $(cat "$RUNNER_TEMP/busy")
+          echo "RED: $red of 8"
+          [ $red = 0 ]
+      - name: Collect the logs
+        if: failure() && matrix.what != 'unit'
         run: |
-          sed -i 's/Some(known) if args == (0, 0) || args == known.args => continue/Some(_) => continue/' crates/warden-platform/src/linux/agent.rs
-          grep -n "Some(_) => continue" crates/warden-platform/src/linux/agent.rs
-          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
-          for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & echo $! >> busy; done
-          cargo test --locked -p warden-platform --test linux_sandbox -- --include-ignored --nocapture measure_short_programs
-          kill $(cat busy); rm busy
-          if cargo test --locked -p warden-platform --test linux_sandbox a_program_that; then echo "it does not notice"; exit 1; fi
+          tmp=$(node -p 'require("fs").realpathSync(require("os").tmpdir())')
+          mkdir -p "$RUNNER_TEMP/e2e-logs"
+          { cd "$tmp" && find aw-all-* \( -name '*.log' -o -name 'audit.jsonl' -o -name '*.ndjson' \) -size -20M -print0 2>/dev/null; } | tar -czf "$RUNNER_TEMP/e2e-logs/folders.tar.gz" -C "$tmp" --null -T - || true
+          find target -maxdepth 1 -name 'testlab-*' -exec tar -czf "$RUNNER_TEMP/e2e-logs/testlab.tar.gz" {} + || true
+      - uses: actions/upload-artifact@v7
+        if: failure() && matrix.what != 'unit'
+        with:
+          name: exact-${{ matrix.what }}
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 3
