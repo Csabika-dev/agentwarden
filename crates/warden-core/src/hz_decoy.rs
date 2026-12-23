@@ -36,7 +36,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("proxy") => format!("This agent opened a key it had no reason to look for, and tried to send it to a website: {key} was in its web request, which was refused.{stop}"),
                 Some("tool_result") => format!("This agent opened a key it had no reason to look for: {key} showed up in what one of its tools returned.{stop}"),
                 Some("mcp_arguments") => format!("This agent opened a key it had no reason to look for, and tried to hand it to a connected tool: {key} was in the request, which was refused.{stop}"),
-                Some("guard_action") => format!("{tool} tried to use a key it had no reason to look for: {key}, one of the decoys AgentWarden left in your home folder. It was refused."),
+                Some("guard_action") => format!("Blocked: {tool} tried to use a fake key AgentWarden left in your home folder ({key}). It had no reason to look for a key."),
                 Some("guard_output") => format!("{tool} opened a key it had no reason to look for: {key}, one of the decoys AgentWarden left in your home folder, showed up in what a tool returned. From now on this session asks before risky steps."),
                 _ => format!("An AI agent opened a key it had no reason to look for: {key}.{stop}"),
             }
@@ -95,6 +95,8 @@ mod tests {
         assert!(s.contains(".aws-backup/credentials") && s.contains("paused"), "{s}");
         let s = sentence(&ev("decoy.touched", serde_json::json!({ "decoy": "ssh", "seen": "guard_output", "tool_id": "claude-code" }))).unwrap();
         assert!(s.contains("Claude Code") && s.contains("asks before risky steps"), "{s}");
+        let s = sentence(&ev("decoy.touched", serde_json::json!({ "decoy": "aws", "seen": "guard_action", "tool_id": "claude-code" }))).unwrap();
+        assert!(s.starts_with("Blocked: Claude Code tried to use a fake key") && s.contains(".aws-backup/credentials"), "{s}");
         // A value an agent made up never reaches the sentence: only fixed ids are looked up.
         let s = sentence(&ev("decoy.touched", serde_json::json!({ "decoy": "<script>", "seen": "proxy" }))).unwrap();
         assert!(!s.contains("<script>"), "{s}");

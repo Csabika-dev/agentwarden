@@ -122,7 +122,7 @@ async fn everyday_work_passes_silently_and_is_recorded() {
     let actions = one["actions"].as_array().unwrap();
     assert_eq!(actions.len(), 3);
     assert_eq!((actions[0]["kind"].as_str(), actions[0]["target"].as_str(), actions[0]["rule"].as_str(), actions[0]["tone"].as_str()), (Some("shell"), Some("git status"), Some("allow"), Some("ok")));
-    assert_eq!(actions[0]["summary"], "Claude Code wanted to run a command: git status. Nothing risky was found.");
+    assert_eq!(actions[0]["summary"], "Claude Code wanted to run a command: git status. Allowed: nothing risky found.");
     assert!(one["expected"].is_null());
     // Every check is in the audit log, without a sandbox, with the session and the tool.
     let checks = events(&app, "guard.check");
@@ -667,7 +667,7 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_ne!(state["light"], "red", "{state}");
     assert_eq!((state["today"]["injections"].as_u64(), state["last"]["tone"].as_str()), (Some(1), Some("warning")), "{state}");
-    assert!(state["last"]["summary"].as_str().unwrap().contains("It looks harmless"), "{state}");
+    assert!(state["last"]["summary"].as_str().unwrap().contains("but looks harmless"), "{state}");
     assert!(silent(&hook(&app, "PreToolUse", upload()).await), "still allowed");
     // Clear signs: the model is warned in Claude Code's format and the session is tainted.
     let r = printed(&hook(&app, "PostToolUse", read("notes.md", INJECTION)).await);
@@ -993,7 +993,8 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let e = events(&app, "guard.check");
     assert!(!app.data.join("guard").join("offline.taken.jsonl").exists());
     assert_eq!((e[0].details["decided_by"].as_str(), e[0].details["target"].as_str(), e[0].result.as_str()), (Some("off"), Some("rm -rf ~/Documents"), "blocked"));
-    assert!(warden_core::humanize::describe(&e[0]).summary.starts_with("AgentWarden was not running, and Claude Code wanted to run a command: rm -rf ~/Documents."));
+    let said = warden_core::humanize::describe(&e[0]).summary;
+    assert!(said.starts_with("Claude Code wanted to run a command: rm -rf ~/Documents.") && said.ends_with("AgentWarden was not running, so it was blocked, as you chose."), "{said}");
     assert!(!app.data.join("guard").join("offline.jsonl").exists());
 }
 

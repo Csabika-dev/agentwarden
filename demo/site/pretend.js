@@ -375,7 +375,7 @@ function tryChange() {
 
 function setConfig(body) {
   const next = body.config || body;
-  for (const k of Object.keys(next)) if (!(k in config)) throw new Refusal(400, `"${k}" is not a Guard mode setting.`);
+  for (const k of Object.keys(next)) if (!(k in config)) throw new Refusal(400, `"${k}" is not a protection setting.`);
   const was = config;
   config = ask('validate', { config: { ...config, ...next } }).config;
   const changed = Object.keys(config).filter(k => JSON.stringify(config[k]) !== JSON.stringify(was[k]));
@@ -409,7 +409,7 @@ const ROUTES = {
   'PUT /api/guard/config': (_, _q, body) => setConfig(body),
   'POST /api/guard/seen': markSeen,
   'POST /api/guard/pause': (_, _q, body) => {
-    if (![15, 60, 480].includes(body.minutes)) throw new Refusal(400, 'Guard mode can be paused for 15 minutes, 1 hour or 8 hours.');
+    if (![15, 60, 480].includes(body.minutes)) throw new Refusal(400, 'Protection can be paused for 15 minutes, 1 hour or 8 hours.');
     paused = { until: new Date(Date.now() + body.minutes * 60000).toISOString(), tool: body.tool || null };
     record(draft('guard', 'guard.paused', 'user', { minutes: body.minutes, ...paused }, { severity: 'low' }));
     return state();
