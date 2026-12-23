@@ -114,6 +114,8 @@ tests, `--only guard,mcp` picks some, `--skip docs` leaves some out.
 - The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
   the program. Otherwise they are skipped, and the table says so.
 - The large Guard mode test needs a debug build of `warden-guard` (`cargo build`). With a release build it is skipped too.
+- The test of the built-in agent (`built-in-agent`) needs the agent's npm package: run `npm ci` in the folder `agent` once. Without
+  it the test is skipped, and the table says so. GitHub's machines install it.
 - Not part of it, because they need finished packages or builds of two versions: `package-check`, `package-unix-check`,
   `upgrade-check`, `update-e2e`.
 
