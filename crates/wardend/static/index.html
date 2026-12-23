@@ -460,6 +460,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .content { padding-left: 12px; padding-right: 12px; }
   .card { padding: 14px; }
   .page td .badge { white-space: normal; }
+  .card-head .badge { white-space: normal; height: auto; }
   .kv { grid-template-columns: minmax(0,1fr); gap: 0; } .kv dd { margin-bottom: 8px; }
   .rec-row { grid-template-columns: 18px minmax(0,1fr) auto 16px; gap: 2px 10px; padding: 8px 12px; } .rec-row .cat, .rec-row .said, .rec-row > svg.i { grid-row: 1; } .rec-row .said { grid-column: 2 / 4; } .rec-row .t { grid-column: 2; grid-row: 2; }
   .rec-row .marks { grid-column: 3; grid-row: 2; }
@@ -2721,7 +2722,7 @@ VIEWS.alerts = {
       an.last_error ? [h('dt', {}, 'Last error'), h('dd', {}, h('span', { class: 'verify-bad' }, an.last_error))] : null)
       : h('p', { class: 'muted' }, 'Waiting for status…'),
       an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to let AI explain alerts. The fixed rules work without one.') : null));
-    slot(el, 'off', watcherOff() ? h('div', { class: 'callout warn' }, WATCHER_OFF + ' To start it again, restart AgentWarden. That stops running agents.') : null);
+    slot(el, 'off', watcherOff() ? h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, WATCHER_OFF + ' To start it again, restart AgentWarden. That stops running agents.') : null);
     const f = el._flt, mine = S.alerts.filter(a => a.sandbox_id === sb.id);
     const list = mine.filter(a => !f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]);
     slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : watcherOff() ? 'Nobody is looking at the moment.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));

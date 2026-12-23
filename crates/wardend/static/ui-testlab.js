@@ -272,7 +272,7 @@
   const view = {
     mount(el, sb) {
       // [attack lab] The test of the AI tools outside every sandbox is a page of its own.
-      const outside = () => h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-left:-9px', 'data-fkey': 'lab-guard', onclick: () => AW.attacklab.open() }, 'Test the protection of the AI tools you already use', icon('chevron')));
+      const outside = () => h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-left:-9px;white-space:normal;height:auto;min-height:28px;text-align:left', 'data-fkey': 'lab-guard', onclick: () => AW.attacklab.open() }, 'Test the protection of the AI tools you already use', icon('chevron')));
       if (!sb) { AW.needSandbox(el, 'security test'); el.append(outside()); return; }
       el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history'), outside()));
       load(sb, true);
