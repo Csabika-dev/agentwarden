@@ -826,7 +826,7 @@ install() {
   show_dashboard
   sandbox_note
   if [ ! -d "$BIN/agent/node_modules" ]; then
-    say "The built-in reference agent (optional) needs Node.js 20 or newer and one npm package."
+    say "The built-in agent (optional) needs Node.js 20 or newer and one npm package."
     say "  For it, run: (cd '$HERE/agent' && npm ci) and then setup again."
   fi
   say "Programs: $BIN"
