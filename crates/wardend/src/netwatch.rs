@@ -815,7 +815,9 @@ mod tests {
         }
         let v = watch.agents(&app);
         let ids: Vec<&str> = v["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-        assert_eq!(ids.iter().filter(|id| **id != "claude-code").collect::<Vec<_>>(), [&"unknown"], "{ids:?}");
+        // (The looks above were real ones, so AI tools running on this PC may be in the list too,
+        // and so may the helpers of the tests below.)
+        assert_eq!(ids.iter().filter(|id| core::tool_by_id(id).is_none()).collect::<Vec<_>>(), [&"unknown"], "{ids:?}");
         let _ = std::fs::remove_dir_all(&app.data);
     }
 
