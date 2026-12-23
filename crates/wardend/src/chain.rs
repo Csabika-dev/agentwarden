@@ -192,7 +192,7 @@ const RULES_NAMES: [(&str, &str); 5] = [("CLAUDE.md", "claude-code"), ("CLAUDE.l
 const SKIP_DIRS: [&str; 12] = ["node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__", "out", "bin", "obj", "coverage", "third_party"];
 /// Folders directly in the home folder that hold far more than one project.
 const BROAD_NAMES: [&str; 9] = ["documents", "desktop", "downloads", "appdata", "pictures", "music", "videos", "onedrive", "source"];
-/// The categories a session that read a prompt injection is asked about (EVENT-BRIEF, G.6):
+/// The categories a session that read a prompt injection is asked about:
 /// a project marked "not trusted" gets the same care from its first step.
 const CAREFUL: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 

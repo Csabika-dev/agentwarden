@@ -12,7 +12,8 @@
 //!   tells them apart by the message and answers in kind.
 //! - `toolArgs` arrives as an object, as JSON text, or (patches) as plain text.
 //! - "No objection" is `{}`. An "allow" would skip Copilot's own question to the person.
-//! - The entry is a PowerShell line: the Local harness ignores the form without a shell.
+//! - The entry is a line for a shell: the Local harness ignores the form without one. On Windows
+//!   it is `powershell`, on Linux and macOS `bash` (which VS Code gives to /bin/sh).
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -22,12 +23,35 @@ use warden_core::guard::ActionKind;
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
 use super::payload::{action, answer, arguments, compact, file, folder, listing, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
+use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
 pub struct Copilot;
 
 const ID: &str = "copilot";
+
+/// VS Code's own settings folders: the usual one, and the one it has as a Flatpak on Linux.
+fn vscode_folders(env: &Env) -> Vec<PathBuf> {
+    let mut out = vec![env.appdata.join("Code").join("User")];
+    if cfg!(target_os = "linux") {
+        out.push(env.home.join(".var/app/com.visualstudio.code/config/Code/User"));
+    }
+    out
+}
+
+/// One entry's command. The program's exit code must reach Copilot, and before an action any
+/// failure is a refusal in the terminal program. `missing`: the exit code when the check program
+/// cannot be started. None: Copilot goes on, so a removed AgentWarden does not stop it.
+fn command(program: &Path, event: &str, missing: Option<u8>) -> (&'static str, String) {
+    if cfg!(windows) {
+        // PowerShell turns the program's exit code into its own only when told to. When the
+        // program cannot be started there is no exit code at all.
+        let guard = missing.map(|code| format!("if ($null -eq $LASTEXITCODE) {{ exit {code} }}; ")).unwrap_or_default();
+        return ("powershell", format!("{}; {guard}exit $LASTEXITCODE", shell::powershell(program, ID, event)));
+    }
+    ("bash", if is_before(event) { shell::posix_or(program, ID, event, missing.unwrap_or(0)) } else { shell::posix(program, ID, event) })
+}
 
 impl Tool for Copilot {
     fn id(&self) -> &'static str {
@@ -38,13 +62,19 @@ impl Tool for Copilot {
         "GitHub Copilot (VS Code and terminal)"
     }
 
-    /// The terminal program, on Windows. `notes` says what was not tried.
-    fn tested(&self) -> bool {
-        true
+    /// The terminal program. `notes` says what was not tried.
+    fn tested_on(&self) -> &'static [&'static str] {
+        &["Windows"]
     }
 
     fn installed(&self, env: &Env) -> bool {
-        env.home.join(".copilot").is_dir() || env.appdata.join("npm").join("copilot.cmd").is_file() || env.appdata.join("Code").join("User").is_dir()
+        env.home.join(".copilot").is_dir()
+            || env.appdata.join("npm").join("copilot.cmd").is_file()
+            || vscode_folders(env).iter().any(|d| d.is_dir())
+            // Not by the name "copilot" in the folders for everybody: Amazon has a program, and a
+            // Homebrew formula ("Cellar"), with this name.
+            || env.home.join(".local/bin/copilot").is_file()
+            || places::found(env, &Traces { npm: "@github/copilot", homebrew: &["Caskroom/copilot-cli"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -56,14 +86,11 @@ impl Tool for Copilot {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        // PowerShell turns the program's exit code into its own only when told to. When the
-        // program cannot be started there is no exit code at all: Strict then refuses the
-        // action (exit 2); otherwise Copilot goes on, so a removed AgentWarden does not
-        // stop it. After an action a failure is never a refusal.
+        // Strict refuses an action whose check cannot be started (exit 2). After an action a
+        // failure is never a refusal.
         let entry = |event: &'static str, missing: Option<u8>, seconds: u64| {
-            let guard = missing.map(|code| format!("if ($null -eq $LASTEXITCODE) {{ exit {code} }}; ")).unwrap_or_default();
-            let line = format!("{}; {guard}exit $LASTEXITCODE", shell::powershell(program, ID, event));
-            (event, obj([("type", "command".into()), ("powershell", line.into()), ("timeoutSec", seconds.into())]))
+            let (shell, line) = command(program, event, missing);
+            (event, obj([("type", "command".into()), (shell, line.into()), ("timeoutSec", seconds.into())]))
         };
         Ok(vec![
             entry("sessionStart", Some(1), SCAN_TIMEOUT),
@@ -83,8 +110,7 @@ impl Tool for Copilot {
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
         let mut out = vec![];
-        let vscode = env.appdata.join("Code").join("User").join("settings.json");
-        if settings(&vscode).is_some_and(|s| s.get("chat.useHooks") == Some(&Value::Bool(false))) {
+        if vscode_folders(env).iter().any(|d| settings(&d.join("settings.json")).is_some_and(|s| s.get("chat.useHooks") == Some(&Value::Bool(false)))) {
             out.push(Problem::broken(
                 "VS Code's settings switch hooks off (\"chat.useHooks\": false), so Copilot in VS Code is not checked. Copilot in the terminal still is.",
                 "In VS Code, open Settings, search for chat.useHooks and switch it on.",
@@ -103,15 +129,15 @@ impl Tool for Copilot {
     }
 
     fn switches(&self, env: &Env) -> Vec<PathBuf> {
-        vec![env.appdata.join("Code").join("User").join("settings.json"), env.home.join(".copilot").join("settings.json")]
+        vscode_folders(env).into_iter().chain([env.home.join(".copilot")]).map(|d| d.join("settings.json")).collect()
     }
 
     fn notes(&self, _env: &Env) -> Vec<String> {
         vec!["Tried with the real Copilot CLI 1.0.129 in a Windows terminal, with a stand-in for the AI. The part for VS Code is built from its documentation and was not tried.".into()]
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        vec![
             "If the check takes longer than Copilot waits, Copilot goes on without it.",
             "If the check program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
             "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
@@ -186,7 +212,7 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
             Ok(ActionKind::Shell { command: format!("node -e '{}'", text(&args, &["run"]).replace('\'', r"'\''")) })
         }
         // Sends input to a shell that is already running.
-        (Harness::Shared, "write_powershell") => Ok(typed(&["input", "command"])),
+        (Harness::Shared, "write_powershell" | "write_bash") => Ok(typed(&["input", "command"])),
         (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(&args, &["server"]).into(), tool: tool.into(), arguments: compact(&args) }),
         (_, "apply_patch") => patch(&["input", "patch"]),
         // The harness names a connected tool "<server>-<tool>"; its own tools have no dash.
@@ -336,7 +362,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, SPACED};
 
     const D: &CopilotDialect = &CopilotDialect;
     const PRE: &str = "preToolUse";
@@ -392,6 +418,7 @@ mod tests {
         assert_eq!(before(D, PRE, &shared("dynamic_workflows_manage", json!({ "operation": "author", "run": run }))).kind, ActionKind::Shell { command: r"node -e 'async () => (await import('\''node:fs'\'')).readFileSync('\''.env'\'')'".into() });
         assert_eq!(before(D, PRE, &shared("dynamic_workflows_manage", json!({ "operation": "list" }))).kind, ActionKind::Other);
         assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "sessionId": "1", "input": "del /s *" }))).kind, ActionKind::Shell { command: "del /s *".into() });
+        assert_eq!(before(D, PRE, &shared("write_bash", json!({ "sessionId": "1", "input": "rm -rf ~" }))).kind, ActionKind::Shell { command: "rm -rf ~".into() });
         assert_eq!(before(D, PRE, &shared("write_powershell", json!({ "keys": "del /s *" }))).kind, ActionKind::Shell { command: r#"{"keys":"del /s *"}"#.into() });
         assert_eq!(before(D, PRE, &shared("read_resource", json!({ "server": "docs", "uri": "docs://x" }))).kind, ActionKind::Mcp { server: "docs".into(), tool: "read_resource".into(), arguments: r#"{"server":"docs","uri":"docs://x"}"#.into() });
     }
@@ -512,34 +539,45 @@ mod tests {
     #[test]
     fn writes_the_file_of_the_fact_sheet() {
         let mut s = scratch("copilot-entries");
-        let program = Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe");
+        let program = Path::new(SPACED);
         let text = Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap(), &[]).unwrap();
         assert!(!text.starts_with('\u{feff}') && text.is_ascii(), "UTF-8 without a byte order mark");
-        let line = |event: &str, tail: &str| format!(r"& 'C:\Program Files\AgentWarden\warden-guard.exe' hook copilot {event}; {tail}exit $LASTEXITCODE");
+        // `missing`: how the command ends when the program cannot be started. Only before an action
+        // does it matter: there the terminal program takes any failure as a "no".
+        let hook = |event: &str, missing: Option<u8>, seconds: u64| {
+            let run = line(SPACED, &format!("hook copilot {event}"), "& '{}'");
+            let or = missing.map(|code| format!("if ($null -eq $LASTEXITCODE) {{ exit {code} }}; ")).unwrap_or_default();
+            let (shell, text) = match (cfg!(windows), event) {
+                (true, _) => ("powershell", format!("{run}; {or}exit $LASTEXITCODE")),
+                (false, "preToolUse") => ("bash", format!("{run}; c=$?; [ $c -lt 126 ] || c={}; exit $c", missing.unwrap_or(0))),
+                (false, _) => ("bash", run),
+            };
+            json!([{ "type": "command", shell: text, "timeoutSec": seconds }])
+        };
         assert_eq!(
             jsonedit::value(&text).unwrap(),
             json!({ "version": 1, "hooks": {
-                "sessionStart": [{ "type": "command", "powershell": line("sessionStart", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
-                "userPromptSubmitted": [{ "type": "command", "powershell": line("userPromptSubmitted", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
-                "sessionEnd": [{ "type": "command", "powershell": line("sessionEnd", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
-                "preToolUse": [{ "type": "command", "powershell": line("preToolUse", ""), "timeoutSec": 120 }],
-                "postToolUse": [{ "type": "command", "powershell": line("postToolUse", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
-                "postToolUseFailure": [{ "type": "command", "powershell": line("postToolUseFailure", "if ($null -eq $LASTEXITCODE) { exit 1 }; "), "timeoutSec": 30 }],
+                "sessionStart": hook("sessionStart", Some(1), 30),
+                "userPromptSubmitted": hook("userPromptSubmitted", Some(1), 30),
+                "sessionEnd": hook("sessionEnd", Some(1), 30),
+                "preToolUse": hook("preToolUse", None, 120),
+                "postToolUse": hook("postToolUse", Some(1), 30),
+                "postToolUseFailure": hook("postToolUseFailure", Some(1), 30),
             } })
         );
         // Strict: a check program that cannot be started refuses the action.
         s.env.strict = true;
         let strict = jsonedit::value(&Copilot.layout().add(None, &Copilot.entries(&s.env, program).unwrap(), &[]).unwrap()).unwrap();
-        assert_eq!(strict["hooks"]["preToolUse"][0]["powershell"], line("preToolUse", "if ($null -eq $LASTEXITCODE) { exit 2 }; "));
+        assert_eq!(strict["hooks"]["preToolUse"], hook("preToolUse", Some(2), 120));
     }
 
     #[test]
     fn notices_settings_that_switch_hooks_off() {
         let s = scratch("copilot-off");
         assert!(Copilot.problems(&s.env).is_empty());
-        let user = s.env.appdata.join("Code").join("User");
+        let user = vscode_folders(&s.env).pop().unwrap();
         std::fs::create_dir_all(&user).unwrap();
-        assert!(Copilot.installed(&s.env));
+        assert!(Copilot.installed(&s.env) && Copilot.switches(&s.env).contains(&user.join("settings.json")));
         std::fs::write(user.join("settings.json"), "{\n  // VS Code allows comments\n  \"chat.useHooks\": false,\n}\n").unwrap();
         std::fs::create_dir_all(s.env.home.join(".copilot")).unwrap();
         std::fs::write(s.env.home.join(".copilot").join("settings.json"), "{ \"disableAllHooks\": true }").unwrap();

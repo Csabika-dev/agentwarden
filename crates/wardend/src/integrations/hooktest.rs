@@ -14,9 +14,10 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 use super::tests::{scratch, Scratch};
-use super::{claude, jsonedit, shell, Env, Tool};
+use super::{antigravity, claude, codex, copilot, cursor, gemini, grok, jsonedit, shell, Env, Tool};
 #[cfg(windows)]
-use super::{antigravity, codex, copilot, cursor, gemini, grok, payload};
+use super::payload;
+use crate::guard::PROGRAM;
 #[cfg(windows)]
 use crate::guard::{Dialect, HookEvent};
 #[cfg(windows)]
@@ -80,7 +81,7 @@ fn standin() -> &'static Path {
         let exe = dir.join(format!("aw-hook-standin-{hash:016x}{suffix}"));
         if !exe.exists() {
             let rustc = Path::new(env!("CARGO")).with_file_name(format!("rustc{suffix}"));
-            assert!(rustc.exists(), "the stand-in for {} needs rustc next to cargo, and {} is not there", shell::PROGRAM, rustc.display());
+            assert!(rustc.exists(), "the stand-in for {} needs rustc next to cargo, and {} is not there", PROGRAM, rustc.display());
             let source = dir.join(format!("aw-hook-standin-{}.rs", std::process::id()));
             let fresh = dir.join(format!("aw-hook-standin-{}{suffix}", std::process::id()));
             std::fs::write(&source, STANDIN).unwrap();
@@ -101,7 +102,7 @@ fn programs(s: &Scratch) -> Vec<PathBuf> {
     FOLDERS
         .iter()
         .map(|folder| {
-            let program = s.dir.join(folder).join(shell::PROGRAM);
+            let program = s.dir.join(folder).join(PROGRAM);
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
             // Linux does not start a file that somebody still has open for writing, and a child
             // of another test may have inherited that from this process. So another one copies.
@@ -269,7 +270,7 @@ fn copilot_starts_the_program_and_keeps_its_exit_code() {
         }
     }
     // The program is gone (AgentWarden removed without removing its hooks).
-    let gone = s.dir.join("not here").join(shell::PROGRAM);
+    let gone = s.dir.join("not here").join(PROGRAM);
     let code_when_gone = |s: &Scratch, event: &str| {
         let entry = written(&copilot::Copilot, &s.env, &gone).unwrap().into_iter().find(|(e, _)| e == event).unwrap().1;
         let ran = run(s, &mut powershell(&vscode, &text(&entry, "powershell")), MESSAGE.as_bytes(), 0);
@@ -393,12 +394,12 @@ fn cursor_gets_no_answer_when_the_check_program_is_gone() {
     let s = scratch("hook-cursor-gone");
     let message = s.dir.join("payload.json");
     std::fs::write(&message, MESSAGE).unwrap();
-    for gone in [s.dir.join("plain").join(shell::PROGRAM), s.dir.join("not here").join(shell::PROGRAM)] {
+    for gone in [s.dir.join("plain").join(PROGRAM), s.dir.join("not here").join(PROGRAM)] {
         let (_, entry) = before(&cursor::Cursor, &s.env, &gone);
         let script = format!("$OutputEncoding = [System.Text.Encoding]::UTF8; Get-Content -LiteralPath '{}' -Raw | & {{ $input | {} }}", message.display(), text(&entry, "command"));
         let ran = run(&s, &mut powershell(&["-NoProfile", "-NonInteractive"], &script), b"", 0);
         assert_eq!((ran.started, ran.code, ran.stdout.as_str()), (false, Some(0), ""), "{}", gone.display());
     }
-    let limit = cursor::Cursor.limits().iter().find(|l| l.contains("check program is missing")).expect("the limits say what happens then");
+    let limit = cursor::Cursor.limits().into_iter().find(|l| l.contains("check program is missing")).expect("the limits say what happens then");
     assert!(limit.contains("refuse every step") && limit.contains("Remove protection") && limit.contains("hooks.json"), "{limit}");
 }

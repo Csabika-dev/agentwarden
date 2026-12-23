@@ -61,10 +61,11 @@ impl Drop for Place {
     }
 }
 
-/// Runs it as a tool does, with the message on its standard input.
+/// Runs it as a tool does, with the message on its standard input. `event` can be followed by
+/// how long the tool waits, as in the tool's settings.
 fn run(program: &Path, event: &str, message: &Value) -> Output {
     let mut c = Command::new(program);
-    c.args(["hook", "claude-code", event]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(["hook", "claude-code"]).args(event.split(' ')).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A test build listens to these in place of the small file.
     for v in ["WARDEN_GUARD_DATA", "WARDEN_GUARD_PORT", "WARDEN_HOME", "WARDEN_GUARD_TIMING"] {
         c.env_remove(v);
@@ -115,14 +116,14 @@ fn it_finds_the_daemon_from_any_folder_and_passes_the_answer_on() {
     let (place, listener) = Place::new("awkward");
     let said = r#"{"systemMessage":"Schöne Grüße"}"#;
     let daemon = answer(listener, vec![json!({ "stdout": said, "stderr": null, "exit": 0 }), json!({ "stdout": null, "stderr": "No: \u{fc}", "exit": 2 })]);
-    let first = run(&place.program, "PreToolUse", &message());
+    let first = run(&place.program, "PreToolUse --limit 150", &message());
     assert_eq!((String::from_utf8_lossy(&first.stdout).as_ref(), first.stderr.len(), first.status.code()), (said, 0, Some(0)));
     let second = run(&place.program, "PostToolUse", &message());
     assert_eq!((second.stdout.len(), String::from_utf8_lossy(&second.stderr).as_ref(), second.status.code()), (0, "No: ü", Some(2)));
 
     let calls = daemon.join().unwrap();
-    for ((head, body), event) in calls.iter().zip(["PreToolUse", "PostToolUse"]) {
-        assert_eq!(*body, json!({ "payload": message(), "tool": "claude-code", "event": event }));
+    for ((head, body), (event, limit)) in calls.iter().zip([("PreToolUse", json!(150)), ("PostToolUse", Value::Null)]) {
+        assert_eq!(*body, json!({ "payload": message(), "tool": "claude-code", "event": event, "limit": limit }));
         let lines: Vec<&str> = head.lines().collect();
         assert_eq!(lines[0], "post /guard/hook http/1.1");
         for line in [format!("host: 127.0.0.1:{}", place.port), format!("authorization: bearer {KEY}"), "x-warden: 1".into()] {

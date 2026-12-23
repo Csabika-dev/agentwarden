@@ -15,6 +15,7 @@
 //! - `hook.rs`: what happens on one hook call.
 //! - `here.rs`: what the hook program must know as well: names, the home folder.
 //! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
+//! - `trial.rs`: whether the system starts the hook program at all, and if not, why.
 //! - `api.rs`: the dashboard's routes.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -35,6 +36,7 @@ mod here;
 mod hook;
 mod lab;
 mod store;
+mod trial;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -47,6 +49,8 @@ pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
 /// Claude Code's time limits, for the settings writer in `integrations`.
 pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 pub use here::PROGRAM;
+pub use trial::NotUsable;
+pub(crate) use trial::cannot_start;
 use here::HOOK_FILE;
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
@@ -55,14 +59,27 @@ pub fn home() -> PathBuf {
     std::env::var_os("WARDEN_HOME").map(PathBuf::from).or_else(here::home_folder).unwrap_or_default()
 }
 
-/// `%APPDATA%` of [`home`].
+/// Where programs keep a person's settings, and what belongs to this computer alone, below the
+/// home folder. (Macs have one place for both.)
+pub const SETTINGS: &str = if cfg!(windows) { r"AppData\Roaming" } else if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
+pub const LOCAL_SETTINGS: &str = if cfg!(windows) { r"AppData\Local" } else if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
+
+/// [`SETTINGS`] of the person [`home`] belongs to (on Windows `%APPDATA%`).
 pub fn appdata() -> PathBuf {
-    if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Roaming") } else { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming")) }
+    settings_folder(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" }, SETTINGS)
 }
 
-/// `%LOCALAPPDATA%` of [`home`].
+/// [`LOCAL_SETTINGS`] of the person [`home`] belongs to (on Windows `%LOCALAPPDATA%`).
 pub fn local_appdata() -> PathBuf {
-    if std::env::var_os("WARDEN_HOME").is_some() { home().join("AppData").join("Local") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local")) }
+    settings_folder(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }, LOCAL_SETTINGS)
+}
+
+/// What the variable says, or the usual place below the home folder. Macs know no such
+/// variable, and a test's home folder has only what is in it.
+fn settings_folder(variable: &str, usual: &str) -> PathBuf {
+    let set = std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute());
+    let counts = !cfg!(target_os = "macos") && std::env::var_os("WARDEN_HOME").is_none();
+    set.filter(|_| counts).unwrap_or_else(|| home().join(usual))
 }
 
 /// The dialect for a tool id: Claude Code's is built in (the reference); the others come
@@ -108,46 +125,47 @@ pub fn own_port() -> u16 {
 /// Why no AI tool can be protected on this system. None: it can (Windows).
 pub const UNSUPPORTED: Option<&str> = if cfg!(windows) { None } else { Some("Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.") };
 
-/// Said when the hook program is not where it belongs.
-const MISSING: &str = if cfg!(windows) { "warden-guard.exe is missing next to wardend.exe" } else { "warden-guard is missing next to wardend" };
-
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
 /// It sits next to wardend and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
 /// Each call writes that file again, so it always names this daemon.
-pub fn hook_program() -> anyhow::Result<PathBuf> {
+pub fn hook_program() -> Result<PathBuf, NotUsable> {
     if let Some(why) = UNSUPPORTED {
-        anyhow::bail!(why);
+        return Err(NotUsable::not_ready(why, ""));
     }
-    let exe = here::own_program()?.with_file_name(PROGRAM);
+    let exe = expected_program()?;
     in_order(&exe)?;
     if let Some(data) = store::started_data() {
-        write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))?;
+        write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))
+            .map_err(|e| NotUsable::not_ready(format!("cannot be set up, because {HOOK_FILE} next to it could not be written ({e:#})"), "Check that AgentWarden may write in its own folder"))?;
     }
     Ok(exe)
 }
 
-/// An error where no AI tool could start the hook program: most tools then go on without the
-/// check, and everything would look fine.
-fn in_order(exe: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(exe.is_file(), MISSING);
-    anyhow::ensure!(can_start(exe), "{PROGRAM} may not be started: the permission to run it is missing, or the disk it is on allows no programs");
-    // It is written into settings files, which are text.
-    anyhow::ensure!(exe.to_str().is_some(), "the folder AgentWarden is in has a name that is not text");
-    Ok(())
+/// The same for a person who just clicked Protect: a program that this system refused to start
+/// is tried again, since they may have allowed it in the meantime. Can take some seconds.
+pub fn hook_program_now() -> Result<PathBuf, NotUsable> {
+    if let Ok(exe) = expected_program() {
+        trial::try_it(&exe, true);
+    }
+    hook_program()
 }
 
-/// Whether a program is there and may be started. On Linux and macOS that takes a permission,
-/// which a copy on a USB stick or in some archives loses.
-pub(crate) fn can_start(program: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let name = std::ffi::CString::new(program.as_os_str().as_bytes());
-        program.is_file() && name.is_ok_and(|n| unsafe { libc::access(n.as_ptr(), libc::X_OK) } == 0)
+fn expected_program() -> Result<PathBuf, NotUsable> {
+    Ok(here::own_program().map_err(|e| NotUsable::not_ready(format!("cannot be looked for ({e})"), "Restart AgentWarden"))?.with_file_name(PROGRAM))
+}
+
+/// An error where no AI tool could start the hook program: most tools then go on without the
+/// check, and everything would look fine.
+fn in_order(exe: &Path) -> Result<(), NotUsable> {
+    if !exe.is_file() {
+        return Err(NotUsable::not_ready(if cfg!(windows) { "is missing next to wardend.exe" } else { "is missing next to wardend" }, "Install AgentWarden again"));
     }
-    #[cfg(not(unix))]
-    program.is_file()
+    // It is written into settings files, which are text.
+    if exe.to_str().is_none() {
+        return Err(NotUsable::not_ready("is in a folder whose name is not text", "Install AgentWarden in another folder"));
+    }
+    cannot_start(exe).map_or(Ok(()), Err)
 }
 
 /// What the hook program needs to find this daemon, and to decide the same way when the
@@ -209,16 +227,28 @@ fn leads_to_a_daemon(text: &str, data: &Path, port: u16) -> bool {
 /// Every two seconds: hooks can still reach this daemon (see [`put_back`]). What was gone is
 /// recorded and shown on the light, and so is what cannot be put back, until it can.
 fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
+    trial::try_it(exe, false);
     match put_back(app, exe, port) {
         Ok(back) => {
-            g.mended("hook_file");
+            NOT_USABLE.iter().for_each(|kind| g.mended(kind));
             if !back.is_empty() && !g.has_problem("put_back") {
                 app.record(Draft::new("guard", "guard.config", "daemon").severity(Severity::Medium).details(json!({ "problem": "hook_file", "repaired": back })));
                 g.warn("put_back");
             }
         }
-        Err(e) if !g.has_problem("hook_file") => g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) })),
-        Err(_) => {}
+        Err(e) => not_usable(app, g, &e),
+    }
+}
+
+/// The problems on the light that are about the hook program.
+const NOT_USABLE: [&str; 2] = ["hook_file", "no_start"];
+
+/// Puts it on the light that the AI tools cannot use the hook program, and records it once.
+fn not_usable(app: &AppRef, g: &store::Guard, e: &anyhow::Error) {
+    let kind = e.downcast_ref::<NotUsable>().map_or("hook_file", |n| n.kind);
+    NOT_USABLE.iter().filter(|k| **k != kind).for_each(|k| g.mended(k));
+    if !g.has_problem(kind) {
+        g.problem(app, kind, json!({ "error": store::clip(&format!("{e:#}"), 300) }));
     }
 }
 
@@ -332,7 +362,7 @@ pub fn start(app: &AppRef, port: u16) {
     // not work at all, that is no problem to repair: the list of AI tools says it.
     if let Err(e) = hook_program().map(|_| ()).or_else(|e| if UNSUPPORTED.is_some() { Ok(()) } else { Err(e) }) {
         eprintln!("Guard mode: the hook program is not ready: {e:#}");
-        g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) }));
+        not_usable(app, &g, &e.into());
     }
     hook::take_in_offline_log(app);
     let app = app.clone();
