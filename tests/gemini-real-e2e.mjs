@@ -344,6 +344,17 @@ function openTerminal(cwd) {
     return false;
   };
   g.close = async () => { if (g.code === null) end(g.pid); await Promise.race([g.done, sleep(3000)]); };
+  /** Types /hooks. What is typed while Gemini CLI is still starting is sometimes lost: then again. */
+  g.hooks = async what => {
+    for (let i = 0; i < 3; i++) {
+      await g.type('/hooks');
+      if (await g.until(what, 6000)) return true;
+      g.key('\x1b');
+      await sleep(800);
+      for (let j = 0; j < 8; j++) { g.key('\x7f'); await sleep(20); } // and what was half typed is taken out
+    }
+    return false;
+  };
   /** The end of what the window shows, for a failed check. */
   g.tail = () => screen.text().split('\n').filter(l => l.trim()).slice(-12).join(' | ');
   open = g;
@@ -474,8 +485,7 @@ async function terminal() {
   g.key('\r'); // the first answer: "Trust folder"
   check(await g.until(/Type your message/, 20000), 'after "Trust folder" it starts again', g.tail());
   await sleep(3000); // it takes commands only a moment after it shows the prompt
-  await g.type('/hooks');
-  check(await g.until(/agentwarden-pre[^\n]*enabled[\s\S]*agentwarden-post[^\n]*enabled/), '/hooks lists both checks as enabled', g.tail());
+  check(await g.hooks(/agentwarden-pre[^\n]*enabled[\s\S]*agentwarden-post[^\n]*enabled/), '/hooks lists both checks as enabled', g.tail());
   g.key('\x1b');
   await sleep(800);
   await g.type('please make a file');
@@ -510,8 +520,7 @@ async function dontTrust() {
   if (/Do you trust the files/.test(g.text())) g.key('\r');
   check(await g.until(/Type your message/, 20000), 'after "Don\'t trust" Gemini CLI works on', g.tail());
   await sleep(3000);
-  await g.type('/hooks');
-  check(await g.until(/No hooks configured/), 'without any of the checks: AgentWarden sees nothing of what it does there', g.tail());
+  check(await g.hooks(/No hooks configured/), 'without any of the checks: AgentWarden sees nothing of what it does there', g.tail());
   g.key('\x1b');
   await sleep(500);
   await g.type('/quit');
