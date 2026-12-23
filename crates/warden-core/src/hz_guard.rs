@@ -73,6 +73,7 @@ fn check(e: &Event) -> String {
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
         ("block", "copy_failed") => format!("{who} wanted to {doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If {who} tries again, the question says what cannot be undone."),
         ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
+        ("block", "format") => format!("{who} wanted to {doing}. AgentWarden could not check that step in the form {who} sent it (for example several web addresses at once), so it was not allowed."),
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and your rules block that."),
         ("ask", "test") => format!("{who} wanted to {doing}. {because}, so AgentWarden would have asked you first."),
         ("ask", _) => format!("{who} wanted to {doing}. {because}, so AgentWarden had {who} ask you first."),
@@ -89,6 +90,8 @@ pub fn sentence(e: &Event) -> Option<String> {
     if is_guard_approval(e) {
         let title = clip(&ds(e, "title").or_else(|| e.resource.clone()).unwrap_or_default(), 200);
         return Some(match e.action.as_str() {
+            // A question of one of AgentWarden's parts is a sentence of its own ("This would delete …").
+            "approval.requested" if title.starts_with(char::is_uppercase) => format!("An AI tool waits for you to allow or block a step: {title}."),
             "approval.requested" => format!("An AI tool wants to {title}. Waiting for you to allow or block it."),
             _ if e.source == "user" && flag(e, "allow") => "You allowed what the AI tool asked for.".to_string(),
             _ if e.source == "user" => "You blocked what the AI tool asked for.".to_string(),
@@ -157,7 +160,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 _ => format!("AgentWarden did not check {} of AI tools: for {off} it was not running, for {late} it did not answer in time.", plural(off + late, "action")),
             };
             if off + late > 0 {
-                s.push_str(if off + late == 1 { " It went ahead, as your settings say for that case." } else { " They went ahead, as your settings say for that case." });
+                s.push_str(if off + late == 1 { " It went ahead without a check." } else { " They went ahead without a check." });
             }
             let asked = du(e, "asked").unwrap_or(0);
             if asked > 0 {
@@ -312,6 +315,7 @@ mod tests {
         assert!(review.contains("the second opinion (the local AI) advised against it") && !review.contains("your rules"), "{review}");
         assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().contains("took longer than Claude Code could wait"));
         assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
+        assert!(sentence(&check_ev("block", "format", f.clone())).unwrap().contains("could not check that step in the form Claude Code sent it"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
         let paused = check_ev("allow", "paused", f.clone());
         assert!(sentence(&paused).unwrap().contains("Guard mode is paused"));
@@ -387,9 +391,9 @@ mod tests {
         assert!(gone(3).contains("3 earlier sessions") && gone(3).contains("What is left of them"));
         assert_eq!(sentence(&ev("guard.backup", "daemon", json!({ "skipped": "unreadable", "sessions": 2 }))).unwrap(), "AgentWarden removed what was left of 2 earlier sessions it could not read. It had kept them for 30 days.");
         let missed = |off: u64, late: u64, more: u64| sentence(&ev("guard.missed", "daemon", json!({ "count": off + late, "off": off, "no_answer": late, "more_blocked": more }))).unwrap();
-        assert_eq!(missed(2, 1, 0), "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
-        assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead, as your settings say for that case.");
-        assert_eq!(missed(0, 4, 0), "AgentWarden did not answer in time and did not check 4 actions of AI tools. They went ahead, as your settings say for that case.");
+        assert_eq!(missed(2, 1, 0), "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead without a check.");
+        assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead without a check.");
+        assert_eq!(missed(0, 4, 0), "AgentWarden did not answer in time and did not check 4 actions of AI tools. They went ahead without a check.");
         assert_eq!(missed(0, 0, 30), "While AgentWarden was not running it blocked 30 more actions that are not listed one by one.");
         // Asked about in the tool instead: that did not go ahead unseen.
         assert_eq!(sentence(&ev("guard.missed", "daemon", json!({ "count": 0, "asked": 1 }))).unwrap(), "AgentWarden did not answer in time for 1 risky action, so the AI tool asked you instead.");

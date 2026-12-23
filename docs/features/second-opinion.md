@@ -222,7 +222,7 @@ the review never waits long:
 
 - `GET /api/review`: the choice, the three choices in plain words, whether the local AI is ready, the numbers
   since the start, and the trouble note (with Ollama's own sentence when Ollama is the reason).
-- `PUT /api/review/config {"mode": ...}`: only for the signed-in person. The analyst's and the hook
+- `PUT /api/review/config {"mode": ...}`: only for the signed-in person. The alert watcher's and the hook
   program's tokens get 403.
 
 ## What is enforced
