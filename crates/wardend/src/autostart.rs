@@ -66,12 +66,13 @@ impl Launch {
 
 /// The folders of a PATH that may stand in a file that is read at every login from now on.
 fn lasting_path(path: &OsStr) -> Option<String> {
-    let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
+    // (Not one that starts at the folder in which setup happens to run.)
+    let folders: Vec<PathBuf> = std::env::split_paths(path).filter(|d| d.is_absolute()).collect();
     // Also the folder behind a link: the one of the version manager fnm ends with its terminal.
     let real = folders.iter().filter_map(|d| std::fs::canonicalize(d).ok());
     let mut keep: Vec<&str> = vec![];
     let all: Vec<PathBuf> = folders.iter().cloned().chain(real).collect();
-    for d in all.iter().filter(|d| d.is_absolute() && !anyone_may_write(d)) {
+    for d in all.iter().filter(|d| !anyone_may_write(d)) {
         if let Some(s) = d.to_str().filter(|s| !s.contains(char::is_control) && !keep.contains(s)) {
             keep.push(s);
         }
