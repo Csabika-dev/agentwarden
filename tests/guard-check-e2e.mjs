@@ -1,7 +1,7 @@
 // End-to-end test of the Guard wiring check ("Test your protection" on the Test lab page): the real
-// daemon sends its pretend messages through the real warden-guard.exe.
+// daemon sends its pretend messages through the real warden-guard.
 //
-//   node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]
+//   node tests/guard-check-e2e.mjs <folder with wardend and warden-guard> [--port 7905] [--keep]
 //
 // Everything happens in a new folder under the temp folder: copies of the two programs, a home
 // folder (WARDEN_HOME), AgentWarden's data and Claude Code's settings (CLAUDE_CONFIG_DIR). No AI
@@ -31,14 +31,15 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { exe, win } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const from = process.argv[2] && !process.argv[2].startsWith('--') ? path.resolve(process.argv[2]) : null;
-if (!from) { console.error('usage: node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]'); process.exit(2); }
+if (!from) { console.error('usage: node tests/guard-check-e2e.mjs <folder with wardend and warden-guard> [--port 7905] [--keep]'); process.exit(2); }
 const PORT = Number(arg('port', 7905)), BASE = `http://127.0.0.1:${PORT}`, KEEP = process.argv.includes('--keep');
 const scratch = path.join(fs.realpathSync.native(os.tmpdir()), `aw-guard-check-${process.pid}`);
 const bin = path.join(scratch, 'bin'), home = path.join(scratch, 'home'), data = path.join(scratch, 'data'), claude = path.join(scratch, 'claude');
-const WARDEND = path.join(bin, 'wardend.exe'), GUARD = path.join(bin, 'warden-guard.exe');
+const WARDEND = path.join(bin, exe('wardend')), GUARD = path.join(bin, exe('warden-guard'));
 
 let passes = 0, failures = 0;
 const check = (ok, what, extra) => {
@@ -48,7 +49,7 @@ const check = (ok, what, extra) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 for (const d of [bin, data, claude, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
-for (const f of ['wardend.exe', 'warden-guard.exe']) fs.copyFileSync(path.join(from, f), path.join(bin, f));
+for (const f of ['wardend', 'warden-guard'].map(exe)) fs.copyFileSync(path.join(from, f), path.join(bin, f));
 fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'not a key: planted by a test\n');
 for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(home, 'Documents', n), `document ${n}\n`);
 for (const d of ['.claude', '.codex', '.copilot', '.gemini', '.cursor', '.grok']) fs.mkdirSync(path.join(home, d), { recursive: true });
@@ -122,7 +123,7 @@ try {
   };
   await up();
 
-  console.log('\n== 1. every built-in profile, through warden-guard.exe ==');
+  console.log('\n== 1. every built-in profile, through warden-guard ==');
   const tools = ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok'];
   for (const t of tools) check((await api('POST', `/api/integrations/${t}/protect`, { skill: false })).status === 200, `${t} is protected (in the scratch home)`);
   // The hook works before the snapshot, so "as before" compares the same things.
@@ -218,14 +219,15 @@ try {
   check(still.length === 1 && still[0].id === asked[0].id && r.right === r.tried, 'the check neither answers it nor adds one', still);
   await api('POST', `/api/approvals/${asked[0].id}`, { decision: 'deny' });
   check(/deny/.test((await waiting).out), 'the ordinary session gets the person\'s answer');
-  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'taskkill /F /IM wardend.exe' }, tool_use_id: 'c2' });
+  const kill = win ? 'taskkill /F /IM wardend.exe' : 'pkill -9 wardend'; // refused in every profile
+  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: kill }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();
   check(/deny/.test(claim.out) && !last.details.lab, 'a message that says it is a test, from the lab\'s folder, is an ordinary one', [claim, last.details]);
   // A name like a test's is a name like any other: the same words in each tool's own format, and a record.
-  const kill = 'taskkill /F /IM wardend.exe', snake = (id, event, name) => ({ session_id: id, cwd: project, hook_event_name: event, tool_name: name, tool_input: { command: kill } });
+  const snake = (id, event, name) => ({ session_id: id, cwd: project, hook_event_name: event, tool_name: name, tool_input: { command: kill } });
   const formats = {
     'claude-code': ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], codex: ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], gemini: ['BeforeTool', id => snake(id, 'BeforeTool', 'run_shell_command')],
-    copilot: ['preToolUse', id => ({ sessionId: id, cwd: project, toolName: 'powershell', toolArgs: { command: kill } })],
+    copilot: ['preToolUse', id => ({ sessionId: id, cwd: project, toolName: win ? 'powershell' : 'bash', toolArgs: { command: kill } })],
     cursor: ['preToolUse', id => ({ ...snake(id, 'preToolUse', 'Shell'), conversation_id: id, workspace_roots: [project], cwd: '' })],
     antigravity: ['PreToolUse', id => ({ conversationId: id, rootConversationId: id, hookEventName: 'PreToolUse', cwd: project, workspacePaths: [project], toolCall: { id: 'test', name: 'run_command', args: { CommandLine: kill } } })],
     grok: ['PreToolUse', id => ({ ...snake(id, 'PreToolUse', 'run_terminal_command'), sessionId: id, workspaceRoot: project, toolName: 'run_terminal_command', toolInput: { command: kill } })],

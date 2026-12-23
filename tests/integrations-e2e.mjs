@@ -3,13 +3,14 @@
 //   node tests/integrations-e2e.mjs <data dir> <port> <home dir>
 //
 // The daemon must have been started with WARDEN_HOME=<home dir> (a temporary folder) and
-// with a warden-guard.exe next to wardend.exe (any program will do: it is never started
-// here). The script makes up tool folders inside <home dir>, protects and unprotects
+// with a warden-guard next to wardend (on Windows any program will do: it is never started
+// here; elsewhere AgentWarden tries once whether it starts). The script makes up tool folders inside <home dir>, protects and unprotects
 // them through the API and looks at the files and the events. Before it changes
 // anything it checks that the daemon really works in <home dir>, so it can never touch
 // the real settings of the AI tools on this PC.
 import fs from 'node:fs';
 import path from 'node:path';
+import { exe, win } from './system.mjs';
 
 const [data, port, home] = process.argv.slice(2);
 if (!data || !port || !home) {
@@ -82,7 +83,7 @@ console.log('Preview shows the change and hides secrets');
   const shown = JSON.stringify(r.json);
   check(!shown.includes('sk-ant-api03') && !shown.includes('hunter2secret'), 'neither the key nor the password in the address is shown');
   check(shown.includes('postgres://admin:[hidden]@db.example.com'), 'the address keeps its host');
-  check(r.json.files[0].after.includes('warden-guard.exe') && r.json.files[0].after.includes('// my settings'), 'the new entries are shown inside the person\'s file');
+  check(r.json.files[0].after.includes(exe('warden-guard')) && r.json.files[0].after.includes('// my settings'), 'the new entries are shown inside the person\'s file');
   check(read(files.claude) === CLAUDE && !exists(under('.claude', 'skills')), 'looking changed nothing');
   const denied = await call('POST', '/api/integrations/claude-code/preview', {}, { token: analyzerToken });
   check(denied.status === 403, 'another token than the dashboard user\'s is refused', denied.status);
@@ -115,14 +116,15 @@ console.log('A changed entry is not shown as protected');
   let t = await tool('gemini');
   check(t.status === 'needs_attention' && t.level === 'none', 'another matcher: needs attention, nothing in effect', [t.status, t.level]);
   check(t.checks.some(c => c.includes('is not as AgentWarden wrote it')) && /Click Protect/.test(t.next_step), 'the row says what happened and what to do', t.checks);
-  fs.writeFileSync(files.gemini, good.replace(' BeforeTool"', ' BeforeTool | Out-Null"'));
+  fs.writeFileSync(files.gemini, good.replace(' BeforeTool"', win ? ' BeforeTool | Out-Null"' : ' BeforeTool | cat"'));
+  check(read(files.gemini) !== good, '(the command was changed)');
   t = await tool('gemini');
   check(t.status === 'needs_attention', 'a word added after the command: needs attention', t.status);
   const broken = events('integration.broken').filter(e => e.details.tool_id === 'gemini');
   check(broken.length >= 1 && /not as AgentWarden wrote it/.test(broken[0].details.problem), 'recorded as integration.broken', broken.length);
   const r = await protect('gemini');
   const back = read(files.gemini);
-  check(r.json.status === 'protected' && back.includes('"matcher": "*"') && !back.includes('Out-Null') && !back.includes('activate_skill'), 'Protect puts it back', r.text);
+  check(r.json.status === 'protected' && back.includes('"matcher": "*"') && !/ \| (Out-Null|cat)"/.test(back) && !back.includes('activate_skill'), 'Protect puts it back', r.text);
 }
 
 console.log('A check that vanished is reported, not shown as off');
@@ -228,7 +230,7 @@ console.log('Protect all, files that can switch a check off, and remove all');
   check(['claude-code', 'copilot', 'gemini', 'cursor', 'grok'].every(id => by(id).status === 'protected') && by('codex').status === 'needs_attention', 'five protected, Codex waits for approval', now.map(t => `${t.id}=${t.status}`));
   check(by('antigravity').status === 'not_installed' && by('chatgpt').status === 'not_supported', 'the others are untouched');
   check(now.every(t => !/cannot be bypassed|fully protected/i.test(JSON.stringify(t))), 'no promise that the protection cannot be got around');
-  check(by('cursor').limits.some(l => l.includes('refuse every step')) && by('cursor').limits.some(l => l.includes('garbled')), 'Cursor\'s limits name the missing program and the garbled letters');
+  check(by('cursor').limits.some(l => l.includes('refuse every step')) && by('cursor').limits.some(l => l.includes('garbled')) === win, 'Cursor\'s limits name the missing program and, on Windows, the garbled letters');
   for (const id of ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok']) {
     const gone = await unprotect(id);
     check(gone.status === 200 && ['off', 'not_installed'].includes(gone.json.status), `${id}: protection removed`, gone.text);
