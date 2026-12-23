@@ -1784,6 +1784,7 @@ function showOpenTab() {
   const box = list.getBoundingClientRect(), r = b.getBoundingClientRect();
   if (r.left < box.left) list.scrollLeft -= box.left - r.left; else if (r.right > box.right) list.scrollLeft += r.right - box.right;
 }
+window.addEventListener('resize', showOpenTab);
 function tabKeys(ev) {
   const tabs = shownTabs(), i = tabs.findIndex(t => t[0] === S.tab);
   let j = null;
