@@ -319,6 +319,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   and so are loops, pipes into `xargs` and functions of that line. Where it can tell that something is
   hidden (encoded commands, piped downloads, a command too long to read to the
   end) it says so; a script file is judged by its name, not its content.
+- The rules read the first 100,000 characters of a command, and follow one command that starts
+  another eight layers deep. A longer or deeper one is a question, not a yes. The slowest of 457
+  commands made to be slow (200 KB and 2 MB) kept the rules busy for 2.6 seconds, on a busy PC.
 - **A project's `.env`** may be loaded into the project's own program without a
   question in *casual* and *developer* ([credentials.md](credentials.md)). What
   that program prints afterwards is not known beforehand.

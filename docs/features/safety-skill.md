@@ -60,6 +60,6 @@ kept like for every other file.
 - An AI can ignore a skill. Nothing enforces it.
 - A tool decides by itself whether to load a skill for a task. AgentWarden cannot see whether it did.
 - Whether every listed tool really reads `%USERPROFILE%\.agents\skills` was taken from the tools'
-  documentation, not tried with the real programs.
+  documentation. Of these only Gemini CLI (0.74.1) was tried: it lists the skill.
 - The skill was not measured: there was no test run comparing an AI's behaviour with and without it.
 - The text is in English only.
