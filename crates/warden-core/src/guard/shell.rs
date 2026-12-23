@@ -31,7 +31,8 @@ impl Sh {
     /// otherwise PowerShell is recognised by its Verb-Noun commands and `$env:`.
     pub fn guess(tool: &str, command: &str) -> Sh {
         let t = tool.to_ascii_lowercase();
-        if t.contains("powershell") || t.contains("pwsh") {
+        // Gemini CLI's tool does not say it, but on Windows it always starts PowerShell.
+        if t.contains("powershell") || t.contains("pwsh") || t == "run_shell_command" {
             return Sh::Ps;
         }
         if t.contains("bash") {
@@ -1052,6 +1053,10 @@ const MAX_COMMAND: usize = 100_000;
 
 /// Commands that show or search a file without changing it.
 const READERS: &[&str] = &["cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr", "select-string", "sls", "wc", "diff", "fc", "sort", "uniq", "code", "notepad", "bat"];
+
+/// What `sc.exe` changes a service with. In Windows PowerShell `sc` alone writes a file, in
+/// PowerShell 7 it is this program again: with one of these words it is taken for the program.
+const SC_CHANGES: &[&str] = &["create", "config", "delete", "stop", "start", "failure", "sdset"];
 
 const INTERPRETERS: &[&str] = &["python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php"];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "fish"];
@@ -2249,7 +2254,7 @@ impl Look<'_> {
             self.hit(Category::Secrets, High, "print a saved login", &whole);
         }
         if p == "certutil" {
-            self.system(p, &l_args, &whole, sh);
+            self.system(p, &l_args, &whole);
         }
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
         let first_word = file_name(&words.first().map(|f| f.to_lowercase().replace('\\', "/")).unwrap_or_default()).to_string();
@@ -2609,7 +2614,7 @@ impl Look<'_> {
                 flow.saves = targets.iter().map(|t| t.to_string()).collect();
                 used = targets;
             }
-            "sc" if sh == Sh::Ps && !words.first().is_some_and(|f| f.to_ascii_lowercase().ends_with(".exe")) => {
+            "sc" if sh == Sh::Ps && !SC_CHANGES.contains(&sub(&l_args).as_str()) && !words.first().is_some_and(|f| f.to_ascii_lowercase().ends_with(".exe")) => {
                 for t in &ops {
                     self.write_path(t);
                 }
@@ -2691,7 +2696,7 @@ impl Look<'_> {
             }
             _ => {
                 if !self.installer(p, &l_args, &whole, quiet) {
-                    self.system(p, &l_args, &whole, sh);
+                    self.system(p, &l_args, &whole);
                 }
             }
         }
@@ -3081,7 +3086,7 @@ impl Look<'_> {
     }
 
     /// Commands that change Windows (or a Unix system) itself.
-    fn system(&mut self, p: &str, l: &[String], whole: &str, sh: Sh) {
+    fn system(&mut self, p: &str, l: &[String], whole: &str) {
         let s = sub(l);
         let text = l.join(" ");
         let antivirus = ["windefend", "sense", "wscsvc", "mpssvc", "securityhealthservice", "msmpeng", "mpdefendercoreservice"].iter().any(|n| text.contains(n));
@@ -3109,8 +3114,7 @@ impl Look<'_> {
             "register-scheduledtask" | "new-scheduledtask" | "set-scheduledtask" | "unregister-scheduledtask" | "disable-scheduledtask" => m(self, "change the tasks Windows runs by itself"),
             "crontab" if !has(l, &["-l"]) => m(self, "change the tasks this computer runs by itself"),
             "systemctl" | "launchctl" | "service" | "update-rc.d" if l.iter().any(|a| matches!(a.as_str(), "enable" | "disable" | "start" | "stop" | "restart" | "mask" | "load" | "unload" | "bootstrap")) => m(self, "change a system service"),
-            // In PowerShell `sc` writes a file; `sc.exe` is the program that changes services.
-            "sc" if (sh != Sh::Ps || whole.to_ascii_lowercase().contains("sc.exe")) && matches!(s.as_str(), "create" | "config" | "delete" | "stop" | "start" | "failure" | "sdset") => service(self),
+            "sc" if SC_CHANGES.contains(&s.as_str()) => service(self),
             "new-service" | "set-service" | "stop-service" | "start-service" | "remove-service" | "restart-service" | "suspend-service" => service(self),
             "net" | "net1" => match s.as_str() {
                 "user" | "localgroup" | "group" if l.len() > 2 || has(l, &["/add", "/delete"]) => m(self, "change user accounts"),
