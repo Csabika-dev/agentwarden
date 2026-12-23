@@ -21,8 +21,8 @@ mod cursor;
 mod gemini;
 mod grok;
 mod hookfile;
-// Starts the Windows shells each tool uses (PowerShell, cmd.exe).
-#[cfg(all(test, windows))]
+// Starts the shells the tools use, on each system.
+#[cfg(test)]
 mod hooktest;
 mod jsonedit;
 mod payload;
@@ -703,7 +703,14 @@ fn write(path: &Path, text: &str) -> Result<()> {
     }
     // Where the file is a link (into a dotfiles folder, say), the file it leads to is
     // written. Replacing the link would cut the person's own file off from the tool.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = match std::fs::canonicalize(path) {
+        Ok(file) => file,
+        Err(_) => {
+            let link = std::fs::read_link(path);
+            ensure!(link.is_err(), "it is a link to {}, and nothing is there now", link.unwrap_or_default().display());
+            path.to_path_buf()
+        }
+    };
     crate::state::write_atomic_as_it_was(&target, text.as_bytes())
 }
 
