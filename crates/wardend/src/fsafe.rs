@@ -253,6 +253,47 @@ pub fn entry(path: &Path) -> Option<Kind> {
     std::fs::symlink_metadata(path).ok().map(|md| kind_of(&md))
 }
 
+/// When anything about a file last changed: what it holds, its name or its dates. A program can give
+/// a file any date it likes, and an archive that is unpacked brings old ones with it; this one the
+/// system keeps for itself. None: not there, or not known. The folder must come from [`plain_dir`].
+pub fn touched(path: &Path) -> Option<std::time::SystemTime> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    let changed = changed(path, &md)?;
+    Some(md.modified().ok()?.max(changed).max(md.created().unwrap_or(changed)))
+}
+
+#[cfg(unix)]
+fn changed(_path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(u64::try_from(md.ctime()).ok()?, u32::try_from(md.ctime_nsec()).ok()?))
+}
+
+#[cfg(windows)]
+fn changed(path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+    // Only its dates are asked for: no other program is kept from the file, and nothing is read.
+    let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
+    // SAFETY: an all-zero FILE_BASIC_INFO is valid; it is written by the call.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open while `f` lives, and the size given is that of `info`.
+    let ok = unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), FileBasicInfo, (&raw mut info).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32) };
+    if ok == 0 {
+        return None;
+    }
+    // Hundreds of nanoseconds since 1601. A disk that keeps no such date (FAT) says 0.
+    match u64::try_from(info.ChangeTime).ok()? {
+        0 => md.modified().ok(),
+        t => std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(t.checked_sub(116_444_736_000_000_000)?.checked_mul(100)?)),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn changed(_path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    md.modified().ok()
+}
+
 /// The same path with its last part named as it is on disk: Windows also finds a file by the
 /// short name it keeps for old programs (`RUNNER~1`), and in any letter case. A link keeps
 /// its own name; nothing is opened (the folder's listing is asked). Unchanged when it is not

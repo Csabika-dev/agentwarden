@@ -62,6 +62,10 @@ pub struct FileRec {
     /// Size and time of change before the session touched it.
     pub size: u64,
     pub mtime: u64,
+    /// Something had changed it since the session began when it was copied: a program the session
+    /// ran. The copy is then not what the file held before the session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
     /// A copy was taken.
     pub copy: bool,
     /// Why there is no copy.
@@ -558,6 +562,8 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             rec.existed = true;
             rec.size = md.len();
             rec.mtime = mtime(&md);
+            let started = g.session(key, |s| chrono::DateTime::parse_from_rfc3339(&s.started).ok()).flatten().map(std::time::SystemTime::from);
+            rec.late = !matches!((crate::fsafe::touched(p), started), (Some(t), Some(s)) if t < s);
             // Also a secret that a link somewhere in the path leads to.
             if core::is_secret_path(p, action.cwd.as_deref(), cfg, ctx) || core::is_secret_path(&real_path(p), action.cwd.as_deref(), cfg, ctx) {
                 skipped = Some("secret");

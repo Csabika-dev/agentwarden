@@ -1,0 +1,326 @@
+//! Which installs are usual work on a project, so that the plan of a task does not ask about them.
+//!
+//! Every work on a project needs its own tools again (`npx vitest`), the versions its list and
+//! lock file name (`npm install`), and now and then a package that every second project has
+//! (`npm install zod`). What such a command would do is read word by word in
+//! `warden_core::taskplan::installs`. Here the rest is looked up on disk: that it works in the
+//! project, and that nothing this session changed decides what comes in. A list the session did
+//! change is compared with what stood there before: a package that everybody knows is fine there too.
+//!
+//! Not in Strict, and not in a session that read hidden instructions. Anything unclear is not usual.
+//!
+//! What is not usual is one question, and a yes covers what that question named
+//! (`warden_core::taskplan::asked`).
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+use warden_core::event::Severity;
+use warden_core::guard::{Action, ActionKind, Category, Finding};
+use warden_core::packages::{known, Named, Registry};
+use warden_core::taskplan::asked::{asked, Asked, Judged};
+use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
+
+use crate::advise::SessionView;
+use crate::guard::{norm_of, real_path, Changed};
+use crate::state::AppRef;
+
+/// A list of packages longer than this is not read, and no longer lock file is remembered.
+const MAX_LIST: u64 = 256 * 1024;
+const MAX_LOCK: u64 = 20 * 1024 * 1024;
+/// Folders inside a project that hold what others wrote, each with a list of its own.
+const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_party", "site-packages"];
+
+/// What of an action's installs is not usual work and was not said yes to. None: no question.
+pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding], writes: bool) -> Option<Asked<'a>> {
+    let installs: Vec<&Finding> = findings.iter().filter(|f| f.category == Category::Install).collect();
+    if installs.is_empty() {
+        return None;
+    }
+    let said: HashSet<String> = crate::guard::yes_keys(app, &s.key, super::SOURCE).iter().flat_map(|k| super::parts(k)).map(str::to_string).collect();
+    let look = Look::new(app, s, a);
+    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map_or(Judged::Other, |l| l.judge(f, writes)))).collect();
+    asked(judged, &said, |list| this_command(s, a, look.as_ref(), list))
+}
+
+/// This very command in this folder. `list`: it may bring in what a list or a lock file names, so
+/// what the session made of them is a part of it.
+fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) -> String {
+    let command = match &a.kind {
+        ActionKind::Shell { command } => command.clone(),
+        _ => format!("{} {}", a.tool, warden_core::guard::target_of(a)),
+    };
+    let cwd = a.cwd.clone().or_else(|| s.project.clone()).unwrap_or_default();
+    let mut all = vec![command.clone(), norm_of(&cwd)];
+    if list && crate::fsafe::plain_dir(&cwd.to_string_lossy()).is_some() {
+        for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| installs::deciding().into_iter().map(|f| d.join(f))) {
+            match crate::fsafe::entry(&p) {
+                Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.same(&p)) => all.push(format!("{} {size} {mtime}", norm_of(&p))),
+                _ => {}
+            }
+        }
+    }
+    format!("cmd:{}", &warden_core::chain::fingerprint(&all.iter().map(String::as_str).collect::<Vec<_>>())[..16])
+}
+
+/// What is looked up once for all installs of one action.
+struct Look {
+    home: PathBuf,
+    /// Whether the settings in the home folder are as they were before the session.
+    at_home: OnceCell<bool>,
+    /// The project's folder, as [`norm_of`].
+    top: String,
+    at: Places,
+    /// The folders the line works in, links looked through: one inside the project can lead out of it.
+    dirs: Vec<PathBuf>,
+    started: SystemTime,
+    changed: Changed,
+    /// What earlier installs of this session left behind (see [`remember`]).
+    left: HashMap<String, Left>,
+    /// The line itself changes a file that decides what comes in.
+    decides: bool,
+}
+
+impl Look {
+    /// None: nothing about this line is certain enough to let an install pass.
+    fn new(app: &AppRef, s: &SessionView, a: &Action) -> Option<Look> {
+        let ActionKind::Shell { command } = &a.kind else { return None };
+        if s.tainted || super::strict(app) {
+            return None;
+        }
+        let cwd = a.cwd.as_deref().or(s.project.as_deref())?;
+        // Nothing on a network drive is looked at, as everywhere else.
+        crate::fsafe::plain_dir(&cwd.to_string_lossy())?;
+        let at = installs::places(&a.tool, command, cwd)?;
+        // The home folder or a drive is no project.
+        let (home, top) = crate::guard::project_folder(app, &s.key, cwd)?;
+        let (started, changed) = crate::guard::changed_since(app, &s.key)?;
+        let cfg = crate::guard::settings(app).unwrap_or_default();
+        let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
+        let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
+        let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
+        let look = Look { home, at_home: OnceCell::new(), top: norm_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides };
+        let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&norm_of(&real_path(p)));
+        (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
+    }
+
+    /// `writes`: the task changes files. One that only asks something may run what only looks, a test
+    /// or a check, and brings in nothing.
+    fn judge(&self, f: &Finding, writes: bool) -> Judged {
+        let steps: Vec<&Step> = self.at.steps.iter().filter(|s| s.target == f.target).collect();
+        if f.severity != Severity::Low {
+            return Judged::Other;
+        }
+        if steps.is_empty() {
+            // In a loop the rules name the command with the values of its variable. A tool of the
+            // project's own is fine there too: it comes from nowhere.
+            let what = installs::read(&f.target);
+            return match &what {
+                Install::Tool(t) if self.has_tool(t) && (writes || what.only_looks(&f.target)) => Judged::Usual,
+                _ => Judged::Other,
+            };
+        }
+        let mut unknown: Vec<Named> = vec![];
+        for s in steps {
+            let comes = match &s.what {
+                Install::Tool(t) if self.has_tool(t) && (writes || s.looks) => Some(vec![]),
+                Install::Tool(t) | Install::Package(t) if writes => self.downloads(s, t),
+                Install::Fetch(x) if writes => self.fetches(s, x),
+                _ => None,
+            };
+            let Some(names) = comes else { return Judged::Other };
+            // Only the usual tools are quiet to run: a known package can open this PC to the internet.
+            if matches!(&s.what, Install::Package(_)) && names.iter().any(|n| known(n.registry, &n.name)) {
+                return Judged::Other;
+            }
+            unknown.extend(names.into_iter().filter(|n| !known(n.registry, &n.name)));
+        }
+        if unknown.is_empty() { Judged::Usual } else { Judged::Unknown(unknown) }
+    }
+
+    fn inside(&self, d: &Path) -> bool {
+        let d = norm_of(d);
+        d == self.top || d.starts_with(&format!("{}/", self.top.trim_end_matches('/')))
+    }
+
+    /// The folder itself and those above it, up to the project's.
+    fn up<'a>(&'a self, d: &'a Path) -> impl Iterator<Item = &'a Path> + 'a {
+        d.ancestors().take_while(|x| self.inside(x))
+    }
+
+    /// Whether what lies in a folder is the project's own, not a package's or another repository's.
+    fn own(&self, d: &Path) -> bool {
+        self.inside(d) && self.up(d).filter(|x| norm_of(x) != self.top).all(|x| !x.file_name().is_some_and(|n| FOREIGN.contains(&n.to_string_lossy().to_lowercase().as_str())) && !there(&x.join(".git")))
+    }
+
+    /// Whether the project has this tool in its `node_modules`.
+    fn has_tool(&self, t: &str) -> bool {
+        self.dirs.iter().any(|d| {
+            self.up(d).take(12).any(|d| {
+                let m = d.join("node_modules");
+                there(&m.join(".bin").join(t)) || there(&m.join(".bin").join(format!("{t}.cmd"))) || there(&m.join(t).join("package.json"))
+            })
+        })
+    }
+
+    /// Whether a file is there as it was before the session.
+    fn as_before(&self, p: &Path) -> bool {
+        !self.changed.contains_key(&norm_of(p)) && matches!(crate::fsafe::entry(p), Some(crate::fsafe::Kind::File { .. })) && crate::fsafe::touched(p).is_some_and(|t| t < self.started)
+    }
+
+    /// Whether a lock file or a setting says what it said before the session, or what an install
+    /// that was allowed left there. A setting that is gone says something else than before.
+    fn same(&self, p: &Path) -> bool {
+        if there(p) {
+            return self.as_before(p) || self.left.get(&norm_of(p)).is_some_and(|l| print_of(p, MAX_LOCK).as_ref() == Some(&l.print));
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        !installs::decides(&name, true) || !self.changed.contains_key(&norm_of(p))
+    }
+
+    /// Whether nothing this session changed says where packages come from.
+    fn usual_places(&self, d: &Path, beside: &[&str]) -> bool {
+        !self.decides && self.up(d).all(|x| beside.iter().all(|f| self.same(&x.join(f)))) && *self.at_home.get_or_init(|| installs::HOME_FILES.iter().all(|f| self.same(&self.home.join(f))))
+    }
+
+    /// A tool that is not there yet comes from the registry.
+    fn downloads(&self, s: &Step, name: &str) -> Option<Vec<Named>> {
+        (s.first && self.usual_places(&real_path(&s.dir), installs::NPM_SETTINGS)).then(|| vec![Named { registry: Registry::Npm, name: name.to_string() }])
+    }
+
+    /// The packages an install brings in that the project did not have. None: nobody can say, or
+    /// something decides it that this session changed.
+    fn fetches(&self, s: &Step, f: &Fetch) -> Option<Vec<Named>> {
+        let d = real_path(&s.works_in()?);
+        let mut names: Vec<Named> = f.names.iter().map(|n| Named { registry: f.registry, name: n.clone() }).collect();
+        let by_name = !names.is_empty();
+        // A program with a lock file has a list of its own: the nearest one, here or in a folder above.
+        let own_list = f.lists.first().filter(|_| !f.locks.is_empty());
+        let d = own_list.and_then(|l| self.up(&d).find(|x| there(&x.join(l)))).unwrap_or(&d).to_path_buf();
+        if !self.own(&d) || !self.usual_places(&d, f.beside) || !self.up(&d).all(|x| f.locks.iter().all(|l| self.same(&x.join(l)))) {
+            return None;
+        }
+        let locked = f.locks.iter().any(|l| there(&d.join(l)));
+        let mut lists: Vec<PathBuf> = match own_list {
+            // Those above it count when they name this one as a part of theirs, those below when it names them.
+            Some(l) => {
+                let below = format!("{}/", norm_of(&d));
+                let changed = self.changed.iter().filter(|(n, _)| l == "package.json" && n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone());
+                self.up(&d).map(|x| x.join(l)).chain(changed).filter(|p| there(p)).collect()
+            }
+            None => f.lists.iter().map(|l| d.join(l)).collect(),
+        };
+        lists.dedup();
+        // (By name, the program makes the list that is not there yet.)
+        if lists.is_empty() && !by_name {
+            return None;
+        }
+        let mut news = by_name;
+        for p in lists {
+            if !self.own(p.parent()?) {
+                return None;
+            }
+            let now = text_of(&p, MAX_LIST)?;
+            let same = self.as_before(&p);
+            news |= !same;
+            let before = if same { Some(now.clone()) } else { self.before(&p) };
+            // What stood there before is no news with the exact versions it had, or when the command
+            // is about another package.
+            let before = before.filter(|t| if own_list.is_some() { locked || by_name } else { installs::pins(t) });
+            let new = installs::added(&p.file_name()?.to_string_lossy(), before.as_deref(), &now)?;
+            names.extend(new.into_iter().map(|name| Named { registry: f.registry, name }));
+        }
+        // What runs before it in the same line could change all this.
+        (!news || s.first).then_some(names)
+    }
+
+    /// What a list held before the session changed it, or when the last install was done.
+    fn before(&self, p: &Path) -> Option<String> {
+        let norm = norm_of(p);
+        if let Some(Left { text: Some(t), .. }) = self.left.get(&norm) {
+            return Some(t.clone());
+        }
+        text_of(self.changed.get(&norm)?.1.as_deref()?, MAX_LIST)
+    }
+}
+
+fn there(p: &Path) -> bool {
+    crate::fsafe::entry(p).is_some()
+}
+
+fn text_of(p: &Path, max: u64) -> Option<String> {
+    String::from_utf8(crate::fsafe::read_file(p, max)?).ok()
+}
+
+fn print_of(p: &Path, max: u64) -> Option<String> {
+    crate::fsafe::read_file(p, max).map(|b| warden_core::chain::fingerprint(&[&String::from_utf8_lossy(&b)]))
+}
+
+// ---------------------------------------------------------------- what an install left behind
+
+/// A list or a lock file as an install left it.
+#[derive(Debug, Clone)]
+struct Left {
+    print: String,
+    /// What a list says, to tell what is new in it later.
+    text: Option<String>,
+}
+
+/// Sessions and files kept in mind, the oldest session dropped first. Not saved: after a restart
+/// the next install in a session that changed its lists is a question.
+const MAX_SESSIONS: usize = 50;
+const MAX_FILES: usize = 40;
+
+type Kept = Vec<((PathBuf, String), HashMap<String, Left>)>;
+
+fn all_left() -> &'static Mutex<Kept> {
+    static ALL: OnceLock<Mutex<Kept>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+
+fn left_by(app: &AppRef, key: &str) -> HashMap<String, Left> {
+    all_left().lock().ok().and_then(|all| all.iter().find(|(k, _)| k.0 == app.data && k.1 == key).map(|(_, l)| l.clone())).unwrap_or_default()
+}
+
+/// Whether a line speaks of a program that writes a list or a lock file at all.
+pub(super) fn may_install(command: &str) -> bool {
+    ["npm", "yarn", "bun", "pip", "uv", "poetry", "pdm", "composer"].iter().any(|p| command.contains(p))
+}
+
+/// The session ended.
+pub(super) fn forget(app: &AppRef, key: &str) {
+    if let Ok(mut all) = all_left().lock() {
+        all.retain(|(k, _)| !(k.0 == app.data && k.1 == key));
+    }
+}
+
+/// An install went ahead, by its own right or because the person said yes: the list and the lock
+/// file it wrote are the project's from now on, so the next one is not asked about for that. Not
+/// when anything else in the line could have written them.
+pub(super) fn remember(app: &AppRef, s: &SessionView, a: &Action) {
+    let Some(look) = Look::new(app, s, a).filter(|l| !l.decides && l.at.calm()) else { return };
+    let mut now = HashMap::new();
+    for d in look.at.steps.iter().filter_map(|s| s.works_in()).map(|d| real_path(&d)) {
+        for p in look.up(&d).flat_map(|x| installs::deciding().into_iter().filter(|f| !installs::decides(f, true)).map(|f| x.join(f))) {
+            if there(&p) && !look.as_before(&p) && now.len() < MAX_FILES {
+                if let Some(print) = print_of(&p, MAX_LOCK) {
+                    now.insert(norm_of(&p), Left { print, text: text_of(&p, MAX_LIST) });
+                }
+            }
+        }
+    }
+    if now.is_empty() {
+        return;
+    }
+    let Ok(mut all) = all_left().lock() else { return };
+    let key = (app.data.clone(), s.key.clone());
+    let mut mine = all.iter().position(|(k, _)| *k == key).map(|at| all.remove(at).1).unwrap_or_default();
+    mine.extend(now);
+    if mine.len() <= MAX_FILES {
+        all.push((key, mine));
+    }
+    let over = all.len().saturating_sub(MAX_SESSIONS);
+    all.drain(..over);
+}

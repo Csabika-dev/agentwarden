@@ -195,6 +195,18 @@ pub struct Named {
     pub name: String,
 }
 
+impl Named {
+    /// The same for every way its registry lets one write the name: `pypi:flask-login`.
+    pub fn id(&self) -> String {
+        let registry = match self.registry {
+            Registry::Npm => "npm",
+            Registry::Pypi => "pypi",
+            Registry::Crates => "crates",
+        };
+        format!("{registry}:{}", self.registry.normal(&self.name))
+    }
+}
+
 /// What the words after a package manager's command are.
 #[derive(Clone, Copy, PartialEq)]
 enum Words {
@@ -556,6 +568,31 @@ pub fn named_in(command: &str) -> Vec<Named> {
 /// the well-known one.
 pub fn slips<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<(String, &'static str)> {
     named(program, args).into_iter().filter_map(|n| looks_like(n.registry, &n.name).map(|real| (n.name, real))).collect()
+}
+
+/// Names in a sentence are cut after this many letters.
+const NAMED: usize = 60;
+
+fn quoted(name: &str) -> String {
+    if name.chars().count() > NAMED { format!("\"{}…\"", name.chars().take(NAMED).collect::<String>()) } else { format!("\"{name}\"") }
+}
+
+/// What a question says of packages that are not well known: a name an AI tool made up looks like
+/// any other. `alone`: the question names this one and no other already.
+pub fn unknown_words(names: &[Named], alone: bool) -> String {
+    match names {
+        [] => String::new(),
+        [_] if alone => "AgentWarden does not know this package. Check the name before you say yes.".into(),
+        [one] => format!("AgentWarden does not know {}. Check the name before you say yes.", quoted(&one.name)),
+        [rest @ .., last] => format!("AgentWarden does not know {} and {}. Check the names before you say yes.", rest.iter().map(|n| quoted(&n.name)).collect::<Vec<_>>().join(", "), quoted(&last.name)),
+    }
+}
+
+/// [`unknown_words`] for a command as a finding names it.
+pub fn unknown_in(command: &str) -> String {
+    let all = named_in(command);
+    let unknown: Vec<Named> = all.iter().filter(|n| !known(n.registry, &n.name)).cloned().collect();
+    unknown_words(&unknown, all.len() == 1)
 }
 
 /// What a question says of them. Completes "Claude Code wants to …".
