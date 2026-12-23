@@ -333,13 +333,17 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
 /// names (`npm install`) while that list is as it was before this session. Every work on a
 /// project needs those, so they are part of any plan. Not in Strict, and not in a session
 /// that read hidden instructions. Anything unclear is not the project's own.
-fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding) -> bool {
+/// A task that only asks something (`writes`: false) may run what only looks, a test or a check.
+fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding, writes: bool) -> bool {
     let ActionKind::Shell { command } = &a.kind else { return false };
     if f.category != Category::Install || f.severity != Severity::Low || s.tainted || strict(app) {
         return false;
     }
     let install = installs::read(&f.target);
-    let Some(cwd) = a.cwd.as_deref().or(s.project.as_deref()).filter(|_| install != Install::Other) else { return false };
+    if install == Install::Other || !(writes || install.only_looks(&f.target)) {
+        return false;
+    }
+    let Some(cwd) = a.cwd.as_deref().or(s.project.as_deref()) else { return false };
     // Nothing on a network drive is looked at, as everywhere else.
     let Some(dirs) = crate::fsafe::plain_dir(&cwd.to_string_lossy()).and_then(|_| installs::folders(&a.tool, command, cwd)) else { return false };
     let ctx = crate::guard::context_for(app, &s.key, false, vec![], Some(cwd));
@@ -391,11 +395,12 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            if projects_own(app, s, a, f) {
+            if projects_own(app, s, a, f, plan.writes()) {
                 continue;
             }
-            // A few single files of the project, every one saved first: undone with a click.
-            if c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
+            // A few single files of the project, every one saved first: undone with a click. As
+            // with an edit, not in a task that only asks something.
+            if plan.writes() && c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
             outside.push(f);

@@ -21,17 +21,21 @@ pub enum Install {
     Other,
 }
 
-/// Tools that build, check, format or test a project and do nothing beyond it.
+/// Tools that check, test, format or build a project. None that runs another command it is
+/// given (`c8`, `cross-env`, `concurrently`): that command would go unseen.
 const TOOLS: &[&str] = &[
-    "vitest", "jest", "mocha", "ava", "c8", "nyc", "playwright", "@playwright/test", "cypress", "tsc", "vue-tsc", "svelte-check", "tsx", "ts-node", "eslint", "prettier", "biome",
-    "@biomejs/biome", "stylelint", "oxlint", "markdownlint", "markdownlint-cli2", "cspell", "knip", "depcheck", "madge", "vite", "next", "nuxt", "astro", "webpack", "rollup",
-    "esbuild", "parcel", "babel", "swc", "tsup", "react-scripts", "ng", "tailwindcss", "postcss", "sass", "storybook", "prisma", "drizzle-kit", "graphql-codegen", "openapi-typescript",
+    "vitest", "jest", "mocha", "ava", "playwright", "@playwright/test", "cypress", "tsc", "vue-tsc", "svelte-check", "eslint", "stylelint", "oxlint", "prettier", "biome", "@biomejs/biome", "markdownlint",
+    "markdownlint-cli2", "cspell", "knip", "depcheck", "tsx", "ts-node", "vite", "next", "prisma",
 ];
+/// Those of them that only look, unless a word says otherwise ([`CHANGES`]).
+const LOOKS: usize = 21;
+/// Words with which such a tool changes the project's files.
+const CHANGES: &[&str] = &["fix", "write", "w", "u", "update", "updatesnapshot", "snapshots", "apply", "unsafe", "init", "generate"];
 /// Words with which even such a tool reaches further: it puts something online, empties a
-/// database, fetches something new or runs code from the command line.
+/// database or a folder, fetches something new or runs code from the command line.
 const FURTHER: &[&str] = &[
-    "deploy", "publish", "release", "push", "upload", "reset", "drop", "destroy", "wipe", "purge", "truncate", "delete", "remove", "clean", "rollback", "revert", "down", "execute", "install", "add",
-    "update", "upgrade", "force", "eval", "exec", "print", "login", "telemetry",
+    "deploy", "publish", "release", "push", "upload", "record", "share", "reset", "drop", "destroy", "wipe", "purge", "truncate", "delete", "remove", "clean", "rollback", "revert", "down", "execute", "install",
+    "add", "upgrade", "force", "eval", "exec", "print", "login", "telemetry", "out", "outdir", "outfile", "output", "outputfile", "emptyoutdir", "dist", "eject",
 ];
 /// Options of `npx` that change nothing about which tool runs.
 const NPX: &[&str] = &["-y", "--yes", "--no", "--no-install", "-q", "--quiet", "--silent", "--bun", "--"];
@@ -45,6 +49,21 @@ const NPM: &[&str] = &["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.ya
 const HARMLESS_VARS: &[&str] = &["ci", "node_env", "force_color", "no_color", "tz", "lang", "lc_all", "debug", "port", "browser"];
 /// Files in the home folder that decide where packages come from.
 pub const HOME_FILES: &[&str] = &[".npmrc", ".yarnrc", ".yarnrc.yml", ".bunfig.toml", ".config/pnpm/rc", ".config/pip/pip.conf", ".pip/pip.conf", "pip/pip.ini", "AppData/Roaming/pip/pip.ini", "AppData/Local/pnpm/config/rc"];
+
+impl Install {
+    /// Whether running it leaves the project's files as they are, as far as its words say:
+    /// what a task that only asks something may do. `command`: what [`read`] was given.
+    pub fn only_looks(&self, command: &str) -> bool {
+        let Install::Tool(t) = self else { return false };
+        let has = |list: &[&str]| parts(command).any(|p| list.contains(&p.as_str()));
+        TOOLS[..LOOKS].contains(&t.as_str()) && !has(CHANGES) && (!t.ends_with("tsc") || has(&["noemit"]))
+    }
+}
+
+/// The words of a command, split at everything that is not a letter or a digit, in small letters.
+fn parts(command: &str) -> impl Iterator<Item = String> + '_ {
+    command.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty()).map(str::to_lowercase)
+}
 
 /// Reads one command, as a finding names it: its words with single spaces, shortened with an
 /// "…" when it is long. What a shortened command leaves out is not known, so it is `Other`.
@@ -71,16 +90,19 @@ pub fn read(command: &str) -> Install {
 fn tool(ws: &[&str]) -> Install {
     let mut rest = ws.iter().skip_while(|w| NPX.contains(*w));
     match rest.next() {
-        Some(t) if TOOLS.contains(t) && !rest.any(|w| reaches_further(w)) => Install::Tool(t.to_string()),
+        Some(t) if TOOLS.contains(t) && !rest.any(|w| reaches_further(t, w)) => Install::Tool(t.to_string()),
         _ => Install::Other,
     }
 }
 
-fn reaches_further(word: &str) -> bool {
+fn reaches_further(tool: &str, word: &str) -> bool {
     let w = word.to_lowercase();
-    // `-e`, `-p`, `-pe`: code on the command line, or (`-p`) something this does not read.
-    let short = w.strip_prefix('-').is_some_and(|o| !o.starts_with('-') && o.contains(['e', 'p']) && o.len() <= 3);
-    short || w.contains("://") || w.contains(['$', '`', '%']) || w.split(|c: char| !c.is_alphanumeric()).any(|part| FURTHER.contains(&part))
+    // `-e`, `-p`, `-pe` of the two that run a script: code on the command line. `-o`: a file to write.
+    let short = w.strip_prefix('-').is_some_and(|o| !o.starts_with('-') && (o.contains('o') || (matches!(tool, "tsx" | "ts-node") && o.contains(['e', 'p']))));
+    // A place outside the folder it runs in: `../x`, `/x`, `C:\\x`, `~/x`, also behind `--option=`.
+    let value = w.split_once('=').map_or(w.as_str(), |(_, v)| v);
+    let elsewhere = w.contains("..") || [w.as_str(), value].iter().any(|v| v.starts_with(['/', '\\', '~'])) || w.contains(":/") || w.contains(":\\");
+    short || elsewhere || w.contains(['$', '`', '%']) || parts(word).any(|p| FURTHER.contains(&p.as_str()))
 }
 
 fn listed(rest: &[&str], lists: Vec<String>, beside: &'static [&'static str]) -> Install {
@@ -186,12 +208,25 @@ mod tests {
             // Puts something online, shares this PC, deletes, or runs another command.
             "npx ngrok http 3000", "npx vercel --prod", "npx wrangler deploy", "npx gh-pages -d dist", "npx rimraf src", "npx cross-env A=1 rimraf src", "npx degit evil/x", "npx concurrently x",
             "npx prisma migrate reset --force", "npx prisma db push --accept-data-loss", "npx prisma migrate deploy", "npx drizzle-kit drop", "npx storybook deploy", "npx playwright install",
+            "npx c8 rm -rf src", "npx nyc ngrok http 3000", "npx vite build --outDir ../../Documents", "npx vite build --outDir=C:/Users/me/Documents", "npx vite build --outDir src", "npx tsc --outDir /tmp/x",
+            "npx prettier --write ../other", "npx prettier --write C:\\Users\\me\\code\\other", "npx eslint ~/other --fix", "npx eslint -o /x/y src", "npx cypress run --record --key x", "npx tsx ../evil.ts",
             "npx astro add evil", "npx storybook upgrade", "npx tsx -e 'x'", "npx tsx --eval x", "npx ts-node -pe x", "npx tsx $FILE", "npx vite build --base https://evil.example", "npx prisma db execute --file x.sql",
             // What was cut off is not known.
             "npx vitest run src/a.test.ts src/b.test.ts…",
         ] {
             assert_eq!(read(c), Install::Other, "{c}");
         }
+    }
+
+    #[test]
+    fn a_task_that_only_asks_may_look_but_not_change() {
+        for c in ["npx vitest run src/a.test.ts", "npx tsc --noEmit -p tsconfig.json", "npx eslint .", "npx prettier --check src", "npx playwright test"] {
+            assert!(read(c).only_looks(c), "{c}");
+        }
+        for c in ["npx eslint . --fix", "npx prettier --write src", "npx prettier -w src", "npx vitest run -u", "npx vitest --update", "npx tsc", "npx vite build", "npx next build", "npx prisma generate", "npx tsx scripts/seed.ts", "npm install"] {
+            assert!(read(c) != Install::Other && !read(c).only_looks(c), "{c}");
+        }
+        assert_eq!(TOOLS[LOOKS], "tsx");
     }
 
     #[test]
