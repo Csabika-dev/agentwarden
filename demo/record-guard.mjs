@@ -267,11 +267,11 @@ const say = (kind, text) => term.js(`T.add(${JSON.stringify(kind)}, ${JSON.strin
 // ---------------------------------------------------------------- driving the dashboard
 const q = s => JSON.stringify(s);
 /** The centre of the first visible element (buttons by default) whose text starts with `text`. */
-async function find(text, { within = null, sel = 'button, summary, label, a', exact = false } = {}) {
+async function find(text, { within = null, sel = 'button, summary, label, a' } = {}) {
   return dash.js(`(() => {
     const scope = ${within ? `document.querySelector(${q(within)})` : 'document'};
     if (!scope) return null;
-    const el = [...scope.querySelectorAll(${q(sel)})].find(e => e.offsetParent !== null && !e.disabled && (${exact} ? e.textContent.trim().replace(/\\s+/g, ' ') === ${q(text)} : e.textContent.trim().replace(/\\s+/g, ' ').startsWith(${q(text)})));
+    const el = [...scope.querySelectorAll(${q(sel)})].find(e => e.offsetParent !== null && !e.disabled && e.textContent.trim().replace(/\\s+/g, ' ').startsWith(${q(text)}));
     if (!el) return null;
     window.__target = el;
     return true;
@@ -468,14 +468,14 @@ async function main() {
   caption('Part 1: Guard mode, built this week');
   await sleep(2600);
   caption('Real Claude Code. Its AI replies are scripted.');
-  // The pointer goes to Claude Code's row, where the Protect button is.
-  if (await find('Protect', { exact: true })) { const r = await reveal('nearest'); await pointTo(r.x - 160, r.y + 40, 1400); }
+  // The pointer goes below the big button at the top, without covering a word.
+  if (await find('Protect Claude Code')) { const r = await reveal('nearest'); await pointTo(r.x - 30, r.y + 30, 1400); }
   await sleep(1600);
 
   // 2. Protect Claude Code with one click: the lines it writes, then the green light.
   scene('protect');
   caption('One click: protect Claude Code');
-  await click('Protect', { exact: true, block: 'nearest' });
+  await click('Protect Claude Code', { block: 'nearest' });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && !document.querySelector("#dlg").innerText.includes("Working out")', 'the Protect dialog');
   await click('Show every line', { within: '#dlg' });
   caption('It shows every line it will add');
