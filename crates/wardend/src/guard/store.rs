@@ -263,6 +263,8 @@ pub struct Guard {
     saving: Mutex<()>,
     /// Files being copied right now, by session and name (see `backup::Copying`).
     pub(super) copying: Mutex<HashSet<(String, String)>>,
+    /// Where the places the person protected really are.
+    pub(super) names: super::protected::Names,
     /// What keeps Guard mode from working as it is set; shown on the light.
     problems: Mutex<Vec<&'static str>>,
     /// What went wrong while loading or saving, to be recorded by the daemon that uses this.
@@ -474,7 +476,7 @@ impl Guard {
         let problems = if saved.missed.is_empty() { vec![] } else { vec!["missed"] };
         Self {
             data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(), names: Default::default(),
         }
     }
 
@@ -483,7 +485,7 @@ impl Guard {
     pub(super) fn for_test_session(real: Arc<Guard>, key: &str) -> Self {
         Self {
             data: real.data.clone(), test: Some(TestOf { real, key: key.to_string() }), cfg: RwLock::default(), saved: Mutex::default(), saved_dirty: AtomicBool::new(false), sessions: Mutex::default(),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(), names: Default::default(),
         }
     }
 
