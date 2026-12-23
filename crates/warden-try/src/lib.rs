@@ -36,7 +36,8 @@ pub fn answer(q: &Value) -> Value {
         "seal" => record::seal(q),
         "verify" => record::verify(q),
         "trust" => record::trust(q),
-        "light" => Ok(words::light(q)),
+        "alarm" => record::alarm(q),
+        "light" => words::light(q),
         other => Err(format!("\"{other}\" is not a question this engine knows")),
     };
     done.unwrap_or_else(|why| json!({ "error": why }))

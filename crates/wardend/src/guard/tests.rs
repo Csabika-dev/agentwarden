@@ -122,7 +122,7 @@ async fn everyday_work_passes_silently_and_is_recorded() {
     let actions = one["actions"].as_array().unwrap();
     assert_eq!(actions.len(), 3);
     assert_eq!((actions[0]["kind"].as_str(), actions[0]["target"].as_str(), actions[0]["rule"].as_str(), actions[0]["tone"].as_str()), (Some("shell"), Some("git status"), Some("allow"), Some("ok")));
-    assert_eq!(actions[0]["summary"], "Claude Code wanted to run a command: git status. Nothing risky was found.");
+    assert_eq!(actions[0]["summary"], "Claude Code wanted to run a command: git status. Allowed: nothing risky found.");
     assert!(one["expected"].is_null());
     // Every check is in the audit log, without a sandbox, with the session and the tool.
     let checks = events(&app, "guard.check");
@@ -418,7 +418,7 @@ async fn a_pause_records_everything_and_ends_by_itself() {
     }
     let (st, state) = call(&app, "POST", "/api/guard/pause", Some(json!({ "minutes": 15 }))).await;
     assert_eq!((st, state["light"].as_str()), (StatusCode::OK, Some("yellow")));
-    assert!(state["light_reason"].as_str().unwrap().starts_with("Guard mode is paused for every AI tool until"));
+    assert!(state["light_reason"].as_str().unwrap().starts_with("Protection is paused for every AI tool until"));
     assert!(state["paused"]["until"].is_string() && state["paused"]["tool"].is_null());
     // Paused: the risky read is not stopped, but it is recorded with what was found.
     assert!(silent(&hook(&app, "PreToolUse", read()).await));
@@ -576,6 +576,10 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         let cmd = format!("cd \"/{}{}\" && npx vitest run && npm ci", &web[..1].to_lowercase(), &web[2..]);
         assert!(silent(&hook(&app, "PreToolUse", run("s1", &cmd)).await), "{cmd}");
     }
+    // Each of them is looked up on disk, so a line made of very many is a question instead.
+    let many = |n: usize| (0..n).map(|i| format!("npx vitest run src/t{i}.ts")).collect::<Vec<_>>().join(" && ");
+    assert!(silent(&hook(&app, "PreToolUse", run("s1", &many(5))).await));
+    assert!(!silent(&hook(&app, "PreToolUse", run("s1", &many(21))).await));
     // A list alone fetches whatever is newest today, another program's lock file says nothing,
     // and a package or another repository in the project's folder is not the project's own.
     for cmd in ["cd nolock && npm install", "npm install && cd nolock && npm install", "pnpm install", "yarn install", "pip install -r loose.txt", "pip install -e .", "cd node_modules/evil && npm install", "cd tools/other && npm install"] {
@@ -663,7 +667,7 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_ne!(state["light"], "red", "{state}");
     assert_eq!((state["today"]["injections"].as_u64(), state["last"]["tone"].as_str()), (Some(1), Some("warning")), "{state}");
-    assert!(state["last"]["summary"].as_str().unwrap().contains("It looks harmless"), "{state}");
+    assert!(state["last"]["summary"].as_str().unwrap().contains("but looks harmless"), "{state}");
     assert!(silent(&hook(&app, "PreToolUse", upload()).await), "still allowed");
     // Clear signs: the model is warned in Claude Code's format and the session is tainted.
     let r = printed(&hook(&app, "PostToolUse", read("notes.md", INJECTION)).await);
@@ -989,7 +993,8 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let e = events(&app, "guard.check");
     assert!(!app.data.join("guard").join("offline.taken.jsonl").exists());
     assert_eq!((e[0].details["decided_by"].as_str(), e[0].details["target"].as_str(), e[0].result.as_str()), (Some("off"), Some("rm -rf ~/Documents"), "blocked"));
-    assert!(warden_core::humanize::describe(&e[0]).summary.starts_with("AgentWarden was not running, and Claude Code wanted to run a command: rm -rf ~/Documents."));
+    let said = warden_core::humanize::describe(&e[0]).summary;
+    assert!(said.starts_with("Claude Code wanted to run a command: rm -rf ~/Documents.") && said.ends_with("AgentWarden was not running, so it was blocked, as you chose."), "{said}");
     assert!(!app.data.join("guard").join("offline.jsonl").exists());
 }
 
@@ -1060,7 +1065,7 @@ async fn settings_that_cannot_be_read_are_kept_and_reported() {
     std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"strict\", \"when_off\": ").unwrap();
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["profile"].as_str()), (Some("yellow"), Some("casual")));
-    assert_eq!(state["light_reason"], "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
+    assert_eq!(state["light_reason"], "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
     assert!(std::fs::read_to_string(app.data.join("guard.json.bad")).unwrap().contains("strict"), "the file is kept");
     let e = events(&app, "guard.config");
     assert_eq!((e.len(), e[0].details["problem"].as_str(), e[0].source.as_str()), (1, Some("settings"), "daemon"));
@@ -1972,6 +1977,46 @@ async fn where_no_copy_can_be_kept_a_delete_asks_and_an_edit_shows_on_the_light(
     let list = changes(&app, &key).await;
     let two = list.iter().find(|c| c["path"].as_str().unwrap().ends_with("two.txt"));
     assert!(two.is_none_or(|c| c["can_restore"] == false), "{list:?}");
+}
+
+/// A file name that is no text (a lone half of a character pair on Windows, Latin-1 on Linux).
+fn odd_name() -> std::ffi::OsString {
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStringExt::from_wide(&[b'c' as u16, b'a' as u16, b'f' as u16, 0xD800, b'.' as u16, b't' as u16, b'x' as u16, b't' as u16]);
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9.txt".to_vec());
+}
+
+/// It cannot be written as JSON, and with it the notes about the whole session became an empty
+/// file: at the next start nothing the session changed could be undone.
+#[tokio::test]
+async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
+    let (app, proj) = setup("g-oddname");
+    let old = proj.join("old");
+    write(old.join("a.txt"), "A");
+    if std::fs::write(old.join(odd_name()), "ODD").is_err() {
+        return; // macOS takes no such name
+    }
+    let rm = json!({ "command": "rm -r old" });
+    let r = reason(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await);
+    assert!(r.contains("It deletes 2 files (4 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied. It saves the other 1 first."), "{r}");
+    let key = key_of(&app, "s1");
+    assert!(changes(&app, &key).await.is_empty(), "nothing was deleted yet");
+    std::fs::remove_dir_all(&old).unwrap();
+    went_on(&app, "s1", &proj, "Bash", rm, "t1").await;
+    let odd = |list: Vec<Value>| list.into_iter().find(|c| c["path"].as_str().unwrap().ends_with("caf\u{FFFD}.txt")).expect("it is listed");
+    let c = odd(changes(&app, &key).await);
+    assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(false)), "{c}");
+    // An action that names the file itself is no reason to fail either.
+    write(old.join("b.txt"), "B");
+    std::fs::write(old.join(odd_name()), "ODD").unwrap();
+    hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "rm old/*" }), "t2")).await;
+
+    of(&app).flush();
+    super::store::forget_for_test(&app);
+    let list = changes(&app, &key).await;
+    assert!(list.iter().any(|c| c["path"].as_str().unwrap().ends_with("a.txt") && c["can_restore"] == true), "still there after a restart: {list:?}");
+    assert_eq!(of(&app).state(&app)["problem"], Value::Null);
 }
 
 #[tokio::test]

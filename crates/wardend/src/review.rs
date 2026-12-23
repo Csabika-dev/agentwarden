@@ -463,7 +463,7 @@ fn status_json(app: &AppRef) -> Value {
         "modes": Mode::ALL.iter().map(|m| json!({ "id": m.id(), "name": m.name(), "plain": m.plain() })).collect::<Vec<_>>(),
         "local_ai": { "enabled": ai.enabled, "model": ai.model },
         "ready": ready,
-        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model on the Protection page first."),
+        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model first, on the page \"Local AI\"."),
         "since_start": { "looked": t.looked, "warned": t.warned, "refused": t.refused, "without": t.without },
         "trouble": trouble,
         "limits": { "longest_seconds": review::LONGEST.as_secs(), "reserve_seconds": review::RESERVE.as_secs() },

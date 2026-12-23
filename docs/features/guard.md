@@ -176,10 +176,13 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   kept as `guard.json.bad`, the standard settings apply, and the light says so.
   A session whose `session.json` is missing or damaged is moved to
   `guard\unreadable\<day>_<key>` (its file copies are still in it), said once on
-  the light and in the record, and removed after 30 days.
+  the light and in the record, and removed after 30 days. When a session's notes
+  cannot be saved (a full disk), the older file stays as it is and saving is tried
+  again every two seconds; after 30 seconds the light says so, until it works.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links, files that count as secrets (also behind a link), files over
-  20 MB, anything beyond 500 MB per session, and folders *inside the project*
+  20 MB, files whose name is not valid text (they could not be put back under
+  it), anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
   if there are more, the folder itself is on the list as "not fully copied".

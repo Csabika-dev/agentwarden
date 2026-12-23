@@ -1,10 +1,12 @@
-//! What Guard mode's light says about a record ([`alarm`]) and about actions that went
-//! ahead without a check ([`Missed`]). Pure functions, so the dashboard, the tray and the
-//! browser version say the same.
+//! What Guard mode's light says: about a record ([`alarm`]), about actions that went ahead
+//! without a check ([`Missed`]), and about how things stand ([`LOCKDOWN`], [`questions`],
+//! [`paused`], [`checking`]). Pure functions, so the dashboard, the tray and the browser
+//! version say the same.
 //!
 //! Text from an AI tool (a command, a path) is untrusted: it is shortened and stripped of
 //! control characters, as in `hz_guard`.
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::event::Event;
 use crate::guard::tool_name;
@@ -72,6 +74,70 @@ impl Alarm {
             Kind::Unanswered => format!("{who} wanted to {text}. Nobody answered in time, so it was blocked."),
         }
     }
+}
+
+/// One alarm, with the record and the session it is about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Called {
+    pub seq: u64,
+    pub ts: String,
+    /// Empty for what the hook program stopped while AgentWarden was not running.
+    pub session: String,
+    #[serde(flatten)]
+    pub alarm: Alarm,
+}
+
+impl Called {
+    /// Trying the same thing again is no second alarm.
+    fn same(&self, other: &Called) -> bool {
+        self.session == other.session && self.alarm == other.alarm
+    }
+
+    /// The light's sentence. `more`: how many other alarms there are.
+    pub fn sentence(&self, more: usize) -> String {
+        let more = if more > 0 { format!(" And {more} more.") } else { String::new() };
+        format!("{}{more}", self.alarm.sentence())
+    }
+
+    /// `alarm` in the answer of `GET /api/guard/state`.
+    pub fn view(&self, more: usize) -> Value {
+        json!({ "kind": self.alarm.kind, "tool_name": self.alarm.tool_name, "text": self.alarm.text, "session": self.session, "more": more })
+    }
+}
+
+/// Which of the open alarms (the oldest first) the light shows: the newest red one, else the
+/// newest question nobody answered. And how many others there are.
+pub fn shown<'a>(open: &[&'a Called]) -> Option<(&'a Called, usize)> {
+    let shown = *open.iter().rev().find(|c| c.alarm.is_red()).or(open.last())?;
+    let mut others: Vec<&Called> = vec![];
+    for &c in open {
+        if !c.same(shown) && !others.iter().any(|o| o.same(c)) {
+            others.push(c);
+        }
+    }
+    Some((shown, others.len()))
+}
+
+// ---- how things stand ----
+
+pub const LOCKDOWN: &str = "Lockdown is on. Your protected AI tools can only read until you end it.";
+pub const NONE_PROTECTED: &str = "No AI tool is protected yet.";
+
+/// Questions that wait for the person.
+pub fn questions(open: usize) -> String {
+    match open {
+        0 | 1 => "An AI tool has a question for you.".into(),
+        n => format!("{n} questions are waiting for your answer."),
+    }
+}
+
+/// A pause. `tool`: the id of the only tool it is for. `until`: "14:05".
+pub fn paused(tool: Option<&str>, until: &str) -> String {
+    format!("Protection is paused for {} until {until}.", tool.map(tool_name).unwrap_or("every AI tool"))
+}
+
+pub fn checking(tools: usize) -> String {
+    format!("AgentWarden is checking {}.", plural(tools as u64, "AI tool"))
 }
 
 /// The rest of a path below the folder `cwd`; None when it does not lie in it.
@@ -227,6 +293,13 @@ mod tests {
         // Untrusted text stays one short line.
         let a = blocked("rule", "shell", &format!("echo \u{202e}\n{}", "x".repeat(500)), None).unwrap();
         assert!(a.text.chars().count() < 130 && !a.text.contains(['\n', '\u{202e}']), "{}", a.text);
+    }
+
+    #[test]
+    fn how_things_stand_is_said_in_one_sentence() {
+        assert_eq!((questions(1), questions(2)), ("An AI tool has a question for you.".into(), "2 questions are waiting for your answer.".into()));
+        assert_eq!((paused(None, "14:05"), paused(Some("cursor"), "14:05")), ("Protection is paused for every AI tool until 14:05.".into(), "Protection is paused for Cursor until 14:05.".into()));
+        assert_eq!((checking(1), checking(3)), ("AgentWarden is checking 1 AI tool.".into(), "AgentWarden is checking 3 AI tools.".into()));
     }
 
     #[test]

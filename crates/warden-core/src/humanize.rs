@@ -565,7 +565,7 @@ fn sentence(e: &Event) -> String {
         "audit.export" => format!("{who} exported the activity record."),
         "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
         "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
-        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved state. It may have been cut short or replaced.".into(),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");

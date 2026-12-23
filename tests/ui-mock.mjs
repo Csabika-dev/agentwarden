@@ -83,22 +83,22 @@ function preview(t, body) {
 }
 
 let n = 0;
-const DOING = { shell: 'run a command', read: 'read', write: 'change a file', delete: 'delete', web: 'open a web page', mcp: 'use a connected tool' };
+const DOING = { shell: 'run a command', read: 'read a file', write: 'change a file', delete: 'delete a file or folder', web: 'open a web page', mcp: 'use a connected tool' };
 /** The service's own sentence for a checked action (warden-core/src/hz_guard.rs). */
 function sentence(who, kind, target, rule, by, what) {
   const doing = `${DOING[kind]}: ${target}`, because = what ? `This would ${what}` : 'This looked risky';
   if (rule === 'block') {
     if (by === 'you') return `${who} wanted to ${doing}. ${because}. You said no, so it was blocked.`;
-    if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered AgentWarden's question in time, so it was blocked.`;
+    if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered in time, so it was blocked.`;
     if (by === 'self_protect') return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. This is always blocked.`;
     if (by === 'lockdown') return `Lockdown was on, so AgentWarden refused it: ${who} wanted to ${doing}.`;
     if (by === 'late') return `${who} wanted to ${doing}. ${because}. AgentWarden did not answer in time and could not check it, so it was not allowed.`;
     if (by === 'copy_failed') return `${who} wanted to ${doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If ${who} tries again, the question says what cannot be undone.`;
-    return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}, and your rules block that.`;
+    return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. Your rules block that.`;
   }
-  if (rule === 'ask') return `${who} wanted to ${doing}. ${because}, so AgentWarden had ${who} ask you first.`;
+  if (rule === 'ask') return `${who} asked you first: it wanted to ${doing}. ${because}.`;
   if (by === 'you') return `${who} wanted to ${doing}. ${because}. You allowed it.`;
-  return what ? `${who} wanted to ${doing}. AgentWarden noticed this would ${what}; your rules allow that.` : `${who} wanted to ${doing}. Nothing risky was found.`;
+  return what ? `${who} wanted to ${doing}. This would ${what}. Your rules allow that.` : `${who} wanted to ${doing}. Allowed: nothing risky found.`;
 }
 /** One checked action, `what`: what the check found. */
 const act = (min, kind, target, rule = 'allow', by = 'rule', what = '', who = 'Claude Code') => ({
@@ -109,7 +109,7 @@ const act = (min, kind, target, rule = 'allow', by = 'rule', what = '', who = 'C
 /** Something that was read and speaks to the AI, with the pieces that do. */
 const warning = (min, target, excerpts, who = 'Claude Code') => ({
   ts: ago(min), tool: 'Read', kind: 'injection', target, rule: 'allow', decided_by: 'rule', findings: [], signals: excerpts.map(excerpt => ({ kind: 'override', excerpt })), tone: 'danger',
-  summary: `Warning: "${target}", which ${who} just read, contains text that looks like hidden instructions for the AI (${excerpts.length === 1 ? '1 sign' : `${excerpts.length} signs`}). AgentWarden told ${who} not to follow it, and will now ask you before this session uploads, deletes, reads secrets or changes the system.`,
+  summary: `Warning: ${who} read "${target}". It looks like it has hidden instructions for the AI (${excerpts.length === 1 ? '1 sign' : `${excerpts.length} signs`}). AgentWarden told ${who} not to follow them. It now asks you before risky actions in this session.`,
 });
 const PLAN = { task: 1, kind: 'add', kind_words: 'adding something new', source: 'fixed', proposed: [], line: 'For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.' };
 function session(key, toolId, project, task, startedMin, lastMin, extra = {}) {
@@ -143,10 +143,10 @@ const alarmed = (kind, text, session, more = 0, who = 'Claude Code') => ({ light
 /** The light when nothing is called out, in the order of the service (`state` in wardend/src/guard/store.rs). */
 function calm(st, tools) {
   const fix = tools.find(t => t.status === 'needs_attention'), n = st.protected.length, p = st.paused;
-  const [light, light_reason] = st.pending ? ['yellow', 'An AI tool is waiting for your answer.']
-    : p ? ['yellow', `Guard mode is paused for ${p.tool ? toolName(p.tool) : 'every AI tool'} until ${new Date(p.until).toTimeString().slice(0, 5)}.`]
+  const [light, light_reason] = st.pending ? ['yellow', st.pending > 1 ? `${st.pending} questions are waiting for your answer.` : 'An AI tool has a question for you.']
+    : p ? ['yellow', `Protection is paused for ${p.tool ? toolName(p.tool) : 'every AI tool'} until ${new Date(p.until).toTimeString().slice(0, 5)}.`]
     : fix ? ['yellow', `${fix.name} needs attention.`]
-    : ['green', n ? `AgentWarden is checking ${n} AI tool${n === 1 ? '' : 's'}.` : 'Guard mode is ready. No AI tool is protected yet.'];
+    : ['green', n ? `AgentWarden is checking ${n} AI tool${n === 1 ? '' : 's'}.` : 'No AI tool is protected yet.'];
   return { light, light_reason, alarm: null, problem: null, problem_stays: false };
 }
 
@@ -158,7 +158,7 @@ const REFUSED = days => ({ mode: 'auto', current: '0.1.0', latest: '0.1.0', stat
   message: 'AgentWarden is up to date.', refused: { version: '0.2.0', code: 'signature', reason: 'its signature is not from AgentWarden\'s publisher', at: ago(days * 1440) } });
 const NEWER = { mode: 'notify', current: '0.2.1', latest: '0.3.0', state: 'available', checked: ago(10), notes_url: null, error: null, waiting_for: null, can_install: true, test_source: false, message: 'Version 0.3.0 is available.', refused: null };
 
-const LOCKED = 'Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.';
+const LOCKED = 'Lockdown is on. Your protected AI tools can only read until you end it.';
 function scenario(name) {
   n = 0;
   const st = { light: '', light_reason: '', paused: null, profile: 'casual', protected: ['claude-code'], pending: 0, today: { checked: 0, asked: 0, blocked: 0, injections: 0 }, last: null, problem: null, problem_stays: false, alarm: null, copies: { bytes: 0, limit_bytes: 2147483648 } };
@@ -235,7 +235,7 @@ function scenario(name) {
       Object.assign(st, alarmed('blocked', 'stop or remove AgentWarden', s.key, 2));
       Object.assign(st.today, { checked: 72, asked: 1, blocked: 3 });
       // Long, with what happened at the end, as the service words it (warden-core/src/hz_guard.rs).
-      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This deletes files outside the project. Nobody answered AgentWarden\'s question in time, so it was blocked.', session: s.key };
+      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This deletes files outside the project. Nobody answered in time, so it was blocked.', session: s.key };
       break;
     }
     case 'injection': {
@@ -274,8 +274,8 @@ function scenario(name) {
       const s = everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25));
       sessions = [s]; Object.assign(st.today, { checked: 48 });
       [st.problem, st.light_reason] = {
-        missed: ['missed', '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what they did.'],
-        gap: ['hook_file', 'AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.'],
+        missed: ['missed', '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.'],
+        gap: ['hook_file', 'Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.'],
         copies: ['copies', "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written."],
         record: ['record', "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written."],
         put_back: ['put_back', 'A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.'],
