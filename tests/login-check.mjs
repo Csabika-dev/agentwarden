@@ -30,7 +30,11 @@ const until = async (seconds, good) => { const began = Date.now(); while (Date.n
 
 // ---- whose login it is
 const user = mac ? os.userInfo().username : 'awlogin';
+// Node.js only where a version manager puts it (below): not in a folder that every program looks into.
+for (const d of ['/usr/local/bin', '/usr/bin', '/opt/homebrew/bin']) if (fs.existsSync(`${d}/node`)) run('sudo', ['mv', `${d}/node`, `${d}/node.away`]);
 if (!mac) {
+  // GitHub's machines give every user the runner's own folders here. This is the line of a new Ubuntu.
+  run('sudo', ['/bin/sh', '-c', 'echo \'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"\' > /etc/environment']);
   const made = run('sudo', ['useradd', '-m', '-s', '/bin/bash', user]);
   if (made.code !== 0) { console.error(`the user could not be made: ${made.out}`); process.exit(1); }
 }
@@ -240,18 +244,19 @@ try {
   note(`left in the home folder: ${left || 'nothing'}`);
   note(manager());
 
-  // ---- a folder with a name that systemd and launchd read in their own way
-  root = path.join(home, 'a$b ${HOME} 100% "x"');
-  bin = path.join(root, 'bin'); data = path.join(root, 'bin-data'); at = port;
-  const odd = setup(dir, ...P, '--install-dir', bin, '--autostart');
-  check(odd.code === 0 && await answers(), `installed in ${bin}`, odd.out);
-  note((read(entry) ?? '').split('\n').filter(l => /ExecStart|<string>/.test(l)).join('\n'));
-  setup(bin, '--stop');
-  await logOut();
-  await logIn();
-  check(await until(45, answers) !== null, 'it starts at login from there too', manager());
-  const oddGone = setup(bin, '--uninstall', '--remove-data');
-  check(oddGone.code === 0 && read(entry) === null && running().length === 0, 'and can be removed', oddGone.out);
+  // ---- folders with names that systemd and launchd read in their own way
+  for (const name of ['100% %h', 'a$b ${HOME}', "it's", 'a "b"', 'a\\b', 'größe 1;2']) {
+    root = path.join(home, name); bin = `${root}/bin`; data = `${root}/bin-data`; at = port;
+    const odd = setup(dir, ...P, '--install-dir', bin, '--autostart');
+    if (!check(odd.code === 0 && await answers(), `installed in a folder named ${name}`, odd.out)) continue;
+    const line = (read(entry) ?? '').split('\n').filter(l => /ExecStart|wardend<\/string>/.test(l)).join('\n');
+    setup(bin, '--stop');
+    await logOut();
+    await logIn();
+    check(await until(30, answers) !== null, 'it starts at login from there too', `${line}\n${manager()}\n${mac ? '' : run('sudo', ['journalctl', '--no-pager', '-q', '-n', '6', `_UID=${uid}`]).out}`);
+    const oddGone = setup(bin, '--uninstall', '--remove-data');
+    check(oddGone.code === 0 && read(entry) === null && running().length === 0, 'and can be removed', oddGone.out);
+  }
   if (mac) note(run('sudo', ['sfltool', 'dumpbtm']).out.split('\n\n').filter(b => /agentwarden/i.test(b)).slice(0, 4).join('\n\n') || 'macOS\'s list of login items does not name AgentWarden');
 } catch (e) {
   check(false, 'the check ran to its end', e.stack);
