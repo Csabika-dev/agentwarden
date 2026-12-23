@@ -107,7 +107,8 @@
   }
   function errBox() { return h('div', { class: 'err', role: 'alert', style: 'font-size:12.5px;color:var(--danger-strong)' }); }
 
-  // Folder chooser: the native Windows folder window, with a typed path as a fallback.
+  // Folder chooser: the native Windows folder window, with a typed path as a fallback. There is no
+  // such window on Linux and macOS (setup.rs): there the path is typed.
   // onChosen({path, name}) is called with a folder the service accepted. `label` names the
   // path box for screen readers when no visible <label for=id> exists.
   function folderChooser({ id, onChosen, title, hint, label }) {
@@ -140,7 +141,7 @@
     const useTyped = async () => {
       if (busy) return false;
       const raw = inp.value.trim();
-      if (!raw) { err.textContent = 'Type a folder path first, or choose a folder.'; inp.setAttribute('aria-invalid', 'true'); inp.focus(); return false; }
+      if (!raw) { err.textContent = AW.onWindows() ? 'Type a folder path first, or choose a folder.' : 'Type a folder path first.'; inp.setAttribute('aria-invalid', 'true'); inp.focus(); return false; }
       setBusy(true, 'Checking the folder…');
       try { return accept(await api('POST', '/api/setup/check-folder', { path: raw })); }
       catch (e) { err.textContent = e.message; return false; }
@@ -150,7 +151,8 @@
     inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); useTyped(); } });
     inp.addEventListener('input', () => { err.textContent = ''; inp.removeAttribute('aria-invalid'); });
     const el = h('div', { class: 'stack', style: 'gap:6px' },
-      h('div', { class: 'row' }, pickBtn, h('span', { class: 'faint', style: 'font-size:12.5px' }, 'or type the path:')),
+      AW.onWindows() ? h('div', { class: 'row' }, pickBtn, h('span', { class: 'faint', style: 'font-size:12.5px' }, 'or type the path:'))
+        : h('div', { class: 'faint', style: 'font-size:12.5px' }, 'Type the full path of the folder:'),
       h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, useBtn),
       status, err,
       hint ? h('div', { class: 'hint', id: id + '-hint', style: 'font-size:12px;color:var(--faint)' }, hint) : null);
@@ -599,8 +601,10 @@
         h('div', { class: 'aw-grow' }, h('strong', {}, o.label), h('small', {}, trunc(o.desc || '', 160))),
         o.disabled ? h('span', { class: 'badge' }, 'Not supported yet')
           : h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `Run ${o.label} in a sandbox`, onclick: () => openProtect({ agentKey: o.key }) }, icon('sandbox'), 'Run in a sandbox')))
-        : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No known agent was found. You can still run the built-in agent or any program.'),
+        : [h('p', { class: 'faint', style: 'font-size:13px' }, (AW.onWindows() ? 'No known agent was found.' : 'Claude Code was not found.') + ' You can still run the built-in agent or any program.'),
           welcome ? '' : h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => openProtect() }, icon('sandbox'), 'Run an agent in a sandbox'))];
+      // detect.rs: no other agent was tried in a sandbox there.
+      if (!AW.onWindows() && !welcome) rows.push(h('p', { class: 'faint', style: 'font-size:13px' }, `On ${AW.osName()} AgentWarden looks for Claude Code only. For another agent choose Another program and type its command.`));
       body.replaceChildren(...rows);
     })();
     return body;

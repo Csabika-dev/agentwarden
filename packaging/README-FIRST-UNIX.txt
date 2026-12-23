@@ -10,7 +10,9 @@ It installs AgentWarden for your user only, starts it and opens the dashboard in
 It needs no administrator rights, no Rust and no compiler, and it downloads nothing. Setup
 itself changes no AI tool.
 Setup is a text file: look into it first if you like. Its options: ./setup.sh --help
-For example, ./setup.sh --autostart also starts AgentWarden when you log in.
+AgentWarden does not start again after a restart. Until you start it, nothing your AI tools do is
+checked. To start it when you log in:
+    ./setup.sh --autostart
 To check the download itself, in the folder with the file:
 [linux]     sha256sum -c @NAME@.tar.gz.sha256
 [macos]     shasum -a 256 -c @NAME@.tar.gz.sha256

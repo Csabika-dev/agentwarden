@@ -50,7 +50,7 @@ fn read<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
 /// The profiles and the kinds of action with their real texts, for the settings.
 fn about(q: &Value) -> Result<Value, String> {
     let cfg: GuardConfig = read(&q["config"]).unwrap_or_default();
-    Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "config": cfg, "profiles": guard::profiles(&cfg), "categories": guard::categories() }))
+    Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "config": cfg, "profiles": guard::profiles(&cfg), "categories": guard::categories_on(guard::System::Windows) }))
 }
 
 /// Settings from the dashboard, checked and tidied as the service does it.

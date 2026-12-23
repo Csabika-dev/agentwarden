@@ -100,7 +100,7 @@
     if (!r) return;
     AW.openDialog(close => h('div', { class: 'dlg-body' },
       h('h2', {}, 'Text of ' + AW.base(r.path)),
-      h('p', { class: 'muted mono' }, r.path),
+      h('p', { class: 'path' }, r.path),
       h('p', { class: 'faint' }, 'Shown as text only; the file is not opened with any program. Characters you would not see are written out, like ⟦U+200B⟧. Keys and passwords AgentWarden recognises are replaced.'),
       h('pre', { class: 'json', tabindex: '0' }, r.text),
       h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))), true);
@@ -258,18 +258,14 @@
         text: open('high')[0].plain + (n > 1 ? ` And ${n - 1} more.` : ''), detail: open('high')[0].file,
         buttons: [{ id: 'open', label: n === 1 ? 'Look at it' : 'Look at them', icon: 'eye', onclick: () => AW.goPage('chain') }] } : null;
     },
-    // A small mark for a project folder the person does not trust.
+    // A small mark for a folder the person does not trust, or that lies in one.
     badge(path) {
-      const key = String(path || '').replace(/[\\/]+$/, '').toLowerCase();
-      const p = ((st.data && st.data.projects) || []).find(x => x.path.toLowerCase() === key);
-      return p && p.state === 'untrusted' ? h('span', { class: 'badge sev sev-medium' }, 'Not trusted') : null;
+      return this.markedFor(path) ? h('span', { class: 'badge sev sev-medium' }, 'Not trusted') : null;
     },
     // The project marked "not trusted" that holds this folder (or is it), or null: what to
     // take the mark off when the person says "Trust this project again".
     markedFor(path) {
-      const key = String(path || '').replace(/[\\/]+$/, '').toLowerCase();
-      if (!key) return null;
-      return ((st.data && st.data.projects) || []).find(x => x.state === 'untrusted' && (key === x.path.toLowerCase().replace(/[\\/]+$/, '') || key.startsWith(x.path.toLowerCase().replace(/[\\/]+$/, '') + '\\'))) || null;
+      return ((st.data && st.data.projects) || []).find(x => x.state === 'untrusted' && AW.inFolder(path, x.path)) || null;
     },
     open: () => AW.goPage('chain'),
     refresh: () => load(true),

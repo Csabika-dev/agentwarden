@@ -314,6 +314,10 @@ pub fn validate_policy(app: &AppRef, p: &mut McpPolicy) -> Result<()> {
         if s.command.len() > MAX_COMMAND {
             bail!("server \"{n}\": the program path is too long");
         }
+        if !cfg!(windows) {
+            // `resolve_command` looks for programs of Windows, and would say that "node" is not on this PC.
+            bail!("connected tools work on Windows only in this build, so \"{n}\" cannot be added here");
+        }
         let cmd = resolve_command(&s.command).with_context(|| format!("server \"{n}\""))?;
         if let Ok(d) = std::fs::canonicalize(&app.data) {
             if under(&cmd, &strip_unc(&d)) {
@@ -1588,6 +1592,15 @@ mod tests {
         for bad in ["", "a b", "x\" tool of \"y", "ä", &"t".repeat(129), "a\nb"] {
             assert!(!tool_name_ok(bad), "{bad}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_connected_tool_is_refused_on_linux_and_macos_with_the_reason() {
+        let a = app("mcp-refused");
+        let why = format!("{:#}", validate_policy(&a, &mut McpPolicy { servers: vec![McpServer { command: "node".into(), ..srv("files") }] }).unwrap_err());
+        assert!(why.contains("on Windows only") && why.contains("files"), "{why}");
+        assert!(validate_policy(&a, &mut McpPolicy { servers: vec![] }).is_ok(), "a sandbox without connected tools can be made");
     }
 
     // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,

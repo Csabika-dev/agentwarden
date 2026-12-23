@@ -214,6 +214,51 @@ fn sandbox_end_to_end_with_the_signal_fallback() {
     run(LinuxIsolator::without_cgroups(), "signals");
 }
 
+/// Only its parent learns the exit code of the main program, and the parent ends after it: a
+/// moment later, or much later when the program left others running.
+#[test]
+fn the_end_of_the_main_program_is_recorded_with_its_exit_code() {
+    std::env::set_var("WARDEN_SANDBOX_INIT_EXE", env!("CARGO_BIN_EXE_warden-sandbox-init"));
+    let iso = LinuxIsolator::new();
+    if let Some(why) = iso.probe().blocker() {
+        assert!(std::env::var_os("AGENTWARDEN_CI_REQUIRE_SANDBOX").is_none(), "{why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // What a program leaves running ends with it, because the terminal hangs up, unless it asked
+    // not to be told (as with nohup).
+    let left = "trap '' HUP; sleep 0.5; sleep";
+    for (n, script, code) in [
+        (1, "sleep 0.5; exit 3".to_string(), Some(3)),
+        (2, "sleep 0.5; sleep 3 & exit 3".to_string(), Some(3)),
+        (3, format!("{left} 0.3 & exit 3"), Some(3)),
+        (4, format!("{left} 3 & exit 3"), None),
+    ] {
+        let sb = format!("e2e-exit{n}-{}", std::process::id());
+        let ws = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&sb);
+        std::fs::create_dir_all(&ws).unwrap();
+        let id = iso.create_identity(&sb).unwrap();
+        iso.grant(&id, &ws, Access::Write).unwrap();
+        let events: Arc<Mutex<Vec<Draft>>> = Arc::new(Mutex::new(vec![]));
+        let sink: Sink = {
+            let events = events.clone();
+            Arc::new(move |d: Draft| events.lock().unwrap().push(d))
+        };
+        let env = vec![("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string())];
+        let limits = Limits { memory_mb: 256, cpu_percent: 0, max_processes: 32, low_priority: false };
+        let agent = iso.launch(&id, LaunchSpec { sandbox_id: sb.clone(), cmdline: script.clone(), cwd: ws.clone(), env, limits }, sink).expect("the sandbox starts");
+        wait_for("the sandbox to end", Duration::from_secs(15), || events.lock().unwrap().iter().any(|d| d.action == "sandbox.exited"));
+        let ev = events.lock().unwrap();
+        let ends: Vec<_> = ev.iter().filter(|d| d.action == "process.exit" && d.details["main"] == true).map(|d| d.details["exit_code"].as_i64()).collect();
+        assert_eq!(ends, [code], "{script}");
+        assert_eq!(ev.iter().find(|d| d.action == "sandbox.exited").unwrap().details["exit_code"], 3, "{script}");
+        drop(ev);
+        drop(agent);
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(linux::socket_dir(&sb));
+    }
+}
+
 /// The probe either works or names why not in words a person can act on. On CI the
 /// namespaces must work (the workflow switches the AppArmor restriction off).
 #[test]

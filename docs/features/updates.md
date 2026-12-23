@@ -42,7 +42,9 @@ sentence, and these choices:
 
 Only an installed copy (in `%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`) updates
 itself. A copy that runs from the source folder, or from the unpacked download without installing it,
-says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..."
+says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..." On Linux and
+macOS no copy updates itself, and the card says what to do: get the new download, or the new source code with
+git, and run its `setup.sh`.
 
 The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`). If that file
 is there but cannot be read, AgentWarden behaves like **Ask me first** and the card asks you to
@@ -59,8 +61,9 @@ macOS. The rest of this section is about the signed files that installed copies 
 
 **The downloads for Linux and macOS:** push the commit of the new version as the branch `release-candidate`. GitHub runs its
 tests on it, and [packages.yml](../../.github/workflows/packages.yml) builds and checks the four downloads. When all is green,
-fetch them with `gh run download`, merge the commit into `main` without squashing it (the downloads name it), and attach them to
-the release beside the zip for Windows. For a release that is out already, start `packages.yml` by hand with its tag. If GitHub
+fetch `linux-x64`, `linux-arm64`, `macos-arm64` and `macos-x64` with `gh run download` (a name that ends in `-unchecked` is the file
+from before its check, only for a look), merge the commit into `main` without squashing it (the downloads name it), and attach them
+to the release beside the zip for Windows. For a release that is out already, start `packages.yml` by hand with its tag. If GitHub
 has no free Mac with an Apple chip, `packages.yml` can make that one download on an Intel Mac (`apple_chip_from_intel`), but it
 cannot start the programs there.
 

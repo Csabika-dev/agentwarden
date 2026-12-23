@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const release = process.argv.includes('--release');
 // Numbers of a release are filled in here, and nowhere else.
-const PLACEHOLDERS_IN = ['README.md', 'docs/INSTALL.md', 'docs/TESTING.md', 'docs/DEVPOST.md'];
+const PLACEHOLDERS_IN = ['README.md', 'docs/INSTALL.md', 'docs/TESTING.md', 'docs/DEVPOST.md', 'docs/HOW-IT-WAS-BUILT.md', 'CHANGELOG.md'];
 const TEST_NUMBERS_IN = 'docs/TESTING.md';
 const MARKERS = ['TRY-LINK', 'REAL-TOOLS', 'LICENCE', 'POLISH-ROUND'];
 // Names of made-up people in examples. Any other name in a path is somebody's real folder.
@@ -20,7 +20,7 @@ const OWN = /^https:\/\/github\.com\/Csabika-dev\/agentwarden\/(?:blob|tree)\/ma
 
 const walk = dir => fs.readdirSync(path.join(root, dir), { withFileTypes: true })
   .flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : e.name.endsWith('.md') ? [`${dir}/${e.name}`] : []));
-const files = ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', ...walk('docs').sort()];
+const files = ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md', ...walk('docs').sort()];
 
 const failures = [];
 const fail = (file, line, what) => failures.push(`${file}${line ? `:${line}` : ''}  ${what}`); // line 0: the whole page

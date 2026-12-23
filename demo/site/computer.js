@@ -10,6 +10,7 @@ const sized = (path, kb) => files.push({ path, size: Math.round(kb * 1024) });
 
 // The project Claude Code works in.
 text(`${SHOP}\\package.json`, '{', '  "name": "shop",', '  "type": "module",', '  "scripts": { "test": "node --test" }', '}');
+text(`${SHOP}\\package-lock.json`, '{', '  "name": "shop",', '  "lockfileVersion": 3,', '  "requires": true,', '  "packages": {', '    "": {', '      "name": "shop"', '    }', '  }', '}');
 text(`${SHOP}\\README.md`, '# Shop', '', 'A small web shop for mugs.');
 text(`${SHOP}\\src\\cart.js`, '// What everything in the cart costs.', 'export function total(items) {', '  return items.reduce((sum, item) => sum + item.price, 0);', '}');
 text(`${SHOP}\\src\\orders.js`, 'export const open = orders => orders.filter(o => !o.sent);');

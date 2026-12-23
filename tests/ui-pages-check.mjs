@@ -259,6 +259,10 @@ async function wideLetters() {
   await js(LETTERS(false));
   return bad;
 }
+// A word that only fits Windows, which no page shows on Linux and macOS. ("Works on Windows only" fits there,
+// and registry.npmjs.org is a website.)
+const windowsWord = t => /\bRegistry\b|HKCU|HKEY_|Setup\.exe/.exec(t)
+  || /taskkill|powershell|[a-z0-9_-]\.(exe|ps1|cmd|bat)\b|\b[A-Z]:\\|%[A-Z]+%|Windows (blocks|checks|encrypts|enforces|refuses|sets|account|administrator)|starts? with Windows|Start menu|next to the clock|console window|File Explorer|installed by Setup|antivirus/i.exec(t);
 // Two boxes never touch: a note that lies on the card below it looks like a mistake.
 const TOUCH = `(() => {
   const all = [...document.querySelectorAll('#content .card, #content .callout, #content .alert-card, #content .empty')].filter(e => e.getClientRects().length).map(e => [e, e.getBoundingClientRect()]);
@@ -302,6 +306,18 @@ const FOCUS = `(() => {
   return ring(a) || ring(a.nextElementSibling) || ring(a.closest('summary')) ? '' : 'no visible focus on ' + a.tagName + ' ' + (a.textContent || a.value || '').trim().slice(0, 40);
 })()`;
 
+// The headings as a screen reader lists them: the page's name first, and no level left out.
+const HEADINGS = `(() => {
+  let last = 0;
+  for (const e of document.querySelectorAll('#header h1, #content h1, #content h2, #content h3, #content h4')) {
+    if (!e.getClientRects().length) continue;
+    const n = Number(e.tagName[1]);
+    if (n > last + 1) return e.tagName + ' "' + e.textContent.trim().slice(0, 40) + '" after H' + last;
+    last = n;
+  }
+  return last ? '' : 'no heading at all';
+})()`;
+
 /** want: what the page must say. A list in it holds wordings of which one is enough. */
 async function look(state, page, { want = [], not = [] } = {}) {
   for (const width of [1280, 390]) for (const dark of process.argv.includes('--quick') ? [false] : [false, true]) {
@@ -323,6 +339,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
       check(!o, `${tag}: nothing wider than the screen ${o}`);
       const near = await js(TOUCH);
       check(!near, `${tag}: no two boxes touch ${near}`);
+      const skips = await js(HEADINGS);
+      check(!skips, `${tag}: no level of headings is left out ${skips}`);
       if (width > 1000) {
         const r = await js(ROWS);
         check(!r, `${tag}: rows fill their card ${r}`);
@@ -560,6 +578,13 @@ try {
   await stop(daemon, 'SIGKILL');
   check(answered > 0 && answered < 25, `the service is stopped in the middle of a check (${answered} of 25)`);
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
+  // What the banner says about the way back, with its details: on each system the way that works there.
+  const wayBack = async (title, wait) => {
+    await until(`document.querySelector("#offline").innerText.includes(${JSON.stringify(title)})`, `the banner "${title}"`, wait);
+    const says = await js('(() => { const o = document.querySelector("#offline"); o.querySelectorAll("details").forEach(d => { d.open = true; }); return o.innerText; })()');
+    check(win ? /Start menu > AgentWarden/.test(says) && /AgentWarden\.ps1/.test(says) : /run setup\.sh --open/.test(says) && /yourself in a terminal/.test(says) && !windowsWord(says), `"${title}": the way back is the one of this system (${says.replace(/\s+/g, ' ').slice(0, 300)})`);
+  };
+  await wayBack('AgentWarden is not running', 30000);
   // While it is off it gets a list of connections with every kind of row the page has. They are two
   // days old, so none of them stands out on the Protection page. The last is as older versions wrote it.
   const twoDaysAgo = new Date(Date.now() - 48 * 3600000).toISOString();
@@ -572,6 +597,7 @@ try {
   daemon = startDaemon();
   await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
   check(await js(`!/messages answered|Testing…/.test(${cardText})`), 'after a stop of the service the card does not claim that the check still runs');
+  await wayBack('This page is not signed in', 30000);
   await signIn();
   await look('cut-short', 'testlab', { want: ['has no result', 'Below is the result of the one before', found.headline], not: ['could not be loaded'] });
 
@@ -1180,6 +1206,13 @@ try {
   let t = await text();
   check(t.includes('Security memory') && t.includes('This was a false alarm') && !t.includes('It may have read hidden instructions'), 'a session memory warned shows why, with a false-alarm button, and does not say it read something');
   check(t.includes('You marked this project as not trusted') && t.includes('Trust this project again'), 'the session view offers to trust the project again');
+  // The mark counts for every folder in the project, so a session there has to find it too.
+  const marks = await js(`(() => {
+    const p = ${JSON.stringify(project)}, sep = p.includes('\\\\') ? '\\\\' : '/', of = q => (AW.chain.markedFor(q) || {}).path || null;
+    return { in: of(p + sep + 'web' + sep + 'src'), next: of(p + '-two'), above: of(p.slice(0, p.lastIndexOf(sep))), two: AW.pathKey(p + sep + 'Makefile') !== AW.pathKey(p + sep + 'makefile') };
+  })()`);
+  check(marks.in && marks.in.toLowerCase() === project.toLowerCase() && !marks.next && !marks.above, `the mark is found from a folder inside the project, and only from there (${JSON.stringify(marks)})`);
+  check(marks.two === (process.platform === 'linux'), 'only Linux tells Makefile and makefile apart');
   await shotsOf('trouble-session-memory');
   errors.length = 0;
   await js('document.querySelector("[data-fkey=gd-o-falsealarm]").click()');
@@ -1348,6 +1381,8 @@ try {
           check(!wide && !p.over, `${tag}: nothing is too wide, nothing covers anything ${wide || p.over}`);
           const near = await js(TOUCH);
           check(!near, `${tag}: no two boxes touch ${near}`);
+          const skips = await js(HEADINGS);
+          check(!skips, `${tag}: no level of headings is left out ${skips}`);
           if (w === 390) { const l = await wideLetters(); check(!l, `${tag}: at 375 px and with wider letters nothing is too wide either ${l}`); await view(w, false); }
           const raw = /.{0,40}(\[object |\bundefined\b|\bNaN\b|\b(network\.(connect|http|close|blocked)|dns\.resolve|api\.(request|blocked|redaction)|process\.(start|exit)|sandbox\.(start|exited|pause|resume)|approval\.(requested|decided)|file\.(create|modify|delete|rename)|terminal\.output)\b).{0,30}/.exec(p.text);
           const old = /Audit explorer|Chain intact|Verify integrity|forensic|security analyst/i.exec(p.text);
@@ -1519,7 +1554,7 @@ try {
     check(await js('document.querySelector("[data-fkey=gd-all-true]").parentElement.textContent') === `Everything (${acts.length + 5})`, 'a session: the number above the list counts every step');
     // The pages of one sandbox use the same list.
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)})`);
-    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h4 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
+    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h3 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
       await js(`AW.goTab('${t}')`);
       await until(`!/Loading…/.test(document.querySelector('#content').innerText) && (rows => rows.some(r => r.n > 3) && rows.reduce((n, r) => n + r.n, 0) === ${all})(${ROWS})`, `${t}: rows that together have every entry`, 15000);
     }
@@ -1636,6 +1671,51 @@ try {
     const [a, b, c] = [await textWidth(1280), await textWidth(1599), await textWidth(1600)];
     check(a === b && c < b - 60, `text on Settings: ${a} px wide at 1280, ${b} at 1599, ${c} at 1600`);
     await view(1280, false);
+  }
+
+  // ------------------------------------------------------------ 3j. the words of the system
+  // On Linux and macOS no page sends a person to something that only Windows has, or explains
+  // itself with it. These are the service's own answers and the pages' own sentences. What this
+  // test made up with such words is left out: the security test's report, and programs on Connections.
+  if (sandbox && !win) {
+    console.log('\n== 3j. the words of the system ==');
+    fs.rmSync(path.join(data, 'testlab', 'reports', sandbox), { recursive: true, force: true });
+    await reload();
+    const tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")'), pages = ['protection', 'guardcheck', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'];
+    const seen = async () => { // folded parts, examples in empty fields and tooltips too
+      await js('document.querySelectorAll("#content details, #dlg details").forEach(d => { d.open = true; })');
+      await sleep(400);
+      return await js('(document.querySelector("#dlg").open ? document.querySelector("#dlg") : document.body).innerText') + '\n' + await js('[...document.querySelectorAll("[placeholder], [title]")].map(e => e.placeholder || e.title).join("\\n")');
+    };
+    const bad = [], sizes = [];
+    const read = async where => { const t = (await seen()).replace(where === 'connections' ? /\b(curl|git|node)\.exe\b/g : '', ''), m = windowsWord(t); sizes.push(t.length); if (m) bad.push(`${where}: "${t.slice(Math.max(0, m.index - 60), m.index + 60).replace(/\s+/g, ' ')}"`); return t; };
+    await view(1280, false);
+    for (const p of [...pages, ...tabs]) {
+      await js(pages.includes(p) ? `AW.goPage('${p}')` : `AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('${p}')`);
+      await sleep(900);
+      const t = await read(p);
+      if (p === 'system') {
+        check(/does not update itself on (Linux|macOS) yet\. Get the new download, or the new source code with git, and run its setup\.sh/.test(t), 'Settings: how to update AgentWarden here');
+        check(/AgentWarden looks for Claude Code only/.test(t), 'Settings: which agent AgentWarden looks for here');
+      }
+      if (p === 'mcp') check(/Connected tools work on Windows only in this build/.test(t), 'Connected tools: the page says that they do not work here');
+    }
+    // What the service sends to a browser without a session.
+    const out = await (await fetch(`${PAGE}/`)).text();
+    check(/run setup\.sh --open/.test(out) && /yourself in a terminal/.test(out) && !windowsWord(out), `the page without a session names the way back on this system (${(windowsWord(out) || [''])[0]})`);
+    // The rules, with their examples: on Protection behind a button.
+    await goTo('protection');
+    await js('[...document.querySelectorAll("#content button")].find(b => b.textContent.trim() === "Adjust the rules")?.click()');
+    await until('!!document.querySelector("#gd-paths")', 'the rules');
+    const rules = await read('the rules');
+    check(rules.includes('~/.ssh/id_rsa') && rules.includes('pkill wardend') && rules.includes('programs that start when you log in'), 'the rules: the examples are from this system');
+    // The first step of the wizard: a folder is typed here, because the window for it is Windows' own.
+    await js('void AW.openProtect()');
+    await until('document.querySelector("#dlg").open', 'the wizard');
+    await read('the wizard');
+    await key('Escape'); await sleep(200);
+    check(pages.length + tabs.length > 20 && Math.min(...sizes) > 200 && !bad.length, `no word that only fits Windows on ${sizes.length} pages ${bad.slice(0, 6).join(' | ')}`);
+    await reload();
   }
 
   // ------------------------------------------------------------ 4. lockdown

@@ -102,10 +102,12 @@ const TESTS = [
     await t.service([], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
     return t.run('injection-e2e.mjs', ['--port', t.port, '--data', t.data, '--mock-port', t.mock, '--claude', CLAUDE, '--project', t.project]);
   } },
-  ...[['claude-allowed', ['claude', '--answer', 'allow'], true], ['claude-denied', ['claude', '--answer', 'deny'], true], ['claude-links', ['links'], false]].map(([name, args, key]) => (
+  // Linux and macOS: from the dashboard's offer. (On Windows that would be the person's own Claude Code.)
+  ...[['claude-allowed', ['claude', '--answer', 'allow', ...(win ? [] : ['--offered'])], true], ['claude-denied', ['claude', '--answer', 'deny'], true], ['claude-links', ['links'], false]].map(([name, args, key]) => (
     { name, claude: true, minutes: 1, run: async t => {
       const log = path.join(t.dir, 'mock.ndjson');
       await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log], { port: t.mock });
+      if (args.includes('--offered')) t.installClaude();
       await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
       if (key) await t.post('/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
       const [scenario, ...rest] = args;
@@ -224,6 +226,12 @@ class Test {
     this.outside = path.join(os.homedir(), `agentwarden-test-${process.pid}-${this.name}`);
     fs.mkdirSync(this.outside);
     return this.outside;
+  }
+  // Linux and macOS: the link that Claude Code's installer makes in the home folder.
+  installClaude() {
+    const bin = path.join(this.home, '.local', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.symlinkSync(CLAUDE, path.join(bin, 'claude'));
   }
   // Linux and macOS: Node.js in the home folder, where nvm and its like put it and where no sandbox
   // looks. (Not every Node.js runs from another place: then it stays the usual one.)

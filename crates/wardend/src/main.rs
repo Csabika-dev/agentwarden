@@ -364,14 +364,13 @@ async fn main() -> anyhow::Result<()> {
 
     let mut analyzer = if args.analyzer { spawn_analyzer(&data, args.port) } else { None };
     let url = format!("http://127.0.0.1:{}", args.port);
-    // The dashboard link carries the per-run token; /auth swaps it for an
-    // HttpOnly cookie. The token is hex, so it is safe on a cmd command line.
-    let dash = format!("{url}/auth?t={}", app.tokens.user);
     println!("AgentWarden daemon listening on {url}  (data: {})", data.display());
-    println!("Dashboard: {dash}");
+    println!("{}", signin::startup_line(&app, &url));
     if args.open {
+        // The dashboard link carries the per-run token; /auth swaps it for an
+        // HttpOnly cookie. The token is hex, so it is safe on a cmd command line.
         #[cfg(windows)]
-        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &dash]).spawn();
+        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &format!("{url}/auth?t={}", app.tokens.user)]).spawn();
         // Other users can read a program's arguments: a code that signs in once, not the token.
         #[cfg(not(windows))]
         let dash = signin::new_code(&app).map(|c| format!("{url}/auth?c={c}"))?;
