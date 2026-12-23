@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule};
+use warden_core::hz_light::Missed;
 use warden_core::review::Opinion;
 
 use super::dialect::{Dialect, HookEvent, HookReply, Outcome};
@@ -221,7 +222,7 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         HookEvent::SessionEnd { session } => {
             if let Some(key) = g.find(&tool, &session) {
                 if let Some(Some((checked, project))) = g.session(&key, |s| (!s.ended).then(|| (s.checked, s.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned())))) {
-                    g.session(&key, |s| s.ended = true);
+                    g.session(&key, |s| (s.ended, s.ended_at) = (true, Some(warden_core::now_rfc3339())));
                     app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": tool, "tool_name": core::tool_name(&tool), "project": project, "state": "ended", "checked": checked })));
                     advise::session_ended(app, &view_of(&g, &key));
                 }
@@ -573,6 +574,24 @@ fn shown_advice(c: &Check, lines: &[String]) -> Vec<(String, String)> {
     v
 }
 
+/// How long a yes to this question holds: "once", for this "task" or for the "session". What
+/// the fixed rules ask about they ask about every time; an adviser stays quiet afterwards only
+/// about what the person was shown, and nothing is kept for a tool that names no session.
+fn holds(c: &Check) -> &'static str {
+    let shown = |source: &str, key: Option<&str>| c.shown.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
+    let asks_again = c.action.session.is_empty()
+        || rules_decide(c)
+        || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key)))
+        || (c.why.risky.is_some() && !shown(TRUST, None));
+    if asks_again {
+        "once"
+    } else if shown(crate::taskplan::SOURCE, None) {
+        "task"
+    } else {
+        "session"
+    }
+}
+
 /// The reasons as one text: at most three, then how many more there are.
 fn because(reasons: &[String], joiner: &str) -> String {
     let mut text = reasons.iter().take(SHOWN_REASONS).cloned().collect::<Vec<_>>().join(joiner);
@@ -899,7 +918,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 can_remember: false,
                 timeout: c.deadline.saturating_duration_since(Instant::now()),
                 resource: target,
-            }, c.shown.clone())
+            }, c.shown.clone(), Some(holds(&c)))
             .await;
             if crate::lockdown::is_on(&app) {
                 // Lockdown started while the person was being asked: their yes no longer holds.
@@ -1089,16 +1108,18 @@ pub fn take_in_offline_log(app: &AppRef) {
     let Ok(text) = std::fs::read_to_string(&taken) else { return };
     let _ = std::fs::remove_file(&taken);
     let g = of(app);
-    let (mut blocked, mut off, mut no_answer, mut asked, mut too_big) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut blocked, mut asked) = (0u64, 0u64);
+    let mut missed = Missed::default();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let field = |k: &str, n: usize| clip(v.get(k).and_then(Value::as_str).unwrap_or_default(), n);
         let Some(tool) = name(&v, "tool_id", 40) else { continue };
+        let one = |off, no_answer, too_big| Missed { off, no_answer, too_big, tools: vec![tool.clone()] };
         match v.get("unchecked").and_then(Value::as_str) {
-            Some("no_answer") => no_answer += 1,
+            Some("no_answer") => missed.add(one(0, 1, 0)),
             Some("asked") => asked += 1,
-            Some("too_big") => too_big += 1,
-            Some(_) => off += 1,
+            Some("too_big") => missed.add(one(0, 0, 1)),
+            Some(_) => missed.add(one(1, 0, 0)),
             None => {
                 blocked += 1;
                 if blocked > MAX_OFFLINE_SHOWN {
@@ -1116,11 +1137,13 @@ pub fn take_in_offline_log(app: &AppRef) {
         }
     }
     let more_blocked = blocked.saturating_sub(MAX_OFFLINE_SHOWN);
-    if off + no_answer + asked + too_big + more_blocked > 0 {
-        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "asked": asked, "too_big": too_big, "more_blocked": more_blocked })));
+    if !missed.is_empty() || asked + more_blocked > 0 {
+        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({
+            "count": missed.off + missed.no_answer, "off": missed.off, "no_answer": missed.no_answer, "asked": asked, "too_big": missed.too_big, "more_blocked": more_blocked, "tools": missed.tools,
+        })));
     }
-    if off + no_answer + too_big > 0 {
-        g.warn("missed");
+    if !missed.is_empty() {
+        g.missed(missed);
     }
 }
 

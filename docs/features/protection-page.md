@@ -13,20 +13,23 @@ a tool is protected the page stays short: one big button, and those rows without
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
   triangle: a question is open), *Something needs a look* (red square with a cross), *Protection is
   paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed). A gap in the
-  protection is yellow and says what it is: *Protection is not complete* (with how to restart
-  AgentWarden, when only that helps), *Some actions were not checked*, *Some actions may not have been
-  checked*, *Some changes cannot be undone*, *The activity record is not complete*, *A question was not
-  answered in time*. Without the service the light is grey: *AgentWarden is not running* or, after a
-  restart, *Not connected*, each with what to do. Each state has its own shape and words, so it does
-  not depend on colour.
-  The sentence says what happened (`alarm` of `/api/guard/state`; `light_reason` without it), for
-  example "Claude Code was stopped: it wanted to …" and "And 2 more.". Below it: what was checked,
-  asked and blocked today (nothing that is zero), and the latest event with *Undo* when it changed
-  files, else *Show details*.
+  protection is yellow and says what it is and what to do: *Protection is not complete* (with how to
+  restart AgentWarden, when only that helps), *2 actions of Codex were not checked* and *Some actions
+  may not have been checked* (with *Open Activity*, which knows when), *Some changes cannot be undone*
+  and *The activity record is not complete* (with AgentWarden's data folder, where the disk may be
+  full), *A question was not answered in time*. A pause does not hide such a gap. Without the service
+  the light is grey: *AgentWarden is not running* or, after a restart, *Not connected*, each with what
+  to do. Each state has its own shape and words, so it does not depend on colour.
+  The sentence under it is the service's own (`light_reason` of `/api/guard/state`): "Claude Code was
+  stopped: it wanted to … And 2 more." Below it: what was checked, asked and blocked today (nothing
+  that is zero), and the latest event with *Undo* when it changed files, else *Show details*. An event
+  the light has just named is not said again.
   Buttons: *Answer the question* (moves the focus to the question, never to one of its answers), *See
-  what happened*, *Mark as seen* (red) or *Got it* (yellow; not for a problem only a restart mends,
-  which the state marks with `problem_stays`), *Pause protection*, *Turn protection back on*, *Protect
-  Claude Code* / *Protect 3 AI tools*.
+  what happened* (the session of `alarm`; *Open Activity* for what was stopped while AgentWarden was
+  off, which belongs to no session), *Mark as seen* (red) or *Got it* (yellow), *Pause protection*,
+  *Turn protection back on*, *Protect Claude Code* / *Protect 3 AI tools*. Marking something as seen
+  takes off only what the light shows: what waited behind it comes next. A problem that only a restart
+  mends (`problem_stays`) has no such button.
   During lockdown the card also names every sandbox that could not be paused, folds what still works
   and what lockdown cannot stop, and has *End lockdown*. The service refuses pausing and resuming then,
   so those buttons are not shown.
@@ -59,7 +62,8 @@ a tool is protected the page stays short: one big button, and those rows without
 A session opens in place of the overview (*Back to Protection* returns, with the focus where it
 was):
 
-- after a warning: the hidden instructions themselves, as text, next to *Clear the warning*;
+- after a warning: the hidden instructions themselves, as text, next to *Clear the warning* (the
+  service cuts a piece out around every sign it finds; pieces that overlap are put together);
 - the session: what was asked, its plan, what the local AI expected, folder, times and counts;
 - **Security memory**, when memory remembers hidden instructions where the session works
   (`memory.hit` of the session): memory's sentence, what it makes the session do, *Clear the
@@ -76,7 +80,9 @@ was):
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
   (the last 200 actions). Each row says who decided, from `decided_by`: your rules (when they
   blocked), you, the AI tool's own question, nobody in time, AgentWarden protecting itself,
-  lockdown, the second opinion, a pause, AgentWarden not running, or copies that took too long. A
+  lockdown, the second opinion, a pause, a step AgentWarden cannot check in the form it was sent,
+  AgentWarden not running or not answering in time (then: let the
+  AI tool try it again), copies that took too long, or copies that could not be saved after your yes. A
   reason that the sentence already gives is not repeated;
 - its trust score (`AW.trust.card('session', key)`).
 
@@ -123,6 +129,8 @@ for a question), *Check*, *Paused* or *Lockdown*.
 - `AW.hooks.approvalKinds.guard` draws a question from a protected tool: "Claude Code in webshop
   wants to …" (from `tool_name`, else the session). The full command is shown.
 - `AW.guard.openSession(key)` lets other parts (incident report, notifications) open a session.
+- The layout follows the width of the page's column, not of the window (container queries): beside the
+  sidebar a window of 900 px leaves 580. Only the size of buttons on a touch screen follows the window.
 - Everything from the service is shown as text. Characters that reverse text direction are
   replaced by `�`, so `evil‮gpj.exe` cannot pass as `evilexe.jpg`. This includes the full
   command in a guard question, where a reversed piece could make a command look harmless.

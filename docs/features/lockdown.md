@@ -17,7 +17,7 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 **Start.** Click **Lockdown: stop new actions** on the Protection page, or **Lockdown: stop everything**
 in the tray icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
-emergency. A red banner appears above every page. On the Protection page the light then says since when
+emergency. A red banner appears above every page but Protection: there the light says since when
 lockdown is on and what it does, names every sandbox that could not be paused, and has the button
 **End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
 outside a sandbox is protected by AgentWarden, it says that lockdown stops sandboxes only.
@@ -175,7 +175,7 @@ In the dashboard, `window.AW.lockdown` has `start()`, `end()` (asks first), `on(
 while not known), `since()`, `tools()` (how many AI tools are protected, from the same look as the
 light; null while not known) and, for the Protection page, `control()` (the row "In an emergency"),
 `meaning()` and `more()` (what the light says) and `notice()` (sandboxes that are still paused after a
-lockdown). `ui-lockdown.js` puts the banner above every page itself.
+lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 
 ### Wired into Guard mode
 
