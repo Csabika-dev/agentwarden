@@ -529,6 +529,11 @@ pub fn is_junk_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: 
     places.norm_literal(&path.to_string_lossy()).is_some_and(|p| places.junk_dir(&p))
 }
 
+/// How a finding names what it is about ([`Finding::target`]).
+pub(crate) fn target_text(whole: &str) -> String {
+    clip(&hide_secrets(whole), 140)
+}
+
 /// The part of an action a person recognises it by: the command, the file, the site.
 pub fn target_of(action: &Action) -> String {
     let t = match &action.kind {

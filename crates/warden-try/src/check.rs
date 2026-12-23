@@ -207,7 +207,7 @@ pub fn check(ask: &Ask) -> Value {
     let found = hits.clone().filter(|_| disk::wanted(&seen, &mine));
 
     let mut sent = ask.session.sent.clone();
-    let advice = advisers::ask_all(ask, &seen, &fixed, found.as_ref(), &mut sent);
+    let advice = advisers::ask_all(ask, &seen, &fixed, found.as_ref(), &mut sent, &disk);
     let rule = mine.rule.max(advice.iter().map(|x| x.floor).max().unwrap_or_default());
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);

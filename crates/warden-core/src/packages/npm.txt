@@ -1585,6 +1585,7 @@ bootstrap-icons
 bootstrap-vue
 bootstrap-vue-next
 bottleneck
+bower
 bowser
 boxen
 braintree
@@ -1657,6 +1658,8 @@ clsx
 cmdk
 cockatiel
 codemirror
+coffee-script
+coffeescript
 cohere-ai
 color
 colord
@@ -1700,6 +1703,7 @@ cosmiconfig
 countries-and-timezones
 countries-list
 country-list
+cowsay
 crc-32
 create-astro
 create-expo-app
@@ -1844,6 +1848,7 @@ elevenlabs
 elkjs
 elliptic
 elysia
+ember-cli
 ember-source
 embla-carousel
 embla-carousel-autoplay
@@ -1856,6 +1861,7 @@ enquirer
 entities
 env-cmd
 envalid
+enzyme
 es-toolkit
 esbuild
 esbuild-jest
@@ -2108,6 +2114,7 @@ gulp-uglify
 h3
 hammerjs
 handlebars
+handlebars-loader
 handsontable
 hapi
 happy-dom
@@ -2185,6 +2192,9 @@ ioredis-mock
 ip
 ipaddr.js
 iron-session
+is-even
+is-number
+is-odd
 iso-639-1
 isomorphic-dompurify
 isomorphic-fetch
@@ -2192,6 +2202,7 @@ isomorphic-git
 isomorphic-unfetch
 isotope-layout
 istanbul
+jade
 jasmine
 jasmine-core
 javascript-time-ago
@@ -2270,6 +2281,7 @@ langsmith
 laravel-vite-plugin
 launchdarkly-js-client-sdk
 leaflet
+left-pad
 lefthook
 lenis
 lerna
@@ -2432,9 +2444,11 @@ next-sitemap
 next-themes
 nextra
 ng-packagr
+ng-zorro-antd
 ng2-charts
 ngrok
 ngx-toastr
+nightwatch
 nitro
 nitropack
 nock
@@ -2511,6 +2525,7 @@ p-retry
 p-throttle
 p5
 pactum
+pad-left
 pako
 papaparse
 paper
@@ -2541,6 +2556,7 @@ pg-boss
 pg-format
 pg-hstore
 pg-promise
+phantomjs
 phaser
 photoswipe
 picocolors
@@ -2617,6 +2633,7 @@ prosemirror-state
 prosemirror-transform
 prosemirror-view
 protobufjs
+protractor
 proxy-addr
 proxy-agent
 proxyquire
@@ -2855,6 +2872,7 @@ replicate
 request
 request-ip
 request-promise
+requirejs
 reqwest
 reselect
 resend
@@ -2865,6 +2883,7 @@ retry-axios
 reveal.js
 rewire
 rfdc
+right-pad
 rimraf
 robots-parser
 rolldown

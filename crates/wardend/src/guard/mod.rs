@@ -44,7 +44,7 @@ mod tests;
 pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
-pub(crate) use backup::norm_of;
+pub(crate) use backup::id_of;
 pub(crate) use deletes::few_saved;
 pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
 /// Claude Code's time limits, for the settings writer in `integrations`.
@@ -410,11 +410,25 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
     Ok(g.config())
 }
 
-/// When a Guard session started, and the files on its list of changes (as [`norm_of`]).
-pub(crate) fn changed_since(app: &AppRef, key: &str) -> Option<(std::time::SystemTime, std::collections::HashSet<String>)> {
-    let (started, files) = store::of_session(app, key).session(key, |s| (s.started.clone(), s.files.iter().map(|f| norm_of(&f.path)).collect()))?;
+/// When a Guard session started, and the files on its list of changes: each by its path as
+/// [`id_of`], with where it is and AgentWarden's copy of what it held before the session (None:
+/// it was not there then, or nobody can say).
+pub(crate) fn changed_since(app: &AppRef, key: &str) -> Option<(std::time::SystemTime, Changed)> {
+    let g = store::of_session(app, key);
+    let copies = g.session_dir(key).join("backup");
+    let (started, files) = g.session(key, |s| {
+        let mut files = Changed::new();
+        for f in &s.files {
+            // (A file has more than one line when it was put back in between: the first copy counts.)
+            files.entry(f.norm.clone()).or_insert_with(|| (f.path.clone(), (f.copy && !f.late).then(|| copies.join(format!("{}.bin", f.n)))));
+        }
+        (s.started.clone(), files)
+    })?;
     Some((chrono::DateTime::parse_from_rfc3339(&started).ok()?.into(), files))
 }
+
+/// See [`changed_since`].
+pub(crate) type Changed = std::collections::HashMap<String, (PathBuf, Option<PathBuf>)>;
 
 /// When a Guard session started (RFC 3339), for the parts that must tell what was there
 /// before it from what it changed (the publish guard).
