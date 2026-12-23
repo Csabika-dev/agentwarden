@@ -240,6 +240,31 @@ const OVERFLOW = w => `(() => {
   const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
+// The font of Ubuntu is wider than that of Windows: a badge that fits here pushed the page 11 px out there. Wider
+// letters stand in for it (0.12em, which WCAG 1.4.12 wants a page to bear as well).
+const LETTERS = wide => `(() => {
+  const s = document.querySelector('#check-letters') || document.head.appendChild(Object.assign(document.createElement('style'), { id: 'check-letters' }));
+  s.textContent = ${wide} ? '* { letter-spacing: .12em !important }' : '';
+  return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))));
+})()`;
+/** What is wider than the screen at 375 px once the letters are wider. Leaves the page as it was. */
+async function wideLetters() {
+  await view(375, false);
+  await js(LETTERS(true));
+  const bad = await js(OVERFLOW(375));
+  await js(LETTERS(false));
+  return bad;
+}
+// Two boxes never touch: a note that lies on the card below it looks like a mistake.
+const TOUCH = `(() => {
+  const all = [...document.querySelectorAll('#content .card, #content .callout, #content .alert-card, #content .empty')].filter(e => e.getClientRects().length).map(e => [e, e.getBoundingClientRect()]);
+  for (const [a, p] of all) for (const [b, q] of all) {
+    const gap = q.top - p.bottom;
+    if (a !== b && gap > -4 && gap < 6 && Math.min(p.right, q.right) - Math.max(p.left, q.left) > 20 && !a.contains(b) && !b.contains(a))
+      return Math.round(gap) + ' px between "' + a.textContent.trim().slice(0, 40) + '" and "' + b.textContent.trim().slice(0, 40) + '"';
+  }
+  return '';
+})()`;
 // A list with a class of its own holds rows. They are as wide as their card, so that the buttons
 // at their end stand in one line with those of the other cards (a limit for text once cut them short).
 const ROWS = `(() => {
@@ -292,6 +317,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
       if (/\[object /.test(t)) check(false, `${tag}: shows raw data (${t.match(/.{0,60}\[object [^\]]*\].{0,30}/)[0]})`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
+      const near = await js(TOUCH);
+      check(!near, `${tag}: no two boxes touch ${near}`);
       if (width > 1000) {
         const r = await js(ROWS);
         check(!r, `${tag}: rows fill their card ${r}`);
@@ -306,6 +333,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
         await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
         const o375 = await js(OVERFLOW(375));
         check(!o375, `${tag}: nothing wider than 375 px either ${o375}`);
+        const l375 = await wideLetters();
+        check(!l375, `${tag}: not with wider letters either ${l375}`);
         await view(390, false);
       }
       await js('document.querySelector("#content").setAttribute("tabindex", "-1"), document.querySelector("#content").focus()');
@@ -1260,6 +1289,9 @@ try {
           if (!check(!!p && p.text.trim().length > 20, `${tag}: the page is there`)) continue;
           const wide = await js(OVERFLOW(w));
           check(!wide && !p.over, `${tag}: nothing is too wide, nothing covers anything ${wide || p.over}`);
+          const near = await js(TOUCH);
+          check(!near, `${tag}: no two boxes touch ${near}`);
+          if (w === 390) { const l = await wideLetters(); check(!l, `${tag}: at 375 px and with wider letters nothing is too wide either ${l}`); await view(w, false); }
           const raw = /.{0,40}(\[object |\bundefined\b|\bNaN\b|\b(network\.(connect|http|close|blocked)|dns\.resolve|api\.(request|blocked|redaction)|process\.(start|exit)|sandbox\.(start|exited|pause|resume)|approval\.(requested|decided)|file\.(create|modify|delete|rename)|terminal\.output)\b).{0,30}/.exec(p.text);
           const old = /Audit explorer|Chain intact|Verify integrity|forensic|security analyst/i.exec(p.text);
           check(!raw && !old, `${tag}: no raw data and no old names ${raw ? raw[0] : old || ''}`);
