@@ -26,7 +26,8 @@ built first. What is different on the other two, and which tests ran there:
   running a program, unknown websites, changes outside the project, disguised
   commands (encoded or hidden), actions of connected tools, actions that do not
   fit the task (with the optional local AI), and attempts on AgentWarden itself.
-- **Protects itself.** An action that stops AgentWarden, changes its files or
+- **Protects itself.** An action that stops AgentWarden, reads its keys or its
+  log (the link that signs you in to the dashboard can be in it), changes its files or
   its hook in a tool's settings, or calls its dashboard is blocked in every
   profile, also while Guard mode is paused, whenever the check recognises it
   (see "Honest limits").
@@ -82,6 +83,8 @@ built first. What is different on the other two, and which tests ran there:
    the present version first, so putting back can be undone. A file that was
    changed again after the tool's change is left alone unless you insist. So is
    a new file that AgentWarden did not see the tool make: it may be yours.
+   Where a folder on the way is a link to another place by now, nothing is put
+   back or removed, also if you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose to block everything that would need a question
    instead; that works for Claude Code only (see limits).
@@ -93,6 +96,10 @@ built first. What is different on the other two, and which tests ran there:
    Claude Code asks you about every delete (nothing was saved first) and
    everything the rules would ask about; in the other tools these are refused
    and can be tried again. Harmless steps go on, and are counted as not checked.
+   So are results that nobody looked at for hidden instructions.
+8. **When a tool's message cannot be read** (half a message, or something that is
+   no JSON), nobody can say what the step would do. Claude Code asks you then; the
+   other tools are told no, and why.
 
 The light: **red** when AgentWarden blocked something or found hidden
 instructions in the last 15 minutes and you have not looked yet (a text that
@@ -138,15 +145,22 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   closed, across Bash, PowerShell and cmd.
 - **Files a tool names itself** (Read, Edit, Write, a search) are resolved on
   disk before they are judged: a link, a junction or a short name (`SSH~1`) that
-  leads to your keys or to AgentWarden's files is judged as that file. A search
+  leads to your keys or to AgentWarden's files is judged as that file. The name
+  the tool gave is judged as well, and the stricter answer counts: `~/.kube` can
+  be a link to a folder whose name says nothing. The files and folders you
+  protected yourself count under the name you gave and under the one they really
+  have, in commands too. A search
   is judged by the folder it looks through and the file pattern it is given.
 - **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
   async runtime or HTTP library. It reads the tool's message (up to 16 MB; an
   action whose message is larger is refused, and a result that large is noted
-  as not checked for hidden instructions; a message nested deeper than 64
-  levels is passed on with the deep part as text, so it is still checked),
+  as not checked for hidden instructions),
   reads its token from `<data>/secrets/guard.token`, has the daemon prove that
-  it is AgentWarden, sends the message and prints the answer. It finds the
+  it is AgentWarden, sends the message and prints the answer. What strict JSON
+  readers refuse is mended first (`warden-core/src/mend.rs`), so it is still
+  checked: half an emoji, as a text ends that was cut in the wrong place (it
+  becomes `\ufffd`), bytes that are no UTF-8, a byte order mark, and parts nested
+  deeper than 64 levels (they are passed on as text). It finds the
   daemon through `warden-guard.json` next to itself, which the daemon writes at
   every start (data folder, port, process id, AgentWarden's own files). The
   daemon looks every two seconds whether both files are there and puts them back
@@ -174,15 +188,23 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
   has Claude Code ask you about a delete or a risky step (in a mode where Claude
-  Code does not ask, it refuses). Every action that goes ahead without an answer
-  leaves a line in `guard/offline.jsonl`, which the
-  daemon takes in and reports (`guard.missed`). At the start of a session in
-  Claude Code, Codex or Gemini CLI it prints one message for you when the daemon is
-  off. It is a console program on
+  Code does not ask, it refuses). Every action that goes ahead without an answer,
+  and every result nobody looked at, leaves a line in `guard/offline.jsonl`, which
+  the daemon takes in and reports (`guard.missed`). At the start of a session in
+  Claude Code, Codex or Gemini CLI it prints one message for you when the daemon
+  is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows. Its test variables
   (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
   builds: an AI tool passes the project's environment on to its hooks.
+- **A message that still cannot be read** gets an answer that decides, never an
+  error: the daemon takes the body of `/guard/hook` as bytes, and the arguments of
+  a call that are sent as JSON text are held to the same. Before a step it is the
+  finding `disguised` ("do something AgentWarden could not read") on every level:
+  Claude Code asks, everywhere else it is refused (`decided_by` `format`). Lockdown
+  refuses it. A pause lets it go on, but not in Copilot, and not when only the
+  arguments cannot be read. After a step it is recorded as a result that was not
+  checked (`guard.missed`, `unseen`), and the light is yellow.
 - **Allow means "no opinion"**: AgentWarden never tells a tool to skip its own
   permission question.
 - **Questions.** `{stdout, stderr, exit}` is the usual answer of `/guard/hook`.
@@ -203,8 +225,15 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `guard/state.json` (pause, today's counters), `guard/sessions/<key>/`
   (`session.json`, and `backup/<n>.bin` for the file copies). 200 sessions and
   200 actions per session are kept. A copy is on record before the tool goes
-  on; counters are saved within two seconds. Settings that cannot be read are
-  kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  on; counters are saved within two seconds.
+  The last settings that could be read are kept a second time, in
+  `guard/last-settings.json`. When `guard.json` is damaged or gone at a start,
+  they stay in use and are put back, the damaged file is kept as `guard.json.bad`,
+  and the light says so until you have looked. Without that second copy (the
+  first start of 0.3.0) the Strict level applies until you choose again. A file
+  saved as UTF-16 or with a byte order mark is simply read. One that another
+  program has open is left alone: AgentWarden reads it again every two seconds,
+  and saves nothing over it before.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
@@ -212,11 +241,13 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   again every two seconds; after 30 seconds the light says so, until it works.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links (when something is written through one, the file it leads to
-  is), files that count as secrets (also behind a link), files over
+  is), files that count as secrets (also behind a link, and when only the link's
+  name says so), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
-  if there are more, the folder itself is on the list as "not fully copied".
+  if there are more, or AgentWarden may not look into a folder in it, the folder
+  itself is on the list as "not fully copied".
   Copies are kept for the 20 newest sessions that have any, and for all of them
   together 2 GB on the disk. The oldest session's copies go first, and never
   those of the session that is changing files; the activity record says so each
@@ -290,7 +321,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
-  several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  several web addresses at once, or a message that cannot be read). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
   AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
@@ -310,8 +341,9 @@ sentence; `session` is empty for what the hook program stopped while AgentWarden
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
 `guard.config` (also for a problem with the settings or the hook program),
 `guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
-went ahead unchecked, by reason, with the `tools`, and `asked`: those the hook
-program had the tool ask about because no answer came in time).
+went ahead unchecked, by reason, with the `tools`; `unseen`: results nobody
+looked at for hidden instructions; and `asked`: those the hook program had the
+tool ask about because no answer came in time).
 
 A session has `ended` (the time its tool said it was over, or null: also null
 again once it goes on), `changes`, and `undoable`: how many of the changes Undo
@@ -347,8 +379,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   project, a private address, a question AgentWarden asks itself (in bypass
   mode, answered on the dashboard) that is not asked again after a yes, a
   project marked not trusted, trust and the incident report, lockdown (also with
-  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, and a
-  calm session at the end. `AW_E2E_PORT` picks another port than 7891.
+  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, a
+  calm session, and half an emoji in a command and in a result (both are still
+  checked). `AW_E2E_PORT` picks another port than 7891.
 
 ## Honest limits
 

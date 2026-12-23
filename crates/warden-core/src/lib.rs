@@ -16,9 +16,11 @@
 //! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
 //! - `known_sites`: the sites AgentWarden can recognise a connection by, for the Connections page only
 //! - `memory`: what security memory keeps about places where hidden instructions were found
+//! - `mend`: messages of the AI tools that the JSON reader would refuse as a whole, made readable
 //! - `review`: the question to a local model about an action, and the check of its answer
 //! - `taskplan`: the permission plan of a task, made from the person's own request
 //! - `publish`: commands that send a project somewhere or cannot be taken back outside this PC
+//! - `ownfile`: reading AgentWarden's own files, where one that cannot be used is no missing one
 //! - `packages`: the well-known packages of npm, PyPI and crates.io, and names that only look like one
 //! - `runlater`: files that a program runs by itself later, or that change what an AI tool may do
 //! - `secretscan`: finds keys and passwords in a text by their format
@@ -60,8 +62,10 @@ pub mod inject;
 pub mod known_sites;
 pub mod lockdown;
 pub mod netwatch;
+pub mod ownfile;
 pub mod packages;
 pub mod memory;
+pub mod mend;
 pub mod platform;
 pub mod policy;
 pub mod publish;

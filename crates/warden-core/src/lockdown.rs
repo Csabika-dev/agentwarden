@@ -68,13 +68,13 @@ pub fn read(data: &Path) -> Lock {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Lock::Off,
         Err(e) => return Lock::Unreadable(e.raw_os_error()),
     };
-    let mut text = String::new();
-    match f.by_ref().take(MAX_BYTES + 1).read_to_string(&mut text) {
+    let mut bytes = vec![];
+    match f.by_ref().take(MAX_BYTES + 1).read_to_end(&mut bytes) {
         Ok(n) if n as u64 > MAX_BYTES => return Lock::Damaged("is far too big".into()),
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Lock::Damaged("is not text".into()),
         Err(e) => return Lock::Unreadable(e.raw_os_error()),
     }
+    let Some(text) = crate::ownfile::decode(bytes) else { return Lock::Damaged("is not text".into()) };
     match serde_json::from_str::<LockFile>(&text) {
         Ok(l) if l.on => Lock::On(l),
         Ok(_) => Lock::Off,
@@ -151,6 +151,12 @@ mod tests {
         assert_eq!(read(&d), Lock::Off, "a file that says off");
 
         let whole = serde_json::to_string(&on).unwrap();
+        // Saved again by another program, with a byte order mark or as UTF-16: it still says "on".
+        let utf16 = [vec![0xff, 0xfe], whole.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+        for same in [format!("\u{feff}{whole}").into_bytes(), utf16] {
+            std::fs::write(path(&d), &same).unwrap();
+            assert_eq!(read(&d), Lock::On(on.clone()), "{:?}", &same[..4]);
+        }
         let big = format!("{{\"on\":true,\"id\":\"{}\"}}", "a".repeat(MAX_BYTES as usize));
         for bad in ["", "   ", "{", &whole[..whole.len() / 2], "not json", "null", "[]", "{}", r#"{"v":1}"#, r#"{"on":"yes"}"#, r#"{"on":1}"#, "\u{feff}\0\0\0\0", &big] {
             std::fs::write(path(&d), bad).unwrap();
