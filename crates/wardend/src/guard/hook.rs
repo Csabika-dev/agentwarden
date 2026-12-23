@@ -692,7 +692,7 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     }
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
-    let mut advice = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet))).advice;
+    let advise::Combined { rule: combined, mut advice } = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
     // [vault] The note that stands for a hidden key must not end up in the file instead of the key.
     // Also during a pause: AgentWarden put the note there, and only it knows what it stands for.
     let writes_note = from_part(app, "vault", || crate::vault::writes_a_note(&seen, &payload["tool_input"])).flatten();
@@ -700,8 +700,10 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     if let Some(a) = writes_note {
         advice.insert(0, a);
     }
-    // `mine` is never looser than the fixed rules, but for what a yes answered before.
-    let rule = advice.iter().map(|x| x.floor).fold(mine.rule, Ord::max);
+    // `combined` is never looser than the fixed rules. Where a yes answered their question before,
+    // only what the advisers want is left of it.
+    let least = if allowed_before { mine.rule } else { mine.rule.max(combined) };
+    let rule = advice.iter().map(|x| x.floor).fold(least, Ord::max);
     let self_protect = mine.findings.iter().any(|f| f.category == Category::SelfProtect);
     let lockdown = advice.iter().any(|x| x.source == "lockdown" && x.floor == Rule::Block);
     // What would be blocked without lockdown too is not the person's emergency stop.
