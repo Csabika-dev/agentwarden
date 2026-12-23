@@ -170,7 +170,9 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .page > *, .page .stack > * { min-width: 0; }
 .page [data-slot]:empty { display: none; }
 .page h1 { font-size: 20px; line-height: 28px; }
-.page p, .page li, .page .hint { max-width: 92ch; overflow-wrap: anywhere; }
+.page p, .page li, .page .hint { overflow-wrap: anywhere; }
+/* Text keeps a readable width. A list with a class of its own is a list of rows and fills its card. */
+.page p, .page .hint, .page ul:not([class]) > li, .page ul.plain > li { max-width: 92ch; }
 .page .page-lead { margin: -10px 0 0; color: var(--muted); }
 .page .toolbar { margin-bottom: -4px; }
 /* Settings: a group is a title, one line that says what it is for, and its cards. */
@@ -341,7 +343,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .rec-check { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
 .rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 .rec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
-.page .rec-list > li { max-width: none; border-bottom: 1px solid var(--border); }
+.rec-list > li { border-bottom: 1px solid var(--border); }
 .rec-list > li:last-child { border-bottom: 0; }
 .rec-list .day { padding: 6px 16px; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 600; }
 .rec-row { width: 100%; display: grid; grid-template-columns: 72px 18px minmax(0,1fr) auto 16px; gap: 10px; align-items: start; padding: 8px 12px 8px 16px; background: none; border: 0; text-align: left; cursor: pointer; }
@@ -1506,7 +1508,7 @@ function askTitle(a) {
  */
 function question(a, { title, box, why = [], extra = [], decide: answer = decide }) {
   const id = String(a.id), forTask = { task: 'Allow for this task', session: 'Allow in this session' }[a.scope];
-  const btn = (key, cls, label, allow, remember, ic, tip) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${id}`, title: tip, onclick: () => answer(a, allow, remember) }, ic ? icon(ic) : null, label);
+  const btn = (key, cls, label, allow, remember) => h('button', { type: 'button', class: 'btn btn-sm ' + cls, 'data-fkey': `ap-${key}-${id}`, onclick: () => answer(a, allow, remember) }, label);
   const more = a.can_remember || isNetAsk(a) ? [btn('always', 'btn-ghost', 'Always allow', true, true), btn('blockall', 'btn-ghost', 'Always block', false, true)] : [];
   const own = extra.flat().filter(Boolean), has = b => own.some(x => x.dataset && x.dataset.fkey === b.dataset.fkey);
   return h('div', { key: 'ap-' + id, class: 'approval', 'data-aid': id },
@@ -1517,8 +1519,8 @@ function question(a, { title, box, why = [], extra = [], decide: answer = decide
       h('div', { class: 'ask-why' }, a.suspicious ? h('p', { class: 'ask-warn' }, 'Often used to pass data to strangers.') : null, why.filter(Boolean).map(w => h('p', {}, w))),
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
-      btn('once', 'btn-main', forTask || 'Allow once', true, false, 'check'),
-      btn('block', 'btn-main' + (a.suspicious ? ' btn-danger' : ''), 'Block', false, false, 'x'),
+      btn('once', 'btn-main', forTask || 'Allow once', true, false),
+      btn('block', 'btn-main' + (a.suspicious ? ' btn-danger' : ''), 'Block', false, false),
       more.filter(b => !has(b)), own));
 }
 /** The site a sandbox wants to reach. The port only when it is not the usual one. */
@@ -1535,7 +1537,7 @@ function tickApprovals() {
     const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
     if (!el) continue;
     const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
-    const says = `${isNetAsk(a) ? 'Sandbox' : a.kind_label || 'Question'} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
+    const says = `${isNetAsk(a) ? 'Sandbox' : String(a.kind_label || 'Question').replace(/,? *Guard mode$/, '')} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
     if (el.textContent !== says) el.textContent = says;
     // Said once more shortly before the end, unless the question was that short from the start.
     if (left > 30) askLong.add(a.id);
