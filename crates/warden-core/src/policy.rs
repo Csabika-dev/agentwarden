@@ -58,7 +58,10 @@ pub const SUSPICIOUS_DOMAINS: &[&str] = &[
     "pastebin.com", "paste.ee", "hastebin.com", "ghostbin.com", "transfer.sh", "file.io", "0x0.st",
     "ngrok.io", "ngrok-free.app", "ngrok.app", "trycloudflare.com", "requestbin.net", "webhook.site",
     "pipedream.net", "interact.sh", "oast.fun", "burpcollaborator.net", "anonfiles.com", "termbin.com",
-    "serveo.net", "localhost.run", "duckdns.org", "no-ip.com", "temp.sh",
+    "serveo.net", "localhost.run", "duckdns.org", "no-ip.com", "temp.sh", "dpaste.com", "dpaste.org",
+    "ix.io", "sprunge.us", "gofile.io", "catbox.moe", "requestbin.com", "requestcatcher.com",
+    "beeceptor.com", "localtunnel.me", "loca.lt", "oastify.com", "oast.pro", "oast.live", "oast.site",
+    "oast.online", "oast.me", "dnslog.cn", "canarytokens.com",
 ];
 
 /// Matches `host` against a policy entry. A plain entry (`github.com`, or

@@ -10,8 +10,9 @@
 //! are not on our list are left out of the request. Every billable request
 //! reserves its worst-case cost against the budget before it is forwarded and is
 //! settled afterwards, even if the client disconnects mid-response.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -59,41 +60,164 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
         [
             ("private_key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
             ("anthropic_key", r"sk-ant-[A-Za-z0-9_\-]{20,}"),
-            ("openai_key", r"sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
+            // The word has to begin with it, or every "task-..." would be one. An escaped sign, or a
+            // color of the terminal, may end right before it.
+            ("openai_key", r"(?P<before>\b|\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|(?:\x1b|\\u001[bB])\[[0-9;]*[A-Za-z])sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
             ("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
             ("github_token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b"),
             ("slack_token", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b"),
             ("google_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
             ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
-            ("connection_string_password", r"(?i)(password|pwd)=([^;\s]{4,})"),
+            // where one may begin: `without_secrets` looks at the whole value
+            ("connection_string_password", r"(?i)(?P<name>password|pwd)=[^;\s]{4}"),
         ]
         .into_iter()
-        .map(|(n, r)| (n, Regex::new(r).unwrap()))
+        // Only plain letters make a word here: in Chinese or Japanese no space stands between the
+        // text and a key.
+        .map(|(n, r)| (n, Regex::new(&r.replace(r"\b", r"(?-u:\b)")).unwrap()))
         .collect()
     })
+}
+
+/// Whether what stands after `password=` or `pwd=` is not one: nothing, a word for "nothing", a
+/// placeholder, or the place that the real one is read from. Programs are full of such lines.
+fn is_no_password(name: &str, value: &str) -> bool {
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [no_password, folder] = R.get_or_init(|| {
+        // how such a value ends, and what the name of a variable for a password has in it
+        let end = r#"(?:["'`,)\]}&|>\\]|$)"#;
+        let a = r"(?i:pass|pwd|secret)";
+        let no_password = format!(r#"(?x)^(?:
+              (?:""|''|``)(?:[^"'`]|$)  |  [,&]\w+=
+            | \\?["'`]?(?:
+                  (?:(?i:none|null|nil|undefined|true|false|password|passwd|pwd|secret) | \*{{3,}} | [xX]{{4,}} | %[sdv]) {end}
+                | \$(?: [({{] | env: | [A-Z_][A-Z0-9_]*{end} | [A-Za-z_]*{a}[A-Za-z_]*{end} | \w+(?:->|\[["'`$]) )
+                | %(?: [A-Za-z_]\w*% | \(\w+\)s )
+                | \{{\{{ | \#\{{ | \{{[A-Za-z_.]*{a}[A-Za-z_.]*\}}
+                | <[A-Za-z_.\-]+>{end} | \[(?:REDACTED:|decoy\])
+                | (?:os|process|import\.meta|Deno|System|Environment|std|env|self|this|config|settings|args|options|secrets)(?:\.|::|->)[A-Za-z_]
+                | (?:environ|ENV)\[ | [A-Za-z_][\w.]*\(["'`)]
+                | [A-Za-z_.]*{a}[A-Za-z_.]*(?:[)\]}}]|,$) | [:@][A-Za-z_]*{a}[A-Za-z_]*{end}
+              )
+            )"#);
+        // the folder that a shell works in: PWD=/workspace/app
+        let folder = r#"^["'`]?(?:[A-Za-z]:[\\/]|\\\\[A-Za-z]|~(?:/|$)|\.{1,2}/|(?:/[a-z_\-]+|(?:/[\w.\-@+]+){2,}/?)(?:["'`:,)]|$))"#;
+        [Regex::new(&no_password).unwrap(), Regex::new(folder).unwrap()]
+    });
+    no_password.is_match(value) || (name.eq_ignore_ascii_case("pwd") && folder.is_match(value))
+}
+
+/// `text` with every secret replaced; each one is given to `removed` with its type. None if there
+/// is nothing to replace.
+fn without_secrets(text: &str, removed: &mut dyn FnMut(&'static str, &str)) -> Option<String> {
+    // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
+    let mut now = crate::decoy::hide_decoys(text);
+    for (kind, re) in secret_patterns() {
+        let (mut out, mut done, mut from) = (String::new(), 0, 0);
+        while let Some(c) = re.captures_at(&now, from) {
+            let hit = c.get(0).unwrap();
+            let start = c.name("before").map_or(hit.start(), |b| b.end());
+            let mut end = hit.end();
+            if let Some(name) = c.name("name") {
+                let value = &now[name.end() + 1..];
+                let word = |s: &str| s.find(|c: char| c == ';' || c.is_whitespace()).unwrap_or(s.len());
+                // its beginning is enough to tell, however long the rest is
+                let near = value.char_indices().nth(200).map_or(value, |(i, _)| &value[..i]);
+                if is_no_password(name.as_str(), &near[..word(near)]) {
+                    from = name.end() + 1; // a real one may follow without a space
+                    continue;
+                }
+                end = name.end() + 1 + word(value);
+            }
+            // what surrounds a decoy (the first and last line of a key file) is nobody's key either
+            if !now[start..end].contains("[decoy]") {
+                removed(kind, &now[start..end]);
+            }
+            out.push_str(&now[done..start]);
+            out.push_str(&format!("[REDACTED:{kind}]"));
+            (done, from) = (end, end);
+        }
+        if done > 0 {
+            out.push_str(&now[done..]);
+            now = out;
+        }
+    }
+    (now != text).then_some(now)
 }
 
 /// Replaces secrets in every string of the JSON value and counts them per type. Returns
 /// whether anything was changed (a decoy key is taken out, but not counted).
 pub fn redact(v: &mut Value, found: &mut Found) -> bool {
+    take_out(v, &mut |kind, _| *found.entry(kind).or_default() += 1)
+}
+
+fn take_out(v: &mut Value, removed: &mut dyn FnMut(&'static str, &str)) -> bool {
     match v {
-        Value::String(s) => {
-            // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
-            let mut out = crate::decoy::hide_decoys(s);
-            for (name, re) in secret_patterns() {
-                let n = re.find_iter(&out).count() as u32;
-                if n > 0 {
-                    *found.entry(name).or_default() += n;
-                    out = re.replace_all(&out, format!("[REDACTED:{name}]").as_str()).into_owned();
-                }
+        Value::String(s) => match without_secrets(s, removed) {
+            Some(clean) => {
+                *s = clean;
+                true
             }
-            let changed = out != *s;
-            *s = out;
-            changed
-        }
-        Value::Array(a) => a.iter_mut().fold(false, |c, x| redact(x, found) | c),
-        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| redact(x, found) | c),
+            None => false,
+        },
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| take_out(x, removed) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| take_out(x, removed) | c),
         _ => false,
+    }
+}
+
+/// What was taken out of one request.
+#[derive(Default)]
+struct Removed {
+    /// The type of each secret, and a hash that tells it from another one. The secret is not kept.
+    secrets: Vec<(&'static str, u64)>,
+    /// A secret that stands where a name belongs (see [`NAMES`]), so it is still there.
+    in_name: Option<&'static str>,
+}
+
+impl Removed {
+    fn add(&mut self, kind: &'static str, secret: &str) {
+        self.secrets.push((kind, hash_key().hash_one(secret)));
+    }
+    fn count(&self) -> Found {
+        let mut found = Found::new();
+        self.secrets.iter().for_each(|(kind, _)| *found.entry(kind).or_default() += 1);
+        found
+    }
+}
+
+/// The key of all hashes here: random, new with every start, and never stored.
+fn hash_key() -> &'static RandomState {
+    static K: OnceLock<RandomState> = OnceLock::new();
+    K.get_or_init(RandomState::new)
+}
+
+/// Fields that only say which tool or which call is meant. They are never changed: the same name
+/// stands in other places too, and the provider refuses one with a bracket in it.
+const NAMES: &[&str] = &["id", "name", "tool_use_id", "tool_name"];
+
+/// Fields for what a tool takes. Everything in there is text, whatever it is called.
+const TOOL_INPUT: &[&str] = &["input", "input_schema", "input_examples"];
+
+/// As [`redact`], for a part of a request to the AI.
+fn clean(v: &mut Value, removed: &mut Removed) -> bool {
+    match v {
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| clean(x, removed) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (k, x)| {
+            let changed = match x {
+                Value::String(s) if NAMES.contains(&k.as_str()) => {
+                    let mut what = "decoy_key";
+                    if without_secrets(s, &mut |kind, _| what = kind).is_some() {
+                        removed.in_name = Some(what);
+                    }
+                    false
+                }
+                x if TOOL_INPUT.contains(&k.as_str()) => take_out(x, &mut |kind, s| removed.add(kind, s)),
+                x => clean(x, removed),
+            };
+            changed | c
+        }),
+        text => take_out(text, &mut |kind, s| removed.add(kind, s)),
     }
 }
 
@@ -123,9 +247,9 @@ fn is_signed_summary(block: &Value) -> bool {
 ///   the same text is changed in the same way, is what later thinking is written from, so that
 ///   stays valid. Only thinking that follows a changed block *within the same answer* was written
 ///   next to the original text; the provider would refuse it, so it is left out.
-fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
+fn redact_messages(messages: &mut Value, removed: &mut Removed) -> usize {
     let Some(list) = messages.as_array_mut() else {
-        redact(messages, found);
+        clean(messages, removed);
         return 0;
     };
     let mut left_out = 0;
@@ -135,7 +259,7 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
         let by_ai = m.get("role").and_then(Value::as_str) == Some("assistant");
         changed &= by_ai;
         let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
-            changed |= redact(m, found) && by_ai;
+            changed |= clean(m, removed) && by_ai;
             continue;
         };
         blocks.retain_mut(|b| {
@@ -144,7 +268,7 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
                 return !changed;
             }
             if !is_signed_summary(b) {
-                changed |= redact(b, found) && by_ai;
+                changed |= clean(b, removed) && by_ai;
             }
             true
         });
@@ -155,21 +279,21 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
 /// How many secrets of each type were taken out.
 type Found = std::collections::BTreeMap<&'static str, u32>;
 
-/// What was already recorded as taken out of a conversation. An AI program sends the whole
-/// conversation again with every request, so without this one key would be recorded (and count
-/// against the sandbox's trust score) as many times as the AI answers.
+/// The secrets that the record names already, each as a hash together with its sandbox and its
+/// conversation. An AI program sends the whole conversation again with every request, and once
+/// more when the provider was busy. Without this one key would be recorded (and count against the
+/// sandbox's trust score) every time.
 #[derive(Default)]
-struct Recorded(HashMap<(String, bool, u64), (usize, Found)>);
+struct Recorded(HashSet<u64>);
 
 impl Recorded {
-    /// Conversations remembered at the same time. Forgetting them only means one more line.
-    const MAX: usize = 1_000;
+    /// Secrets remembered at the same time. Forgetting them only means one more line.
+    const MAX: usize = 100_000;
 
-    /// What is new in this request compared to the one before it in the same conversation.
-    /// A conversation is told by its first message; if it did not grow, it is a new attempt.
-    fn news(&mut self, sandbox: &str, billable: bool, messages: Option<&Value>, found: &Found) -> Found {
-        fn text(v: &Value, h: &mut std::collections::hash_map::DefaultHasher) {
-            use std::hash::Hash;
+    /// Those of `secrets` that no request of this conversation had in it before. A conversation is
+    /// told by its first message.
+    fn news(&mut self, sandbox: &str, messages: Option<&Value>, secrets: &[(&'static str, u64)]) -> Found {
+        fn text<H: Hasher>(v: &Value, h: &mut H) {
             match v {
                 Value::String(s) => s.hash(h),
                 Value::Array(a) => a.iter().for_each(|x| text(x, h)),
@@ -178,16 +302,19 @@ impl Recorded {
                 _ => {}
             }
         }
-        let list = messages.and_then(Value::as_array);
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        list.and_then(|a| a.first()).inspect(|m| text(m, &mut h));
-        let (key, len) = ((sandbox.to_string(), billable, std::hash::Hasher::finish(&h)), list.map_or(0, Vec::len));
-        let before = self.0.get(&key).filter(|(n, _)| len > *n).map(|(_, f)| f.clone()).unwrap_or_default();
-        if self.0.len() >= Self::MAX {
-            self.0.clear();
+        let mut h = hash_key().build_hasher();
+        messages.and_then(Value::as_array).and_then(|a| a.first()).inspect(|m| text(m, &mut h));
+        let conversation = h.finish();
+        let mut news = Found::new();
+        for (kind, secret) in secrets {
+            if self.0.len() >= Self::MAX {
+                self.0.clear();
+            }
+            if self.0.insert(hash_key().hash_one((sandbox, conversation, kind, secret))) {
+                *news.entry(kind).or_default() += 1;
+            }
         }
-        self.0.insert(key, (len, found.clone()));
-        found.iter().filter_map(|(k, n)| Some((*k, n.checked_sub(before.get(k).copied().unwrap_or(0)).filter(|n| *n > 0)?))).collect()
+        news
     }
 }
 
@@ -340,7 +467,8 @@ fn check_tool(t: &Value) -> Result<(), String> {
 }
 
 /// Tools that a message adds to the conversation (`tool_addition` with a `tool_definition`)
-/// follow the same rule as the ones in `tools`, wherever in a message they stand. Tool-use
+/// follow the same rule as the ones in `tools`, wherever in a message they stand. What is added
+/// is looked at whatever it calls itself, and in a form we do not know it is refused. Tool-use
 /// inputs are skipped, as in [`remote_reference`].
 fn check_added_tools(v: &Value) -> Result<(), String> {
     match v {
@@ -348,6 +476,13 @@ fn check_added_tools(v: &Value) -> Result<(), String> {
             let ty = m.get("type").and_then(Value::as_str);
             if ty == Some("tool_definition") {
                 check_tool(m.get("definition").unwrap_or(&Value::Null))?;
+            }
+            if ty == Some("tool_addition") {
+                let tool = m.get("tool").unwrap_or(&Value::Null);
+                if !matches!(tool["type"].as_str(), Some("tool_definition" | "tool_reference")) {
+                    return Err("a tool that a message adds must be a `tool_definition` or a `tool_reference`".into());
+                }
+                check_tool(&tool["definition"])?;
             }
             m.iter().filter(|(k, _)| !(ty == Some("tool_use") && k.as_str() == "input")).try_for_each(|(_, x)| check_added_tools(x))
         }
@@ -411,6 +546,9 @@ fn check_egress(v: &Value) -> Result<(), String> {
 /// still cannot be used for free. Without a budget an unpriced model is allowed and billed at
 /// the highest known rate as well, never $0.
 fn model_permitted(policy: &GatewayPolicy, chosen: &str, model: &str, billable: bool) -> Result<(), String> {
+    if model.len() > 128 {
+        return Err("the name of the model is longer than 128 characters".into());
+    }
     let listed = policy.allowed_models.iter().any(|m| m == model);
     if !policy.allowed_models.is_empty() && !listed {
         return Err(format!("model '{model}' is not allowed (allowed: {})", policy.allowed_models.join(", ")));
@@ -493,23 +631,48 @@ fn picture_len(block: &Value) -> Option<u64> {
 /// that should not fall short has to assume less than that.
 ///
 /// A picture costs the same however long its data is. The data is left out only where the provider
-/// surely sees a picture: in an `image` block directly in a message or in the result of a tool.
-/// Anywhere else, for example in what a tool was called with, the same block may be text, which
-/// the provider reads and bills. It then counts as both.
+/// surely sees a picture: in an `image` block directly in a message, in the result of a tool or in
+/// a document. Anywhere else, for example in what a tool was called with, the same block may be
+/// text, which the provider reads and bills. It then counts as both.
 fn estimate_input_tokens(v: &Value) -> u64 {
-    fn content(v: &Value) -> impl Iterator<Item = &Value> {
-        v.get("content").and_then(Value::as_array).into_iter().flatten()
+    fn picture_chars(content: Option<&Value>) -> u64 {
+        content.and_then(Value::as_array).into_iter().flatten().map(|b| match b.get("type").and_then(Value::as_str) {
+            Some("tool_result") => picture_chars(b.get("content")),
+            Some("document") => picture_chars(b.get("source").filter(|s| s["type"] == "content").and_then(|s| s.get("content"))),
+            _ => picture_len(b).unwrap_or(0),
+        }).sum()
     }
-    fn is_result(b: &Value) -> bool {
-        b.get("type").and_then(Value::as_str) == Some("tool_result")
-    }
-    let blocks = || v.get("messages").and_then(Value::as_array).into_iter().flatten().flat_map(content);
-    let in_results = blocks().filter(|b| is_result(b)).flat_map(content);
-    let picture_chars: u64 = blocks().chain(in_results).filter_map(picture_len).sum();
+    let messages = v.get("messages").and_then(Value::as_array).into_iter().flatten();
+    let picture_chars: u64 = messages.map(|m| picture_chars(m.get("content"))).sum();
     let written = v.to_string();
     let pictures = written.matches("\"type\":\"image\"").count() as u64;
     let own_tool = CLIENT_TOOL_PREFIXES.iter().any(|p| written.contains(&format!("\"type\":\"{p}")));
     (written.len() as u64 - picture_chars) / 2 + 1 + pictures * PICTURE_TOKENS + if own_tool { OWN_TOOL_TOKENS } else { 0 }
+}
+
+/// Whether a PDF is in the request. The provider reads the text and a picture of every page, so
+/// the length of the file says little: it can be a few pages of pictures or hundreds of text.
+fn has_pdf(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.get("media_type").and_then(Value::as_str) == Some("application/pdf") || m.values().any(has_pdf),
+        Value::Array(a) => a.iter().any(has_pdf),
+        _ => false,
+    }
+}
+
+/// What the provider's count of tokens takes of a request.
+const COUNTED_FIELDS: &[&str] = &["model", "messages", "system", "tools", "tool_choice", "thinking", "output_config", "output_format", "context_management", "compaction", "cache_control", "speed"];
+
+/// Asks the provider how many tokens the prompt of `v` has, which costs nothing. `v` is what is
+/// about to be sent, so nothing leaves the computer that would not leave it anyway. None if there
+/// is no answer within ten seconds, or not the one we need. Where the request asks for old parts
+/// to be cleared, the provider also names the size before that: a summary may still read them.
+async fn count_tokens(ask: reqwest::RequestBuilder, v: &Value) -> Option<u64> {
+    let fields: std::collections::BTreeMap<&str, &Value> = COUNTED_FIELDS.iter().filter_map(|k| Some((*k, v.get(k)?))).collect();
+    let r = ask.timeout(std::time::Duration::from_secs(10)).body(serde_json::to_vec(&fields).ok()?).send().await.ok()?;
+    let said: Value = serde_json::from_slice(&r.error_for_status().ok()?.bytes().await.ok()?).ok()?;
+    let number = |p: &str| said.pointer(p).and_then(Value::as_u64);
+    number("/input_tokens").max(number("/context_management/original_input_tokens"))
 }
 
 // ---------------------------------------------------------------------------
@@ -555,8 +718,9 @@ struct Attempt {
     fast: bool,
 }
 
-/// Every model the request may be billed on, from the requested model and its `fallbacks`.
-/// `beta` is what is sent on of the anthropic-beta header.
+/// What the request may run on: the requested model and its `fallbacks`. With the provider's own
+/// ones ("default") it picks one, after a rule of its own, and asks no second one: the dearest of
+/// them stands for all. `beta` is what is sent on of the anthropic-beta header.
 fn attempts(v: &Value, model: &str, default_fallbacks: bool, beta: Option<&str>) -> Vec<Attempt> {
     let attempt = |model: Option<&str>, max_tokens: Option<u64>, fast: bool| Attempt { model: model.map(String::from), max_tokens, fast: fast && model.is_none_or(pricing::may_run_fast) };
     let fast = v.get("speed").and_then(Value::as_str) == Some("fast");
@@ -577,7 +741,10 @@ fn attempts(v: &Value, model: &str, default_fallbacks: bool, beta: Option<&str>)
     }
     if default_fallbacks {
         match pricing::default_fallback_targets(model) {
-            Some(targets) => out.extend(targets.iter().map(|t| attempt(Some(t), None, fast))),
+            Some(targets) => {
+                let price = |a: &Attempt| attempt_cost(a, 1_000, 1_000, CostShape::default());
+                out.extend(targets.iter().map(|t| attempt(Some(t), None, fast)).max_by(|a, b| price(a).total_cmp(&price(b))));
+            }
             None => out.push(attempt(None, None, fast)),
         }
     }
@@ -599,19 +766,16 @@ struct CostShape {
     prompt: PromptRate,
     /// `inference_geo: "us"` (US-only inference) bills every token at 1.1x.
     us_only: bool,
-    /// A server-side compaction edit may add a summarizing pass before the answer.
-    compaction: bool,
+    /// The provider summarizes the conversation first when its prompt has this many tokens
+    /// (a server-side compaction edit). None if the request does not ask for that.
+    compaction: Option<u64>,
 }
 
 impl Default for CostShape {
     fn default() -> Self {
-        CostShape { prompt: PromptRate::Input, us_only: false, compaction: false }
+        CostShape { prompt: PromptRate::Input, us_only: false, compaction: None }
     }
 }
-
-/// Largest output one generation can have on any model we know (128K). Server-side
-/// compaction's summary is not bounded by max_tokens, so it is budgeted at this size.
-const MAX_GENERATION_TOKENS: u64 = 128_000;
 
 /// The most expensive rate the prompt may be billed at: any `cache_control` lets the
 /// provider write the prompt to the cache, and a `ttl: "1h"` one at twice the input rate.
@@ -637,18 +801,22 @@ fn prompt_rate(v: &Value) -> PromptRate {
     best
 }
 
-/// Whether `context_management.edits` asks for server-side compaction.
-fn wants_compaction(v: &Value) -> bool {
-    v.pointer("/context_management/edits")
-        .and_then(Value::as_array)
-        .is_some_and(|edits| edits.iter().any(|e| e.get("type").and_then(Value::as_str).is_some_and(|t| t.starts_with("compact"))))
+/// The size of the prompt from which on `context_management.edits` asks the provider to summarize
+/// the conversation. 0 (always) if the edit is of a kind, or says it in a way, that we do not know.
+fn compaction_trigger(v: &Value) -> Option<u64> {
+    let edits = v.pointer("/context_management/edits").and_then(Value::as_array)?;
+    edits.iter().filter_map(|e| Some((e.get("type")?.as_str().filter(|t| t.starts_with("compact"))?, e.get("trigger")))).map(|(ty, trigger)| match trigger {
+        None | Some(Value::Null) if ty == "compact_20260112" => 150_000,
+        Some(t) if t["type"] == "input_tokens" => t["value"].as_u64().unwrap_or(0),
+        _ => 0,
+    }).min()
 }
 
-/// `inference_geo`: absent or "global" (standard price) or "us" (1.1x). Returns whether the
+/// `inference_geo`: absent, null or "global" (standard price) or "us" (1.1x). Returns whether the
 /// US-only premium applies. Other values are refused: AgentWarden would not know their price.
 fn check_inference_geo(v: &Value) -> Result<bool, String> {
     match v.get("inference_geo") {
-        None => Ok(false),
+        None | Some(Value::Null) => Ok(false),
         Some(Value::String(s)) if s == "global" => Ok(false),
         Some(Value::String(s)) if s == "us" => Ok(true),
         Some(_) => Err("`inference_geo` must be \"global\" or \"us\" (other values have no known price, so the spending budget could not be enforced)".into()),
@@ -656,7 +824,7 @@ fn check_inference_geo(v: &Value) -> Result<bool, String> {
 }
 
 fn cost_shape(v: &Value, us_only: bool) -> CostShape {
-    CostShape { prompt: prompt_rate(v), us_only, compaction: wants_compaction(v) }
+    CostShape { prompt: prompt_rate(v), us_only, compaction: compaction_trigger(v) }
 }
 
 /// Cost of one billed pass on attempt `a`'s model: `input` prompt tokens at the shape's
@@ -683,24 +851,24 @@ fn allowance(a: &Attempt, top: u64, cap: u64) -> u64 {
 
 /// Upper bound of what the whole request can cost when every output allowance is capped at `cap`.
 ///
-/// - Every attempt of the fallback chain is counted with its full allowance (a refusal
-///   mid-stream is billed and the next attempt then runs). A later attempt also re-reads the
-///   earlier attempts' partial output as context, so that is added to its prompt.
-/// - A compaction pass re-reads the prompt and writes a summary of up to MAX_GENERATION_TOKENS
-///   (at the most expensive model of the chain); the summary may then be part of the prompt.
+/// - Every attempt is counted with its full allowance (a refusal mid-stream is billed and the
+///   next attempt then runs). A later attempt also re-reads the earlier attempts' partial output
+///   as context, so that is added to its prompt.
+/// - An attempt whose prompt is long enough for a summary (see [`compaction_trigger`]) reads the
+///   prompt once more and writes the summary, which the same max_tokens limits; the summary may
+///   then be part of the prompt.
 /// - The prompt is priced at the most expensive rate the request can trigger (cache writes),
 ///   and every token at the US-only premium when `inference_geo` is "us".
 fn request_cost(attempts: &[Attempt], est_input: u64, top: u64, cap: u64, shape: CostShape) -> f64 {
     let mut total = 0.0;
     let mut prompt = est_input;
-    if shape.compaction {
-        total += attempts.iter().map(|a| attempt_cost(a, est_input, MAX_GENERATION_TOKENS, shape)).fold(0.0, f64::max);
-        prompt = prompt.saturating_add(MAX_GENERATION_TOKENS);
-    }
     for a in attempts {
         let out = allowance(a, top, cap);
-        total += attempt_cost(a, prompt, out, shape);
-        prompt = prompt.saturating_add(out);
+        let summary = shape.compaction.is_some_and(|trigger| prompt >= trigger);
+        for _ in 0..1 + usize::from(summary) {
+            total += attempt_cost(a, prompt, out, shape);
+            prompt = prompt.saturating_add(out);
+        }
     }
     total
 }
@@ -757,8 +925,9 @@ fn apply_cap(v: &mut Value, cap: u64) -> (Option<u64>, bool) {
     (top, entries_changed)
 }
 
-/// Token-count fields must be plain whole numbers. Anything else (64000.0, "64000", null)
-/// would slip past the max_tokens cap and the budget, which only read whole numbers.
+/// Token-count fields must be plain whole numbers. Anything else (64000.0, "64000") would slip
+/// past the max_tokens cap and the budget, which only read whole numbers. In a fallback entry,
+/// null means the same as left out: the max_tokens of the request.
 /// A /v1/messages request must name max_tokens (the provider requires it too), so what is
 /// reserved is always what is sent.
 fn check_token_fields(v: &Value, route: Route) -> Result<(), String> {
@@ -779,7 +948,7 @@ fn check_token_fields(v: &Value, route: Route) -> Result<(), String> {
     budget(v.get("thinking"), "thinking.budget_tokens")?;
     if let Some(entries) = v.get("fallbacks").and_then(Value::as_array) {
         for e in entries {
-            whole(e.get("max_tokens"), "fallbacks[].max_tokens")?;
+            whole(e.get("max_tokens").filter(|m| !m.is_null()), "fallbacks[].max_tokens")?;
             budget(e.get("thinking"), "fallbacks[].thinking.budget_tokens")?;
         }
     }
@@ -949,14 +1118,15 @@ impl Settlement {
     /// The request may run more than one billed pass (fallback attempts or a compaction pass),
     /// so usage seen mid-stream does not bound it.
     fn multi_pass(&self) -> bool {
-        self.runs.len() > 1 || self.shape.compaction
+        self.runs.len() > 1 || self.shape.compaction.is_some()
     }
     /// Whether a pass on `model` is billed as fast mode. The answer names one speed only, that of
     /// the attempt on `meter.model`. Any other attempt, and one that its model does not tell
-    /// apart from another, counts as fast if it was asked to be.
+    /// apart from another, counts as fast if it was asked to be. (`runs` names only one of the
+    /// provider's own fallbacks, so the model can be missing there.)
     fn fast(&self, model: &str) -> bool {
         let same: Vec<&Attempt> = self.runs.iter().filter(|a| a.model.as_deref().is_some_and(|m| pricing::same_model(m, model))).collect();
-        let asked = if same.is_empty() { self.runs.iter().any(|a| a.fast) } else { same.iter().any(|a| a.fast) };
+        let asked = if same.is_empty() { pricing::may_run_fast(model) && self.runs.iter().any(|a| a.fast) } else { same.iter().any(|a| a.fast) };
         match self.meter.speed_fast.filter(|_| pricing::same_model(&self.meter.model, model)) {
             Some(fast) if same.len() <= 1 => fast,
             Some(true) => true,
@@ -1090,6 +1260,12 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
     }
 }
 
+/// The start of a text from a request, for the record. The record is kept for good and every page
+/// of the dashboard reads it, so a request must not be able to fill it.
+fn short(s: &str, chars: usize) -> String {
+    s.chars().take(chars).collect()
+}
+
 /// Constant-time string comparison for the gateway token.
 fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -1110,12 +1286,12 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
 
     // --- authenticate the sandbox (gateway token, never the real key)
     let token = hdr("x-api-key").or_else(|| hdr("authorization").and_then(|a| a.strip_prefix("Bearer ").map(String::from)));
-    let (expected, policy, chosen_model, revoked) = {
+    let (expected, policy, chosen_model) = {
         let m = sb.meta.read().unwrap();
-        (m.gateway_token.clone(), m.gateway.clone(), m.agent.model.trim().to_string(), !m.network.connected)
+        (m.gateway_token.clone(), m.gateway.clone(), m.agent.model.trim().to_string())
     };
     if !token.as_deref().is_some_and(|t| !expected.is_empty() && ct_eq(t, &expected)) {
-        app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(path.clone()).result("denied").severity(Severity::High)
+        app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(short(&path, 200)).result("denied").severity(Severity::High)
             .details(json!({ "reason": "missing or wrong gateway token", "presented_key_prefix": token.as_deref().map(|t| t.chars().take(7).collect::<String>()) })));
         return err(StatusCode::UNAUTHORIZED, "authentication_error", "invalid sandbox gateway token");
     }
@@ -1133,7 +1309,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
     let block = |reason: String, sev: Severity| {
         sb.meta.write().unwrap().usage.blocked += 1;
-        app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(path.clone()).result("blocked").severity(sev).details(json!({ "reason": reason })));
+        app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(short(&path, 200)).result("blocked").severity(sev).details(json!({ "reason": short(&reason, 500) })));
     };
     let Some(route) = route(&method, &path) else {
         block(format!("endpoint {method} {path} is not permitted"), Severity::Medium);
@@ -1147,14 +1323,23 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         block(format!("endpoint {method} {path} could not be forwarded unchanged"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
     };
-    // [lockdown] the emergency stop cuts AI access without changing the sandbox's settings
-    if crate::lockdown::holds(&sb) {
-        block("lockdown is on: AI access is cut for every sandbox".into(), Severity::Low);
-        return err(StatusCode::FORBIDDEN, "permission_error", "AgentWarden lockdown is on: AI access is cut until the user ends it");
-    }
-    if !policy.enabled || revoked {
-        block("AI API access is disabled for this sandbox".into(), Severity::Low);
-        return err(StatusCode::FORBIDDEN, "permission_error", "AI API access is disabled for this sandbox");
+    // Asked here, and again after the provider was asked something: that can take a while.
+    let closed = || {
+        let (reason, said) = if crate::lockdown::holds(&sb) {
+            // [lockdown] the emergency stop cuts AI access without changing the sandbox's settings
+            ("lockdown is on: AI access is cut for every sandbox", "AgentWarden lockdown is on: AI access is cut until the user ends it")
+        } else {
+            let m = sb.meta.read().unwrap();
+            if m.gateway.enabled && m.network.connected {
+                return None;
+            }
+            ("AI API access is disabled for this sandbox", "AI API access is disabled for this sandbox")
+        };
+        block(reason.into(), Severity::Low);
+        Some(err(StatusCode::FORBIDDEN, "permission_error", said))
+    };
+    if let Some(refusal) = closed() {
+        return refusal;
     }
     if route == Route::Messages && policy.budget_usd > 0.0 && sb.meta.read().unwrap().usage.cost_usd >= policy.budget_usd {
         block(format!("budget of ${:.2} exhausted", policy.budget_usd), Severity::Medium);
@@ -1172,6 +1357,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     let betas = req.headers().get_all("anthropic-beta").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",");
     let (beta, beta_left_out) = split_betas(&betas);
     let beta = (!beta.is_empty()).then(|| beta.join(","));
+    // A request to the provider, with the real key.
+    let to_provider = |method: Method, url: reqwest::Url, key: &str| {
+        let rb = app.http.request(method, url).header("x-api-key", key).header("anthropic-version", version.as_str()).header("content-type", "application/json");
+        beta.iter().fold(rb, |rb, b| rb.header("anthropic-beta", b))
+    };
 
     // --- body: policy + redaction
     let body = match Limited::new(req.into_body(), 32 * 1024 * 1024).collect().await {
@@ -1179,7 +1369,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "request body too large"),
     };
     // [decoy] a decoy key in the request, looked for before redaction could hide it
-    crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
+    let decoy_seen = crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
     let mut model = String::new();
     let mut out_body = body.clone();
     let mut settlement: Option<Settlement> = None;
@@ -1190,6 +1380,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let Ok(mut v) = serde_json::from_slice::<Value>(&body) else {
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "body is not JSON");
         };
+        // JSON can write the same text in more than one way ("\/"), so what it says counts too.
+        if !decoy_seen {
+            crate::decoy::sandbox_saw(&app, &sb, v.to_string().as_bytes(), crate::decoy::Seen::Gateway);
+        }
         if let Err(e) = check_egress(&v) {
             block(e.clone(), Severity::High);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
@@ -1234,15 +1428,15 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 }
             }
         }
-        let mut found = Found::new();
+        let mut removed = Removed::default();
         let mut thinking_left_out = 0;
         if policy.redact {
             if let Some(m) = v.get_mut("messages") {
-                thinking_left_out = redact_messages(m, &mut found);
+                thinking_left_out = redact_messages(m, &mut removed);
             }
             for k in ["system", "tools"] {
                 if let Some(m) = v.get_mut(k) {
-                    redact(m, &mut found);
+                    clean(m, &mut removed);
                 }
             }
             // Never let the real key travel in a prompt either.
@@ -1250,33 +1444,47 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 let s = v.to_string();
                 if s.contains(k) {
                     v = serde_json::from_str(&s.replace(k, "[REDACTED:provider_key]")).unwrap_or(v);
-                    *found.entry("provider_key").or_default() += 1;
+                    removed.add("provider_key", k);
                 }
             }
         }
-        if !found.is_empty() {
-            let news = recorded().lock().unwrap().news(&sid, route == Route::Messages, v.get("messages"), &found);
-            if !news.is_empty() {
-                app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
-                    .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
-            }
+        let news = recorded().lock().unwrap().news(&sid, v.get("messages"), &removed.secrets);
+        if !news.is_empty() {
+            app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
+                .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
         }
-        if let Err(problem) = &api_key {
-            return no_key(&block, *problem);
+        if let Some(kind) = removed.in_name {
+            let e = format!("a secret ({kind}) stands where the name of a tool or the id of a call belongs. AgentWarden does not change those, so the request was not sent");
+            block(e.clone(), Severity::Medium);
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
         }
+        let key = match &api_key {
+            Ok(k) => k,
+            Err(problem) => return no_key(&block, *problem),
+        };
         let n_msgs = v.get("messages").and_then(|m| m.as_array()).map(|a| a.len()).unwrap_or(0);
-        let tool_list = v.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-        let tools: Vec<String> = tool_list.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect();
-        let tool_types: Vec<&str> = tool_list.iter().map(|t| t.get("type").and_then(|n| n.as_str()).unwrap_or("custom")).collect();
+        let tool_list = || v.get("tools").and_then(Value::as_array).into_iter().flatten().take(200);
+        let tools: Vec<String> = tool_list().filter_map(|t| t.get("name").and_then(Value::as_str).map(|n| short(n, 128))).collect();
+        let tool_types: Vec<String> = tool_list().map(|t| short(t.get("type").and_then(Value::as_str).unwrap_or("custom"), 128)).collect();
         let fast = v.get("speed").and_then(|s| s.as_str()) == Some("fast");
 
-        let (mut budget_clamped, mut fallbacks_capped) = (None, false);
+        let (mut budget_clamped, mut fallbacks_capped, mut counted) = (None, false, None);
         if route == Route::Messages {
             // Upper bound of this request: estimated prompt (at the highest rate it may be billed)
             // plus every output token of every attempt it may run (the requested model, explicit
-            // fallbacks with their own max_tokens, or the targets of the provider's default
-            // chain), plus a compaction pass if one is asked for. See `request_cost`.
-            let est_input = estimate_input_tokens(&v) + 1_000;
+            // fallbacks with their own max_tokens, or the dearest one of the provider's own),
+            // plus summaries that may be written first. See `request_cost`.
+            let mut est_input = estimate_input_tokens(&v) + 1_000;
+            if policy.budget_usd > 0.0 && has_pdf(&v) {
+                if let Some(url) = upstream_url(&app.upstream, "/v1/messages/count_tokens", query.as_deref()) {
+                    counted = count_tokens(to_provider(Method::POST, url, key), &v).await;
+                }
+                // The provider calls its count an estimate that can be off by a small amount.
+                est_input = counted.map_or(est_input, |n| n + n / 20 + 1_000);
+                if let Some(refusal) = closed() {
+                    return refusal;
+                }
+            }
             // Present and a whole number: check_token_fields refused anything else.
             let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
             let runs = attempts(&v, &model, default_fallbacks, beta.as_deref());
@@ -1298,7 +1506,12 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 Err((spent, held)) => {
                     let worst = plan_budget(&runs, est_input, top, f64::INFINITY, shape).map_or(0.0, |p| p.0);
                     block(format!("request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", policy.budget_usd), Severity::Medium);
-                    return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)");
+                    // Waiting helps only if it would fit with nothing else on its way.
+                    return if plan_budget(&runs, est_input, top, policy.budget_usd - spent, shape).is_some() {
+                        err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)")
+                    } else {
+                        err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (raise the budget, or go on in a new, shorter conversation)")
+                    };
                 }
             };
             let (worst_usd, cap) = planned.unwrap_or((reserved, u64::MAX));
@@ -1323,10 +1536,15 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             });
         }
         let thinking_clamped = fit_thinking(&mut v, beta.as_deref());
+        // "default", or a list (the provider takes three entries)
+        let fallbacks = match v.get("fallbacks") {
+            Some(Value::Array(a)) => a.iter().take(3).map(|e| json!({ "model": e["model"], "max_tokens": e["max_tokens"], "speed": e["speed"].as_str().map(|s| short(s, 20)) })).collect(),
+            other => json!(other),
+        };
         app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
-            .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(),
-                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "beta_left_out": beta_left_out.iter().take(20).map(|b| b.chars().take(80).collect::<String>()).collect::<Vec<_>>(),
-                "redacted": found, "thinking_left_out": thinking_left_out, "fallbacks": v.get("fallbacks"), "fast": fast })));
+            .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(), "prompt_tokens_counted": counted,
+                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta.as_deref().map(|b| short(b, 1_000)), "beta_left_out": beta_left_out.iter().take(20).map(|b| short(b, 80)).collect::<Vec<_>>(),
+                "redacted": removed.count(), "thinking_left_out": thinking_left_out, "fallbacks": fallbacks, "fast": fast })));
         out_body = Bytes::from(v.to_string());
     }
 
@@ -1335,10 +1553,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Ok(k) => k,
         Err(problem) => return no_key(&block, problem),
     };
-    let mut rb = app.http.request(method.clone(), url).header("x-api-key", api_key).header("anthropic-version", version).header("content-type", "application/json");
-    if let Some(b) = &beta {
-        rb = rb.header("anthropic-beta", b);
-    }
+    let mut rb = to_provider(method.clone(), url, &api_key);
     if method == Method::POST {
         rb = rb.body(out_body);
     }
@@ -1390,7 +1605,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     if let Some(mut s) = settlement {
         if status >= 400 {
             s.release_only();
-            let error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").cloned());
+            let mut error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").cloned());
+            // the provider may repeat what stood in the request
+            if let Some(Value::String(m)) = error.as_mut().and_then(|e| e.get_mut("message")) {
+                *m = short(m, 1_000);
+            }
             app.record(Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low)
                 .details(json!({ "status": status, "model": model, "error": error })));
         } else {
@@ -1564,9 +1783,9 @@ mod tests {
 
     /// A conversation the way the gateway sends it on, how much thinking was left out, and what was found.
     fn cleaned(messages: &Value) -> (Value, usize, Found) {
-        let (mut m, mut found) = (messages.clone(), Default::default());
-        let n = redact_messages(&mut m, &mut found);
-        (m, n, found)
+        let (mut m, mut removed) = (messages.clone(), Default::default());
+        let n = redact_messages(&mut m, &mut removed);
+        (m, n, removed.count())
     }
 
     #[test]
@@ -1628,31 +1847,31 @@ mod tests {
     #[test]
     fn a_removed_secret_is_recorded_once_per_conversation() {
         let mut r = Recorded::default();
-        let found = |aws: u32, github: u32| [("aws_access_key", aws), ("github_token", github)].into_iter().filter(|(_, n)| *n > 0).collect::<Found>();
+        // the hash of the n-th key
+        let aws = |n: u64| ("aws_access_key", n);
+        let one = Found::from([("aws_access_key", 1)]);
         // a conversation of n messages; only the last one carries the mark for the cache
         let talk = |first: &str, n: usize| {
             let mut m: Vec<Value> = (0..n).map(|i| json!({"role": "user", "content": [{"type": "text", "text": if i == 0 { first.to_string() } else { format!("message {i}") }}]})).collect();
             m[n - 1]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
             Value::Array(m)
         };
-        let mut news = |sb: &str, billable: bool, m: &Value, f: Found| r.news(sb, billable, Some(m), &f);
-        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
-        assert_eq!(news("a", true, &talk("hi", 3), found(1, 0)), found(0, 0));
-        // the key comes once more, and then another one: only what is new
-        assert_eq!(news("a", true, &talk("hi", 5), found(2, 0)), found(1, 0));
-        assert_eq!(news("a", true, &talk("hi", 7), found(2, 1)), found(0, 1));
-        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(0, 0));
-        // the same request again, or a conversation that starts anew, is a new attempt
-        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(2, 1));
-        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
-        // other conversations, other sandboxes and questions about the size have nothing to do with it
-        assert_eq!(news("a", true, &talk("hello", 11), found(1, 0)), found(1, 0));
-        assert_eq!(news("b", true, &talk("hi", 11), found(1, 0)), found(1, 0));
-        assert_eq!(news("a", false, &talk("hi", 11), found(1, 0)), found(1, 0));
-        assert_eq!(r.news("a", true, None, &found(1, 0)), found(1, 0));
-        for i in 0..2 * Recorded::MAX {
-            r.news("many", true, Some(&talk(&i.to_string(), 1)), &found(1, 0));
+        let mut news = |sb: &str, m: &Value, secrets: &[(&'static str, u64)]| r.news(sb, Some(m), secrets);
+        assert_eq!(news("a", &talk("hi", 1), &[aws(1), aws(1)]), one);
+        // never again, whether the conversation goes on, is sent once more or gets shorter
+        for n in [3, 5, 5, 1] {
+            assert!(news("a", &talk("hi", n), &[aws(1), aws(1)]).is_empty());
         }
+        // another key is always new, also when it stands in the place of the first
+        assert_eq!(news("a", &talk("hi", 1), &[aws(2)]), one);
+        assert_eq!(news("a", &talk("hi", 7), &[aws(1), aws(2), ("github_token", 1)]), Found::from([("github_token", 1)]));
+        // other conversations and other sandboxes have nothing to do with it
+        assert_eq!(news("a", &talk("hello", 11), &[aws(1)]), one);
+        assert_eq!(news("b", &talk("hi", 11), &[aws(1)]), one);
+        assert_eq!(r.news("a", None, &[aws(1)]), one);
+        // it does not grow without end, and what is forgotten is recorded once more, not lost
+        let many: Vec<_> = (0..2 * Recorded::MAX as u64 + 5).map(aws).collect();
+        assert_eq!(r.news("many", None, &many).values().sum::<u32>() as usize, many.len());
         assert!(r.0.len() <= Recorded::MAX);
     }
 
@@ -1753,14 +1972,25 @@ mod tests {
         let v = json!({"model": "claude-opus-5-5", "fallbacks": "default"});
         let runs = attempts(&v, "claude-opus-5-5", true, None);
         let models: Vec<_> = runs.iter().map(|a| a.model.clone().unwrap()).collect();
-        assert_eq!(models, ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-5"]);
-        // 16000 output tokens on each attempt of the chain, at each target's own rate ($20, $25, $25
-        // per MTok), not the table maximum ($50/MTok); later attempts re-read the earlier partial
-        // output as input (16000 tokens at $5, then 32000 at $5).
+        assert_eq!(models, ["claude-opus-5-5", "claude-opus-5"], "Opus 4.8 or Opus 5 may take over, but not both");
+        // 16000 output tokens on each attempt, at each one's own rate ($20 and $25 per MTok), not the
+        // table maximum ($50/MTok); the second re-reads the first one's partial output as input.
         let (est, mt) = plan_budget(&runs, 0, 16_000, 5.0, CostShape::default()).unwrap();
         assert_eq!(mt, 16_000);
-        let want = 16_000.0 * (20.0 + 25.0 + 25.0) / 1e6 + (16_000.0 + 32_000.0) * 5.0 / 1e6;
+        let want = 16_000.0 * (20.0 + 25.0) / 1e6 + 16_000.0 * 5.0 / 1e6;
         assert!((est - want).abs() < 1e-9, "{est} {want}");
+        // the one that stands for all costs at least as much as each of them, whatever is counted
+        for (model, fast) in [(OPUS_5_6, false), (OPUS_5_6, true), (OPUS_5_5, true), (FABLE_5_2, false), (FABLE_5_2, true), ("claude-sonnet-5-6", false)] {
+            let runs = attempts(&json!({"speed": if fast { "fast" } else { "standard" }}), model, true, None);
+            for target in pricing::default_fallback_targets(model).unwrap() {
+                let one = Attempt { model: Some(target.to_string()), max_tokens: None, fast: fast && pricing::may_run_fast(target) };
+                for (input, output) in [(1_000, 0), (0, 1_000), (900_000, 128_000)] {
+                    assert!(attempt_cost(&runs[1], input, output, CostShape::default()) >= attempt_cost(&one, input, output, CostShape::default()), "{model} {fast}: {target}");
+                }
+            }
+        }
+        // a model without fallbacks at the provider runs alone
+        assert_eq!(attempts(&json!({"fallbacks": "default"}), "claude-sonnet-4-6", true, None).len(), 1);
         // unknown chain (allowlisted unpriced model): highest rate for both attempts
         let runs = attempts(&json!({"fallbacks": "default"}), "mystery-1", true, None);
         assert_eq!(runs.last().unwrap().model, None);
@@ -1844,7 +2074,7 @@ mod tests {
 
     #[test]
     fn token_fields_must_be_whole_numbers() {
-        let ok = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 2048}, "fallbacks": [{"model": "m", "max_tokens": 100}]});
+        let ok = json!({"max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 2048}, "fallbacks": [{"model": "m", "max_tokens": 100}, {"model": "m", "max_tokens": null}]});
         assert!(check_token_fields(&ok, Route::Messages).is_ok());
         for bad in [
             json!({"max_tokens": 32000.0}),
@@ -1884,14 +2114,38 @@ mod tests {
         assert_eq!(check_inference_geo(&json!({"inference_geo": "us"})), Ok(true));
         assert_eq!(check_inference_geo(&json!({"inference_geo": "global"})), Ok(false));
         assert_eq!(check_inference_geo(&json!({})), Ok(false));
+        assert_eq!(check_inference_geo(&json!({"inference_geo": null})), Ok(false));
         assert!(check_inference_geo(&json!({"inference_geo": "eu"})).is_err());
         assert!(check_inference_geo(&json!({"inference_geo": 1})).is_err());
-        // compaction: one extra pass over the prompt writing up to 128K tokens, and the summary may join the prompt
-        let compact = json!({"context_management": {"edits": [{"type": "compact_20260112"}]}});
-        assert!(wants_compaction(&compact));
-        assert!(!wants_compaction(&json!({"context_management": {"edits": [{"type": "clear_tool_uses_20250919"}]}})));
-        let want = (input as f64 * 4.0 + 128_000.0 * 20.0) / 1e6 + ((input + 128_000) as f64 * 4.0 + out as f64 * 20.0) / 1e6;
-        assert!((cost(&compact, false) - want).abs() < 1e-9);
+        // compaction: from the trigger on one extra pass over the prompt, whose summary joins the prompt
+        let at = |n: u64| json!({"context_management": {"edits": [{"type": "clear_tool_uses_20250919"}, {"type": "compact_20260112", "trigger": {"type": "input_tokens", "value": n}}]}});
+        assert_eq!(cost(&at(100_001), false), plain);
+        let with_summary = plain + (101_000.0 * 4.0 + 1_000.0 * 20.0) / 1e6;
+        assert!((cost(&at(100_000), false) - with_summary).abs() < 1e-9);
+        // every attempt may write one, and what it reads grows with what was written before it
+        let two = attempts(&json!({"fallbacks": [{"model": OPUS_4_8}]}), OPUS_5_5, false, None);
+        let second = |prompt: f64| (prompt * 5.0 + 1_000.0 * 25.0) / 1e6;
+        for (trigger, want) in [(100_000, with_summary + second(102_000.0) + second(103_000.0)), (101_000, plain + second(101_000.0) + second(102_000.0)), (101_001, plain + second(101_000.0))] {
+            let got = request_cost(&two, input, out, u64::MAX, cost_shape(&at(trigger), false));
+            assert!((got - want).abs() < 1e-9, "{trigger}: {got} {want}");
+        }
+    }
+
+    #[test]
+    fn a_summary_comes_from_its_trigger_on() {
+        let trigger = |edits: Value| compaction_trigger(&json!({"context_management": {"edits": edits}}));
+        assert_eq!(compaction_trigger(&json!({})), None);
+        assert_eq!(trigger(json!([{"type": "clear_tool_uses_20250919", "trigger": {"type": "input_tokens", "value": 9}}])), None);
+        assert_eq!(trigger(json!([{"type": "compact_20260112"}])), Some(150_000));
+        assert_eq!(trigger(json!([{"type": "compact_20260112", "trigger": null}])), Some(150_000));
+        assert_eq!(trigger(json!([{"type": "compact_20260112"}, {"type": "compact_20260112", "trigger": {"type": "input_tokens", "value": 60_000}}])), Some(60_000));
+        // what we cannot read may happen at once
+        for unknown in [json!({"type": "tool_uses", "value": 9}), json!({"type": "input_tokens"}), json!({"type": "input_tokens", "value": "90000"}), json!(90_000)] {
+            assert_eq!(trigger(json!([{"type": "compact_20260112", "trigger": unknown}])), Some(0), "{unknown}");
+        }
+        assert_eq!(trigger(json!([{"type": "compact_20270101"}])), Some(0));
+        // a summary on request is one answer like any other
+        assert_eq!(compaction_trigger(&json!({"compaction": {"type": "summarize"}})), None);
     }
 
     #[test]
@@ -2185,5 +2439,470 @@ mod tests {
         let tool = json!({"type": "computer_toolset_20260801", "name": "computer"});
         assert!(estimate_input_tokens(&json!({"messages": [], "tools": [tool]})) >= 4_590);
         assert!(estimate_input_tokens(&json!({"messages": [{"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}}]}]})) >= 4_590);
+    }
+
+    #[test]
+    fn a_picture_in_a_document_is_a_picture_too() {
+        let picture = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(1_000_000)}});
+        let document = |ty: &str| json!({"type": "document", "source": {"type": ty, "content": [picture, {"type": "text", "text": "page 1"}]}});
+        let said = |block: Value| estimate_input_tokens(&json!({"messages": [{"role": "user", "content": [block]}]}));
+        assert!((6_000..6_500).contains(&said(document("content"))));
+        assert!((6_000..6_500).contains(&said(json!({"type": "tool_result", "tool_use_id": "t", "content": [document("content")]}))));
+        // only where the provider takes pictures
+        assert!(said(document("text")) >= 400_000);
+    }
+
+    /// `text` as it is sent on, and how many secrets were found in it.
+    fn sent_as(text: &str) -> (String, u32) {
+        let (mut v, mut found) = (json!(text), Default::default());
+        redact(&mut v, &mut found);
+        (v.as_str().unwrap().to_string(), found.values().sum())
+    }
+
+    #[test]
+    fn a_real_password_is_taken_out() {
+        for (text, secret) in [
+            ("Server=db;User=me;Password=hunter22secret;", "hunter22secret"),
+            ("Server=db;User=me;Password=C0mplex:pass/word;", "C0mplex"),
+            ("UID=me;PWD=/x9!kd02;", "x9!kd02"),
+            ("password=\"S3cure!Pass\"", "S3cure"),
+            ("password=\"\"\"hunter22\"\"\"", "hunter22"),
+            ("password=Nonesuch42", "Nonesuch42"),
+            ("password=null-and-void!", "null-and-void"),
+            ("password=true-north-9", "true-north"),
+            ("password=$ecret123!", "ecret123"),
+            ("password=%7Bhunter2", "hunter2"),
+            ("password=environment99", "environment99"),
+            ("password=[abc]DEF123", "DEF123"),
+            ("password={hunter22secret}", "hunter22"),
+            ("password=&Xy7!kd93", "Xy7"),
+            ("password=password123", "password123"),
+            ("PGPASSWORD=correcthorsebattery", "correcthorse"),
+            ("db:6379,password=mysecretpass,ssl=False", "mysecretpass"),
+            // a harmless one hides no other one that follows without a space
+            ("password=None,pwd=hunter22secret", "hunter22secret"),
+        ] {
+            let (sent, n) = sent_as(text);
+            assert!(!sent.contains(secret) && n == 1, "{text} -> {sent} ({n})");
+        }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_password_stays() {
+        for text in [
+            "connect(user=user, password=None)", "password=null,", "password=\"\",", "login?password=&user=admin", "needs_password=true", "show_password=false&x=1",
+            "password=os.environ[\"DB_PASSWORD\"]", "password=os.getenv('PW')", "password=process.env.DB_PASSWORD,", "password=std::env::var(\"X\")",
+            "password=$DB_PASSWORD", "password=\"$DB_PASSWORD\"", "password=${DB_PASSWORD}", "password=$(cat /run/secret)", "password=$env:DB_PASSWORD", "password=%DB_PASSWORD%",
+            "connect(user=user, password=password)", "password=db_password, host=h", "password=self.password)", "password=config.db.password", "password=get_password()",
+            "password={{password}}", "password=%(password)s", "SET password=:password WHERE id=1", "password=<your-password>", "password=********",
+            "PWD=/workspace/app", "OLDPWD=/home/me/x", "PWD=C:\\Users\\me", "PWD=~/projects",
+            "password=[REDACTED:connection_string_password]", "password=[decoy]",
+        ] {
+            assert_eq!(sent_as(text), (text.to_string(), 0));
+        }
+        // however many of them stand in one word: a minute for this would be too long
+        let long = "password=None,".repeat(50_000);
+        let started = Instant::now();
+        assert_eq!(sent_as(&long).1, 0);
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_key_begins_where_a_word_begins() {
+        const KEY: &str = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789AB";
+        // also behind an escaped sign, as in the text of a JSON file, and behind a color of the terminal
+        for before in ["", " ", "=", "\"", ":", "/", "\n", "\\n", "\\t", "%3D", "\\u003d", "\\x3d", "\u{1b}[32m", "\\u001b[1m"] {
+            let text = format!("key:{before}{KEY}.");
+            assert_eq!(sent_as(&text), (text.replace(KEY, "[REDACTED:openai_key]"), 1));
+        }
+        // Chinese and Japanese are written without spaces, so a key stands right in the text.
+        let long = "a1B2c3D4".repeat(5);
+        for (key, kind) in [(KEY, "openai_key"), ("AKIAABCDEFGHIJKLMNOP", "aws_access_key"), (&format!("ghp_{long}"), "github_token"), (&format!("xoxb-{long}"), "slack_token"),
+            (&format!("AIza{}", &long[..35]), "google_api_key"), (&format!("eyJ{long}.{long}.{long}"), "jwt")] {
+            assert_eq!(sent_as(&format!("密钥是{key}请保存")), (format!("密钥是[REDACTED:{kind}]请保存"), 1));
+        }
+        for text in ["task-7f3c1e52-9a7b-4c1e-8f2d-0123456789ab", "feature/disk-usage-report-for-the-new-dashboard", "mcp__task-manager__create_task_with_dependencies", "risk-assessment-of-the-new-payment-provider-2026",
+            "C:\\work\\ask-the-team-about-the-next-release-plan"] {
+            assert_eq!(sent_as(text), (text.to_string(), 0));
+        }
+    }
+
+    #[test]
+    fn an_added_tool_is_judged_by_its_place() {
+        let added = |tool: Value| check_egress(&json!({"messages": [{"role": "system", "content": [{"type": "tool_addition", "tool": tool}]}]}));
+        let fetch = json!({"type": "web_fetch_20260318", "name": "web_fetch"});
+        for wrapper in [
+            json!({"definition": fetch}),
+            json!({"type": "tool_reference", "name": "x", "definition": fetch}),
+            json!({"type": "something_new", "definition": fetch}),
+            json!({"type": "mcp_toolset_reference", "server_name": "x"}),
+            json!({"type": 7}),
+            fetch.clone(),
+            json!(null),
+        ] {
+            assert!(added(wrapper.clone()).is_err(), "{wrapper}");
+        }
+        assert!(added(json!({"type": "tool_reference", "name": "lint"})).is_ok());
+        assert!(added(json!({"type": "tool_definition", "definition": {"name": "lint", "input_schema": {"type": "object"}}})).is_ok());
+    }
+
+    /// The whole way of a request: a program in a sandbox, the gateway, and a pretend provider on
+    /// this computer. (Not on macOS: the key would go into the real Keychain.)
+    #[cfg(not(target_os = "macos"))]
+    mod whole_way {
+        use super::*;
+        use crate::approvals::testutil;
+        use hyper::service::service_fn;
+        use hyper_util::rt::TokioIo;
+        use warden_core::audit::Filter;
+        use warden_core::event::Event;
+
+        async fn serve<F, A>(answer: F) -> String
+        where
+            F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+            A: std::future::Future<Output = Response<Body>> + Send + 'static,
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let answer = answer.clone();
+                    let service = service_fn(move |req| {
+                        let a = answer(req);
+                        async move { Ok::<_, Infallible>(a.await) }
+                    });
+                    tokio::spawn(async move { hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tcp), service).await });
+                }
+            });
+            address
+        }
+
+        struct Line {
+            app: AppRef,
+            sb: Arc<Sandbox>,
+            gateway: String,
+            /// (path, body) of what reached the provider.
+            arrived: Arc<Mutex<Vec<(String, Value)>>>,
+        }
+
+        impl Line {
+            /// `says` is what the provider answers to a path and a body.
+            async fn new(budget: f64, says: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static) -> Line {
+                let arrived: Arc<Mutex<Vec<(String, Value)>>> = Default::default();
+                let (kept, says) = (arrived.clone(), Arc::new(says));
+                let provider = serve(move |req: Request<Incoming>| {
+                    let (kept, says) = (kept.clone(), says.clone());
+                    async move {
+                        let path = req.uri().path().to_string();
+                        let body: Value = serde_json::from_slice(&req.into_body().collect().await.unwrap().to_bytes()).unwrap();
+                        let (status, said) = says(&path, &body);
+                        kept.lock().unwrap().push((path, body));
+                        Response::builder().status(status).header("content-type", "application/json").body(full(said.to_string())).unwrap()
+                    }
+                })
+                .await;
+                let mut app = testutil::app("gw-line");
+                Arc::get_mut(&mut app).unwrap().upstream = provider;
+                warden_secrets::store_api_key(&app.data, "sk-ant-test-00000000000000000000000000000000").unwrap();
+                // what is held is kept per sandbox for the whole process, so each test has its own
+                let sb = testutil::sandbox(&app, &format!("gw{}", warden_core::short_id()), Default::default());
+                sb.meta.write().unwrap().gateway.budget_usd = budget;
+                let (a, s) = (app.clone(), sb.clone());
+                let gateway = serve(move |req| handle_inner(a.clone(), s.clone(), req)).await;
+                Line { app, sb, gateway, arrived }
+            }
+            /// The status, whether a client should try again, and the text of the answer.
+            async fn send(&self, path: &str, body: String) -> (u16, bool, String) {
+                let r = self.app.http.post(format!("{}{path}", self.gateway)).header("x-api-key", format!("aw-sbx-test-{}", self.sb.id)).body(body).send().await.unwrap();
+                let (status, again) = (r.status().as_u16(), r.headers().get("x-should-retry").is_some_and(|v| v == "true"));
+                (status, again, r.text().await.unwrap())
+            }
+            async fn ask(&self, body: &Value) -> (u16, bool, String) {
+                self.send("/v1/messages", body.to_string()).await
+            }
+            fn arrived(&self, path: &str) -> Vec<Value> {
+                self.arrived.lock().unwrap().iter().filter(|(p, _)| p == path).map(|(_, b)| b.clone()).collect()
+            }
+            fn events(&self, action: &str) -> Vec<Event> {
+                let mut all = self.app.audit.query(&Filter { limit: Some(5_000), ..Default::default() });
+                all.retain(|e| e.action == action);
+                all.sort_by_key(|e| e.seq);
+                all
+            }
+        }
+
+        const MESSAGES: &str = "/v1/messages";
+        const COUNT: &str = "/v1/messages/count_tokens";
+
+        /// A short answer to everything. This provider does not count.
+        fn answers(path: &str, body: &Value) -> (u16, Value) {
+            if path == COUNT {
+                return (404, json!({"type": "error", "error": {"type": "not_found_error", "message": "not here"}}));
+            }
+            (200, json!({"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 1}}))
+        }
+
+        fn hello(model: &str, max_tokens: u64) -> Value {
+            json!({"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": "hello"}]})
+        }
+
+        #[tokio::test]
+        async fn of_the_providers_own_fallbacks_only_one_is_counted() {
+            // Opus 5.6: 16,000 tokens at $20, then the prompt and that output again at $5 and 16,000 at $25
+            for (model, budget) in [(OPUS_5_6, 0.82), ("claude-sonnet-4-6", 0.25)] {
+                let line = Line::new(budget, answers).await;
+                let mut body = hello(model, 16_000);
+                body["fallbacks"] = json!("default");
+                assert_eq!(line.ask(&body).await.0, 200, "{model}");
+                assert_eq!(line.arrived(MESSAGES)[0]["max_tokens"], 16_000, "{model}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_summary_is_counted_only_where_it_can_come() {
+            let edit = |trigger: Value| json!({"edits": [{"type": "compact_20260112", "trigger": trigger}]});
+            let default = json!({"edits": [{"type": "compact_20260112"}]});
+            let at = |n: u64| edit(json!({"type": "input_tokens", "value": n}));
+            let (short, long) = ("hello".to_string(), "a".repeat(300_000));
+            // The long prompt has 151,000 tokens and a bit: $0.61 to read, $0.32 for 16,000 tokens.
+            for (text, context, budget, arrives) in [
+                (&short, &default, 0.40, Some(16_000)),
+                (&short, &edit(json!(null)), 0.40, Some(16_000)),
+                (&short, &at(50_000), 0.40, Some(16_000)),
+                // the summary costs the same again, and then stands in front of the answer
+                (&long, &default, 2.00, Some(16_000)),
+                (&long, &default, 1.80, None),
+                (&long, &at(200_000), 1.00, Some(16_000)),
+                // a trigger we cannot read may be reached at once
+                (&short, &edit(json!({"type": "tool_uses", "value": 9})), 0.40, None),
+                (&short, &json!({"edits": [{"type": "compact_20270101"}]}), 0.40, None),
+            ] {
+                let line = Line::new(budget, answers).await;
+                let mut body = hello(OPUS_5_6, 16_000);
+                body["messages"][0]["content"] = json!(text);
+                body["context_management"] = context.clone();
+                let (status, _, said) = line.ask(&body).await;
+                assert_eq!(status, 200, "{context} at ${budget}: {said}");
+                let max = line.arrived(MESSAGES)[0]["max_tokens"].as_u64().unwrap();
+                assert!(arrives.map_or(max < 16_000, |n| max == n), "{context} at ${budget}: {max}");
+            }
+        }
+
+        fn with_pdf(chars: usize) -> Value {
+            json!({"model": OPUS_5_6, "max_tokens": 1_024, "stream": false, "metadata": {"user_id": "u"}, "system": "Be brief.", "messages": [{"role": "user", "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "A".repeat(chars)}},
+                {"type": "text", "text": "The key is AKIAABCDEFGHIJKLMNOP. What is in the file?"}]}]})
+        }
+
+        #[tokio::test]
+        async fn the_provider_says_how_long_a_pdf_is() {
+            // the long file has few pages, the short one has many
+            let counts = |path: &str, body: &Value| if path == COUNT {
+                let file = body["messages"][0]["content"][0]["source"]["data"].as_str().unwrap();
+                match file.len() {
+                    100_001.. => (200, json!({"input_tokens": 125_000})),
+                    20_000.. => (200, json!({"input_tokens": 1_000, "context_management": {"original_input_tokens": 900_000}})),
+                    _ => (200, json!({"input_tokens": 900_000})),
+                }
+            } else {
+                answers(path, body)
+            };
+            let line = Line::new(2.0, counts).await;
+            let (status, _, said) = line.ask(&with_pdf(1_000_000)).await;
+            assert_eq!(status, 200, "{said}");
+            assert_eq!(line.arrived(MESSAGES)[0]["max_tokens"], 1_024);
+            // Only what the messages endpoint gets as well, and only what this one takes.
+            let asked = &line.arrived(COUNT)[0];
+            assert_eq!(asked.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), std::collections::BTreeSet::from(["messages", "model", "system"]));
+            assert_eq!(asked["messages"], line.arrived(MESSAGES)[0]["messages"]);
+            assert!(!asked.to_string().contains("AKIAABCDEFGHIJKLMNOP"));
+            assert_eq!(line.events("api.request")[0].details["prompt_tokens_counted"], 125_000);
+            // By its length the short one would cost next to nothing.
+            assert_eq!(line.ask(&with_pdf(10_000)).await.0, 429);
+            // Both sizes count when old parts of the conversation are to be cleared.
+            assert_eq!(line.ask(&with_pdf(20_000)).await.0, 429);
+            assert_eq!(line.arrived(MESSAGES).len(), 1);
+            // Nothing is asked where it does not matter: without a PDF, and without a budget.
+            line.ask(&hello(OPUS_5_6, 1_024)).await;
+            line.sb.meta.write().unwrap().gateway.budget_usd = 0.0;
+            assert_eq!(line.ask(&with_pdf(10_000)).await.0, 200);
+            assert_eq!((line.arrived(COUNT).len(), line.arrived(MESSAGES).len()), (3, 3));
+
+            // Without an answer the estimate stays, whatever comes instead of one.
+            for says in [answers as fn(&str, &Value) -> (u16, Value), |_: &str, body: &Value| answers(MESSAGES, body)] {
+                let line = Line::new(2.0, says).await;
+                assert_eq!(line.ask(&with_pdf(10_000)).await.0, 200);
+                assert_eq!(line.ask(&with_pdf(1_000_000)).await.0, 429);
+                assert_eq!(line.arrived(MESSAGES).len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn nothing_is_sent_when_access_ends_during_the_count() {
+            let sandbox: Arc<OnceLock<Arc<Sandbox>>> = Default::default();
+            let cut = sandbox.clone();
+            let line = Line::new(2.0, move |path, body| {
+                if path == COUNT {
+                    cut.get().unwrap().meta.write().unwrap().gateway.enabled = false;
+                    return (200, json!({"input_tokens": 1_000}));
+                }
+                answers(path, body)
+            })
+            .await;
+            sandbox.set(line.sb.clone()).ok().unwrap();
+            assert_eq!(line.ask(&with_pdf(10_000)).await.0, 403);
+            assert_eq!((line.arrived(COUNT).len(), line.arrived(MESSAGES).len()), (1, 0));
+        }
+
+        #[tokio::test]
+        async fn waiting_is_advised_only_where_it_helps() {
+            let line = Line::new(0.10, answers).await;
+            let mut long = hello(OPUS_5_6, 1_024);
+            long["messages"][0]["content"] = json!("a".repeat(100_000)); // $0.20
+            let (status, again, said) = line.ask(&long).await;
+            assert_eq!((status, again), (429, false), "{said}");
+            assert!(said.contains("raise the budget") && !said.contains("wait for"), "{said}");
+            // the same answer as ever while other requests hold the money: this one costs $0.03 at most
+            reservations().lock().unwrap().insert(line.sb.id.clone(), 0.09);
+            let (status, again, said) = line.ask(&hello(OPUS_5_6, 1_024)).await;
+            assert_eq!((status, again), (429, true), "{said}");
+            assert!(said.contains("wait for other requests"), "{said}");
+            reservations().lock().unwrap().remove(&line.sb.id);
+            assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 200);
+        }
+
+        #[tokio::test]
+        async fn null_means_left_out() {
+            let line = Line::new(5.0, answers).await;
+            let mut body = hello(OPUS_5_6, 1_024);
+            body["inference_geo"] = json!(null);
+            body["fallbacks"] = json!([{"model": OPUS_5_5, "max_tokens": null}]);
+            let (status, _, said) = line.ask(&body).await;
+            assert_eq!(status, 200, "{said}");
+            assert_eq!(line.arrived(MESSAGES)[0], body);
+            // The Messages API itself does not take these.
+            for (k, v) in [("max_tokens", json!(null)), ("inference_geo", json!("eu")), ("fallbacks", json!([{"model": OPUS_5_5, "max_tokens": "9"}]))] {
+                let mut bad = body.clone();
+                bad[k] = v;
+                assert_eq!(line.ask(&bad).await.0, 400, "{k}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_request_cannot_fill_the_record() {
+            let line = Line::new(5.0, |path, body| if body["system"] == "echo" {
+                (400, json!({"type": "error", "error": {"type": "invalid_request_error", "message": body["messages"][0]["content"]}}))
+            } else {
+                answers(path, body)
+            })
+            .await;
+            let long = "x".repeat(300_000);
+            let with = |k: &str, v: Value| {
+                let mut b = hello(OPUS_5_6, 1_024);
+                b[k] = v;
+                b
+            };
+            let mut echo = with("system", json!("echo"));
+            echo["messages"][0]["content"] = json!(long);
+            for body in [
+                with("model", json!(long)),
+                with("fallbacks", json!([{"model": long}])),
+                with("fallbacks", json!([{"model": OPUS_5_5, "output_config": {"x": long}, "speed": long}])),
+                with("fallbacks", Value::Array(vec![json!({"model": OPUS_5_5}); 10_000])),
+                with("tools", json!([{"name": long, "input_schema": {}}])),
+                with("tools", Value::Array((0..10_000).map(|i| json!({"name": format!("tool {i}"), "type": "custom"})).collect())),
+                with("tools", json!([{"name": "x", "type": long}])),
+                echo,
+            ] {
+                line.ask(&body).await;
+            }
+            line.send(&format!("/v1/{}", "x".repeat(50_000)), "{}".into()).await;
+            let all = line.app.audit.query(&Filter { limit: Some(5_000), ..Default::default() });
+            assert!(all.len() >= 9);
+            for e in all {
+                let size = serde_json::to_string(&e).unwrap().len();
+                assert!(size < 40_000, "{} has {size} bytes", e.action);
+            }
+        }
+
+        #[tokio::test]
+        async fn names_and_ids_are_never_changed() {
+            const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz";
+            let body = |tool: &str, id: &str, text: &str| json!({"model": OPUS_5_6, "max_tokens": 100, "tool_choice": {"type": "tool", "name": tool},
+                "tools": [{"name": tool, "description": text, "input_schema": {"properties": {"name": {"default": text}}}, "input_examples": [{"id": text}]}],
+                "messages": [{"role": "user", "content": "go"}, {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": tool, "input": {"name": text, "id": [text]}}]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "tool_reference", "tool_name": tool}, {"type": "text", "text": text}]}]}]});
+            let line = Line::new(5.0, answers).await;
+            let (tool, id) = ("mcp__task-manager__create_task_with_dependencies", "toolu_01task-0123456789abcdef0123456789abcdef");
+            assert_eq!(line.ask(&body(tool, id, "a key: AKIAABCDEFGHIJKLMNOP")).await.0, 200);
+            assert_eq!(line.arrived(MESSAGES)[0], body(tool, id, "a key: [REDACTED:aws_access_key]"));
+            // Nobody needs a key as a name: such a request is not sent at all.
+            for bad in [body(KEY, id, "x"), body(tool, KEY, "x")] {
+                let (status, again, said) = line.ask(&bad).await;
+                assert_eq!((status, again), (400, false), "{said}");
+                assert!(said.contains("anthropic_key") && !said.contains(KEY), "{said}");
+            }
+            assert_eq!(line.arrived(MESSAGES).len(), 1);
+            let refused = line.events("api.blocked");
+            assert!(refused.len() == 2 && !serde_json::to_string(&refused).unwrap().contains(KEY));
+        }
+
+        #[tokio::test]
+        async fn a_key_is_recorded_once_and_another_one_too() {
+            let line = Line::new(5.0, |path, body| if body["system"] == "busy" { (529, json!({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})) } else { answers(path, body) }).await;
+            let talk = |first: &str, key: &str| {
+                let mut b = hello(OPUS_5_6, 1_024);
+                b["messages"] = json!([{"role": "user", "content": first}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": format!("key = {key}, again {key}")}]);
+                b
+            };
+            let (one, two) = ("AKIAABCDEFGHIJKLMNOP", "AKIAQRSTUVWXYZABCDEF");
+            let lines = || line.events("api.redaction").iter().map(|e| e.details["redacted"].clone()).collect::<Vec<_>>();
+            // The size is asked first, the provider is busy twice, and then it answers: one key, one line.
+            let mut busy = talk("hi", one);
+            busy["system"] = json!("busy");
+            line.send(COUNT, talk("hi", one).to_string()).await;
+            for body in [&busy, &busy, &talk("hi", one), &talk("hi", one)] {
+                line.ask(body).await;
+            }
+            assert_eq!(lines(), [json!({"aws_access_key": 1})]);
+            // What each request had in it is in its own entry.
+            assert!(line.events("api.request").iter().all(|e| e.details["redacted"] == json!({"aws_access_key": 2})));
+            // Another key is a new line, however short the conversation is, and so is another conversation.
+            line.ask(&talk("hi", two)).await;
+            assert_eq!(lines().len(), 2);
+            line.ask(&talk("hello", two)).await;
+            assert_eq!(lines().len(), 3);
+        }
+
+        #[tokio::test]
+        async fn a_decoy_written_with_escapes_is_noticed() {
+            let line = Line::new(5.0, answers).await;
+            // what a program in the sandbox finds in its home folder
+            let home = testutil::temp_dir("gw-home");
+            assert!(crate::decoy::plant_in_sandbox(&line.app, &home) > 0);
+            let mut folders = vec![home];
+            let mut key = None;
+            while let Some(dir) = folders.pop() {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    if e.path().is_dir() {
+                        folders.push(e.path());
+                    } else {
+                        key = key.or(std::fs::read_to_string(e.path()).ok().filter(|t| t.contains("PRIVATE KEY-----")));
+                    }
+                }
+            }
+            let key = key.expect("a planted key");
+            let mut body = hello(OPUS_5_6, 1_024);
+            body["messages"][0]["content"] = json!("KEY");
+            // the same text to every reader of JSON, but not the same bytes
+            let escaped = body.to_string().replace("KEY", &key.encode_utf16().map(|c| format!("\\u{c:04x}")).collect::<String>());
+            assert_eq!(serde_json::from_str::<Value>(&escaped).unwrap()["messages"][0]["content"], json!(key));
+            line.send(MESSAGES, escaped).await;
+            assert_eq!(line.events("decoy.touched").len(), 1);
+            // It is nobody's key, so none has to be replaced, but it is not sent on either.
+            assert!(line.events("api.redaction").is_empty());
+            let arrived = line.arrived(MESSAGES)[0].to_string();
+            assert!(arrived.contains("[REDACTED:private_key]") && key.lines().all(|l| l.is_empty() || !arrived.contains(l)), "{arrived}");
+        }
     }
 }

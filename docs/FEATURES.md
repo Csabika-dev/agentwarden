@@ -31,7 +31,7 @@ The dates are in [What was built when](SUBMISSION.md).
 | **Linux sandbox** | Namespaces, a private file tree, seccomp and Landlock, without root. | Event | [linux.md](features/linux.md) |
 | **macOS sandbox** | A Seatbelt profile for each sandbox, without administrator rights. | Event | [macos.md](features/macos.md) |
 | **Network checkpoint** | The one way out: an allow list, a block list, or a question to you. Every connection is logged. | Before | [SANDBOX.md](SANDBOX.md) |
-| **AI gateway and budget** | The agent never gets your AI key. Keys and passwords it recognises are removed from AI requests. The highest estimated cost of each request is set aside before it is sent, so your spending limit holds; a very unusual prompt can go over it once. | Before | [gateway.md](features/gateway.md) |
+| **AI gateway and budget** | The agent never gets your AI key. Keys and passwords it recognises are removed from AI requests. The highest estimated cost of each request is set aside before it is sent, so your spending limit holds. With a very unusual prompt, the requests that are on their way at that moment can go over it. | Before | [gateway.md](features/gateway.md) |
 | **Alerts** | A separate program watches the sandboxes with fixed rules and can warn, pause the agent or stop it. With your API key, Claude explains the alert. | Before | [SANDBOX.md](SANDBOX.md#alerts) |
 | **Claude Code in a sandbox** | Runs Claude Code, or any command-line agent, with only its project folder writable. Every tool call of Claude Code is allowed, blocked or held for your answer first; other agents have no hook for that. | Before | [agents.md](features/agents.md) |
 | **Easy setup** | You describe the task; AgentWarden proposes the folders, websites and tools it needs, each with a reason and a checkbox. Also levels, and a low-impact mode for gaming (at most 15% of the processor). | Before | [setup.md](features/setup.md) |
@@ -53,10 +53,10 @@ The dates are in [What was built when](SUBMISSION.md).
 | **Trust scores** | A number from 0 to 100 with reasons for each AI tool, session, sandbox and connected tool. A low score makes Guard mode ask more; a high one never makes it ask less. | Event | [trust.md](features/trust.md) |
 | **Connections (network view)** | Which sites each agent contacted. Complete for a sandbox. For AI tools outside one it only shows connections it happened to see, and filters nothing. But it asks before a tool goes to an address it has no everyday reason to contact. | Event | [network.md](features/network.md) |
 
-## Optional: an AI on your own PC looks too (Windows, with Ollama)
+## Optional: an AI on your own PC looks too (with Ollama)
 
 Both are off until you turn them on, use a model you already have in [Ollama](https://ollama.com), and can only make
-Guard mode stricter. A small local model can be wrong.
+Guard mode stricter. A small local model can be wrong. On Linux and macOS both ran with a stand-in for Ollama only.
 
 | Feature | What it does | Built | Details |
 |---|---|---|---|
@@ -68,6 +68,6 @@ Guard mode stricter. A small local model can be wrong.
 | Feature | What it does | Built | Details |
 |---|---|---|---|
 | **Windows download, setup and tray icon** | Install, repair and remove without Rust. The icon next to the clock shows how protection is doing and can pause it or start lockdown. | Event | [tray-and-setup.md](features/tray-and-setup.md) |
-| **Setup on Linux and macOS** | `setup.sh` builds, installs, starts, updates and removes AgentWarden for your user. | Event | [setup-unix.md](features/setup-unix.md) |
+| **Downloads and setup on Linux and macOS** | `setup.sh` installs the download, or builds from the source code first. It also starts, updates and removes AgentWarden for your user. | Event | [setup-unix.md](features/setup-unix.md) |
 | **Automatic updates** | Signed updates that go back to the old version when the new one does not start. **Built, but not in use yet:** no publisher key is set, so today you [update by hand](INSTALL.md#update-repair-remove). | Event | [updates.md](features/updates.md) |
 | **Try it in your browser** | [A web page](https://csabika-dev.github.io/agentwarden/) where Guard mode's real rules, compiled for the browser, judge what you type. The computer and the AI there are pretend. <!-- TRY-LINK --> | Event | |
