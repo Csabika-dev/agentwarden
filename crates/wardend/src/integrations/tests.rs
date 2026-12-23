@@ -95,25 +95,8 @@ fn backups(app: &App) -> Vec<PathBuf> {
 
 const CLAUDE_SETTINGS: &str = "{\r\n  \"model\": \"opus\",\r\n  \"env\": { \"ANTHROPIC_API_KEY\": \"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\" },\r\n  \"hooks\": {\r\n    \"PreToolUse\": [\r\n      { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \"my-lint.exe\" } ] }\r\n    ]\r\n  }\r\n}\r\n";
 
-#[test]
-fn where_guard_mode_does_not_work_nothing_offers_to_protect() {
-    let s = scratch("not-here");
-    let (app, program) = (s.app(), s.program());
-    s.install_all();
-    let of = |id: &str| here(entry_of(&s.env, None, id), Some("Windows only."));
-    let off = of("claude-code");
-    assert_eq!((&off["status"], &off["can_protect"], &off["why"], &off["next_step"]), (&json!("not_supported"), &json!(false), &json!("Windows only."), &Value::Null), "{off}");
-    assert_eq!(of("chatgpt")["status"], "not_supported");
-    // Entries that came with settings from another PC check nothing here, and can be taken out.
-    protect(&app, &s.env, &program, "codex", false, "user").ok().unwrap();
-    let foreign = of("codex");
-    assert_eq!((&foreign["status"], &foreign["level"], &foreign["can_protect"]), (&json!("needs_attention"), &json!("none"), &json!(false)));
-    assert!(foreign["next_step"].as_str().unwrap().starts_with("Click Remove protection"), "{foreign}");
-    let same = entry_of(&s.env, None, "claude-code");
-    assert_eq!(here(same.clone(), None), same, "where it works, nothing changes");
-}
-
-/// On Windows the answer is the one about a missing program, which installing again repairs.
+/// The check program is missing here (the tests run from a folder of their own): the answer
+/// says so, and that installing again repairs it.
 #[tokio::test]
 async fn protect_says_why_it_cannot() {
     use tower::ServiceExt;
@@ -125,8 +108,7 @@ async fn protect_says_why_it_cannot() {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
     let why = serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str().unwrap().to_string();
-    assert_eq!(why.contains("Install AgentWarden again"), cfg!(windows), "{why}");
-    assert_eq!(why.contains("works on Windows only"), !cfg!(windows), "{why}");
+    assert!(why.contains("is missing next to wardend") && why.contains("Install AgentWarden again"), "{why}");
 }
 
 #[test]
@@ -238,9 +220,10 @@ fn every_tool_can_be_protected_and_put_back() {
     assert!(list_with(&s.env, Some(&program)).1.is_empty());
 
     // Self-protection covers every file that now holds a hook, the three skill folders,
-    // and the three other files that can switch a check off or hold its approval.
+    // and the three other files that can switch a check off or hold its approval (VS Code's
+    // settings are in one of two places on Linux).
     let managed = managed_in(&s.env);
-    assert_eq!(managed.len(), 7 + 3 + 3, "{managed:?}");
+    assert_eq!(managed.len(), 7 + 3 + 3 + usize::from(cfg!(target_os = "linux")), "{managed:?}");
     assert!(managed.contains(&s.env.home.join(".agents").join("skills").join("agentwarden-safety")));
     for switch in [s.env.home.join(".codex").join("config.toml"), s.env.home.join(".copilot").join("settings.json"), s.env.appdata.join("Code").join("User").join("settings.json")] {
         assert!(managed.contains(&switch), "{}", switch.display());

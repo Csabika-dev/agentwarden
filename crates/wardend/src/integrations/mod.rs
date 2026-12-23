@@ -332,30 +332,7 @@ pub fn list(app: &AppRef) -> Vec<Value> {
     let env = Env::current(&app.data);
     let (entries, broken) = list_with(&env, hook_program().ok().as_deref());
     report_broken(app, broken);
-    entries.into_iter().map(|e| here(e, crate::guard::UNSUPPORTED)).collect()
-}
-
-/// A tool's entry as it holds on this system. Where Guard mode does not work (`why`), nothing
-/// offers to protect the tool; entries that came from another PC can still be taken out.
-fn here(mut entry: Value, why: Option<&str>) -> Value {
-    let Some(why) = why else { return entry };
-    entry["can_protect"] = json!(false);
-    match entry["status"].as_str() {
-        Some("off") => {
-            entry["status"] = json!("not_supported");
-            entry["next_step"] = Value::Null;
-            entry["why"] = json!(why);
-        }
-        Some("protected" | "needs_attention") => {
-            entry["status"] = json!("needs_attention");
-            entry["level"] = json!("none");
-            entry["update"] = Value::Null;
-            entry["next_step"] = json!("Click Remove protection to take AgentWarden's entries out of the tool's settings.");
-            entry["why"] = json!(why);
-        }
-        _ => {}
-    }
-    entry
+    entries
 }
 
 // ---------------------------------------------------------------------------
@@ -891,8 +868,7 @@ fn preview(env: &Env, program: Result<&Path, &NotUsable>, id: &str, skill: bool,
 
 /// Why nothing can be protected: what is wrong with the program every tool would start.
 fn no_program(why: &NotUsable) -> Fail {
-    let text = format!("AgentWarden's check program ({}) {}. {}, then click Protect.", crate::guard::PROGRAM, why.what, why.fix);
-    Fail(StatusCode::CONFLICT, crate::guard::UNSUPPORTED.map_or(text, String::from))
+    Fail(StatusCode::CONFLICT, format!("AgentWarden's check program ({}) {}. {}, then click Protect.", crate::guard::PROGRAM, why.what, why.fix))
 }
 
 /// One change at a time: two clicks must not write the same file at once.
@@ -964,7 +940,7 @@ async fn post_protect(State(app): State<AppRef>, Extension(caller): Extension<Ca
 async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
     user_only(&caller)?;
     let req = request(&body)?;
-    blocking(&app, move |app, env| unprotect(app, &env, hook_program().ok().as_deref(), &id, req.skill, caller.actor)).await.map(|e| Json(here(e, crate::guard::UNSUPPORTED)))
+    blocking(&app, move |app, env| unprotect(app, &env, hook_program().ok().as_deref(), &id, req.skill, caller.actor)).await.map(Json)
 }
 
 async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extension<Caller>, body: Bytes) -> R<Json<Vec<Value>>> {
