@@ -6,7 +6,7 @@
 // page whose first Tab stop has no visible focus. Writes screenshots and prints PASS / FAIL.
 //
 //   node tests/ui-pages-check.mjs <folder with wardend.exe> [--port 7913] [--out <folder>]
-//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep] [--live] [--quick]
+//        [--scratch <folder in %TEMP%>] [--shots 0] [--keep] [--live] [--quick] [--slow]
 //
 // Everything happens in the scratch folder (default: a new folder in %TEMP%): AgentWarden's
 // data, a home folder (WARDEN_HOME) with a project, and Claude Code's settings folder
@@ -15,7 +15,8 @@
 // way warden-guard.exe does; the sandbox runs tests/lockdown-agent.js. Only processes this
 // script started are stopped, by their own handle. --keep leaves the scratch folder. --live shows
 // this checkout's pages in front of the given service (tests/ui-live.mjs): no compiling needed.
-// --quick leaves out dark mode.
+// --quick leaves out dark mode. --slow makes the browser as slow as on a very busy computer: it finds
+// the places where this test reads a page too early, which otherwise fail by chance on a slow machine.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -170,6 +171,11 @@ const key = async (k, mods = 0) => {
   await sleep(40);
 };
 await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
+if (process.argv.includes('--slow')) {
+  await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await send('Network.enable');
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 900, downloadThroughput: -1, uploadThroughput: -1 });
+}
 
 // The emulated width. With mobile emulation the page's own width grows to fit what is too wide,
 // so overflow is measured against this, never against innerWidth.
@@ -212,7 +218,10 @@ async function goTo(page) {
   await js(`(() => { const b = document.querySelector('[data-fkey="${p.open}"]') || document.getElementById('${p.open}'); if (b) b.click(); return !!b; })()`);
   await sleep(150);
   await until(`document.querySelector("#content").innerText.trim().length > 0 && !/^Loading/.test(document.querySelector("#content").innerText.trim())`, `${page} to draw`);
-  await sleep(1200); // the parts load their data when the page is shown
+  // The parts load their data when the page is shown, and say "Loading…" until it is there. Where it
+  // never comes, that is for the test to say.
+  await sleep(1200);
+  for (let t = 0; t < 10000 && await js('/Loading[^.]{0,30}…/.test(document.querySelector("#content").innerText)'); t += 150) await sleep(150);
 }
 
 // The dashboard, with every script. Before that it has not gone back to the page it was on yet
@@ -328,10 +337,10 @@ async function look(state, page, { want = [], not = [] } = {}) {
     errors.length = 0;
     await goTo(page);
     // Parts load on their own (the AI tools are detected on the first look, which takes longer
-    // on a busy PC): give the wanted pieces time to arrive, then judge what is there.
+    // on a busy PC): give the wanted pieces time to arrive, and the others to go, then judge what is there.
     let t = await text();
     const says = w => [].concat(w).some(x => t.includes(x));
-    for (let waited = 0; waited < 15000 && !want.every(says); waited += 150) { await sleep(150); t = await text(); }
+    for (let waited = 0; waited < 15000 && !(want.every(says) && !not.some(n => t.includes(n))); waited += 150) { await sleep(150); t = await text(); }
     const tag = `${state} ${page} ${width}${dark ? ' dark' : ''}`;
     if (!dark) {
       check(PAGES[page].has.some(x => t.includes(x)), `${tag}: the page is there`);
@@ -1762,6 +1771,7 @@ try {
   await sleep(4500);
   await view(1280, false);
   await goTo('protection');
+  await until('/Lockdown: stop (new actions|everything)/.test(document.querySelector("#content").innerText)', 'the page to see that lockdown has ended', 15000);
   check(/Lockdown: stop (new actions|everything)/.test(await text()), 'after lockdown the switch is offered again');
   check((await text()).includes('Lockdown was on, so AgentWarden refused it'), 'the latest line says lockdown refused it');
   await openOne(calmKey, 'the session lockdown refused');

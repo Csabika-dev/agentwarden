@@ -1,0 +1,68 @@
+# Temporary: the page test with an artificially slow browser, without and with the repairs.
+name: Try slow
+on:
+  push:
+    branches: [unix-tests]
+permissions:
+  contents: read
+concurrency:
+  group: try-slow-${{ github.sha }}
+jobs:
+  slow:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [before, after, normal]
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libssl-dev pkg-config
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked -p wardend -p warden-analyzer -p warden-platform
+      - run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+      - name: The test as it was, with nothing but the slow browser
+        if: matrix.what == 'before'
+        run: |
+          git show 6e78a5e:tests/ui-pages-check.mjs > "$RUNNER_TEMP/old.mjs"
+          node -e '
+            const fs = require("fs"), [now, old] = process.argv.slice(1).map(f => fs.readFileSync(f, "utf8"));
+            const slow = now.match(/if \(process\.argv\.includes\(.--slow.\)\) \{[\s\S]*?\n\}\n/)[0], at = "await send(\u0027Log.enable\u0027);\n";
+            if (old.split(at).length !== 2) throw new Error("the place is not there");
+            fs.writeFileSync(process.argv[1], old.replace(at, at + slow));' tests/ui-pages-check.mjs "$RUNNER_TEMP/old.mjs"
+          git diff --stat 6e78a5e -- tests/ui-pages-check.mjs
+      - name: The page test
+        run: |
+          date -u +%T
+          node tests/ui-pages-check.mjs target/debug --port 7911 --shots 0 ${{ matrix.what != 'normal' && '--slow' || '' }} > "$RUNNER_TEMP/pages.log" 2>&1 && echo GREEN || echo RED
+          date -u +%T
+          grep -c '^PASS' "$RUNNER_TEMP/pages.log" || true
+          grep '^FAIL' "$RUNNER_TEMP/pages.log" | cut -c1-400 || true
+          tail -5 "$RUNNER_TEMP/pages.log" | cut -c1-300
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pages-${{ matrix.what }}
+          path: ${{ runner.temp }}/pages.log
+          retention-days: 3
