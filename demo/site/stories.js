@@ -94,7 +94,7 @@ globalThis.Stories = [
     ],
   },
   {
-    id: 'stop', title: 'Stop everything', line: 'One button, and the AI can do nothing more.',
+    id: 'stop', title: 'Stop everything', line: 'One button, and the AI may only read.',
     async play(ai) {
       await ai.user('Write a test for every file in src.');
       ai.hint('Claude Code is busy. Stop it in the dashboard: press {button}.', 'stop');
@@ -118,7 +118,7 @@ globalThis.Stories = [
       await ai.until('unlocked');
       await write(ai, `test/${next}.test.js`, test(next));
       await bash(ai, 'npm test', { out: 'tests 6\npass 6\nfail 0\n', shown: '6 tests passed' });
-      return 'One press stopped it. It went on only after you said so.';
+      return 'You stopped it, and it went on only after you said so.';
     },
   },
 ];
