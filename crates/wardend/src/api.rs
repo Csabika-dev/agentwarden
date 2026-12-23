@@ -1,5 +1,7 @@
 //! HTTP API + dashboard (loopback only). See docs/API.md.
 use std::convert::Infallible;
+use std::future::Future;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -160,6 +162,10 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
                 return ApiErr(StatusCode::FORBIDDEN, "cross-site request refused".into()).into_response();
             }
         }
+        // The hook program asks here who is listening, before it shows its token to anybody.
+        if req.uri().path() == crate::guard::HELLO {
+            return next.run(req).await;
+        }
         let Some(cred) = credential(h, &app.tokens.user, &app.tokens.analyzer, &app.tokens.guard) else {
             return ApiErr(StatusCode::UNAUTHORIZED, "missing or invalid AgentWarden API token: open the dashboard from the link wardend prints at startup".into()).into_response();
         };
@@ -207,6 +213,20 @@ pub fn test_app_for(tag: &str) -> AppRef {
     let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
     let tokens = crate::state::ApiTokens { user: "1".repeat(64), analyzer: "2".repeat(64), guard: "9".repeat(64) };
     Arc::new(crate::state::App::new(dir.clone(), tokens, audit, iso, dir.clone(), None).unwrap())
+}
+
+/// Answers on this port until `end` is over. Then the port is free, while a connection that is
+/// still open may stay so for a while.
+pub async fn serve(listener: tokio::net::TcpListener, app: AppRef, end: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+    let daemon = app.clone();
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(async move {
+            end.await;
+            // Whoever listens there next must not get this daemon's proof through such a
+            // connection (`guard::HELLO`), so this comes last.
+            daemon.port_let_go.store(true, Ordering::SeqCst);
+        })
+        .await
 }
 
 pub fn router(app: AppRef) -> Router {
@@ -790,8 +810,7 @@ async fn put_cfg(State(app): State<AppRef>, Json(c): Json<AnalyzerConfig>) -> R<
     if !["alert_only", "suspend_on_high", "terminate_on_critical"].contains(&c.mode.as_str()) {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "mode must be alert_only, suspend_on_high or terminate_on_critical".into()));
     }
-    *app.analyzer_cfg.write().unwrap() = c.clone();
-    app.save_analyzer_cfg();
+    app.set_analyzer_cfg(c.clone()).map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, format!("the settings could not be saved: {e:#}")))?;
     app.record(Draft::new("policy", "analyzer.config", "user").details(json!(c)));
     Ok(Json(c))
 }

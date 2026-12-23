@@ -224,7 +224,8 @@ pub fn decide(app: &AppRef, id: &str, allow: bool, remember: bool) -> bool {
     true
 }
 
-/// Denies every open ask of a sandbox. Returns how many there were.
+/// Takes back every open ask of a sandbox: whoever waits gets a no that nobody gave
+/// (`by_user` is false). Returns how many there were.
 pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
     let gone: Vec<(String, Pending)> = {
         let mut g = store().lock().unwrap();
@@ -236,9 +237,7 @@ pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
         p.written.wait();
         app.record(Draft::new("approval", "approval.decided", "daemon").sandbox(sandbox_id).resource(p.spec.resource.clone()).result("denied").severity(Severity::Low)
             .details(json!({ "id": id, "kind": p.spec.kind, "allow": false, "reason": reason })));
-        if let Some(tx) = p.tx.take() {
-            let _ = tx.send((false, false));
-        }
+        drop(p.tx.take());
     }
     n
 }

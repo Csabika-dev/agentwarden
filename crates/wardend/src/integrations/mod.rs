@@ -25,7 +25,7 @@ mod hookfile;
 #[cfg(test)]
 mod hooktest;
 mod jsonedit;
-mod payload;
+pub(crate) mod payload;
 mod places;
 mod shell;
 
@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -45,6 +45,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
+use warden_core::ownfile::{self, Found};
 
 use crate::api::{Caller, Cred};
 use crate::guard::{hook_program, hook_program_now, Dialect, NotUsable};
@@ -52,9 +53,6 @@ use crate::state::{App, AppRef};
 use hookfile::{Layout, Ours};
 use jsonedit::J;
 use places::this_pc;
-
-#[allow(unused_imports)] // for Guard mode's hook program: turns what a tool wrote into the payload
-pub use payload::stdin_to_payload;
 
 /// The skill's folder name in every tool.
 const SKILL: &str = "agentwarden-safety";
@@ -102,7 +100,7 @@ impl Env {
 
 /// Whether the person chose the Strict profile (`<data>\guard.json`).
 fn strict_profile(data: &Path) -> bool {
-    std::fs::read_to_string(data.join("guard.json")).ok().and_then(|s| serde_json::from_str::<warden_core::guard::GuardConfig>(&s).ok()).is_some_and(|c| c.profile == "strict")
+    ownfile::settings(data).is_some_and(|c| c.profile == "strict")
 }
 
 /// Why a tool's protection does not work as it should.
@@ -172,6 +170,10 @@ pub(crate) trait Tool: Sync {
     /// More to say under "checks" (the version found, for example).
     fn notes(&self, _env: &Env) -> Vec<String> {
         vec![]
+    }
+    /// Why Protect would refuse this version, and what to do. Said before the click.
+    fn too_old(&self, _env: &Env) -> Option<String> {
+        None
     }
     /// What AgentWarden cannot see or stop in this tool on this system, in plain words.
     fn limits(&self) -> Vec<&'static str>;
@@ -263,14 +265,32 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
 
 /// A small list AgentWarden keeps in its data folder, one item per line.
 fn lines(file: &Path) -> Vec<String> {
-    std::fs::read_to_string(file).unwrap_or_default().lines().map(String::from).collect()
+    split(&ownfile::text(file).good().unwrap_or_default())
+}
+
+/// The same list, to save it again with a change. An error while another program has it open:
+/// what is in it would be lost. One that is damaged is kept under another name.
+fn lines_to_change(file: &Path) -> Result<Vec<String>> {
+    match ownfile::text_patiently(file, ownfile::WAIT) {
+        Found::Good(text) => Ok(split(&text)),
+        Found::Held => bail!("another program has {} open. Try again in a moment.", file.display()),
+        Found::Bad(_) => {
+            crate::follow::set_aside(file);
+            Ok(vec![])
+        }
+        Found::Nothing => Ok(vec![]),
+    }
+}
+
+fn split(text: &str) -> Vec<String> {
+    text.lines().map(String::from).collect()
 }
 
 fn save_lines(file: &Path, lines: &[String]) -> Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    Ok(std::fs::write(file, lines.join("\n"))?)
+    crate::state::write_atomic(file, lines.join("\n").as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +375,7 @@ fn remembered(data: &Path, id: &str) -> bool {
 }
 
 fn remember(data: &Path, id: &str, protected: bool) -> Result<()> {
-    let mut ids = lines(&protected_list(data));
+    let mut ids = lines_to_change(&protected_list(data))?;
     ids.retain(|l| l != id);
     ids.extend(protected.then(|| id.to_string()));
     save_lines(&protected_list(data), &ids)
@@ -498,8 +518,9 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         (true, true, true) => "off",
         (true, true, false) => "not_installed",
     };
+    let too_old = tool.too_old(env).filter(|_| status == "off");
     let next_step = match status {
-        "off" => Some(format!("Click Protect to add AgentWarden's check to {name}.")),
+        "off" => Some(too_old.clone().unwrap_or_else(|| format!("Click Protect to add AgentWarden's check to {name}."))),
         "needs_attention" => problems.iter().map(|p| p.next_step.clone()).find(|s| !s.is_empty()),
         _ => None,
     };
@@ -524,6 +545,7 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "checks": checks,
         "limits": tool.limits(),
         "next_step": next_step,
+        "too_old": too_old,
         "files": [file, skill_file],
         "skill": skill,
         "built_from_docs": tried.is_empty(),
@@ -643,7 +665,7 @@ fn created(data: &Path, path: &Path) -> Vec<String> {
 
 /// Brings that list up to date with one change that was written.
 fn note_created(data: &Path, change: &Change) -> Result<()> {
-    let mut all = lines(&created_list(data));
+    let mut all = lines_to_change(&created_list(data))?;
     all.retain(|line| !same_file(Path::new(line.split('\t').next().unwrap_or_default()), &change.path));
     if change.after.is_some() {
         let path = change.path.display().to_string();
@@ -670,7 +692,11 @@ fn plan_remove(tool: &dyn Tool, env: &Env, skill: bool) -> Result<Vec<Change>> {
     if let Some(before) = read(&file)? {
         let (whole, made) = own_lists(tool, env, &file, &before);
         let removed = tool.layout().remove(&before, &made).with_context(|| format!("AgentWarden could not safely change {} and left it as it is. Remove the entries that start {} by hand.", file.display(), crate::guard::PROGRAM))?;
-        changes.push(Change { after: (!(removed.empty && whole)).then_some(removed.text), path: file, before: Some(before), made: vec![] });
+        // Where the person has put the file elsewhere since, and left a link: with the link gone
+        // the entries would stay in the file, and come back with the next link to it.
+        let link = std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink());
+        let goes = removed.empty && whole && !link;
+        changes.push(Change { after: (!goes).then_some(removed.text), path: file, before: Some(before), made: vec![] });
     }
     // Several tools read the same skill folder: it stays while another protected tool uses it.
     let dir = tool.skill_dir(env);

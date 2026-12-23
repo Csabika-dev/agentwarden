@@ -9,15 +9,16 @@ local process can reach it too. Every `/api/*` request therefore has to be authe
 
 ## Authentication
 
-On every start, wardend generates two random 32-byte tokens (64 hex characters) and writes them,
+On every start, wardend generates three random 32-byte tokens (64 hex characters) and writes them,
 overwriting the previous ones:
 
 | File | Token | Used by |
 |---|---|---|
 | `<data>/secrets/api.token` | API (user) token | dashboard, scripts run by the user |
 | `<data>/secrets/analyzer.token` | analyzer token | `warden-analyzer` |
+| `<data>/secrets/guard.token` | hook token | `warden-guard`: `POST /guard/hook`, and nothing else |
 
-No sandbox can be granted access to the data folder, so a sandboxed agent cannot read either file.
+No sandbox can be granted access to the data folder, so a sandboxed agent cannot read these files.
 Tokens change on every daemon restart. Each file is replaced atomically (temporary file + rename),
 so a client that polls for it never reads a partial token.
 
@@ -27,16 +28,22 @@ starts the analyzer. A second wardend with the same `--data`, or one whose port 
 an error without touching the running daemon's token files. The holder of the lock writes its process
 id to `<data>/secrets/wardend.pid`; the file stays after a stop, so check that the process is wardend.
 
-Every request except `GET /` and `GET /auth` (so every `/api/*` request, GET, the SSE stream and
-the export included) must carry **one** of:
+Every request except `GET /`, `GET /auth` and `GET /guard/hello` (so every `/api/*` request, GET,
+the SSE stream and the export included) must carry **one** of:
 
 - the cookie `warden_session=<API token>` (the dashboard), or
 - the header `Authorization: Bearer <API token or analyzer token>`.
 
 Tokens are compared in constant time. A missing or wrong token gives `401 {"error": "..."}`.
 
+`GET /guard/hello` is the question that `warden-guard` asks before it shows its token to whoever
+listens on the port: the header `X-Warden-Hello` holds a random number (64 hex digits), and the answer
+is a hash of that number and the port that only somebody with the hook token can work out
+([guard.md](features/guard.md#how-it-works)). It says nothing else.
+
 Dashboard sign-in: wardend prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>` at startup
-(`--open`, which the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
+(on Linux and macOS only in a terminal, because a log or the system's journal keeps it; `--open`, which
+the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
 `warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. A program's
 arguments can be read by other users of a Linux or macOS computer, so there `--open` and `setup.sh`
 start the browser with `GET /auth?c=<code>` instead. `POST /api/dashboard/link` (API token only,

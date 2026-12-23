@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::chain::{self as rules, FileKind, FileScan, ItemKind, Level, Scope};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{Action, Assessment, Category, Rule};
+use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -197,9 +197,6 @@ const SKIP_DIRS: [&str; 12] = ["node_modules", "target", "dist", "build", "vendo
 /// Windows: folders directly in the home folder that hold far more than one project.
 #[cfg(windows)]
 const BROAD_NAMES: [&str; 9] = ["documents", "desktop", "downloads", "appdata", "pictures", "music", "videos", "onedrive", "source"];
-/// The categories a session that read a prompt injection is asked about:
-/// a project marked "not trusted" gets the same care from its first step.
-const CAREFUL: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 
 /// The folders a person's own AI tool settings live in.
 #[derive(Debug, Clone)]
@@ -353,7 +350,7 @@ struct Chain {
     turn: Mutex<()>,
     /// Why the last write to `<data>\chain\` failed, and whether the audit log has it yet.
     save_error: Mutex<Option<(String, bool)>>,
-    /// Files of this part that were damaged at start and begun again, until they are next written.
+    /// Files of this part that could not be read at start and were begun again, until they are next written.
     lost: Mutex<Vec<&'static str>>,
 }
 
@@ -371,15 +368,15 @@ fn chain(app: &AppRef) -> Arc<Chain> {
     }
     let dir = app.data.join("chain");
     let mut lost = vec![];
-    // `follow::load` moves a damaged file aside and starts again: there before, gone after.
+    // Nothing from a file that was there: it is damaged, or another program has it open.
     fn load<T: DeserializeOwned + Default>(app: &AppRef, dir: &Path, name: &'static str, lost: &mut Vec<&'static str>) -> T {
         let path = dir.join(name);
         let was_there = path.is_file();
-        let value = crate::follow::load(app, &path);
-        if was_there && !path.is_file() {
+        let value: Option<T> = crate::follow::load(app, &path);
+        if was_there && value.is_none() {
             lost.push(name);
         }
-        value
+        value.unwrap_or_default()
     }
     let c = Arc::new(Chain {
         results: Mutex::new(load(app, &dir, "last_scan.json", &mut lost)),
@@ -1297,17 +1294,27 @@ impl Adviser for ChainAdviser {
     /// In a project the person marked "not trusted", ask before the actions that are also
     /// asked about after a prompt injection. Never an opinion that loosens anything: the
     /// answer is "ask" or nothing. Memory only.
-    fn advise(&self, app: &AppRef, s: &SessionView, _a: &Action, fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         if s.origin != Origin::Guard || fixed.rule != Rule::Allow {
             return None;
         }
-        let category = fixed.findings.iter().map(|f| f.category).find(|c| CAREFUL.contains(c))?;
+        let careful: Vec<&Risk> = fixed.findings.iter().filter(|f| tainted_asks(f)).collect();
+        let category = careful.first()?.category;
         let marked = mark_of(app, s)?;
+        let covers = match &a.kind {
+            // A yes to one new package is none to the next one: it holds for this command in this
+            // folder. (As a hash, because the key is recorded.)
+            ActionKind::Shell { command } if careful.iter().any(|f| f.category == Category::Install) => {
+                let folder = a.cwd.as_ref().or(s.cwd.as_ref()).map(|p| p.to_string_lossy()).unwrap_or_default();
+                format!("install:{}", &rules::fingerprint(&[command, &folder])[..16])
+            }
+            _ => serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        };
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
             reason: format!("You marked this project ({}) as not trusted.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
-            key: format!("untrusted:{}", serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
+            key: format!("untrusted:{covers}"),
             evidence_seq: vec![marked.seq],
         })
     }
@@ -1432,13 +1439,13 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     }))
 }
 
-/// What to tell the person when one of this part's files was damaged and begun again.
+/// What to tell the person when one of this part's files could not be read and was begun again.
 fn lost_words(name: &str) -> &'static str {
     match name {
-        "projects.json" => "The list of projects you marked as not trusted was damaged and has been started again. Mark those projects again.",
-        "ignores.json" => "The list of findings you chose to ignore was damaged and has been started again, so those findings show again.",
-        "baseline.json" => "What AgentWarden remembered from earlier checks was damaged and has been started again, so the next check cannot tell what is new or changed.",
-        _ => "The results of the last check were damaged. Check again to see the present state.",
+        "projects.json" => "The list of projects you marked as not trusted could not be read and has been started again. Mark those projects again.",
+        "ignores.json" => "The list of findings you chose to ignore could not be read and has been started again, so those findings show again.",
+        "baseline.json" => "What AgentWarden remembered from earlier checks could not be read and has been started again, so the next check cannot tell what is new or changed.",
+        _ => "The results of the last check could not be read. Check again to see the present state.",
     }
 }
 

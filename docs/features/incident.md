@@ -93,6 +93,8 @@ Tests: `cargo test -p wardend --bin wardend incident::` covers:
 - a long run, where the most important steps and entries are kept
 - a flood of file events and program output, which must not push the alert, the block and the
   key out of the report
+- a flood of refused requests and connections, which must not push out the alert, the hidden
+  instructions and the key either
 - the demo's rogue agent: its try to read the SSH key is not listed as allowed
 - a session that read hidden instructions and did nothing risky afterwards
 
@@ -108,8 +110,9 @@ page (headers, no script, no outside requests, every section) and the errors (40
 - "Files that changed" in a sandbox covers the folders the checkpoint covered. For a Guard
   session it lists only what the tool announced.
 - Program output and look-ups are counted, not read into the report. Of the other events the
-  report keeps the newest 20,000 that matter most (alerts, injection warnings, blocks, starts and
-  stops, secrets) and the newest 20,000 of the rest. If the oldest were left out, the report says
-  so at the top. The technical record shows up to 400 events. The exported record of the sandbox
-  has everything.
+  report keeps the newest 20,000 of each of these: warnings about hidden instructions; secrets and
+  planted keys; alerts, starts and stops; what was blocked or is serious; the rest. So a program
+  that is refused thousands of times, or writes thousands of files, cannot push an alert or a key
+  out of the report. If the oldest of a kind were left out, the report says so at the top. The
+  technical record shows up to 400 events. The exported record of the sandbox has everything.
 - Key-rotation steps name where to go. The names of console pages can change.

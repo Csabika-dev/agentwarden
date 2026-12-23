@@ -53,8 +53,15 @@ most for your safety:
 
 - **AgentWarden does not start when you log in until you run `./setup.sh --autostart`.** On Windows the first setup turns that on.
   While it is not running, nothing your AI tools do is checked. After a crash it starts again by itself only with that switched on.
+  Started that way it does not find Node.js from Homebrew, nodejs.org or nvm, so the built-in agent and the security test do not
+  start; Guard mode does ([how to get them back](features/setup-unix.md#limits)).
 - Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
   place of the AI.
+- **A network disk that stopped answering can stop every check.** AgentWarden looks at a file before a tool changes it. On such a
+  disk (a storage box that went to sleep, a laptop that left the network) this can take minutes, and the other tools and the
+  dashboard then wait too: Claude Code asks you about deletes and risky steps, the other tools are refused these, and harmless
+  steps go on unchecked. Reconnect or unmount the disk, and start AgentWarden again if it does not come back
+  (`./setup.sh --stop`, then `./setup.sh --open`). On Windows, network drives are left alone.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
   running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
 - On Linux the AI key is stored in a file only you can read, not encrypted.
@@ -68,6 +75,9 @@ most for your safety:
 - Entries after the newest fingerprint are not covered, and a program running as you can fill the system's log until the older
   fingerprints are dropped.
 - Keys and passwords in an unusual form stay in the record as they were typed.
+- The record is never shortened, and most entries have no limit: every line that a program in a sandbox prints, every file it changes,
+  every connection it tries and every tool call it reports is one. A program that does this without a pause makes the record grow by
+  several megabytes a second. Only requests to the AI that cost nothing are summed up ([gateway.md](features/gateway.md)).
 
 ## The AI parts
 

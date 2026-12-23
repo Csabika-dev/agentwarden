@@ -485,13 +485,13 @@ async fn respond(sh: &Shared, sb: &str, verb: Option<&str>, title: &str, taken: 
                 taken.notes.push("sandbox paused".into());
             } else {
                 taken.terminated = true;
-                taken.notes.push("sandbox terminated".into());
+                taken.notes.push("sandbox stopped".into());
             }
         }
         Err(e) => {
             log!("{verb} of sandbox {sb} failed: {e:#}");
             sh.set_error(&format!("{verb} failed: {e}"));
-            taken.notes.push(format!("{verb} failed: {}", clip(&e.to_string(), 150)));
+            taken.notes.push(format!("{} failed: {}", if verb == "pause" { "pausing the sandbox" } else { "stopping the sandbox" }, clip(&e.to_string(), 150)));
         }
     }
 }
