@@ -9,7 +9,15 @@ part reads those fingerprints back and compares.
 ## What it does
 
 - **At every start**, in the background: the start does not wait for it. Until there is a result, the page
-  says "Checking the record…".
+  says "Checking the record…", and nothing calls the record unchanged. A record of more than 10,000 entries is
+  opened by its end: the newest 10,000 must fit each other, and the last one the small file next to the
+  record. If they do not, everything is read before AgentWarden writes anything new.
+- **It holds nothing up**: actions of your AI tools are checked and answered while the record is read, however
+  long it is.
+- **While the page is open**, the record's own chain is looked at again about once a minute. Up to where it was
+  found to fit, that reads only what was added. The whole record is read again after five minutes, or later
+  when it is so long that this would keep the PC busy (a reading of 2 seconds is repeated after 10 minutes).
+  Asking for a check, an export and an incident report always read all of it.
 - **On one click**: **Settings > The record checks itself > Check now**. This also works during lockdown.
 - **It says one sentence**, for example:
   - "The record is unchanged since 3 December."
@@ -21,8 +29,9 @@ part reads those fingerprints back and compares.
     called intact when nothing could be compared.
 - **Something does not match**: a critical entry in the record, and the light turns red. "Mark as seen"
   ends the red light until the next start. **I know about this** ends the alarm for this finding; the page
-  goes on saying what is wrong, every start writes a medium entry about it, and another change raises a new
-  alarm. AgentWarden's own entries after the change are not another change.
+  goes on saying what is wrong, every start writes a medium entry about it (a critical one when the chain
+  itself is broken), and another change raises a new alarm. AgentWarden's own entries after the change are not
+  another change.
 - **It cannot tell**: a medium entry and a yellow light, and the page says "Have a look" with both
   explanations. Three cases:
   - An earlier record is gone and everything in the folder seems to be new. That is what removing AgentWarden
@@ -99,6 +108,9 @@ not be read to its end, the page says that too.
   It can also stop AgentWarden, or replace AgentWarden's programs. Nothing here prevents any of this. It cannot
   remove single fingerprints on Windows without administrator rights; on Linux and macOS that depends on who
   owns the journal's files.
+- Somebody who changes an older entry **while AgentWarden is running** is noticed at the next reading of the
+  whole record, not at once: the page can say "unchanged" for some minutes more. The answer names the time of
+  the last full check.
 - "I know about this" needs the system's log. Where it cannot be read back, the answer holds until the next
   start, and the same once its fingerprint has been dropped from the log.
 - Fingerprints written by versions before this one do not name the record they belong to. They can confirm
@@ -119,6 +131,8 @@ not be read to its end, the page says that too.
 
 ## What is recorded
 
+- `daemon.start` at every start. `audit_chain_ok` in it is `null` when the record is long: it has not been read
+  to its beginning then, and the result follows in the next entry.
 - `auditcheck.checked` once per start, with the sentence and the numbers.
 - `auditcheck.mismatch` (critical), once per finding and start.
 - `auditcheck.unclear` (medium), once per finding and start, until you say that you know about it.
@@ -127,12 +141,21 @@ not be read to its end, the page says that too.
 
 ## For developers
 
+- The record itself: `warden_core::audit::AuditLog`. `check_full()` reads all of it, `check()` what was added
+  since the last check (or all of it when that is due, or when anything is not as it was), `standing()` answers
+  from memory. What they compare with is copied under the log's lock; the file is read without it.
 - Comparison: `warden_core::auditcheck` (pure): `check(&Input) -> Verdict`, `anchor_text` / `parse_anchor`,
-  `log_id`, `try_change`, `check_file`. The chain itself is read by `warden_core::audit::scan`.
+  `log_id`, `try_change`, `check_file`. The chain itself is read by `warden_core::audit::scan`; `Reading` looks
+  on, so the daemon reads the file once for both.
 - Reading the system's log: `warden_platform::oslog::read`. It writes nothing.
 - Daemon: `wardend/src/auditcheck.rs`. It keeps no file: whoever can change the record could change that too.
-  The fingerprints are read before the record's length, so none can be newer than what is compared.
+  The fingerprints are read before the record, so none can be newer than what is compared.
 - API: `GET /api/auditcheck`, `GET /api/auditcheck/try`; for the signed-in person only:
   `POST /api/auditcheck/check`, `POST /api/auditcheck/known {key}`.
+- API of the chain: `GET /api/audit/verify` reads the whole record; `?quick=1` is for a page that asks again and
+  again. The answer says which it was (`full`), when the whole record was last read (`checked`) and how much it
+  covers (`bytes`). `GET /api/status` has the same without reading: `audit: {seq, head_hash, bytes, state, checked}`,
+  `state` being `checking`, `intact` or `changed`.
+- `node tests/record-load.mjs <folder with wardend.exe>` tries all this with 200,000 entries.
 - Tests use a list in memory in place of the system's log. Unit tests never read the real one through this
   part, and write nothing into it.
