@@ -100,6 +100,10 @@ mod unix {
     type Stamp = (u64, u64, u64, i64, i64);
     static LAST: Mutex<Option<Tried>> = Mutex::new(None);
 
+    /// There is one last try for the whole service: tests that try a program take turns.
+    #[cfg(test)]
+    pub static TAKE_TURNS: Mutex<()> = Mutex::new(());
+
     fn stamp(program: &Path) -> Option<Stamp> {
         std::fs::metadata(program).ok().map(|m| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
     }
@@ -212,6 +216,15 @@ mod unix {
 
         #[test]
         fn a_refusal_counts_until_the_file_changes_or_the_person_asks_again() {
+            let _turn = TAKE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+            // A busy computer takes longer than the moment `try_it` waits.
+            let try_it = |program: &Path, again: bool| {
+                super::try_it(program, again);
+                let begun = Instant::now();
+                while LAST.lock().unwrap().as_ref().is_some_and(|l| l.running) && begun.elapsed() < Duration::from_secs(25) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
             let dir = crate::approvals::testutil::temp_dir("trial-again");
             let told = dir.join("started");
             let text = |code: u8| format!("#!/bin/sh\necho x >> '{}'\nexit {code}\n", told.display());
