@@ -280,9 +280,15 @@ try {
   const going = run();
   // (As soon as it is under way: where programs start fast, all of it takes less than half a second.)
   for (let i = 0; i < 2000 && !((await state()).running || {}).done; i++) await sleep(3);
-  fs.writeFileSync(link, JSON.stringify({ ...JSON.parse(linked), data: path.join(scratch, 'other-data'), port: deaf.address().port }));
+  // The daemon may put it right while the check is still going on: wrong again at once, until the end.
+  // Never half written, or the hook program looks in the usual places instead.
+  const wrong = JSON.stringify({ ...JSON.parse(linked), data: path.join(scratch, 'other-data'), port: deaf.address().port });
+  const lead = text => { try { fs.writeFileSync(`${link}.test`, text, { mode: 0o600 }); fs.renameSync(`${link}.test`, link); return true; } catch { return false; /* being read */ } };
+  let over = false;
+  going.then(() => { over = true; }, () => { over = true; });
+  while (!over) { lead(wrong); await sleep(50); }
   r = await going;
-  fs.writeFileSync(link, linked);
+  for (let i = 0; i < 100 && !lead(linked); i++) await sleep(50);
   deaf.close();
   check(r.tone === 'danger' && r.headline === 'AgentWarden did not answer, so your AI tools\' actions may not be checked.' && r.checks.some(x => x.verdict === 'not_tried'), `the hook program cannot reach the daemon: "${r.headline}" ${r.detail}`, notOk(r));
   fs.renameSync(GUARD, GUARD + '.gone');
