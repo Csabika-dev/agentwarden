@@ -19,6 +19,7 @@ use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category,
 use warden_core::hz_light::Missed;
 use warden_core::review::Opinion;
 
+use super::claude::{limit_in, Claude};
 use super::dialect::{Dialect, HookEvent, HookReply, Outcome};
 use super::lab;
 use super::store::{clip, of, Counted, Guard, Waiting, MAX_WAITING};
@@ -250,7 +251,8 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
         }
         HookEvent::Before(mut action) => {
             action.app = tool;
-            before(app, g, d, event, payload, action).await
+            let limit = body.get("limit").and_then(Value::as_u64);
+            before(app, g, d, event, payload, action, limit).await
         }
         HookEvent::After { mut action, output, failed } => {
             action.app = tool;
@@ -657,7 +659,22 @@ enum Plan {
     AskNobody,
 }
 
-async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action) -> Value {
+/// How long the answer to a call may take (seconds): ten less than the AI tool waits, because
+/// after its limit most tools just go on. Claude Code's limit stands in its settings and in the
+/// words the hook was started with (`named`). Those can be older than the settings: a session may
+/// go on with the hooks it read when it began. So the shorter one counts, and one that is missing
+/// (an entry of AgentWarden 0.2.1 or older names none) counts as the old limit.
+fn time_to_answer(app: &AppRef, tool: &str, event: &str, named: Option<u64>) -> u64 {
+    let most = crate::integrations::hold_seconds(tool);
+    if tool != Claude.id() {
+        return most;
+    }
+    let written = crate::integrations::settings(&super::home_of(app).join(".claude").join("settings.json")).and_then(|s| limit_in(&s, event));
+    let limit = |l: Option<u64>| l.unwrap_or(super::OLD_TIMEOUT_SECS);
+    most.min(limit(written).min(limit(named)).saturating_sub(10))
+}
+
+async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, event: String, payload: Value, action: Action, limit: Option<u64>) -> Value {
     let arrived = Instant::now();
     let cfg = g.config();
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
@@ -705,7 +722,7 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     };
     // The answer must reach the tool before its own time limit, after which most tools go on.
     // That holds for copies as much as for a question.
-    let hold = d.ask_seconds().min(crate::integrations::hold_seconds(&action.app)).clamp(10, 600);
+    let hold = time_to_answer(app, &action.app, &event, limit);
     let c = Check { key, view, call: call_of(&payload, &action), seen, fixed, mine, advice: combined.advice, shown: vec![], why, memory_note, action, deadline: arrived + Duration::from_secs(hold), found };
     // Nothing a security test names is ever changed, so there is nothing to copy first.
     let copies = cfg.backups && !g.is_test() && !matches!(plan, Plan::Block(_)) && matches!(c.action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. });
@@ -916,7 +933,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 detail,
                 kind_label: format!("{}, Guard mode", core::tool_name(&c.action.app)),
                 can_remember: false,
-                timeout: c.deadline.saturating_duration_since(Instant::now()),
+                timeout: c.deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(d.ask_seconds())),
                 resource: target,
             }, c.shown.clone(), Some(holds(&c)))
             .await;

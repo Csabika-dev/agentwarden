@@ -347,6 +347,67 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     assert_eq!(super::hook::handle(&app, json!({ "hold": "nonsense" })).await["exit"], 2);
 }
 
+/// Claude Code goes on without an answer once its own time limit is over: AgentWarden answers
+/// ten seconds before that, whatever the installed entry says.
+#[tokio::test]
+async fn a_question_waits_as_long_as_the_installed_hook_allows() {
+    let (app, proj) = setup("g-wait");
+    let secret = fake_key(&app);
+    let settings = super::home_of(&app).join(".claude").join("settings.json");
+    let mut n = 0;
+    let mut ask = |timeout: Value, named: Option<u64>| {
+        let own = json!({ "type": "command", "command": "C:\\AW\\warden-guard.exe", "args": ["hook", "claude-code", "PreToolUse"], "timeout": timeout });
+        write_to(&settings, &json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [own] }] } }).to_string());
+        n += 1;
+        let mut msg = message(&format!("s{n}"), &proj, "Read", json!({ "file_path": secret }));
+        msg["permission_mode"] = json!("bypassPermissions");
+        let app = app.clone();
+        async move { super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": named })).await["hold"].clone() }
+    };
+    let (new, old) = (Some(super::HOOK_TIMEOUT_SECS), None);
+    for (timeout, named, seconds) in [
+        (json!(150), new, 140),
+        (json!(30), old, 20),
+        // A session that goes on with the entry it read before "Update the check".
+        (json!(150), old, 20),
+        // Settings that were put back, or changed by the person: the shorter one counts.
+        (json!(30), new, 20),
+        (json!(60), new, 50),
+        (json!(12), old, 2),
+        (json!(150), Some(60), 50),
+        // More time than AgentWarden ever asks for.
+        (json!(3600), Some(3600), 140),
+        // Nothing that makes sense, or nothing at all.
+        (json!("150"), new, 20),
+        (json!(-1), new, 20),
+        (json!(null), new, 20),
+        (json!(5), new, 0),
+    ] {
+        assert_eq!(ask(timeout.clone(), named).await["seconds"], seconds, "{timeout} {named:?}");
+    }
+    let _ = std::fs::remove_file(&settings);
+    let mut msg = message("none", &proj, "Read", json!({ "file_path": secret }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    assert_eq!(super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": 150 })).await["hold"]["seconds"], 20, "no entry in the settings");
+
+    // The question itself stands for two minutes at most: a late yes leaves time to copy files.
+    let hold = ask(json!(150), new).await;
+    let (a2, id) = (app.clone(), hold["id"].clone());
+    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let shown = card(&key_of(&app, "s13")).await;
+    let left = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap()["expires_in_s"].as_u64().unwrap();
+    assert!((110..=120).contains(&left), "{left}");
+    waiting.abort();
+
+    // With hardly any time, nobody can answer: a "no", well before the tool gives up.
+    let started = std::time::Instant::now();
+    let hold = ask(json!(12), new).await;
+    assert_eq!(hold["seconds"], 2);
+    let r = printed(&super::hook::handle(&app, json!({ "hold": hold["id"] })).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+}
+
 #[tokio::test]
 async fn a_pause_records_everything_and_ends_by_itself() {
     let (app, proj) = setup("g-pause");

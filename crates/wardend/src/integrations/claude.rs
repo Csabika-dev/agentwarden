@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::hookfile::{group, Layout};
 use super::jsonedit::{arr, J};
 use super::{settings, Env, Problem, Tool};
+use crate::guard::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 
 pub struct ClaudeCode;
 
@@ -60,6 +61,53 @@ fn shown(v: Version) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
+/// The entries for the installed version. `limit`: how long Claude Code waits before an action,
+/// and whether the entry says so to the check program too. (AgentWarden up to 0.2.1 did not.)
+fn entries_with(env: &Env, program: &Path, limit: u64, named: bool) -> Result<Vec<(&'static str, J)>> {
+    let oldest = version(env);
+    if let Some((v, folder)) = &oldest {
+        // Often a forgotten second copy, so the message says where it is.
+        ensure!(
+            *v >= EXEC_FORM,
+            "Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}. Update it, or remove it if you no longer use it, then click Protect again.",
+            shown(*v),
+            folder.display()
+        );
+    }
+    let version = oldest.map(|(v, _)| v);
+    // Claude Code goes on without the check when the check itself fails. Only the Strict
+    // profile asks it to refuse instead: with that, a removed AgentWarden stops Claude Code.
+    let block = env.strict && version.is_some_and(|v| v >= ON_FAILURE);
+    let hook = |event: &'static str, matcher: Option<&str>, seconds: u64, decides: bool| {
+        // A session can go on with the hooks it read when it began. So the time the check has is
+        // said to the program itself, and not only looked up in the settings.
+        let args = if decides && named { arr(["hook".into(), ID.into(), event.into(), "--limit".into(), seconds.to_string().into()]) } else { arr(["hook".into(), ID.into(), event.into()]) };
+        let mut pairs = vec![
+            ("type".to_string(), J::from("command")),
+            ("command".to_string(), J::from(program.display().to_string())),
+            ("args".to_string(), args),
+            ("timeout".to_string(), J::from(seconds)),
+        ];
+        if decides && block {
+            pairs.push(("onFailure".to_string(), J::from("block")));
+        }
+        (event, group(matcher, J::Obj(pairs)))
+    };
+    // "*" and not a list of tool names: a list would miss tools added later.
+    let mut entries = vec![
+        hook("PreToolUse", Some("*"), limit, true),
+        hook("PostToolUse", Some("*"), 30, false),
+        hook("PostToolUseFailure", Some("*"), 30, false),
+        hook("UserPromptSubmit", None, 10, false),
+        hook("SessionStart", None, 10, false),
+        hook("SessionEnd", None, 5, false),
+    ];
+    if version.is_some_and(|v| v >= SKILL_COMMANDS) {
+        entries.push(hook("PreSkillShellCommand", Some("Bash|PowerShell"), limit, true));
+    }
+    Ok(entries)
+}
+
 impl Tool for ClaudeCode {
     fn id(&self) -> &'static str {
         ID
@@ -99,45 +147,13 @@ impl Tool for ClaudeCode {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let oldest = version(env);
-        if let Some((v, folder)) = &oldest {
-            // Often a forgotten second copy, so the message says where it is.
-            ensure!(
-                *v >= EXEC_FORM,
-                "Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}. Update it, or remove it if you no longer use it, then click Protect again.",
-                shown(*v),
-                folder.display()
-            );
-        }
-        let version = oldest.map(|(v, _)| v);
-        // Claude Code goes on without the check when the check itself fails. Only the Strict
-        // profile asks it to refuse instead: with that, a removed AgentWarden stops Claude Code.
-        let block = env.strict && version.is_some_and(|v| v >= ON_FAILURE);
-        let hook = |event: &'static str, matcher: Option<&str>, seconds: u64, block: bool| {
-            let mut pairs = vec![
-                ("type".to_string(), J::from("command")),
-                ("command".to_string(), J::from(program.display().to_string())),
-                ("args".to_string(), arr(["hook".into(), ID.into(), event.into()])),
-                ("timeout".to_string(), J::from(seconds)),
-            ];
-            if block {
-                pairs.push(("onFailure".to_string(), J::from("block")));
-            }
-            (event, group(matcher, J::Obj(pairs)))
-        };
-        // "*" and not a list of tool names: a list would miss tools added later.
-        let mut entries = vec![
-            hook("PreToolUse", Some("*"), 30, block),
-            hook("PostToolUse", Some("*"), 30, false),
-            hook("PostToolUseFailure", Some("*"), 30, false),
-            hook("UserPromptSubmit", None, 10, false),
-            hook("SessionStart", None, 10, false),
-            hook("SessionEnd", None, 5, false),
-        ];
-        if version.is_some_and(|v| v >= SKILL_COMMANDS) {
-            entries.push(hook("PreSkillShellCommand", Some("Bash|PowerShell"), 30, block));
-        }
-        Ok(entries)
+        entries_with(env, program, HOOK_TIMEOUT_SECS, true)
+    }
+
+    /// Up to 0.2.1 the check had 30 seconds, and the entry did not say so.
+    fn earlier(&self, env: &Env, program: &Path) -> Option<(Vec<(&'static str, J)>, &'static str)> {
+        let entries = entries_with(env, program, OLD_TIMEOUT_SECS, false).ok()?;
+        Some((entries, "Where Claude Code cannot ask you itself, AgentWarden's question waits 20 seconds for your answer. Update the check, and it waits 2 minutes."))
     }
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
@@ -178,9 +194,10 @@ impl Tool for ClaudeCode {
         env.home.join(".claude").join("skills").join(super::SKILL)
     }
 
-    /// Claude Code asks the person in its own window; its check has 30 seconds.
+    /// With the entries written now. Guard mode looks at the ones that are there (an older
+    /// entry, or one the person changed, leaves less time).
     fn hold_seconds(&self) -> u64 {
-        20
+        HOOK_TIMEOUT_SECS - 10
     }
 }
 
@@ -208,18 +225,19 @@ mod tests {
         with_version(&s, "2.1.261");
         with_version(&s, "2.1.337");
         let hook = |event: &str, seconds: u64| json!({ "type": "command", "command": r"C:\Program Files\AgentWarden\warden-guard.exe", "args": ["hook", "claude-code", event], "timeout": seconds });
+        let decides = |event: &str| json!({ "type": "command", "command": r"C:\Program Files\AgentWarden\warden-guard.exe", "args": ["hook", "claude-code", event, "--limit", "150"], "timeout": 150 });
         let all = |event: &str, seconds: u64| json!([{ "matcher": "*", "hooks": [hook(event, seconds)] }]);
         let plain = |event: &str, seconds: u64| json!([{ "hooks": [hook(event, seconds)] }]);
         assert_eq!(
             written(&s),
             json!({ "hooks": {
-                "PreToolUse": all("PreToolUse", 30),
+                "PreToolUse": [{ "matcher": "*", "hooks": [decides("PreToolUse")] }],
                 "PostToolUse": all("PostToolUse", 30),
                 "PostToolUseFailure": all("PostToolUseFailure", 30),
                 "UserPromptSubmit": plain("UserPromptSubmit", 10),
                 "SessionStart": plain("SessionStart", 10),
                 "SessionEnd": plain("SessionEnd", 5),
-                "PreSkillShellCommand": [{ "matcher": "Bash|PowerShell", "hooks": [hook("PreSkillShellCommand", 30)] }],
+                "PreSkillShellCommand": [{ "matcher": "Bash|PowerShell", "hooks": [decides("PreSkillShellCommand")] }],
             } })
         );
 
@@ -231,6 +249,76 @@ mod tests {
         }
         // The matcher is text, never a list (a list stops all the file's hooks).
         assert!(doc["hooks"].as_object().unwrap().values().all(|groups| groups[0].get("matcher").is_none_or(Value::is_string)));
+    }
+
+    /// What AgentWarden 0.2.1 wrote, word for word.
+    fn old_settings(program: &Path) -> String {
+        let p = json!(program.display().to_string());
+        let hook = |event: &str, matcher: &str, seconds: u64| format!(r#"    "{event}": [ {{ {matcher}"hooks": [ {{ "type": "command", "command": {p}, "args": ["hook", "claude-code", "{event}"], "timeout": {seconds} }} ] }} ]"#);
+        let all = r#""matcher": "*", "#;
+        let entries = [
+            hook("PreToolUse", all, 30),
+            hook("PostToolUse", all, 30),
+            hook("PostToolUseFailure", all, 30),
+            hook("UserPromptSubmit", "", 10),
+            hook("SessionStart", "", 10),
+            hook("SessionEnd", "", 5),
+            hook("PreSkillShellCommand", r#""matcher": "Bash|PowerShell", "#, 30),
+        ];
+        format!("{{\n  // mine\n  \"model\": \"opus\",\n  \"hooks\": {{\n{}\n  }}\n}}\n", entries.join(",\n"))
+    }
+
+    #[test]
+    fn an_entry_of_an_older_agentwarden_still_counts_and_can_be_updated() {
+        use crate::integrations::{entry, protect, unprotect};
+        let mut s = scratch("claude-old");
+        with_version(&s, "2.1.340");
+        let (app, program) = (s.app(), s.program());
+        let file = ClaudeCode.hook_file(&s.env);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = old_settings(&program);
+        std::fs::write(&file, &old).unwrap();
+        let look = |env: &Env| entry(&ClaudeCode, env, Some(&program));
+
+        // Protected as before, nothing to repair or to record, and the offer.
+        let (e, broken) = look(&s.env);
+        assert_eq!((e["status"].as_str(), e["level"].as_str(), e["next_step"].is_null(), broken.is_none()), (Some("protected"), Some("full"), true, true), "{e}");
+        assert_eq!(e["update"], "Where Claude Code cannot ask you itself, AgentWarden's question waits 20 seconds for your answer. Update the check, and it waits 2 minutes.");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "nothing is changed before the person says so");
+        // A change of profile is said as with new entries.
+        s.env.strict = true;
+        let (e, broken) = look(&s.env);
+        assert!(e["status"] == "needs_attention" && e["update"].is_null() && broken.is_none() && e["checks"].to_string().contains("before you chose the Strict profile"), "{e}");
+        s.env.strict = false;
+
+        // Older entries that were changed, or are not all there, are no older form.
+        for (from, to) in [("\"timeout\": 30", "\"timeout\": 5"), ("\"SessionEnd\": [ {", "\"Stop\": [ {"), ("\"matcher\": \"*\", ", "")] {
+            std::fs::write(&file, old.replacen(from, to, 1)).unwrap();
+            let (e, broken) = look(&s.env);
+            assert!(old.contains(from) && e["status"] == "needs_attention" && e["update"].is_null() && broken.is_some(), "{from}: {e}");
+        }
+
+        // Removing the protection takes the older entries out as well, all of them.
+        std::fs::write(&file, &old).unwrap();
+        unprotect(&app, &s.env, Some(&program), ID, false, "user").ok().unwrap();
+        let left = std::fs::read_to_string(&file).unwrap();
+        assert!(!left.contains("warden-guard") && left.contains("// mine") && left.contains("\"model\": \"opus\""), "{left}");
+        assert_eq!(look(&s.env).0["status"], "off");
+
+        // "Update the check": the new entries and nothing of the old ones, the rest as it was.
+        std::fs::write(&file, &old).unwrap();
+        let e = protect(&app, &s.env, &program, ID, false, "user").ok().unwrap();
+        assert!(e["status"] == "protected" && e["update"].is_null(), "{e}");
+        let new = std::fs::read_to_string(&file).unwrap();
+        let doc = jsonedit::value(&new).unwrap();
+        for (event, seconds) in [("PreToolUse", 150), ("PreSkillShellCommand", 150), ("PostToolUse", 30), ("SessionEnd", 5)] {
+            assert_eq!(doc["hooks"][event].as_array().unwrap().len(), 1, "{event}");
+            let hook = &doc["hooks"][event][0]["hooks"][0];
+            assert_eq!((hook["timeout"].as_u64(), hook["args"].get(4)), (Some(seconds), (seconds == 150).then_some(&json!("150"))), "{event}");
+        }
+        assert!(new.contains("// mine") && doc["model"] == "opus");
+        unprotect(&app, &s.env, Some(&program), ID, false, "user").ok().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), left, "both forms are taken out completely");
     }
 
     #[test]
