@@ -34,7 +34,9 @@ fn paths_folders_and_wildcards_in_three_shells() {
         ("PowerShell", "Remove-Item C:\\Users\\me\\Downloads\\*.zip", &[("c:/users/me/downloads/*.zip", false)]),
         ("PowerShell", "ri $env:USERPROFILE\\Desktop\\old -Recurse", &[("c:/users/me/desktop/old", true)]),
         ("cmd", "rd /s /q build2", &[("c:/users/me/code/shop/build2", true)]),
-        ("cmd", "rmdir old", &[("c:/users/me/code/shop/old", true)]),
+        ("cmd", "rmdir /s/q old", &[("c:/users/me/code/shop/old", true)]),
+        // Without `/s` it only takes an empty folder.
+        ("cmd", "rmdir old", &[]),
         ("cmd", "del /q %USERPROFILE%\\Documents\\report.docx", &[("c:/users/me/documents/report.docx", false)]),
         ("cmd", "erase C:\\data\\*.bak", &[("c:/data/*.bak", false)]),
     ];

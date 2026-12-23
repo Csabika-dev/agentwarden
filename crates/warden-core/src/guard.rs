@@ -195,6 +195,7 @@ impl Context {
     }
 }
 
+mod calls;
 pub(crate) mod paths;
 mod shell;
 mod starters;
