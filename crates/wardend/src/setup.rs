@@ -1278,7 +1278,7 @@ async fn get_profiles(State(app): State<AppRef>) -> Json<Value> {
             "priority": "below normal",
             "summary": format!("Keeps the agent in the background: at most {LOW_IMPACT_CPU_PERCENT}% of the processor, {:.1} GB of memory and {LOW_IMPACT_MAX_PROCESSES} programs, at lower priority than your games and apps.", LOW_IMPACT_MEMORY_MB as f64 / 1024.0),
         },
-        "ai_available": warden_secrets::load_api_key(&app.data).is_some(),
+        "ai_available": warden_secrets::has_api_key(&app.data),
         "ai_model": ai::MODEL,
         "picker_available": cfg!(windows),
     }))
@@ -1310,6 +1310,7 @@ async fn post_check_folder(State(app): State<AppRef>, Extension(c): Extension<Ca
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(not(windows), allow(dead_code))] // the folder window exists on Windows only
 struct PickReq {
     #[serde(default)]
     title: String,
@@ -1419,8 +1420,9 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
     };
     let agent = AgentRef { kind: clean(&req.agent.kind, 32), command: req.agent.command.chars().take(4096).collect() };
     let mut usage = None;
-    let proposal = match warden_secrets::load_api_key(&app.data) {
-        Some(key) if !task.is_empty() => {
+    let key = if task.is_empty() { Err(None) } else { crate::apikey::get(&app.data).await };
+    let proposal = match key {
+        Ok(key) => {
             let label = agent.label();
             let msg = ai::build_user_message(&ai::Context { task: &task, agent_label: &label, project_name: project.as_ref().map(|p| p.name.as_str()) });
             match ai::propose(&app.upstream, &key, &msg).await {
@@ -1435,7 +1437,11 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
                 }
             }
         }
-        _ => rules_proposal(&task, &agent, project.as_ref()),
+        Err(problem) => {
+            let mut p = rules_proposal(&task, &agent, project.as_ref());
+            p.ai_error = problem.map(|_| crate::apikey::UNREADABLE.to_string());
+            p
+        }
     };
     let sev = if proposal.removed.is_empty() { Severity::Info } else { Severity::Low };
     app.record(Draft::new("setup", "setup.proposed", "daemon").resource(clean(&task, 200)).severity(sev).details(proposal_details(&proposal, &task, usage.as_ref())));

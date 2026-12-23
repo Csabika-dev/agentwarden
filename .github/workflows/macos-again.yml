@@ -6,7 +6,7 @@ name: Try the Mac again
 # test. A run that was cancelled (a newer push to the same pull request) is left alone too.
 on:
   workflow_run:
-    workflows: ["CI on macOS"]
+    workflows: ["CI on macOS", "End to end on macOS"]
     types: [completed]
 
 permissions:

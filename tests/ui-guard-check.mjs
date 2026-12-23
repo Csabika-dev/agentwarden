@@ -9,7 +9,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EDGE, NO_BROWSER, maskScript, leakProbe } from '../demo/cdp.mjs';
+import { EDGE, NO_BROWSER, NO_KEYCHAIN, maskScript, leakProbe } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
@@ -40,11 +40,11 @@ if (await fetch(`http://127.0.0.1:${DEBUG}/json/version`).then(() => true, () =>
   console.error(`another browser is already on debug port ${DEBUG}: wait for that run, or give a different --port`);
   process.exit(2);
 }
-const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', ...NO_KEYCHAIN, 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let wsUrl;
 for (let i = 0; i < 60 && !wsUrl; i++) {
   await sleep(300);
-  try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
+  try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`, { signal: AbortSignal.timeout(2000) })).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
 }
 if (!wsUrl) throw new Error('the browser did not start');
 const ws = new WebSocket(wsUrl);
@@ -96,11 +96,14 @@ async function shot(name) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 600 });
 }
 const noOverflow = async what => check(await js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".gd *")].every(e => e.getBoundingClientRect().right <= innerWidth + 1 || e.closest(".table-wrap, pre, .gd-versions, [hidden]"))'), `${what}: nothing wider than the screen`);
+// The page uses the system's own letters. Those of a Linux without a desktop are about a tenth wider
+// than Windows' ones, so the room and the length that are measured below are a little different there.
+const WIDER = process.platform === 'win32' ? 1 : 1.08;
 // Buttons never leave the text next to them a narrow column, and those of the AI tools stand in one line
 // (on a phone below what is said about the tool), however long a name is.
 const neat = async what => check(await js(`(() => {
   const box = e => e.getBoundingClientRect(), seen = s => [...document.querySelectorAll(s)].filter(e => e.offsetParent), list = seen('.awi-list')[0], phone = innerWidth < 600;
-  return seen('.gd-top > [role=status], .gd-rows > li > div:first-child, .gd-note > p').every(e => box(e).width >= 250)
+  return seen('.gd-top > [role=status], .gd-rows > li > div:first-child, .gd-note > p').every(e => box(e).width >= ${250 / WIDER})
     && seen('.awi-head').every(r => { const t = box(r.querySelector('.awi-title')), b = box(r.querySelector('.row')); return phone ? b.top >= t.bottom && b.left - box(list).left < 2 : b.top < t.bottom && box(list).right - b.right < 2; });
 })()`), `${what}: text has room beside its buttons, and the buttons stand in line`);
 
@@ -480,8 +483,9 @@ check((await main()).split('End lockdown').length === 2, 'and there it has the w
 for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['mac', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
 
 // The page stays short: a quiet day in one look, with three sessions in one and a bit.
-for (const [sc, px, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
+for (const [sc, room, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
   await open(sc);
+  const px = Math.round(room * WIDER);
   const end = Math.round(await js('document.querySelector(".gd-note").getBoundingClientRect().bottom + document.querySelector("#scroll").scrollTop')), n = (await text()).match(/\S+/g).length;
   check(end <= px && n <= words, `${sc}: at most ${px} px and ${words} words (${end} px, ${n} words)`);
 }
