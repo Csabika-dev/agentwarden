@@ -48,8 +48,8 @@ stands in for it. This is what that leaves open:
 | Local AI, reading the task | A stand-in for Ollama (`tests/mock-ollama.mjs`), and 12 requests to a real local model ([measured](features/localai.md#measured)) | Other models |
 | Second opinion | The same stand-in; a real local model only by hand, with the exact questions AgentWarden builds ([measured](features/second-opinion.md#measured)) | The whole path with a real model |
 | Automatic updates | A local server that answers like GitHub's downloads | An update from GitHub |
-| GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Both tests print what does not work yet <!-- REAL-TOOLS --> | How the real models word their commands; Copilot in VS Code |
-| Codex, Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation <!-- REAL-TOOLS --> | The real programs |
+| Codex CLI (0.180.0), GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Each test prints what does not work yet <!-- REAL-TOOLS --> | How the real models word their commands; Codex's desktop app; Copilot in VS Code |
+| Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation <!-- REAL-TOOLS --> | The real programs |
 
 ## Measured: the Guard mode check
 
@@ -96,7 +96,7 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | Test | Covers |
 |---|---|
 | `tests/guard-e2e.mjs` | Guard mode with the real Claude Code: keys, hidden instructions, Undo, the daemon stopped or silent, lockdown, automatic permissions, deletes, publish guard |
-| `tests/copilot-real-e2e.mjs`, `tests/gemini-real-e2e.mjs` | Guard mode with the real GitHub Copilot CLI and the real Gemini CLI. You give the path of the installed program; no account is needed |
+| `tests/codex-real-e2e.mjs`, `tests/copilot-real-e2e.mjs`, `tests/gemini-real-e2e.mjs` | Guard mode with the real Codex, GitHub Copilot and Gemini CLI. You give the path of the installed program; no account is needed |
 | `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool questions, no key, a command-line agent, and a hostile agent that turns its workspace into a link |
 | `tests/guard-check-e2e.mjs`, `tests/stories-e2e.mjs` | The test lab's check of Guard mode through the real hook program; the attack stories in a real throwaway sandbox |
 | `tests/mcp-e2e.mjs` | The sample tool server (with a poisoned tool): rules, questions, removed keys, keys never in the agent's reach, "no" when something fails |

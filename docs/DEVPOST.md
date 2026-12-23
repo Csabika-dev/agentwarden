@@ -50,7 +50,7 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 - Ordinary work causes far fewer questions. Before, it was 87 of 340 ordinary actions in a test.
 - A question says the action first, and AgentWarden asks before a delete when it cannot save the files.
 - AgentWarden starts with Windows, and Claude Code says so when it is off.
-- Guard mode was tried with two more real programs, GitHub Copilot CLI and Gemini CLI. A script stood in for their AI.
+- Guard mode was tried with three more real programs: Codex, GitHub Copilot and Gemini CLI. A script stood in for their AI.
 <!-- /POLISH-ROUND -->
 
 ### The starting point (built December 11 to 13, before the event)
@@ -94,4 +94,4 @@ A check that the AI tool asks for itself is cooperation, not a wall. That is why
 Guard mode with the real programs of all seven AI tools, <!-- REAL-TOOLS --> Guard mode on Linux and macOS, code-signed programs, and automatic updates (built, but still waiting for a key).
 
 ### Honest limitations
-A script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Only Claude Code, GitHub Copilot CLI and Gemini CLI were tried with the real program; Codex, Cursor, Antigravity and Grok Build are connected from their documentation. <!-- REAL-TOOLS --> Hidden instructions are found by patterns, so a new wording can slip through. The Linux and macOS sandboxes were never tried with a real AI agent. The download is not code-signed, so Windows will probably warn. No human security expert has reviewed the code.
+A script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Claude Code, Codex, GitHub Copilot and Gemini CLI were tried with the real program, in the terminal. Cursor, Antigravity and Grok Build are connected from their documentation only. <!-- REAL-TOOLS --> Hidden instructions are found by patterns, so a new wording can slip through. The Linux and macOS sandboxes were never tried with a real AI agent. The download is not code-signed, so Windows will probably warn. No human security expert has reviewed the code.
