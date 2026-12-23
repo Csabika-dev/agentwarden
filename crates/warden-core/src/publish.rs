@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use sha2::{Digest, Sha256};
 
-use crate::guard::{command_words, hide_secrets, Sh, Words};
+use crate::guard::{command_words, hide_secrets, started, Sh, Words};
 
 mod forge;
 
@@ -653,7 +653,7 @@ fn without_comments(sql: &str) -> String {
 }
 
 /// The command a tool runs for another one: `npx vercel --prod`, `pnpm dlx wrangler deploy`,
-/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`.
+/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`, `uv run twine upload x`.
 fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
     let after = |from: usize, takes: &[&str]| {
         let mut k = from;
@@ -670,7 +670,7 @@ fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
         // The container's name stands before the command.
         "docker" | "podman" | "docker-compose" => after(at(&["exec"])? + 1, &["-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--index"]) + 1,
         "kubectl" | "oc" if at(&["exec"]).is_some() => args.iter().position(|a| a == "--")? + 1,
-        _ => return None,
+        _ => return started(p, args),
     };
     let mut inner = args.get(start..).filter(|r| !r.is_empty())?.to_vec();
     // `vercel@latest`, `firebase-tools@13`: the package is called something else than its program.
