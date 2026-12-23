@@ -1012,7 +1012,7 @@ function sessionHead(o) {
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-o-memory', onclick: () => AW.goPage('memory') }, 'Open Memory'))) : null,
     // The supply chain check: the person marked this project as not trusted.
     marked ? h('div', { class: 'callout warn', key: 'gd-o-chain' }, h('strong', {}, 'You marked this project as not trusted. '),
-      'AI tools working here are asked about more: uploads, keys and passwords, downloads that run, system changes, unknown sites and deletes.',
+      'AI tools working here are asked about more: uploads, keys and passwords, downloads that run, new packages, system changes, unknown sites and deletes.',
       lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-chaintrust', onclick: () => trustProject(s.cwd) }, 'Trust this project again'))) : null,
     s.tool ? h('section', { class: 'card', key: 'gd-o-facts' },
       h('div', { class: 'card-head' }, h('h2', {}, icon('clock'), 'About this session'), reportButton({ key: o.key }, 'gd-o-report')),
