@@ -136,10 +136,14 @@ pub(super) fn closing(s: &str) -> Option<usize> {
 
 /// `NAME=x`, `NAME+=x`, `NAME[0]=x`: the name, whether it adds to what is there, and the value.
 pub(super) fn assignment(word: &str) -> Option<(&str, bool, &str)> {
-    let (left, value) = word.split_once('=')?;
-    let (name, adds) = left.strip_suffix('+').map_or((left, false), |n| (n, true));
-    let name = name.split_once('[').map_or(name, |(n, _)| n);
-    (!name.is_empty() && name_len(name) == name.len() && !name.starts_with(|c: char| c.is_ascii_digit())).then_some((name, adds, value))
+    let (name, rest) = word.split_at(name_len(word));
+    // (Asked for every bracket of a word, however long that is: no `=` is looked for far behind.)
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !rest.starts_with(['=', '+', '[']) {
+        return None;
+    }
+    let (left, value) = rest.split_once('=')?;
+    let (left, adds) = left.strip_suffix('+').map_or((left, false), |l| (l, true));
+    (left.is_empty() || left.starts_with('[')).then_some((name, adds, value))
 }
 
 impl Vars {
@@ -482,7 +486,7 @@ impl Vars {
             }
             other |= all.len() > 1 || all[0] != *w;
             let split = sh != Sh::Ps && mark.bare && assignment(w).is_none();
-            let cut = |x: String| x.split(|c: char| c.is_whitespace() || self.splits.contains(c)).filter(|t| !t.is_empty()).map(str::to_string).collect();
+            let cut = |x: String| pieces(&x, &self.splits);
             each.push(all.into_iter().map(|x| if split { cut(x) } else { vec![x] }).collect());
         }
         if !other {
@@ -511,6 +515,28 @@ impl Vars {
         };
         Some((0..count).map(form).collect())
     }
+}
+
+/// The words Bash makes of a value. A bracket whose output is not known (`$(date +%F)`) stays whole.
+fn pieces(value: &str, splits: &str) -> Vec<String> {
+    let words = |brackets: bool| {
+        let (mut out, mut depth, mut last) = (vec![String::new()], 0usize, ' ');
+        for c in value.chars() {
+            match c {
+                '(' if brackets && (depth > 0 || last == '$') => depth += 1,
+                ')' if depth > 0 => depth -= 1,
+                _ => {}
+            }
+            last = c;
+            if depth == 0 && (c.is_whitespace() || splits.contains(c)) {
+                out.push(String::new());
+            } else if let Some(word) = out.last_mut() {
+                word.push(c);
+            }
+        }
+        (depth == 0).then_some(out)
+    };
+    words(true).or_else(|| words(false)).unwrap_or_default().into_iter().filter(|w| !w.is_empty()).collect()
 }
 
 /// `$x = ...`, `$x=...` and `$f in ...` set their first word instead of using it: then where

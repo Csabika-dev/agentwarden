@@ -171,6 +171,9 @@ fn names_match_parts() {
     assert!(part_matches("*.log", "Server.LOG"));
     assert!(part_matches("notes.txt", "Notes.txt"));
     assert!(part_matches("f?.txt", "f1.txt") && !part_matches("f?.txt", "f10.txt"));
+    assert!(part_matches("caf?.txt", "Café.txt") && part_matches("übung*.txt", "Übung 1.txt"));
+    let long = "Protokoll der Sitzung vom 14. November über die neuen Räume im Erdgeschoss, Teil";
+    assert!(part_matches(&format!("{}*.txt", long.to_lowercase()), &format!("{long} 2.txt")));
     assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
     assert!(!part_matches("*.log", "a.txt"));
 }
