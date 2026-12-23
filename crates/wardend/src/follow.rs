@@ -74,7 +74,7 @@ where
             }
             job.last_seq.store(ev.seq, Ordering::Relaxed);
         };
-        let mut catch_up = |one: &mut dyn FnMut(&Event)| loop {
+        let catch_up = |one: &mut dyn FnMut(&Event)| loop {
             let from = job.last_seq.load(Ordering::Relaxed);
             let page = app.audit.query(&Filter { since_seq: Some(from), limit: Some(PAGE), ..Default::default() });
             let Some(first) = page.first() else { break };

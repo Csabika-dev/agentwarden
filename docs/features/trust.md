@@ -24,8 +24,10 @@ record of what happened that cannot be changed without leaving a trace.
 The level is always shown as a number, a word and an icon, never by colour alone.
 
 **A low score makes AgentWarden ask more often. A high score never makes it ask less.**
-When an AI tool or one of its sessions is "risky", Guard mode asks you about risky
-actions that your profile would otherwise allow. A good score changes nothing: what
+When an AI tool or one of its sessions is "risky", Guard mode asks you about bigger
+steps (such as installing a program for the whole PC) that your profile would otherwise
+allow. Your yes covers that kind of step for the rest of the session; small steps stay
+quiet. A good score changes nothing: what
 your profile asks about is still asked about. A sandbox keeps the limits you gave it
 whatever its score; there the score is information for you.
 

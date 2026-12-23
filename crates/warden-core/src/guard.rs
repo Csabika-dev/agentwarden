@@ -180,6 +180,9 @@ pub struct Context {
     /// reached through a link or a short name (`C:\Users\RUNNER~1`). A command writes paths
     /// with the name the tool was given; everything they are compared with has the real one.
     pub other_names: Vec<(PathBuf, PathBuf)>,
+    /// The project's own folder, when the tool now works in a folder below it (`cd web`):
+    /// what lies in here is in the project too. None: `Action::cwd` is the project.
+    pub root: Option<PathBuf>,
 }
 
 impl Context {

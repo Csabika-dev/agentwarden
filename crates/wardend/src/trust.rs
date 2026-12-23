@@ -70,6 +70,11 @@ pub fn is_risky(kind: &str, id: &str) -> bool {
     risky_in(scores(), kind, id)
 }
 
+#[cfg(test)]
+pub fn set_risky_for_test(kind: &str, id: &str) {
+    write(scores()).risky.insert(Subject::new(kind, id));
+}
+
 /// For Guard mode's session list: the score of one subject, as `GET /api/trust` lists it.
 /// None while there is none (too few actions, or the scores are not known yet).
 pub fn brief(app: &AppRef, kind: &str, id: &str) -> Option<Value> {

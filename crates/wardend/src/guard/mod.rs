@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use axum::Router;
-use serde_json::json;
+use serde_json::{json, Value};
+use warden_core::event::{Draft, Severity};
 use warden_core::guard::Context;
 
-use crate::state::AppRef;
+use crate::state::{ApiTokens, AppRef};
 
 mod api;
 mod backup;
@@ -38,6 +39,8 @@ mod tests;
 pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
+pub(crate) use backup::norm_of;
+pub(crate) use deletes::few_saved;
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
@@ -131,6 +134,62 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
 }
 
+/// Puts back what a hook needs to reach this daemon, where it is gone: the key the hook
+/// program shows, and the small file that says where the daemon is. A program that cleans up,
+/// or a person tidying a folder, can take either away while the daemon runs, and then nothing
+/// is checked while everything looks fine. Answers which files were gone. Blocking file work.
+fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static str>> {
+    anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    // Only what is surely gone or different counts: a file that another program holds at this
+    // moment is looked at again in two seconds.
+    let gone = |p: &Path, right: &dyn Fn(&str) -> bool| match std::fs::read(p) {
+        Ok(b) => !right(String::from_utf8_lossy(&b).trim()),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let keys = [(ApiTokens::guard_path(&app.data), &app.tokens.guard), (ApiTokens::api_path(&app.data), &app.tokens.user), (ApiTokens::analyzer_path(&app.data), &app.tokens.analyzer)];
+    let lost: Vec<bool> = keys.iter().map(|(p, key)| gone(p, &|t| t == key.as_str())).collect();
+    let mut back = vec![];
+    if lost.contains(&true) {
+        app.tokens.write(&app.data)?;
+        if lost[0] {
+            back.push("guard.token");
+        }
+    }
+    if gone(&exe.with_file_name(HOOK_FILE), &|t| leads_to_a_daemon(t, &app.data, port)) {
+        write_hook_file(exe, &app.data, port)?;
+        back.push(HOOK_FILE);
+    }
+    Ok(back)
+}
+
+/// Whether the hook program's small file names this daemon, or another one that runs from the
+/// same folder with a data folder of its own (that one's hooks are its own business: two
+/// daemons must not take the file from each other every two seconds).
+fn leads_to_a_daemon(text: &str, data: &Path, port: u16) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return false };
+    let (Some(named), Some(at)) = (v["data"].as_str().map(PathBuf::from), v["port"].as_u64().and_then(|p| u16::try_from(p).ok())) else { return false };
+    if named == data {
+        return at == port && v["pid"].as_u64() == Some(std::process::id().into());
+    }
+    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], at)), std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// Every two seconds: hooks can still reach this daemon (see [`put_back`]). What was gone is
+/// recorded and shown on the light, and so is what cannot be put back, until it can.
+fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
+    match put_back(app, exe, port) {
+        Ok(back) => {
+            g.mended("hook_file");
+            if !back.is_empty() && !g.has_problem("put_back") {
+                app.record(Draft::new("guard", "guard.config", "daemon").severity(Severity::Medium).details(json!({ "problem": "hook_file", "repaired": back })));
+                g.warn("put_back");
+            }
+        }
+        Err(e) if !g.has_problem("hook_file") => g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) })),
+        Err(_) => {}
+    }
+}
+
 /// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
 /// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
@@ -159,7 +218,7 @@ pub fn home_of(app: &AppRef) -> PathBuf {
 pub(crate) fn context(app: &AppRef, tainted: bool, session_files: Vec<PathBuf>) -> Context {
     let home = home_of(app);
     let real = backup::real_path(&home);
-    Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![] }.also_named(&home, real)
+    Context { home: real.clone(), own_paths: own_paths(&app.data), own_port: PORT.load(Ordering::Relaxed), own_pid: std::process::id(), tainted, session_files, other_names: vec![], root: None }.also_named(&home, real)
 }
 
 /// As [`context`], for a tool that works in `cwd` as it said so: a command may name its own
@@ -170,6 +229,35 @@ pub(crate) fn context_in(app: &AppRef, tainted: bool, session_files: Vec<PathBuf
         Some(c) => ctx.also_named(c, backup::real_path(c)),
         None => ctx,
     }
+}
+
+/// As [`context_in`], for an action of a session: with the folder of its whole project, when
+/// the tool now works in a folder below it.
+pub(crate) fn context_for(app: &AppRef, key: &str, tainted: bool, session_files: Vec<PathBuf>, cwd: Option<&Path>) -> Context {
+    let mut ctx = context_in(app, tainted, session_files, cwd);
+    let first = store::of_session(app, key).session(key, |s| s.cwd.clone()).flatten().map(|f| backup::real_path(&f));
+    ctx.root = cwd.and_then(|c| project_root(&ctx.home, first.as_deref(), &backup::real_path(c)));
+    ctx
+}
+
+/// The project a tool works in, when that is more than the folder it reports: Claude Code
+/// says `shop\web` after a `cd web`, and `shop\api` is still the same project. The folder the
+/// session started in, when the tool is somewhere inside it; otherwise the nearest folder
+/// above with a `.git`. Never one that holds far more than a project (a drive, the home
+/// folder, Documents, Desktop): what lies there is not "in the project".
+fn project_root(home: &Path, first: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+    let (h, here) = (backup::norm_of(home), backup::norm_of(cwd));
+    let inside = |p: &str, dir: &str| p == dir || p.starts_with(&format!("{}/", dir.trim_end_matches('/')));
+    let broad = |d: &Path| {
+        let n = backup::norm_of(d);
+        d.parent().is_none() || (!h.is_empty() && inside(&h, &n)) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
+    };
+    let top = match first.filter(|f| !broad(f) && inside(&here, &backup::norm_of(f))) {
+        Some(f) => f.to_path_buf(),
+        // At most 8 folders up, as the publish guard looks for the repository.
+        None => cwd.ancestors().take(9).take_while(|d| !broad(d)).find(|d| crate::fsafe::entry(&d.join(".git")).is_some())?.to_path_buf(),
+    };
+    (backup::norm_of(&top) != here).then_some(top)
 }
 
 /// The path with its folders named as they are on disk (links and short names resolved),
@@ -202,6 +290,10 @@ pub fn start(app: &AppRef, port: u16) {
             g.tick(&app);
             // What a hook did without an answer (the daemon was busy) is taken in soon.
             hook::take_in_offline_log(&app);
+            if let (None, Ok(exe)) = (UNSUPPORTED, std::env::current_exe()) {
+                let (app, g) = (app.clone(), g.clone());
+                let _ = tokio::task::spawn_blocking(move || keep_reachable(&app, &g, &exe.with_file_name("warden-guard.exe"), port)).await;
+            }
         }
     });
 }
@@ -215,6 +307,12 @@ pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String>
         return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
     }
     Ok(g.config())
+}
+
+/// When a Guard session started, and the files on its list of changes (as [`norm_of`]).
+pub(crate) fn changed_since(app: &AppRef, key: &str) -> Option<(std::time::SystemTime, std::collections::HashSet<String>)> {
+    let (started, files) = store::of_session(app, key).session(key, |s| (s.started.clone(), s.files.iter().map(|f| norm_of(&f.path)).collect()))?;
+    Some((chrono::DateTime::parse_from_rfc3339(&started).ok()?.into(), files))
 }
 
 /// When a Guard session started (RFC 3339), for the parts that must tell what was there

@@ -163,7 +163,7 @@ async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cw
     if !waits || from_part(app, "memory", || crate::memory::is_running(app)) != Some(true) {
         return;
     }
-    let ctx = super::context_in(app, true, vec![], cwd);
+    let ctx = super::context_for(app, key, true, vec![], cwd);
     if core::assess(action, cfg, &ctx).rule <= core::assess(action, cfg, &core::Context { tainted: false, ..ctx }).rule {
         return;
     }
@@ -177,8 +177,9 @@ async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cw
 }
 
 /// One hook call. Something in AgentWarden that fails on the way must not leave the hook
-/// without an answer and the light green: the call gets "no opinion" (AgentWarden's own
-/// trouble never stops the person's tool), and the light says that checking failed.
+/// waiting and the light green: the light says that checking failed, and the call gets an
+/// answer that says nothing. The hook program then decides as it does when no answer comes
+/// (a delete or a risky step is asked about, everything else goes on).
 pub async fn handle_safely(app: &AppRef, body: Value) -> Value {
     caught(app, {
         let app = app.clone();
@@ -190,7 +191,7 @@ pub async fn handle_safely(app: &AppRef, body: Value) -> Value {
 async fn caught(app: &AppRef, work: impl std::future::Future<Output = Value> + Send + 'static) -> Value {
     tokio::spawn(work).await.unwrap_or_else(|_| {
         super::failed(app, "hook");
-        nothing()
+        json!({ "failed": true })
     })
 }
 
@@ -265,6 +266,9 @@ struct Stricter {
     risky: Option<Risky>,
 }
 
+/// The source of a yes to a question that only a low trust score asked.
+const TRUST: &str = "trust";
+
 /// Why trust made a question of an action.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Risky {
@@ -274,13 +278,23 @@ enum Risky {
     Session,
 }
 
+/// The kinds of bigger steps (medium and up) an action takes, by id: what a low trust score
+/// asks about. The small steps of ordinary work stay quiet.
+fn bigger(a: &Assessment) -> Vec<String> {
+    let mut v: Vec<String> = a.findings.iter().filter(|f| f.severity >= Severity::Medium).filter_map(|f| json!(f.category).as_str().map(str::to_string)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// The sentence on the question for a trust escalation.
 fn risky_line(why: Risky, tool: &str) -> String {
-    match why {
+    let line: String = match why {
         Risky::NotKnown => "AgentWarden does not know the trust scores yet (it reads its records after a start), so it asks more often for now.".into(),
         Risky::Tool => format!("{} has caused problems before (its trust score is low), so AgentWarden asks more often.", core::tool_name(tool)),
         Risky::Session => "This session has caused problems already (its trust score is low), so AgentWarden asks more often.".into(),
-    }
+    };
+    format!("{line} A yes covers this kind of step for the rest of the session.")
 }
 
 #[cfg(test)]
@@ -357,7 +371,7 @@ pub(super) fn in_place(action: &Action) -> Action {
 /// then), and the same made stricter, never looser, by what Guard core knows besides: the
 /// local AI's expectation and a low trust score. `cwd`: the folder as the tool named it.
 fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
-    let ctx = super::context_in(app, tainted, made, cwd);
+    let ctx = super::context_for(app, key, tainted, made, cwd);
     let fixed = core::assess(action, cfg, &ctx);
     let mut why = Stricter::default();
     if tainted && fixed.rule != Rule::Allow {
@@ -378,7 +392,7 @@ fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &Gu
             }
         }
     }
-    if a.rule == Rule::Allow {
+    if a.rule == Rule::Allow && !bigger(&a).is_empty() {
         why.risky = if !crate::trust::scores_known() {
             crate::trust::is_risky("tool", &action.app).then_some(Risky::NotKnown)
         } else if crate::trust::is_risky("tool", &action.app) {
@@ -434,7 +448,7 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     let target = core::target_of(action);
     let worst = c.mine.findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Info);
     let (result, severity) = match (rule, by) {
-        (Rule::Block, "you" | "no_answer" | "copy_slow") => ("denied", Severity::Low),
+        (Rule::Block, "you" | "no_answer" | "copy_slow" | "copy_failed") => ("denied", Severity::Low),
         // The person's own emergency stop: nothing the tool did wrong.
         (Rule::Block, "lockdown") => ("blocked", Severity::Low),
         (Rule::Block, _) => ("blocked", worst.max(Severity::Medium)),
@@ -552,7 +566,11 @@ fn rules_decide(c: &Check) -> bool {
 /// The advisers' questions whose reason is among the lines the person is shown.
 fn shown_advice(c: &Check, lines: &[String]) -> Vec<(String, String)> {
     let shown = &lines[..lines.len().min(SHOWN_REASONS)];
-    c.advice.iter().filter(|x| x.floor == Rule::Ask && shown.contains(&sentence(&x.reason))).map(|x| (x.source.to_string(), x.key.clone())).collect()
+    let mut v: Vec<(String, String)> = c.advice.iter().filter(|x| x.floor == Rule::Ask && shown.contains(&sentence(&x.reason))).map(|x| (x.source.to_string(), x.key.clone())).collect();
+    if c.why.risky.is_some_and(|why| shown.contains(&risky_line(why, &c.action.app))) {
+        v.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
+    }
+    v
 }
 
 /// The reasons as one text: at most three, then how many more there are.
@@ -584,6 +602,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         "test" => "This is a security test, so nobody was asked.",
         "self_protect" => "AgentWarden protects itself: this is always blocked.",
         "copy_slow" => "AgentWarden copies the files an action changes first, and that took longer than the tool can wait.",
+        "copy_failed" => "The user said yes, but AgentWarden could not save the files first, so it was not allowed.",
         _ => "The user's safety settings block this.",
     };
     // What the fixed rules found, or else what made it a question (an adviser, a tainted
@@ -626,10 +645,13 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     let seen = on_disk(&action);
     wait_for_memory(app, &g, &key, &seen, action.cwd.as_deref(), &cfg).await;
     let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
-    let (fixed, mine, why) = decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made);
+    let (fixed, mut mine, mut why) = decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made);
     let view = view_of(&g, &key);
     // A tool that names no session would share one with all its other runs: no yes is kept there.
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
+    if why.risky.is_some() && bigger(&mine).iter().all(|k| quiet(TRUST, k)) {
+        (mine.rule, why.risky) = (fixed.rule, None);
+    }
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
     let mut combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
@@ -700,16 +722,31 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
 /// limit. A lookup that fails has nothing to say: the fixed rules still decide.
 async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) -> Option<super::deletes::Found> {
     let facts = super::deletes::facts(g, key, &app.data);
-    let ctx = super::context_in(app, false, vec![], action.cwd.as_deref());
+    let ctx = super::context_for(app, key, false, vec![], action.cwd.as_deref());
     let limits = super::deletes::limits(&app.data);
     let (action, cfg) = (action.clone(), cfg.clone());
     match tokio::task::spawn_blocking(move || super::deletes::look(&in_place(&action), &cfg, &ctx, &facts, limits)).await {
-        Ok(found) => found,
+        Ok(found) => {
+            if found.as_ref().is_some_and(super::deletes::Found::no_place) {
+                g.warn("copies");
+            }
+            found
+        }
         Err(_) => {
             super::failed(app, "deletes");
             None
         }
     }
+}
+
+/// Whether an action may go on, once the files it changes were copied.
+enum Ready {
+    Go,
+    /// Not any more, and who stops it: "copy_slow" or "lockdown".
+    Stop(&'static str),
+    /// It deletes files that were to be saved first, and so many of them could not be. The
+    /// person was told nothing of it, or that they are saved.
+    Unsaved(u64),
 }
 
 /// Files copied for a session's daemon in tests take this much longer (see `finish`).
@@ -727,6 +764,8 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         let (app, g, key, action, cfg, deadline, found) = (app.clone(), g.clone(), c.key.clone(), c.action.clone(), cfg.clone(), c.deadline, c.found.clone());
         let reading = warden_core::lockdown::allows(&c.seen.kind, c.fixed.rule);
         async move {
+            let mut unsaved = 0;
+            let to_save = found.as_ref().map_or(0, |f| f.save.len() as u64);
             if copies {
                 let work = tokio::task::spawn_blocking({
                     let app = app.clone();
@@ -736,14 +775,22 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                             let slow = SLOW_COPIES.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, t)| *t);
                             std::thread::sleep(slow.unwrap_or_default());
                         }
-                        super::backup::before_change(&app, &g, &key, &in_place(&action), &cfg, &super::context_in(&app, false, vec![], action.cwd.as_deref()), found.as_ref())
+                        super::backup::before_change(&app, &g, &key, &in_place(&action), &cfg, &super::context_for(&app, &key, false, vec![], action.cwd.as_deref()), found.as_ref())
                     }
                 });
-                if tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), work).await.is_err() {
-                    return Some("copy_slow");
-                }
+                unsaved = match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), work).await {
+                    Ok(done) => done.unwrap_or_else(|_| {
+                        super::failed(&app, "backup");
+                        to_save
+                    }),
+                    Err(_) => return Ready::Stop("copy_slow"),
+                };
             }
-            (!reading && crate::lockdown::is_on(&app)).then_some("lockdown")
+            match unsaved {
+                _ if !reading && crate::lockdown::is_on(&app) => Ready::Stop("lockdown"),
+                0 => Ready::Go,
+                n => Ready::Unsaved(n),
+            }
         }
     };
     let stopped = |c: &Check, by: &str, asked: bool| {
@@ -768,16 +815,31 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             Opinion::None => {}
         }
     }
+    // Where AgentWarden is not the one who asks, the tool goes on right after this answer: the
+    // copies are taken now. A delete whose files could not be saved after all is not the
+    // delete that was judged: it is asked about, and the question says so.
+    if matches!(plan, Plan::Allow(_) | Plan::AskInTool) {
+        match ready(&c).await {
+            Ready::Go => {}
+            Ready::Stop(by) => return answer(d.reply(&event, &payload, &stopped(&c, by, false))),
+            Ready::Unsaved(n) => {
+                if let Some(advice) = c.found.as_mut().and_then(|f| f.not_saved(n)) {
+                    c.advice.retain(|x| x.source != "deletes");
+                    c.advice.push(advice);
+                    if plan == Plan::Allow("rule") {
+                        plan = if d.asks_natively(&event, &payload) { Plan::AskInTool } else { Plan::AskHere };
+                    }
+                }
+            }
+        }
+    }
     let lines = reasons(&c, &cfg);
     c.shown = shown_advice(&c, &lines);
     let outcome = match plan {
-        Plan::Allow(by) => match ready(&c).await {
-            Some(stop) => stopped(&c, stop, false),
-            None => {
-                record_check(&app, &g, &c, Rule::Allow, by, false);
-                Outcome::default()
-            }
-        },
+        Plan::Allow(by) => {
+            record_check(&app, &g, &c, Rule::Allow, by, false);
+            Outcome::default()
+        }
         Plan::Block("lockdown") => stopped(&c, "lockdown", false),
         Plan::Block("review") => {
             record_check(&app, &g, &c, Rule::Block, "review", false);
@@ -791,27 +853,23 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             record_check(&app, &g, &c, Rule::Ask, "test", true);
             blocked(&c, &cfg, "test")
         }
-        // If the person says yes the action runs at once, so the copies are taken now.
-        Plan::AskInTool => match ready(&c).await {
-            Some(stop) => stopped(&c, stop, false),
-            None => {
-                let ev = record_check(&app, &g, &c, Rule::Ask, if g.is_test() { "test" } else { "tool" }, true);
-                g.session(&c.key, |s| {
-                    if s.waiting.len() >= MAX_WAITING {
-                        s.waiting.pop_front();
-                    }
-                    s.waiting.push_back(Waiting { call: c.call.clone(), seq: ev.seq, details: ev.details.clone(), advice: c.shown.clone() });
-                });
-                let mut question = format!("AgentWarden: {}", because(&lines, " "));
-                if let Some(n) = &note {
-                    question.push(' ');
-                    question.push_str(n);
+        Plan::AskInTool => {
+            let ev = record_check(&app, &g, &c, Rule::Ask, if g.is_test() { "test" } else { "tool" }, true);
+            g.session(&c.key, |s| {
+                if s.waiting.len() >= MAX_WAITING {
+                    s.waiting.pop_front();
                 }
-                // A step only the advisers ask about (an edit outside a question's plan) has no finding.
-                let for_model = if c.mine.findings.is_empty() { format!("AgentWarden asked the user first. {}", capital(&lines[0])) } else { format!("AgentWarden asked the user first: this would {}.", what_and_where(&c.mine)) };
-                Outcome { rule: Rule::Ask, for_model, for_user: question, warning: None, output: None }
+                s.waiting.push_back(Waiting { call: c.call.clone(), seq: ev.seq, details: ev.details.clone(), advice: c.shown.clone() });
+            });
+            let mut question = format!("AgentWarden: {}", because(&lines, " "));
+            if let Some(n) = &note {
+                question.push(' ');
+                question.push_str(n);
             }
-        },
+            // A step only the advisers ask about (an edit outside a question's plan) has no finding.
+            let for_model = if c.mine.findings.is_empty() { format!("AgentWarden asked the user first. {}", capital(&lines[0])) } else { format!("AgentWarden asked the user first: this would {}.", what_and_where(&c.mine)) };
+            Outcome { rule: Rule::Ask, for_model, for_user: question, warning: None, output: None }
+        }
         Plan::AskHere => {
             let target = core::target_of(&c.action);
             let mut detail = format!("{}: {target}", match c.action.kind {
@@ -848,8 +906,15 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 stopped(&c, "lockdown", true)
             } else if ans.allow {
                 match ready(&c).await {
-                    Some(stop) => stopped(&c, stop, true),
-                    None => {
+                    Ready::Stop(stop) => stopped(&c, stop, true),
+                    // The yes was to a delete that can be undone. The next question says it cannot.
+                    Ready::Unsaved(n) => {
+                        if let Some(f) = c.found.as_mut() {
+                            f.not_saved(n);
+                        }
+                        stopped(&c, "copy_failed", true)
+                    }
+                    Ready::Go => {
                         g.session(&c.key, |s| s.yes.extend(c.shown.iter().cloned()));
                         // A yes to a step outside the plan allows it for the rest of this task.
                         crate::taskplan::said_yes(&app, &c.key, &c.shown);
@@ -924,7 +989,7 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     answered_in_tool(app, &g, &key, &call_of(payload, &action));
     if matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. }) {
-        super::backup::after_change(&g, &key, &in_place(&action), &cfg, &super::context_in(app, false, vec![], action.cwd.as_deref()));
+        super::backup::after_change(&g, &key, &in_place(&action), &cfg, &super::context_for(app, &key, false, vec![], action.cwd.as_deref()));
     }
     let seen = on_disk(&action);
     let mut outcome = Outcome::default();
@@ -985,7 +1050,7 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 _ => details["source"] = json!(kind_name(&seen)),
             }
             let ev = app.record(Draft::new("guard", "guard.injection", "daemon").resource(target.clone()).severity(severity).details(details));
-            g.note(&ev, &key, &[Counted::Injection]);
+            g.note(&ev, &key, &[if taints { Counted::Injection } else { Counted::InjectionHint }]);
             // The taint is saved at once, off the hook's path.
             let g = g.clone();
             tokio::task::spawn_blocking(move || g.flush());
@@ -1012,8 +1077,9 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
 }
 
 /// What the hook program did while it had no answer from the daemon, kept in
-/// `<data>/guard/offline.jsonl`: what it blocked (`when_off`: "block_risky"), and a line
-/// for each action that went ahead unchecked. Recorded now, then removed.
+/// `<data>/guard/offline.jsonl`: what it refused (`when_off`: "block_risky", or a step the
+/// tool would not have asked about), and a line for each action that went ahead unchecked or
+/// that the person was asked about in the tool. Recorded now, then removed.
 /// Any program of the user can write that file, so it is only ever shown, shortened.
 pub fn take_in_offline_log(app: &AppRef) {
     let dir = app.data.join("guard");
@@ -1023,13 +1089,14 @@ pub fn take_in_offline_log(app: &AppRef) {
     let Ok(text) = std::fs::read_to_string(&taken) else { return };
     let _ = std::fs::remove_file(&taken);
     let g = of(app);
-    let (mut blocked, mut off, mut no_answer, mut too_big) = (0u64, 0u64, 0u64, 0u64);
+    let (mut blocked, mut off, mut no_answer, mut asked, mut too_big) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let field = |k: &str, n: usize| clip(v.get(k).and_then(Value::as_str).unwrap_or_default(), n);
         let Some(tool) = name(&v, "tool_id", 40) else { continue };
         match v.get("unchecked").and_then(Value::as_str) {
             Some("no_answer") => no_answer += 1,
+            Some("asked") => asked += 1,
             Some("too_big") => too_big += 1,
             Some(_) => off += 1,
             None => {
@@ -1037,8 +1104,10 @@ pub fn take_in_offline_log(app: &AppRef) {
                 if blocked > MAX_OFFLINE_SHOWN {
                     continue;
                 }
+                // Switched off, or there but too late: not the same thing to a person who looks.
+                let by = if v.get("late").and_then(Value::as_bool) == Some(true) { "late" } else { "off" };
                 let ev = app.record(Draft::new("guard", "guard.check", "daemon").resource(field("target", 300)).result("blocked").severity(Severity::Medium).details(json!({
-                    "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": "off",
+                    "tool_id": tool, "tool": field("tool", 80), "kind": field("kind", 10), "target": field("target", 300), "rule": "block", "decided_by": by,
                     "findings": [{ "what": field("what", 200), "target": field("finding_target", 200) }], "at": field("ts", 40),
                 })));
                 // It counts, and turns the light red, like a block made while running.
@@ -1047,8 +1116,8 @@ pub fn take_in_offline_log(app: &AppRef) {
         }
     }
     let more_blocked = blocked.saturating_sub(MAX_OFFLINE_SHOWN);
-    if off + no_answer + too_big + more_blocked > 0 {
-        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "too_big": too_big, "more_blocked": more_blocked })));
+    if off + no_answer + asked + too_big + more_blocked > 0 {
+        app.record(Draft::new("guard", "guard.missed", "daemon").severity(Severity::Low).details(json!({ "count": off + no_answer, "off": off, "no_answer": no_answer, "asked": asked, "too_big": too_big, "more_blocked": more_blocked })));
     }
     if off + no_answer + too_big > 0 {
         g.warn("missed");
