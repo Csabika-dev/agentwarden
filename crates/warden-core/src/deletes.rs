@@ -9,7 +9,7 @@
 //! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
 use serde::{Deserialize, Serialize};
 
-use crate::guard::{clip, hide_secrets, Action, Context, GuardConfig};
+use crate::guard::{clip, command_words, hide_secrets, Action, Context, GuardConfig, Sh, Words};
 
 /// Targets kept for one action; more are said to be unclear rather than looked up.
 pub const MAX_TARGETS: usize = 64;
@@ -105,6 +105,18 @@ impl Plan {
 /// What the action deletes, from its text alone.
 pub fn plan(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Plan {
     crate::guard::inspect(action, cfg, ctx).deletes
+}
+
+/// Whether a line's deletes come before everything else it runs (a `cd` aside). Otherwise
+/// what runs first could put another file under a name that was looked up before the line ran
+/// (`mv shop.db old.log && rm old.log`).
+pub fn deletes_first(tool: &str, command: &str) -> bool {
+    let cmds = command_words(command, Sh::guess(tool, command));
+    let is = |c: &Words, list: &[&str]| {
+        c.words.first().is_some_and(|w| list.contains(&w.rsplit(['/', '\\']).next().unwrap_or(w).to_lowercase().trim_end_matches(".exe")))
+    };
+    const DELETES: &[&str] = &["rm", "del", "erase", "unlink", "remove-item", "ri"];
+    cmds.iter().rposition(|c| is(c, DELETES)).is_some_and(|last| cmds[..last].iter().all(|c| is(c, DELETES) || is(c, &["cd", "chdir", "pushd", "set-location", "push-location", "sl"])))
 }
 
 /// Whether a part of a path is a pattern.
