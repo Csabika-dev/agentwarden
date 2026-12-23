@@ -362,13 +362,13 @@ fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
     let Some(node) = app.node.clone().filter(|n| n.is_file()) else { return Ok(None) };
     // Resolve links (for example a version manager's "current" junction) here, in
     // the daemon: the copy is made from the real files.
-    let node = real_node(&node).context("examining node.exe")?;
+    let node = real_node(&node).context(if cfg!(windows) { "examining node.exe" } else { "examining node" })?;
     let src = node.parent().map(Path::to_path_buf).unwrap_or_default();
     #[cfg(not(windows))]
     if in_every_sandbox(&node) {
         return Ok(Some(src));
     }
-    let dest = node_copy_dir(app, &node).context("reading node.exe")?;
+    let dest = node_copy_dir(app, &node).context(if cfg!(windows) { "reading node.exe" } else { "reading node" })?;
     let root = app.data.join("runtime");
     if dest.join(".complete").is_file() {
         return Ok(Some(dest));
@@ -2105,7 +2105,8 @@ mod tests {
         let (_, base0) = test_app("node0u", None);
         let bin = base0.join("bin");
         std::fs::create_dir_all(bin.join("node_modules").join("npm").join("bin")).unwrap();
-        std::fs::write(bin.join("node"), b"\x7fELF node").unwrap();
+        // The beginning of a program of this system. (Anything else is a starter, which is asked.)
+        std::fs::write(bin.join("node"), if cfg!(target_os = "macos") { &[0xCF, 0xFA, 0xED, 0xFE][..] } else { &b"\x7fELF node"[..] }).unwrap();
         std::fs::write(bin.join("rclone.conf"), b"secret").unwrap();
         std::fs::write(bin.join("node_modules").join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
         let (app, base) = test_app("nodeu", Some(bin.join("node")));

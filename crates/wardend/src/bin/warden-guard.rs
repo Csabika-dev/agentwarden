@@ -67,7 +67,7 @@ use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 // How the daemon's dialects for the other tools read a message. It looks for these names where
 // they are in the daemon.
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "../integrations/payload.rs"]
 mod payload;
 #[allow(unused_imports)]

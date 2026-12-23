@@ -7,13 +7,15 @@
 //    macOS asks nothing. After a restart the key is still there.
 // 2. After an update (the program gets another signature) the dashboard answers while macOS's
 //    window is open, and says in a sentence what it waits for.
-// 3. Saving the key again does not wait for that window, and the next start asks nothing.
-// 4. Removed means gone from the Keychain too.
+// 3. Saving the key again does not wait for that window, the old key leaves the Keychain, and the
+//    next start asks nothing.
+// 4. Removing it after one more update does not wait either, and removed means gone from the
+//    Keychain, although another version of the program had saved it.
 //
 //   node tests/mac-key-e2e.mjs <folder with the programs> --port N --data DIR
 //
 // HOME must be a folder made for the test, with a login Keychain of its own (tests/all.mjs does
-// both). Part 2 opens macOS's window for passwords, which nobody answers: it runs where the
+// both). Parts 2 to 4 open macOS's window for passwords, which nobody answers: they run where the
 // variable CI is set (GitHub's machines), or with --window.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -58,6 +60,18 @@ const watcher = on => until(async () => { const a = (await status()).analyzer; r
 const began = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 19).replace('T', ' ');
 const asked = () => spawnSync('/usr/bin/log', ['show', '--start', began, '--style', 'compact', '--predicate', 'process == "securityd" AND eventMessage CONTAINS "displaying keychain prompt"'], { encoding: 'utf8', timeout: 90000 }).stdout.split('\n').filter(l => l.includes(bin));
 const KEY = n => `sk-ant-test-${String(n).repeat(32)}`;
+// Whether an item of AgentWarden is in the Keychain: this one, or any. (44: there is none.)
+const there = account => { const r = spawnSync('/usr/bin/security', ['find-generic-password', '-s', 'AgentWarden', ...(account ? ['-a', account] : [])], { encoding: 'utf8', timeout: 20000 }); return r.status === 0 ? true : r.status === 44 ? false : `${r.status} ${r.stderr}`; };
+const account = () => readFileSync(join(data, 'secrets', 'anthropic.keychain'), 'utf8').trim();
+// Another signature: for macOS this is another program, as after an update.
+async function update(n) {
+  await stop();
+  const signed = spawnSync('/usr/bin/codesign', ['-f', '-s', '-', '-i', `agentwarden.updated${n}`, join(bin, 'wardend')], { encoding: 'utf8' });
+  check(signed.status === 0, 'the program is another one now', signed.stderr);
+  await start();
+  const said = await until(async () => (await status()).api_key_problem, 20);
+  check(/^macOS asks you in a window/.test(said || ''), 'the page says that macOS asks', said);
+}
 
 try {
   console.log('== 1. saved, replaced, removed ==');
@@ -81,12 +95,7 @@ try {
 
   if (windows) {
     console.log('== 2. after an update ==');
-    await stop();
-    const signed = spawnSync('/usr/bin/codesign', ['-f', '-s', '-', '-i', 'agentwarden.updated', join(bin, 'wardend')], { encoding: 'utf8' });
-    check(signed.status === 0, 'the program is another one now', signed.stderr);
-    await start();
-    const said = await until(async () => (await status()).api_key_problem, 20);
-    check(/^macOS asks you in a window/.test(said || ''), 'the page says that macOS asks', said);
+    await update(1);
     const many = await Promise.all(Array.from({ length: 40 }, () => call('GET', '/api/status').catch(e => ({ ms: 99999, error: e.message }))));
     check(many.every(m => m.ms < 3000), `the service answers meanwhile (40 times, at most ${Math.max(...many.map(m => m.ms))} ms)`, many.filter(m => m.error).slice(0, 3));
     check((await call('GET', '/api/sandboxes')).ok && (await status()).api_key_configured === true, 'and everything else works');
@@ -94,20 +103,23 @@ try {
     check(await watcher(false) && lines.length === 1 && lines[0].includes('/wardend('), 'one window, for the service; the alert watcher works with its fixed rules meanwhile', lines);
 
     console.log('== 3. the key is saved again ==');
+    const old = account();
     r = await call('POST', '/api/settings/api-key', { key: KEY(4) }, 20000);
     check(r.ok && r.ms < 5000 && !(await status()).api_key_problem && await used() === KEY(4), `it does not wait for the window (${r.ms} ms)`, { r, seen });
+    check(there(old) === false && there(account()) === true, 'the old one is gone from the Keychain, the new one is there', [there(old), there(account())]);
     check(await watcher(true), 'the alert watcher has it');
     await stop();
     await start();
     check(await used() === KEY(4) && await watcher(true) && !(await status()).api_key_problem && asked().length === 1, 'the next start asks nothing', asked());
+    await update(2);
   } else {
     console.log('not checked: what happens after an update (it opens a window of macOS; add --window)');
   }
 
   console.log('== 4. removed ==');
-  await call('DELETE', '/api/settings/api-key', undefined, 20000);
-  const left = spawnSync('/usr/bin/security', ['find-generic-password', '-s', 'AgentWarden'], { encoding: 'utf8', timeout: 20000 });
-  check(left.status === 44, 'no key of AgentWarden is left in the Keychain, old ones included', left.stdout + left.stderr);
+  r = await call('DELETE', '/api/settings/api-key', undefined, 20000);
+  check(r.ok && r.ms < 5000 && (await status()).api_key_configured === false && !(await status()).api_key_problem, `the key is removed (${r.ms} ms)`, r);
+  check(there() === false, 'no key of AgentWarden is left in the Keychain, old ones included', there());
   const kept = [log, ...['audit/audit.jsonl', 'secrets/anthropic.keychain'].map(f => existsSync(join(data, f)) ? readFileSync(join(data, f), 'utf8') : '')].join('\n');
   check(!kept.includes('sk-ant-test-'), 'and none was written into a log, the record or the data folder');
 } catch (e) {

@@ -793,7 +793,8 @@ fn risky_write(s: &Shared, id: &str, kp: Option<&str>) -> bool {
 fn risky_reason(id: &str) -> &'static str {
     match id {
         "desktop" => "The agent could change a shortcut on your Desktop, so that opening the shortcut runs a program the agent chose, outside the sandbox and as you.",
-        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ if cfg!(windows) => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a script or a document with macros that you open.",
     }
 }
 
