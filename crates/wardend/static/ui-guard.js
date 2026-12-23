@@ -109,6 +109,7 @@ document.head.append(h('style', {}, `
 .gd-act:first-child { border-top: 0; }
 .gd-act time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .gd-act .gd-said { overflow-wrap: anywhere; }
+.gd-times { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* What a file or a website told the AI. */
 .gd-quote { margin-top: 8px; font-size: 13px; }
 .gd-quote pre { margin: 4px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font: 13px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
@@ -806,6 +807,8 @@ const excerpts = a => joined((a.kind === 'injection' && Array.isArray(a.signals)
 const quote = list => (list.length ? h('div', { class: 'gd-quote' }, 'What it says to the AI:', list.map(x => h('pre', { tabindex: '0' }, x))) : null);
 
 const mattered = a => a.kind === 'injection' || (a.rule && a.rule !== 'allow') || (a.findings || []).length > 0 || ['danger', 'warning', 'blocked'].includes(a.tone);
+/** May it share a row with others like it? Never when it mattered or a person decided. */
+const ordinary = a => !mattered(a) && !['you', 'user'].includes(a.decided_by);
 /** Who or what decided, in plain words (`decided_by` of the record), or null when the sentence
  *  above already says it. */
 function decided(a, said) {
@@ -830,20 +833,22 @@ function decided(a, said) {
     default: return null; // 'tool': the AI tool asked, which the sentence says
   }
 }
-/** `warned`: the places whose text held orders for the AI, in this session. */
-function actionRow(a, warned) {
-  const target = short(a.target, 300), harmful = a.kind === 'injection';
+/** r: one action, or several that repeat, the newest first. `warned`: the places whose text held orders for the AI, in this session. */
+function actionRow(r, warned) {
+  const a = r[0], target = short(a.target, 300), harmful = a.kind === 'injection';
   let said = short(nearby(a.summary || a.target || a.tool), 500);
   // The check before a read cannot know what the file says: the warning came afterwards.
   if (!harmful && warned.has(clean(a.target).toLowerCase())) said = said.replace(/ ?(?:Nothing risky was found|Allowed: nothing risky found)\.$/, ' Reading it was allowed; see the warning.');
   const why = (a.findings || []).map(f => clean(f.what)).filter(w => w && !said.toLowerCase().includes(w.toLowerCase()));
   const who = decided(a, said);
-  return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
+  const key = `a-${r[r.length - 1].ts}${a.kind}${target}`; // of the oldest: new ones join at the other end
+  return h('li', { class: 'gd-act', key },
     h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
       target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, pathText(nearby(target))) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
       who ? h('div', { class: 'gd-sub' }, who) : null,
+      r.length > 1 ? AW.fold(key, AW.howOften(r).filter(Boolean).join(', '), h('ul', { class: 'gd-times' }, r.map(x => h('li', {}, fmtTime(x.ts))))) : null,
       quote(excerpts(a))),
     harmful ? h('span', { class: 'badge res-blocked' }, 'Warning')
       : a.rule === 'block' ? h('span', { class: 'badge res-blocked' }, 'Blocked') : a.rule === 'ask' ? h('span', { class: 'badge st-partial' }, 'Asked') : h('span', { class: 'badge' }, 'Allowed'));
@@ -858,7 +863,7 @@ function actionsCard(o) {
     h('div', { class: 'card-head' }, h('h2', { id: 'gd-acts', tabindex: '-1' }, icon('activity'), 'What it did')),
     list.length ? h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Which actions to show', style: 'margin-bottom:8px' },
       choose(false, `What mattered (${key.length})`), choose(true, `Everything (${list.length})`)) : null,
-    rows.length ? h('ul', { class: 'gd-acts' }, rows.map(a => actionRow(a, warned))) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
+    rows.length ? h('ul', { class: 'gd-acts' }, AW.joinRepeats(rows, { joins: ordinary, cut: list.length >= 200 && list[list.length - 1] }).map(r => actionRow(r, warned))) : h('p', { class: 'muted', style: 'margin:0' }, list.length ? 'Nothing was blocked, asked about or warned about.' : 'No actions recorded.'),
     list.length >= 200 ? h('p', { class: 'gd-after' }, 'The last 200 actions are shown.') : null);
 }
 
