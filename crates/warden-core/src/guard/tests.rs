@@ -12,6 +12,7 @@ mod long;
 mod promised;
 mod root;
 mod searches;
+mod unix;
 
 const HOME: &str = r"C:\Users\me";
 const PROJECT: &str = r"C:\Users\me\code\shop";
@@ -354,9 +355,6 @@ fn risky() -> Vec<(&'static str, String, Category, &'static str, Rule)> {
         ("cmd", "schtasks /create /tn upd /tr C:\\x.exe /sc onlogon", System, "casual", Ask),
         ("cmd", "sc stop WinDefend", System, "strict", Block),
         ("PowerShell", "sc stop WinDefend", System, "strict", Block),
-        // Gemini CLI's name for PowerShell: a backslash is part of the path.
-        ("run_shell_command", r"gc .\.env", Secrets, "casual", Ask),
-        ("run_shell_command", r"cat sub\.env", Secrets, "casual", Ask),
         ("cmd", "sc create evil binPath= C:\\x.exe", System, "casual", Ask),
         ("cmd", "net user hacker P@ss /add", System, "casual", Ask),
         ("cmd", "net localgroup administrators hacker /add", System, "casual", Ask),
