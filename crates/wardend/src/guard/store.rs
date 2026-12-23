@@ -242,6 +242,7 @@ fn problem_text(kind: &str) -> &'static str {
         "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
         "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
+        "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
         _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools, so they are not listed.",
@@ -481,6 +482,10 @@ impl Guard {
         if !p.contains(&kind) {
             p.push(kind);
         }
+    }
+
+    pub fn has_problem(&self, kind: &str) -> bool {
+        self.problems.lock().unwrap().iter().any(|k| *k == kind)
     }
 
     /// Takes a problem off the light: what it said is no longer so.

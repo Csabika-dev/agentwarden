@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use axum::Router;
-use serde_json::json;
+use serde_json::{json, Value};
+use warden_core::event::{Draft, Severity};
 use warden_core::guard::Context;
 
-use crate::state::AppRef;
+use crate::state::{ApiTokens, AppRef};
 
 mod api;
 mod backup;
@@ -131,6 +132,62 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
 }
 
+/// Puts back what a hook needs to reach this daemon, where it is gone: the key the hook
+/// program shows, and the small file that says where the daemon is. A program that cleans up,
+/// or a person tidying a folder, can take either away while the daemon runs, and then nothing
+/// is checked while everything looks fine. Answers which files were gone. Blocking file work.
+fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static str>> {
+    anyhow::ensure!(exe.is_file(), "warden-guard.exe is missing next to wardend.exe");
+    // Only what is surely gone or different counts: a file that another program holds at this
+    // moment is looked at again in two seconds.
+    let gone = |p: &Path, right: &dyn Fn(&str) -> bool| match std::fs::read(p) {
+        Ok(b) => !right(String::from_utf8_lossy(&b).trim()),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let keys = [(ApiTokens::guard_path(&app.data), &app.tokens.guard), (ApiTokens::api_path(&app.data), &app.tokens.user), (ApiTokens::analyzer_path(&app.data), &app.tokens.analyzer)];
+    let lost: Vec<bool> = keys.iter().map(|(p, key)| gone(p, &|t| t == key.as_str())).collect();
+    let mut back = vec![];
+    if lost.contains(&true) {
+        app.tokens.write(&app.data)?;
+        if lost[0] {
+            back.push("guard.token");
+        }
+    }
+    if gone(&exe.with_file_name(HOOK_FILE), &|t| leads_to_a_daemon(t, &app.data, port)) {
+        write_hook_file(exe, &app.data, port)?;
+        back.push(HOOK_FILE);
+    }
+    Ok(back)
+}
+
+/// Whether the hook program's small file names this daemon, or another one that runs from the
+/// same folder with a data folder of its own (that one's hooks are its own business: two
+/// daemons must not take the file from each other every two seconds).
+fn leads_to_a_daemon(text: &str, data: &Path, port: u16) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return false };
+    let (Some(named), Some(at)) = (v["data"].as_str().map(PathBuf::from), v["port"].as_u64().and_then(|p| u16::try_from(p).ok())) else { return false };
+    if named == data {
+        return at == port && v["pid"].as_u64() == Some(std::process::id().into());
+    }
+    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], at)), std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// Every two seconds: hooks can still reach this daemon (see [`put_back`]). What was gone is
+/// recorded and shown on the light, and so is what cannot be put back, until it can.
+fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
+    match put_back(app, exe, port) {
+        Ok(back) => {
+            g.mended("hook_file");
+            if !back.is_empty() && !g.has_problem("put_back") {
+                app.record(Draft::new("guard", "guard.config", "daemon").severity(Severity::Medium).details(json!({ "problem": "hook_file", "repaired": back })));
+                g.warn("put_back");
+            }
+        }
+        Err(e) if !g.has_problem("hook_file") => g.problem(app, "hook_file", json!({ "error": store::clip(&format!("{e:#}"), 300) })),
+        Err(_) => {}
+    }
+}
+
 /// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
 /// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
@@ -202,6 +259,10 @@ pub fn start(app: &AppRef, port: u16) {
             g.tick(&app);
             // What a hook did without an answer (the daemon was busy) is taken in soon.
             hook::take_in_offline_log(&app);
+            if let (None, Ok(exe)) = (UNSUPPORTED, std::env::current_exe()) {
+                let (app, g) = (app.clone(), g.clone());
+                let _ = tokio::task::spawn_blocking(move || keep_reachable(&app, &g, &exe.with_file_name("warden-guard.exe"), port)).await;
+            }
         }
     });
 }

@@ -84,7 +84,7 @@ The light: **red** when something was blocked or hidden instructions were found
 in the last 15 minutes and you have not looked yet; **yellow** when a question
 waits for you, when actions went unchecked, when something keeps Guard mode
 from working as you set it (your settings could not be read, the hook program
-could not be set up, copies of changed files could not be kept, the activity
+could not be set up or a file it needs was missing, copies of changed files could not be kept, the activity
 record cannot be written), when Guard mode is paused, or when a protected tool
 needs attention; **green** otherwise.
 
@@ -124,7 +124,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   reads its token from `<data>\secrets\guard.token`, posts to the daemon and
   prints the answer. It finds the daemon through `warden-guard.json` next to
   itself, which the daemon writes at every start (data folder, port, process
-  id, AgentWarden's own files). Whatever goes wrong, it prints nothing and
+  id, AgentWarden's own files). The daemon looks every two seconds whether both
+  files are there and puts them back if something removed them (`guard.config`
+  problem `hook_file` with `repaired`). Whatever goes wrong, it prints nothing and
   exits with 0, which every tool reads as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
