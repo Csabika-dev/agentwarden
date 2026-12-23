@@ -102,6 +102,7 @@ pub struct AuditLog {
     limits: Limits,
     opened: Instant,
     rest_unread: bool,
+    begun_here: bool,
     /// Held while the file is checked: one reader at a time. Never together with `inner` for
     /// longer than it takes to copy a few values.
     turn: Mutex<()>,
@@ -198,6 +199,16 @@ pub struct VerifyReport {
     pub head_hash: String,
 }
 
+/// How the reason begins that only repeats what opening the log found. Nothing else is wrong then.
+const FROM_START: &str = "problem found when the daemon started: ";
+
+impl VerifyReport {
+    /// Whether everything fits now, and all that is wrong is what opening the log found.
+    pub fn only_from_start(&self) -> bool {
+        !self.ok && self.reason.as_ref().is_some_and(|r| r.starts_with(FROM_START))
+    }
+}
+
 /// What a check of the file found, and how much of the file was read for it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
@@ -210,6 +221,9 @@ pub struct Check {
     pub checked: String,
     /// How much of the file the answer covers.
     pub bytes: u64,
+    /// The last record that was there at that full reading.
+    #[serde(skip)]
+    pub checked_seq: u64,
 }
 
 /// What is known about the record without reading anything (see [`AuditLog::standing`]).
@@ -222,6 +236,11 @@ pub struct Standing {
     pub state: Condition,
     /// When the whole file was last read. `None`: not yet since the daemon started.
     pub checked: Option<String>,
+    /// The last record that was there then. Those after it were written by this daemon since.
+    pub checked_seq: Option<u64>,
+    /// `Changed` only for what opening the log found: everything fits now.
+    #[serde(skip)]
+    pub only_from_start: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -232,6 +251,11 @@ pub enum Condition {
     Checking,
     /// The last check found something, or records are not reaching the disk.
     Changed,
+    /// Something does not fit that can have a harmless reason. Like the next one, this comes
+    /// from the comparison with the fingerprints outside (`crate::auditcheck`), not from here.
+    Unclear,
+    /// It fits by itself, but there was nothing outside to compare it with.
+    Unconfirmed,
 }
 
 /// Whether records are reaching the disk. Not `ok` means the durable log is
@@ -640,6 +664,7 @@ impl AuditLog {
             None => {}
         }
 
+        let begun_here = seq == 0 && skipped_lines == 0 && head_event.is_none();
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let good_len = file.metadata()?.len();
         let head_file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&head_path).ok();
@@ -647,7 +672,7 @@ impl AuditLog {
         let mut checks = Checks::default();
         if all_read == Some(good_len) {
             let report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: last_hash.clone() };
-            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len };
+            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len, checked_seq: seq };
             checks = Checks {
                 seen: Seen::UpTo { len: good_len, seq, hash: last_hash.clone() },
                 full: Some(Full { began: Instant::now(), took: Duration::ZERO, check: check.clone() }),
@@ -681,6 +706,7 @@ impl AuditLog {
             limits,
             opened: Instant::now(),
             rest_unread,
+            begun_here,
             turn: Mutex::new(()),
             checks: Mutex::new(checks),
         });
@@ -1083,6 +1109,12 @@ impl AuditLog {
         self.rest_unread
     }
 
+    /// Whether the record begins with this run: nothing in it was written before, so nobody can
+    /// have changed it while the daemon was stopped.
+    pub fn begun_here(&self) -> bool {
+        self.begun_here
+    }
+
     /// What is wrong that can be seen without reading the log: records that do not reach the
     /// disk, a head file that cannot be kept, or what opening it found.
     pub fn trouble(&self) -> Option<String> {
@@ -1141,18 +1173,26 @@ impl AuditLog {
 
     /// What is known about the record without reading anything, for status displays.
     pub fn standing(&self) -> Standing {
-        let (seq, head_hash, bytes, trouble) = {
+        let (seq, head_hash, bytes, failing, at_start) = {
             let g = self.inner.lock().unwrap();
-            (g.seq, g.last_hash.clone(), g.good_len, g.degraded.is_some() || g.startup_problem.is_some())
+            (g.seq, g.last_hash.clone(), g.good_len, g.degraded.is_some(), g.startup_problem.is_some())
         };
         let c = lock(&self.checks);
+        let found = c.last.as_ref().map(|l| &l.report).filter(|r| !r.ok);
         let state = match &c.last {
-            _ if trouble => Condition::Changed,
-            Some(l) if !l.report.ok => Condition::Changed,
+            _ if failing || at_start || found.is_some() => Condition::Changed,
             Some(_) => Condition::Intact,
             None => Condition::Checking,
         };
-        Standing { seq, head_hash, bytes, state, checked: c.full.as_ref().map(|f| f.check.checked.clone()) }
+        Standing {
+            seq,
+            head_hash,
+            bytes,
+            state,
+            checked: c.full.as_ref().map(|f| f.check.checked.clone()),
+            checked_seq: c.full.as_ref().map(|f| f.check.checked_seq),
+            only_from_start: state == Condition::Changed && !failing && found.is_none_or(VerifyReport::only_from_start),
+        }
     }
 
     /// The whole file, from the first record on. Only with the turn taken.
@@ -1170,7 +1210,8 @@ impl AuditLog {
             false => Seen::Broken,
         };
         self.judge(&mut report, &at);
-        let check = Check { report, full: true, checked, bytes: at.len };
+        let checked_seq = read.as_ref().ok().and_then(|r| r.last.as_ref()).map_or(0, |l| l.0.min(at.seq));
+        let check = Check { report, full: true, checked, bytes: at.len, checked_seq };
         let full = Some(Full { began, took: began.elapsed(), check: check.clone() });
         *lock(&self.checks) = Checks { seen, full, last: Some(check.clone()), ended: Some(Instant::now()) };
         (check, at, read)
@@ -1179,10 +1220,10 @@ impl AuditLog {
     /// What was added since the last check. `None`: the whole file has to be read, because it
     /// is time for that or because something is not as it was. Only with the turn taken.
     fn read_new(&self) -> Option<Check> {
-        let (seen, checked, last) = {
+        let (seen, checked, checked_seq, last) = {
             let c = lock(&self.checks);
             let full = c.full.as_ref().filter(|f| f.began.elapsed() < self.limits.full_after.max(f.took * FULL_SHARE))?;
-            (c.seen.clone(), full.check.checked.clone(), c.last.clone())
+            (c.seen.clone(), full.check.checked.clone(), full.check.checked_seq, c.last.clone())
         };
         let check = match seen {
             Seen::Nothing => return None,
@@ -1196,7 +1237,7 @@ impl AuditLog {
                 let mut report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: hash.clone() };
                 self.judge(&mut report, &at);
                 lock(&self.checks).seen = Seen::UpTo { len: at.len, seq, hash };
-                Check { report, full: false, checked, bytes: at.len }
+                Check { report, full: false, checked, bytes: at.len, checked_seq }
             }
         };
         let mut c = lock(&self.checks);
@@ -1223,7 +1264,7 @@ impl AuditLog {
         } else if !self.head_file_fits() {
             Some((None, "the audit head file does not match the log head (head file modified, deleted or unwritable)".into()))
         } else {
-            at.startup_problem.as_ref().map(|p| (None, format!("problem found when the daemon started: {p}")))
+            at.startup_problem.as_ref().map(|p| (None, format!("{FROM_START}{p}")))
         };
         if let Some((first, why)) = problem {
             r.ok = false;

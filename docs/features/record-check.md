@@ -27,6 +27,22 @@ part reads those fingerprints back and compares.
   - "The newest records are missing: on Dec 5, 14:02, the record went up to #1300, now it ends at #1250."
   - "The record's own chain fits together, but it could not be compared with the macOS log: …" It is never
     called intact when nothing could be compared.
+- **Everywhere the same**: the light, the Activity page, the exported record, the readable report, an incident
+  report and `warden-verify` on an export use one answer. It is made of the record's own chain, read for this
+  answer, and of the last comparison with the system's log. A report waits up to 5 seconds for a comparison that
+  is under way. They call the record:
+
+  | Called | When |
+  |---|---|
+  | unchanged | It fits together, and the comparison found nothing. Or it began with this start of AgentWarden |
+  | not compared yet | It fits together, and the comparison of this start is not finished |
+  | not confirmed | It fits together, but there was nothing to compare it with: entries that were changed or removed while AgentWarden was stopped would not be noticed |
+  | needs a look | "It cannot tell", below |
+  | changed or damaged | The chain or the comparison does not fit. Also when you said that you know about it: whoever gets the file does not know |
+  | not complete | New entries do not reach the disk |
+
+- **How far it was checked**: the page says "78 entries (57 KB), the first 12 checked 5 minutes ago, 66 written
+  since" when the last reading of the whole record is older than its newest entries.
 - **Something does not match**: a critical entry in the record, and the light turns red. "Mark as seen"
   ends the red light until the next start. **I know about this** ends the alarm for this finding; the page
   goes on saying what is wrong, every start writes a medium entry about it (a critical one when the chain
@@ -63,10 +79,10 @@ On Windows you can also drop the file onto the program. It ends with:
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Nothing wrong found in a full export |
+| 0 | Nothing wrong found in a full export, and AgentWarden called its record unchanged when it was exported |
 | 1 | Changed, or not complete |
 | 2 | Not a record |
-| 3 | Nothing wrong found, but the file cannot tell whether entries are missing: the export of one sandbox, `audit.jsonl` itself, or an export made while the record already had a problem |
+| 3 | The entries in the file fit together, but that is not all there is to know: the export of one sandbox, `audit.jsonl` itself, or an export made when AgentWarden did not call its record unchanged. If it knew of a problem, the text begins with "HAVE A LOOK" and says which |
 
 It checks the file alone and does not look at the system's log. Two things get past it:
 
@@ -152,10 +168,14 @@ not be read to its end, the page says that too.
   The fingerprints are read before the record, so none can be newer than what is compared.
 - API: `GET /api/auditcheck`, `GET /api/auditcheck/try`; for the signed-in person only:
   `POST /api/auditcheck/check`, `POST /api/auditcheck/known {key}`.
-- API of the chain: `GET /api/audit/verify` reads the whole record; `?quick=1` is for a page that asks again and
-  again. The answer says which it was (`full`), when the whole record was last read (`checked`) and how much it
-  covers (`bytes`). `GET /api/status` has the same without reading: `audit: {seq, head_hash, bytes, state, checked}`,
-  `state` being `checking`, `intact` or `changed`.
+- One answer for all: `auditcheck::with_comparison(app, report)` joins a check of the chain with the last
+  comparison. `state` is `unchanged`, `not_compared_yet`, `not_confirmed`, `needs_a_look`, `changed` or
+  `not_complete`, and `says` the sentence. Whoever writes a new report goes through `auditcheck::full(app)`.
+- API of the record: `GET /api/audit/verify` reads the whole record; `?quick=1` is for a page that asks again and
+  again. `ok`, `state` and `says` are the joined answer. It also says which reading it was (`full`), when the whole
+  record was last read (`checked`) and how much it covers (`bytes`). `GET /api/status` has the same without reading:
+  `audit: {seq, head_hash, bytes, state, checked, checked_seq}`, `state` being `checking`, `intact`, `changed`,
+  `unclear` or `unconfirmed`, and `checked_seq` the last entry that was there when the whole record was read.
 - `node tests/record-load.mjs <folder with wardend.exe>` tries all this with 200,000 entries.
 - Tests use a list in memory in place of the system's log. Unit tests never read the real one through this
   part, and write nothing into it.

@@ -141,10 +141,10 @@ function notice() {
       v.key ? { id: 'known', label: 'I know about this', onclick: () => iKnow(v) } : null].filter(Boolean) };
 }
 
-/** What the comparison with the fingerprints outside says when the record is not what AgentWarden wrote, else ''. */
-const changed = () => (data && data.verdict && data.verdict.state === 'mismatch' ? String(data.verdict.sentence || '') : '');
+/** The sentence of the last comparison when its result was this one ('mismatch', 'unclear', 'unconfirmed'), else ''. */
+const said = state => (data && data.verdict && data.verdict.state === state ? String(data.verdict.sentence || '') : '');
 
-AW.auditcheck = { notice, changed, reload: load };
+AW.auditcheck = { notice, said, reload: load };
 
 // Settings: the last card of "This installation".
 const sys = AW.VIEWS.system;

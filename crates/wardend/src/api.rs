@@ -340,11 +340,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 async fn status(State(app): State<AppRef>) -> Json<Value> {
-    let mut audit = app.audit.standing();
-    // The fingerprints outside the data folder show changes that the record's own chain cannot.
-    if crate::auditcheck::mismatch(&app) {
-        audit.state = warden_core::audit::Condition::Changed;
-    }
+    let audit = crate::auditcheck::standing(&app);
     // Whoever keeps looking is not shown a state that is much older than a minute.
     if app.audit.check_due() {
         let app = app.clone();
@@ -547,8 +543,18 @@ struct VerifyQ {
 /// only when it is time for that or when something does not fit. `full` says which it was.
 async fn verify(State(app): State<AppRef>, Query(q): Query<VerifyQ>) -> Json<Value> {
     let quick = q.quick.is_some_and(|q| !matches!(q.as_str(), "0" | "false"));
-    let r = tokio::task::spawn_blocking(move || if quick { app.audit.check() } else { app.audit.check_full() }).await.unwrap();
-    Json(json!(r))
+    let (told, c) = tokio::task::spawn_blocking(move || {
+        if !quick {
+            return crate::auditcheck::full(&app);
+        }
+        let c = app.audit.check();
+        (crate::auditcheck::with_comparison(&app, c.report.clone()), c)
+    })
+    .await
+    .unwrap();
+    let mut v = json!(told);
+    (v["full"], v["checked"], v["bytes"]) = (json!(c.full), json!(c.checked), json!(c.bytes));
+    Json(v)
 }
 
 #[derive(Deserialize)]
@@ -574,11 +580,12 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
     }
     let path = app.audit.path().to_path_buf();
     let a2 = app.clone();
-    // Both at one moment: `warden-verify` compares the exported records with the count and
-    // the last hash in the first line.
-    let (verify, len) = tokio::task::spawn_blocking(move || a2.audit.verify_with_len())
+    // Count, last hash and length are of one moment: `warden-verify` compares the exported
+    // records with what the first line says.
+    let (verify, check) = tokio::task::spawn_blocking(move || crate::auditcheck::full(&a2))
         .await
         .map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let len = check.bytes;
     let report = q.format.as_deref() == Some("report");
     let mut head = json!({ "export": "agentwarden-forensic-log", "generated": warden_core::now_rfc3339(), "sandbox": sb, "chain_verification": verify,
         "note": "Lines are original audit records. Each carries prev_hash/hash; a filtered export keeps each record's original hashes, so verify against the full log." }).to_string();
@@ -589,9 +596,8 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
             None => "all sandboxes".to_string(),
         };
         head = format!(
-            "AgentWarden activity report: {title}\nGenerated: {}\nActivity record: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the exported record.\n\n",
-            warden_core::now_rfc3339(),
-            if verify.ok { format!("unchanged, {} records checked", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the records do not fit each other".into())) }
+            "AgentWarden activity report: {title}\nGenerated: {}\nActivity record: {}. {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the exported record.\n\n",
+            warden_core::now_rfc3339(), verify.state.words(), verify.says
         );
     }
     app.record(Draft::new("control", "audit.export", c.actor).details(json!({ "sandbox": sb, "format": if report { "report" } else { "records" } })));

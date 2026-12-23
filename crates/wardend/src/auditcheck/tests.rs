@@ -240,6 +240,162 @@ async fn a_long_record_is_being_checked_until_all_of_it_was_read() {
     done(app);
 }
 
+/// What each place that a person reads or hands to others says about the record.
+struct Everywhere {
+    /// `GET /api/audit/verify`.
+    verify: Value,
+    /// The export's first line, and what `warden-verify` makes of the file.
+    export: Value,
+    program: core::FileCheck,
+    /// The third line of the readable report.
+    readable: String,
+    /// The incident report: for the page, and as a file.
+    incident: Value,
+    page: String,
+}
+
+async fn text(app: &AppRef, uri: &str) -> String {
+    let req = Request::builder().uri(uri).header("host", "127.0.0.1:7910").header("authorization", format!("Bearer {}", app.tokens.user));
+    let res = crate::api::router(app.clone()).oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+async fn everywhere(app: &AppRef) -> Everywhere {
+    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox("sb1"));
+    let export = text(app, "/api/audit/export").await;
+    let file = app.data.join("export.ndjson");
+    std::fs::write(&file, &export).unwrap();
+    Everywhere {
+        verify: call(app, "GET", "/api/audit/verify", None).await.1,
+        export: serde_json::from_str::<Value>(export.lines().next().unwrap()).unwrap()["chain_verification"].clone(),
+        program: core::check_file(&file),
+        readable: text(app, "/api/audit/export?format=report").await.lines().nth(2).unwrap().to_string(),
+        incident: call(app, "GET", "/api/incident/sandbox/sb1", None).await.1["record"].clone(),
+        page: text(app, "/api/incident/sandbox/sb1?format=html").await,
+    }
+}
+
+impl Everywhere {
+    /// All of them call the record `state` (`words` in a report), and give the same reason.
+    fn say(&self, ok: bool, state: &str, words: &str, why: &str) {
+        for v in [&self.verify, &self.export] {
+            assert_eq!((v["ok"].as_bool(), v["state"].as_str()), (Some(ok), Some(state)), "{v}");
+            assert!(v["says"].as_str().unwrap().contains(why), "{v}");
+        }
+        assert!(self.readable.starts_with(&format!("Activity record: {words}. ")) && self.readable.contains(why), "{}", self.readable);
+        assert_eq!((self.incident["chain_ok"].as_bool(), self.incident["chain_state"].as_str()), (Some(ok), Some(words)), "{}", self.incident);
+        assert!(self.incident["chain_says"].as_str().unwrap().contains(why), "{}", self.incident);
+        assert!(self.page.contains(&format!("<strong>Activity record: {words}.</strong>")) && self.page.contains(why));
+        // Nothing that is handed to others claims more than that.
+        let all = format!("{} {} {} {}", self.export, self.program.text, self.readable, self.page);
+        for claim in ["none was", "nothing was removed", "tamper"] {
+            assert!(!all.contains(claim), "{claim}: {all}");
+        }
+        assert!(words == "unchanged" || !(self.readable.contains("unchanged") || self.page.contains("record: unchanged")), "{}", self.readable);
+        // warden-verify: 0 only for a record that AgentWarden itself called unchanged.
+        assert_eq!((self.program.result == core::FileResult::Fits, self.program.text.starts_with("INTACT: ")), (words == "unchanged", ok), "{}", self.program.text);
+        assert!(words == "unchanged" || self.program.text.contains(why), "{}", self.program.text);
+    }
+}
+
+/// The light, the page, both exports, `warden-verify` and the incident report say the same.
+#[tokio::test]
+async fn every_report_says_what_the_comparison_knows() {
+    // Before there is a result.
+    let (data, log) = earlier_run("ac-told", 40, 5);
+    let path = record_of(&data);
+    let good = std::fs::read_to_string(&path).unwrap();
+    let app = open(&data, &log);
+    let gate = log.gate.clone();
+    let hold = gate.lock().unwrap();
+    *part(&app).source.write().unwrap() = Arc::new(log.clone());
+    start(&app, &data);
+    everywhere(&app).await.say(true, "not_compared_yet", "not compared yet", "not been compared yet with the fingerprints");
+    assert_eq!(standing(&app).await.0, "checking");
+    drop(hold);
+    wait(&app);
+    let said = everywhere(&app).await;
+    said.say(true, "unchanged", "unchanged", "entries fit together and match the fingerprints that AgentWarden keeps in ");
+    assert!(said.page.contains(&format!("Fingerprint of the newest entry when this report was made: {}.", said.incident["chain_head"].as_str().unwrap())));
+    assert_eq!(standing(&app).await.0, "intact");
+    drop(app);
+
+    // Entries were cut off the end and everything else was made to fit: only the comparison knows.
+    std::fs::write(&path, &good).unwrap();
+    forge(&path, |_| {}, 33);
+    let app = open(&data, &log);
+    app.record(Draft::new("control", "daemon.start", "daemon"));
+    let v = started(&app, &log);
+    assert!(app.audit.verify().ok && light(&app).await.0 == "red");
+    let why = v["verdict"]["sentence"].as_str().unwrap();
+    let said = everywhere(&app).await;
+    said.say(false, "changed", "changed or damaged", why);
+    assert!(said.page.contains("Treat the list below with care."));
+    assert_eq!((&said.verify["first_bad_seq"], said.verify["reason"].as_str()), (&v["verdict"]["from_seq"], Some(why)));
+    // Others do not know what the person knows: the reports go on saying it.
+    call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    let said = everywhere(&app).await;
+    said.say(false, "changed", "changed or damaged", why);
+    assert!(light(&app).await.0 == "green" && said.readable.ends_with("It was marked as known here."), "{}", said.readable);
+    drop(app);
+
+    // No log to compare with.
+    std::fs::write(&path, &good).unwrap();
+    forge(&path, |_| {}, usize::MAX);
+    log.refuse.store(true, Ordering::SeqCst);
+    let app = open(&data, &log);
+    started(&app, &log);
+    everywhere(&app).await.say(true, "not_confirmed", "not confirmed", "this account may not read it. So AgentWarden cannot say whether entries were changed or removed");
+    assert_eq!((standing(&app).await.0.as_str(), light(&app).await.0.as_str()), ("unconfirmed", "green"));
+    drop(app);
+
+    // The same with a record that this run began itself: nobody can have changed it before.
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let app = open(&data, &log);
+    app.record(Draft::new("control", "daemon.start", "daemon"));
+    started(&app, &log);
+    everywhere(&app).await.say(true, "unchanged", "unchanged", "entries fit together. The record begins on ");
+    assert_eq!(standing(&app).await.0, "intact");
+    done(app);
+}
+
+/// A finding with a harmless explanation is not called "changed", and not "unchanged" either.
+#[tokio::test]
+async fn a_report_about_a_record_that_needs_a_look() {
+    let (data, log) = earlier_run("ac-told-look", 30, 120);
+    std::fs::remove_dir_all(data.join("audit")).unwrap();
+    let app = open(&data, &log);
+    app.record(Draft::new("control", "daemon.start", "daemon"));
+    let v = started(&app, &log);
+    assert_eq!((state(&v), standing(&app).await.0.as_str(), light(&app).await.0.as_str()), (("unclear", "started_over"), "unclear", "yellow"), "{v}");
+    everywhere(&app).await.say(false, "needs_a_look", "needs a look", "Either AgentWarden was removed together with its data, or somebody replaced the record.");
+    // What the chain itself shows is more than that.
+    let path = record_of(&data);
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replacen("daemon.start", "daemon.stort", 1)).unwrap();
+    let t = with_comparison(&app, app.audit.verify());
+    assert_eq!((t.report.ok, t.state, t.report.first_bad_seq), (false, Called::Changed, Some(1)), "{t:?}");
+    done(app);
+}
+
+/// The page says "the first 12 checked 5 minutes ago, 66 written since".
+#[tokio::test]
+async fn the_status_says_how_far_the_last_full_check_went() {
+    let (data, log) = earlier_run("ac-reach", 30, 5);
+    let app = open(&data, &log);
+    started(&app, &log);
+    for i in 0..5 {
+        app.record(Draft::new("process", "process.start", "test").resource(format!("later-{i}.")));
+    }
+    app.audit.check();
+    let s = call(&app, "GET", "/api/status", None).await.1["audit"].clone();
+    // #31 is the entry about the comparison itself.
+    assert_eq!((s["state"].as_str(), s["seq"].as_u64(), s["checked_seq"].as_u64()), (Some("intact"), Some(36), Some(30)), "{s}");
+    app.audit.check_full();
+    assert_eq!(call(&app, "GET", "/api/status", None).await.1["audit"]["checked_seq"], 36);
+    done(app);
+}
+
 /// The answers of `GET /api/audit/verify`: all of it for a person, what is new for a page that
 /// asks again and again, and which of the two it was.
 #[tokio::test]
@@ -248,7 +404,7 @@ async fn the_answer_says_how_much_was_read() {
     let app = open(&data, &log);
     let get = |q: &'static str| { let app = app.clone(); async move { call(&app, "GET", &format!("/api/audit/verify{q}"), None).await.1 } };
     let v = get("").await;
-    assert_eq!(v.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["bytes", "checked", "first_bad_seq", "full", "head_hash", "ok", "reason", "records"]);
+    assert_eq!(v.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["bytes", "checked", "first_bad_seq", "full", "head_hash", "ok", "reason", "records", "says", "state"]);
     assert_eq!((v["ok"].as_bool(), v["full"].as_bool(), v["records"].as_u64(), v["bytes"].as_u64()), (Some(true), Some(true), Some(30), Some(std::fs::metadata(record_of(&data)).unwrap().len())));
     app.record(Draft::new("process", "process.start", "test").resource("later."));
     let q = get("?quick=1").await;
@@ -293,7 +449,7 @@ async fn a_forged_record_is_a_critical_event_and_a_red_light() {
     let (l, why) = light(&app).await;
     assert!(l == "red" && why.starts_with("The activity record is not what AgentWarden wrote. The record was rewritten after "), "{l} {why}");
     // Its own chain fits, so only this comparison shows it: the page is told that it was changed.
-    assert_eq!((call(&app, "GET", "/api/audit/verify", None).await.1["ok"].as_bool(), standing(&app).await.0.as_str()), (Some(true), "changed"));
+    assert_eq!((app.audit.verify().ok, call(&app, "GET", "/api/audit/verify", None).await.1["ok"].as_bool(), standing(&app).await.0.as_str()), (true, Some(false), "changed"));
 
     // The same finding on request is not recorded again. Looking ends the red light for now.
     call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
