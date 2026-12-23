@@ -1339,7 +1339,7 @@ async fn post_pick_folder(State(app): State<AppRef>, Extension(c): Extension<Cal
     #[cfg(not(windows))]
     {
         let _ = (&app, req);
-        Err(SetupErr(StatusCode::NOT_IMPLEMENTED, "the folder picker is only available on Windows in this build; type the folder path instead".into()))
+        Err(SetupErr(StatusCode::NOT_IMPLEMENTED, "it exists on Windows only in this build".into()))
     }
     #[cfg(windows)]
     {

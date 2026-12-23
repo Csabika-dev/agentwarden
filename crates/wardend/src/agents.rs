@@ -510,7 +510,7 @@ fn copy_tree(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
 
 /// A real program (a PE file on Windows, ELF on Linux, Mach-O on macOS): the only kind
 /// of file an agent "command" may make AgentWarden grant read access to.
-fn is_program(p: &Path) -> bool {
+pub(crate) fn is_program(p: &Path) -> bool {
     let mut b = [0u8; 4];
     if std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_err() {
         return false;
@@ -583,7 +583,7 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
         "claude-code" => {
             let raw = agent.command.trim().trim_matches('"');
             if raw.is_empty() {
-                bail!("choose the Claude Code program (claude.exe)");
+                bail!("choose the Claude Code program ({})", if cfg!(windows) { "claude.exe" } else { "claude" });
             }
             let p = strip_unc(std::fs::canonicalize(raw).with_context(|| format!("Claude Code was not found at {raw}"))?);
             let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -671,6 +671,11 @@ fn runtime_files(app: &AppRef, agent: &AgentSpec, node: Option<PathBuf>) -> Resu
 pub fn grant_runtime(app: &AppRef, identity: &Identity, agent: &AgentSpec) -> Result<()> {
     if !BRIDGED_KINDS.contains(&agent.kind.as_str()) {
         return Ok(());
+    }
+    let program = agent.command.trim().trim_matches('"');
+    if !cfg!(windows) && agent.kind == "claude-code" && !Path::new(program).is_file() {
+        // There each version is a file of its own, and Claude Code removes old ones after an update.
+        bail!("Claude Code is no longer at {program}: it removes old versions when it updates itself, or it was uninstalled. Make a new sandbox, which uses the version that is installed now");
     }
     let node = match node_runtime(app) {
         Ok(n) => n,
