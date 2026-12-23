@@ -21,6 +21,7 @@ Intel chip and macOS 15:
 | While AgentWarden is stopped, Claude Code goes on without the check, or has risky steps refused if you chose that | the same test |
 | 19 pretend attacks and 6 everyday steps get the right answers, in the message formats of Claude Code, Codex, Copilot, Gemini CLI, Cursor and Grok | `tests/guard-check-e2e.mjs` |
 | **Protect** and **Remove protection** give every settings file back byte for byte | `tests/integrations-e2e.mjs` |
+| `setup.sh --uninstall` gives a protected Claude Code its settings back byte for byte, also while AgentWarden is stopped | `tests/setup-unix-real.sh` |
 | The command in a tool's settings starts the check through sh, bash and zsh, from folders with spaces, quotes, `$` or `ü` in their names | `integrations/hooktest/unix.rs` |
 | Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
 | One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 19.8 ms, the median of 200 |
