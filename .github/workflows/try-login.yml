@@ -3,43 +3,67 @@ name: Try login
 on:
   push:
     branches: [unix-tests]
-  workflow_dispatch:
-    inputs:
-      from:
-        description: The run of packages.yml whose downloads are tried
-        required: true
-        type: string
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: try-login-${{ github.sha }}
+  group: try-login
   cancel-in-progress: true
 jobs:
-  login:
-    name: login, ${{ matrix.os }}
+  package:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x64-unchecked }
-          - { os: ubuntu-22.04, name: linux-x64-unchecked }
-          - { os: macos-15-intel, name: macos-x64-unchecked }
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: macos-15-intel, name: macos-x64 }
+    name: package, ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: try-login-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+      - run: node packaging/package-unix.mjs --out "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/package/*
+          retention-days: 3
+  login:
+    name: login, ${{ matrix.os }}
+    needs: package
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x64 }
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: macos-15-intel, name: macos-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # The finished package of another run, with this branch's setup.sh: nothing has to be built.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          FROM: ${{ inputs.from || '51443873342' }}
-        run: gh run download "$FROM" --repo "$GITHUB_REPOSITORY" -n ${{ matrix.name }} -D "$RUNNER_TEMP/p"
-      - run: node tests/login-check.mjs "$RUNNER_TEMP"/p/*.tar.gz --throwaway --setup setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/p
+      - run: node tests/login-check.mjs "$RUNNER_TEMP"/p/*.tar.gz --throwaway
   unit:
-    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
