@@ -1083,12 +1083,14 @@ function loop(fn, interval) {
   tick();
 }
 async function pollStatus() {
+  const was = recordState();
   try { S.status = await api('GET', '/api/status'); } catch (_) { /* offline handled */ }
-  // The service checks its record by itself: when it finds a change, ask what exactly is wrong.
-  const a = S.status && S.status.audit;
-  if (a && a.state === 'changed' && (!S.verify || S.verify.ok)) verifyAudit(false);
+  // The service checks its record by itself, as long as somebody looks. What exactly does not fit
+  // is asked for once, and again when it has read everything anew.
+  const now = recordState();
+  if (now.state === 'changed' && (!S.verify || was.state !== 'changed' || was.checked !== now.checked)) verifyAudit(false);
   renderPills(); renderStopAll();
-  if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts') updateMounted();
+  if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts' || S.tab === 'audit') updateMounted();
 }
 async function refreshSandboxes() {
   if (S.online === false) return;
@@ -1146,33 +1148,50 @@ async function loadInitialFeed() {
     }
   } catch (_) { /* offline */ }
 }
-// "Check now" has the whole record read again. The check this page repeats by itself asks for less:
-// the service then reads what was added since the last one. A service that does not know the
-// parameter always reads everything.
-const QUICK_CHECK = '?quick=1';
-async function verifyAudit(showToast) {
-  if (showToast) { S.checking = true; updateMounted(); }
+/** "Check now" (asked): the service reads the whole record again, and a note says the result. Otherwise it reads only what is new, to tell this page what does not fit. */
+async function verifyAudit(asked) {
+  if (asked) { S.checking = true; updateMounted(); }
   try {
-    const v = await api('GET', '/api/audit/verify' + (showToast ? '' : QUICK_CHECK));
-    S.verify = Object.assign({}, v || {}, { _at: Date.now() });
-    if (showToast) {
-      if (S.verify.ok) toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
-      else if (S.verify.ok == null) toast('ok', 'The record is being checked', 'The result shows here when the check is through.');
-      else toast('error', 'The record was changed or damaged', `First entry that does not fit: #${S.verify.first_bad_seq ?? '?'}. ${S.verify.reason || ''}`, 'Export the record now and keep the file. Entries after this point may have been changed.');
+    S.verify = await api('GET', '/api/audit/verify' + (asked ? '' : '?quick=1'));
+    if (asked) {
+      await pollStatus();
+      const p = recordProblem();
+      if (p) toast('error', p.title, p.text, p.todo);
+      else toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
     }
   } catch (err) {
-    if (showToast) toast('error', "Couldn't check the record", err.message, fixFor(err));
+    if (asked) toast('error', "Couldn't check the record", err.message, fixFor(err));
   }
-  if (showToast) S.checking = false;
+  if (asked) S.checking = false;
   renderPills();
   if (S.tab === 'audit' || S.view !== 'sandbox') updateMounted();
 }
-/** What is known about the activity record: unchanged, changed, checking (the service reads it right now) or unknown. */
+/** What the service says about the activity record: unchanged, changed, checking (not read through yet since the start) or unknown (no answer yet). checked: when all of it was last read. */
 function recordState() {
-  const a = (S.status && S.status.audit) || {}, v = S.verify;
-  const state = a.state === 'changed' || (v && v.ok === false) ? 'changed' : a.state === 'checking' ? 'checking'
-    : a.state === 'intact' || (!a.state && v && v.ok) ? 'unchanged' : 'unknown';
-  return { state, bytes: a.bytes, entries: a.seq ?? (v && v.records), checked: a.checked || (v && v._at) || null };
+  const a = (S.status && S.status.audit) || {};
+  return { state: { intact: 'unchanged', changed: 'changed', checking: 'checking' }[a.state] || 'unknown', bytes: a.bytes, entries: a.seq, checked: a.checked || null };
+}
+/**
+ * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }.
+ * why is the service's own, technical reason. The service calls a record "changed" as well while
+ * new entries do not reach the disk; nobody changed anything then, so that is said differently.
+ */
+function recordProblem() {
+  if (recordState().state !== 'changed') return null;
+  const v = S.verify && S.verify.ok === false ? S.verify : {}, why = String(v.reason || ''), n = v.first_bad_seq;
+  if (/writes have been failing|not written to disk/.test(why)) {
+    return { pill: 'Activity record not complete', title: 'The record is not complete', why,
+      text: `AgentWarden cannot write down what happens. ${n != null ? `The entries from #${n} on` : 'New entries'} wait in memory and are lost when it stops.`,
+      todo: 'Check that the disk is not full and that AgentWarden\'s data folder can be written.' };
+  }
+  const compared = AW.auditcheck && AW.auditcheck.changed && AW.auditcheck.changed(); // the comparison with the fingerprints outside knows more
+  const text = compared || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
+    : /sequence|prev_hash/.test(why) ? `Something was removed, added or moved before entry #${n}.`
+    : /could not be read|not valid JSON/.test(why) && n != null ? `Entry #${n} cannot be read.`
+    : /removed from the end/.test(why) ? 'Entries are missing at its end, or the file was replaced.'
+    : 'It does not fit what AgentWarden noted about it.');
+  return { pill: 'Activity record changed', title: 'The record was changed or damaged', text, why,
+    todo: 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
 }
 /** Its size, its entries and the last check in words: "189 MB, 200,000 entries, checked 2 minutes ago". */
 function recordFacts() {
@@ -1180,15 +1199,6 @@ function recordFacts() {
   const ago = String(fmtAgo(r.checked)).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
   return [r.bytes ? fmtBytes(r.bytes) : '', r.entries != null ? `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}` : '',
     r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
-}
-// Checks the record again and again. The service holds back new entries while it checks, so a
-// record that is slow to check is checked less often (at most 1% of the time).
-function keepVerifying(tookMs = 0) {
-  setTimeout(async () => {
-    const t = performance.now();
-    if (!document.hidden && S.online !== false) await verifyAudit(false);
-    keepVerifying(performance.now() - t);
-  }, Math.max(60000, (Number(tookMs) || 0) * 100));
 }
 function refreshAll() {
   pollStatus(); refreshSandboxes(); pollApprovals(); loadAlerts();
@@ -1234,7 +1244,8 @@ async function backfill() {
       S.maxSeq = 0; S.feed.items = []; S.feed.buffer = []; S.cache = {}; S.alerts = []; S.live.queue = [];
       S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
       seenAlerts = {}; try { localStorage.removeItem(LS_SEEN_BY); } catch (_) { /* ignore */ }
-      await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
+      S.verify = null;
+      await loadInitialFeed(); loadAlerts(); pollStatus(); remount();
       return;
     }
   } catch (_) { return; }
@@ -1461,7 +1472,8 @@ const renderPills = gated(() => {
     if (fresh) pill('alerts', S.alerts.some(a => alertIsNew(a) && SEV_RANK[a.severity] >= 3) ? 'bad' : 'warn', `${fresh} new alert${fresh === 1 ? '' : 's'}`, 'Show them', () => openAlerts());
     const asked = S.approvals.length;
     if (asked) pill('appr', 'warn', `${asked} question${asked === 1 ? '' : 's'} for you`, 'Go to the question', () => { const c = $('#approvals [data-aid]'); if (c) { c.scrollIntoView({ block: 'nearest' }); c.focus({ preventScroll: true }); } });
-    if (recordState().state === 'changed') pill('audit', 'bad', 'Activity record changed', 'Show what does not fit', () => goPage('record'));
+    const wrong = recordProblem();
+    if (wrong) pill('audit', 'bad', wrong.pill, wrong.text, () => goPage('record'));
   }
   patch($('#pills'), pills);
 });
@@ -3318,7 +3330,6 @@ Object.assign(AW, { isFullPath, pathExample, keyMissing, keyHint });
 function boot() {
   renderBrand(); renderChrome(); renderOffline(); remount();
   setInterval(tickApprovals, 1000);
-  setInterval(() => { if (S.verify && S.view === 'sandbox' && S.tab === 'audit') updateMounted(); }, 30000);
   // A question that came while nobody was looking appears when the person comes back.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { askAt.clear(); settleAsks(); } });
   for (const type of ['pointerdown', 'click']) $('#approvals').addEventListener(type, askGuard, true);
@@ -3330,7 +3341,6 @@ function boot() {
     await refreshSandboxes();
     await loadInitialFeed();
     loadAlerts();
-    verifyAudit(false).then(keepVerifying);
     connectSSE();
     loop(pollStatus, () => S.online === false ? 3000 : 5000);
     loop(refreshSandboxes, 2000);
