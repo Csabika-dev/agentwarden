@@ -223,7 +223,7 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
 ## Testing
 
 - `cargo test -p wardend integrations::` (82 tests). The dialects are tested with the messages and
-  answers from `docs/dev/tool-facts/`: shell, file write, file read, web, MCP; before and after a step;
+  answers from [tool-facts](../tool-facts/): shell, file write, file read, web, MCP; before and after a step;
   allow, refuse and ask; both shapes Copilot sends; a byte order mark for Cursor.
 - `integrations/hooktest.rs` compiles a tiny stand-in program, copies it as `warden-guard.exe` into eleven
   folders with awkward names (spaces, brackets, `&`, `'`, a curly `’`, `;`, `$`, non-ASCII letters) and runs each tool's
