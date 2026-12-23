@@ -123,8 +123,8 @@ if (TOKEN) {
 
 // --- every state, every width, light and dark --------------------------------------------
 const EXPECT = {
-  first: 'Nothing is protected yet', none: 'did not find an AI tool', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
-  questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
+  first: 'Nothing is protected yet', none: 'it can try harmless pretend attacks on itself', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
+  questions: 'They are at the top of this page.', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
   missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
@@ -253,11 +253,10 @@ check(await js('document.querySelector("input[name=gd-profile]:checked").value')
 // --- keyboard only ------------------------------------------------------------------------
 await open('decision');
 await js('document.activeElement.blur(); document.body.focus()');
-check(await tabTo('Allow once'), 'keyboard: the waiting question can be reached');
-await tabTo('Answer the question');
+check(await tabTo('1 question for you'), 'keyboard: the button at the top that leads to the waiting question can be reached');
 await key('Enter');
 // To the question, never to its "Allow once": a second Enter must not answer it.
-check(await js('document.activeElement.matches("#approvals [data-aid]")'), 'keyboard: "Answer the question" leads to the question, not to a button');
+check(await js('document.activeElement.matches("#approvals [data-aid]")'), 'keyboard: "1 question for you" leads to the question, not to a button');
 await key('Enter');
 check(await js('document.querySelector("#approvals").innerText.includes("transfer.example")'), 'keyboard: a second Enter does not answer the question');
 await tabTo('Allow once');
@@ -399,17 +398,34 @@ check(!t.includes('Undo'), 'no Undo next to something that was blocked');
 const lightSays = () => js('(() => { const top = document.querySelector("#gd-said").closest(".gd-top"); return { title: top.querySelector("h2").innerText, text: [...top.querySelectorAll("p")].map(p => p.innerText).join(" ").replace(/\\u00a0/g, " "), buttons: [...top.querySelectorAll("button")].map(b => b.textContent.trim()), green: top.querySelectorAll(".btn-primary").length }; })()');
 const LOOK = 'Something needs a look';
 for (const [sc, title, said, buttons] of [
-  ['blocked', LOOK, 'Claude Code was stopped: it wanted to read your SSH keys.', 'See what happened, Mark as seen, Pause protection'],
-  ['stopped', LOOK, 'Claude Code was stopped: it wanted to stop or remove AgentWarden. And 2 more.', 'See what happened, Mark as seen, Pause protection'],
+  ['blocked', LOOK, 'Claude Code was stopped: it wanted to read your SSH keys.', 'See what happened, Mark as seen'],
+  ['stopped', LOOK, 'Claude Code was stopped: it wanted to stop or remove AgentWarden. And 2 more.', 'See what happened, Mark as seen'],
   ['injection', LOOK, 'Claude Code read hidden instructions in docs-site. See what it read before you go on.', 'Mark as seen, Pause protection'], // its row below leads there
-  ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it, Pause protection'],
-  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'Open Activity, Got it, Pause protection'],
-  ['decision', 'Something is waiting for you', 'An AI tool has a question for you.', 'Answer the question, Pause protection'],
+  ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it'],
+  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'Open Activity, Got it'],
+  ['decision', 'Something is waiting for you', 'An AI tool has a question for you. It is at the top of this page.', 'Pause protection'], // the answers are up there
+  ['questions', 'Something is waiting for you', '2 questions are waiting for your answer. They are at the top of this page.', 'Pause protection'],
+  ['none', 'Nothing is protected yet', 'AgentWarden did not find an AI tool it can protect on this PC. When you install one, such as Claude Code or Codex, it shows up here. You can still see what it does: it can try harmless pretend attacks on itself.', 'Try pretend attacks, Check again'],
 ]) {
   await open(sc);
   const l = await lightSays();
   check(l.title === title && l.text === said && l.buttons.join(', ') === buttons, `${sc}: what the light says and offers (${JSON.stringify(l)})`);
 }
+// Two buttons at most. "Pause protection" gives way to what the light is about, and then has its row with the settings:
+// while protection is on it can be reached, in one place.
+for (const sc of Object.keys(EXPECT)) {
+  await open(sc);
+  const { light, all } = await js(`(() => { const seen = [...document.querySelectorAll('#content button')].filter(b => b.offsetParent), top = document.querySelector('.gd-top'); return { light: seen.filter(b => top.contains(b)).length, all: seen.filter(b => b.textContent.trim() === 'Pause protection').length }; })()`);
+  const [state, lock] = await Promise.all(['/api/guard/state', '/api/lockdown'].map(u => fetch(BASE + u).then(r => (r.ok ? r.json() : null))));
+  const on = !!state && state.protected.length > 0 && !state.paused && !(lock && lock.on);
+  check(light <= 2 && all === Number(on), `${sc}: ${light} buttons on the light, "Pause protection" ${all} times`);
+}
+// A PC without an AI tool is no dead end: one green button leads to the pretend attacks, and starts none.
+await open('none');
+check((await lightSays()).green === 1 && !(await text()).includes('Test your protection'), 'no AI tool: the way to the pretend attacks is there once');
+await click('Try pretend attacks');
+await until('document.querySelector("#content").innerText.includes("Test your protection")', 'the page with the pretend attacks');
+check(await js('AW.S.tab') === 'testlab' && await js('document.activeElement.tagName') === 'H1', 'no AI tool: it opens the Test lab, with the focus on its title');
 // Whether a tool was tried with the real program is the service's to say, tool by tool.
 await open('fine');
 for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {
@@ -454,15 +470,17 @@ check(!(await lightSays()).buttons.some(b => /Mark as seen|Got it/.test(b)), 'wh
 // A question of a sandbox is not what this light is about.
 await open('put_back', { query: '&sandboxes=1&ask=1', hash: '#protection' });
 lit = await lightSays();
-check(lit.title === 'Some actions may not have been checked' && lit.buttons[0] === 'Answer the question' && lit.buttons.includes('Got it'), `a question of a sandbox does not change what the light says (${JSON.stringify(lit)})`);
+check(lit.title === 'Some actions may not have been checked' && lit.buttons.join(', ') === 'Open Activity, Got it' && !lit.green, `a question of a sandbox does not change what the light says (${JSON.stringify(lit)})`);
 // A pause does not hide what happened before it, and there is one green button.
 await open('unanswered');
 await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15 }) });
 await until('document.querySelector("#gd-said").innerText.includes("Protection is paused until")', 'the pause', 8000);
 lit = await lightSays();
-check(lit.text.includes('Nobody answered in time') && lit.buttons.join(', ') === 'See what happened, Got it, Turn protection back on' && lit.green === 1, `a pause does not hide a question nobody answered (${JSON.stringify(lit)})`);
+check(lit.text.includes('Nobody answered in time') && lit.buttons.join(', ') === 'See what happened, Turn protection back on' && lit.green === 1, `a pause does not hide a question nobody answered (${JSON.stringify(lit)})`);
+await click('Turn protection back on');
+await until('document.querySelector("#gd-said").innerText === "A question was not answered in time"', 'what waited behind the pause');
 await click('Got it');
-await until('!document.querySelector("#gd-said").closest(".gd-top").innerText.includes("Nobody answered")', 'the pause alone, once that was seen');
+await until('document.querySelector("#gd-said").innerText === "Protection is on"', 'the green light, once that was seen');
 
 // What is said once is not said again next to it.
 await open('stopped');
