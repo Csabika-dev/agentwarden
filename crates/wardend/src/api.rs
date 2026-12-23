@@ -269,7 +269,8 @@ pub fn router(app: AppRef) -> Router {
 }
 
 /// What a browser without a session gets, in the dashboard's colours: what happened, and the way
-/// back in the words of the dashboard's own banner. {open} is that way on this system.
+/// back in the words of the dashboard's own banner. {open} is that way on this system, {how} is how a
+/// person starts AgentWarden by hand there.
 const NO_SESSION_PAGE: &str = r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>AgentWarden</title>
 <style>
 body { margin: 0; padding: 64px 16px; background: #f5f6f8; color: #1b1f24; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
@@ -283,11 +284,12 @@ details { color: #57606a; font-size: 13px; } summary { cursor: pointer; } detail
 <main><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>AgentWarden</div>
 <h1>This page is not signed in</h1>
 <p>AgentWarden was restarted, or it was never opened in this browser. Open it again: {open}. You can close this tab.</p>
-<details><summary>Details</summary><p>If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, open the Dashboard link it printed there. That link is new every time AgentWarden starts.</p></details></main></html>"##;
+<details><summary>Details</summary><p>If you started AgentWarden yourself{how}, open the Dashboard link it printed there. That link is new every time AgentWarden starts.</p></details></main></html>"##;
 
 fn no_session_page() -> Response {
     let open = if cfg!(windows) { "click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu &gt; AgentWarden" } else { "run setup.sh --open in AgentWarden's bin folder" };
-    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE.replace("{open}", open))).into_response()
+    let how = if cfg!(windows) { ", with AgentWarden.ps1 or in a console window" } else { " in a terminal" };
+    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE.replace("{open}", open).replace("{how}", how))).into_response()
 }
 
 async fn index(State(app): State<AppRef>, h: HeaderMap) -> Response {

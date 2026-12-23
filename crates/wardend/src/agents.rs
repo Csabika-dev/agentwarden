@@ -583,7 +583,7 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
         "claude-code" => {
             let raw = agent.command.trim().trim_matches('"');
             if raw.is_empty() {
-                bail!("choose the Claude Code program (claude.exe)");
+                bail!("choose the Claude Code program ({})", if cfg!(windows) { "claude.exe" } else { "claude" });
             }
             let p = strip_unc(std::fs::canonicalize(raw).with_context(|| format!("Claude Code was not found at {raw}"))?);
             let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();

@@ -1027,6 +1027,7 @@ async function api(method, path, body) {
 // The icon next to the clock and the Start menu entry are there on Windows only.
 const onWindows = () => !S.status || !S.status.os || S.status.os === 'windows';
 const howToStart = () => onWindows() ? 'Start menu > AgentWarden' : 'run setup.sh --open in AgentWarden\'s bin folder';
+const byHand = () => `If you started AgentWarden yourself${onWindows() ? ', with AgentWarden.ps1 or in a console window' : ' in a terminal'}, `;
 function fixFor(err) {
   if (err.status === 0) return onWindows() ? 'Start AgentWarden from the Start menu, then try again.' : 'Start AgentWarden (run setup.sh --open in its bin folder), then try again.';
   if (err.status === 403) return 'AgentWarden refused this as a safety measure. Reload this page and try again.';
@@ -1494,7 +1495,7 @@ function renderOffline() {
     banner('lock', 'This page is not signed in. ', onWindows()
       ? 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.'
       : `AgentWarden was restarted, so this page is no longer connected. Open it again: ${howToStart()}. You can close this tab.`,
-      fold('signin', 'Details', 'If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, open the Dashboard link it printed there.'));
+      fold('signin', 'Details', byHand() + 'open the Dashboard link it printed there.'));
     return;
   }
   if (S.live.incomplete) {
@@ -1507,7 +1508,7 @@ function renderOffline() {
   if (S.online === false) {
     banner('power', 'AgentWarden is not running, so nothing is checked. ',
       onWindows() ? 'Start it: Start menu > AgentWarden. This page then connects again by itself.' : `Start it: ${howToStart()}. This page then connects again by itself.`,
-      fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. If you started AgentWarden yourself, with AgentWarden.ps1 or in a console window, start it there again. What you see below may be out of date.`),
+      fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. ${byHand()}start it there again. What you see below may be out of date.`),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
   } else el.replaceChildren();
 }
