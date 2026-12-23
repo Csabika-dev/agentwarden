@@ -34,7 +34,7 @@ const listed = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} a
 // Type sizes: 20 for the page and the light, 15 for headings, 14 for text, 13 for what stands
 // under it, 12 for badges.
 document.head.append(h('style', {}, `
-.gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; }
+.gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
 .gd > * { min-width: 0; }
 .gd [data-slot]:empty { display: none; }
 .gd h1 { font-size: 20px; line-height: 28px; }
@@ -60,17 +60,15 @@ document.head.append(h('style', {}, `
 .gd-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .gd-top .gd-actions { max-width: 340px; }
 .gd .gd-big { height: 44px; padding: 0 20px; font-size: 15px; font-weight: 600; }
-.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .gd-today b { color: var(--text); font-variant-numeric: tabular-nums; }
 .gd-latest { flex: 1 1 340px; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .gd-latest > span { min-width: 0; }
 .gd-latest.gd-wide { flex-basis: 100%; } /* a long sentence gets its own line instead of a narrow column */
 .gd-latest .btn-sm { height: 22px; padding: 0 8px; }
 .gd-list { list-style: none; margin: 0; padding: 0; }
-/* Rows use the whole card; the dashboard's 92ch are for lists of sentences. */
-.gd-list > li, .gd-acts > li, .gd-versions > li { max-width: none; }
-.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
-.gd-list > li:first-child { border-top: 0; padding-top: 2px; } .gd-list > li:last-child { padding-bottom: 0; }
+.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.gd-list > li:first-child { border-top: 0; padding-top: 0; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
 .gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
@@ -78,7 +76,8 @@ document.head.append(h('style', {}, `
 .gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
 .gd-path { font: 13px/1.45 var(--mono); overflow-wrap: anywhere; unicode-bidi: isolate; }
-.gd-after { margin: 12px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
+.gd-nw { white-space: nowrap; }
+.gd-after { margin: 10px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
 /* A card another part drew by itself, standing in a row of the list. */
 .gd-list > li.gd-part { display: block; }
 .gd .gd-part > .card { border: 0; padding: 0; background: none; }
@@ -90,7 +89,8 @@ document.head.append(h('style', {}, `
 /* The settings: one card, one row each. */
 .gd .gd-set { padding-top: 0; padding-bottom: 0; }
 .gd-set > :not([hidden], :empty) ~ :not([hidden], :empty) { border-top: 1px solid var(--border); }
-.gd-row { padding: 12px 0; }
+.gd-set:not(:has(> :not([hidden], :empty))) { display: none; }
+.gd-row { padding: 10px 0; }
 .gd-row-top { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 24px; align-items: center; }
 .gd-fold { margin-top: 6px; font-size: 13px; }
 .gd-fold > summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 24px; cursor: pointer; color: var(--muted); list-style: none; }
@@ -100,9 +100,9 @@ document.head.append(h('style', {}, `
 .gd-fold[open] > summary svg.i { transform: rotate(90deg); }
 .gd-fold > .gd-fold-body { padding: 6px 0 2px 18px; line-height: 19px; }
 /* The same in a line of text: a small button at the end of the sentence, and what it opens below. */
-.gd-more { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.gd-more { display: inline-flex; align-items: baseline; gap: 4px; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .gd-more:hover { color: var(--text); }
-.gd-more svg.i { width: 12px; height: 12px; transition: transform .15s; }
+.gd-more svg.i { position: relative; top: 2px; width: 12px; height: 12px; transition: transform .15s; }
 .gd-more[aria-expanded="true"] svg.i { transform: rotate(90deg); }
 .gd-more-body { margin-top: 10px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-fold-body > :first-child, .gd-more-body > :first-child { margin-top: 0; } .gd-fold-body > :last-child, .gd-more-body > :last-child { margin-bottom: 0; }
@@ -131,26 +131,40 @@ document.head.append(h('style', {}, `
    scrolls, so a ring outside the question would be cut off. */
 .approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
 .approval .ask-title strong { font-family: inherit; font-size: inherit; word-break: normal; }
-@media (max-width: 820px) {
-  .gd-top { grid-template-columns: 56px minmax(0,1fr); }
-  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
-  .gd .btn-sm { height: 34px; }
-  .gd-fold > summary { min-height: 34px; }
-  .gd-more { display: flex; min-height: 34px; }
-  .gd-latest .btn-sm { height: 34px; }
+/* How things are laid out follows the width of this column, not of the window: beside the sidebar a
+   small window leaves little of it. Two or three buttons then go below their text, in every row of
+   the list; a single one keeps its place on the right. */
+@container gd (480px < width <= 720px) {
+  .gd-top:has(.gd-actions > :nth-child(2)) { grid-template-columns: 56px minmax(0,1fr); }
+  .gd-top:has(.gd-actions > :nth-child(2)) .gd-actions { grid-column: 2; }
+  .gd-rows:has(> li > .gd-actions > :nth-child(2)) > li { grid-template-columns: minmax(0,1fr); }
+  .gd-top .gd-actions, .gd-rows > li > .gd-actions { justify-content: flex-start; max-width: none; }
+  .gd-note { grid-template-columns: minmax(0,1fr); }
 }
-@media (max-width: 560px) {
-  .gd-list > li, .gd-rule, .gd-row-top, .gd-note { grid-template-columns: minmax(0,1fr); }
-  .gd-list .gd-actions { justify-content: flex-start; }
+@container gd (width <= 480px) {
+  .gd-top { grid-template-columns: 56px minmax(0,1fr); align-items: start; }
+  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
+  .gd-list:not(.gd-files) > li, .gd-rule, .gd-row-top, .gd-note { grid-template-columns: minmax(0,1fr); }
+  .gd-list:not(.gd-files) .gd-actions { justify-content: flex-start; max-width: none; }
   .gd .card { padding: 14px 16px; } .gd .gd-set { padding-top: 0; padding-bottom: 0; } .gd-note { padding: 0 4px; }
   .gd-act { grid-template-columns: minmax(0,1fr) auto; }
   .gd-act .gd-said { grid-column: 1 / -1; grid-row: 2; }
-  .gd .btn { height: 44px; } .gd .btn-sm { height: 40px; }
   .gd .gd-big, .gd-row-top > .btn { width: 100%; }
+  /* Below its text a button without a frame looks like more text that was pushed in. */
+  .gd-actions > .btn-ghost { border-color: var(--border-strong); }
   .gd .seg { display: flex; } .gd .seg label { flex: 1 1 auto; text-align: center; } .gd .seg span { padding: 10px 12px; }
   .gd .kv { grid-template-columns: minmax(0,1fr); gap: 2px; }
   .gd .kv dd { margin-bottom: 8px; }
-  .gd-top { align-items: start; }
+}
+/* What fingers press follows the window. */
+@media (max-width: 820px) {
+  .gd .btn-sm, .gd-latest .btn-sm { height: 34px; }
+  .gd-fold > summary { min-height: 34px; }
+  .gd-more { display: flex; align-items: center; min-height: 34px; } .gd-more svg.i { top: 1px; }
+}
+@media (max-width: 560px) {
+  .gd .btn { height: 44px; } .gd .btn-sm { height: 40px; }
+  .gd-dlg .btn { flex: 1 1 auto; height: 44px; } .gd-dlg .check { min-height: 34px; align-items: center; }
 }
 `));
 
@@ -276,6 +290,8 @@ const unbidi = s => String(s ?? '').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2
 /** One line of untrusted text. */
 const clean = s => unbidi(s).replace(/\s+/g, ' ').trim();
 const short = (s, n) => AW.trunc(clean(s), n);
+/** An error of the service, which can start small and end without a full stop, as a sentence. */
+const sentence = s => { const t = clean(s); return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : ''; };
 const folderName = s => short(s.project || base(String(s.cwd || '').replace(/[\\/]+$/, '')), 80);
 function toolName(id, name) {
   const known = [...(G.tools.data || []), ...(G.sessions.data || []).map(s => ({ id: s.tool, name: s.tool_name }))].find(t => t.id === id);
@@ -294,7 +310,7 @@ function nearby(text) {
 function clock(ts) {
   const d = new Date(ts);
   if (isNaN(d)) return 'later';
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(/\s/g, '\u00a0'); // "PM" stays with its time
   const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return x.toDateString(); };
   return d.toDateString() === day(0) ? time : d.toDateString() === day(1) ? `tomorrow at ${time}` : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
@@ -302,8 +318,10 @@ function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
 }
-/** "2 GB", not "2.00 GB". */
-const size = n => fmtBytes(n).replace(/\.0+(?= )/, '');
+/** "2 GB", not "2.00 GB", and never "2" at the end of one line and "GB" on the next. */
+const size = n => h('span', { class: 'gd-nw' }, fmtBytes(n).replace(/\.0+(?= )/, ''));
+/** A path that breaks after its folders first, for `.gd-path`. */
+const pathText = p => clean(p).split(/(?<=[\\/])(?=[^\\/])/).flatMap((x, i) => (i ? [h('wbr'), x] : [x]));
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
@@ -322,7 +340,7 @@ function alarmText(a) {
     : a.kind === 'injection' ? `${who} read hidden instructions${text ? ` in ${text}` : ''}. Check it below.`
     : a.kind === 'unanswered' ? `${text ? `${who} wanted to ${text.replace(/\.$/, '')}. ` : ''}The step was refused.`
     : text ? `${who} was stopped: it wanted to ${text.replace(/\.$/, '')}.` : `A step of ${who} was blocked.`;
-  return more > 0 && !/\bmore\.$/.test(said) ? `${said} And ${more.toLocaleString()} more.` : said;
+  return more > 0 && !/\bmore\.$/.test(said) ? `${said} And\u00a0${more.toLocaleString()}\u00a0more.` : said;
 }
 /** The alarm, but only while it is what the light is about: a changed record goes before it, and
  *  the light then gives that reason. */
@@ -373,7 +391,7 @@ function light() {
   }
   if (G.state.missing) return { ...off, title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
-    ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
+    ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: sentence(G.state.error) }
     : { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
   const why = clean(d.light_reason), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
@@ -389,7 +407,7 @@ function light() {
     if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
-    if (gap) return say(gap.title, gap.text || why, folder ? `Its data folder: ${folder}` : gap.restart && d.problem_stays !== false ? RESTART : '');
+    if (gap) return say(gap.title, gap.text || why, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? RESTART : '');
     if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
     return say('Something needs a look', why || 'Look at the items below.');
   }
@@ -424,7 +442,7 @@ async function pause() {
   const label = () => `Pause until ${end(choice.minutes)}`;
   const ok = await openDialog(close => {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
-    return h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(true); } },
+    return h('form', { class: 'dlg-body gd-dlg', onsubmit: ev => { ev.preventDefault(); close(true); } },
       h('h2', { id: 'dlgTitle' }, 'Pause protection?'),
       h('p', { class: 'muted' }, 'While paused, AgentWarden stops nothing and asks nothing. It still records actions and still protects itself and the keys it hid. Protection turns itself back on.'),
       h('fieldset', {}, h('legend', {}, 'For how long'), h('div', { class: 'stack' },
@@ -557,7 +575,9 @@ function brief(s, n) {
 /** What was counted today and the latest event, in one line under the light. */
 function todayLine(d) {
   if (S.unauth || S.online === false || lockedDown() || G.state.missing || !d) return null;
-  const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = d.last;
+  // What the light above has just said, about a session it leads to, is not said again.
+  const alarm = alarmOf(d), told = !!alarm && !!alarm.session && !!d.last && d.last.session === alarm.session && ['blocked', 'danger', 'warning'].includes(d.last.tone);
+  const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = told ? null : d.last;
   if (!on && !last) return null;
   const count = (k, one, many) => (n(k) ? h('span', { key: k }, k === 'checked' ? 'Today: ' : null, h('b', {}, n(k).toLocaleString()), ` ${n(k) === 1 ? one : many}`) : null);
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
@@ -567,7 +587,7 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ` (${fmtAgo(last.ts)})`),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, `(${fmtAgo(last.ts)})`)),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
@@ -631,15 +651,16 @@ function decisions() {
 }
 function decisionRow(r, first) {
   if (r.el) return h('li', { key: 'd-' + r.id, class: 'gd-part' }, r.el);
+  const title = clean(r.title), all = clean(r.text), text = title && all.startsWith(title + '.') ? all.slice(title.length + 1).trim() : all; // the title is not said twice
   return h('li', { key: 'd-' + r.id },
-    h('div', {}, h('div', { class: 'gd-name' }, clean(r.title)), r.text ? h('div', { class: 'gd-sub' }, clean(r.text)) : null, r.detail ? h('div', { class: 'gd-path muted' }, clean(r.detail)) : null),
+    h('div', {}, h('div', { class: 'gd-name' }, title), text ? h('div', { class: 'gd-sub' }, text) : null, r.detail ? h('div', { class: 'gd-path muted' }, pathText(r.detail)) : null),
     h('div', { class: 'gd-actions' }, (r.buttons || []).filter(Boolean).map((b, i) => {
       const props = { class: 'btn btn-sm' + (first && !i ? ' btn-primary' : ''), 'data-fkey': 'gd-' + (b.id || `${r.id}-${i}`) };
       const kids = [b.icon ? icon(b.icon) : null, b.label];
       return b.href ? h('a', { ...props, href: b.href, download: b.download }, ...kids) : h('button', { ...props, type: 'button', disabled: b.disabled, onclick: b.onclick }, ...kids);
     })));
 }
-const decisionsCard = rows => (rows.length ? block(`Needs your decision (${rows.length})`, 'alert', null, h('ul', { class: 'gd-list' }, rows.map((r, i) => decisionRow(r, i === 0)))) : null);
+const decisionsCard = rows => (rows.length ? block(`Needs your decision (${rows.length})`, 'alert', null, h('ul', { class: 'gd-list gd-rows' }, rows.map((r, i) => decisionRow(r, i === 0)))) : null);
 
 // ------------------------------------------------------------------ overview: tools (ui-integrations.js)
 /** Something another script draws. Called on every update like the Overview cards, so it must
@@ -654,6 +675,7 @@ function fillFrom(el, name, draw) {
 const STATUS = { protected: 'Protected', off: 'Not protected', needs_attention: 'Needs attention', not_installed: 'Not installed', not_supported: 'Not supported' };
 let toolsEl = null; // the integrations part's section: asked for once per mount, it repaints itself
 function toolsSection() {
+  if (G.tools.missing) return null; // an older service: the light says that it cannot protect AI tools
   if (AW.integrations && AW.integrations.section) return toolsEl || (toolsEl = AW.integrations.section());
   // A plain list until that part has loaded. Its key keeps the two apart: AW.patch would take the
   // section for a newer version of this list, copy it into this one, and leave out the element itself,
@@ -703,7 +725,7 @@ function undoLink(s) {
 function copiesLine() {
   const c = (G.state.data || {}).copies;
   if (!c || !(Number(c.bytes) > 0)) return null;
-  return h('p', { class: 'gd-after' }, `Copies for Undo use ${size(c.bytes)}.${Number(c.limit_bytes) > 0 ? ` The oldest are removed at ${size(c.limit_bytes)}.` : ''}`);
+  return h('p', { class: 'gd-after' }, 'Copies for Undo use ', size(c.bytes), '.', Number(c.limit_bytes) > 0 ? [' The oldest are removed at ', size(c.limit_bytes), '.'] : null);
 }
 function sessionsCard() {
   const p = G.sessions;
@@ -724,7 +746,7 @@ function sessionsCard() {
   };
   return block('Recent sessions', 'clock', null,
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
-    list.length ? h('ul', { class: 'gd-list' }, list.map((s, i) => h('li', { key: 's-' + s.key },
+    list.length ? h('ul', { class: 'gd-list gd-rows' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
         h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
         h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
@@ -816,7 +838,7 @@ function actionRow(a, warned) {
   return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
     h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
-      target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, nearby(target)) : null,
+      target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, pathText(nearby(target))) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
       who ? h('div', { class: 'gd-sub' }, who) : null,
       quote(excerpts(a))),
@@ -903,7 +925,7 @@ function fileRow(o, f, cwd) {
   const inside = cwd && path.toLowerCase().startsWith(cwd.toLowerCase() + '\\') ? path.slice(cwd.length + 1) : path;
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
-    h('div', {}, h('div', { class: 'gd-path', title: path }, inside),
+    h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
       h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
       !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
@@ -922,7 +944,7 @@ function skippedNote(o) {
     h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: left > 5 ? '0' : null },
       // One line per file: the first reason given for it.
       o.skipped.filter((x, i, all) => all.findIndex(y => String(find(y.n).path).toLowerCase() === String(find(x.n).path).toLowerCase()) === i)
-        .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, clean(find(x.n).path)), ` ${clean(x.why)}`))),
+        .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, pathText(find(x.n).path)), ` ${clean(x.why)}`))),
     h('div', { class: 'row' },
       again.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-force', disabled: o.busy, onclick: () => restore(o, again, {
         title: 'Replace these files anyway?',
@@ -941,7 +963,7 @@ function filesCard(o) {
     skippedNote(o),
     o.filesError ? h('div', { class: 'callout bad' }, `The changes could not be loaded: ${o.filesError}`)
       : !o.changes ? h('p', { class: 'muted' }, 'Loading…')
-      : files.length ? [h('ul', { class: 'gd-list' }, list.map(f => fileRow(o, f, clean((o.data || {}).cwd).replace(/[\\/]+$/, '')))),
+      : files.length ? [h('ul', { class: 'gd-list gd-files' }, list.map(f => fileRow(o, f, clean((o.data || {}).cwd).replace(/[\\/]+$/, '')))),
         files.length > list.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-top:8px', 'data-fkey': 'gd-allfiles', onclick: () => { o.allFiles = true; redraw(); } }, `Show all ${files.length} files`) : null,
         h('p', { class: 'gd-after' }, 'These are the changes the AI tool announced. A program it started can change more files without AgentWarden knowing.')]
       : h('p', { class: 'muted', style: 'margin:0' }, 'No changed files that AgentWarden knows of.'));
@@ -958,7 +980,7 @@ function sessionHead(o) {
     // The text itself, next to the button: whether it is harmless can only be said after reading it.
     s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
       found.length ? 'Read what it was told, then decide. ' : 'Look for the warning under “What it did”. ', 'Until you clear the warning, AgentWarden asks before every risky action in this session.',
-      found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, nearby(a.target)) : null, quote(excerpts(a)))),
+      found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, pathText(nearby(a.target))) : null, quote(excerpts(a)))),
       h('div', { class: 'row', style: 'margin-top:10px' }, clear())) : null,
     // Security memory: where this session works, hidden instructions were found before.
     hit ? h('section', { class: 'card', key: 'gd-o-mem' },
@@ -981,7 +1003,7 @@ function sessionHead(o) {
         s.task ? dt('What you asked', short(s.task, 1000)) : null,
         AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
-        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
+        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, pathText(s.cwd))) : null,
         dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
         dt('In short', h('div', { class: 'gd-meta', style: 'margin:0' }, counts(s)), marks(s).some(Boolean) ? h('div', { class: 'row', style: 'margin-top:4px' }, marks(s)) : null))) : null,
   ];
@@ -1166,7 +1188,7 @@ const view = {
     form.hidden = !on || !folds.has('rules');
     drawAdjust(form);
     fillFrom(el, 'gd-localai', () => AW.review && AW.review.row ? AW.review.row() : null);
-    fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() ? AW.lockdown.control() : null);
+    fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() && !G.state.missing ? AW.lockdown.control() : null);
     slot(el, 'gd-note', honestNote());
   },
 };
@@ -1232,7 +1254,7 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
 // from here (a count of its own could say something else than the light), and the pieces the
 // parts of this page share.
 AW.guard = {
-  openSession, fold, more, moreBody,
+  openSession, fold, more, moreBody, pathText,
   /** How many AI tools are protected; null while that is not known. */
   protectedCount: () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected.length : G.state.missing ? 0 : null),
   refresh: () => refreshState(true),

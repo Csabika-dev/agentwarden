@@ -87,6 +87,13 @@ async function shot(name) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 600 });
 }
 const noOverflow = async what => check(await js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".gd *")].every(e => e.getBoundingClientRect().right <= innerWidth + 1 || e.closest(".table-wrap, pre, .gd-versions, [hidden]"))'), `${what}: nothing wider than the screen`);
+// Buttons never leave the text next to them a narrow column, and those of the AI tools stand in one line
+// (on a phone below what is said about the tool), however long a name is.
+const neat = async what => check(await js(`(() => {
+  const box = e => e.getBoundingClientRect(), seen = s => [...document.querySelectorAll(s)].filter(e => e.offsetParent), list = seen('.awi-list')[0], phone = innerWidth < 600;
+  return seen('.gd-top > [role=status], .gd-rows > li:not(.gd-part) > div:first-child, .gd-note > p').every(e => box(e).width >= 250)
+    && seen('.awi-head').every(r => { const t = box(r.querySelector('.awi-title')), b = box(r.querySelector('.row')); return phone ? b.top >= t.bottom && b.left - box(list).left < 2 : b.top < t.bottom && box(list).right - b.right < 2; });
+})()`), `${what}: text has room beside its buttons, and the buttons stand in line`);
 
 // --- --token: the real service (wardend) instead of the mock ------------------------------
 const TOKEN = arg('token', '');
@@ -108,7 +115,7 @@ if (TOKEN) {
 // --- every state, every width, light and dark --------------------------------------------
 const EXPECT = {
   first: 'Nothing is protected yet', none: 'did not find an AI tool', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
-  questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time',
+  questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
   missed: 'Some actions were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
@@ -118,7 +125,7 @@ for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
     await open(sc, { width, dark });
     const t = await text();
     if (!dark) check(t.includes(want), `${sc} at ${width}: shows "${want}"`);
-    if (!dark) await noOverflow(`${sc} at ${width}`);
+    if (!dark) { await noOverflow(`${sc} at ${width}`); await neat(`${sc} at ${width}`); }
     check(!errors.length, `${sc} at ${width}${dark ? ' dark' : ''}: no script errors ${errors.join(' | ')}`);
     await shot(`${sc}-${width}-${dark ? 'dark' : 'light'}`);
   }
@@ -311,6 +318,7 @@ check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.trusted_si
 await open('errors');
 // The text belongs to the AI tools part (ui-integrations.js), or to the page's own stand-in without it.
 check(/AI tools could not be loaded/.test(await text()), 'an error loading the AI tools is shown');
+check((await text()).includes('The state store could not be read (mock error).'), 'an error of the service is shown as a sentence');
 
 // The answers can be there before ui-integrations.js is: its section still takes the place of the plain list.
 await open('fine', { query: '&late=integrations.js' });
@@ -359,12 +367,37 @@ for (let i = 0; i < 25; i++) {
 check(on && agree, 'light and lockdown agree on the protected tools, also when a request fails');
 
 // A long latest event is cut in the middle, never at the end: that says how it ended.
-await open('stopped');
+await open('long');
 t = await js('document.querySelector("#content .gd-latest").innerText');
 check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
 
+// What is said once is not said again next to it.
+await open('stopped');
+check(!(await text()).includes('Latest:'), 'what the light says was stopped is not repeated as the latest event');
+await click('Mark as seen');
+await until('document.querySelector("#content").innerText.includes("Latest:")', 'the latest event once the light no longer says it');
+await open('lockdown');
+const main = () => js('document.querySelector("main").innerText');
+check((await main()).split('Lockdown is on').length === 2 && (await main()).includes('End lockdown'), 'lockdown is said once on Protection, next to the way out');
+await js('AW.goPage("record")');
+await until('document.querySelector("main").innerText.includes("Lockdown is on since")', 'the notice about lockdown on another page');
+check((await main()).split('End lockdown').length === 2, 'and there it has the way out too');
+
+// Buttons need room: at 900 px the sidebar leaves a column in which they once squeezed the text.
+for (const [sc, width] of [['questions', 900], ['trouble', 900], ['fine', 900], ['trouble', 1280], ['quiet', 390], ['mac', 390]]) { await open(sc, { width }); await neat(`${sc} at ${width}`); }
+
+// The page stays short: a quiet day in one look, with three sessions in one and a bit.
+for (const [sc, px, words] of [['fine', 950, 250], ['quiet', 1000, 300]]) {
+  await open(sc);
+  const end = Math.round(await js('document.querySelector(".gd-note").getBoundingClientRect().bottom + document.querySelector("#scroll").scrollTop')), n = (await text()).match(/\S+/g).length;
+  check(end <= px && n <= words, `${sc}: at most ${px} px and ${words} words (${end} px, ${n} words)`);
+}
+await click('Not found on this PC');
+check((await text()).includes('Gemini CLI') && (await text()).includes('Check again'), 'the tools that were not found are one click away');
+
 // Refused because AgentWarden itself was in the way: the row says so once, and what to do.
+await open('stopped');
 await click('See what happened');
 await until('document.querySelector("#content").innerText.includes("What it did")', 'the session in which something was stopped');
 t = await text();
@@ -392,6 +425,9 @@ check((await text()).includes('The activity record is not complete'), 'a pause d
 await open('mac');
 t = await text();
 check(t.includes('Protection of AI tools works on Windows only') && !t.includes('How careful') && !t.includes('Windows sets the limits') && t.includes('the system itself sets the limits'), 'on a Mac: no choice of a level, and no word about Windows setting limits');
+check(t.split('Windows only').length === 2, 'on a Mac the reason is said once, not for every tool');
+await click('Details and limits');
+check((await text()).includes('AgentWarden can check this tool on Windows only.'), 'and again only in the details of a tool');
 
 // First start: one big button, and the rules, local AI and emergency are one line each.
 await open('first');
@@ -408,6 +444,7 @@ await open('trouble');
 t = await text();
 check(/Needs your decision \(\d\)/.test(t) && await js('[...document.querySelectorAll("#content .btn-primary")].filter(e => e.offsetParent && getComputedStyle(e).backgroundColor === getComputedStyle(document.querySelector("#content .gd-list .btn-primary")).backgroundColor).length') === 1, 'trouble: one card for decisions with one green button');
 check(await js('(() => { const l = [...document.querySelectorAll("#content .gd-list")][0].getBoundingClientRect(); return l.top < 500; })()'), 'trouble: the first decision is visible without scrolling');
+check(t.split('Version 0.3.0 is available').length === 2, 'trouble: a row does not begin with its title again');
 check(!t.includes('127.0.0.1'), "AgentWarden's own port is not listed as a connection that stands out");
 
 // The light is red because something was stopped: the way to it is on the page, also when newer sessions came after it.
