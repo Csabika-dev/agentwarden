@@ -471,7 +471,7 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
     if !found.is_empty() {
         checks.push(format!("AgentWarden's check is in {}.", file.display()));
         if found.iter().all(|o| o.program.is_file() && crate::guard::cannot_start(&o.program).is_none()) {
-            checks.push("The check program is in place.".into());
+            checks.push("AgentWarden's helper program is in place.".into());
         }
     } else if installed {
         checks.push(if unreadable {
@@ -868,7 +868,7 @@ fn preview(env: &Env, program: Result<&Path, &NotUsable>, id: &str, skill: bool,
 
 /// Why nothing can be protected: what is wrong with the program every tool would start.
 fn no_program(why: &NotUsable) -> Fail {
-    Fail(StatusCode::CONFLICT, format!("AgentWarden's check program ({}) {}. {}, then click Protect.", crate::guard::PROGRAM, why.what, why.fix))
+    Fail(StatusCode::CONFLICT, format!("AgentWarden's helper program ({}) {}. {}, then click Protect.", crate::guard::PROGRAM, why.what, why.fix))
 }
 
 /// One change at a time: two clicks must not write the same file at once.
