@@ -149,13 +149,15 @@ ws.addEventListener('message', async m => {
   try {
     const body = await send('Fetch.getResponseBody', { requestId });
     const real = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-    const changed = Buffer.from(JSON.stringify(rewriteState ? { ...real, ...rewriteState } : real)).toString('base64');
+    const fields = typeof rewriteState === 'function' ? rewriteState(e.params.request.url) : rewriteState;
+    const changed = Buffer.from(JSON.stringify(fields ? { ...real, ...fields } : real)).toString('base64');
     await send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode || 200, responseHeaders, body: changed });
   } catch { await send('Fetch.continueRequest', { requestId }); }
 });
+/** fields: what to change in the answer, or a function of its address. url: one pattern or several. */
 async function withState(fields, work, url = '*/api/guard/state*') {
   rewriteState = fields;
-  await send('Fetch.enable', { patterns: [{ urlPattern: url, requestStage: 'Response' }] });
+  await send('Fetch.enable', { patterns: [].concat(url).map(urlPattern => ({ urlPattern, requestStage: 'Response' })) });
   try { await work(); } finally { rewriteState = null; await send('Fetch.disable'); }
 }
 const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) { errors.push('check script: ' + (r.exceptionDetails.exception?.description || expr)); return undefined; } return r?.result?.value; };
@@ -276,7 +278,12 @@ async function look(state, page, { want = [], not = [] } = {}) {
       if (/\[object /.test(t)) check(false, `${tag}: shows raw data (${t.match(/.{0,60}\[object [^\]]*\].{0,30}/)[0]})`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
-      if (width > 1000) { const r = await js(ROWS); check(!r, `${tag}: rows fill their card ${r}`); }
+      if (width > 1000) {
+        const r = await js(ROWS);
+        check(!r, `${tag}: rows fill their card ${r}`);
+        const tall = await js('document.documentElement.scrollHeight - innerHeight');
+        check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
+      }
       if (width === 390) {
         // A 390 px browser window that shows a scroll bar leaves 375 px for the page.
         await view(375, false);
@@ -384,6 +391,11 @@ try {
   await js('document.querySelector("#navSystem").click()');
   const went = await menu();
   check(went.open === 'false' && !went.seen && went.name === 'Settings', `390: choosing a page closes the list (${JSON.stringify(went)})`);
+  await sleep(600);
+  const down = await js('scrollTo(0, 700), Math.round(scrollY)');
+  await js('document.querySelector("[data-fkey=page-record]").click()');
+  const start = await js('Math.round(scrollY)');
+  check(down > 300 && start === 0, `390: a new page starts at its top, wherever the last one was scrolled to (${down}, then ${start})`);
   await view(1280, false);
 
   // ------------------------------------------------------------ 1. nothing protected yet
@@ -694,6 +706,33 @@ try {
     await goTo('protection');
     check(!(await text()).includes('Older fingerprints may be hidden'), 'record: a crowded log that was marked as seen leaves the Protection page');
   }, '*/api/auditcheck');
+  // What the service says about its record, on the page and in the row at the top. A long record,
+  // one that was changed and a full disk cannot be had here: the page is given such answers.
+  const PILLS = '[...document.querySelectorAll("#pills .pill")].map(p => p.textContent).join()';
+  for (const [name, audit, verify, pill, words] of [
+    ['checking', { state: 'checking', checked: null }, null, 'AgentWarden is running',
+      { want: ['The record is being checked', 'AgentWarden reads all 200,000 entries (189 MB) once after every start, and goes on recording meanwhile.'], not: ['Check now', 'unchanged', 'damaged', 'not complete'] }],
+    ['changed', { state: 'changed' }, { ok: false, first_bad_seq: 412, reason: 'record content does not match its hash (record modified)' }, 'AgentWarden is running,Activity record changed',
+      { want: ['The record was changed or damaged', 'Entry #412 is not as AgentWarden wrote it. Export the record now and keep the file.', '200,000 entries (189 MB), checked', 'Check now'], not: ['unchanged', 'hash'] }],
+    // Nobody changed anything while new entries wait for a full disk: that is said differently.
+    ['disk-full', { state: 'changed' }, { ok: false, first_bad_seq: 199988, reason: 'audit log writes have been failing since 2026-12-23T10:00:00Z (no space): 12 record(s) from #199988 exist only in memory and are not on disk yet' }, 'AgentWarden is running,Activity record not complete',
+      { want: ['The record is not complete', 'The entries from #199988 on wait in memory and are lost when it stops.', 'Check that the disk is not full'], not: ['was changed', 'unchanged'] }],
+  ]) {
+    await withState(url => (url.includes('/verify') ? verify : { audit: { seq: 200000, bytes: 198000000, head_hash: 'x', checked: new Date().toISOString(), ...audit } }), async () => {
+      await reload();
+      await look('record-' + name, 'record', { want: words.want });
+      const card = await js('document.querySelector("[data-slot=check]").innerText') || ''; // the entries below it may use the same words
+      for (const n of words.not) check(!card.includes(n), `record ${name}: the card does not say "${n}"`);
+      check(await js(PILLS) === pill, `record ${name}: the row at the top says "${pill}" (${await js(PILLS)})`);
+      await view(1280, false);
+      await goTo('settings');
+      const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
+      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+    }, ['*/api/status*', '*/api/audit/verify*']);
+  }
+  await reload();
+  await goTo('record');
+  check(await js('performance.getEntriesByType("resource").some(r => /\\/api\\/events\\?.*all=true/.test(r.name))'), 'the Activity page asks for the whole record, not only for the newest part');
   // Version 0.2.1 kept an address after a No as well. That list was cleaned once, and for a month Settings says so.
   for (const [removed, days, says] of [[3, 1, /AgentWarden forgot 3 addresses on [A-Z][a-z]{2} \d+, .* Each one is asked about once more\./], [1, 29, /AgentWarden forgot one saved address on .* It is asked about once more\./], [3, 31, null]]) {
     await withState({ forgotten: { removed, ts: new Date(Date.now() - days * 86400000).toISOString() } }, async () => {

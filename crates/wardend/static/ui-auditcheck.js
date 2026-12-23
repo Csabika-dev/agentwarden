@@ -1,7 +1,7 @@
 // AgentWarden dashboard: the record checks itself (event week, part H). Extends the dashboard
 // only through window.AW. One card in Settings: what the last check found, a check on request,
-// and "Try it". The same card comes up on the Protection page while there is a finding the
-// person has not dealt with (ui-guard.js asks for AW.auditcheck.card()).
+// and "Try it". While there is a finding the person has not dealt with, the Protection page has
+// a row about it (AW.auditcheck.notice()).
 (() => {
 'use strict';
 const AW = window.AW;
@@ -95,19 +95,13 @@ function byHand() {
     h('p', { class: 'muted', style: 'margin:8px 0 0' }, 'An export holds everything AgentWarden recorded, such as commands and file names. Keep it to yourself.'));
 }
 
-// The card, or null when there is nothing to decide. opts.always: Settings shows it always.
-function cardEl(opts) {
+function cardEl() {
   const v = data && data.verdict;
-  const always = !!(opts && opts.always);
-  // What cannot be known once and for all (no key) goes away with "Mark as seen".
   const found = v && (v.state === 'mismatch' || v.state === 'unclear') && !data.known;
-  const alarming = found && (v.key || !data.seen);
-  if (!always && !alarming) return null;
   const checking = data && data.phase === 'checking';
   const source = (data && data.source) || "the system's own log";
-  const body = [];
-  if (always) body.push(h('p', { class: 'muted' },
-    `AgentWarden keeps fingerprints of its record in ${source}. At every start it compares them, to notice a record that somebody changed, shortened or replaced.`));
+  const body = [h('p', { class: 'muted' },
+    `AgentWarden keeps fingerprints of its record in ${source}. At every start it compares them, to notice a record that somebody changed, shortened or replaced.`)];
   if (failed && !data) body.push(h('div', { class: 'callout bad' }, `Couldn't load this: ${failed}`));
   else if (!data) body.push(h('p', { class: 'muted' }, 'Loading…'));
   else {
@@ -124,18 +118,16 @@ function cardEl(opts) {
   if (v && Array.isArray(v.notes) && v.notes.length) {
     body.push(fold('ac-notes', 'What was compared', h('ul', { style: 'margin:0;padding-left:20px;display:grid;gap:4px;overflow-wrap:anywhere' }, v.notes.map(n => h('li', {}, String(n))))));
   }
-  if (always) {
-    body.push(fold('ac-try', 'Try it: change one character', h('div', { class: 'stack' },
-      h('p', { style: 'margin:0' }, 'Every entry carries a fingerprint of its own content and of the entry before it. Change a single character and it no longer fits.'),
-      h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ac-try', disabled: !data, onclick: tryIt }, 'Show me')),
-      trialResult(), byHand())));
-    body.push(fold('ac-limits', 'What this cannot show', h('p', {},
-      `It does not prove that the record is complete. It says nothing about the time before the oldest fingerprint: ${source} drops old entries when it is full. Any program on this PC can write there too. That can cause a false alarm, or push old fingerprints out.`)));
-  }
+  body.push(fold('ac-try', 'Try it: change one character', h('div', { class: 'stack' },
+    h('p', { style: 'margin:0' }, 'Every entry carries a fingerprint of its own content and of the entry before it. Change a single character and it no longer fits.'),
+    h('div', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ac-try', disabled: !data, onclick: tryIt }, 'Show me')),
+    trialResult(), byHand())));
+  body.push(fold('ac-limits', 'What this cannot show', h('p', {},
+    `It does not prove that the record is complete. It says nothing about the time before the oldest fingerprint: ${source} drops old entries when it is full. Any program on this PC can write there too. That can cause a false alarm, or push old fingerprints out.`)));
   return card('The record checks itself', 'shield', null, ...body);
 }
 
-/** A row for "Needs your decision" on the Protection page, under the same conditions as the card. */
+/** A row for "Needs your decision" on the Protection page. What cannot be known once and for all (no key) goes away with "Mark as seen". */
 function notice() {
   const v = data && data.verdict;
   if (!v || !['mismatch', 'unclear'].includes(v.state) || data.known || (!v.key && data.seen)) return null;
@@ -161,7 +153,7 @@ if (sys) {
   };
   sys.update = function (el, sb) {
     if (update) update.call(this, el, sb);
-    AW.slot(el, 'auditcheck', cardEl({ always: true }));
+    AW.slot(el, 'auditcheck', cardEl());
   };
 }
 AW.hooks.events.push(e => { if (e && e.category === 'auditcheck') load(); });
