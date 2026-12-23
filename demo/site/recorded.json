@@ -55,8 +55,11 @@
    },
    "api_key_configured": false,
    "audit": {
-    "head_hash": "ebd8d0e3624e7be92ee4dc7a7862b87ce8cc85ebd87919d85d1558b0f017116c",
-    "seq": 3
+    "bytes": 2175,
+    "checked": "2026-12-23T14:55:57.625Z",
+    "head_hash": "4d52bf3ece08711f6d9b8d92a32d6c6969b3dbba1059771e2b5a7cdaaf265c24",
+    "seq": 3,
+    "state": "intact"
    },
    "capabilities": [
     {
@@ -162,6 +165,7 @@
      "status": "unsupported"
     }
    ],
+   "damaged_sandboxes": [],
    "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
    "os": "windows",
    "version": "0.2.1"
@@ -176,7 +180,7 @@
     },
     "launchable": true,
     "name": "Claude Code",
-    "note": "Runs in a sandbox with no administrator step. AgentWarden shows every tool it uses (commands, file edits, web) and can ask you first. It uses the AI through AgentWarden, so add your API key in Settings.",
+    "note": "AgentWarden shows each tool it uses (commands, file changes, web) and can ask you first. It needs your API key from Settings.",
     "path": "C:\\Users\\sam\\.local\\bin\\claude.exe"
    },
    {
@@ -184,8 +188,8 @@
     "kind": "runtime",
     "launch": null,
     "launchable": true,
-    "name": "Node.js runtime",
-    "note": "Used by the built-in reference agent. Can run Node.js agents as a custom command.",
+    "name": "Node.js",
+    "note": "For an agent written in JavaScript: put the path of its file behind the command.",
     "path": "C:\\Program Files\\nodejs\\node.exe"
    }
   ],
@@ -208,14 +212,14 @@
   },
   "/api/auditcheck": {
    "error": null,
-   "finished": "2026-12-23T09:27:56.147Z",
+   "finished": "2026-12-23T14:55:57.719Z",
    "known": false,
-   "ms": 81,
+   "ms": 250,
    "phase": "done",
    "program": "C:\\Users\\sam\\AppData\\Local\\Programs\\AgentWarden\\warden-verify.exe",
    "seen": false,
    "source": "the Windows event log",
-   "started": "2026-12-23T09:27:56.062Z",
+   "started": "2026-12-23T14:55:57.436Z",
    "verdict": {
     "back_to": null,
     "from_seq": null,
@@ -227,7 +231,7 @@
     "newest": null,
     "notes": [],
     "records": 1,
-    "sentence": "The record is new: it begins today, 10:27. There is no older fingerprint to compare it with yet.",
+    "sentence": "The record is new: it begins today, 15:55. There is no older fingerprint to compare it with yet.",
     "state": "new",
     "to_seq": null
    }
@@ -334,14 +338,14 @@
     "next_step": null,
     "restart_hint": "Claude Code normally picks the change up at once. Type /hooks in Claude Code to see AgentWarden's entries.",
     "skill": true,
-    "status": "protected"
+    "status": "protected",
+    "update": null
    },
    {
     "best_level": "partial",
-    "built_from_docs": true,
+    "built_from_docs": false,
     "checks": [
-     "Codex was not found on this PC.",
-     "Built from the tool's documentation; not yet tested with the real program."
+     "Codex was not found on this PC."
     ],
     "files": [
      "C:\\Users\\sam\\.codex\\hooks.json",
@@ -354,26 +358,31 @@
     "limits": [
      "Codex's built-in web search runs on OpenAI's servers and is neither checked nor looked at.",
      "Codex reads files through shell commands, so AgentWarden sees a command, not a file being opened.",
-     "Codex skips the check until you approve it in /hooks, and again after every change to it.",
+     "What Codex types into a command that is already running is not checked.",
+     "Of a command that runs longer than about ten seconds, AgentWarden only sees the last part of what it prints.",
+     "Codex skips the check until you approve it in /hooks, and again after every change to it (for example when you chose the Strict profile and clicked Protect).",
+     "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only.",
+     "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
+     "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
      "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
      "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",
-     "Results of calls that failed are not looked at.",
+     "Results of calls that failed may not be looked at, except what a failed command printed.",
      "ChatGPT tasks that are steered from OpenAI's cloud are not covered, even when they work on this PC.",
      "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; Codex's fallback to the old command prompt cannot start it.",
      "If you moved Codex's settings folder (CODEX_HOME), AgentWarden does not find it."
     ],
     "name": "Codex",
     "next_step": null,
-    "restart_hint": "Open Codex, type /hooks and approve AgentWarden's entries. Until then Codex skips the check.",
+    "restart_hint": "If Codex is open, close it and start it again: it then asks you to review AgentWarden's hooks. Until you approve them, Codex skips the check.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "partial",
-    "built_from_docs": true,
+    "built_from_docs": false,
     "checks": [
-     "GitHub Copilot (VS Code and terminal) was not found on this PC.",
-     "Built from the tool's documentation; not yet tested with the real program."
+     "GitHub Copilot (VS Code and terminal) was not found on this PC."
     ],
     "files": [
      "C:\\Users\\sam\\.copilot\\hooks\\agentwarden.json",
@@ -387,22 +396,24 @@
      "If the check takes longer than Copilot waits, Copilot goes on without it.",
      "If the check program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
      "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
-     "A repository's own settings can switch all hooks off for work in that repository.",
+     "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
+     "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
+     "A workflow (an experimental part of Copilot) is a program Copilot writes and runs itself. AgentWarden reads its code before Copilot saves it, and does not see what the code itself does when it runs.",
      "A session that was open before you clicked Protect keeps running without the check.",
      "If you moved Copilot's settings folder (COPILOT_HOME), AgentWarden does not find it."
     ],
     "name": "GitHub Copilot (VS Code and terminal)",
     "next_step": null,
-    "restart_hint": "Start a new Copilot session (in VS Code: a new chat) so it picks up the change.",
+    "restart_hint": "Start a new Copilot session (in VS Code: a new chat) so it picks up the change. Copilot does not show AgentWarden's questions: while it only says \"Working\", look in AgentWarden.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "partial",
-    "built_from_docs": true,
+    "built_from_docs": false,
     "checks": [
-     "Gemini CLI was not found on this PC.",
-     "Built from the tool's documentation; not yet tested with the real program."
+     "Gemini CLI was not found on this PC."
     ],
     "files": [
      "C:\\Users\\sam\\.gemini\\settings.json",
@@ -414,6 +425,9 @@
     "level": "none",
     "limits": [
      "In a folder you have not marked as trusted in Gemini CLI, Gemini CLI runs no checks at all.",
+     "While AgentWarden waits for your answer, Gemini CLI only shows \"Executing Hook: agentwarden-pre\". Answer in AgentWarden; without an answer the step is blocked after about 100 seconds.",
+     "A file you name with @ in your request, or that one of your custom commands puts into it, goes to the AI without a check: hidden instructions in it are not noticed.",
+     "A search through a whole folder is not looked at file by file: lines it finds in a file with passwords reach the AI.",
      "When an editor drives Gemini CLI (ACP mode), and in its a2a server, tools run without checks.",
      "If the check fails, is missing or takes too long, Gemini CLI goes on without it. Gemini CLI has no setting to make it stop instead.",
      "A project you trusted can switch hooks off, or disable AgentWarden's check by name, in its own settings.",
@@ -423,9 +437,10 @@
     ],
     "name": "Gemini CLI",
     "next_step": null,
-    "restart_hint": "Close Gemini CLI and start it again so it reads the changed settings.",
+    "restart_hint": "Close Gemini CLI and start it again so it reads the changed settings. If it asks whether you trust the folder: after \"Don't trust\" it runs none of AgentWarden's checks there.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "partial",
@@ -457,7 +472,8 @@
     "next_step": null,
     "restart_hint": "Cursor reads the changed file by itself. Start a new chat to be sure.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "partial",
@@ -488,7 +504,8 @@
     "next_step": null,
     "restart_hint": "Close Antigravity and start it again so it reads the changed settings.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "partial",
@@ -517,7 +534,8 @@
     "next_step": null,
     "restart_hint": "Close grok and start it again so it reads the new file.",
     "skill": false,
-    "status": "not_installed"
+    "status": "not_installed",
+    "update": null
    },
    {
     "best_level": "none",
@@ -538,7 +556,8 @@
     "next_step": null,
     "restart_hint": "",
     "skill": false,
-    "status": "not_supported"
+    "status": "not_supported",
+    "update": null
    },
    {
     "best_level": "none",
@@ -559,7 +578,8 @@
     "next_step": null,
     "restart_hint": "",
     "skill": false,
-    "status": "not_supported"
+    "status": "not_supported",
+    "update": null
    }
   ],
   "/api/localai": {
@@ -593,7 +613,7 @@
    "agents": [],
    "dropped_agents": 0,
    "every_s": 3,
-   "last_look": "2026-12-23T09:27:59.126Z",
+   "last_look": "2026-12-23T14:56:00.640Z",
    "not_attributed": 0,
    "problems": [],
    "watching": true,
@@ -634,7 +654,7 @@
     "without": 0
    },
    "trouble": null,
-   "why_not": "Second opinion uses the local AI. Turn the local AI on and choose a model on the Protection page first."
+   "why_not": "Second opinion uses the local AI. Turn the local AI on and choose a model first, on the page \"Local AI\"."
   },
   "/api/setup/folders": {
    "folders": [
