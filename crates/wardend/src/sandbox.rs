@@ -15,7 +15,7 @@ use warden_core::event::{Draft, Severity};
 use warden_core::platform::{Access, AclReport, Limits, LaunchSpec, PauseFailed, RunningAgent, Sink};
 use warden_core::policy::{GatewayPolicy, NetworkPolicy, PathGrant};
 
-use crate::state::{AgentSpec, AppRef, Sandbox, SandboxMeta, SnapInfo};
+use crate::state::{AgentSpec, AppRef, DamagedSandbox, Sandbox, SandboxMeta, SnapInfo};
 
 #[derive(Debug, Deserialize)]
 pub struct CreateReq {
@@ -192,20 +192,97 @@ pub fn install(app: &AppRef, dir: PathBuf, meta: SandboxMeta) -> Result<Arc<Sand
     Ok(sb)
 }
 
+/// Opens the sandboxes of earlier runs. One that cannot be opened is not left out in silence:
+/// it is listed with the reason, and its folder stays as it is.
 pub fn load_all(app: &AppRef) {
     let root = app.data.join("sandboxes");
     let Ok(rd) = std::fs::read_dir(&root) else { return };
+    let mut damaged = vec![];
     for e in rd.flatten() {
-        let p = e.path().join("sandbox.json");
-        let Ok(s) = std::fs::read_to_string(&p) else { continue };
-        match serde_json::from_str::<SandboxMeta>(&s) {
-            Ok(meta) => match install(app, e.path(), meta) {
-                Ok(sb) => sb.set_status("stopped"),
-                Err(err) => eprintln!("could not restore sandbox {}: {err:#}", e.path().display()),
-            },
-            Err(err) => eprintln!("bad sandbox file {}: {err}", p.display()),
+        if let Err((name, reason)) = load_one(app, &e.path()) {
+            let folder = e.path().display().to_string();
+            eprintln!("could not open the sandbox in {folder}: {reason}");
+            damaged.push(DamagedSandbox { id: e.file_name().to_string_lossy().into_owned(), name, folder, reason, ts: warden_core::now_rfc3339() });
         }
     }
+    *app.damaged_sandboxes.write().unwrap() = damaged;
+}
+
+/// Opens the sandbox in `dir`, if there is one. Otherwise: its name, as far as that can still
+/// be read, and what is wrong.
+fn load_one(app: &AppRef, dir: &Path) -> std::result::Result<(), (String, String)> {
+    const KEPT: &str = "sandbox.json.bad";
+    let file = dir.join("sandbox.json");
+    let bytes = match read_patiently(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Set aside at an earlier start. With neither file it is no sandbox: making one
+            // was broken off before there was anything in it.
+            let Ok(b) = std::fs::read(dir.join(KEPT)) else { return Ok(()) };
+            let what = serde_json::from_slice::<SandboxMeta>(&b).err().map_or("Its settings file was set aside.".into(), |e| what_is_wrong(&b, &e));
+            return Err((name_in(&b), format!("{what} It is kept as {KEPT}.")));
+        }
+        Err(e) => return Err((String::new(), format!("Its settings file could not be read: {e}."))),
+    };
+    let e = match serde_json::from_slice::<SandboxMeta>(&bytes) {
+        Ok(meta) => {
+            let name = meta.name.clone();
+            let sb = install(app, dir.to_path_buf(), meta).map_err(|e| (name, format!("Its settings file is fine, but AgentWarden could not set the sandbox up: {e:#}.")))?;
+            sb.set_status("stopped");
+            return Ok(());
+        }
+        Err(e) => e,
+    };
+    let name = name_in(&bytes);
+    // A whole file that still names this sandbox was not cut short by a crash. Another version
+    // wrote it, or somebody changed it by hand: it stays in place for them.
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v["id"].as_str().is_some_and(|id| dir.ends_with(id))) {
+        return Err((name, format!("This version of AgentWarden cannot use its settings file: {e}.")));
+    }
+    let mut kept = KEPT.to_string();
+    if dir.join(&kept).exists() {
+        kept += &chrono::Utc::now().format("-%Y%m%d-%H%M%S").to_string();
+    }
+    let moved = std::fs::rename(&file, dir.join(&kept)).is_ok();
+    app.record(Draft::new("health", "health.file_damaged", "daemon").resource("sandbox.json").severity(Severity::Medium)
+        .details(json!({ "file": "sandbox.json", "error": e.to_string(), "kept_as": moved.then_some(&kept), "folder": dir, "name": name })));
+    let what = what_is_wrong(&bytes, &e);
+    Err((name, if moved { format!("{what} It is kept as {kept}.") } else { what }))
+}
+
+#[cfg(test)]
+mod load_tests;
+
+/// Reads a file that another program may hold for a moment (a backup, a virus scanner).
+fn read_patiently(file: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn what_is_wrong(bytes: &[u8], e: &serde_json::Error) -> String {
+    // After a power cut, a file can have its length and hold nothing but zeros.
+    if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
+        "Its settings file is empty.".into()
+    } else if e.is_eof() {
+        "Its settings file ends in the middle.".into()
+    } else {
+        format!("Its settings file is damaged in line {}.", e.line())
+    }
+}
+
+/// The sandbox's name, as far as a damaged file still says it.
+fn name_in(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let after = text.split_once("\"name\"").and_then(|(_, rest)| rest.trim_start().strip_prefix(':'));
+    after.and_then(|rest| serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()).unwrap_or_default()
 }
 
 fn find_in_path(exe: &str) -> Option<PathBuf> {
