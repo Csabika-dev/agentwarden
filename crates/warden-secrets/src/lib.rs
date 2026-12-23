@@ -94,6 +94,13 @@ pub fn from_key_line(line: &[u8]) -> Option<Option<String>> {
     Some(Some(key.to_string()))
 }
 
+/// `wardend --save-key ACCOUNT`: not the service, but a second process of the same program, which
+/// puts the key on its standard input into the Keychain (`keychain::store`). `None`: start normally.
+#[cfg(target_os = "macos")]
+pub fn helper_main() -> Option<i32> {
+    keychain::helper_main()
+}
+
 #[cfg(target_os = "macos")]
 fn load_stored(data_dir: &Path) -> Option<String> {
     keychain::load(data_dir)
@@ -458,25 +465,33 @@ mod keychain {
     use super::once::{Known, Once, Read};
     use super::Key;
     use anyhow::{Context, Result};
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use std::io::{Read as _, Write as _};
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     pub const SERVICE: &str = "AgentWarden";
     const NOT_FOUND: i32 = -25300; // errSecItemNotFound
+    /// The same from `/usr/bin/security`: the last byte of it.
+    const NOT_FOUND_EXIT: i32 = 44;
+    const SAVE: &str = "--save-key";
 
     pub fn marker(data_dir: &Path) -> PathBuf {
         data_dir.join("secrets").join("anthropic.keychain")
     }
 
     fn account(data_dir: &Path) -> Option<String> {
-        let a = std::fs::read_to_string(marker(data_dir)).ok()?;
-        let a = a.trim();
+        std::fs::read_to_string(marker(data_dir)).ok().and_then(|a| valid(a.trim()))
+    }
+
+    fn valid(a: &str) -> Option<String> {
         (a.starts_with("anthropic-") && a.len() <= 64 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| a.to_string())
     }
 
     fn new_account() -> Result<String> {
-        use std::io::Read;
         let mut b = [0u8; 12];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
         Ok(format!("anthropic-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
@@ -494,12 +509,91 @@ mod keychain {
         o
     }
 
-    fn read(account: String) -> impl FnOnce() -> Read + Send + 'static {
-        move || match get_generic_password(SERVICE, &account) {
-            Ok(v) => String::from_utf8(v).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map_or(Read::Gone, Read::Key),
-            Err(e) if e.code() == NOT_FOUND => Read::Gone,
-            Err(_) => Read::Refused,
+    /// Readings that have not come back; macOS may have its window open. Until then every other
+    /// call of this process into the Keychain waits as well.
+    static READING: AtomicUsize = AtomicUsize::new(0);
+
+    struct Reading;
+
+    impl Reading {
+        fn begin() -> Self {
+            READING.fetch_add(1, Ordering::SeqCst);
+            Reading
         }
+    }
+
+    impl Drop for Reading {
+        fn drop(&mut self) {
+            READING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn read(account: String) -> impl FnOnce() -> Read + Send + 'static {
+        let reading = Reading::begin();
+        move || {
+            let said = get_generic_password(SERVICE, &account);
+            drop(reading);
+            match said {
+                Ok(v) => String::from_utf8(v).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map_or(Read::Gone, Read::Key),
+                Err(e) if e.code() == NOT_FOUND => Read::Gone,
+                Err(_) => Read::Refused,
+            }
+        }
+    }
+
+    fn add(account: &str, key: &str) -> Result<()> {
+        set_generic_password(SERVICE, account, key.as_bytes()).map_err(|e| anyhow::anyhow!("{}", e.message().unwrap_or_else(|| format!("{e:?}"))))
+    }
+
+    pub fn helper_main() -> Option<i32> {
+        let mut args = std::env::args_os().skip(1);
+        if args.next()? != SAVE {
+            return None;
+        }
+        let mut key = String::new();
+        let given = std::io::stdin().take(4096).read_to_string(&mut key).is_ok() && !key.trim().is_empty();
+        match args.next().and_then(|a| valid(a.to_str()?)).filter(|_| given) {
+            Some(a) => match add(&a, key.trim()) {
+                Ok(()) => Some(0),
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    Some(1)
+                }
+            },
+            None => Some(2),
+        }
+    }
+
+    /// With macOS's own tool. The library deletes only what this very program saved, so not a key
+    /// from before an update ("Invalid attempt to change the owner of this item"), and it would
+    /// wait for an open window. The command line holds the item's name and nothing secret.
+    fn remove(account: &str) -> Result<()> {
+        match run(Command::new("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", account]), "")? {
+            (Some(0 | NOT_FOUND_EXIT), _) => Ok(()),
+            (_, said) => anyhow::bail!("{said}"),
+        }
+    }
+
+    /// Runs a program to its end, for ten seconds at most: its exit code and what it complained of.
+    fn run(program: &mut Command, input: &str) -> Result<(Option<i32>, String)> {
+        let mut child = program.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        // Closed right after that, which is the end of the input. (An error: it has ended already.)
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let until = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            if let Some(ended) = child.try_wait()? {
+                break ended;
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("macOS still asks about the saved key in a window. Answer it there, then try again.");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut said = String::new();
+        let _ = child.stderr.take().unwrap().take(500).read_to_string(&mut said);
+        Ok((ended.code(), said.trim().to_string()))
     }
 
     pub fn load(data_dir: &Path) -> Option<String> {
@@ -527,17 +621,23 @@ mod keychain {
     /// question, and the old one may be from before an update.
     pub fn store(data_dir: &Path, key: &str) -> Result<()> {
         let (old, a, key) = (account(data_dir), new_account()?, key.trim());
-        set_generic_password(SERVICE, &a, key.as_bytes()).map_err(|e| anyhow::anyhow!("storing the key in the Keychain failed: {}", e.message().unwrap_or_else(|| format!("{e:?}"))))?;
+        let added = if READING.load(Ordering::SeqCst) == 0 {
+            add(&a, key)
+        } else {
+            // Another process of the same program does not wait for this one's window.
+            run(Command::new(std::env::current_exe()?).args([SAVE, a.as_str()]), key).and_then(|(code, said)| if code == Some(0) { Ok(()) } else { Err(anyhow::anyhow!("{said}")) })
+        };
+        added.map_err(|e| anyhow::anyhow!("storing the key in the Keychain failed: {e:#}"))?;
         let m = marker(data_dir);
         let noted = std::fs::create_dir_all(m.parent().unwrap()).and_then(|_| std::fs::write(&m, &a)).with_context(|| format!("writing {}", m.display()));
         if noted.is_err() {
-            let _ = delete_generic_password(SERVICE, &a);
+            let _ = remove(&a);
             return noted;
         }
-        if let Some(old) = old {
-            let _ = delete_generic_password(SERVICE, &old);
-        }
         once(data_dir).set(Some(key));
+        if let Some(Err(e)) = old.map(|old| remove(&old)) {
+            eprintln!("the older API key is still in the Keychain (service \"{SERVICE}\"): {e:#}");
+        }
         Ok(())
     }
 
@@ -547,11 +647,7 @@ mod keychain {
             once(data_dir).set(None);
             return Ok(());
         };
-        match delete_generic_password(SERVICE, &a) {
-            Ok(()) => {}
-            Err(e) if e.code() == NOT_FOUND => {}
-            Err(e) => anyhow::bail!("removing the key from the Keychain failed: {}", e.message().unwrap_or_else(|| format!("{e:?}"))),
-        }
+        remove(&a).map_err(|e| anyhow::anyhow!("removing the key from the Keychain failed: {e:#}"))?;
         std::fs::remove_file(marker(data_dir))?;
         once(data_dir).set(None);
         Ok(())

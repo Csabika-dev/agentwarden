@@ -258,6 +258,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = update::helper_main() {
         std::process::exit(code);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(code) = warden_secrets::helper_main() {
+        std::process::exit(code);
+    }
     let args = parse_args();
     state::make_data_dir(&args.data)?;
     let data = std::fs::canonicalize(&args.data)?;
