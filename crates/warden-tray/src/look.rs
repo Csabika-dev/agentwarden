@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use warden_core::hz_light::{Alarm, Kind};
 
 use crate::icon::Look;
 
@@ -64,13 +65,13 @@ pub fn view(conn: &Conn) -> View {
         Conn::Starting => View { look: Look::Off, tip: tip("starting…"), up: false, paused: None, lockdown: None },
         Conn::Stopping => View { look: Look::Off, tip: tip("stopping…"), up: false, paused: None, lockdown: None },
         Conn::Down(why) => View { look: Look::Off, tip: tip(why), up: false, paused: None, lockdown: None },
-        Conn::Up(None) => View { look: Look::Yellow, tip: tip("running, but this version cannot show the protection status."), up: true, paused: None, lockdown: None },
+        Conn::Up(None) => View { look: Look::Yellow, tip: tip("running, but this version cannot show if protection is on."), up: true, paused: None, lockdown: None },
         Conn::Up(Some(s)) => {
             let lockdown = s["lockdown"].as_bool();
             if lockdown == Some(true) {
                 // Only what lockdown does in every version: whether Guard mode refuses too is
                 // for the dashboard to say, which knows if this daemon's Guard core does.
-                return View { look: Look::Lockdown, tip: tip("lockdown is on. Sandboxes are frozen and no agent can be started. End it from this menu."), up: true, paused: None, lockdown };
+                return View { look: Look::Lockdown, tip: tip("lockdown is on. Sandboxes are paused and no agent can be started. End it from this menu."), up: true, paused: None, lockdown };
             }
             let look = match s["light"].as_str() {
                 Some("green") => Look::Green,
@@ -133,7 +134,7 @@ pub fn menu(v: &View, starts_with_windows: bool) -> Vec<Entry> {
         item(cmd::STOP_SANDBOXES, "Stop all sandboxes", v.up),
     ];
     match v.lockdown {
-        Some(false) if v.up => entries.push(item(cmd::LOCKDOWN, "Lockdown: stop everything", true)),
+        Some(false) if v.up => entries.push(item(cmd::LOCKDOWN, "Lockdown: stop new actions", true)),
         Some(true) if v.up => entries.push(item(cmd::END_LOCKDOWN, "End lockdown", true)),
         _ => {}
     }
@@ -155,15 +156,29 @@ pub struct Note {
 /// At most one notification per this long; what happens in between is grouped into the next one.
 pub const NOTE_GAP: Duration = Duration::from_secs(30);
 
-/// Turns changes in the guard state into notifications: something was blocked, hidden
-/// instructions were found, or a question waits for the person.
+/// Turns changes in the guard state into notifications: the light calls something out (an
+/// action was blocked, hidden instructions were read, nobody answered a question), or a
+/// question waits for the person. What they refused themself is no news to them: the light
+/// does not call it out.
 #[derive(Default)]
 pub struct Notifier {
-    seen: Option<[u64; 3]>, // blocked, injections, pending
-    last_seq: u64,
-    group: [u64; 3],
-    summary: Option<String>,
+    seen: Option<Counts>,
+    /// The alarms of this stretch on the light that were noticed, with their session.
+    known: Vec<(String, Alarm)>,
+    /// New since the last notification.
+    alarms: u64,
+    questions: u64,
+    newest: Option<Alarm>,
     last_sent: Option<Instant>,
+}
+
+/// What the state counted at the last look.
+struct Counts {
+    /// Today's blocks and warnings, those the person decided themself too.
+    stopped: u64,
+    /// Alarms on the light.
+    alarms: u64,
+    questions: u64,
 }
 
 fn plural(n: u64, one: &str, many: &str) -> String {
@@ -173,63 +188,59 @@ fn plural(n: u64, one: &str, many: &str) -> String {
 impl Notifier {
     pub fn observe(&mut self, s: &Value, now: Instant) -> Option<Note> {
         let n = |v: &Value| v.as_u64().unwrap_or(0);
-        let cur = [n(&s["today"]["blocked"]), n(&s["today"]["injections"]), n(&s["pending"])];
-        let last = &s["last"];
-        let seq = n(&last["seq"]);
-        match self.seen {
+        let called = &s["alarm"];
+        let alarm: Option<Alarm> = serde_json::from_value(called.clone()).ok();
+        let cur = Counts { stopped: n(&s["today"]["blocked"]) + n(&s["today"]["injections"]), alarms: alarm.as_ref().map_or(0, |_| 1 + n(&called["more"])), questions: n(&s["pending"]) };
+        if alarm.is_none() {
+            self.known.clear(); // seen, or long ago: the same thing again is news again
+        }
+        let known = alarm.as_ref().is_none_or(|a| self.known.iter().any(|(session, k)| Some(session.as_str()) == called["session"].as_str() && k == a));
+        match &self.seen {
             // The first look: only a question that is already waiting is news.
-            None => self.group[2] += cur[2],
+            None => self.questions += cur.questions,
             Some(seen) => {
-                for i in 0..3 {
-                    // Counters go down at midnight, after an answer, or when the daemon restarts.
-                    self.group[i] += cur[i].saturating_sub(seen[i]);
-                }
-                if seq > self.last_seq && matches!(last["tone"].as_str(), Some("danger" | "warn")) {
-                    self.summary = last["summary"].as_str().map(|t| clean(t, 160)).filter(|t| !t.is_empty());
+                // Counters go down at midnight, after an answer, or when the daemon restarts.
+                self.questions += cur.questions.saturating_sub(seen.questions);
+                // An older alarm comes back to the light when a newer one is over: something
+                // has to have happened, too.
+                if cur.stopped > seen.stopped && (!known || cur.alarms > seen.alarms) {
+                    self.alarms += cur.alarms.saturating_sub(seen.alarms).max(1);
+                    self.newest = alarm.clone();
                 }
             }
         }
+        if let Some(a) = alarm.filter(|_| !known) {
+            self.known.push((called["session"].as_str().unwrap_or_default().to_string(), a));
+        }
         self.seen = Some(cur);
-        self.last_seq = self.last_seq.max(seq);
         self.flush(now)
     }
 
     fn flush(&mut self, now: Instant) -> Option<Note> {
-        let [blocked, injections, asks] = self.group;
-        if blocked + injections + asks == 0 || self.last_sent.is_some_and(|t| now.duration_since(t) < NOTE_GAP) {
+        if self.alarms + self.questions == 0 || self.last_sent.is_some_and(|t| now.duration_since(t) < NOTE_GAP) {
             return None;
         }
         let mut lines = vec![];
-        if blocked + injections > 0 {
-            lines.extend(self.summary.take());
+        let newest = self.newest.take();
+        if let Some(a) = &newest {
+            lines.push(clean(&a.sentence(), 170));
+            if self.alarms > 1 {
+                lines.push(format!("And {} more.", self.alarms - 1));
+            }
         }
-        let mut counts = vec![];
-        if blocked > 0 {
-            counts.push(format!("{} blocked", plural(blocked, "action was", "actions were")));
+        if self.questions > 0 {
+            lines.push(format!("{} for your answer.", plural(self.questions, "question is waiting", "questions are waiting")));
         }
-        if injections > 0 {
-            counts.push(format!("hidden instructions were found {}", plural(injections, "time", "times")));
-        }
-        if asks > 0 {
-            counts.push(format!("{} for your answer", plural(asks, "question is waiting", "questions are waiting")));
-        }
-        let mut c = counts.join(", ");
-        if let Some(f) = c.get_mut(0..1) {
-            f.make_ascii_uppercase();
-        }
-        lines.push(format!("{c}."));
         lines.push("Click to open AgentWarden.".into());
-        let title = if blocked > 0 {
-            "AgentWarden blocked something"
-        } else if injections > 0 {
-            "AgentWarden found hidden instructions"
-        } else {
-            "An AI tool needs your answer"
+        let title = match newest.as_ref().map(|a| a.kind) {
+            Some(Kind::Blocked) => "AgentWarden blocked an action",
+            Some(Kind::Injection) => "Hidden instructions were found",
+            Some(Kind::Unanswered) => "Nobody answered a question",
+            None => "An AI tool has a question for you",
         };
-        self.group = [0; 3];
-        self.summary = None;
+        (self.alarms, self.questions) = (0, 0);
         self.last_sent = Some(now);
-        Some(Note { title: title.into(), text: clean(&lines.join(" "), 255), warning: blocked + injections > 0 })
+        Some(Note { title: title.into(), text: clean(&lines.join(" "), 255), warning: newest.is_some_and(|a| a.is_red()) })
     }
 }
 
@@ -262,8 +273,15 @@ mod tests {
     use serde_json::json;
 
     fn state(light: &str, blocked: u64, injections: u64, pending: u64, last: Value) -> Value {
-        json!({ "light": light, "light_reason": "Claude Code is protected.", "paused": null, "profile": "casual", "protected": ["claude-code"],
+        json!({ "light": light, "light_reason": "Claude Code is protected.", "paused": null, "profile": "casual", "protected": ["claude-code"], "alarm": null,
                 "pending": pending, "today": { "checked": 10, "asked": 0, "blocked": blocked, "injections": injections }, "last": last })
+    }
+
+    /// The state with an alarm on the light, as the service sends it.
+    fn alarmed(kind: &str, text: &str, more: u64, blocked: u64, injections: u64, pending: u64) -> Value {
+        let mut s = state(if kind == "unanswered" { "yellow" } else { "red" }, blocked, injections, pending, Value::Null);
+        s["alarm"] = json!({ "kind": kind, "tool_name": "Claude Code", "text": text, "session": "k1", "more": more });
+        s
     }
 
     #[test]
@@ -323,7 +341,7 @@ mod tests {
         assert_eq!((off.look, off.lockdown), (Look::Green, Some(false)));
         let m = menu(&off, false);
         assert!(ids(&m).contains(&(cmd::LOCKDOWN, true)) && !ids(&m).iter().any(|(id, _)| *id == cmd::END_LOCKDOWN));
-        assert!(m.iter().any(|e| matches!(e, Entry::Item { id: cmd::LOCKDOWN, label, .. } if label == "Lockdown: stop everything")));
+        assert!(m.iter().any(|e| matches!(e, Entry::Item { id: cmd::LOCKDOWN, label, .. } if label == "Lockdown: stop new actions")));
 
         // Lockdown wins over every other light, a red one too, and pausing is not offered.
         s["lockdown"] = json!(true);
@@ -344,23 +362,44 @@ mod tests {
     }
 
     #[test]
-    fn notifies_about_blocks_and_questions_and_groups_them() {
+    fn notifies_about_what_the_light_calls_out_and_groups_it() {
         let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
         let mut n = Notifier::default();
         // The first look sets the baseline: earlier blocks are not news.
-        assert_eq!(n.observe(&state("red", 4, 0, 0, json!({ "seq": 5, "tone": "danger", "summary": "old" })), t0), None);
-        let last = json!({ "seq": 9, "tone": "danger", "summary": "Blocked Claude Code from uploading .env to pastebin.com." });
-        let note = n.observe(&state("red", 5, 0, 0, last.clone()), t0 + Duration::from_secs(3)).unwrap();
-        assert_eq!(note.title, "AgentWarden blocked something");
-        assert_eq!(note.text, "Blocked Claude Code from uploading .env to pastebin.com. 1 action was blocked. Click to open AgentWarden.");
-        assert!(note.warning);
+        assert_eq!(n.observe(&alarmed("blocked", "stop AgentWarden", 0, 4, 0, 0), t0), None);
+        let note = n.observe(&alarmed("blocked", "read your SSH keys", 1, 5, 0, 0), at(3)).unwrap();
+        assert_eq!((note.title.as_str(), note.warning), ("AgentWarden blocked an action", true));
+        assert_eq!(note.text, "Claude Code was stopped: it wanted to read your SSH keys. Click to open AgentWarden.");
         // Within 30 s: grouped, nothing shown yet.
-        assert_eq!(n.observe(&state("red", 7, 1, 0, json!({ "seq": 12, "tone": "danger", "summary": "Blocked a delete." })), t0 + Duration::from_secs(6)), None);
-        assert_eq!(n.observe(&state("red", 7, 1, 2, json!({ "seq": 12, "tone": "danger", "summary": "Blocked a delete." })), t0 + Duration::from_secs(9)), None);
-        let note = n.observe(&state("red", 7, 1, 2, json!({ "seq": 12 })), t0 + Duration::from_secs(34)).unwrap();
-        assert_eq!(note.text, "Blocked a delete. 2 actions were blocked, hidden instructions were found 1 time, 2 questions are waiting for your answer. Click to open AgentWarden.");
-        // Nothing new: nothing shown.
-        assert_eq!(n.observe(&state("red", 7, 1, 2, json!({ "seq": 12 })), t0 + Duration::from_secs(80)), None);
+        assert_eq!(n.observe(&alarmed("blocked", "delete your Documents folder", 2, 6, 0, 0), at(6)), None);
+        assert_eq!(n.observe(&alarmed("injection", "webshop", 3, 6, 1, 2), at(9)), None);
+        let note = n.observe(&alarmed("injection", "webshop", 3, 6, 1, 2), at(34)).unwrap();
+        assert_eq!(note.title, "Hidden instructions were found");
+        assert_eq!(note.text, "Claude Code read hidden instructions in webshop. See what it read before you go on. And 1 more. 2 questions are waiting for your answer. Click to open AgentWarden.");
+        // Nothing new: nothing shown, also when an older alarm is on the light again.
+        assert_eq!(n.observe(&alarmed("injection", "webshop", 3, 6, 1, 2), at(80)), None);
+        assert_eq!(n.observe(&alarmed("blocked", "stop AgentWarden", 0, 6, 1, 0), at(90)), None);
+        // The same thing once more is no news, but it is after the person has seen the first.
+        assert_eq!(n.observe(&alarmed("blocked", "stop AgentWarden", 0, 7, 1, 0), at(130)), None);
+        assert_eq!(n.observe(&state("green", 7, 1, 0, Value::Null), at(140)), None);
+        assert!(n.observe(&alarmed("blocked", "stop AgentWarden", 0, 8, 1, 0), at(180)).is_some());
+        // A new alarm right after the person looked, between two looks of the tray.
+        let note = n.observe(&alarmed("unanswered", "delete 310 files outside this project", 0, 9, 1, 0), at(220)).unwrap();
+        assert_eq!((note.title.as_str(), note.warning), ("Nobody answered a question", false));
+        assert_eq!(note.text, "Claude Code wanted to delete 310 files outside this project. Nobody answered in time, so it was blocked. Click to open AgentWarden.");
+    }
+
+    #[test]
+    fn the_persons_own_no_is_no_news() {
+        let t0 = Instant::now();
+        let mut n = Notifier::default();
+        assert_eq!(n.observe(&state("green", 0, 0, 0, Value::Null), t0), None);
+        assert!(n.observe(&state("yellow", 0, 0, 1, Value::Null), t0 + Duration::from_secs(3)).is_some(), "the question");
+        // It is counted as blocked today, and the light does not call it out.
+        assert_eq!(n.observe(&state("green", 1, 0, 0, json!({ "seq": 7, "tone": "blocked", "summary": "Blocked, you said no." })), t0 + Duration::from_secs(60)), None);
+        assert_eq!(n.observe(&alarmed("blocked", "read your SSH keys", 0, 2, 0, 0), t0 + Duration::from_secs(90)).map(|n| n.warning), Some(true));
+        assert_eq!(n.observe(&alarmed("blocked", "read your SSH keys", 0, 3, 0, 0), t0 + Duration::from_secs(130)), None, "the next no, while an alarm is still on the light");
     }
 
     #[test]
@@ -368,11 +407,11 @@ mod tests {
         let t0 = Instant::now();
         let mut n = Notifier::default();
         let note = n.observe(&state("yellow", 0, 0, 1, Value::Null), t0).unwrap();
-        assert_eq!((note.title.as_str(), note.warning), ("An AI tool needs your answer", false));
+        assert_eq!((note.title.as_str(), note.warning), ("An AI tool has a question for you", false));
         assert_eq!(note.text, "1 question is waiting for your answer. Click to open AgentWarden.");
         // Midnight or a restart: the counters start again at 0. That is not a block.
         assert_eq!(n.observe(&state("green", 0, 0, 0, Value::Null), t0 + Duration::from_secs(60)), None);
-        assert!(n.observe(&state("red", 1, 0, 0, Value::Null), t0 + Duration::from_secs(63)).is_some());
+        assert!(n.observe(&alarmed("blocked", "read your SSH keys", 0, 1, 0, 0), t0 + Duration::from_secs(63)).is_some());
     }
 
     #[test]
