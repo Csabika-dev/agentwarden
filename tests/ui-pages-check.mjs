@@ -796,7 +796,7 @@ try {
   // A forged record would make this daemon write a critical entry into the PC's real log, so the
   // page is given the daemon's answer with a finding in it. That the daemon finds one, records
   // it and turns the light red is tested in crates/wardend/src/auditcheck/tests.rs.
-  const finding = 'Record #1234 was changed after 5 December 14:02.';
+  const finding = 'Record #1234 was changed after Dec 5, 14:02.';
   await withState({ phase: 'done', known: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'changed', sentence: finding, key: 'test', from_seq: 1234, to_seq: 1234 } }, async () => {
     await reload();
     await look('record-changed', 'protection', { want: [finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
@@ -807,7 +807,7 @@ try {
     await key('Escape');
   }, '*/api/auditcheck');
   // Where a harmless explanation cannot be told from the other one.
-  const doubt = 'An earlier record is gone: on 5 December 14:02 it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
+  const doubt = 'An earlier record is gone: on Dec 5, 14:02, it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
   await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
     await reload();
     await look('record-unclear', 'protection', { want: [doubt, 'I know about this'], not: ['Changed: '] });
