@@ -615,7 +615,7 @@ fn command_writes_settings(app: &AppRef, s: &SessionView, a: &Action, repo: Opti
     if !command.to_ascii_lowercase().contains("config") && !command.contains(".git") {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     if a.cwd.is_none() {
