@@ -44,7 +44,8 @@ AI tool runs one of them, AgentWarden asks you once:
   (`echo 'DROP …' | psql`), with SQL comments taken out first. The same inside `docker exec`,
   `docker compose exec` and `kubectl exec`.
 
-The question names the destination and ends with a fixed sentence that says what cannot be undone:
+The question's title is what the tool wants to do, with the destination; the command stands next to it, and
+a fixed sentence says what cannot be undone:
 
 > Claude Code wants to send this project's code to github.com/someone/shop. That was not one of this
 > project's destinations when the session started. Once it is sent, AgentWarden cannot take it back.

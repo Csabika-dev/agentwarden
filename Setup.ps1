@@ -10,8 +10,8 @@
 #
 # Uninstalling first takes AgentWarden's protection out of every AI tool (each tool would otherwise
 # try to run a program that no longer exists), then stops AgentWarden and removes the program, the
-# Start menu entry and "start with Windows". The data folder (activity log, sandboxes, backups of
-# changed files) is kept unless you choose to delete it (-RemoveData, or answer yes when asked).
+# Start menu entry and "start with Windows". The data folder (activity record, sandboxes, saved
+# copies for Undo) is kept unless you choose to delete it (-RemoveData, or answer yes when asked).
 #
 #   -Uninstall     remove AgentWarden
 #   -RemoveData    with -Uninstall: also delete the data folder
@@ -368,7 +368,7 @@ if ($Uninstall) {
     #    folder permissions they were given are removed by AgentWarden itself.
     $deleteData = $RemoveData
     if (-not $deleteData -and $Pause -and (Test-Path -LiteralPath $DataDir)) {
-        $answer = Read-Host "Also delete AgentWarden's data (activity log, sandboxes, backups of changed files) in ${DataDir}? Type yes to delete it"
+        $answer = Read-Host "Also delete AgentWarden's data (activity record, sandboxes, saved copies for Undo) in ${DataDir}? Type yes to delete it"
         $deleteData = $answer -eq 'yes'
     }
     if ($deleteData -and (Test-Running)) {

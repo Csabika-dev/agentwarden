@@ -48,5 +48,19 @@ c = await card({ state: 'up_to_date', error: 'The update setting could not be re
 check(/could not be read/.test(c.text), 'an unreadable setting is said on the card', c);
 c = await card({ state: 'off', mode: 'off' });
 check(c.buttons.length === 0, 'off: no buttons', c);
+// What the Protection page gets: nothing while all is well, else one row for each thing to know.
+const asks = async d => { await card(d); return AW.update.notice(); };
+check(await asks({ state: 'up_to_date' }) === null, 'all is well: nothing on the Protection page');
+let r = await asks({ state: 'available', mode: 'notify', latest: '0.3.0', can_install: true, message: 'Version 0.3.0 is available.' });
+check(r.length === 1 && r[0].title === 'Version 0.3.0 is available' && r[0].buttons.map(b => b.label).join() === 'Download and install,Open Settings' && /restarts AgentWarden/.test(r[0].text), 'available: a row with the version, what installing does and its button', r);
+check(r[0].text === 'Installing restarts AgentWarden for a few seconds.', 'available: the text does not repeat the title', r);
+for (const d of [{ state: 'available' }, { state: 'downloading' }, { state: 'ready' }]) check(await asks({ ...d, latest: '0.3.0', can_install: true }) === null, `${d.state}, and updates install by themselves: nothing to decide`);
+r = await asks({ state: 'ready', latest: '0.3.0', can_install: true, waiting_for: 'a sandbox', message: 'It installs when nothing is running. Waiting for a sandbox.' });
+check(r.length === 1 && r[0].title === 'An update is ready to install' && /Waiting for a sandbox/.test(r[0].text) && r[0].buttons[0].label === 'Install now', 'ready, but it waits for something: a row says for what', r);
+r = await asks({ state: 'failed', latest: '9.0.0', message: 'Run setup again.' });
+check(r.length === 1 && r[0].text === 'Run setup again.' && r[0].buttons.map(b => b.label).join() === 'Open Settings', 'failed without a way to try again: says what to do', r);
+r = await asks({ state: 'up_to_date', refused: { at: new Date().toISOString(), version: '0.4.0', reason: 'its signature is wrong' } });
+check(r.length === 1 && r[0].title === 'An update was refused' && /version 0\.4\.0 because its signature is wrong\. Nothing was changed/.test(r[0].text), 'a refusal says which release and why', r);
+check(await asks({ state: 'up_to_date', refused: { at: '2020-01-01T00:00:00Z', version: '0.4.0', reason: 'x' } }) === null, 'a refusal of long ago is only in Settings');
 console.log(failed ? failed + ' failed' : 'all ok');
 process.exit(failed ? 1 : 0);

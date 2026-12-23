@@ -12,7 +12,7 @@
 #
 # Uninstalling first takes AgentWarden out of every AI tool, ends a lockdown and removes Guard
 # mode's decoy files, all through the running AgentWarden, then removes start at login and the
-# programs. The data folder (settings, activity log, sandboxes) is kept unless --remove-data.
+# programs. The data folder (settings, activity record, sandboxes) is kept unless --remove-data.
 #
 #   --uninstall          remove AgentWarden
 #   --remove-data        with --uninstall: also delete AgentWarden's files in the data folder
