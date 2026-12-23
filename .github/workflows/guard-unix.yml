@@ -14,14 +14,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The end-to-end tests with the real Claude Code (the steps of e2e.yml). On a Mac with an Intel
-  # chip only: those are free more often.
+  # The end-to-end tests with the real Claude Code (the steps of e2e.yml). On macOS they are
+  # e2e-macos.yml's: GitHub's Macs are scarce, and two runs would wait for the same ones.
   e2e:
     name: end to end
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15-intel]
+        os: [ubuntu-24.04]
     uses: ./.github/workflows/e2e.yml
     with:
       os: ${{ matrix.os }}
@@ -103,4 +103,5 @@ jobs:
             [ -f test.log ] && grep -E '^test result:' test.log | awk '{p+=$4; f+=$6; i+=$8} END {printf "%d passed, %d failed, %d ignored\n\n", p, f, i}'
             [ -f test.log ] && { grep -E '^test .* FAILED$' test.log | sed -n '1,60p' | sed 's/^/- /' || true; }
             [ -f speed.log ] && { grep -E '^warden-guard, ' speed.log | sed 's/^/- /' || true; }
+            true
           } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1034,7 +1034,9 @@ async fn a_project_is_looked_at_when_a_session_starts_there() {
     let chain = chain(&app);
     let done = || chain.results.lock().unwrap().projects.first().cloned();
     let mut waited = 0;
-    while done().is_none() {
+    // Until its thread is through, not only until the result is there: as long as the project
+    // counts as being looked at, the next session below starts no look of its own.
+    while done().is_none() || !chain.busy.lock().unwrap().is_empty() {
         assert!(waited < 30_000, "the check did not finish in ten minutes");
         waited += 1;
         tokio::time::sleep(Duration::from_millis(20)).await;
