@@ -29,7 +29,7 @@ the reason and the fix where there is one: **Settings**, at the end, **What a sa
 | Contents of HTTPS traffic | Not looked at, by design: only site, port, bytes and time | Same | Same |
 | High and critical events in the system's log | **Working** (Event Log) | Built (systemd journal) | **CI** (Unified Logging) |
 | AI key storage | **Working** (encrypted, DPAPI) | **CI**: a file only you can read, **not encrypted** | Built (login Keychain; that test is not run on CI) |
-| Connections page | **Working** | Built; for an AI tool outside a sandbox [no site names](features/network.md#which-site-an-address-belongs-to) | **CI**; the same as on Linux |
+| Connections page | **Working** | Built | **CI** |
 | Start at login | **Working** (menu of the icon next to the clock) | Built (`./setup.sh --autostart`) | Built (`./setup.sh --autostart`) |
 | Folders that can never be shared | **Working** | Built ([list](features/linux.md#other-linux-pieces)) | Built ([list](features/macos.md#other-parts)) |
 | Alerts | **Working** (fixed rules; Claude's explanations need an API key and were [never tried with a real one](TESTING.md#tested-with-a-stand-in)) | **CI** (fixed rules) | **CI** (fixed rules) |
