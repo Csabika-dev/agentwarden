@@ -149,7 +149,7 @@ impl Watch {
         let file = app.data.join("netwatch").join("connections.json");
         let mut book: Book = crate::follow::load(app, &file);
         book.prune(&warden_core::now_rfc3339());
-        let own_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
+        let own_dir = crate::guard::own_program().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
         let settings = guard_settings(app);
         let status = Status { settings_error: settings.clone().err(), ..Default::default() };
         let (strict, trusted) = settings.unwrap_or_default();

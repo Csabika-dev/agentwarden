@@ -48,7 +48,8 @@ pub(crate) use deletes::few_saved;
 pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
 /// Claude Code's time limits, for the settings writer in `integrations`.
 pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
-pub use here::PROGRAM;
+pub use here::{own_program, PROGRAM};
+pub(crate) use store::clip;
 pub use trial::NotUsable;
 pub(crate) use trial::cannot_start;
 use here::HOOK_FILE;
