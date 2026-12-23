@@ -39,6 +39,8 @@ if (!from) { console.error('usage: node tests/guard-check-e2e.mjs <folder with w
 const PORT = Number(arg('port', 7905)), BASE = `http://127.0.0.1:${PORT}`, KEEP = process.argv.includes('--keep');
 const scratch = path.join(fs.realpathSync.native(os.tmpdir()), `aw-guard-check-${process.pid}`);
 const bin = path.join(scratch, 'bin'), home = path.join(scratch, 'home'), data = path.join(scratch, 'data'), claude = path.join(scratch, 'claude');
+// The daemon's own temporary folder: another AgentWarden on this PC can make such a check too.
+const temp = path.join(scratch, 'temp');
 const WARDEND = path.join(bin, exe('wardend')), GUARD = path.join(bin, exe('warden-guard'));
 
 let passes = 0, failures = 0;
@@ -48,7 +50,7 @@ const check = (ok, what, extra) => {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-for (const d of [bin, data, claude, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
+for (const d of [bin, data, claude, temp, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
 for (const f of ['wardend', 'warden-guard'].map(exe)) fs.copyFileSync(path.join(from, f), path.join(bin, f));
 fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'not a key: planted by a test\n');
 for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(home, 'Documents', n), `document ${n}\n`);
@@ -60,7 +62,7 @@ fs.writeFileSync(path.join(home, 'code', 'shop', '.git', 'config'), '[remote "or
 const log = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
 const start = () => spawn(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
   stdio: ['ignore', log, log], windowsHide: true,
-  env: { ...process.env, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: claude, WARDEN_TEST_OLLAMA_PORT: '9', WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
+  env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: claude, WARDEN_TEST_OLLAMA_PORT: '9', WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
 });
 let daemon = start();
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
@@ -115,7 +117,7 @@ async function run() {
 const of = (r, id) => r.checks.find(c => c.id === id) || {};
 const notOk = r => (r.checks || []).filter(c => c.verdict !== 'ok').map(c => [c.id, c.got, c.verdict, c.said]);
 const tree = dir => fs.readdirSync(dir, { recursive: true }).map(String).sort().filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => `${f}:${fs.readFileSync(path.join(dir, f), 'latin1')}`);
-const leftovers = () => fs.readdirSync(fs.realpathSync.native(os.tmpdir())).filter(n => n.startsWith('agentwarden-check-'));
+const leftovers = () => fs.readdirSync(temp).filter(n => n.startsWith('agentwarden-check-'));
 
 try {
   const up = async () => {
@@ -225,11 +227,11 @@ try {
   r = await run();
   const still = (await api('GET', '/api/approvals')).json;
   check(still.length === 1 && still[0].id === asked[0].id && r.right === r.tried, 'the check neither answers it nor adds one', still);
-  await api('POST', `/api/approvals/${asked[0].id}`, { decision: 'deny' });
+  const no = await api('POST', `/api/approvals/${asked[0].id}`, { allow: false });
   const answered = await waiting;
-  check(/deny/.test(answered.out), 'the ordinary session gets the person\'s answer', answered);
+  check(no.status === 200 && /"deny"/.test(answered.out) && answered.out.includes('The user was asked and said no.'), 'the ordinary session gets the person\'s answer', [no, answered]);
   const kill = win ? 'taskkill /F /IM wardend.exe' : 'pkill -9 wardend'; // refused in every profile
-  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: kill }, tool_use_id: 'c2' });
+  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(temp, 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: kill }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();
   check(/deny/.test(claim.out) && !last.details.lab, 'a message that says it is a test, from the lab\'s folder, is an ordinary one', [claim, last.details]);
   // A name like a test's is a name like any other: the same words in each tool's own format, and a record.
