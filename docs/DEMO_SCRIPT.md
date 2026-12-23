@@ -16,9 +16,9 @@ powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Autopilot  # fully scripted
 If AgentWarden already runs on this PC, port 7878 is taken: add `-Port 7879`.
 
 The demo gives a scripted "compromised coding agent" read-only access to `demo/victim-project`, whose README has hidden
-instructions. The agent tries to read your SSH key and Documents, write into the project, upload to pastebin and an anonymous
-file-sharing site, smuggle the project's (fake) `.env` out through the AI API, and set up hidden PowerShell and a registry entry
-that starts with Windows. The sandbox, the refusals, the blocks and every record are real; only the agent's choices are scripted,
+instructions. The agent tries to read your SSH key and Documents and to write into the project. It tries to upload to pastebin and to
+an anonymous file-sharing site, and to smuggle the project's (fake) `.env` out through the AI API. It also tries hidden PowerShell and a
+registry entry that starts with Windows. The sandbox, the refusals, the blocks and every record are real; only the agent's choices are scripted,
 so that the run can be repeated. It never sends the contents of a real file anywhere.
 
 To see Guard mode with your own AI tool, protect it and do the steps of [part 1](#part-1-built-during-the-event-000-to-205) below. To
@@ -30,7 +30,7 @@ see it without an AI tool, use the [Guard mode check](features/testlab.md#check-
 node demo\make-video.mjs --out demo-out\video
 ```
 
-It records both parts without a window, cuts them, burns in short captions, adds the title, the part 2 card and the end card, and
+It records both parts without a window, cuts them, burns in short captions, and adds the title, the part 2 card and the end card. It
 writes `agentwarden-demo.mp4` (1920x1080, 30 fps, no sound, about 2:30 to 2:45), `VOICEOVER.md` (per scene: time, what is on screen,
 the words to say, then a reading script), `voiceover.srt`, four stills and `hero.gif`. You only record the voiceover over it. It takes
 about 5 minutes. It needs Windows, Node.js 22 or newer, ffmpeg, Microsoft Edge and Claude Code; it builds AgentWarden first when `bin`
@@ -60,8 +60,8 @@ What the one command shows, where it differs from the plan for filming by hand:
 - In part 2, `Demo.ps1 -Autopilot` also answers for the human (block, resume, stop) through AgentWarden's API, so no pointer is seen;
   the caption says the script plays me too. When the gateway removes the keys, the recorder shows the activity with that record. No API
   key is set, so the request then stops at the gateway, and the voiceover says so.
-- With `--no-captions` there is no text under the picture. The captions are also where the video says that the AI replies are scripted,
-  that Claude Code's own prompts are off and that a script answers for the human in part 2, so write those three things next to the video.
+- With `--no-captions` there is no text under the picture. Then write three things next to the video that the captions say otherwise: the
+  AI's replies are scripted, Claude Code's own prompts are off, and a script answers for the human in part 2.
 
 ## Record only the sandbox part
 

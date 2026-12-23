@@ -23,6 +23,7 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 - **Single file reads and single refusals are not visible** without administrator rights. Refusals show up in the agent's own output
   and exit codes.
 - The contents of HTTPS traffic are not looked at, by design: only site, port, bytes and time.
+- An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
 - A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
   agent for a hard end.
 - Command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no checks per tool call: they

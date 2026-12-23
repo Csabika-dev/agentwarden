@@ -12,7 +12,7 @@ their counterparts, and [PLATFORMS.md](PLATFORMS.md) shows what works where.
 
 | You decide | How it is enforced |
 |---|---|
-| Which folders the agent can read or change | Windows file permissions for the sandbox's own identity (an AppContainer). Everything else is refused **by Windows**, not by the agent's goodwill. Its own workspace is the only folder it can change by default. |
+| Which folders the agent can read or change | Windows file permissions for the sandbox's own identity (an AppContainer). Your other folders are refused **by Windows**, not by the agent's goodwill. Its own workspace is the only folder it can change by default. System folders such as `C:\Windows` can be read, because programs need them. |
 | Which websites it can reach | The sandbox has no network at all. Its only way out is AgentWarden's proxy, with an allow list, a block list and **ask me**, which holds the connection until you answer. This PC's own addresses are always blocked, home-network addresses unless you allow them. |
 | Which AI models, how many tokens, how much money | The AI gateway. The sandbox holds a throwaway token; the real key is stored encrypted (Windows DPAPI). Tools that would run on the AI provider's side are refused, because they could carry data out ([gateway.md](features/gateway.md)). |
 | How much memory, processor time and how many programs | The limits of a Windows Job Object. |
@@ -38,9 +38,9 @@ looked at, by design.
 ## Alerts
 
 A separate program, the security analyst (`warden-analyzer`), reads the activity record while the agent works. The agent
-cannot touch it. **Fixed rules** notice, for example, that a key file is opened, a PowerShell command is encoded, a program is
-set to start with Windows, a site often used for leaks is contacted, or many attempts are refused in a row. Each alert
-links to the records it is based on.
+cannot touch it. **Fixed rules** notice, for example, when a key file is opened, a PowerShell command is encoded or a program
+is set to start with Windows. They also notice contact with a site often used for leaks, and many refused attempts in a row.
+Each alert links to the records it is based on.
 
 You choose what an alert may do: only warn; pause the agent on a high or critical alert (the default); or pause it on a high
 alert and stop it on a critical one.

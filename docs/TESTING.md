@@ -16,9 +16,9 @@ GitHub Actions builds everything and runs `cargo test --workspace` on Windows, U
 ([test.yml](../.github/workflows/test.yml), started by [ci.yml](../.github/workflows/ci.yml) for Windows and Ubuntu and by
 [macos.yml](../.github/workflows/macos.yml) for macOS).
 
-**It proves**, with real sandboxes on Ubuntu and macOS, that a sandboxed shell cannot read outside its folders or
-write to a read-only one, has no network except AgentWarden's channel, stops on pause and ends when told to. On
-Windows it proves that granting and taking back real folder permissions works, and that a frozen Job Object stays frozen.
+**It proves**, with real sandboxes on Ubuntu and macOS: a sandboxed shell cannot read outside its folders or write to a
+read-only one. It has no network except AgentWarden's channel. It stops on pause and ends when told to. On Windows it
+proves that granting and taking back real folder permissions works, and that a frozen Job Object stays frozen.
 
 **It does not prove:**
 

@@ -74,8 +74,8 @@ An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audi
 - **Off is not silent:** AgentWarden starts with Windows, puts missing hook files back, and Claude Code says when AgentWarden is not
   running.
 - **The record:** checking it no longer holds up a question. A damaged sandbox file is kept and reported.
-- **The dashboard:** one header message instead of five, decisions right under the light, one page for the local AI, shorter pages,
-  better contrast, and full use by keyboard and screen reader.
+- **The dashboard:** one header message instead of five, decisions right under the light, one page for the local AI, and shorter pages.
+  Better contrast, and better use by keyboard and screen reader.
 - **STOP ALL AGENTS** also offers a lockdown when AI tools are protected.
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. <!-- TRY-LINK -->
 - **Tests:** one command for all end-to-end tests, an upgrade test, and macOS checked on its own.
@@ -89,7 +89,7 @@ An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audi
 - **[AI gateway](features/gateway.md):** keeps your AI key, sets a spending limit, and removes the secrets it recognises.
 - **Alerts:** a separate program finds trouble with fixed rules and can pause or stop the agent. Claude can explain an alert.
 - **Activity record:** each entry is chained to the one before, so a later change shows.
-- **Sentences a person can read** for each entry, and a report of everything an agent did.
+- **Sentences a person can read** for each entry, and a readable report of a whole run.
 - **Emergency controls:** pause, stop, cut the network, take back permissions, snapshots, STOP ALL AGENTS.
 - **Dashboard** on this PC only, behind a token, with a table that says what works here and what does not.
 - **[Claude Code in a sandbox](features/agents.md):** every tool call is checked first, with rules per tool and command.
