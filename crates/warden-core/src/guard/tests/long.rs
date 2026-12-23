@@ -2,6 +2,7 @@
 //! an action nobody checked goes through: every part of a long command is read once, not once
 //! for every other part, and what is not read to the end is a question.
 
+use super::super::calls::{calls, Lang};
 use super::*;
 use crate::publish::{concerns, steps, Changes, Known};
 
@@ -31,17 +32,18 @@ const PIECES: &[(&str, &[&str])] = &[
 fn a_huge_command_is_read_in_time() {
     // Without optimising, and beside every other test: a release build needs a tenth of it.
     let limit = 20;
-    let one = |sh: &str, piece: &str| {
+    let of_size = |sh: &str, piece: &str, size: usize| {
         let known = Known { remotes: Ok(&[]), approved: &[], rules: &[], changes: &Changes::default(), same_project: &|_| true };
-        let cmd = long(piece, 2_000_000);
+        let cmd = long(piece, size);
         let start = std::time::Instant::now();
         let found = assess(&shell(sh, &cmd), &cfg("casual"), &ctx());
         concerns(&steps(&cmd, sh), &known, "Claude Code", &mut Changes::default());
         let took = start.elapsed();
         println!("{piece:?} {sh:?} {took:?}");
-        assert!(found.rule >= Rule::Ask, "{piece:?} is not read to the end and goes ahead");
+        assert!(size < 2_000_000 || found.rule >= Rule::Ask, "{piece:?} is not read to the end and goes ahead");
         took
     };
+    let one = |sh: &str, piece: &str| of_size(sh, piece, 2_000_000);
     let all: Vec<(&str, &str)> = PIECES.iter().flat_map(|(sh, pieces)| pieces.iter().map(move |p| (*sh, *p))).collect();
     let slow = std::sync::Mutex::new(vec![]);
     std::thread::scope(|s| {
@@ -49,10 +51,46 @@ fn a_huge_command_is_read_in_time() {
             s.spawn(|| some.iter().filter(|(sh, piece)| one(sh, piece).as_secs() >= limit).for_each(|x| slow.lock().unwrap().push(*x)));
         }
     });
-    // Once more on its own: the computer may only have been busy with something else.
+    // Once more on its own: the computer may only have been busy with something else. Is it still,
+    // then a quarter of what is read takes about a quarter of the time, and not a sixteenth.
     for (sh, piece) in slow.into_inner().unwrap() {
         let took = one(sh, piece);
-        assert!(took.as_secs() < limit, "{piece:?} in {sh:?} took {took:?}");
+        if took.as_secs() >= limit {
+            let (all, quarter) = (of_size(sh, piece, 100_000), of_size(sh, piece, 25_000));
+            assert!(all < quarter * 8 && all.as_secs() < 5 * limit, "{piece:?} in {sh:?} took {took:?}: {all:?}, a quarter of it {quarter:?}");
+        }
+    }
+}
+
+/// The same for code in another language, whose calls are looked for (`guard/calls.rs`).
+#[test]
+fn a_huge_text_of_code_is_read_in_time() {
+    let pieces = [
+        "system(", "system(\"a", "system(\"a\");", "system('a', ", "system([", "system([\"a\", ", "system(\"a\" + ", "system(\"a\" ", "system({", "system(a(", "system(a.", "system(a, ", "system(cwd=", "system \"a\", ", "exec(exec(exec(", "exec(() => {",
+        "run(['a', 'b'], cwd='c');", "spawn('a', ['b']);", "system(`", "system(`${", "system(f\"{", "system(f'{f\"{", "system(\"#{", "system(\"$ENV{", "system(\"$a", "system(q{", "system(%w[", "system(%q(", "qx{", "%x(", "$`", "`", "`a`;", "\"a\" | getline;", "| \"a\"",
+        "|", "\"", "'", "#", "#\n", "/*", "/* */", "//\n", "\\", "\n", "system   ", "system(   ", "system(\\\n", "\"\"\"", "system(\"\"\"a", "system('a'.join(", "system('a'.split().", "a.b.system('a', c", "subprocess.run(", "\u{e9}system(\"\u{e9}", "system(\"\\x",
+    ];
+    // As much stack as a thread of the service has.
+    let read = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
+        for piece in pieces {
+            for lang in [Lang::Python, Lang::Node, Lang::Perl, Lang::Ruby, Lang::Php, Lang::Awk] {
+                let code = String::from("subprocess ") + &long(piece, 64 * 1024);
+                let start = std::time::Instant::now();
+                let (found, _) = calls(&code, lang);
+                let took = start.elapsed();
+                assert!(took.as_secs() < 20, "{piece:?} in {lang:?} took {took:?}");
+                assert!(found.iter().map(|c| c.command.len()).sum::<usize>() <= 2 * code.len(), "{piece:?} in {lang:?}: more than there is");
+            }
+        }
+    });
+    read.unwrap().join().unwrap();
+    // What is not read to the end is a question, and nothing in front hides the call behind it.
+    for front in ["system('a');".repeat(2_000), "system(".repeat(3_000), "system(\"".repeat(3_000), "exec([".repeat(3_000), " ".repeat(50_000), "#\n".repeat(20_000), "a.b(c);".repeat(5_000), "'".repeat(9_999), "`".repeat(9_999)] {
+        for (program, call) in [("python3", "import os\nos.system('rm -rf ~/Documents')"), ("node", "require('child_process').execSync('rm -rf ~/Documents')"), ("perl", "system('rm -rf ~/Documents');"), ("ruby", "system('rm -rf ~/Documents')")] {
+            let cmd = format!("{program} - <<'EOF'\n{front}\n{call}\nEOF\n");
+            let a = assess(&shell("Bash", &cmd), &cfg("casual"), &ctx());
+            assert!(a.rule >= Rule::Ask, "{}... for {program}: {:?}", &front[..12], a.findings);
+        }
     }
 }
 
