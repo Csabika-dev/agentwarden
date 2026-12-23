@@ -204,7 +204,11 @@ pub enum Counted {
     Checked,
     Asked,
     Blocked,
+    /// Hidden instructions: the session is asked about more, and the light turns red.
     Injection,
+    /// A text that only talks about instructions for an AI (notes about security, a prompt in
+    /// the person's own code): counted and listed, but nothing the light should call out.
+    InjectionHint,
 }
 
 fn all() -> &'static Mutex<HashMap<PathBuf, Arc<Guard>>> {
@@ -508,7 +512,7 @@ impl Guard {
                     Counted::Checked => s.today.checked += 1,
                     Counted::Asked => s.today.asked += 1,
                     Counted::Blocked => s.today.blocked += 1,
-                    Counted::Injection => s.today.injections += 1,
+                    Counted::Injection | Counted::InjectionHint => s.today.injections += 1,
                 }
             }
             if what.iter().any(|w| matches!(w, Counted::Blocked | Counted::Injection)) {
@@ -523,7 +527,7 @@ impl Guard {
                     Counted::Checked => s.checked += 1,
                     Counted::Asked => s.asked += 1,
                     Counted::Blocked => s.blocked += 1,
-                    Counted::Injection => s.injections += 1,
+                    Counted::Injection | Counted::InjectionHint => s.injections += 1,
                 }
             }
             if ev.action == "guard.check" {

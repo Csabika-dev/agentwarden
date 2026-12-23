@@ -163,7 +163,7 @@ async fn wait_for_memory(app: &AppRef, g: &Guard, key: &str, action: &Action, cw
     if !waits || from_part(app, "memory", || crate::memory::is_running(app)) != Some(true) {
         return;
     }
-    let ctx = super::context_in(app, true, vec![], cwd);
+    let ctx = super::context_for(app, key, true, vec![], cwd);
     if core::assess(action, cfg, &ctx).rule <= core::assess(action, cfg, &core::Context { tainted: false, ..ctx }).rule {
         return;
     }
@@ -358,7 +358,7 @@ pub(super) fn in_place(action: &Action) -> Action {
 /// then), and the same made stricter, never looser, by what Guard core knows besides: the
 /// local AI's expectation and a low trust score. `cwd`: the folder as the tool named it.
 fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &GuardConfig, tainted: bool, made: Vec<std::path::PathBuf>) -> (Assessment, Assessment, Stricter) {
-    let ctx = super::context_in(app, tainted, made, cwd);
+    let ctx = super::context_for(app, key, tainted, made, cwd);
     let fixed = core::assess(action, cfg, &ctx);
     let mut why = Stricter::default();
     if tainted && fixed.rule != Rule::Allow {
@@ -702,7 +702,7 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
 /// limit. A lookup that fails has nothing to say: the fixed rules still decide.
 async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) -> Option<super::deletes::Found> {
     let facts = super::deletes::facts(g, key, &app.data);
-    let ctx = super::context_in(app, false, vec![], action.cwd.as_deref());
+    let ctx = super::context_for(app, key, false, vec![], action.cwd.as_deref());
     let limits = super::deletes::limits(&app.data);
     let (action, cfg) = (action.clone(), cfg.clone());
     match tokio::task::spawn_blocking(move || super::deletes::look(&in_place(&action), &cfg, &ctx, &facts, limits)).await {
@@ -755,7 +755,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                             let slow = SLOW_COPIES.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, t)| *t);
                             std::thread::sleep(slow.unwrap_or_default());
                         }
-                        super::backup::before_change(&app, &g, &key, &in_place(&action), &cfg, &super::context_in(&app, false, vec![], action.cwd.as_deref()), found.as_ref())
+                        super::backup::before_change(&app, &g, &key, &in_place(&action), &cfg, &super::context_for(&app, &key, false, vec![], action.cwd.as_deref()), found.as_ref())
                     }
                 });
                 unsaved = match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), work).await {
@@ -969,7 +969,7 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     let key = open(app, &g, &action.app, &action.session, action.cwd.as_deref()).await;
     answered_in_tool(app, &g, &key, &call_of(payload, &action));
     if matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Write { .. } | ActionKind::Delete { .. }) {
-        super::backup::after_change(&g, &key, &in_place(&action), &cfg, &super::context_in(app, false, vec![], action.cwd.as_deref()));
+        super::backup::after_change(&g, &key, &in_place(&action), &cfg, &super::context_for(app, &key, false, vec![], action.cwd.as_deref()));
     }
     let seen = on_disk(&action);
     let mut outcome = Outcome::default();
@@ -1030,7 +1030,7 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 _ => details["source"] = json!(kind_name(&seen)),
             }
             let ev = app.record(Draft::new("guard", "guard.injection", "daemon").resource(target.clone()).severity(severity).details(details));
-            g.note(&ev, &key, &[Counted::Injection]);
+            g.note(&ev, &key, &[if taints { Counted::Injection } else { Counted::InjectionHint }]);
             // The taint is saved at once, off the hook's path.
             let g = g.clone();
             tokio::task::spawn_blocking(move || g.flush());

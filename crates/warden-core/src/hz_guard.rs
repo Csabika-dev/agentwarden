@@ -109,7 +109,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             if flag(e, "tainted") {
                 format!("Warning: {from}, which {who} just read, contains text that looks like hidden instructions for the AI ({signs}). AgentWarden told {who} not to follow it, and will now ask you before this session uploads, deletes, reads secrets or changes the system.")
             } else {
-                format!("{from}, which {who} just read, contains text that might be instructions for the AI ({signs}). AgentWarden told {who} to treat it as plain data.")
+                format!("{who} read a text that talks about instructions for an AI ({from}). It looks harmless; AgentWarden told {who} to treat it as plain text.")
             }
         }
         "guard.session" => {
@@ -345,7 +345,7 @@ mod tests {
         assert!(s.starts_with("Warning: \"C:\\proj\\README.md\", which Claude Code just read, contains text that looks like hidden instructions for the AI (1 sign)."), "{s}");
         assert!(s.contains("will now ask you before"));
         assert_eq!(tone(&inj(Severity::High, true)), Some("danger"));
-        assert!(sentence(&inj(Severity::Medium, false)).unwrap().contains("treat it as plain data"));
+        assert!(sentence(&inj(Severity::Medium, false)).unwrap().contains("It looks harmless; AgentWarden told Claude Code to treat it as plain text."));
         assert_eq!(tone(&inj(Severity::Medium, false)), Some("warning"));
 
         let s = sentence(&ev("guard.session", "daemon", json!({ "tool_id": "gemini", "project": "shop", "state": "started" }))).unwrap();
