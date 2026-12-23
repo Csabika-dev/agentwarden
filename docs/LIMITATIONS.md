@@ -17,7 +17,9 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 - **Copies for Undo are a convenience, not a backup.** They cover what a command or an edit names, up to a limit in size and number,
   and old ones are removed ([deletes.md](features/deletes.md#limits-honest)).
 - ChatGPT and ordinary Claude desktop chats have no hooks, so they cannot be checked.
-- Windows only.
+- **On Linux and macOS only Claude Code was tried with the real program** ([linux.md](features/linux.md#guard-mode-on-linux),
+  [macos.md](features/macos.md#guard-mode-on-macos)).
+- An AI tool in a container, in WSL or on another computer does not reach AgentWarden, so it is not checked.
 
 ## Sandboxes
 
@@ -46,8 +48,9 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 
 ### Linux and macOS
 
-- Only the sandbox, the dashboard and the alerts. Guard mode, connected tools, the tray icon and automatic updates are Windows only.
-- Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer and never with a real AI agent.
+- Connected tools (MCP), the attack stories, the icon next to the clock and automatic updates are Windows only.
+- Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
+  place of the AI.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
   running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
 - On Linux the AI key is stored in a file only you can read, not encrypted.
@@ -71,5 +74,6 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 
 - The Windows programs are not code-signed, so Windows will probably warn before they start, and Smart App Control can block them.
 - Automatic updates wait for a publisher key. Until then you update by hand.
-- On Linux and macOS there is nothing to download: setup builds from the source code.
+- The Linux and macOS programs are not signed either. macOS may refuse to start programs from a file that a browser saved;
+  [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
 - No human security expert has reviewed the code ([reviews so far](SECURITY-REVIEW.md)).
