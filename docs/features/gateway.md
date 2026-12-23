@@ -7,8 +7,8 @@ This page covers two parts of AgentWarden that a sandbox talks to:
 - the **`/warden/*` channel**, which the code inside a sandbox (Claude Code's hooks, the MCP
   guard) uses to ask AgentWarden "may I?".
 
-Other parts of the gateway (the key vault, the model list, beta and server-tool refusals, secret
-redaction) are described in [agents.md](agents.md) and [SANDBOX.md](../SANDBOX.md).
+Other parts of the gateway (the key vault, the model list, beta features and server tools, which
+secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](../SANDBOX.md).
 
 ## What it does
 
@@ -25,7 +25,25 @@ redaction) are described in [agents.md](agents.md) and [SANDBOX.md](../SANDBOX.m
   - a Messages request without `max_tokens`,
   - `max_tokens` or `thinking.budget_tokens` (top level or in a fallback entry) that is not a whole
     number, for example `1e9`, `-1` or `"4096"`,
-  - an `inference_geo` value other than `"global"` or `"us"`.
+  - an `inference_geo` value other than `"global"` or `"us"`,
+  - a `thread` (a conversation that the provider keeps): the request then carries only the new
+    messages, and the gateway cannot see how long the rest is.
+- **New Claude models work before AgentWarden knows their price.** The model you chose for the
+  sandbox is allowed even if it is missing in the price table. It is then counted at the highest
+  price in the table ($10 per million tokens in, $50 out), more than today's Opus and Sonnet
+  models cost. Any other model without a known price is refused, unless you add it to the
+  sandbox's allowed models.
+- **Removing secrets does not break a conversation.** Newer Claude models seal their own notes
+  ("thinking") and refuse a conversation in which a note, or something that stands before it, was
+  changed. So the gateway
+  - sends sealed notes and signed summaries back exactly as the provider wrote them,
+  - changes the same text in the same way in every request, and
+  - leaves out the notes that follow a removed secret within the same answer, because the provider
+    would refuse them (`thinking_left_out` in `api.request` says how many).
+- **A removed secret is recorded once per conversation.** An AI program sends the whole conversation
+  again with every request. The record gets one line when a secret is taken out for the first time
+  and another one when more come in; what was taken out of each request is in its `api.request`
+  entry (`redacted`).
 - **The sandbox's line to AgentWarden follows the sandbox's state.** When a sandbox is stopped,
   has exited, has not been started, was cut off from the network, or has AI access turned off:
   - every tool check from Claude Code's hook and every MCP tool check is answered "no", with the
@@ -51,7 +69,8 @@ redaction) are described in [agents.md](agents.md) and [SANDBOX.md](../SANDBOX.m
   name is priced at the highest rate in its price table.
 - **The prompt at the highest rate it may be billed at.** If the request contains any
   `cache_control`, the prompt is counted as a cache write (1.25x for the 5-minute cache, 2x if
-  `ttl: "1h"` appears).
+  `ttl: "1h"` appears). What the provider then really reads from its cache is booked at the
+  model's own lower rate: between 0.025x and 0.1x of the input price.
 - **US-only inference.** `inference_geo: "us"` bills every token at 1.1x. The gateway also applies
   1.1x when the answer reports `usage.inference_geo: "us"`.
 - **Compaction.** If the request asks for server-side compaction (`context_management.edits` with a
@@ -90,23 +109,32 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - `api.request` gains `fallback_max_tokens_budget_clamped` (true when a fallback's own
   `max_tokens` was lowered to fit the budget).
 - `api.response` / settlement details gain `us_only`.
+- `api.request` also has `beta_left_out` (names of beta features that were not sent on, see
+  [agents.md](agents.md)), `redacted` and `thinking_left_out`.
 - `api.blocked` with severity medium for the 400 refusals above.
 
 ## Limits (honest)
 
-- **The prompt size is an estimate.** The gateway counts about one token per three bytes of the
-  request, plus 1,000. That is generous for normal text, but it is not a proven upper bound: a
-  prompt made of unusual characters, or large images and PDFs, can have more tokens than that.
-  The real cost is always booked afterwards, so spending can then go above the budget by the
-  difference, once.
+- **The prompt size is an estimate.** The gateway counts one token per two bytes of the request,
+  plus 1,000. The provider's average is about 2.5 characters per token, so this is generous for
+  normal text, but it is not a proven upper bound: a prompt made of random characters, or large
+  images and PDFs, can have more tokens than that. The real cost is always booked afterwards, so
+  spending can then go above the budget by the difference, once.
+- **The price table is part of AgentWarden.** It was last compared with the provider's list on
+  December 23, 2026. If a price changes later, or a new model costs more than every model in the
+  table, the counted cost is off until you update.
+- **Do not switch the removal of secrets on or off in the middle of a conversation.** If there was a
+  secret in it, the text that was sent before changes, and newer Claude models then refuse to go
+  on with that conversation. A new one works.
+- **Sealed notes are not searched for secrets.** The AI wrote them after the secrets were taken out
+  of its prompt, but if you switch the removal on later, older notes can still mention one.
 - **Fallback chains are budgeted as if every model runs.** This is the true worst case, but it
   means a request with fallbacks reserves several times what it will usually cost, and a small
   budget may refuse it or lower its `max_tokens` earlier than you expect.
 - **Compaction is budgeted as one pass with a summary of up to 128,000 tokens.** The size of the
   summary is not documented by the provider. If a request ever compacts more than once, or a
   future model writes a longer summary, the reserve would be too small for that request.
-- **US-only inference is billed at 1.1x by AgentWarden's own price table.** If the provider's
-  prices change, the table must be updated.
+- **US-only inference is billed at 1.1x by AgentWarden's own price table.**
 - **Unknown `inference_geo` values are refused** rather than guessed. A new value from the
   provider will be refused until AgentWarden knows its price.
 - **A cut-off answer is charged its full output allowance.** The provider does not say how much
@@ -128,11 +156,13 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   - `cargo test -p wardend gateway::` covers the reservation (fallbacks with their own
     `max_tokens`, cache writes, `inference_geo`, compaction), the 400 refusals, lowering
     `max_tokens` to fit, and what is booked when no final usage arrived (reported prompt plus
-    full output for one pass; the full reserve otherwise).
+    full output for one pass; the full reserve otherwise). It also covers sealed notes in a
+    conversation that contained a secret, one line per removed secret, and models without a price.
   - `cargo test -p wardend asks::` covers withdrawn questions and closed sandboxes.
   - `cargo test -p wardend sbcall::` covers the "no" answers for closed sandboxes and normal
     routing for open ones.
-  - `cargo test -p warden-core pricing` covers the 1.1x US-only multiplier.
+  - `cargo test -p warden-core pricing` covers each model's price, also for reading from the cache,
+    and the 1.1x US-only multiplier.
 - End to end (against a test daemon on its own port, with `tests/mock-anthropic.mjs` as the
   provider): `node tests/e2e-agents.mjs claude ...` runs real Claude Code through the gateway, and
   `node tests/mcp-e2e.mjs ...` checks, among other things, that MCP calls carrying a sandbox's
