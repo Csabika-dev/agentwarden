@@ -1,0 +1,98 @@
+# Temporary: the changes of setup.sh and packages.yml, tried on their own.
+name: Try setup
+on:
+  push:
+    branches: [unix-tests]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: try-setup
+  cancel-in-progress: true
+jobs:
+  quick:
+    name: quick, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, from: 51434326789, name: linux-x64 }
+          - { os: macos-15-intel, from: 51402834862, name: macos-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck --severity=warning setup.sh tests/setup-unix-real.sh && echo "nothing to report"
+      - name: setup.sh with stand-ins
+        run: node tests/setup-unix-check.mjs /bin/bash
+      # The step of packages.yml itself, with programs of a finished run, and with limits that are too low.
+      - name: What the programs need
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ matrix.from }} --repo "$GITHUB_REPOSITORY" -n ${{ matrix.name }} -D "$RUNNER_TEMP/p"
+          tar -xzf "$RUNNER_TEMP"/p/*.tar.gz -C "$RUNNER_TEMP/p"
+          mkdir -p target/package && mv "$RUNNER_TEMP"/p/AgentWarden-*/bin target/package/release
+          ruby -ryaml -e 'puts YAML.load_file(".github/workflows/packages.yml")["jobs"]["package"]["steps"].find { |s| s["name"] == "What the programs need" }["run"]' > "$RUNNER_TEMP/needs.sh"
+          echo "--- as it is"; bash -e "$RUNNER_TEMP/needs.sh"
+          sed 's/most=2\.34/most=2.33/; s/most=11\.0/most=10.15/; s/most=10\.12/most=10.11/' "$RUNNER_TEMP/needs.sh" > "$RUNNER_TEMP/low.sh"
+          echo "--- with a lower promise"
+          if bash -e "$RUNNER_TEMP/low.sh" > "$RUNNER_TEMP/low.txt"; then echo "::error::it did not fail"; exit 1; fi
+          sed 's/^::error::/refused: /' "$RUNNER_TEMP/low.txt"
+  names:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          for n in linux-x64 linux-arm64 macos-arm64 macos-x64; do
+            mkdir -p "c/$n" "u/$n"; echo checked > "c/$n/$n.tar.gz"; echo unchecked > "u/$n/$n.tar.gz"
+          done
+      - { uses: actions/upload-artifact@v7, with: { name: linux-x64-unchecked, path: u/linux-x64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: linux-x64, path: c/linux-x64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: linux-arm64-unchecked, path: u/linux-arm64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: linux-arm64, path: c/linux-arm64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: macos-arm64, path: c/macos-arm64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: macos-arm64-from-intel, path: u/macos-arm64/*, retention-days: 1 } }
+      - { uses: actions/upload-artifact@v7, with: { name: macos-x64, path: c/macos-x64/*, retention-days: 1 } }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{linux,macos}-{x64,arm64}"
+          path: packages
+          merge-multiple: true
+      - run: cd packages && head -v -- * && [ "$(ls | wc -l)" = 4 ] && ! grep -l unchecked -- *
+  real:
+    name: real, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - run: /bin/bash tests/setup-unix-real.sh "$RUNNER_TEMP/aw setup" 7912
