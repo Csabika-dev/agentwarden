@@ -1313,6 +1313,21 @@ try {
       return document.querySelector('.rec-list').innerText.replace(/\s+/g, ' ');
     }})()`) || '';
     check(/talking to example\.com\. In all it sent 4(\.0+)? KB and received 12(\.0+)? KB\./.test(sums) && /\(m1\) replied\. In all it read 4,000 tokens and wrote 46; this cost about \$1\.00\./.test(sums) && /It sent 1\.0 KB and received 3\./.test(sums), `a row about numbers says what they come to (${sums.slice(0, 400)})`);
+    // The session page of an AI tool has the same rule: a harmless step again and again is one line that opens to the times
+    // of each; what was refused or asked about keeps a line of its own.
+    const left = 300000 - Date.now() % 300000;
+    if (left < 20000) await sleep(left + 200); // all of them in the same five minutes
+    await hook('claude-code', 'UserPromptSubmit', { session_id: 'again', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Run the tests until they pass' });
+    for (let i = 0; i < 6; i++) await toolDoes('again', 'Bash', { command: 'npm test' });
+    for (let i = 0; i < 5; i++) await hook('claude-code', 'PreToolUse', msg('again', 'Read', { file_path: path.join(home, '.ssh', 'id_rsa') }));
+    await openOne((((await api('GET', '/api/guard/sessions')).json || []).find(x => x.task === 'Run the tests until they pass') || {}).key, 'the session with the same step again and again');
+    await js('document.querySelector("[data-fkey=gd-all-true]").click()');
+    await sleep(200);
+    const acts = await js(`[...document.querySelectorAll('.gd-act')].map(li => ({ said: li.querySelector('.gd-said').innerText, folded: (li.querySelector('summary') || {}).textContent || '', times: li.querySelectorAll('.gd-times li').length }))`) || [];
+    const tests = acts.filter(a => a.said.includes('npm test')), keys = acts.filter(a => a.said.includes('id_rsa'));
+    check(tests.length === 1 && tests[0].times === 6 && tests[0].folded.startsWith('6 times'), `a session: the same step six times is one line (${tests.map(a => a.folded + ': ' + a.times)})`);
+    check(keys.length === 5 && keys.every(a => !a.times && !a.folded), `a session: every step that was stopped or asked about has its own line (${keys.length})`);
+    check(await js('document.querySelector("[data-fkey=gd-all-true]").parentElement.textContent') === `Everything (${acts.length + 5})`, 'a session: the number above the list counts every step');
     // The pages of one sandbox use the same list.
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)})`);
     for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h4 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
