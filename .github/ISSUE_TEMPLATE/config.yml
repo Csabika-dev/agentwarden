@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/Csabika-dev/agentwarden/security/policy
+    about: Please report it privately, not as an issue. This page says how.
+  - name: Known limits
+    url: https://github.com/Csabika-dev/agentwarden/blob/main/docs/LIMITATIONS.md
+    about: What AgentWarden does not cover, before you report that it missed something.

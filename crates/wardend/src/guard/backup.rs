@@ -112,11 +112,30 @@ pub enum Now {
 }
 
 fn now_at(p: &Path) -> Now {
-    match std::fs::symlink_metadata(p) {
+    match std::fs::symlink_metadata(p).or_else(|e| by_listed_name(p).ok_or(e).and_then(std::fs::symlink_metadata)) {
         Err(_) => Now::Missing,
         Ok(md) if md.is_file() && !is_link(&md) => Now::File { size: md.len(), mtime: mtime(&md) },
         Ok(_) => Now::Other,
     }
+}
+
+/// The name a file has on the session's list, which is kept as text. A name that is none (a file
+/// from an old Linux system, for example) is shown with `\u{FFFD}` for what cannot be written; no
+/// copy is kept of such a file, because it could not be put back under its own name.
+fn listed(p: &Path) -> PathBuf {
+    let p = pretty(p);
+    if p.to_str().is_some() { p } else { PathBuf::from(p.to_string_lossy().into_owned()) }
+}
+
+/// The file with a name of that kind: the one in its folder that is shown the same way.
+fn by_listed_name(p: &Path) -> Option<PathBuf> {
+    if !p.to_string_lossy().contains('\u{FFFD}') {
+        return None;
+    }
+    let (dir, name) = (p.parent()?, p.file_name()?);
+    let dir = if dir.is_dir() { dir.to_path_buf() } else { by_listed_name(dir)? };
+    let mut names = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name());
+    names.find(|n| n.to_string_lossy() == name.to_string_lossy()).map(|n| dir.join(n))
 }
 
 fn mtime(md: &std::fs::Metadata) -> u64 {
@@ -221,6 +240,7 @@ fn why_text(why: &str) -> &'static str {
         "not_local" => "it is not on this PC's own disk",
         "disk_full" => "there was not enough free disk space for a copy",
         "no_folder" => "the folder AgentWarden keeps copies in could not be written",
+        "name" => "its name has characters AgentWarden cannot write down",
         _ => "the copy could not be made",
     }
 }
@@ -370,7 +390,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     // A folder with more files than are copied is on the list itself, as not restorable,
     // so the list never looks complete when it is not.
     for dir in partly {
-        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: key_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: listed(&dir), norm: key_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
         if g.session(key, |s| add(s, rec.clone())).flatten().is_some() {
             app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result("error").severity(Severity::Low)
                 .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "skipped": "too_many" })));
@@ -452,7 +472,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
         }
     }
     if copied > 0 {
-        let at = f.folder.as_deref().map(pretty);
+        let at = f.folder.as_deref().map(listed);
         app.record(Draft::new("guard", "guard.backup", "daemon").resource(at.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).result("ok").severity(Severity::Info)
             .details(json!({ "session": key, "tool_id": action.app, "path": at, "files": copied, "size": bytes, "more": true })));
     }
@@ -460,7 +480,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
         let md = std::fs::symlink_metadata(p).ok();
         let rec = FileRec {
             ts: warden_core::now_rfc3339(),
-            path: pretty(p),
+            path: listed(p),
             norm: key_of(p),
             existed: true,
             size: md.as_ref().map_or(0, |m| m.len()),
@@ -477,7 +497,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
     let unlisted = f.scope.lost.iter().map(|l| l.files).sum::<u64>().saturating_sub(f.lost.len() as u64);
     if let (Some(dir), true) = (&f.folder, unlisted > 0 || f.scope.stopped.is_some()) {
         let why = if f.scope.stopped.is_some() { "AgentWarden stopped counting the files in it, so not all of them were saved".to_string() } else { format!("{} more files in it were not saved", warden_core::deletes::thousands(unlisted)) };
-        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(dir), norm: key_of(dir), existed: true, why_not: Some(why), ..Default::default() };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: listed(dir), norm: key_of(dir), existed: true, why_not: Some(why), ..Default::default() };
         g.session(key, |s| add(s, rec));
     }
     unsaved
@@ -487,7 +507,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
 /// Answers whether a copy was made, and the file's size; None when nothing was to be done.
 #[allow(clippy::too_many_arguments)]
 fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
-    let path = pretty(p);
+    let path = listed(p);
     let norm = norm_of(&path); // as `key_of`
     let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm && f.restored.is_none()), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
     if known {
@@ -495,7 +515,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     }
     // One that was put back and is changed again gets a line of its own, with its own copy.
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };
-    rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(p).is_some()).then(|| p.to_path_buf());
+    rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(p).is_some()).then(|| PathBuf::from(p.to_string_lossy().into_owned()));
     let mut skipped = None;
     match std::fs::symlink_metadata(p) {
         Err(_) => {} // about to be created
@@ -511,6 +531,8 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             // Also a secret that a link somewhere in the path leads to.
             if core::is_secret_path(p, action.cwd.as_deref(), cfg, ctx) || core::is_secret_path(&real_path(p), action.cwd.as_deref(), cfg, ctx) {
                 skipped = Some("secret");
+            } else if p.to_str().is_none() {
+                skipped = Some("name");
             } else if md.len() > MAX_FILE {
                 skipped = Some("too_big");
             } else if used + md.len() > MAX_SESSION {

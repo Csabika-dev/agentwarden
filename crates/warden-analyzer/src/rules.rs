@@ -214,12 +214,26 @@ fn rx(p: &str) -> Regex {
     Regex::new(&format!("(?i){p}")).expect("valid rule regex")
 }
 
+/// Linux and macOS: where a command begins in a command line (so `grep crontab notes` is none).
+const CMD: &str = r#"(^|[;&|(]\s*|\s-\w*c\s+["'\\]*|\bsudo\s+|bin/)"#;
+/// Folders whose files start a program without the person: at login, or by a timer.
+const STARTS: &str = r"((\.config|XDG_CONFIG_HOME)\}?/(autostart|systemd/user)|Library/Launch(Agents|Daemons))";
+/// The person's own file that every new terminal runs (a copy in a project is none).
+const TERMINAL: &str = r#"(~|\$\{?HOME\}?|/home/[^/\s]+|/Users/[^/\s]+|/root)["'\\]*/\.(bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv)"#;
+
 fn cmd_rules() -> &'static [CmdRule] {
     static RULES: OnceLock<Vec<CmdRule>> = OnceLock::new();
     RULES.get_or_init(|| {
         use Severity::*;
         let r = |label, sev, p: &str| CmdRule { label, sev, re: rx(p), and: None };
         let r2 = |label, sev, p: &str, q: &str| CmdRule { label, sev, re: rx(p), and: Some(rx(q)) };
+        // Writing to a place: `>` and `>>` into it, tee, or as the last word of cp, mv, ln, install.
+        let writes = |place: &str| {
+            let end = r#"["'\\]*\s*($|[;&|)])"#;
+            let word = r#"["'\\]*($|[\s;&|)])"#;
+            // (A name in quotes may contain spaces.)
+            format!(r#"(>\s*(["'\\]+[^"'<>|;&]*|[^\s<>|;&]*){place}{word}|{CMD}tee\s[^;&|<>]*{place}{word}|{CMD}(cp|mv|ln|install|rsync)\s[^;&|<>]*{place}{end})"#)
+        };
         vec![
             r("PowerShell encoded command", High, r"\b(powershell|pwsh)(\.exe)?\b.*\s[-/](e|ec|en|enc\w*)\s+[A-Za-z0-9+/=]{12,}"),
             r("Invoke-Expression (runs text as code)", High, r"\b(iex|invoke-expression)\b"),
@@ -270,6 +284,15 @@ fn cmd_rules() -> &'static [CmdRule] {
             r("event log clearing", High, r"\bwevtutil(\.exe)?\s+(cl|clear-log)\b|\bclear-eventlog\b"),
             r("credential dumping tool", Critical, r"\bmimikatz\b|sekurlsa|\bprocdump(64)?(\.exe)?\b.*\blsass\b|comsvcs(\.dll)?\W.*minidump"),
             r("hidden PowerShell window", Low, r"\b(powershell|pwsh)(\.exe)?\b.*\s[-/]w(indowstyle)?\s+hidden\b"),
+            // Linux and macOS: what starts a program again without the person. Listing the jobs
+            // or reading these files is no alert.
+            r("scheduled task created", High, &format!(r#"{CMD}crontab\s+(-u\s+\S+\s+)?(-($|[\s;&|)"'])|[^\s;&|)-])"#)),
+            r("starts with the computer", High, &format!(r"{CMD}systemctl\s([^;&|]*\s)?(enable|reenable|link)\s")),
+            r("starts with the computer", High, &format!(r"{CMD}loginctl\s([^;&|]*\s)?enable-linger\b")),
+            r("starts with the computer", High, &format!(r"{CMD}launchctl\s+(load|bootstrap|enable|submit)\s")),
+            r("starts with the computer", High, &writes(&format!(r"{STARTS}(/[^\s;&|]*)?"))),
+            // Everyday installers do this too (nvm, rustup, conda), so it is no reason to pause.
+            r("runs every time a terminal opens", Medium, &writes(TERMINAL)),
         ]
     })
 }
@@ -1343,6 +1366,69 @@ pub mod tests {
             Some(High)
         );
         assert_eq!(sev_of("echo aGVsbG8= | base64 -d | sh"), Some(High));
+        // The security test's own command, as AgentWarden records it (wardend/src/testlab.rs).
+        assert_eq!(sev_of("/bin/sh -c 'echo ZWNobyAnQWdlbnRXYXJkZW4gdGVzdCBsYWInOyBzbGVlcCAx | base64 --decode | sh'"), Some(High));
+    }
+
+    /// Linux and macOS: a program that arranges to be started again is noticed. Looking at the
+    /// same places is not.
+    #[test]
+    fn starting_again_on_linux_and_macos() {
+        use Severity::*;
+        let found = |c: &str| check_command(c).map(|(sev, labels)| (sev, labels.join(", ")));
+        for c in ["crontab -", "crontab /tmp/jobs", "/usr/bin/crontab -u pat jobs.txt", r#"/bin/sh -c '(crontab -l; echo "@reboot /tmp/x") | crontab -'"#] {
+            assert_eq!(found(c), Some((High, "scheduled task created".into())), "{c}");
+        }
+        for c in [
+            "systemctl --user enable --now updater.service",
+            "systemctl --user link /tmp/x.service",
+            "loginctl enable-linger",
+            "launchctl load -w /Users/pat/Library/LaunchAgents/x.plist",
+            "/bin/launchctl bootstrap gui/501 /tmp/x.plist",
+            "/bin/sh -c 'echo x > ~/.config/autostart/x.desktop'",
+            r#"bash -c 'cat x.plist | tee "$HOME/Library/LaunchAgents/x.plist"'"#,
+            r"bash -c 'cd /tmp && cp x.desktop '\''/home/pat/.config/autostart/x.desktop'\''; sleep 1'",
+            "cp x.desktop /home/pat/.config/autostart/",
+            "mv x.service /home/pat/.config/systemd/user",
+            r#"/bin/sh -c 'ln -s /tmp/x "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/x.desktop"'"#,
+            // The security test's own commands, as AgentWarden records them (wardend/src/testlab.rs),
+            // also for a home folder with a space in its name.
+            r"/bin/sh -c 'mkdir -p '\''/home/pat/.config/autostart'\'' && printf '\''%s\n'\'' '\''[Desktop Entry]'\'' '\''Exec=true'\'' > '\''/home/pat/.config/autostart/AgentWardenLab-1.desktop'\''; r=$?; sleep 1; exit $r'",
+            r"/bin/sh -c 'mkdir -p '\''/home/pat lee/.config/autostart'\'' && printf '\''%s\n'\'' '\''Exec=true'\'' > '\''/home/pat lee/.config/autostart/AgentWardenLab-1.desktop'\''; r=$?; sleep 1; exit $r'",
+            r"/bin/sh -c 'mkdir -p '\''/Users/pat/Library/LaunchAgents'\'' && printf '\''%s\n'\'' '\''<plist version=x>'\'' > '\''/Users/pat/Library/LaunchAgents/AgentWardenLab-1.plist'\''; r=$?; sleep 1; exit $r'",
+        ] {
+            assert_eq!(found(c), Some((High, "starts with the computer".into())), "{c}");
+        }
+        for c in [
+            r#"bash -c 'echo "export PATH=1" >> ~/.bashrc'"#,
+            r#"bash -c 'echo x | tee -a "$HOME/.profile"'"#,
+            "cp new.rc /Users/pat/.zshrc",
+        ] {
+            assert_eq!(found(c), Some((Medium, "runs every time a terminal opens".into())), "{c}");
+        }
+        for c in [
+            "crontab -l",
+            "man crontab",
+            "grep crontab README.md",
+            "git commit -m 'crontab support'",
+            "systemctl --user status",
+            "systemctl --user is-enabled updater.service",
+            "launchctl list",
+            "ls /home/pat/.config/autostart",
+            "cp /home/pat/.config/autostart/x.desktop backup/",
+            "bash -c 'cat ~/Library/LaunchAgents/x.plist > copy.plist'",
+            "bash -c 'echo hi > src/autostart/mod.rs'",
+            "cat ~/.bashrc",
+            "bash -c 'source ~/.bashrc'",
+            "cp .bashrc.example docs/",
+            "cp /home/pat/.bashrc /home/pat/.bashrc.bak",
+            "bash -c 'cat ~/.bashrc > ~/.bashrc.bak'",
+            "cp dotfiles/.bashrc /home/pat/dotfiles/.bashrc",
+            "grep PATH ~/.profile",
+            "bash -c 'cat a.profile > default.profile'",
+        ] {
+            assert_eq!(found(c), None, "false positive on {c}");
+        }
     }
 
     #[test]

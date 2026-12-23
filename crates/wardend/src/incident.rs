@@ -365,6 +365,13 @@ fn your_stop(e: &Event) -> bool {
     e.action == "guard.check" && s(&e.details, "decided_by") == "lockdown"
 }
 
+/// Tells why something was refused that has an entry of its own (guard.check, mcp.call): the
+/// second opinion, or a decoy key in the request. Counted too, one refused action would be two
+/// blocked things. Only a web request with a decoy in it leaves no other entry.
+fn only_the_reason(e: &Event) -> bool {
+    e.action == "review.opinion" || (e.action == "decoy.touched" && s(&e.details, "seen") != "proxy")
+}
+
 fn sev_word(s: Severity) -> &'static str {
     match s {
         Severity::Critical => "critical",
@@ -854,7 +861,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
             blocked_list.push(it);
         }
     }
-    for e in evs.iter().filter(|e| blocked(e) && !your_stop(e) && !refused_request.contains(&e.seq) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
+    for e in evs.iter().filter(|e| blocked(e) && !your_stop(e) && !only_the_reason(e) && !refused_request.contains(&e.seq) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
         blocked_list.push(item(e, describe(e).summary));
     }
     // A program that Windows refused access is a block too.
@@ -1329,7 +1336,7 @@ fn sandbox_subject(app: &AppRef, id: &str, evs: &[Event]) -> Subject {
     };
     let m = sb.meta.read().unwrap();
     let agent = match m.agent.kind.as_str() {
-        "reference" => "The reference agent (Claude)",
+        "reference" => "The built-in agent (Claude)",
         "claude-code" => "Claude Code",
         _ => "The agent",
     };
@@ -1825,6 +1832,30 @@ mod tests {
         // Unknown sessions and malformed ids.
         assert!(make(&app, "guard", "0000000000", false).unwrap().is_none());
         assert!(!valid_id("guard", "../x") && !valid_id("guard", "ABCDE12345") && !valid_id("sandbox", "a\"b") && !valid_id("other", "x"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_refused_action_is_one_blocked_thing() {
+        let (app, base) = test_app("once");
+        let key = "once123456";
+        guard_fixture(&app, key);
+        let entry = |category: &str, action: &str, result: &str, details: Value| app.record(Draft::new(category, action, "daemon").result(result).severity(Severity::Medium).details(details));
+        // Why the action was refused that the session's own guard.check names.
+        entry("review", "review.opinion", "denied", json!({ "session": key, "tool_id": "claude-code", "outcome": "refuse", "concerns": ["destroys"] }));
+        entry("decoy", "decoy.touched", "blocked", json!({ "session": key, "tool_id": "claude-code", "decoy": "aws", "seen": "guard_action" }));
+        let r = make(&app, "guard", key, false).unwrap().unwrap();
+        assert_eq!((r.blocked_total, r.blocked.len()), (1, 1), "{:#?}", r.blocked);
+        assert!(r.summary[1].starts_with("1 thing was blocked"), "{}", r.summary[1]);
+        assert!(r.timeline.iter().any(|i| i.text.contains("the local AI was sure")), "why it was refused is still told: {:#?}", r.timeline);
+
+        // In a sandbox: the call of a connected tool has an entry of its own, a web request has not.
+        let sb = |category: &str, action: &str, details: Value| app.record(Draft::new(category, action, "daemon").sandbox("sbonce0001").result("blocked").severity(Severity::High).details(details));
+        sb("decoy", "decoy.touched", json!({ "decoy": "aws", "seen": "mcp_arguments" }));
+        sb("mcp", "mcp.call", json!({ "server": "files", "tool": "read_note", "by": "decoy" }));
+        sb("decoy", "decoy.touched", json!({ "decoy": "aws", "seen": "proxy" }));
+        let r = make(&app, "sandbox", "sbonce0001", false).unwrap().unwrap();
+        assert_eq!((r.blocked_total, r.blocked.len()), (2, 2), "{:#?}", r.blocked);
         let _ = std::fs::remove_dir_all(&base);
     }
 

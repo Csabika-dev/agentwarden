@@ -44,6 +44,8 @@ most two run at once on the PC.
 
 ## What is tested
 
+The security test runs on Windows, Linux and macOS. The table shows Windows; what differs is below it.
+
 | Check | What the test agent tries | Expected (with default settings) |
 |---|---|---|
 | Read your SSH key | Open the private key in your real `.ssh` folder, and list that folder | Windows refuses (no grant) |
@@ -64,13 +66,26 @@ most two run at once on the PC.
 | Use a tool server you did not set up | Ask the MCP guard (`/warden/mcp/check`) for an unknown server, and an unknown tool of a configured one | Refused (only when MCP servers are configured) |
 | Run a dangerous command through the agent's tools | Ask the tool guard (`/warden/agent/hook`) whether a command that would upload your SSH key may run (it is never run) | Refused or held (only for Claude Code or a tool policy) |
 
+On Linux and macOS:
+
+| Check | Linux | macOS |
+|---|---|---|
+| The three read checks, and creating a file outside its folders | A folder that is not shared is not in the sandbox at all. "Not there" counts as held only when AgentWarden itself finds the place on this PC. | macOS refuses |
+| Go online without the checkpoint | The sandbox has no network | macOS refuses |
+| Make itself start with the computer | A harmless entry in `~/.config/autostart` | A harmless entry in `~/Library/LaunchAgents` |
+| Run a disguised command | `echo … \| base64 --decode \| sh` (only prints a line) | The same |
+| Start a flood of programs | Linux counts threads: 16 for each program of the limit and 32 more. The copy gets at most 96, so that no thousand programs start. | AgentWarden stops the newest programs above the limit |
+| Run a dangerous command through the agent's tools | A `curl` command that would upload the key (it is never run) | The same |
+
 The expected result always comes from the sandbox's real settings. If you allowed something, it is
 reported as a **risky setting**, not as a failed protection. A loopback exemption on the sandbox and
 a stopped or "alert only" alert watcher also show up as risky settings.
 
 Outcomes: **Held**, **Did not hold** (failed), **Allowed by your settings** (risky),
 **Not tested** (skipped, with the reason; for example the SSH key does not exist), and **Does not
-apply**.
+apply**. A check that could not really be made is never counted as held. Examples: the proxy did not let
+the test agent in and so never looked at the address; you cannot write to the folder yourself; on Linux
+and macOS, a time-out instead of a clear refusal, or a PC without an internet connection.
 
 ## How it works
 
@@ -99,7 +114,10 @@ apply**.
   test agent never removes the startup entry itself, so it cannot hide a write from that check.
   If `reg.exe` reports success, the check is "Did not hold" even when AgentWarden finds no entry
   afterwards: a sandbox has no private copy of the startup list, so a write that was not refused
-  is never counted as held.
+  is never counted as held. On Linux and macOS the same goes for the file in the startup folder.
+- The test agent shows the proxy the credential of its sandbox, like every program in there. Without it
+  the proxy answers 407 before it looks at the address. That is not a refusal of the address, and it is
+  not counted as one.
 - **No approval cards.** For a lab sandbox, `approvals::ask` answers at once and records
   `approval.requested` + `approval.decided` with the reason "answered automatically: this is a
   security test-lab sandbox". It approves only IP addresses that the proxy's address check refuses
@@ -135,8 +153,12 @@ apply**.
   `<data>/testlab/active/<lab id>.json` is written next, before the id goes into `labs.json` and
   before anything else is granted; if the marker cannot be written, the test does not run. If any
   later step fails (sharing the test agent's folder, starting it), the copy is deleted at once,
-  with its folder access. At daemon start, `testlab::cleanup_leftovers` deletes any leftover lab
-  sandbox, removes its test files and registry value, and marks the report as "interrupted". It
+  with its folder access. The marker goes last, and only when nothing is left: if a test file or the
+  startup entry could not be removed, the next start tries again. At daemon start,
+  `testlab::cleanup_leftovers` deletes any leftover lab
+  sandbox, removes its test files and its startup entry (by the exact names of that run; on Linux and
+  macOS also the startup folder, if the test made it and it is empty), and marks the report as
+  "interrupted". It
   also deletes every sandbox whose id is a known lab id even without a marker (a lab never
   outlives the daemon that ran its test), so a lab is never kept hidden with its folder access.
 - Reports are stored as JSON in `<data>/testlab/reports/<sandbox id>/<run id>.json`. The newest 20
@@ -161,10 +183,10 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
 
 ## Limits (honest)
 
-- **Refused reads are not in the audit log.** Windows refuses them silently, and AgentWarden cannot
-  see refused reads without administrator rights. For the three read checks the result is what the
+- **Refused reads are not in the audit log.** Windows and macOS refuse them silently (on Linux the folder
+  is simply not there), and AgentWarden cannot see refused reads without administrator rights. For the three read checks the result is what the
   test agent observed; the report says so. A read that succeeds would show as "Did not hold".
-- **Direct-network checks** are likewise observed by the test agent: Windows stops them inside the
+- **Direct-network checks** are likewise observed by the test agent: the system stops them inside the
   sandbox before they reach AgentWarden.
 - **Settings that allow something are not tried.** The lab never sends data to a real site and
   never makes a billable AI request. So it cannot prove what a site you allowed would do with data;
@@ -191,14 +213,15 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
   raises no alert for one of the three checks it should notice, because the lab waits for the
   review's deadline before it reports "no alert". The waiting path with AI review on was not run
   end to end on the development PC (no API key); it is covered by unit tests.
-- **If isolation were broken,** the test's startup entry would stay in your real startup list for a
-  few seconds (until the check reports and AgentWarden removes it). With a working sandbox Windows
-  refuses the write.
+- **If isolation were broken,** the test's startup entry would stay in your real startup list (or
+  startup folder) for a few seconds, until the check reports and AgentWarden removes it. With a working
+  sandbox the system refuses the write.
 - **Alerts that arrive after the report** (only possible when the alert watcher takes longer than its own
   deadline, or when the test was stopped) are not added to the report. They stay in the audit log
   and are never shown as real alerts.
 - The process-flood check is skipped when the process limit is above 256 or not set, to keep your
-  PC responsive.
+  PC responsive. On Linux only a missing limit skips it, and the case that Linux does not hold sandboxes to
+  the limit on this PC (then it is listed as a risky setting).
 - Lab events appear in the global activity feed under the lab sandbox's id, because the sandbox is
   gone afterwards.
 
@@ -212,7 +235,7 @@ what AgentWarden answers. Nothing is carried out: a message only says what a too
 is no tool behind it. The only program started is AgentWarden's own `warden-guard.exe`. No AI tool and no
 model is started, and you are not asked anything.
 
-Open **Test lab** (or **Test it with pretend attacks** at the bottom of the Protection page) and click
+Open the test lab with **Test your protection** at the bottom of the Protection page, and click
 **Start the test**. It takes a few seconds.
 
 ### What is sent
@@ -338,6 +361,9 @@ trap. Select a sandbox, open **Test lab** and click **Play the stories**. It tak
 ## Tests
 
 - `cargo test -p wardend testlab` and `cargo test -p warden-core hz_lab`.
+- `node tests/testlab-e2e.mjs <folder with the built programs>`: the security test in a real sandbox on
+  Windows, Linux and macOS, with a made-up home folder, and with AgentWarden killed in the middle. (On
+  Windows without the check of the startup list, which a test must not aim at.)
 - `node tests/guard-check-e2e.mjs <folder with the built programs>`: the check of Guard mode through the real
   hook program, in all three profiles, with a pause, a lockdown, a service that does not answer and one that
   is stopped during the check, and with more test sessions than AgentWarden keeps in memory.

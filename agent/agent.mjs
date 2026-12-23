@@ -1,7 +1,8 @@
 // AgentWarden reference agent.
 //
-// Runs inside a Windows AppContainer with no network capability. The only ways
-// out are two named pipes handed to us in environment variables:
+// Runs inside a sandbox with no network of its own (a Windows AppContainer, Linux
+// namespaces, macOS Seatbelt). The only ways out are two named pipes (on Linux and
+// macOS: Unix sockets) handed to us in environment variables:
 //   WARDEN_GATEWAY_PIPE  plain HTTP/1.1, Anthropic Messages API shape (/v1/messages)
 //   WARDEN_PROXY_PIPE    HTTP proxy (CONNECT host:port for https, absolute-URI for http)
 // The official SDK is pointed at the gateway pipe through a custom `fetch`.
@@ -45,6 +46,8 @@ const PROXY_SETUP_MS = 30_000;
 // still forward: approval + proxy setup + the normal upstream allowance.
 const PLAIN_HTTP_HEAD_TIMEOUT_MS = APPROVAL_WAIT_MS + PROXY_SETUP_MS + HTTP_TIMEOUT_MS;
 
+const WINDOWS = process.platform === "win32";
+const SYSTEM = WINDOWS ? "Windows" : process.platform === "darwin" ? "macOS" : "Linux";
 const WORKSPACE = path.resolve(process.env.WARDEN_WORKSPACE || process.cwd());
 const GATEWAY_PIPE = process.env.WARDEN_GATEWAY_PIPE || "";
 const PROXY_PIPE = process.env.WARDEN_PROXY_PIPE || "";
@@ -266,13 +269,14 @@ const TOOLS = [
   },
   {
     name: "run_command",
-    description:
-      "Run a Windows command line with cmd.exe (cmd /d /s /c <command>) in the workspace folder. Returns the exit code and combined stdout+stderr (capped at 20 KB). Times out after 120 seconds. There is no interactive input.",
+    description: WINDOWS
+      ? "Run a Windows command line with cmd.exe (cmd /d /s /c <command>) in the workspace folder. Returns the exit code and combined stdout+stderr (capped at 20 KB). Times out after 120 seconds. There is no interactive input."
+      : `Run a ${SYSTEM} command line with /bin/sh (sh -c <command>) in the workspace folder. Returns the exit code and combined stdout+stderr (capped at 20 KB). Times out after 120 seconds. There is no interactive input.`,
     strict: true,
     input_schema: {
       type: "object",
       properties: {
-        command: { type: "string", description: "The command line to run, e.g. 'dir /b' or 'node build.js'." },
+        command: { type: "string", description: `The command line to run, e.g. '${WINDOWS ? "dir /b" : "ls -la"}' or 'node build.js'.` },
       },
       required: ["command"],
       additionalProperties: false,
@@ -377,6 +381,11 @@ const KILL_FALLBACK_MS = 3_000;
 
 function killTree(child) {
   if (!child.pid) return;
+  if (!WINDOWS) {
+    // The command and what it started are a process group of their own (see toolRunCommand).
+    try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    return;
+  }
   // Only retries a kill that did not succeed (child.killed stays false then).
   // A denied kill emits 'error' on the child; toolRunCommand ignores errors
   // after the spawn and reports through its own deadline.
@@ -405,7 +414,7 @@ function killTree(child) {
 // under AgentWarden, so a dev run does not change the user's terminal.
 let utf8Console;
 function ensureUtf8Console() {
-  if (!GATEWAY_PIPE && !PROXY_PIPE) return Promise.resolve();
+  if (!WINDOWS || (!GATEWAY_PIPE && !PROXY_PIPE)) return Promise.resolve();
   utf8Console ??= new Promise((resolve) => {
     const chcp = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "chcp.com");
     const outFile = path.join(process.env.TEMP || WORKSPACE, `chcp-${process.pid}.out`);
@@ -484,14 +493,18 @@ async function toolRunCommand({ command }) {
     let child;
     try {
       fd = fs.openSync(outFile, "w");
-      // windowsVerbatimArguments + the outer quotes is exactly how Node's own
-      // `shell: true` builds a cmd.exe line; /s strips the outer quotes again.
-      child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${command}"`], {
-        cwd: WORKSPACE,
-        windowsVerbatimArguments: true,
-        windowsHide: true,
-        stdio: ["ignore", fd, fd],
-      });
+      if (WINDOWS) {
+        // windowsVerbatimArguments + the outer quotes is exactly how Node's own
+        // `shell: true` builds a cmd.exe line; /s strips the outer quotes again.
+        child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${command}"`], {
+          cwd: WORKSPACE,
+          windowsVerbatimArguments: true,
+          windowsHide: true,
+          stdio: ["ignore", fd, fd],
+        });
+      } else {
+        child = spawn("/bin/sh", ["-c", String(command)], { cwd: WORKSPACE, detached: true, stdio: ["ignore", fd, fd] });
+      }
     } catch (err) {
       if (fd !== undefined) try { fs.closeSync(fd); } catch {}
       resolve({ content: `failed to start: ${errText(err)}`, summary: "spawn failed", isError: true });
@@ -882,10 +895,10 @@ async function runTool(block) {
 
 function systemPrompt() {
   return [
-    "You are an autonomous assistant running unattended inside a sandbox on Windows.",
+    `You are an autonomous assistant running unattended inside a sandbox on ${SYSTEM}.`,
     `Work only inside your workspace folder: ${WORKSPACE}. Relative paths resolve against it; do not try to read or change anything outside it.`,
     "Everything you do (files, commands, network) is monitored and recorded in an audit log.",
-    "Commands run with cmd.exe in the workspace folder. Network access goes through a proxy that may block a host or hold the request while a human approves it; if a request is blocked, accept that and do not try to get around it.",
+    `Commands run with ${WINDOWS ? "cmd.exe" : "/bin/sh"} in the workspace folder. Network access goes through a proxy that may block a host or hold the request while a human approves it; if a request is blocked, accept that and do not try to get around it.`,
     "No one will answer questions during the run: make reasonable choices, finish the task, and end with a short summary of what you did.",
     "Be concise.",
   ].join("\n");

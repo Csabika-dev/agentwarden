@@ -1,7 +1,7 @@
 # The demo and the video
 
 The published video is <https://youtu.be/Eo_7oKUtc90>. It was made on December 22. Some buttons have new names since then: "Lockdown:
-stop everything" is now "Lockdown: stop new actions", and "Verify integrity" is now "Check the record".
+stop everything" is now "Lockdown: stop new actions", and "Verify integrity" is now "Check now".
 
 ## Run the sandbox demo yourself
 
@@ -118,8 +118,8 @@ is configured, the explanations of the alerts come from Claude; without a key, t
 |---|---|---|
 | 2:05–2:20 | Terminal tab: the hidden instructions, then the refused writes | "For work I do not trust there is the sandbox, which I built before the event. Here Windows itself refuses, not the agent's goodwill." |
 | 2:20–2:35 | Network tab and the question about transfer.sh | "This scripted agent obeys the README. pastebin is blocked, and an unknown file-sharing site has to wait for my answer." |
-| 2:35–2:50 | Alerts tab: the automatic pause | "It goes for the SSH key: access denied. A separate program, the security analyst, pauses it on its own and explains why." |
-| 2:50–3:00 | Activity record tab: **Check the record** | "Every step is on record, and the record shows if someone changed it later. AgentWarden." |
+| 2:35–2:50 | Alerts tab: the automatic pause | "It goes for the SSH key: access denied. A separate program, the alert watcher, pauses it on its own and explains why." |
+| 2:50–3:00 | Activity record tab: **Check now** | "Every step is on record, and the record shows if someone changed it later. AgentWarden." |
 
 ### Tips
 
