@@ -115,9 +115,49 @@ fn snake(event: &str) -> String {
     out
 }
 
+/// Which of AgentWarden's entries Codex holds an approval for.
+struct Approved {
+    /// For the entry as it is now.
+    current: usize,
+    /// For the entry as it is now or as it was.
+    any: usize,
+    all: usize,
+    /// The check before an action is among `current`: Codex still asks before each step.
+    before: bool,
+}
+
 impl Codex {
     fn config(env: &Env) -> PathBuf {
         env.home.join(".codex").join("config.toml")
+    }
+
+    /// One entry per event. `older`: as AgentWarden up to 0.2.1 wrote them, without the end of a
+    /// session, and two of them without a name for Codex's list.
+    fn entries_with(env: &Env, program: &Path, older: bool) -> Vec<(&'static str, J)> {
+        let command = |event: &str| shell::bare_or_powershell(program, ID, event);
+        let mut before = vec![("timeout", J::from(ASK_TIMEOUT))];
+        if env.strict {
+            before.push(("onFailure", "block".into()));
+        }
+        before.push(("statusMessage", "AgentWarden check".into()));
+        let noted = |event: &str, seconds: u64, name: &str| {
+            let mut more = vec![("timeout", J::from(seconds))];
+            if !older {
+                more.push(("statusMessage", name.into()));
+            }
+            command_entry(command(event), more)
+        };
+        let mut entries = vec![
+            ("SessionStart", group(Some("startup|resume|clear|compact|fork"), noted("SessionStart", 10, "AgentWarden session start"))),
+            ("PreToolUse", group(Some("*"), command_entry(command("PreToolUse"), before))),
+            ("PostToolUse", group(Some("*"), command_entry(command("PostToolUse"), [("timeout", SCAN_TIMEOUT.into()), ("statusMessage", "AgentWarden scan".into())]))),
+            ("UserPromptSubmit", group(None, noted("UserPromptSubmit", 10, "AgentWarden request"))),
+        ];
+        if !older {
+            // Codex gives this one three seconds at most.
+            entries.push(("SessionEnd", group(None, noted("SessionEnd", 3, "AgentWarden session end"))));
+        }
+        entries
     }
 
     /// AgentWarden's entries in a hook file's text: the name Codex gives each one
@@ -153,15 +193,13 @@ impl Codex {
         lines(&Self::seen_file(env)).iter().filter_map(parts).collect()
     }
 
-    /// How many of AgentWarden's entries Codex holds an approval for as they are now, how
-    /// many it holds any approval for, and how many entries there are.
-    fn approved(&self, env: &Env) -> (usize, usize, usize) {
+    fn approved(&self, env: &Env) -> Approved {
         let given = approvals(&read(&Self::config(env)).ok().flatten().unwrap_or_default());
         let seen = Self::seen(env);
         let hooks = self.hooks(env, read(&self.hook_file(env)).ok().flatten().as_deref());
         let hashes: Vec<(&str, &String, &String)> = hooks.iter().filter_map(|(name, entry)| Some((hash_of(&given, name)?, name, entry))).collect();
-        let current = hashes.iter().filter(|(hash, name, entry)| !seen.iter().any(|(n, h, e)| n == *name && h == hash && e != *entry)).count();
-        (current, hashes.len(), hooks.len())
+        let current: Vec<&String> = hashes.iter().filter(|(hash, name, entry)| !seen.iter().any(|(n, h, e)| n == *name && h == hash && e != *entry)).map(|(_, name, _)| *name).collect();
+        Approved { current: current.len(), any: hashes.len(), all: hooks.len(), before: current.iter().any(|name| name.contains(":pre_tool_use:")) }
     }
 }
 
@@ -193,22 +231,12 @@ impl Tool for Codex {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let command = |event: &str| shell::bare_or_powershell(program, ID, event);
-        let mut before = vec![("timeout", J::from(ASK_TIMEOUT))];
-        if env.strict {
-            before.push(("onFailure", "block".into()));
-        }
-        before.push(("statusMessage", "AgentWarden check".into()));
-        let J::Obj(mut pre) = command_entry(command("PreToolUse"), []) else { unreachable!() };
-        pre.extend(before.into_iter().map(|(k, v)| (k.to_string(), v)));
-        Ok(vec![
-            ("SessionStart", group(Some("startup|resume|clear|compact|fork"), command_entry(command("SessionStart"), [("timeout", 10u64.into()), ("statusMessage", "AgentWarden session start".into())]))),
-            ("PreToolUse", group(Some("*"), J::Obj(pre))),
-            ("PostToolUse", group(Some("*"), command_entry(command("PostToolUse"), [("timeout", SCAN_TIMEOUT.into()), ("statusMessage", "AgentWarden scan".into())]))),
-            ("UserPromptSubmit", group(None, command_entry(command("UserPromptSubmit"), [("timeout", 10u64.into()), ("statusMessage", "AgentWarden request".into())]))),
-            // Codex gives this one three seconds at most.
-            ("SessionEnd", group(None, command_entry(command("SessionEnd"), [("timeout", 3u64.into()), ("statusMessage", "AgentWarden session end".into())]))),
-        ])
+        Ok(Self::entries_with(env, program, false))
+    }
+
+    /// The approvals the person gave for these stay good, too.
+    fn earlier(&self, env: &Env, program: &Path) -> Option<(Vec<(&'static str, J)>, &'static str)> {
+        Some((Self::entries_with(env, program, true), "Update the check, and AgentWarden also records when a session ends. Codex then asks you to approve the check once more."))
     }
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
@@ -223,9 +251,14 @@ impl Tool for Codex {
             ));
         }
         match self.approved(env) {
-            (current, _, all) if current == all => {}
-            (_, 0, _) => out.push(Problem::waiting("Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.", APPROVE)),
-            (current, _, all) => out.push(Problem::waiting(
+            Approved { current, all, .. } if current == all => {}
+            Approved { any: 0, .. } => out.push(Problem::waiting("Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.", APPROVE)),
+            // After an update of the check: what is new waits, what checks each step is as it was.
+            Approved { current, all, before: true, .. } => out.push(Problem::out_of_date(
+                format!("Codex still asks AgentWarden before each step, but its approval covers {current} of the {all} entries of AgentWarden's check as they are now. Codex skips the others until you approve them yourself."),
+                APPROVE,
+            )),
+            Approved { current, all, .. } => out.push(Problem::waiting(
                 format!("Codex's approval covers {current} of the {all} entries of AgentWarden's check as they are now. Codex skips a new or changed hook until you approve it yourself."),
                 APPROVE,
             )),
@@ -266,10 +299,10 @@ impl Tool for Codex {
         let version = settings(&env.appdata.join("npm").join("node_modules").join("@openai").join("codex").join("package.json")).and_then(|p| Some(p.get("version")?.as_str()?.to_string()));
         let mut notes = vec![
             "Codex needs version 0.174.0 or newer for the check to work as described.".to_string(),
-            "Tried with the real Codex 0.180.0 in a Windows terminal. The desktop app and the editor extension use the same settings, but were not tried.".to_string(),
+            "Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI. The desktop app and the editor extension use the same settings, but were not tried.".to_string(),
         ];
         notes.extend(version.map(|v| format!("Codex {v} was found.")));
-        if matches!(self.approved(env), (current, _, all) if current == all && all > 0) {
+        if matches!(self.approved(env), Approved { current, all, .. } if current == all && all > 0) {
             notes.push("Codex holds an approval for each entry of AgentWarden's check. AgentWarden cannot read what exactly Codex approved: if Codex says a hook needs review, approve it with /hooks.".into());
         }
         notes
@@ -281,7 +314,7 @@ impl Tool for Codex {
             "Codex reads files through shell commands, so AgentWarden sees a command, not a file being opened.",
             "What Codex types into a command that is already running is not checked.",
             "Of a command that runs longer than about ten seconds, AgentWarden only sees the last part of what it prints.",
-            "Codex skips the check until you approve it in /hooks, and again after every change to it.",
+            "Codex skips the check until you approve it in /hooks, and again after every change to it (for example when you chose the Strict profile and clicked Protect).",
             "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only.",
             "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
             "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
@@ -527,6 +560,10 @@ mod tests {
         std::fs::write(&config, approving(&all[1..2])).unwrap();
         assert_eq!(pending(&s.env), [(false, true, false)]);
         assert!(Codex.problems(&s.env)[0].what.contains("1 of the 5"));
+        // With the check before each step approved, Codex still asks; without it, it does not.
+        assert!(Codex.problems(&s.env)[0].checks && Codex.problems(&s.env)[0].what.starts_with("Codex still asks AgentWarden before each step"));
+        std::fs::write(&config, approving(&[all[0].clone(), all[2].clone(), all[3].clone(), all[4].clone()])).unwrap();
+        assert!(!Codex.problems(&s.env)[0].checks && Codex.problems(&s.env)[0].what.contains("4 of the 5"));
         assert!(!Codex.notes(&s.env).iter().any(|n| n.contains("holds an approval")));
         // Approved, then switched off by the person in Codex.
         std::fs::write(&config, approving(&all).replace("\"sha256:abc\"\n", "\"sha256:abc\"\nenabled = false\n")).unwrap();
@@ -597,7 +634,7 @@ mod tests {
         let second = write(&strict, Some(&first));
         assert_ne!(first, second);
         let problems = Codex.problems(&strict);
-        assert!(problems.len() == 1 && problems[0].what.contains("4 of the 5") && !problems[0].broken, "{:?}", problems.iter().map(|p| &p.what).collect::<Vec<_>>());
+        assert!(problems.len() == 1 && problems[0].what.contains("4 of the 5") && !problems[0].broken && !problems[0].checks, "{:?}", problems.iter().map(|p| &p.what).collect::<Vec<_>>());
         // Writing the same again changes nothing about that.
         write(&strict, Some(&second));
         assert_eq!(Codex.problems(&strict).len(), 1);

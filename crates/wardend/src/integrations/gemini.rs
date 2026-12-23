@@ -43,6 +43,7 @@ impl Tool for GeminiCli {
         "Gemini CLI"
     }
 
+    /// On Windows. `notes` says how.
     fn tested(&self) -> bool {
         true
     }
@@ -68,6 +69,12 @@ impl Tool for GeminiCli {
         Ok(CHECKS.into_iter().map(entry).collect())
     }
 
+    /// Up to 0.2.1 only the checks around a step.
+    fn earlier(&self, env: &Env, program: &Path) -> Option<(Vec<(&'static str, J)>, &'static str)> {
+        let entries = self.entries(env, program).ok()?.into_iter().filter(|(event, _)| event.ends_with("Tool")).collect();
+        Some((entries, super::MORE_RECORDED))
+    }
+
     fn problems(&self, env: &Env) -> Vec<Problem> {
         let file = self.hook_file(env);
         let Some(config) = settings(&file).and_then(|s| s.get("hooksConfig").cloned()) else { return vec![] };
@@ -86,6 +93,10 @@ impl Tool for GeminiCli {
             ));
         }
         out
+    }
+
+    fn notes(&self, _env: &Env) -> Vec<String> {
+        vec!["Tried with the real Gemini CLI 0.74.1 in a Windows terminal, with a stand-in for the AI.".into()]
     }
 
     fn limits(&self) -> &'static [&'static str] {

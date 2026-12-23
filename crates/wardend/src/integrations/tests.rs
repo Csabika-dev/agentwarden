@@ -202,7 +202,7 @@ fn every_tool_can_be_protected_and_put_back() {
         let expected = if tool.id() == "codex" { "needs_attention" } else { "protected" };
         assert_eq!(entry["status"], expected, "{}", tool.id());
         assert_eq!(entry["skill"], true);
-        let tried = ["claude-code", "codex", "gemini"].contains(&tool.id());
+        let tried = ["claude-code", "codex", "copilot", "gemini"].contains(&tool.id());
         assert_eq!(entry["built_from_docs"], !tried);
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
@@ -398,6 +398,111 @@ fn a_change_of_profile_shows_until_protect_is_clicked_again() {
         let entry = entry_of(&s.env, Some(&program), id);
         assert!(entry["status"] == "needs_attention" && entry["checks"].to_string().contains("was written for the Strict profile"), "{id}: {}", entry["checks"]);
         assert_eq!(protect(&app, &s.env, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id}");
+    }
+}
+
+/// What AgentWarden 0.2.1 wrote for these tools, taken from its files.
+fn by_021(id: &str, program: &Path, strict: bool) -> Value {
+    let run = |event: &str| format!("& '{}' hook {id} {event}", program.display());
+    match id {
+        "codex" => {
+            let mut before = json!({ "type": "command", "command": run("PreToolUse"), "timeout": 120, "statusMessage": "AgentWarden check" });
+            if strict {
+                before["onFailure"] = json!("block");
+            }
+            json!({ "hooks": {
+                "SessionStart": [{ "matcher": "startup|resume|clear|compact|fork", "hooks": [{ "type": "command", "command": run("SessionStart"), "timeout": 10 }] }],
+                "PreToolUse": [{ "matcher": "*", "hooks": [before] }],
+                "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": run("PostToolUse"), "timeout": 30, "statusMessage": "AgentWarden scan" }] }],
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": run("UserPromptSubmit"), "timeout": 10 }] }],
+            } })
+        }
+        "copilot" => {
+            let hook = |event: &str, missing: &str, seconds: u64| json!([{ "type": "command", "powershell": format!("{}; {missing}exit $LASTEXITCODE", run(event)), "timeoutSec": seconds }]);
+            let one = "if ($null -eq $LASTEXITCODE) { exit 1 }; ";
+            json!({ "version": 1, "hooks": {
+                "preToolUse": hook("preToolUse", if strict { "if ($null -eq $LASTEXITCODE) { exit 2 }; " } else { "" }, 120),
+                "postToolUse": hook("postToolUse", one, 30),
+                "postToolUseFailure": hook("postToolUseFailure", one, 30),
+            } })
+        }
+        _ => {
+            let hook = |event: &str, name: &str, ms: u64| json!([{ "matcher": "*", "hooks": [{ "name": name, "type": "command", "command": run(event), "timeout": ms }] }]);
+            json!({ "ui": { "theme": "dark" }, "hooks": { "BeforeTool": hook("BeforeTool", "agentwarden-pre", 120_000), "AfterTool": hook("AfterTool", "agentwarden-post", 30_000) } })
+        }
+    }
+}
+
+/// An update alone changes nothing: what 0.2.1 set up still checks each step, so it counts, and
+/// the light stays green. (Claude Code has a test of its own.)
+#[test]
+fn what_021_wrote_still_counts_and_can_be_updated() {
+    for (id, strict) in ["codex", "copilot", "gemini"].into_iter().flat_map(|id| [(id, false), (id, true)]) {
+        let mut s = scratch(&format!("old-{id}-{strict}"));
+        s.env.strict = strict;
+        let app = s.app();
+        let program = s.dir.join("Agent Warden").join("warden-guard.exe");
+        let tool = known(id).ok().unwrap();
+        let file = tool.hook_file(&s.env);
+        let notes = s.env.data.join("integrations");
+        for folder in [program.parent().unwrap(), file.parent().unwrap(), &notes] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(&program, b"").unwrap();
+        let old = serde_json::to_string_pretty(&by_021(id, &program, strict)).unwrap();
+        // The files as 0.2.1 left them, with its notes about what it created and, for Codex,
+        // the approvals the person gave.
+        let as_before = || {
+            std::fs::write(&file, &old).unwrap();
+            std::fs::write(notes.join("protected.txt"), id).unwrap();
+            let f = file.display();
+            std::fs::write(notes.join("created.txt"), if id == "gemini" { format!("{f}\thooks\n{f}\thooks.AfterTool\n{f}\thooks.BeforeTool") } else { f.to_string() }).unwrap();
+            if id == "codex" {
+                let approvals: String = ["session_start", "pre_tool_use", "post_tool_use", "user_prompt_submit"].iter().map(|e| format!("[hooks.state.'{f}:{e}:0:0']\ntrusted_hash = \"sha256:{e}\"\n\n")).collect();
+                std::fs::write(file.with_file_name("config.toml"), approvals).unwrap();
+            }
+        };
+        let gone = || if id == "gemini" { jsonedit::value(&std::fs::read_to_string(&file).unwrap()).unwrap() == json!({ "ui": { "theme": "dark" } }) } else { !file.exists() };
+        let look = |env: &Env| entry(tool, env, Some(&program));
+        as_before();
+
+        let (e, broken) = look(&s.env);
+        assert_eq!((e["status"].as_str(), e["level"].as_str(), e["next_step"].is_null(), broken.is_none()), (Some("protected"), Some("partial"), true, true), "{id} {strict}: {e}");
+        assert!(e["update"].as_str().unwrap().starts_with("Update the check, and AgentWarden also records "), "{e}");
+        // Choosing another profile is said as with the entries of today. (Gemini CLI has one form.)
+        let (e, broken) = look(&Env { strict: !strict, ..s.env.clone() });
+        if id == "gemini" {
+            assert!(e["status"] == "protected" && e["update"].is_string(), "{e}");
+        } else {
+            assert!(e["status"] == "needs_attention" && e["level"] == "partial" && e["update"].is_null() && broken.is_none() && e["checks"].to_string().contains("the Strict profile"), "{id} {strict}: {e}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "nothing is changed before the person says so");
+
+        // One of the older entries gone: that is no older form, that is a check with a hole.
+        let mut less = by_021(id, &program, strict);
+        less["hooks"].as_object_mut().unwrap().remove(match id { "codex" => "PostToolUse", "copilot" => "postToolUse", _ => "AfterTool" }).unwrap();
+        std::fs::write(&file, less.to_string()).unwrap();
+        let (e, broken) = look(&s.env);
+        assert!(e["status"] == "needs_attention" && e["update"].is_null() && broken.is_some_and(|p| p.what.contains("is missing")), "{id} {strict}: {e}");
+
+        // "Remove protection" takes out the older entries, too.
+        as_before();
+        assert_eq!(unprotect(&app, &s.env, Some(&program), id, false, "user").ok().unwrap()["status"], "off", "{id} {strict}");
+        assert!(gone(), "{id} {strict}");
+
+        // "Update the check" writes the entries of today, each once. Codex skips the new ones
+        // until the person approves them, and still asks before each step.
+        as_before();
+        let e = protect(&app, &s.env, &program, id, false, "user").ok().unwrap();
+        assert_eq!((e["status"].as_str(), e["level"].as_str(), e["update"].is_null()), (Some(if id == "codex" { "needs_attention" } else { "protected" }), Some("partial"), true), "{id} {strict}: {e}");
+        assert_eq!(e["checks"].to_string().contains("Codex still asks AgentWarden before each step, but its approval covers 2 of the 5 entries"), id == "codex", "{e}");
+        let doc = jsonedit::value(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let wanted = tool.entries(&s.env, &program).unwrap();
+        assert_eq!(doc["hooks"].as_object().unwrap().len(), wanted.len(), "{id}");
+        assert!(wanted.iter().all(|(event, entry)| doc["hooks"][*event] == json!([entry.to_value()])), "{id} {strict}: {doc}");
+        unprotect(&app, &s.env, Some(&program), id, false, "user").ok().unwrap();
+        assert!(gone(), "{id} {strict}");
+        assert!(!events(&app).iter().any(|(action, _)| action == "integration.broken"), "{id} {strict}");
     }
 }
 

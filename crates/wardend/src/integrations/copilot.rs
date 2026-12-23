@@ -38,6 +38,11 @@ impl Tool for Copilot {
         "GitHub Copilot (VS Code and terminal)"
     }
 
+    /// The terminal program, on Windows. `notes` says what was not tried.
+    fn tested(&self) -> bool {
+        true
+    }
+
     fn installed(&self, env: &Env) -> bool {
         env.home.join(".copilot").is_dir() || env.appdata.join("npm").join("copilot.cmd").is_file() || env.appdata.join("Code").join("User").is_dir()
     }
@@ -70,6 +75,12 @@ impl Tool for Copilot {
         ])
     }
 
+    /// Up to 0.2.1 only the checks around an action.
+    fn earlier(&self, env: &Env, program: &Path) -> Option<(Vec<(&'static str, J)>, &'static str)> {
+        let entries = self.entries(env, program).ok()?.into_iter().filter(|(event, _)| event.contains("ToolUse")).collect();
+        Some((entries, super::MORE_RECORDED))
+    }
+
     fn problems(&self, env: &Env) -> Vec<Problem> {
         let mut out = vec![];
         let vscode = env.appdata.join("Code").join("User").join("settings.json");
@@ -95,6 +106,10 @@ impl Tool for Copilot {
         vec![env.appdata.join("Code").join("User").join("settings.json"), env.home.join(".copilot").join("settings.json")]
     }
 
+    fn notes(&self, _env: &Env) -> Vec<String> {
+        vec!["Tried with the real Copilot CLI 1.0.129 in a Windows terminal, with a stand-in for the AI. The part for VS Code is built from its documentation and was not tried.".into()]
+    }
+
     fn limits(&self) -> &'static [&'static str] {
         &[
             "If the check takes longer than Copilot waits, Copilot goes on without it.",
@@ -113,7 +128,7 @@ impl Tool for Copilot {
     }
 
     fn restart_hint(&self) -> &'static str {
-        "Start a new Copilot session (in VS Code: a new chat) so it picks up the change."
+        "Start a new Copilot session (in VS Code: a new chat) so it picks up the change. Copilot does not show AgentWarden's questions: while it only says \"Working\", look in AgentWarden."
     }
 
     fn skill_dir(&self, env: &Env) -> PathBuf {
