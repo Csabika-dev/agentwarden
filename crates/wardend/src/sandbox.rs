@@ -1273,8 +1273,22 @@ fn sensitivity(path: &str) -> Option<&'static str> {
     SENSITIVE.iter().copied().find(|s| l.contains(s))
 }
 
+/// What a notice of the file monitor is recorded as. Openings are not recorded: Linux reports each
+/// one by anybody, AgentWarden's own checkpoint and your editor included, and not by whom. (Windows
+/// and macOS report none.)
+fn change_of(kind: &notify::EventKind) -> Option<&'static str> {
+    use notify::{event::ModifyKind, EventKind};
+    match kind {
+        EventKind::Create(_) => Some("file.create"),
+        EventKind::Modify(ModifyKind::Name(_)) => Some("file.rename"),
+        EventKind::Modify(_) => Some("file.modify"),
+        EventKind::Remove(_) => Some("file.delete"),
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => None,
+    }
+}
+
 pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
-    use notify::{EventKind, RecursiveMode, Watcher};
+    use notify::{RecursiveMode, Watcher};
     let (ws, grants) = {
         let m = sb.meta.read().unwrap();
         (m.workspace.clone(), m.grants.clone())
@@ -1286,14 +1300,7 @@ pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
     let last: Mutex<HashMap<(String, &'static str), Instant>> = Mutex::new(HashMap::new());
     let handler = move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
-        let action: &'static str = match ev.kind {
-            EventKind::Create(_) => "file.create",
-            EventKind::Modify(notify::event::ModifyKind::Name(_)) => "file.rename",
-            EventKind::Modify(_) => "file.modify",
-            EventKind::Remove(_) => "file.delete",
-            EventKind::Access(_) => "file.access",
-            _ => return,
-        };
+        let Some(action) = change_of(&ev.kind) else { return };
         for p in &ev.paths {
             let ps = p.display().to_string();
             if action == "file.modify" {
@@ -1817,6 +1824,24 @@ mod tests {
         });
         tokio::spawn(async move { terminate(&app, &sb, "test", "user") }).await.unwrap().unwrap();
         assert!(ticks.load(Ordering::SeqCst) >= 5, "{ticks:?}");
+    }
+
+    #[test]
+    fn opening_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
+        use notify::EventKind;
+        // What Linux sends for every opening, by the agent, by you or by AgentWarden itself.
+        for kind in [EventKind::Access(AccessKind::Open(AccessMode::Any)), EventKind::Access(AccessKind::Close(AccessMode::Write)), EventKind::Any, EventKind::Other] {
+            assert_eq!(change_of(&kind), None, "{kind:?}");
+        }
+        for (kind, action) in [
+            (EventKind::Create(CreateKind::File), "file.create"),
+            (EventKind::Modify(ModifyKind::Data(DataChange::Any)), "file.modify"),
+            (EventKind::Modify(ModifyKind::Name(RenameMode::Any)), "file.rename"),
+            (EventKind::Remove(RemoveKind::File), "file.delete"),
+        ] {
+            assert_eq!(change_of(&kind), Some(action));
+        }
     }
 
     /// An agent that runs until it is terminated.
