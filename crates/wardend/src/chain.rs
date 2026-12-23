@@ -1580,7 +1580,16 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
             let written = as_text(b.path.trim());
             let path = b.path.clone();
             let real = blocking(move || fsafe::plain_dir(path.trim()).map(|f| canon(&f))).await?;
-            let known = chain.untrusted.read().unwrap().iter().find(|m| as_text(&m.path) == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
+            let known = {
+                let all = chain.untrusted.read().unwrap();
+                let known = all.iter().find(|m| as_text(&m.path) == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
+                // A mark counts for everything in its folder: taking it off a part of it would change nothing.
+                let above = all.iter().find(|m| inside(&written, &as_text(&m.path)) || real.as_ref().is_some_and(|f| inside(f, &m.key)));
+                if let (None, Some(m)) = (&known, above) {
+                    return Err(bad(format!("This folder is part of {}, which is marked as not trusted. Take the mark off there.", m.path)));
+                }
+                known
+            };
             (shown(Path::new(b.path.trim())), known.unwrap_or(written))
         }
         _ => return Err(bad("state must be \"untrusted\" or \"trusted\"")),

@@ -1180,6 +1180,13 @@ try {
   let t = await text();
   check(t.includes('Security memory') && t.includes('This was a false alarm') && !t.includes('It may have read hidden instructions'), 'a session memory warned shows why, with a false-alarm button, and does not say it read something');
   check(t.includes('You marked this project as not trusted') && t.includes('Trust this project again'), 'the session view offers to trust the project again');
+  // The mark counts for every folder in the project, so a session there has to find it too.
+  const marks = await js(`(() => {
+    const p = ${JSON.stringify(project)}, sep = p.includes('\\\\') ? '\\\\' : '/', of = q => (AW.chain.markedFor(q) || {}).path || null;
+    return { in: of(p + sep + 'web' + sep + 'src'), next: of(p + '-two'), above: of(p.slice(0, p.lastIndexOf(sep))), two: AW.pathKey(p + sep + 'Makefile') !== AW.pathKey(p + sep + 'makefile') };
+  })()`);
+  check(marks.in && marks.in.toLowerCase() === project.toLowerCase() && !marks.next && !marks.above, `the mark is found from a folder inside the project, and only from there (${JSON.stringify(marks)})`);
+  check(marks.two === (process.platform === 'linux'), 'only Linux tells Makefile and makefile apart');
   await shotsOf('trouble-session-memory');
   errors.length = 0;
   await js('document.querySelector("[data-fkey=gd-o-falsealarm]").click()');

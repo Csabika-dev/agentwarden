@@ -1012,6 +1012,16 @@ async fn a_project_marked_not_trusted_is_asked_about_and_the_mark_is_refused_for
     assert_eq!(call(&r, "PUT", "/api/chain/projects", PERSON, &mark(&gone, "trusted")).await.0, StatusCode::OK);
     assert_eq!(chain(&app).untrusted.read().unwrap().len(), MAX_UNTRUSTED - 2);
 
+    // A folder inside the project has no mark of its own to take off: that says so, and changes nothing.
+    let part = shop.join("web");
+    std::fs::create_dir_all(&part).unwrap();
+    for part in [part, shop.join("gone")] {
+        let (status, v) = call(&r, "PUT", "/api/chain/projects", PERSON, &mark(&part, "trusted")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("marked as not trusted. Take the mark off there."), "{v}");
+    }
+    assert!(opinion(&app, &view("s1", &shop), &upload).0.is_some(), "still not trusted");
+
     // Taking the mark off the project, written differently again.
     assert_eq!(call(&r, "PUT", "/api/chain/projects", PERSON, &mark(&shouted, "trusted")).await.0, StatusCode::OK);
     assert!(opinion(&app, &view("s1", &shop), &upload).0.is_none());

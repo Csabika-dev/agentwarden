@@ -733,7 +733,7 @@ function sessionsCard() {
   const list = G.allSessions ? p.data : p.data.filter((s, i) => i < SESSIONS_SHOWN || s === stopped);
   const marked = new Set(); // "Not trusted" is about the folder: said once, not on each of its sessions
   const folderMark = s => {
-    const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = String(s.cwd).toLowerCase();
+    const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = AW.pathKey(s.cwd);
     if (!b || marked.has(at)) return null;
     marked.add(at);
     return b;
@@ -886,13 +886,13 @@ const opOf = c => OP[c.op] || OP.modify;
 function byFile(changes) {
   const files = new Map();
   for (const c of changes.slice().sort((a, b) => a.n - b.n)) {
-    const k = String(c.path || '').toLowerCase();
+    const k = AW.pathKey(c.path);
     if (files.has(k)) files.get(k).push(c); else files.set(k, [c]);
   }
   return [...files.values()].sort((a, b) => String(b.at(-1).ts).localeCompare(String(a.at(-1).ts)));
 }
 /** How many files some changes belong to (one file can have several changes). */
-const filesOf = (o, ns) => new Set(ns.map(n => ((o.changes || []).find(c => c.n === n) || { path: '#' + n }).path).map(p => String(p).toLowerCase())).size;
+const filesOf = (o, ns) => new Set(ns.map(n => ((o.changes || []).find(c => c.n === n) || { path: '#' + n }).path).map(AW.pathKey)).size;
 async function restore(o, items, question, force) {
   if (question && !await confirmDialog(question)) return;
   o.busy = true; redraw();
@@ -938,7 +938,7 @@ function fileRow(o, f, cwd) {
   // The oldest change that is not undone leads back to how the file was, also when the
   // AI tool changed it again after an earlier Undo.
   const target = f.find(c => !c.restored) || last;
-  const inside = cwd && path.toLowerCase().startsWith(cwd.toLowerCase() + '\\') ? path.slice(cwd.length + 1) : path;
+  const at = String(cwd || '').replace(/[\\/]+$/, ''), inside = at && AW.inFolder(path, at) && path.length > at.length ? path.slice(at.length + 1) : path;
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
@@ -959,7 +959,7 @@ function skippedNote(o) {
     h('strong', {}, `${plural(left, 'file was', 'files were')} left as ${left === 1 ? 'it is' : 'they are'}:`),
     h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: left > 5 ? '0' : null },
       // One line per file: the first reason given for it.
-      o.skipped.filter((x, i, all) => all.findIndex(y => String(find(y.n).path).toLowerCase() === String(find(x.n).path).toLowerCase()) === i)
+      o.skipped.filter((x, i, all) => all.findIndex(y => AW.pathKey(find(y.n).path) === AW.pathKey(find(x.n).path)) === i)
         .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, pathText(find(x.n).path)), ` ${clean(x.why)}`))),
     h('div', { class: 'row' },
       again.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-force', disabled: o.busy, onclick: () => restore(o, again, {
