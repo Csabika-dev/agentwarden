@@ -754,7 +754,8 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
     let mut refused = None;
     if matches!(plan, Plan::AskInTool | Plan::AskHere) && !g.is_test() {
         let left = c.deadline.saturating_duration_since(Instant::now());
-        match crate::review::second_opinion(&app, &c.view, &c.seen, Rule::Ask, &c.mine, &c.advice, left).await {
+        let told = question(&c, &cfg, "").0.not_asked_for();
+        match crate::review::second_opinion(&app, &c.view, &c.seen, Rule::Ask, &c.mine, &c.advice, left, told).await {
             Opinion::Refuse(sentence) => {
                 refused = Some(sentence);
                 plan = Plan::Block("review");

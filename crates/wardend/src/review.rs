@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::{Action, Assessment, Category, Rule};
-use warden_core::review::{self, addresses_reviewer, describe, time_for_review, Ask, Mode, Opinion, Question, Verdict};
+use warden_core::review::{self, addresses_reviewer, describe, phrases, time_for_review, Ask, Concern, Level, Mode, Opinion, Question, Verdict};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -283,13 +283,29 @@ fn nonce() -> String {
 /// for the question (the fixed rules' assessment and the advisers' opinions), which the
 /// model is told. `hook_left` is how long the AI tool's hook can still wait for its answer;
 /// the review takes at most 8 seconds of it and always leaves 10, so with less than 12
-/// seconds left there is none. A model that is not in memory is never waited for.
+/// seconds left there is none. A model that is not in memory is never waited for. `told`: the
+/// question says already that the person did not ask for this; the sentence does not repeat it.
 ///
 /// The answer is [`Opinion::None`] (ask as usual), [`Opinion::Note`] (one sentence to show
 /// on the question) or [`Opinion::Refuse`] (do not ask: refuse, show the sentence to the
 /// person and give the AI tool [`REFUSED_FOR_MODEL`]). No answer allows anything.
-pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
-    opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left).await
+#[allow(clippy::too_many_arguments)]
+pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration, told: bool) -> Opinion {
+    opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left, told).await
+}
+
+/// The opinion for a question that says already that the person did not ask for this. Only those
+/// words go: what is refused stays refused, and that the model would not run it is still said.
+fn without_repeating(opinion: Opinion, v: &Verdict, mode: Mode, clipped: bool) -> Opinion {
+    let Opinion::Note(says) = opinion else { return opinion };
+    let rest: Vec<Concern> = v.concerns.iter().copied().filter(|c| *c != Concern::OffTask).collect();
+    if !rest.is_empty() {
+        review::opinion(&Verdict { concerns: rest, ..v.clone() }, mode, clipped)
+    } else if v.level == Level::Refuse {
+        Opinion::Note(says.replace(&format!(" It thinks this {}.", phrases(&v.concerns)), ""))
+    } else {
+        Opinion::None
+    }
 }
 
 /// The question about one action, and how many keys and passwords were taken out of it.
@@ -319,7 +335,7 @@ fn question(st: &Shared, s: &SessionView, a: &Action, fixed: &Assessment, advice
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
+async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration, told: bool) -> Opinion {
     let st = shared(app);
     let mode = st.mode();
     if mode == Mode::Off || s.origin != Origin::Guard || rule != Rule::Ask {
@@ -366,7 +382,7 @@ async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &A
     let opinion = review::opinion(&verdict, mode, q.clipped);
     st.answered(&opinion);
     record_opinion(app, s, &ai_cfg.model, &verdict, &opinion, mode, &q, secrets, started);
-    opinion
+    if told { without_repeating(opinion, &verdict, mode, q.clipped) } else { opinion }
 }
 
 #[allow(clippy::too_many_arguments)]
