@@ -336,15 +336,36 @@ function alarmOf(d) {
 // The words of the menu of the icon next to the clock (crates/warden-tray).
 const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
 
+/** Gaps in the protection the light reports (the state's `problem`): what is wrong, and what the person
+ *  can do about it. Without `text` the service's reason says it.
+ *    activity  Activity knows when it was: a button leads there
+ *    folder    the person has to look after AgentWarden's data folder: its path is shown
+ *    restart   only a restart mends it: how to do that is shown */
+const GAPS = {
+  missed: { title: 'Some actions were not checked', text: 'AgentWarden was not running, or did not answer in time. Activity says when: look in your AI tool at what it did then.', activity: true },
+  put_back: { title: 'Some actions may not have been checked', text: 'A file AgentWarden needs for its checks was missing and is back now. Activity says when: look in your AI tool at what it did before that.', activity: true },
+  copies: { title: 'Some changes cannot be undone', text: 'AgentWarden could not save copies of those files first. Check that the disk is not full and that its data folder can be written.', folder: true },
+  record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
+  hook_file: { title: 'Protection is not complete', restart: true },
+  failed: { title: 'Protection is not complete', restart: true },
+  settings: { title: 'The standard rules are in use' },
+  sessions: { title: 'Some earlier sessions are missing' },
+};
+const gapOf = d => (Object.hasOwn(GAPS, d.problem) ? GAPS[d.problem] : null);
+
 /** The big light: which one, its picture (not only a colour), a headline and what it means. */
 function light() {
   const d = G.state.data, off = { tone: 'off', icon: 'power' };
   if (S.unauth) return { ...off, title: 'Not connected', text: 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.' };
   if (S.online === false) {
-    // What the hook does by itself while the service is gone: refuse during lockdown, else as chosen.
-    const strict = G.config.data && G.config.data.config.when_off === 'block_risky';
+    // What the hook program does by itself while the service is gone: refuse during lockdown, and what
+    // would need a question when that was chosen. The second only for Claude Code: its format is the
+    // one built into that program (crates/wardend/src/bin/warden-guard.rs).
+    const ids = protectedIds(), strict = G.config.data && G.config.data.config.when_off === 'block_risky' && ids.includes('claude-code');
     return { ...off, title: 'AgentWarden is not running', text: `${lockedDown() ? 'Lockdown was on, so your protected AI tools are still refused.'
-      : strict ? 'Until it is back, everything that would need a question is blocked, as you chose.' : 'So nothing your AI tools do is checked or saved.'} Start it: Start menu > AgentWarden.` };
+      : !strict ? 'So nothing your AI tools do is checked or saved.'
+      : ids.length === 1 ? 'Until it is back, everything that would need a question is blocked, as you chose.'
+      : 'Until it is back, Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'} Start it: Start menu > AgentWarden.` };
   }
   if (lockedDown()) {
     const since = AW.lockdown.since && AW.lockdown.since();
@@ -354,12 +375,12 @@ function light() {
   if (!d) return G.state.error
     ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
     : { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  const why = clean(d.light_reason), alarm = alarmOf(d);
+  const why = clean(d.light_reason), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
     const who = d.paused.tool ? toolName(d.paused.tool) : '';
     return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
       text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
-      more: d.light === 'red' ? (alarm ? alarmText(alarm) : why) : '' };
+      more: d.light === 'red' ? (alarm ? alarmText(alarm) : why) : gap ? `${gap.title}. ${gap.text || why}` : '' };
   }
   if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: alarm ? alarmText(alarm) : why || 'Something was blocked, or a warning was found. See below.' };
   if (d.light === 'yellow') {
@@ -367,9 +388,8 @@ function light() {
     if (asking()) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
     if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
-    const [title, restart] = { missed: ['Some actions were not checked'], put_back: ['Some actions may not have been checked'], copies: ['Some changes cannot be undone'],
-      record: ['The activity record is not complete'], hook_file: ['Protection is not complete', true], failed: ['Protection is not complete', true] }[d.problem] || [];
-    if (title) return say(title, why, restart && d.problem_stays !== false ? RESTART : '');
+    const folder = gap && gap.folder && clean((S.status || {}).data_dir);
+    if (gap) return say(gap.title, gap.text || why, folder ? `Its data folder: ${folder}` : gap.restart && d.problem_stays !== false ? RESTART : '');
     if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
     return say('Something needs a look', why || 'Look at the items below.');
   }
@@ -514,6 +534,7 @@ function lightButtons(l, lead) {
   // that went unchecked, say). Looking at it is what the button records. A problem only a restart
   // mends (problem_stays) gets no button: clicking it would change nothing.
   const problem = d.light === 'yellow' && !asking() && !d.paused && !d.problem_stays && !(!d.problem && !alarm && (G.tools.data || []).some(t => t.status === 'needs_attention'));
+  if (problem && (gapOf(d) || {}).activity) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
   if (d.light === 'red') out.push(btn('seen', first(), 'check', 'Mark as seen', markSeen));
   else if (problem) out.push(btn('seen', first(), 'check', 'Got it', markSeen));
   if (d.paused) out.push(btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume));
@@ -634,9 +655,13 @@ const STATUS = { protected: 'Protected', off: 'Not protected', needs_attention: 
 let toolsEl = null; // the integrations part's section: asked for once per mount, it repaints itself
 function toolsSection() {
   if (AW.integrations && AW.integrations.section) return toolsEl || (toolsEl = AW.integrations.section());
+  // A plain list until that part has loaded. Its key keeps the two apart: AW.patch would take the
+  // section for a newer version of this list, copy it into this one, and leave out the element itself,
+  // the only one that is repainted.
+  const plain = (...body) => h('section', { class: 'card', key: 'plain' }, h('div', { class: 'card-head' }, h('h2', {}, icon('shield'), 'AI tools on this PC')), ...body);
   const list = G.tools.data || [];
-  if (!list.length) return G.tools.error ? block('AI tools on this PC', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
-  return block('AI tools on this PC', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
+  if (!list.length) return G.tools.error ? plain(h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
+  return plain(h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
     h('div', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
 }
@@ -769,6 +794,10 @@ function decided(a, said) {
     case 'review': return unless(/second opinion/i, 'Blocked on the second opinion of your local AI.');
     case 'paused': return unless(/paused/i, 'Protection was paused, so it was not stopped.');
     case 'off': return unless(/not running/i, 'AgentWarden was not running. Blocked, as you chose for that case.');
+    // The step itself may be fine: what stood in the way was AgentWarden, so what to do is said too.
+    case 'late': return [unless(/did not answer in time/i, 'AgentWarden did not answer in time and could not check it, so it was not allowed.'), 'If you want this step, let the AI tool try it again.'].filter(Boolean).join(' ');
+    case 'copy_failed': return unless(/could not save/i, 'You said yes, but AgentWarden could not save the files first, so it was not allowed. If the AI tool tries again, the question says what cannot be undone.');
+    case 'format': return unless(/could not check that step/i, 'AgentWarden could not check this step in the form the AI tool sent it, so it was not allowed.');
     case 'copy_slow': return unless(/cop(y|ies)/i, 'Not allowed: saving copies of the files first took longer than the AI tool could wait.');
     // Records of older versions.
     case 'user': return unless(/you (said|allowed)/i, 'You decided.');

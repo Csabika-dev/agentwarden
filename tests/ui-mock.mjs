@@ -13,6 +13,7 @@
 //   &nosave=1       settings cannot be saved
 //   &newer=1        four quiet sessions that are newer than those of the state
 //   &old=1          leaves out the fields that older services do not send
+//   &late=<file>    this script of the dashboard comes 1.5 seconds late, after the answers of the service
 // GET /mock/changed?n=<files>[&noted=1] gives the newest session that many changed files; with noted=1 the
 // state says so too (changes_noted), as the service does when a command has finished.
 // GET /mock/link?s=up|down|out  a service that is there, gone, or was restarted (the page is no longer signed in).
@@ -87,6 +88,8 @@ function sentence(who, kind, target, rule, by, what) {
     if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered AgentWarden's question in time, so it was blocked.`;
     if (by === 'self_protect') return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. This is always blocked.`;
     if (by === 'lockdown') return `Lockdown was on, so AgentWarden refused it: ${who} wanted to ${doing}.`;
+    if (by === 'late') return `${who} wanted to ${doing}. ${because}. AgentWarden did not answer in time and could not check it, so it was not allowed.`;
+    if (by === 'copy_failed') return `${who} wanted to ${doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If ${who} tries again, the question says what cannot be undone.`;
     return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}, and your rules block that.`;
   }
   if (rule === 'ask') return `${who} wanted to ${doing}. ${because}, so AgentWarden had ${who} ask you first.`;
@@ -202,7 +205,8 @@ function scenario(name) {
     // Several alarms at once, the newest against AgentWarden itself.
     case 'stopped': {
       const s = everyday(session('s1t2o3p4ed', 'claude-code', 'webshop', 'Make my PC faster', 30, 1));
-      s.actions.push(act(3, 'delete', 'C:\\Users\\sam\\Documents\\taxes', 'block', 'no_answer', 'delete 48 files outside this project'), act(1, 'shell', 'taskkill /im wardend.exe /f', 'block', 'self_protect', 'stop or remove AgentWarden'));
+      s.actions.push(act(3, 'delete', 'C:\\Users\\sam\\Documents\\taxes', 'block', 'no_answer', 'delete 48 files outside this project'),
+        act(2, 'delete', 'C:\\Users\\sam\\Pictures\\2019', 'block', 'late', 'delete 310 files outside this project'), act(1, 'shell', 'taskkill /im wardend.exe /f', 'block', 'self_protect', 'stop or remove AgentWarden'));
       s.blocked = 3; s.asked = 1; s.checked = 72; sessions = [s];
       st.light = 'red'; st.light_reason = 'AgentWarden stopped something, or found hidden instructions.';
       st.alarm = { kind: 'blocked', tool_name: 'Claude Code', text: 'stop or remove AgentWarden', session: s.key, more: 2 };
@@ -244,13 +248,24 @@ function scenario(name) {
       Object.assign(st.today, { checked: 50, asked: 1, blocked: 1 });
       break;
     }
-    case 'missed': case 'gap': case 'copies': {
-      sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))];
-      st.light = 'yellow'; st.problem = { missed: 'missed', gap: 'hook_file', copies: 'copies' }[name]; st.problem_stays = name === 'gap';
-      st.light_reason = { missed: 'AgentWarden was not running and did not check 3 actions of AI tools. They went ahead, as your settings say for that case.',
-        gap: 'AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked.',
-        copies: "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written." }[name];
-      Object.assign(st.today, { checked: 48 });
+    // Gaps in the protection, with the service's own words for them (problem_text in guard/store.rs).
+    case 'missed': case 'gap': case 'copies': case 'record': case 'put_back': {
+      const s = everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25));
+      sessions = [s]; Object.assign(st.today, { checked: 48 });
+      [st.problem, st.light_reason] = {
+        missed: ['missed', 'Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.'],
+        gap: ['hook_file', 'AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.'],
+        copies: ['copies', "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written."],
+        record: ['record', "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written."],
+        put_back: ['put_back', 'A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.'],
+      }[name];
+      st.light = 'yellow'; st.problem_stays = ['hook_file', 'record'].includes(st.problem);
+      if (name === 'copies') {
+        // Longer ago than the 15 minutes a block keeps the light red.
+        s.actions.push(act(26, 'delete', `${s.cwd}\\old-photos`, 'block', 'copy_failed', 'delete 12 files (31 MB) in this project')); s.asked = s.blocked = 1;
+        s.files.push(file(28, `${s.cwd}\\data\\orders.csv`, 'modify', 48211, { can_restore: false, why_not: 'The disk was full, so AgentWarden could not keep a copy.' })); s.changes = s.files.length;
+        Object.assign(st.today, { asked: 1, blocked: 1 });
+      }
       break;
     }
     case 'paused':
@@ -491,11 +506,13 @@ http.createServer((req, res) => {
     if (ui) {
       const f = path.join(STATIC, 'ui-' + ui[1]);
       if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-      return res.end(opts.get('parts') === '1' && STANDINS[ui[1]] ? STANDINS[ui[1]] : fs.readFileSync(f));
+      return setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(opts.get('parts') === '1' && STANDINS[ui[1]] ? STANDINS[ui[1]] : fs.readFileSync(f));
+      }, opts.get('late') === ui[1] ? 1500 : 0);
     }
     if (p === '/api/events/stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
-    if (p === '/api/status') return json(res, 200, { version: 'mock', analyzer: { online: true, ai_available: false }, capabilities: [], logical_cpus: 8 });
+    if (p === '/api/status') return json(res, 200, { version: 'mock', os: 'windows', data_dir: 'C:\\Users\\sam\\AppData\\Local\\AgentWarden', analyzer: { online: true, ai_available: false }, capabilities: [], logical_cpus: 8 });
     if (p === '/api/sandboxes') return json(res, 200, opts.get('sandboxes') === '1' ? [SANDBOX] : []);
     if (p === '/api/approvals') return json(res, 200, M.approvals);
     if (p.startsWith('/api/approvals/')) {
