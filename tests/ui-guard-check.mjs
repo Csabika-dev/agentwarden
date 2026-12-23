@@ -373,6 +373,18 @@ await until('document.querySelector("#dlg").open && document.querySelector("#dlg
 check((await js('document.querySelector("#dlg").innerText')).includes('takes exactly these lines out again') && !(await js('[...document.querySelectorAll("#dlg details")].some(d => d.open)')), 'the Protect dialog starts with plain sentences, the lines are one click away');
 await key('Escape');
 
+// After Protect: what is left to do in each tool, the one that waits first, until it is closed.
+await click('Protect 3 AI tools');
+await until('document.querySelector("#dlg .btn-primary:not(:disabled)")?.textContent === "Protect 3 tools"', 'the button that protects');
+await click('Protect 3 tools');
+await until('/^One more step in Codex/.test(document.querySelector("#dlg").innerText)', 'what is left to do after Protect');
+t = await js('document.querySelector("#dlg").innerText');
+check(t.indexOf('/hooks and approve') > 0 && t.indexOf('/hooks and approve') < t.indexOf('Claude Code normally picks the change up') && t.includes('Start a new chat to be sure'), 'after Protect each tool says its own next step, the one that waits first');
+await sleep(5000);
+check(await js('document.querySelector("#dlg").open') && await js('document.activeElement.textContent') === 'Done', 'it stays until it is closed, with the keyboard on Done');
+await click('Done');
+check(!(await js('document.querySelector("#dlg").open')), 'and Done closes it');
+
 // Trouble: one card, one row each, one green button in it, nothing about AgentWarden's own port.
 await open('trouble');
 t = await text();
