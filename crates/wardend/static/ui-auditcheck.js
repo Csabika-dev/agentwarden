@@ -145,7 +145,10 @@ function notice() {
       v.key ? { id: 'known', label: 'I know about this', onclick: () => iKnow(v) } : null].filter(Boolean) };
 }
 
-AW.auditcheck = { card: cardEl, notice, reload: load };
+/** What the comparison with the fingerprints outside says when the record is not what AgentWarden wrote, else ''. */
+const changed = () => (data && data.verdict && data.verdict.state === 'mismatch' ? String(data.verdict.sentence || '') : '');
+
+AW.auditcheck = { notice, changed, reload: load };
 
 // Settings: the last card of "This installation".
 const sys = AW.VIEWS.system;
