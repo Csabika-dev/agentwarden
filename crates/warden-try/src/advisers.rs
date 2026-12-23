@@ -279,8 +279,13 @@ fn judge(ask: &Ask, disk: &Disk, a: &Action, f: &Finding, writes: bool) -> Optio
             _ => return None,
         }
     }
+    let not_wanted = !new.is_empty() && ask.session.plan.as_ref().is_some_and(|p| p.rules_out(Category::Install));
     new.retain(|n| !known(n.registry, &n.name));
-    Some(if new.is_empty() { Judged::Usual } else { Judged::Unknown(new) })
+    Some(match new.is_empty() {
+        false => Judged::Unknown(new),
+        true if not_wanted => Judged::Other,
+        true => Judged::Usual,
+    })
 }
 
 /// Without one exception of the service (a few single files that are saved first): no story does
