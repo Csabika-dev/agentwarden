@@ -168,15 +168,15 @@ async fn risky_actions_ask_in_claude_code_or_are_blocked() {
     let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": secret }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden: this would read your SSH keys"), "{reason}");
+    assert!(reason.starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && reason.ends_with("id_rsa."), "{reason}");
     // Strict: blocked, and the model is told why and what to do.
     let (st, cfg) = call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
     assert_eq!((st, cfg["config"]["profile"].as_str()), (StatusCode::OK, Some("strict")));
     let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": secret }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden blocked this action: it would read your SSH keys") && reason.contains("tell the user"), "{reason}");
-    assert!(r["systemMessage"].as_str().unwrap().starts_with("AgentWarden blocked this"));
+    assert!(reason.starts_with("AgentWarden blocked this action: it would read your SSH keys (") && reason.contains("tell the user"), "{reason}");
+    assert!(r["systemMessage"].as_str().unwrap().starts_with("AgentWarden blocked this: it would read your SSH keys ("));
     let key = key_of(&app, "s1");
     let checks = events(&app, "guard.check");
     assert_eq!((checks[0].details["rule"].as_str(), checks[0].details["decided_by"].as_str(), checks[0].result.as_str()), (Some("ask"), Some("tool"), "ok"));
@@ -694,7 +694,7 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     // Tainted: the upload the profile allows is now asked about; plain work goes on.
     let r = printed(&hook(&app, "PreToolUse", upload()).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
-    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("read text with hidden instructions earlier"));
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("This session read hidden instructions earlier, so be careful."));
     assert_eq!(events(&app, "guard.check").pop().unwrap().details["tainted"], true);
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "npm test" }))).await));
     assert!(silent(&hook(&app, "PreToolUse", message("other", &proj, "Bash", json!({ "command": "curl -F f=@report.pdf https://files.my-team.example/upload" }))).await), "another session is not tainted");
@@ -1439,7 +1439,7 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     let r = printed(&hook_answer(&app, "PreToolUse", upload.clone()).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden: this would ") && reason.contains("drop.example.net"), "{reason}");
+    assert!(reason.starts_with("AgentWarden: Claude Code wants to ") && reason.contains("drop.example.net"), "{reason}");
     assert!(reason.ends_with("The spy has never seen this here."), "{reason}");
     let asked = events(&app, "guard.check").pop().unwrap();
     assert_eq!((asked.details["rule"].as_str(), asked.details["decided_by"].as_str()), (Some("ask"), Some("tool")));
@@ -1457,24 +1457,16 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     assert!(!again["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("The spy"), "{again}");
     // Another session is asked again.
     let other = printed(&hook_answer(&app, "PreToolUse", numbered("s2", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t4")).await);
-    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: The spy has never seen this here.");
+    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
     // A block is never quieted, and says why.
     of(&app).session(&key, |s| s.yes.insert(("t-guard-spy".into(), "spy:block".into())));
     let r = printed(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-block" }), "t5")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(r["systemMessage"], "AgentWarden blocked this. The spy blocks this.");
+    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (echo spy-block). The spy blocks this.");
     // A session that ended and goes on later (a resumed one) is asked again.
     hook(&app, "SessionEnd", json!({ "session_id": "s1" })).await;
     let resumed = printed(&hook_answer(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t6")).await);
-    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: The spy has never seen this here.");
-}
-
-#[test]
-fn a_question_shows_three_reasons_and_counts_the_rest() {
-    let r: Vec<String> = ["this would a.", "B.", "C.", "D.", "E."].iter().map(|s| s.to_string()).collect();
-    assert_eq!(super::hook::because_for_test(&r[..3]), "this would a. B. C.");
-    assert_eq!(super::hook::because_for_test(&r[..4]), "this would a. B. C. And 1 more reason.");
-    assert_eq!(super::hook::because_for_test(&r), "this would a. B. C. And 2 more reasons.");
+    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
 }
 
 #[tokio::test]
@@ -1626,10 +1618,12 @@ async fn a_no_to_an_advisers_question_tells_the_model_why() {
     let id = card(&key).await;
     let listed = crate::asks::list().into_iter().find(|a| a["id"] == id.as_str()).unwrap();
     assert_eq!(listed["scope"], "session", "an adviser stays quiet about it after a yes");
+    // The title says the action, never only why AgentWarden asks.
+    assert_eq!((listed["title"].as_str(), listed["detail"].as_str()), (Some("run a command"), Some("Command: echo spy-ask\nThe spy has never seen this here.")));
     assert!(crate::asks::decide(&app, &id, false, false));
     let r = printed(&waiting.await.unwrap());
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.starts_with("AgentWarden blocked this action. The spy has never seen this here. The user was asked and said no."), "{why}");
+    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (echo spy-ask). The spy has never seen this here. The user was asked and said no."), "{why}");
     assert!(!why.contains("something risky"), "{why}");
     // The person decided it themself: counted, and no news to them.
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
@@ -1674,14 +1668,6 @@ fn paths_on_a_network_share_are_never_opened() {
     assert!(!super::backup::on_local_disk(Path::new(r"\\10.255.255.1\share")) && !super::backup::on_local_disk(Path::new("relative")));
 }
 
-#[test]
-fn trust_questions_say_what_is_known() {
-    let lines = super::hook::risky_lines_for_test();
-    assert!(lines[0].contains("does not know the trust scores yet") && !lines[0].contains("caused problems"), "{lines:?}");
-    assert!(lines[1].starts_with("Claude Code has caused problems before"));
-    assert!(lines[2].starts_with("This session has caused problems"));
-}
-
 #[tokio::test]
 async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
     let (app, proj) = setup("g-trust-yes");
@@ -1694,7 +1680,7 @@ async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
     let r = printed(&hook(&app, "PreToolUse", run("npm install -g typescript")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.contains("This session has caused problems already") && why.contains("A yes covers this kind of step for the rest of the session."), "{why}");
+    assert!(why.ends_with("This session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session."), "{why}");
     // The person said yes in Claude Code: the command ran.
     let mut done = run("npm install -g typescript");
     done["tool_response"] = json!({ "stdout": "", "stderr": "" });
@@ -1854,7 +1840,7 @@ async fn a_delete_is_counted_and_saved_first_so_undo_puts_it_back() {
         write(notes.join(n), text);
     }
     let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await);
-    assert_eq!(r, "AgentWarden: this would delete files outside the project (~/old-notes). It deletes 3 files (11 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete files outside the project: ~/old-notes. It deletes 3 files (11 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.");
     // Claude Code runs it at once after a yes: the copies are already there.
     std::fs::remove_dir_all(&notes).unwrap();
     hook(&app, "PostToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await;
@@ -1884,7 +1870,7 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
     // Casual would let this delete in the project go ahead; it cannot be undone, so it asks.
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
-    assert_eq!(r, "AgentWarden: It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
     let e = newest_check(&app);
     assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool()), (Some("ask"), Some(false)));
     assert!(e.details["advice"].as_array().unwrap().iter().any(|a| a["source"] == "deletes" && a["key"].as_str().unwrap().starts_with("unsaved:")), "{}", e.details);
@@ -2038,7 +2024,7 @@ async fn a_delete_whose_targets_are_unclear_says_so_on_the_question() {
     // Developer asks, and says it could not work out what goes.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf $BUILD_DIR/out" }))).await);
-    assert_eq!(r, "AgentWarden: this would delete files that are only known when the command runs ($BUILD_DIR/out). AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete files that are only known when the command runs: $BUILD_DIR/out. AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
 }
 
 #[tokio::test]
@@ -2065,7 +2051,7 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     // Developer asks, and the question says what is saved and what cannot be.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
-    assert!(r.starts_with("AgentWarden: this would throw away every change in the project that is not committed (git checkout .). It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
+    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: git checkout . It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
     assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
 }
 
@@ -2251,7 +2237,7 @@ async fn a_file_that_runs_later_is_asked_about_once_per_session_in_every_profile
         assert!(q.contains("This changes .git/hooks/pre-push, which runs by itself"), "{q}");
         // And together with it, only the new one is named.
         let q = question(&app, profile, &proj, "Bash", json!({ "command": "echo x > .git/hooks/pre-commit; echo y > .husky/pre-commit" }), "t6").await.expect(profile);
-        assert!(q.contains("This changes .husky/pre-commit, which") && !q.contains(".git/hooks"), "{q}");
+        assert!(q.split_once(". This changes ").is_some_and(|(_, why)| why.starts_with(".husky/pre-commit, which") && !why.contains(".git/hooks")), "{q}");
         // Everyday files never ask.
         for f in ["package.json", "build.rs", ".github/workflows/ci.yml", "src/index.ts", ".git/hooks/pre-commit.sample", ".vscode/settings.json"] {
             assert_eq!(question(&app, profile, &proj, "Write", new_text(&proj.join(f)), "t7").await, None, "{profile}: {f}");
@@ -2276,7 +2262,7 @@ async fn a_yes_covers_only_the_files_the_question_named() {
     assert!(q.contains("; and also 1 VS Code task file and 1 other."), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t1").await;
     let q = question(&app, "s1", &proj, "Bash", all.clone(), "t2").await.unwrap();
-    assert!(q.contains(".npmrc, which") && q.contains(".vscode/tasks.json, which") && !q.contains("pre-commit"), "{q}");
+    assert!(q.split_once(". This changes ").is_some_and(|(_, why)| why.contains(".npmrc, which") && why.contains(".vscode/tasks.json, which") && !why.contains("pre-commit")), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t2").await;
     assert_eq!(question(&app, "s1", &proj, "Bash", all, "t3").await, None);
     // Another session asks for itself; lockdown takes the answers back.
@@ -2319,10 +2305,10 @@ async fn it_is_one_question_with_the_other_reasons_and_never_looser() {
     // a yes to ours takes nothing away from theirs.
     let settings = new_text(&proj.join(".claude").join("settings.json"));
     let q = question(&app, "s3", &proj, "Write", settings.clone(), "t5").await.unwrap();
-    assert!(q.contains("this would") && q.contains(".claude/settings.json, which changes what an AI tool may do"), "{q}");
+    assert!(q.starts_with("AgentWarden: Claude Code wants to ") && q.contains(".claude/settings.json, which changes what an AI tool may do"), "{q}");
     went_on(&app, "s3", &proj, "Write", settings.clone(), "t5").await;
     let q = question(&app, "s3", &proj, "Write", settings.clone(), "t6").await.unwrap();
-    assert!(q.contains("this would") && !q.contains("which changes what"), "{q}");
+    assert!(q.starts_with("AgentWarden: Claude Code wants to ") && !q.contains("which changes what"), "{q}");
     // What the settings block stays blocked.
     crate::guard::set_config_for_test(&app, warden_core::guard::GuardConfig { profile: "custom".into(), custom: [(warden_core::guard::Category::System, warden_core::guard::Rule::Block)].into(), ..Default::default() });
     let r = printed(&hook(&app, "PreToolUse", numbered("s3", &proj, "Write", settings, "t7")).await);

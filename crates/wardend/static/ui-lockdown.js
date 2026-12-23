@@ -15,7 +15,7 @@
 // The notice above every page (lockdown is on, it was lost at the last start, or its file could
 // not be deleted) is placed by this script itself, because nearly every button in the dashboard is
 // refused while lockdown is on. Where the page has the light, which explains lockdown and ends
-// it, the notice is only its first words.
+// it, "lockdown is on" is not said a second time.
 //
 // Everything is built from the last state this script loaded; it reloads the state every few
 // seconds and on every lockdown event, and then asks the mounted page to update.
@@ -27,7 +27,7 @@ if (!AW) return;
 const { h, api, act, icon, toast, patch, confirmDialog } = AW;
 
 document.head.append(h('style', {}, `
-main:has([data-slot="gd-light"]) .lk-long { display: none; }
+main:has([data-slot="gd-light"]) .lk-on { display: none; }
 .lk-more { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; line-height: 19px; }
 .lk-more p { margin: 0 0 6px; } .lk-more ul { margin: 0 0 6px; padding-left: 18px; }
 `));
@@ -146,7 +146,7 @@ function more() {
 }
 
 // One notice: icon, text, buttons. On a narrow screen the buttons go below the text.
-const bar = (ic, text, buttons) => h('div', { class: 'banner offline', style: 'flex-wrap:wrap' }, icon(ic),
+const bar = (ic, text, buttons, cls = '') => h('div', { class: 'banner offline' + cls, style: 'flex-wrap:wrap' }, icon(ic),
   h('div', { style: 'flex:1 1 260px;min-width:0' }, text), buttons ? h('div', { class: 'row' }, buttons) : null);
 const said = (...kids) => h('strong', { id: 'lk-said', role: 'alert', tabindex: '-1' }, ...kids);
 
@@ -155,11 +155,11 @@ function banner() {
   if (st.on) {
     const refused = (st.refused && st.refused.actions) || 0;
     return bar('lock', [
-      said('Lockdown is on', st.since ? h('span', { class: 'lk-long' }, ` since ${clock(st.since)}`) : null, '.'),
-      h('span', { class: 'lk-long' }, ` ${meaning()}`, refused ? ` ${many(refused, 'action of an AI tool was', 'actions of AI tools were')} refused so far.` : null,
-        st.found ? ' AgentWarden found a lockdown file when it started; its own records do not show that you started this lockdown.' : null),
-      problems().length ? h('div', { class: 'tone-danger lk-long' }, problems().map(s => (s.sandbox ? nameOf(s.sandbox) + ': ' : '') + s.note).join(' ')) : null],
-      h('button', { type: 'button', class: 'btn btn-sm lk-long', onclick: end }, icon('unlock'), 'End lockdown'));
+      said('Lockdown is on', st.since ? ` since ${clock(st.since)}` : null, '.'),
+      ` ${meaning()}`, refused ? ` ${many(refused, 'action of an AI tool was', 'actions of AI tools were')} refused so far.` : null,
+      st.found ? ' AgentWarden found a lockdown file when it started; its own records do not show that you started this lockdown.' : null,
+      problems().length ? h('div', { class: 'tone-danger' }, problems().map(s => (s.sandbox ? nameOf(s.sandbox) + ': ' : '') + s.note).join(' ')) : null],
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: end }, icon('unlock'), 'End lockdown'), ' lk-on');
   }
   if (st.file_left) {
     return bar('alert', [said('Lockdown is off, but its file could not be deleted.'),
@@ -183,7 +183,7 @@ function control() {
   return h('div', { class: 'gd-row' },
     h('div', { class: 'gd-row-top' },
       h('div', {}, h('h2', {}, 'In an emergency'),
-        h('div', { class: 'gd-sub' }, none ? `Pauses every sandbox and cuts its network. ${guardLine()}` : ['Pauses every sandbox, and refuses new commands and file changes of your protected AI tools. ', AW.guard.more('lockdown', 'What it cannot stop')])),
+        h('div', { class: 'gd-sub' }, none ? `Pauses every sandbox and cuts its network. ${guardLine()}` : ['Pauses every sandbox, and your protected AI tools can only read. ', AW.guard.more('lockdown', 'What it cannot stop')])),
       h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'lk-start', disabled: !st, onclick: start }, icon('lock'), 'Lockdown: stop new actions')),
     none ? null : AW.guard.moreBody('lockdown',
       h('p', {}, LIMITS),

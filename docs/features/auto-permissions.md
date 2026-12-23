@@ -71,8 +71,8 @@ What your next message does to the plan:
 - **In the incident report**: "Permission plan" (the latest task's plan) and "Outside the plan" (how many
   actions went outside a plan, by kind). The plans also appear on the report's timeline.
 - **In the questions**: a question about a step outside the plan says so, for example "Deleting files is
-  not part of what you asked for in this task (working on existing code). A yes allows it for the rest of
-  this task."
+  not part of what you asked for in this task (working on existing code). If you say yes, it is allowed for
+  the rest of this task."
 
 ## How the plan is made
 

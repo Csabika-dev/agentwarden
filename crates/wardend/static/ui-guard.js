@@ -17,7 +17,6 @@
 //     buttons  what the person can do, the likely choice first: it is the green one when the row
 //              is the first of the list. { href, download } instead of onclick makes a link, and
 //              `disabled` is passed on.
-// A part without notice() is asked for the card it drew before, which then stands in its row.
 (() => {
 'use strict';
 const AW = window.AW;
@@ -34,7 +33,7 @@ const listed = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} a
 // Type sizes: 20 for the page and the light, 15 for headings, 14 for text, 13 for what stands
 // under it, 12 for badges.
 document.head.append(h('style', {}, `
-.gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; }
+.gd { max-width: 920px; display: flex; flex-direction: column; gap: 16px; container: gd / inline-size; }
 .gd > * { min-width: 0; }
 .gd [data-slot]:empty { display: none; }
 .gd h1 { font-size: 20px; line-height: 28px; }
@@ -60,17 +59,15 @@ document.head.append(h('style', {}, `
 .gd-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .gd-top .gd-actions { max-width: 340px; }
 .gd .gd-big { height: 44px; padding: 0 20px; font-size: 15px; font-weight: 600; }
-.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.gd-today { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .gd-today b { color: var(--text); font-variant-numeric: tabular-nums; }
 .gd-latest { flex: 1 1 340px; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .gd-latest > span { min-width: 0; }
 .gd-latest.gd-wide { flex-basis: 100%; } /* a long sentence gets its own line instead of a narrow column */
 .gd-latest .btn-sm { height: 22px; padding: 0 8px; }
 .gd-list { list-style: none; margin: 0; padding: 0; }
-/* Rows use the whole card; the dashboard's 92ch are for lists of sentences. */
-.gd-list > li, .gd-acts > li, .gd-versions > li { max-width: none; }
-.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
-.gd-list > li:first-child { border-top: 0; padding-top: 2px; } .gd-list > li:last-child { padding-bottom: 0; }
+.gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.gd-list > li:first-child { border-top: 0; padding-top: 0; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
 .gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
@@ -78,19 +75,14 @@ document.head.append(h('style', {}, `
 .gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
 .gd-path { font: 13px/1.45 var(--mono); overflow-wrap: anywhere; unicode-bidi: isolate; }
-.gd-after { margin: 12px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
+.gd-nw { white-space: nowrap; }
+.gd-after { margin: 10px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
 /* A card another part drew by itself, standing in a row of the list. */
-.gd-list > li.gd-part { display: block; }
-.gd .gd-part > .card { border: 0; padding: 0; background: none; }
-.gd .gd-part .card-head { margin-bottom: 2px; }
-.gd .gd-part .card-head h2, .gd .gd-part .card-head h3 { font-size: 14px; } .gd-part .card-head svg.i { display: none; }
-.gd-part .btn-primary { background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
-.gd-part .btn { height: 28px; padding: 0 9px; font-size: 13px; }
-.gd-part .kv, .gd-part fieldset, .gd-part details { display: none; } /* what the part's own page and Settings show */
 /* The settings: one card, one row each. */
 .gd .gd-set { padding-top: 0; padding-bottom: 0; }
 .gd-set > :not([hidden], :empty) ~ :not([hidden], :empty) { border-top: 1px solid var(--border); }
-.gd-row { padding: 12px 0; }
+.gd-set:not(:has(> :not([hidden], :empty))) { display: none; }
+.gd-row { padding: 10px 0; }
 .gd-row-top { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 24px; align-items: center; }
 .gd-fold { margin-top: 6px; font-size: 13px; }
 .gd-fold > summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 24px; cursor: pointer; color: var(--muted); list-style: none; }
@@ -100,9 +92,9 @@ document.head.append(h('style', {}, `
 .gd-fold[open] > summary svg.i { transform: rotate(90deg); }
 .gd-fold > .gd-fold-body { padding: 6px 0 2px 18px; line-height: 19px; }
 /* The same in a line of text: a small button at the end of the sentence, and what it opens below. */
-.gd-more { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.gd-more { display: inline-flex; align-items: baseline; gap: 4px; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .gd-more:hover { color: var(--text); }
-.gd-more svg.i { width: 12px; height: 12px; transition: transform .15s; }
+.gd-more svg.i { position: relative; top: 2px; width: 12px; height: 12px; transition: transform .15s; }
 .gd-more[aria-expanded="true"] svg.i { transform: rotate(90deg); }
 .gd-more-body { margin-top: 10px; font-size: 13px; line-height: 19px; color: var(--muted); }
 .gd-fold-body > :first-child, .gd-more-body > :first-child { margin-top: 0; } .gd-fold-body > :last-child, .gd-more-body > :last-child { margin-bottom: 0; }
@@ -131,26 +123,40 @@ document.head.append(h('style', {}, `
    scrolls, so a ring outside the question would be cut off. */
 .approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
 .approval .ask-title strong { font-family: inherit; font-size: inherit; word-break: normal; }
-@media (max-width: 820px) {
-  .gd-top { grid-template-columns: 56px minmax(0,1fr); }
-  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
-  .gd .btn-sm { height: 34px; }
-  .gd-fold > summary { min-height: 34px; }
-  .gd-more { display: flex; min-height: 34px; }
-  .gd-latest .btn-sm { height: 34px; }
+/* How things are laid out follows the width of this column, not of the window: beside the sidebar a
+   small window leaves little of it. Two or three buttons then go below their text, in every row of
+   the list; a single one keeps its place on the right. */
+@container gd (480px < width <= 720px) {
+  .gd-top:has(.gd-actions > :nth-child(2)) { grid-template-columns: 56px minmax(0,1fr); }
+  .gd-top:has(.gd-actions > :nth-child(2)) .gd-actions { grid-column: 2; }
+  .gd-rows:has(> li > .gd-actions > :nth-child(2)) > li { grid-template-columns: minmax(0,1fr); }
+  .gd-top .gd-actions, .gd-rows > li > .gd-actions { justify-content: flex-start; max-width: none; }
+  .gd-note { grid-template-columns: minmax(0,1fr); }
 }
-@media (max-width: 560px) {
-  .gd-list > li, .gd-rule, .gd-row-top, .gd-note { grid-template-columns: minmax(0,1fr); }
-  .gd-list .gd-actions { justify-content: flex-start; }
+@container gd (width <= 480px) {
+  .gd-top { grid-template-columns: 56px minmax(0,1fr); align-items: start; }
+  .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
+  .gd-list:not(.gd-files) > li, .gd-rule, .gd-row-top, .gd-note { grid-template-columns: minmax(0,1fr); }
+  .gd-list:not(.gd-files) .gd-actions { justify-content: flex-start; max-width: none; }
   .gd .card { padding: 14px 16px; } .gd .gd-set { padding-top: 0; padding-bottom: 0; } .gd-note { padding: 0 4px; }
   .gd-act { grid-template-columns: minmax(0,1fr) auto; }
   .gd-act .gd-said { grid-column: 1 / -1; grid-row: 2; }
-  .gd .btn { height: 44px; } .gd .btn-sm { height: 40px; }
   .gd .gd-big, .gd-row-top > .btn { width: 100%; }
+  /* Below its text a button without a frame looks like more text that was pushed in. */
+  .gd-actions > .btn-ghost { border-color: var(--border-strong); }
   .gd .seg { display: flex; } .gd .seg label { flex: 1 1 auto; text-align: center; } .gd .seg span { padding: 10px 12px; }
   .gd .kv { grid-template-columns: minmax(0,1fr); gap: 2px; }
   .gd .kv dd { margin-bottom: 8px; }
-  .gd-top { align-items: start; }
+}
+/* What fingers press follows the window. */
+@media (max-width: 820px) {
+  .gd .btn-sm, .gd-latest .btn-sm { height: 34px; }
+  .gd-fold > summary { min-height: 34px; }
+  .gd-more { display: flex; align-items: center; min-height: 34px; } .gd-more svg.i { top: 1px; }
+}
+@media (max-width: 560px) {
+  .gd .btn { height: 44px; } .gd .btn-sm { height: 40px; }
+  .gd-dlg .btn { flex: 1 1 auto; height: 44px; } .gd-dlg .check { min-height: 34px; align-items: center; }
 }
 `));
 
@@ -276,6 +282,8 @@ const unbidi = s => String(s ?? '').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2
 /** One line of untrusted text. */
 const clean = s => unbidi(s).replace(/\s+/g, ' ').trim();
 const short = (s, n) => AW.trunc(clean(s), n);
+/** An error of the service, which can start small and end without a full stop, as a sentence. */
+const sentence = s => { const t = clean(s); return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : ''; };
 const folderName = s => short(s.project || base(String(s.cwd || '').replace(/[\\/]+$/, '')), 80);
 function toolName(id, name) {
   const known = [...(G.tools.data || []), ...(G.sessions.data || []).map(s => ({ id: s.tool, name: s.tool_name }))].find(t => t.id === id);
@@ -294,7 +302,7 @@ function nearby(text) {
 function clock(ts) {
   const d = new Date(ts);
   if (isNaN(d)) return 'later';
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(/\s/g, '\u00a0'); // "PM" stays with its time
   const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return x.toDateString(); };
   return d.toDateString() === day(0) ? time : d.toDateString() === day(1) ? `tomorrow at ${time}` : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
@@ -302,49 +310,71 @@ function timeLeft(ts) {
   const min = Math.ceil((new Date(ts) - Date.now()) / 60000);
   return !(min > 0) ? 'ending now' : min < 90 ? `${plural(min, 'minute', 'minutes')} left` : `about ${plural(Math.round(min / 60), 'hour', 'hours')} left`;
 }
-/** "2 GB", not "2.00 GB". */
-const size = n => fmtBytes(n).replace(/\.0+(?= )/, '');
+/** "2 GB", not "2.00 GB", and never "2" at the end of one line and "GB" on the next. */
+const size = n => h('span', { class: 'gd-nw' }, fmtBytes(n).replace(/\.0+(?= )/, ''));
+/** A path that breaks after its folders first, for `.gd-path`. */
+const pathText = p => clean(p).split(/(?<=[\\/])(?=[^\\/])/).flatMap((x, i) => (i ? [h('wbr'), x] : [x]));
 // From the lockdown part's last look (GET /api/lockdown); null while it is not known.
 const lockedDown = () => !!(AW.lockdown && AW.lockdown.on && AW.lockdown.on());
 const protectedIds = () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected : []);
-/** Is a question open, in the bar above every page or as the service counts them? */
-const asking = () => S.approvals.length > 0 || Number((G.state.data || {}).pending) > 0;
 /** The AI tools on this PC that are not protected and could be. */
 const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.tools.data || []).filter(t => t.status === 'off' && AW.integrations.canProtect(t)) : []);
 
 /** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
 const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
 
-/** What the service's `alarm` says happened, in one sentence. */
-function alarmText(a) {
-  const who = clean(a.tool_name) || 'An AI tool', text = clean(a.text), more = Number(a.more) || 0;
-  const said = /^[A-Z].*[.!?]$/.test(text) ? text // already a whole sentence
-    : a.kind === 'injection' ? `${who} read hidden instructions${text ? ` in ${text}` : ''}. Check it below.`
-    : a.kind === 'unanswered' ? `${text ? `${who} wanted to ${text.replace(/\.$/, '')}. ` : ''}The step was refused.`
-    : text ? `${who} was stopped: it wanted to ${text.replace(/\.$/, '')}.` : `A step of ${who} was blocked.`;
-  return more > 0 && !/\bmore\.$/.test(said) ? `${said} And ${more.toLocaleString()} more.` : said;
-}
-/** The alarm, but only while it is what the light is about: a changed record goes before it, and
- *  the light then gives that reason. */
+/** What the service says the light is about. Its sentences are those of the icon next to the clock
+ *  too (warden-core/src/hz_light.rs). */
+const reason = d => clean(d.light_reason).replace(/ And (\d+) more\.$/, ' And\u00a0$1\u00a0more.');
+/** The alarm, but only while it is what the light is about: a changed record goes before it, an open
+ *  question before one nobody answered. The light's reason then has the alarm's text word for word. */
 function alarmOf(d) {
-  const a = d.alarm, why = clean(d.light_reason);
-  if (!a || typeof a !== 'object' || !['red', 'yellow'].includes(d.light)) return null;
-  const about = !why || (a.text && why.includes(clean(a.text))) || /^AgentWarden stopped something, or found/.test(why) || (a.kind === 'unanswered' && /\banswer/i.test(why));
-  return about ? a : null;
+  const text = d.alarm && typeof d.alarm === 'object' ? clean(d.alarm.text) : '';
+  return text && reason(d).includes(text) ? d.alarm : null;
 }
+/** The service names these last, so nothing else is up. */
+const PAUSED = /^Guard mode is paused\b/, REPAIR = / needs attention\.$/;
 
 // The words of the menu of the icon next to the clock (crates/warden-tray).
 const RESTART = 'To restart: right-click the AgentWarden icon next to the clock, choose Quit AgentWarden, then open AgentWarden from the Start menu.';
+
+/** Gaps in the protection the light reports (the state's `problem`): what is wrong, and what the person
+ *  can do about it. Without `text` the service's reason says it: how many actions of which AI tool
+ *  went unchecked, for one.
+ *    activity  Activity knows when it was: a button leads there
+ *    folder    the person has to look after AgentWarden's data folder: its path is shown
+ *    restart   only a restart mends it: how to do that is shown */
+const GAPS = {
+  missed: { title: 'Not everything was checked', activity: true },
+  put_back: { title: 'Some actions may not have been checked', text: 'A file AgentWarden needs for its checks was missing and is back now. Activity says when: look in your AI tool at what it did before that.', activity: true },
+  copies: { title: 'Some changes cannot be undone', text: 'AgentWarden could not save copies of those files first. Check that the disk is not full and that its data folder can be written.', folder: true },
+  record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
+  hook_file: { title: 'Protection is not complete', restart: true },
+  failed: { title: 'Protection is not complete', restart: true },
+  settings: { title: 'The standard rules are in use' },
+  sessions: { title: 'Some earlier sessions are missing' },
+};
+function gapOf(d) {
+  if (!Object.hasOwn(GAPS, d.problem)) return null;
+  const gap = GAPS[d.problem], why = reason(d);
+  // "2 actions of Codex were not checked: AgentWarden was not running. …" brings its own headline.
+  const [, title, text] = /^([^:.]+ not checked): (.+)$/.exec(gap.text ? '' : why) || [];
+  return { ...gap, title: title || gap.title, text: text || gap.text || why };
+}
 
 /** The big light: which one, its picture (not only a colour), a headline and what it means. */
 function light() {
   const d = G.state.data, off = { tone: 'off', icon: 'power' };
   if (S.unauth) return { ...off, title: 'Not connected', text: 'AgentWarden was restarted, so this page is no longer connected. Open it again: click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu > AgentWarden. You can close this tab.' };
   if (S.online === false) {
-    // What the hook does by itself while the service is gone: refuse during lockdown, else as chosen.
-    const strict = G.config.data && G.config.data.config.when_off === 'block_risky';
+    // What the hook program does by itself while the service is gone: refuse during lockdown, and what
+    // would need a question when that was chosen. The second only for Claude Code: its format is the
+    // one built into that program (crates/wardend/src/bin/warden-guard.rs).
+    const ids = protectedIds(), strict = G.config.data && G.config.data.config.when_off === 'block_risky' && ids.includes('claude-code');
     return { ...off, title: 'AgentWarden is not running', text: `${lockedDown() ? 'Lockdown was on, so your protected AI tools are still refused.'
-      : strict ? 'Until it is back, everything that would need a question is blocked, as you chose.' : 'So nothing your AI tools do is checked or saved.'} Start it: Start menu > AgentWarden.` };
+      : !strict ? 'So nothing your AI tools do is checked or saved.'
+      : ids.length === 1 ? 'Until it is back, everything that would need a question is blocked, as you chose.'
+      : 'Until it is back, Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'} Start it: Start menu > AgentWarden.` };
   }
   if (lockedDown()) {
     const since = AW.lockdown.since && AW.lockdown.since();
@@ -352,26 +382,26 @@ function light() {
   }
   if (G.state.missing) return { ...off, title: 'Not available yet', text: 'The AgentWarden service that is running cannot protect the AI tools you already use. Install the newest version, or run an agent in a sandbox.' };
   if (!d) return G.state.error
-    ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: G.state.error }
+    ? { ...off, icon: 'alert', title: 'The protection status could not be loaded', text: sentence(G.state.error) }
     : { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  const why = clean(d.light_reason), alarm = alarmOf(d);
+  const why = reason(d), alarm = alarmOf(d), gap = gapOf(d);
   if (d.paused) {
     const who = d.paused.tool ? toolName(d.paused.tool) : '';
     return { tone: d.light === 'red' ? 'red' : 'yellow', icon: 'pause', title: `Protection${who ? ` for ${who}` : ''} is paused until ${clock(d.paused.until)}`,
       text: `${who ? `${who} is` : 'Your AI tools are'} not stopped or asked right now. Protection turns itself back on (${timeLeft(d.paused.until)}).`,
-      more: d.light === 'red' ? (alarm ? alarmText(alarm) : why) : '' };
+      more: gap ? `${gap.title}. ${gap.text}` : PAUSED.test(why) ? '' : why };
   }
-  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: alarm ? alarmText(alarm) : why || 'Something was blocked, or a warning was found. See below.' };
+  if (d.light === 'red') return { tone: 'red', icon: 'x', title: 'Something needs a look', text: why || 'Something was blocked, or a warning was found. See below.' };
   if (d.light === 'yellow') {
     const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
-    if (asking()) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
-    if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
+    if (Number(d.pending) > 0) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
+    if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
-    const [title, restart] = { missed: ['Some actions were not checked'], put_back: ['Some actions may not have been checked'], copies: ['Some changes cannot be undone'],
-      record: ['The activity record is not complete'], hook_file: ['Protection is not complete', true], failed: ['Protection is not complete', true] }[d.problem] || [];
-    if (title) return say(title, why, restart && d.problem_stays !== false ? RESTART : '');
-    if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
-    return say('Something needs a look', why || 'Look at the items below.');
+    const folder = gap && gap.folder && clean((S.status || {}).data_dir);
+    if (gap) return say(gap.title, gap.text, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? RESTART : '');
+    if (REPAIR.test(why)) return say('Protection is not complete', why);
+    const [, title, text] = /^(The activity record needs a look)\. (.+)$/.exec(why) || [];
+    return say(title || 'Something needs a look', text || why || 'Look at the items below.');
   }
   const ids = protectedIds();
   if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
@@ -404,7 +434,7 @@ async function pause() {
   const label = () => `Pause until ${end(choice.minutes)}`;
   const ok = await openDialog(close => {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
-    return h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close(true); } },
+    return h('form', { class: 'dlg-body gd-dlg', onsubmit: ev => { ev.preventDefault(); close(true); } },
       h('h2', { id: 'dlgTitle' }, 'Pause protection?'),
       h('p', { class: 'muted' }, 'While paused, AgentWarden stops nothing and asks nothing. It still records actions and still protects itself and the keys it hid. Protection turns itself back on.'),
       h('fieldset', {}, h('legend', {}, 'For how long'), h('div', { class: 'stack' },
@@ -504,18 +534,18 @@ function lightButtons(l, lead) {
   // or resuming is refused.
   if (lockedDown()) return [btn('unlock', '', 'unlock', 'End lockdown', AW.lockdown.end)];
   if (!G.state.data) return G.state.error && !G.state.missing ? [btn('retry', '', 'refresh', 'Try again', loadAll)] : [];
-  const out = [], first = () => (lead && !out.length ? 'btn-primary' : '');
+  const out = [], first = () => (lead && !out.length && !d.paused ? 'btn-primary' : '');
   const asked = S.approvals.length, alarm = alarmOf(d);
   if (asked) out.push(btn('answer', first(), 'approval', asked === 1 ? 'Answer the question' : `Answer ${asked} questions`, goToQuestion));
-  // A warning that has its own row below is opened from there.
-  const inList = alarm && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
+  // Hidden instructions have their own row below, which opens them.
+  const inList = alarm && alarm.kind === 'injection' && (G.sessions.data || []).some(s => s.key === alarm.session && s.tainted);
   if (alarm && alarm.session && !inList) out.push(btn('happened', first(), 'eye', 'See what happened', () => openSession(alarm.session, 'actions')));
-  // Yellow without a question, a pause or a tool to repair: a problem the light reports (actions
-  // that went unchecked, say). Looking at it is what the button records. A problem only a restart
-  // mends (problem_stays) gets no button: clicking it would change nothing.
-  const problem = d.light === 'yellow' && !asking() && !d.paused && !d.problem_stays && !(!d.problem && !alarm && (G.tools.data || []).some(t => t.status === 'needs_attention'));
-  if (d.light === 'red') out.push(btn('seen', first(), 'check', 'Mark as seen', markSeen));
-  else if (problem) out.push(btn('seen', first(), 'check', 'Got it', markSeen));
+  // What looking at it takes off the light. An open question, a pause and a tool to repair stay, and
+  // so does a problem only a restart mends (problem_stays): clicking would change nothing.
+  const seen = d.light === 'red' || (d.light === 'yellow' && !Number(d.pending) && !d.problem_stays && !PAUSED.test(reason(d)) && !REPAIR.test(reason(d)));
+  // What was stopped or missed while AgentWarden was off belongs to no session.
+  if (seen && (alarm ? !alarm.session : (gapOf(d) || {}).activity)) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
+  if (seen) out.push(btn('seen', first(), 'check', d.light === 'red' ? 'Mark as seen' : 'Got it', markSeen));
   if (d.paused) out.push(btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume));
   else if (protectedIds().length) out.push(btn('pause', 'btn-ghost', 'pause', 'Pause protection', pause));
   else if (!out.length) {
@@ -536,7 +566,9 @@ function brief(s, n) {
 /** What was counted today and the latest event, in one line under the light. */
 function todayLine(d) {
   if (S.unauth || S.online === false || lockedDown() || G.state.missing || !d) return null;
-  const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = d.last;
+  // What the light above has just said is not said again.
+  const alarm = alarmOf(d), told = !!alarm && !!d.last && (d.last.session || '') === (alarm.session || '') && ['blocked', 'danger', 'warning'].includes(d.last.tone);
+  const t = d.today || {}, n = k => Number(t[k]) || 0, on = protectedIds().length > 0, last = told ? null : d.last;
   if (!on && !last) return null;
   const count = (k, one, many) => (n(k) ? h('span', { key: k }, k === 'checked' ? 'Today: ' : null, h('b', {}, n(k).toLocaleString()), ` ${n(k) === 1 ? one : many}`) : null);
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
@@ -546,7 +578,7 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ` (${fmtAgo(last.ts)})`),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ' ', h('span', { class: 'gd-nw' }, `(${fmtAgo(last.ts)})`)),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
@@ -570,13 +602,6 @@ const memoryHit = s => (s.memory && s.memory.hit && !s.memory.hit.cleared ? s.me
 
 /** The other parts that may have something to decide, and the place of their rows. */
 const PARTS = { memory: 15, auditcheck: 20, chain: 30, netwatch: 40, lockdown: 45, review: 50, update: 60 };
-/** The card of a part that has no notice() yet, without what does not belong here. */
-function oldCard(name, node) {
-  if (name !== 'netwatch') return node;
-  // A connection to AgentWarden's own port is no news.
-  for (const li of node.querySelectorAll('li')) if (li.textContent.includes("AgentWarden's own port")) li.remove();
-  return node.querySelector('li') ? node : null;
-}
 /** Things only the person can settle. Waiting questions are in the bar above every page. */
 function decisions() {
   const rows = [];
@@ -598,27 +623,24 @@ function decisions() {
   for (const [name, rank] of Object.entries(PARTS)) {
     const p = AW[name];
     // The row of the session names the same place, and what to do about it.
-    if (!p || (name === 'memory' && remembered)) continue;
+    if (!p || !p.notice || (name === 'memory' && remembered)) continue;
     let got = null;
-    try { got = p.notice ? p.notice() : p.card ? p.card() : null; } catch (err) { console.error(err); }
-    [].concat(got || []).forEach((r, i) => {
-      if (!(r instanceof Node)) rows.push({ rank, ...r, id: `${name}-${r.id ?? i}` });
-      else { const el = oldCard(name, r); if (el) rows.push({ id: `${name}-${i}`, rank, el }); }
-    });
+    try { got = p.notice(); } catch (err) { console.error(err); }
+    [].concat(got || []).forEach((r, i) => rows.push({ rank, ...r, id: `${name}-${r.id ?? i}` }));
   }
   return rows.sort((a, b) => a.rank - b.rank);
 }
 function decisionRow(r, first) {
-  if (r.el) return h('li', { key: 'd-' + r.id, class: 'gd-part' }, r.el);
+  const title = clean(r.title), all = clean(r.text), text = title && all.startsWith(title + '.') ? all.slice(title.length + 1).trim() : all; // the title is not said twice
   return h('li', { key: 'd-' + r.id },
-    h('div', {}, h('div', { class: 'gd-name' }, clean(r.title)), r.text ? h('div', { class: 'gd-sub' }, clean(r.text)) : null, r.detail ? h('div', { class: 'gd-path muted' }, clean(r.detail)) : null),
+    h('div', {}, h('div', { class: 'gd-name' }, title), text ? h('div', { class: 'gd-sub' }, text) : null, r.detail ? h('div', { class: 'gd-path muted' }, pathText(r.detail)) : null),
     h('div', { class: 'gd-actions' }, (r.buttons || []).filter(Boolean).map((b, i) => {
       const props = { class: 'btn btn-sm' + (first && !i ? ' btn-primary' : ''), 'data-fkey': 'gd-' + (b.id || `${r.id}-${i}`) };
       const kids = [b.icon ? icon(b.icon) : null, b.label];
       return b.href ? h('a', { ...props, href: b.href, download: b.download }, ...kids) : h('button', { ...props, type: 'button', disabled: b.disabled, onclick: b.onclick }, ...kids);
     })));
 }
-const decisionsCard = rows => (rows.length ? block(`Needs your decision (${rows.length})`, 'alert', null, h('ul', { class: 'gd-list' }, rows.map((r, i) => decisionRow(r, i === 0)))) : null);
+const decisionsCard = rows => (rows.length ? block(`Needs your decision (${rows.length})`, 'alert', null, h('ul', { class: 'gd-list gd-rows' }, rows.map((r, i) => decisionRow(r, i === 0)))) : null);
 
 // ------------------------------------------------------------------ overview: tools (ui-integrations.js)
 /** Something another script draws. Called on every update like the Overview cards, so it must
@@ -633,10 +655,15 @@ function fillFrom(el, name, draw) {
 const STATUS = { protected: 'Protected', off: 'Not protected', needs_attention: 'Needs attention', not_installed: 'Not installed', not_supported: 'Not supported' };
 let toolsEl = null; // the integrations part's section: asked for once per mount, it repaints itself
 function toolsSection() {
+  if (G.tools.missing) return null; // an older service: the light says that it cannot protect AI tools
   if (AW.integrations && AW.integrations.section) return toolsEl || (toolsEl = AW.integrations.section());
+  // A plain list until that part has loaded. Its key keeps the two apart: AW.patch would take the
+  // section for a newer version of this list, copy it into this one, and leave out the element itself,
+  // the only one that is repainted.
+  const plain = (...body) => h('section', { class: 'card', key: 'plain' }, h('div', { class: 'card-head' }, h('h2', {}, icon('shield'), 'AI tools on this PC')), ...body);
   const list = G.tools.data || [];
-  if (!list.length) return G.tools.error ? block('AI tools on this PC', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
-  return block('AI tools on this PC', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
+  if (!list.length) return G.tools.error ? plain(h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
+  return plain(h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
     h('div', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
 }
@@ -678,7 +705,7 @@ function undoLink(s) {
 function copiesLine() {
   const c = (G.state.data || {}).copies;
   if (!c || !(Number(c.bytes) > 0)) return null;
-  return h('p', { class: 'gd-after' }, `Copies for Undo use ${size(c.bytes)}.${Number(c.limit_bytes) > 0 ? ` The oldest are removed at ${size(c.limit_bytes)}.` : ''}`);
+  return h('p', { class: 'gd-after' }, 'Copies for Undo use ', c.bytes < 1048576 ? 'less than 1\u00a0MB' : size(c.bytes), '.', Number(c.limit_bytes) > 0 ? [' The oldest are removed at ', size(c.limit_bytes), '.'] : null);
 }
 function sessionsCard() {
   const p = G.sessions;
@@ -699,7 +726,7 @@ function sessionsCard() {
   };
   return block('Recent sessions', 'clock', null,
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
-    list.length ? h('ul', { class: 'gd-list' }, list.map((s, i) => h('li', { key: 's-' + s.key },
+    list.length ? h('ul', { class: 'gd-list gd-rows' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
         h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
         h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
@@ -750,8 +777,26 @@ async function loadOpen() {
 }
 
 const actionsOf = o => (o.data && Array.isArray(o.data.actions) ? o.data.actions : []);
-/** The pieces of a file or website that read like orders to the AI, as the service cut them out. */
-const excerpts = a => (a.kind === 'injection' && Array.isArray(a.signals) ? a.signals : []).map(x => unbidi(typeof x === 'string' ? x : (x && (x.text || x.excerpt)) || '').trim()).filter(Boolean);
+/** Pieces of one text, put together where they overlap: the service cuts one out around every sign
+ *  it finds, so a single sentence comes back up to five times. */
+function joined(pieces) {
+  const join = (a, b) => {
+    if (a.includes(b)) return a;
+    for (let n = Math.min(a.length, b.length) - 1; n >= 20; n--) if (a.endsWith(b.slice(0, n))) return a + b.slice(n);
+    return null;
+  };
+  const out = [];
+  for (let one of pieces.map(p => p.replace(/\s*…$/, '').trim()).filter(Boolean)) {
+    for (let i = 0; i < out.length;) {
+      const both = join(out[i], one) || join(one, out[i]);
+      if (both) { one = both; out.splice(i, 1); i = 0; } else i++;
+    }
+    out.push(one);
+  }
+  return out;
+}
+/** What a file or website says that reads like orders to the AI. */
+const excerpts = a => joined((a.kind === 'injection' && Array.isArray(a.signals) ? a.signals : []).map(x => unbidi((x && x.excerpt) || '')));
 /** Shown as plain text, never as markup: it was written to be obeyed. */
 const quote = list => (list.length ? h('div', { class: 'gd-quote' }, 'What it says to the AI:', list.map(x => h('pre', { tabindex: '0' }, x))) : null);
 
@@ -769,6 +814,10 @@ function decided(a, said) {
     case 'review': return unless(/second opinion/i, 'Blocked on the second opinion of your local AI.');
     case 'paused': return unless(/paused/i, 'Protection was paused, so it was not stopped.');
     case 'off': return unless(/not running/i, 'AgentWarden was not running. Blocked, as you chose for that case.');
+    // The step itself may be fine: what stood in the way was AgentWarden, so what to do is said too.
+    case 'late': return [unless(/did not answer in time/i, 'AgentWarden did not answer in time and could not check it, so it was not allowed.'), 'If you want this step, let the AI tool try it again.'].filter(Boolean).join(' ');
+    case 'copy_failed': return unless(/could not save/i, 'You said yes, but AgentWarden could not save the files first, so it was not allowed. If the AI tool tries again, the question says what cannot be undone.');
+    case 'format': return unless(/could not check that step/i, 'AgentWarden could not check this step in the form the AI tool sent it, so it was not allowed.');
     case 'copy_slow': return unless(/cop(y|ies)/i, 'Not allowed: saving copies of the files first took longer than the AI tool could wait.');
     // Records of older versions.
     case 'user': return unless(/you (said|allowed)/i, 'You decided.');
@@ -787,7 +836,7 @@ function actionRow(a, warned) {
   return h('li', { class: 'gd-act', key: `a-${a.ts}${a.kind}${target}` },
     h('time', { datetime: a.ts, title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
     h('div', { class: 'gd-said' }, h('div', { class: mattered(a) ? AW.toneClass(a) : '' }, said),
-      target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, nearby(target)) : null,
+      target && !clean(a.summary).includes(target) ? h('div', { class: 'gd-path muted' }, pathText(nearby(target))) : null,
       why.length ? h('div', { class: 'gd-sub' }, `Why: this would ${why.join(', and ')}.`) : null,
       who ? h('div', { class: 'gd-sub' }, who) : null,
       quote(excerpts(a))),
@@ -874,8 +923,8 @@ function fileRow(o, f, cwd) {
   const inside = cwd && path.toLowerCase().startsWith(cwd.toLowerCase() + '\\') ? path.slice(cwd.length + 1) : path;
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
-    h('div', {}, h('div', { class: 'gd-path', title: path }, inside),
-      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
+    h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
+      h('div', { class: 'gd-meta' }, h('span', {}, kind), last.size != null && last.op !== 'delete' && !target.restored ? h('span', {}, fmtBytes(last.size)) : null, h('span', { title: fmtDateTime(last.ts) }, fmtAgo(last.ts)),
         f.length > 1 ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-fv-' + first.n, 'aria-expanded': String(open), onclick: () => { if (open) o.versions.delete(path); else o.versions.add(path); redraw(); } }, `${open ? 'Hide' : 'Show'} its ${f.length} changes`) : null),
       !target.can_restore && !target.restored && target.why_not ? h('div', { class: 'gd-sub' }, clean(target.why_not)) : null),
     h('div', { class: 'gd-actions' }, undoButton(o, target, 'gd-fu-' + first.n)),
@@ -893,7 +942,7 @@ function skippedNote(o) {
     h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: left > 5 ? '0' : null },
       // One line per file: the first reason given for it.
       o.skipped.filter((x, i, all) => all.findIndex(y => String(find(y.n).path).toLowerCase() === String(find(x.n).path).toLowerCase()) === i)
-        .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, clean(find(x.n).path)), ` ${clean(x.why)}`))),
+        .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, pathText(find(x.n).path)), ` ${clean(x.why)}`))),
     h('div', { class: 'row' },
       again.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-force', disabled: o.busy, onclick: () => restore(o, again, {
         title: 'Replace these files anyway?',
@@ -912,7 +961,7 @@ function filesCard(o) {
     skippedNote(o),
     o.filesError ? h('div', { class: 'callout bad' }, `The changes could not be loaded: ${o.filesError}`)
       : !o.changes ? h('p', { class: 'muted' }, 'Loading…')
-      : files.length ? [h('ul', { class: 'gd-list' }, list.map(f => fileRow(o, f, clean((o.data || {}).cwd).replace(/[\\/]+$/, '')))),
+      : files.length ? [h('ul', { class: 'gd-list gd-files' }, list.map(f => fileRow(o, f, clean((o.data || {}).cwd).replace(/[\\/]+$/, '')))),
         files.length > list.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-top:8px', 'data-fkey': 'gd-allfiles', onclick: () => { o.allFiles = true; redraw(); } }, `Show all ${files.length} files`) : null,
         h('p', { class: 'gd-after' }, 'These are the changes the AI tool announced. A program it started can change more files without AgentWarden knowing.')]
       : h('p', { class: 'muted', style: 'margin:0' }, 'No changed files that AgentWarden knows of.'));
@@ -929,7 +978,7 @@ function sessionHead(o) {
     // The text itself, next to the button: whether it is harmless can only be said after reading it.
     s.tainted && !byMemory(s) ? h('div', { class: 'callout warn', key: 'gd-o-taint' }, h('strong', {}, 'It may have read hidden instructions. '),
       found.length ? 'Read what it was told, then decide. ' : 'Look for the warning under “What it did”. ', 'Until you clear the warning, AgentWarden asks before every risky action in this session.',
-      found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, nearby(a.target)) : null, quote(excerpts(a)))),
+      found.slice(-3).map(a => h('div', { key: 'q-' + a.ts }, a.target ? h('div', { class: 'gd-path', style: 'margin-top:10px' }, pathText(nearby(a.target))) : null, quote(excerpts(a)))),
       h('div', { class: 'row', style: 'margin-top:10px' }, clear())) : null,
     // Security memory: where this session works, hidden instructions were found before.
     hit ? h('section', { class: 'card', key: 'gd-o-mem' },
@@ -952,7 +1001,7 @@ function sessionHead(o) {
         s.task ? dt('What you asked', short(s.task, 1000)) : null,
         AW.plan && AW.plan.whole && AW.plan.whole(s) ? dt('Plan', AW.plan.whole(s)) : null,
         s.expected && s.expected.summary ? dt('Local AI expected', short(s.expected.summary, 600)) : null,
-        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, clean(s.cwd))) : null,
+        s.cwd ? dt('Folder', h('span', { class: 'gd-path' }, pathText(s.cwd))) : null,
         dt('Time', `${isLive(s) ? 'Active now, started' : `${whenSeen(s)}, started`} ${fmtDateTime(s.started)}`),
         dt('In short', h('div', { class: 'gd-meta', style: 'margin:0' }, counts(s)), marks(s).some(Boolean) ? h('div', { class: 'row', style: 'margin-top:4px' }, marks(s)) : null))) : null,
   ];
@@ -1137,7 +1186,7 @@ const view = {
     form.hidden = !on || !folds.has('rules');
     drawAdjust(form);
     fillFrom(el, 'gd-localai', () => AW.review && AW.review.row ? AW.review.row() : null);
-    fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() ? AW.lockdown.control() : null);
+    fillFrom(el, 'gd-lock', () => AW.lockdown && AW.lockdown.control && !lockedDown() && !G.state.missing ? AW.lockdown.control() : null);
     slot(el, 'gd-note', honestNote());
   },
 };
@@ -1146,14 +1195,14 @@ const view = {
 function badge() {
   const d = G.state.data;
   if (!d || G.state.missing || S.unauth || S.online === false) return null;
-  const word = d.light === 'red' ? ['res-blocked', lockedDown() ? 'Lockdown' : 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', asking() ? 'Waiting' : 'Check'] : null;
+  const word = d.light === 'red' ? ['res-blocked', lockedDown() ? 'Lockdown' : 'Look'] : d.paused ? ['st-partial', 'Paused'] : d.light === 'yellow' ? ['st-partial', Number(d.pending) > 0 ? 'Waiting' : 'Check'] : null;
   return word ? h('span', { class: 'badge ' + word[0], style: 'margin-left:auto' }, word[1]) : null;
 }
 
 // ------------------------------------------------------------------ the question of a protected AI tool
 // The first line of a question's details says what it is about, the others are the reasons.
 const ABOUT = { 'Command': 'run a command', 'Web page': 'open a web page', 'Connected tool': 'use a connected tool', 'File': 'open or change a file' };
-const YES = { task: 'Allow for this task', session: 'Allow for this session' };
+const YES = { task: 'Allow for this task', session: 'Allow in this session' };
 /** What is asked: { action, target, reasons }. The title is what the tool wants to do ("read your
  *  SSH keys"). Where it is only why AgentWarden asks ("You marked this project …"), what the tool
  *  wants comes from the details, and the sentence joins the reasons. */
@@ -1166,7 +1215,7 @@ function question(a) {
   const same = `this would ${action}`.toLowerCase();
   reasons = reasons.filter(r => !r.toLowerCase().startsWith(same))
     .map(r => r.replace(/^You marked this project (\(.*?\)) as not trusted\b.*$/, 'Asked because you marked this project $1 as not trusted.'));
-  if (a.scope === 'session') reasons.push('If you allow it, the same step is not asked about again in this session.');
+  if (a.scope === 'session' && !reasons.some(r => /rest of this session/i.test(r))) reasons.push('If you allow it, the same step is not asked about again in this session.');
   else if (a.scope === 'task' && !reasons.some(r => /rest of this task/i.test(r))) reasons.push('If you allow it, that holds for the rest of this task.');
   return { action, target, reasons };
 }
@@ -1203,7 +1252,7 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
 // from here (a count of its own could say something else than the light), and the pieces the
 // parts of this page share.
 AW.guard = {
-  openSession, fold, more, moreBody,
+  openSession, fold, more, moreBody, pathText,
   /** How many AI tools are protected; null while that is not known. */
   protectedCount: () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected.length : G.state.missing ? 0 : null),
   refresh: () => refreshState(true),

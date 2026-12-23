@@ -308,7 +308,7 @@ pub fn after(ask: &Ask, output: &str, failed: bool) -> Value {
 pub fn prompt(q: &Value) -> Result<Value, String> {
     let prev: Option<TaskPlan> = crate::read(&q["plan"])?;
     let strict = q["strict"] == true;
-    let (plan, new_task) = match taskplan::next(prev.as_ref(), q["text"].as_str().unwrap_or_default()) {
+    let (plan, new_task) = match taskplan::next(prev.as_ref(), q["text"].as_str().unwrap_or_default(), strict) {
         taskplan::Next::Keep => return Ok(json!({ "plan": prev, "new_task": false, "events": [] })),
         taskplan::Next::Extend(plan) => (plan, false),
         taskplan::Next::New(mut plan) => {

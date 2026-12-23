@@ -48,7 +48,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use warden_core::guard::{assess, target_of, tool_name, validate, Action, Context, Finding, GuardConfig, Rule};
+use warden_core::guard::words::{question, Question, Why};
+use warden_core::guard::{assess, target_of, validate, Action, Context, Finding, GuardConfig, Rule};
 
 // The daemon's own code for Claude Code's format, so both answer the same way.
 // The parts only the daemon needs are unused here.
@@ -372,7 +373,7 @@ impl Daemon {
             return None;
         }
         self.note_blocked(&action, Some(first), off);
-        let what = does(first);
+        let what = does(&question(&action, &a, &cfg, &Why::default()));
         // Said as it is: "not running" sends a person looking for the wrong thing when
         // AgentWarden is only slow.
         let (state, then) = if off { ("is not running", "they can start AgentWarden, or do this themselves") } else { ("did not answer in time", "they can try again, or do this themselves") };
@@ -399,10 +400,16 @@ impl Daemon {
         }
         let first = a.findings.first();
         let late = format!("AgentWarden did not answer in time, so it could not check this{} first", if deletes { " or save the files" } else { "" });
-        let wants = format!("{} wants to {}.", tool_name(tool), first.map_or_else(|| format!("delete files: {}", target_of(&action)), does));
+        let q = question(&action, &a, &cfg, &Why::default());
+        let wants = match a.rule {
+            // Nothing the rules would ask about, only a delete nobody saved the files of.
+            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.target)),
+            Rule::Allow => ended(format!("{} wants to {}", q.tool, q.what())),
+            _ => q.text(),
+        };
         if d.asks_natively(event, &payload) {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "asked" }));
-            let for_user = format!("{late}. {wants} Allow it only if you are sure.");
+            let for_user = format!("AgentWarden: {wants} {late}. Allow it only if you are sure.");
             return Some(d.reply(event, &payload, &Outcome { rule: Rule::Ask, for_user, ..Default::default() }));
         }
         self.note_blocked(&action, first, false);
@@ -449,9 +456,14 @@ fn readable(tool: &str, event: &str, input: &[u8]) -> Option<(&'static dyn Diale
     Some((d, payload, action))
 }
 
-/// "read your SSH keys: ~/.ssh/id_rsa": what a finding says the action does.
-fn does(f: &Finding) -> String {
-    if f.target.is_empty() { f.what.clone() } else { format!("{}: {}", f.what, f.target) }
+/// "read your SSH keys (~/.ssh/id_rsa)": what the action does, for the middle of a sentence.
+fn does(q: &Question) -> String {
+    if q.about.is_empty() { q.action.clone() } else { format!("{} ({})", q.action, q.about) }
+}
+
+/// With a full stop, unless it ends with a mark of its own (`git checkout .`).
+fn ended(s: String) -> String {
+    if s.ends_with(['.', '!', '?', '…']) { s } else { s + "." }
 }
 
 /// How a person starts AgentWarden on this system.
@@ -593,13 +605,13 @@ mod tests {
             let out = said(&d.without_daemon("claude-code", "PreToolUse", input, false).expect("asked"))["hookSpecificOutput"].clone();
             let why = out["permissionDecisionReason"].as_str().unwrap();
             assert_eq!(out["permissionDecision"], "ask", "{why}");
-            assert!(why.starts_with("AgentWarden did not answer in time, so it could not check this") && why.contains(" Claude Code wants to ") && why.ends_with(" Allow it only if you are sure."), "{why}");
+            assert!(why.starts_with("AgentWarden: Claude Code wants to ") && why.contains(". AgentWarden did not answer in time, so it could not check this") && why.ends_with(" first. Allow it only if you are sure."), "{why}");
         }
         assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "off").count(), risky.len());
         assert_eq!(kept(&d).iter().filter(|l| l["unchecked"] == "asked").count(), risky.len());
         let why = |input: &[u8]| said(&d.without_daemon("claude-code", "PreToolUse", input, false).unwrap())["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
-        assert_eq!(why(&risky[0]), "AgentWarden did not answer in time, so it could not check this or save the files first. Claude Code wants to delete a file or folder in the project: one.txt. Allow it only if you are sure.");
-        assert!(why(&key).starts_with("AgentWarden did not answer in time, so it could not check this first. Claude Code wants to read your SSH keys"), "{}", why(&key));
+        assert_eq!(why(&risky[0]), "AgentWarden: Claude Code wants to delete a file or folder in the project: one.txt. AgentWarden did not answer in time, so it could not check this or save the files first. Allow it only if you are sure.");
+        assert!(why(&key).starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && why(&key).contains("so it could not check this first."), "{}", why(&key));
 
         // Everything harmless goes ahead, and is counted as not checked.
         let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
