@@ -333,6 +333,7 @@ const AI_EVENTS = [
   { seq: 31, ts: ago(190), category: 'review', action: 'review.failed', tone: 'warning', summary: 'Second opinion: the local AI took too long. You were asked as usual, without a second opinion.' },
   { seq: 30, ts: ago(191), category: 'review', action: 'review.config', tone: 'info', summary: 'You turned Second opinion on: the local AI adds its view to questions.' }];
 
+const streams = new Set();
 let current = 'fine', M, opts = new URLSearchParams(), second = 'off', link = 'up', stateAsked = 0;
 function use(name, query) {
   current = name; opts = query; M = scenario(name); stateAsked = 0;
@@ -466,13 +467,17 @@ http.createServer((req, res) => {
       use(u.searchParams.get('s') || current, u.searchParams); link = 'up';
       return json(res, 200, { scenario: current, options: opts.toString() });
     }
-    if (p === '/mock/link') { link = u.searchParams.get('s'); return json(res, 200, { link }); }
+    if (p === '/mock/link') {
+      link = u.searchParams.get('s');
+      if (link !== 'up') for (const s of streams) s.destroy(); // a service that is gone takes its open streams with it
+      return json(res, 200, { link });
+    }
     if (p === '/mock/changed') {
       M.sessions[0].changes = Number(u.searchParams.get('n'));
       if (u.searchParams.get('noted')) M.st.changes_noted = (M.st.changes_noted || 0) + 1;
       return json(res, 200, {});
     }
-    if (p.startsWith('/api/') && link === 'down') return req.destroy();
+    if (p.startsWith('/api/') && link === 'down') return req.socket.destroy(); // req.destroy() would leave a request that has been read hanging
     if (p.startsWith('/api/') && link === 'out') return json(res, 401, { error: 'not signed in' });
     if (p === '/' || p === '/auth') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -485,7 +490,7 @@ http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(opts.get('parts') === '1' && STANDINS[ui[1]] ? STANDINS[ui[1]] : fs.readFileSync(f));
     }
-    if (p === '/api/events/stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); return; }
+    if (p === '/api/events/stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
     if (p === '/api/status') return json(res, 200, { version: 'mock', analyzer: { online: true, ai_available: false }, capabilities: [], logical_cpus: 8 });
     if (p === '/api/sandboxes') return json(res, 200, opts.get('sandboxes') === '1' ? [SANDBOX] : []);
     if (p === '/api/approvals') return json(res, 200, M.approvals);

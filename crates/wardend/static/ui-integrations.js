@@ -15,12 +15,12 @@
 
   document.head.append(h('style', {}, `
 .awi-list { list-style: none; margin: 0; padding: 0; }
-.awi-tool { border-top: 1px solid var(--border); padding: 10px 0; font-size: 14px; }
+.awi-tool { border-top: 1px solid var(--border); padding: 7px 0; font-size: 14px; }
 .awi-tool:first-child { border-top: 0; padding-top: 2px; }
 .awi-tool:last-child { padding-bottom: 0; }
 .awi-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
 .awi-head strong { font-weight: 600; }
-.awi-head .badge { margin-left: 8px; }
+.awi-title { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
 .awi-head .row { gap: 8px; flex-wrap: wrap; }
 .awi-head .btn-ghost { color: var(--muted); }
 .awi-head [aria-expanded] svg.i { width: 14px; height: 14px; transition: transform .15s; }
@@ -130,6 +130,8 @@
         h('button', { type: 'button', class: 'btn btn-sm', title: 'Look at the tools\' settings again', onclick: () => load(true) }, icon('refresh'), 'Check again')) : null];
   }
 
+  /** The name inside a sentence: without the part in brackets that tells two programs apart in the list. */
+  const said = t => t.name.replace(/ \([^()]*\)$/, '');
   const toggle = id => { if (open.has(id)) open.delete(id); else open.add(id); paint(); };
   function row(t) {
     const [word, cls] = STATUS[t.status] || [t.status, ''];
@@ -139,7 +141,7 @@
     const remove = () => h('button', { type: 'button', class: 'btn btn-sm', onclick: () => changeDialog([t], true) }, hasHooks(t) ? 'Remove protection' : 'Remove safety skill');
     return h('li', { class: 'awi-tool', key: 't-' + t.id, 'data-tool': t.id, tabindex: '-1' },
       h('div', { class: 'awi-head' },
-        h('div', {}, h('strong', {}, t.name), h('span', { class: 'badge ' + cls }, word)),
+        h('div', { class: 'awi-title' }, h('strong', {}, t.name), h('span', { class: 'badge ' + cls }, word)),
         h('div', { class: 'row' },
           canProtect(t) ? h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `${broken ? 'Protect again' : 'Protect'}: ${t.name}`, onclick: () => changeDialog([t], false) }, broken ? 'Protect again' : 'Protect') : null,
           // The next step of a tool that needs attention can be to remove the protection.
@@ -222,7 +224,7 @@
       const seen = new Map(); // the files the person opened or closed, kept when the list is drawn again
       const list = h('div', { class: 'stack' });
       const go = h('button', { type: 'submit', class: remove ? 'btn btn-danger' : 'btn btn-primary', disabled: true });
-      const all = tools.map(t => t.name), names = all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
+      const all = tools.map(said), names = all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
       const ready = () => previews ? tools.filter((t, i) => previews[i].files) : [];
 
       // Every line that will be written, one file at a time. Open from the start only when lines
@@ -233,7 +235,7 @@
       function render() {
         const ok = ready();
         go.disabled = busy || !previews || !ok.length;
-        go.replaceChildren(remove ? 'Remove protection' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${(ok[0] || tools[0]).name}`);
+        go.replaceChildren(remove ? 'Remove protection' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${said(ok[0] || tools[0])}`);
         if (!previews) { list.replaceChildren(h('p', { class: 'muted' }, 'Working out what will be written…')); return; }
         list.replaceChildren(...tools.map((t, i) => {
           const p = previews[i];
@@ -243,7 +245,7 @@
               : p.files.length ? p.files.map(everyLine)
               : h('p', { class: 'muted', style: 'margin:0' }, remove ? 'There is nothing of AgentWarden\'s left to remove.' : 'Nothing needs to be written: the files are already as they should be.'),
             !remove && !p.error && (t.limits || []).length
-              ? h('details', {}, h('summary', {}, `What AgentWarden cannot do in ${t.name}`), h('ul', {}, t.limits.map(l => h('li', {}, l)))) : null);
+              ? h('details', {}, h('summary', {}, `What AgentWarden cannot do in ${said(t)}`), h('ul', {}, t.limits.map(l => h('li', {}, l)))) : null);
         }));
       }
       async function preview() {
