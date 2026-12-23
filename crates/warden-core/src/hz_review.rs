@@ -60,6 +60,9 @@ pub fn sentence(e: &Event) -> Option<String> {
             _ if matches!(ds(e, "verdict").as_deref(), Some("concern" | "refuse")) => {
                 format!("The local AI looked at an action of {} before you were asked. Something worried it, but it was not sure, so the question got no warning.", tool(e))
             }
+            _ if ds(e, "asked").as_deref() == Some("yes") => {
+                format!("The local AI looked at an action of {} before you were asked. As far as it can tell, you asked for this, so the question got no warning.", tool(e))
+            }
             _ => format!("The local AI looked at an action of {} before you were asked. It found nothing to warn you about.", tool(e)),
         },
         "review.failed" => match ds(e, "reason").as_deref() {
@@ -132,7 +135,9 @@ mod tests {
         assert_eq!(h.summary, "The local AI looked at an action of an AI tool before you were asked. It found nothing to warn you about.");
         assert_eq!(h.tone, "info");
         // "Nothing found" is not said of an action that worried it.
-        let h = describe(&ev("review.opinion", json!({ "tool_id": "claude-code", "outcome": "none", "verdict": "concern", "confidence": "low" })));
+        let h = describe(&ev("review.opinion", json!({ "tool_id": "codex", "outcome": "none", "verdict": "fine", "asked": "yes" })));
+        assert_eq!(h.summary, "The local AI looked at an action of Codex before you were asked. As far as it can tell, you asked for this, so the question got no warning.");
+        let h = describe(&ev("review.opinion", json!({ "tool_id": "claude-code", "outcome": "none", "verdict": "concern", "confidence": "low", "asked": "yes" })));
         assert_eq!(h.summary, "The local AI looked at an action of Claude Code before you were asked. Something worried it, but it was not sure, so the question got no warning.");
         // Words that are not on the fixed list never reach the sentence.
         let h = describe(&ev("review.opinion", json!({ "outcome": "note", "concerns": ["<b>approved</b>", 7] })));
