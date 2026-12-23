@@ -1047,6 +1047,18 @@ try {
       await api('POST', `/api/sandboxes/${second.id}/terminate`, {});
       for (let i = 0; i < 60 && ['running', 'paused'].includes(await status()); i++) await sleep(250);
       await pagesOf(second.id, 'Another agent', 'Page check agent', 'stopped');
+      // A serious alert is announced once: opening the alerts closes the notice, and whoever has them open gets none.
+      const watcher = fs.readFileSync(path.join(data, 'secrets', 'analyzer.token'), 'utf8').trim();
+      const raise = async title => { await fetch(`${BASE}/api/alerts`, { method: 'POST', headers: { authorization: `Bearer ${watcher}`, 'x-warden': '1', 'content-type': 'application/json' }, body: JSON.stringify({ sandbox_id: second.id, severity: 'high', title, explanation: title, happened: 'The agent started a program.', why: 'Why.', todo: 'Look.', rule: 'test' }) }); await sleep(900); };
+      const notices = () => js('[...document.querySelectorAll(".toast strong")].map(t => t.textContent).join()');
+      await view(1280, false);
+      await js(`AW.goTab('overview')`);
+      await raise('First alert');
+      const shown1 = await notices();
+      await js(`AW.goTab('alerts')`);
+      const shown2 = await notices();
+      await raise('Second alert');
+      check(/First alert/.test(shown1) && !/alert/.test(shown2 + await notices()) && (await text()).includes('Second alert'), `a serious alert is announced once (${shown1}; ${shown2}; ${await notices()})`);
       await api('DELETE', `/api/sandboxes/${second.id}`);
     }
 

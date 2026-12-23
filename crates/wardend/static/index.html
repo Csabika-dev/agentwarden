@@ -1044,7 +1044,7 @@ function toast(kind, title, msg, fix, opts = {}) {
   }
   while (box.children.length >= 5) box.firstElementChild.remove();
   const role = kind === 'error' || kind.startsWith('alert') ? 'alert' : 'status';
-  const el = h('div', { class: 'toast ' + kind, role },
+  const el = h('div', { class: 'toast ' + kind, role, 'data-alert-of': opts.alertOf || null },
     h('strong', {}, title),
     h('button', { type: 'button', class: 'btn btn-ghost btn-sm x', 'aria-label': 'Dismiss notification', onclick: () => el.remove() }, icon('x')),
     msg ? h('div', { class: 'msg' }, msg) : null,
@@ -1325,8 +1325,10 @@ function ingest(e, quiet) {
   if (e.category === 'alert' && !e.lab && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report (the service marks them "lab")
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
     if (!quiet && SEV_RANK[e.severity] >= 3) {
-      const d = details(e);
-      toast('alert-' + pick(e.severity, SEVS, 'high'), `${sbName(e.sandbox_id)}: ${String(d.title || 'security alert')}`, trunc(alertParts(e).happened, 140), '', { action: { label: 'Show', fn: () => { S.selectedId = e.sandbox_id; goTab('alerts'); } } });
+      const title = `${sbName(e.sandbox_id)}: ${String(details(e).title || 'security alert')}`;
+      // Whoever has the alerts of this sandbox in front sees it there, at the top.
+      if (S.view === 'sandbox' && S.tab === 'alerts' && S.selectedId === e.sandbox_id && !document.hidden) announce(title);
+      else toast('alert-' + pick(e.severity, SEVS, 'high'), title, trunc(alertParts(e).happened, 140), '', { alertOf: e.sandbox_id, action: { label: 'Show', fn: () => { S.selectedId = e.sandbox_id; goTab('alerts'); } } });
     }
     if (S.view === 'sandbox' && S.tab === 'alerts') markAlertsSeen();
     renderTabs(); renderSidebar();
@@ -1812,6 +1814,7 @@ function alertIsNew(a) {
   return a.seq > Math.max(S.alertsSeenSeq, seenAlerts[a.sandbox_id] || 0) && S.sandboxes.some(sb => sb.id === a.sandbox_id);
 }
 function markAlertsSeen() {
+  for (const t of document.querySelectorAll('[data-alert-of]')) if (t.dataset.alertOf === S.selectedId) t.remove();
   const newest = S.alerts.find(a => a.sandbox_id === S.selectedId);
   if (!newest || !alertIsNew(newest)) return;
   seenAlerts[newest.sandbox_id] = newest.seq;
