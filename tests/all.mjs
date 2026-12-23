@@ -257,11 +257,17 @@ class Test {
   async stop(child) { if (win) child.kill(); else await endGroup(child.pid); await child.ended; }
   async end() {
     await Promise.all([...this.children].map(c => this.stop(c)));
-    for (const pid of this.groups) if (await endGroup(pid)) fs.writeSync(this.log, `\n[all.mjs] program ${pid} had left something running; it was ended\n`);
+    for (const pid of this.groups) {
+      const left = groupOf(pid);
+      if (await endGroup(pid)) fs.writeSync(this.log, `\n[all.mjs] program ${pid} had left something running; it was ended: ${left.join(' | ') || '(gone by itself)'}\n`);
+    }
     if (this.outside) fs.rmSync(this.outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     fs.closeSync(this.log);
   }
 }
+// Linux and macOS: what a program started and what still runs, as command lines.
+const groupOf = pid => (spawnSync('ps', ['-A', '-o', 'pgid=', '-o', 'args='], { encoding: 'utf8', timeout: 10000 }).stdout || '').split('\n')
+  .map(l => /^\s*(\d+)\s+(.*)$/.exec(l)).filter(m => m && Number(m[1]) === pid).map(m => m[2].slice(0, 120));
 // Linux and macOS: ends a program and everything it started. Politely first: wardend stops its
 // agents before it goes. Returns false when nothing was left.
 async function endGroup(pid) {
