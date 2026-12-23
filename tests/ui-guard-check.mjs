@@ -53,18 +53,29 @@ await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 process.on('uncaughtException', e => { console.log(`FAIL the check stopped: ${e.stack}`); ws.send(JSON.stringify({ id: 0, method: 'Browser.close' })); setTimeout(() => process.exit(1), 500); });
 let nextId = 1;
 const pending = new Map(), errors = [];
+const asked = new Set(); // what the page asked the service and has no answer to yet
 ws.onmessage = m => {
   const msg = JSON.parse(m.data);
   if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result || msg.error); pending.delete(msg.id); return; }
   if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+  if (msg.method === 'Network.requestWillBeSent' && msg.params.type === 'Fetch') asked.add(msg.params.requestId);
+  if (msg.method === 'Network.loadingFinished' || msg.method === 'Network.loadingFailed') asked.delete(msg.params.requestId);
   if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map(a => a.value ?? a.description).join(' '));
 };
 const send = (method, params = {}) => new Promise(r => { const id = nextId++; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
 const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) { check(false, `script error: ${r.exceptionDetails.exception?.description || expr}`); return undefined; } return r?.result?.value; }; // carry on, so Edge is always closed
 const until = async (expr, what, ms = 5000) => { for (let t = 0; t < ms; t += 100) { if (await js(expr)) return true; await sleep(100); } check(false, `waited for ${what}`); return false; };
 const text = () => js('document.querySelector("#content").innerText');
-// Focuses before clicking, as a real click does, so that focus can be put back afterwards.
-const click = label => js(`(() => { const el = [...document.querySelectorAll('button, label, summary')].find(e => e.offsetParent && e.textContent.trim().startsWith(${JSON.stringify(label)})); if (el) { el.focus(); el.click(); } return !!el; })()`);
+// Focuses before clicking, as a real click does, so that focus can be put back afterwards. Waits for
+// the button: on a slow computer the page has it later than the moment `open` gives it, and a click
+// that hits nothing would only show up as other failures further down.
+const click = async label => {
+  for (let i = 0; i < 80; i++) {
+    if (await js(`(() => { const el = [...document.querySelectorAll('button, label, summary')].find(e => e.offsetParent && e.textContent.trim().startsWith(${JSON.stringify(label)})); if (el) { el.focus(); el.click(); } return !!el; })()`)) return true;
+    await sleep(100);
+  }
+  return check(false, `there is "${label}" to click`);
+};
 const key = async (k, mods = 0) => {
   const code = { Tab: 9, Enter: 13, Escape: 27, ' ': 32, ArrowDown: 40, ArrowRight: 39 }[k];
   for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k === ' ' ? 'Space' : k, windowsVirtualKeyCode: code, modifiers: mods, text: type === 'keyDown' && (k === 'Enter' || k === ' ') ? (k === 'Enter' ? '\r' : ' ') : undefined });
@@ -73,7 +84,7 @@ const key = async (k, mods = 0) => {
 const focused = () => js('(() => { const a = document.activeElement; if (!a) return ""; const l = a.tagName === "INPUT" && a.closest("label"); return (a.getAttribute("aria-label") || (l && l.textContent) || a.textContent || a.value || a.tagName).trim().slice(0, 60); })()');
 const tabTo = async (label, max = 80) => { for (let i = 0; i < max; i++) { await key('Tab'); if ((await focused()).startsWith(label)) return true; } check(false, `reach "${label}" with Tab`); return false; };
 
-await send('Page.enable'); await send('Runtime.enable');
+await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 async function open(scenario, { width = 1280, dark = false, query = '', hash = '' } = {}) {
   await fetch(`${BASE}/mock/use?s=${scenario}${query}`);
   await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
@@ -82,7 +93,14 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await sleep(100);
   await send('Page.navigate', { url: `${BASE}/${hash}` });
   await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
-  await sleep(700);
+  // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
+  // A slow computer needs longer for that, and many checks below look only once.
+  for (let i = 0, same = 0, last = null; i < 80 && same < 7; i++) {
+    const now = String(await text()).replace(/\d+/g, '#'); // a countdown is no news
+    same = !asked.size && now === last ? same + 1 : 0;
+    last = now;
+    await sleep(100);
+  }
 }
 async function shot(name) {
   if (!SHOTS) return;
