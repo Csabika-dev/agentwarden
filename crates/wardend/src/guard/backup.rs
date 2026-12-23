@@ -26,7 +26,8 @@ use warden_core::runlater as later;
 use super::deletes::Found;
 use super::store::{Guard, Session};
 use warden_core::deletes::Why;
-use crate::state::AppRef;
+use crate::fsafe;
+use crate::state::{private_dir, AppRef};
 
 /// A link of any kind (on Windows also a junction): never followed, never copied.
 fn is_link(md: &std::fs::Metadata) -> bool {
@@ -50,18 +51,22 @@ pub struct FileRec {
     pub n: u32,
     pub ts: String,
     /// The file, as shown and as used.
+    #[serde(with = "any_name")]
     pub path: PathBuf,
     /// The name the tool used, when that is what makes the file one that runs later and
     /// `path`, where a link leads, does not say so.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "any_name::maybe", skip_serializing_if = "Option::is_none")]
     pub named: Option<PathBuf>,
-    /// The same in the form `assess` compares paths in.
+    /// What tells it apart from every other file ([`id_of`]).
     pub norm: String,
     /// Whether it was there before the session touched it.
     pub existed: bool,
     /// Size and time of change before the session touched it.
     pub size: u64,
     pub mtime: u64,
+    /// Linux and macOS: how open to other people the folders it is in were, its own first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<u32>,
     /// A copy was taken.
     pub copy: bool,
     /// Why there is no copy.
@@ -86,6 +91,69 @@ impl FileRec {
     pub fn kept_bytes(&self) -> u64 {
         (if self.copy { self.size } else { 0 }) + (if self.kept_present == Some(true) { self.kept_size } else { 0 })
     }
+}
+
+/// A path in a session's file, as [`exact`] writes it: one that is no text would make saving
+/// the session fail, and with it what leads back to every copy it has.
+mod any_name {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(p: &Path, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&exact(p))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        Ok(from_exact(&String::deserialize(d)?))
+    }
+
+    pub mod maybe {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(p: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+            p.as_deref().map(exact).serialize(s)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+            Ok(Option::<String>::deserialize(d)?.map(|t| from_exact(&t)))
+        }
+    }
+}
+
+/// A path as a person reads it, also one that is no text.
+fn shown_path(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// A path as text that says all of it. On Linux a name can hold bytes that are no text: each
+/// is a NUL here, which no path can hold, and two hex digits.
+fn exact(p: &Path) -> String {
+    #[cfg(unix)]
+    if p.to_str().is_none() {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for part in std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).utf8_chunks() {
+            text.push_str(part.valid());
+            part.invalid().iter().for_each(|b| _ = write!(text, "\0{b:02x}"));
+        }
+        return text;
+    }
+    shown_path(p)
+}
+
+/// The path that [`exact`] wrote down.
+fn from_exact(text: &str) -> PathBuf {
+    #[cfg(unix)]
+    if let Some((start, rest)) = text.split_once('\0') {
+        let mut bytes = start.as_bytes().to_vec();
+        for part in rest.split('\0') {
+            let byte = part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            bytes.extend(byte);
+            bytes.extend_from_slice(part[if byte.is_some() { 2 } else { 0 }..].as_bytes());
+        }
+        return <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into();
+    }
+    PathBuf::from(text)
 }
 
 /// A smaller total for the test daemon with this data folder.
@@ -124,6 +192,12 @@ fn mtime(md: &std::fs::Metadata) -> u64 {
 }
 
 /// What `canonicalize` answers, in the form paths are written in.
+#[cfg(not(windows))]
+fn clean(c: PathBuf) -> PathBuf {
+    c
+}
+
+#[cfg(windows)]
 fn clean(c: PathBuf) -> PathBuf {
     let s = c.to_string_lossy();
     match s.strip_prefix(r"\\?\UNC\") {
@@ -143,10 +217,10 @@ pub fn on_local_disk(p: &Path) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && crate::fsafe::local_path(&s[..3]).is_some()
 }
 
-/// Linux and macOS: an absolute path outside the kernel's own file systems (`fsafe`). A `.`
-/// or `..` in it (a search in `.` is `<cwd>/.`) is judged by where it leads as text; as on
-/// Windows, where only the drive is looked at, it does not make the path "not local", which
-/// would leave it unresolved (`/var/...` where everything else says `/private/var/...`).
+/// Linux and macOS: an absolute path outside the kernel's own file systems, and not below
+/// `/net`, where a name is another computer that looking at it would contact. A disk that is
+/// mounted is a disk like any other here, also one that another computer shares. A `.` or `..`
+/// (a search in `.` is `<cwd>/.`) counts for where it leads as text.
 #[cfg(not(windows))]
 pub fn on_local_disk(p: &Path) -> bool {
     use std::path::Component;
@@ -161,11 +235,9 @@ pub fn on_local_disk(p: &Path) -> bool {
             Component::Prefix(_) => return false,
         }
     }
-    if !p.has_root() {
-        return false;
-    }
-    let text: PathBuf = std::iter::once(std::ffi::OsStr::new("/")).chain(parts).collect();
-    text.to_str().and_then(crate::fsafe::local_path).is_some()
+    let at = |i: usize| parts.get(i).and_then(|n| n.to_str());
+    // (`/dev/shm` is a folder for files, in memory.)
+    p.has_root() && !matches!((at(0), at(1)), (Some("proc" | "sys" | "net"), _)) && (at(0) != Some("dev") || at(1) == Some("shm"))
 }
 
 /// The file a path really leads to: links and the short names Windows keeps for old
@@ -245,7 +317,7 @@ fn why_word(why: Why) -> &'static str {
 /// read-only, a full disk or a program that guards it all look fine from the outside.
 pub(super) fn can_write(dir: &Path) -> bool {
     let probe = dir.join("probe.tmp");
-    let ok = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&probe, b"AgentWarden")).is_ok();
+    let ok = private_dir(dir).and_then(|()| std::fs::write(&probe, b"AgentWarden")).is_ok();
     let _ = std::fs::remove_file(&probe);
     ok
 }
@@ -303,6 +375,42 @@ fn coming(c: &Announced, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf
     out
 }
 
+/// Places taken for one name that is only known in lower case.
+const MAX_CASES: usize = 8;
+
+/// The places on disk that a path of a command can mean. The rules compare in lower case, and
+/// where they worked a place out (a folder the command goes to first, a variable) they know it
+/// only so. Where the disk tells capital letters apart, everything there that is called so
+/// without them is meant, and the name as it is; else the path itself.
+fn in_own_case(p: &Path) -> Vec<PathBuf> {
+    let lower = p.to_str().filter(|s| s.to_lowercase() == *s && on_local_disk(p));
+    let Some(text) = lower.filter(|_| fsafe::tells_case_apart(p)) else { return vec![p.to_path_buf()] };
+    let mut here = vec![PathBuf::from("/")];
+    let parts: Vec<&str> = text.split('/').filter(|n| !n.is_empty()).collect();
+    for (i, name) in parts.iter().enumerate() {
+        let next = here.iter().flat_map(|dir| {
+            let mut found = fsafe::in_any_case(dir, name);
+            let plain = dir.join(name);
+            if (found.is_empty() || i == parts.len() - 1) && !found.contains(&plain) {
+                found.push(plain);
+            }
+            found
+        });
+        here = next.take(MAX_CASES).collect();
+    }
+    here
+}
+
+/// What an action announces, by the names on disk. `command`: a command's names can be
+/// worked out ones, a tool's own message gives them exactly.
+fn on_disk(c: Announced, command: bool) -> Vec<Announced> {
+    if !command {
+        return vec![c];
+    }
+    let from = c.from.as_deref().and_then(|f| in_own_case(f).into_iter().next());
+    in_own_case(&c.named).into_iter().map(|named| Announced { named, from: from.clone(), ..c.clone() }).collect()
+}
+
 /// Copies the files an action is about to change or delete. Blocking file work. `planned`:
 /// what a delete hits, worked out first (`deletes::look`); its list replaces the action's own.
 /// Answers how many of a delete's files were to be saved and could not be: the person has not
@@ -319,14 +427,15 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     let mut announced = core::announced_changes(action, cfg, ctx);
     // Should there be too many: the ones that run later are not the ones left out.
     announced.sort_by_key(|c| !c.delete && later::by_path(&c.path.to_string_lossy()).is_none());
-    for c in announced.into_iter().take(MAX_PER_ACTION) {
+    let command = is_command(action);
+    for c in announced.into_iter().take(MAX_PER_ACTION).flat_map(|c| on_disk(c, command)) {
         // The name as the action wrote it: on Linux `New.txt` and `new.txt` are two files.
         // A delete that was worked out on disk first, and taken there in full, is saved from
         // that plan instead; one the plan took less of (a misread `-r`) is walked here as before.
         // Compared by the name on disk: the command may have used a short name or a link. The
         // name it did use goes along, for what runs later under that name.
         let path = pretty(&c.named);
-        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&norm_of(&c.path)) || f.covered.contains(&norm_of(&path)));
+        let covered = c.delete && planned.is_some_and(|f| f.covered.contains(&id_of(&c.named)) || f.covered.contains(&id_of(&path)));
         if rebuilt(&path) || !on_local_disk(&path) || covered {
             continue;
         }
@@ -373,7 +482,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: key_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
         if g.session(key, |s| add(s, rec.clone())).flatten().is_some() {
             app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result("error").severity(Severity::Low)
-                .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "skipped": "too_many" })));
+                .details(json!({ "session": key, "tool_id": action.app, "path": shown_path(&rec.path), "skipped": "too_many" })));
         }
     }
     make_room(app, g, key);
@@ -424,16 +533,35 @@ fn add(s: &mut Session, mut rec: FileRec) -> Option<u32> {
     Some(n)
 }
 
-/// The one name a file has on the session's list, however the tool wrote it: [`norm_of`] its
+/// The one name a file has on the session's list, however the tool wrote it: [`id_of`] its
 /// name on disk. The same file by its short name or through a link is the same file there.
 fn key_of(p: &Path) -> String {
-    norm_of(&pretty(p))
+    id_of(&pretty(p))
 }
 
 /// A path as text for comparing: only paths named as they are on disk (see [`pretty`],
-/// [`real_path`]) may be compared with each other.
+/// [`real_path`]) may be compared with each other. For places, as the rules compare them;
+/// one file is told from another by [`id_of`].
 pub(crate) fn norm_of(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+/// What tells a file apart from every other, for a path named as it is on disk: [`norm_of`] it,
+/// and where the disk tells capital letters apart its [`exact`] name. `README` and `readme` are
+/// two files there; taken for one, the second would be changed without a copy.
+pub(crate) fn id_of(p: &Path) -> String {
+    if cfg!(windows) {
+        norm_of(p)
+    } else if fsafe::tells_case_apart(p.parent().unwrap_or(p)) {
+        exact(p)
+    } else {
+        exact(p).to_lowercase()
+    }
+}
+
+/// Whether an action is a command: text, of which the rules work out the names.
+fn is_command(action: &Action) -> bool {
+    matches!(action.kind, core::ActionKind::Shell { .. })
 }
 
 /// What a delete hits: copied (said one by one for the first few, then once for all), and
@@ -452,8 +580,8 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
         }
     }
     if copied > 0 {
-        let at = f.folder.as_deref().map(pretty);
-        app.record(Draft::new("guard", "guard.backup", "daemon").resource(at.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).result("ok").severity(Severity::Info)
+        let at = f.folder.as_deref().map(|p| shown_path(&pretty(p)));
+        app.record(Draft::new("guard", "guard.backup", "daemon").resource(at.clone().unwrap_or_default()).result("ok").severity(Severity::Info)
             .details(json!({ "session": key, "tool_id": action.app, "path": at, "files": copied, "size": bytes, "more": true })));
     }
     for (p, why) in &f.lost {
@@ -488,7 +616,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
 #[allow(clippy::too_many_arguments)]
 fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, p: &Path, say: bool) -> Option<(bool, u64)> {
     let path = pretty(p);
-    let norm = norm_of(&path); // as `key_of`
+    let norm = id_of(&path); // as `key_of`
     let (known, used) = g.session(key, |s| (s.files.iter().any(|f| f.norm == norm && f.restored.is_none()), s.files.iter().filter(|f| f.copy).map(|f| f.size).sum::<u64>()))?;
     if known {
         return None;
@@ -526,9 +654,10 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     if rec.existed && skipped.is_none() {
         let dir = g.copies_dir(key);
         let to = dir.join(format!("{n}.bin"));
-        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(p, &to)) {
-            Ok(_) => {
+        match private_dir(&dir).and_then(|()| copy_file(p, &to)) {
+            Ok(()) => {
                 rec.copy = true;
+                rec.folders = folder_modes(&rec.path);
                 g.mended("copies");
             }
             Err(e) => {
@@ -549,7 +678,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     if rec.existed && (say || !rec.copy) {
         app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result(if rec.copy { "ok" } else { "error" })
             .severity(if rec.copy { Severity::Info } else { Severity::Low })
-            .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "n": n, "size": rec.size, "skipped": skipped })));
+            .details(json!({ "session": key, "tool_id": action.app, "path": shown_path(&rec.path), "n": n, "size": rec.size, "skipped": skipped })));
     }
     Some((rec.copy, rec.size))
 }
@@ -557,15 +686,43 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
 /// After the action: notes what the changed files look like now, so a later change by
 /// someone else can be told apart from the tool's own.
 pub fn after_change(g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context) {
-    // What goes into a folder is announced on its own: the rest of it is not the tool's.
-    let changed: Vec<(String, bool)> = core::announced_changes(action, cfg, ctx).iter().map(|c| (key_of(&c.named), c.delete || c.way != Way::Folder)).collect();
+    /// A change as it was announced: which file, whether it can be one in another letter
+    /// case, and whether what is in it (should it be a folder) changed with it.
+    struct Changed {
+        id: String,
+        any_case: bool,
+        in_it: bool,
+    }
+    let command = is_command(action);
+    let changed: Vec<Changed> = core::announced_changes(action, cfg, ctx).iter().map(|c| {
+        let id = key_of(&c.named);
+        // As `in_own_case`: what is gone now cannot be looked up on disk any more.
+        let any_case = command && c.named.to_str().is_some_and(|n| n.to_lowercase() == n) && fsafe::tells_case_apart(&c.named);
+        // What goes into a folder is announced on its own: the rest of it is not the tool's.
+        Changed { id: if any_case { id.to_lowercase() } else { id }, any_case, in_it: c.delete || c.way != Way::Folder }
+    })
+    .collect();
     if changed.is_empty() {
         return;
     }
+    let hit = |f: &FileRec| changed.iter().any(|c| {
+        let norm: std::borrow::Cow<str> = if c.any_case { f.norm.to_lowercase().into() } else { f.norm.as_str().into() };
+        norm == c.id || (c.in_it && norm.starts_with(&format!("{}/", c.id)))
+    });
     g.session(key, |s| {
-        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && changed.iter().any(|(c, in_it)| f.norm == *c || (*in_it && f.norm.starts_with(&format!("{c}/"))))) {
+        let listed: std::collections::HashSet<String> = s.files.iter().map(|f| f.norm.clone()).collect();
+        for f in s.files.iter_mut().filter(|f| f.restored.is_none() && hit(f)) {
             if !f.existed {
-                f.path = pretty(&f.path);
+                // It has the name now that the tool gave it: also where the command only said it
+                // in lower case, which no file had before (those are on the list).
+                let made = command && f.after.is_none() && now_at(&f.path) == Now::Missing;
+                let there = if made { in_own_case(&f.path) } else { vec![] };
+                let there: Vec<PathBuf> = there.iter().map(|p| pretty(p)).filter(|p| now_at(p) != Now::Missing && !listed.contains(&id_of(p))).collect();
+                f.path = match <[PathBuf; 1]>::try_from(there) {
+                    Ok([own]) => own,
+                    Err(_) => pretty(&f.path),
+                };
+                f.norm = id_of(&f.path);
             }
             f.after = Some(now_at(&f.path));
         }
@@ -632,7 +789,7 @@ pub fn changes(g: &Guard, key: &str) -> Option<Vec<Value>> {
                 _ => f.size,
             };
             let why_not = if back { f.kept_present.is_none().then(|| "the version from before it was put back was not kept".to_string()) } else { no_copy(f) };
-            Some(json!({ "n": f.n, "ts": f.ts, "path": f.path, "op": op, "size": size, "can_restore": why_not.is_none(), "why_not": why_not, "restored": back }))
+            Some(json!({ "n": f.n, "ts": f.ts, "path": shown_path(&f.path), "op": op, "size": size, "can_restore": why_not.is_none(), "why_not": why_not, "restored": back }))
         })
         .collect(),
     )
@@ -712,8 +869,8 @@ pub(super) fn runs_later_read(g: &Guard, key: &str) -> Option<(Value, u64)> {
         let mut v = crate::runlater::line(&line);
         v["n"] = json!(f.n);
         v["ts"] = json!(f.ts);
-        v["path"] = json!(path);
-        v["leads_to"] = json!(f.named.as_ref().map(|_| &f.path));
+        v["path"] = json!(shown_path(path));
+        v["leads_to"] = json!(f.named.as_ref().map(|_| shown_path(&f.path)));
         v["op"] = json!(op);
         v["restored"] = json!(back);
         v["can_restore"] = json!(!back && why_not.is_none());
@@ -723,15 +880,63 @@ pub(super) fn runs_later_read(g: &Guard, key: &str) -> Option<(Value, u64)> {
     Some((json!({ "items": items, "more": more }), read))
 }
 
-/// Copies `from` over `to` in one step (a temporary file next to it, then a rename).
-fn replace(from: &Path, to: &Path) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("the file could not be written: {e}");
-    if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir).map_err(fail)?;
+/// Copies a file with its rights (whether it is a program) and its time of change: Windows'
+/// own copy does that, elsewhere the time is set.
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    #[cfg(unix)]
+    {
+        // A file the person locked on a Mac: its copy is AgentWarden's, to use and to delete.
+        #[cfg(target_os = "macos")]
+        if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str())) {
+            // SAFETY: `c` is NUL-terminated and outlives the call.
+            unsafe { libc::chflags(c.as_ptr(), 0) };
+        }
+        if let (Ok(at), Ok(copy)) = (std::fs::metadata(from).and_then(|m| m.modified()), std::fs::File::open(to)) {
+            let _ = copy.set_modified(at);
+        }
     }
-    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = to.with_file_name(format!(".{name}.agentwarden.tmp"));
-    std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, to)).map_err(|e| {
+    Ok(())
+}
+
+/// Linux and macOS: the rights of the folders a file is in. A delete can take them along, and
+/// what only the person could open must not come back open to everybody on the computer.
+#[cfg(unix)]
+fn folder_modes(file: &Path) -> Vec<u32> {
+    let rights = |d: &Path| std::fs::metadata(d).ok().map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777);
+    file.ancestors().skip(1).map_while(rights).collect()
+}
+
+#[cfg(not(unix))]
+fn folder_modes(_file: &Path) -> Vec<u32> {
+    vec![]
+}
+
+/// Makes the folders a file was in again, where they are gone.
+fn make_folders(f: &FileRec) -> std::io::Result<()> {
+    let Some(dir) = f.path.parent() else { return Ok(()) };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let gone: Vec<(usize, &Path)> = dir.ancestors().enumerate().take_while(|(_, d)| std::fs::symlink_metadata(d).is_err()).collect();
+        for (i, d) in gone.into_iter().rev() {
+            let Some(mode) = f.folders.get(i) else { break };
+            // (Nobody else's from the start; and AgentWarden has to write into it now.)
+            std::fs::DirBuilder::new().mode(0o700).create(d)?;
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode | 0o700))?;
+        }
+    }
+    std::fs::create_dir_all(dir)
+}
+
+/// Copies `from` over the file in one step (a temporary file next to it, then a rename).
+fn replace(from: &Path, f: &FileRec) -> Result<(), String> {
+    let (to, fail) = (&f.path, |e: std::io::Error| format!("the file could not be written: {e}"));
+    make_folders(f).map_err(fail)?;
+    // A name nobody knows beforehand: this is written into folders an AI tool can write to, and
+    // through a link it put there under that name AgentWarden would write somewhere else.
+    let tmp = to.with_file_name(format!(".agentwarden-{}.tmp", warden_core::short_id()));
+    copy_file(from, &tmp).and_then(|()| std::fs::rename(&tmp, to)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(e)
     })
@@ -762,14 +967,18 @@ fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(Strin
             None
         }
         _ => {
-            std::fs::create_dir_all(dir).and_then(|_| std::fs::copy(&f.path, dir.join(format!("{}.now.bin", f.n)))).map_err(|e| format!("the present version could not be kept: {e}"))?;
+            let version = dir.join(format!("{}.now.bin", f.n));
+            // One from an earlier time can be read-only, like the file it was made of.
+            let _ = std::fs::remove_file(&version);
+            private_dir(dir).and_then(|()| copy_file(&f.path, &version)).map_err(|e| format!("the present version could not be kept: {e}"))?;
             Some(true)
         }
     };
     if f.existed {
-        replace(&dir.join(format!("{}.bin", f.n)), &f.path)?;
-        // The file is as it was, also by its date.
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&f.path) {
+        replace(&dir.join(format!("{}.bin", f.n)), f)?;
+        // The file is as it was, also by its date. (On Linux and macOS a read-only file's too,
+        // which its owner can open for reading only.)
+        if let Ok(file) = std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(&f.path) {
             let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(f.mtime));
         }
     } else {
@@ -790,7 +999,7 @@ fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
     }
     if kept {
         let version = dir.join(format!("{}.now.bin", f.n));
-        replace(&version, &f.path)?;
+        replace(&version, f)?;
         let _ = std::fs::remove_file(&version); // it is the file again
         Ok(())
     } else if now == Now::Missing {
@@ -854,10 +1063,10 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
     make_room(app, g, key);
     g.flush();
     app.record(Draft::new("guard", "guard.restore", "user").details(json!({
-        "session": key, "tool_id": tool, "restored": done.len(), "skipped": skipped.len(), "paths": done.iter().take(20).collect::<Vec<_>>(), "force": force,
+        "session": key, "tool_id": tool, "restored": done.len(), "skipped": skipped.len(), "paths": done.iter().take(20).map(|p| shown_path(p)).collect::<Vec<_>>(), "force": force,
     })));
     // `restored` counts changes; `files` the files they belong to (one file can have several).
-    let mut files: Vec<String> = done.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+    let mut files: Vec<String> = done.iter().map(|p| id_of(p)).collect();
     files.sort();
     files.dedup();
     Some(json!({ "restored": done.len(), "files": files.len(), "skipped": skipped }))
