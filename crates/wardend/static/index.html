@@ -2697,7 +2697,7 @@ function gatewayEditor(sb) {
     } }, 'Save AI rules'))));
 }
 const LONGEST_ANSWER = 'Longest answer (tokens)';
-const REMOVE_KEYS = 'Take keys and tokens out of what the agent sends to the AI, before it leaves this PC';
+const REMOVE_KEYS = 'Take the keys and tokens AgentWarden recognises out of what the agent sends to the AI, before it leaves this PC';
 function modelChips(id, values) {
   const chips = h('div', { class: 'chips' });
   const inp = h('input', { class: 'input mono', id, list: id + '-dl', placeholder: DEFAULT_MODEL, spellcheck: 'false', onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addM(); } } });
