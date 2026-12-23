@@ -369,6 +369,19 @@ const USER_FOLDERS: &[&str] = &[
     "Library/Containers", "Library/Group Containers", "Library/CloudStorage", ".config", ".local", ".local/share",
 ];
 
+/// Whether `p` may lie in `dir` and only names it by the short names Windows gives long ones:
+/// `RUNNER~1` for `runneradmin`, `WA9650~2` where many names begin alike. The disk knows for certain.
+fn may_lie_in(p: &str, dir: &str) -> bool {
+    let short_for = |name: &str, long: &str| {
+        let Some((start, number)) = name.split_once('~').filter(|(s, _)| s.len() > 1) else { return false };
+        let long: String = long.chars().filter(|c| !matches!(c, ' ' | '.')).collect();
+        let hashed = start.len() == 6 && long.get(..2) == start.get(..2) && start.bytes().skip(2).all(|b| b.is_ascii_hexdigit());
+        number.starts_with(|c: char| c.is_ascii_digit()) && (long.starts_with(start) || hashed)
+    };
+    let mut names = p.split('/');
+    p.contains('~') && dir.split('/').all(|d| names.next().is_some_and(|n| n == d || short_for(n, d)))
+}
+
 impl Places {
     pub fn new(cwd: Option<&Path>, cfg: &GuardConfig, ctx: &Context) -> Self {
         let system = System::of(&ctx.home.to_string_lossy());
@@ -671,6 +684,12 @@ impl Places {
         self.in_project(p) && !self.cwd.as_deref().is_some_and(|c| within(&self.home, c))
     }
 
+    /// Whether it may lie in the project and only names it by short names (see [`may_lie_in`]):
+    /// `SHOPPI~1` can also be the folder next to it.
+    pub fn may_be_in_project(&self, p: &str) -> bool {
+        [&self.cwd, &self.root].into_iter().flatten().any(|c| may_lie_in(p, c))
+    }
+
     /// The project's folder, the one the tool works in, or one between them.
     pub fn whole_project(&self, p: &str) -> bool {
         self.in_project(p) && self.cwd.as_deref().is_some_and(|c| within(c, p))
@@ -680,7 +699,8 @@ impl Places {
     /// where the home itself lies inside one (some containers and CI machines put it under
     /// /tmp), their projects and files there are still theirs, not throwaway.
     pub fn temp(&self, p: &str) -> bool {
-        if inside(p, &format!("{}/appdata/local/temp", self.home)) {
+        let own = format!("{}/appdata/local/temp", self.home);
+        if inside(p, &own) || may_lie_in(p, &own) {
             return true;
         }
         let in_home = !self.home.is_empty() && within(p, &self.home);
@@ -721,6 +741,11 @@ impl Places {
     /// Where an AI tool keeps its own notes (plans, memory): writing there is its normal work.
     pub fn tool_notes(&self, p: &str) -> bool {
         TOOL_NOTES.iter().any(|d| within(p, &format!("{}/{d}", self.home)))
+    }
+
+    /// One of those notes. (Not a folder of them, and not a conversation, which is kept in a `.jsonl`.)
+    pub fn tool_note(&self, p: &str) -> bool {
+        self.tool_notes(p) && [".md", ".json", ".txt"].iter().any(|e| p.ends_with(e)) && !p.contains(['*', '?', '['])
     }
 
     pub fn tool_settings(&self, p: &str) -> bool {
@@ -817,6 +842,26 @@ impl Places {
             },
         };
         rel.split('/').any(is_junk_dir_name)
+    }
+
+    /// Whether this is, or lies in, a folder that tools build again in a project next to this one
+    /// (`../api/node_modules`). Only the names nobody gives a folder of their own count, and only
+    /// where people keep projects: the `node_modules` of an installed program is the program.
+    /// Directly in the home folder or on a drive it is asked about, because a search from there
+    /// (`find ~ -name node_modules -exec rm -rf {} +`) reaches the installed ones.
+    pub fn rebuilt_elsewhere(&self, p: &str) -> bool {
+        const NOT_PROJECTS: &[&str] = &["appdata", "library", "applications", "snap", "users", "home", "root", "mnt", "media", "volumes", "var", "srv", "opt"];
+        let (p, home) = (&*meant(p), &*meant(&self.home));
+        let below = match unix::below_home(p, home) {
+            Some(own) if inside(p, home) => own,
+            Some(_) => return false,
+            None => p.split_once('/').map_or("", |(_, rest)| rest),
+        };
+        let dirs: Vec<&str> = below.split('/').collect();
+        let Some(k) = dirs.iter().position(|d| crate::deletes::rebuilt_folder(d, false)).filter(|k| *k > 0 && is_absolute(p) && !self.system(p)) else { return false };
+        let (top, holder) = (dirs[0], dirs[k - 1]);
+        let installed = matches!(holder, "lib" | "npm" | "node" | "nodejs" | "global") || holder.starts_with("node-v") || dirs[..k].ends_with(&["resources", "app"]);
+        !installed && !top.starts_with('.') && !top.contains(['*', '?', '[']) && !NOT_PROJECTS.contains(&top)
     }
 
     /// Whether deleting this inside the project is everyday work.

@@ -221,7 +221,7 @@ async function aiMode() {
   const sent = lines[lines.length - 1];
   const userMsg = sent.body.messages[0].content;
   check(sent.headers['x-api-key'] === 'test-key' && sent.headers['anthropic-version'] === '2023-06-01', 'key and version headers sent upstream');
-  check(sent.body.model === 'claude-opus-5-5' && sent.body.output_config.format.type === 'json_schema', 'model and JSON-schema output', sent.body.model);
+  check(sent.body.model === 'claude-opus-5-6' && sent.body.output_config.format.type === 'json_schema', 'model and JSON-schema output', sent.body.model);
   check(!sent.body.thinking && sent.body.temperature === undefined, 'no thinking/temperature parameters (Opus 5.5 rejects them)');
   check(userMsg.includes('<task note=') && (userMsg.match(/<\/task>/g) || []).length === 1, 'task fenced; a "</task>" inside it cannot close the fence', userMsg);
   check(!userMsg.includes(project) && userMsg.includes(path.basename(project)), 'only the project folder name is sent, not its path');
@@ -325,7 +325,7 @@ async function aiMode() {
   check(mine && mine.summary === 'You approved the permissions for “Minecraft site” (Developer profile): changes in 1 folder, 2 websites, low-impact mode on.' && mine.tone === 'ok', 'plain sentence for setup.approved', mine && mine.summary);
   const prop = ev.find(e => e.action === 'setup.proposed' && e.details && e.details.source === 'ai' && e.details.removed && e.details.removed.length);
   check(prop && prop.tone === 'warning' && /Claude suggested permissions/.test(prop.summary) && /left out because they were not safe/.test(prop.summary), 'setup.proposed with removals is a warning', prop && prop.summary);
-  check(prop && prop.details.ai && prop.details.ai.model === 'claude-opus-5-5' && prop.details.ai.cost_usd > 0, 'AI usage and cost recorded', prop && prop.details.ai);
+  check(prop && prop.details.ai && prop.details.ai.model === 'claude-opus-5-6' && prop.details.ai.cost_usd > 0, 'AI usage and cost recorded', prop && prop.details.ai);
   const ver = await call('GET', '/api/audit/verify');
   check(ver.json && ver.json.ok, 'audit chain verifies', ver.json);
 

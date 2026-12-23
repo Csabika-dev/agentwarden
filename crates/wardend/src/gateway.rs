@@ -5,8 +5,9 @@
 //!
 //! Only an exact set of (method, path) pairs is forwarded. Request features that
 //! make the provider contact other hosts or stored data for the sandbox (server
-//! tools, MCP connector, containers, URL/file sources, unlisted betas) are refused,
-//! because that traffic would bypass the network proxy. Every billable request
+//! tools, MCP connector, containers, URL/file sources, stored conversations) are refused,
+//! because that traffic would bypass the network proxy. Names of beta features that
+//! are not on our list are left out of the request. Every billable request
 //! reserves its worst-case cost against the budget before it is forwarded and is
 //! settled afterwards, even if the client disconnects mid-response.
 use std::collections::HashMap;
@@ -72,8 +73,9 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
     })
 }
 
-/// Replaces secrets in every string of the JSON value; returns counts per type.
-pub fn redact(v: &mut Value, found: &mut std::collections::BTreeMap<&'static str, u32>) {
+/// Replaces secrets in every string of the JSON value and counts them per type. Returns
+/// whether anything was changed (a decoy key is taken out, but not counted).
+pub fn redact(v: &mut Value, found: &mut Found) -> bool {
     match v {
         Value::String(s) => {
             // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
@@ -85,12 +87,113 @@ pub fn redact(v: &mut Value, found: &mut std::collections::BTreeMap<&'static str
                     out = re.replace_all(&out, format!("[REDACTED:{name}]").as_str()).into_owned();
                 }
             }
+            let changed = out != *s;
             *s = out;
+            changed
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| redact(x, found)),
-        Value::Object(m) => m.iter_mut().for_each(|(_, x)| redact(x, found)),
-        _ => {}
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| redact(x, found) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| redact(x, found) | c),
+        _ => false,
     }
+}
+
+/// The AI's own thinking, which the provider sealed when it wrote it.
+fn is_sealed_thinking(block: &Value) -> bool {
+    let has = |k: &str| block.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    match block.get("type").and_then(Value::as_str) {
+        Some("thinking") => has("signature"),
+        Some("redacted_thinking") => has("data"),
+        _ => false,
+    }
+}
+
+/// A summary of the conversation that the provider wrote and signed (`compaction`).
+fn is_signed_summary(block: &Value) -> bool {
+    block.get("type").and_then(Value::as_str) == Some("compaction") && block.get("signature").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+/// Takes secrets out of a conversation without breaking it. Returns how many blocks of the
+/// AI's thinking had to be left out.
+///
+/// - Thinking and signed summaries go back exactly as the provider wrote them. It checks its
+///   seal, and one changed letter makes it refuse the conversation from then on. Nothing new
+///   leaves the computer that way: they were written from requests that had the secrets taken
+///   out already.
+/// - A thinking block is also tied to everything that stands before it. The next request, where
+///   the same text is changed in the same way, is what later thinking is written from, so that
+///   stays valid. Only thinking that follows a changed block *within the same answer* was written
+///   next to the original text; the provider would refuse it, so it is left out.
+fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
+    let Some(list) = messages.as_array_mut() else {
+        redact(messages, found);
+        return 0;
+    };
+    let mut left_out = 0;
+    // whether something earlier in the AI's current turn was changed
+    let mut changed = false;
+    for m in list {
+        let by_ai = m.get("role").and_then(Value::as_str) == Some("assistant");
+        changed &= by_ai;
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
+            changed |= redact(m, found) && by_ai;
+            continue;
+        };
+        blocks.retain_mut(|b| {
+            if by_ai && is_sealed_thinking(b) {
+                left_out += usize::from(changed);
+                return !changed;
+            }
+            if !is_signed_summary(b) {
+                changed |= redact(b, found) && by_ai;
+            }
+            true
+        });
+    }
+    left_out
+}
+
+/// How many secrets of each type were taken out.
+type Found = std::collections::BTreeMap<&'static str, u32>;
+
+/// What was already recorded as taken out of a conversation. An AI program sends the whole
+/// conversation again with every request, so without this one key would be recorded (and count
+/// against the sandbox's trust score) as many times as the AI answers.
+#[derive(Default)]
+struct Recorded(HashMap<(String, bool, u64), (usize, Found)>);
+
+impl Recorded {
+    /// Conversations remembered at the same time. Forgetting them only means one more line.
+    const MAX: usize = 1_000;
+
+    /// What is new in this request compared to the one before it in the same conversation.
+    /// A conversation is told by its first message; if it did not grow, it is a new attempt.
+    fn news(&mut self, sandbox: &str, billable: bool, messages: Option<&Value>, found: &Found) -> Found {
+        fn text(v: &Value, h: &mut std::collections::hash_map::DefaultHasher) {
+            use std::hash::Hash;
+            match v {
+                Value::String(s) => s.hash(h),
+                Value::Array(a) => a.iter().for_each(|x| text(x, h)),
+                // the mark for the provider's cache moves on with the conversation
+                Value::Object(m) => m.iter().filter(|(k, _)| k.as_str() != "cache_control").for_each(|(_, x)| text(x, h)),
+                _ => {}
+            }
+        }
+        let list = messages.and_then(Value::as_array);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        list.and_then(|a| a.first()).inspect(|m| text(m, &mut h));
+        let (key, len) = ((sandbox.to_string(), billable, std::hash::Hasher::finish(&h)), list.map_or(0, Vec::len));
+        let before = self.0.get(&key).filter(|(n, _)| len > *n).map(|(_, f)| f.clone()).unwrap_or_default();
+        if self.0.len() >= Self::MAX {
+            self.0.clear();
+        }
+        self.0.insert(key, (len, found.clone()));
+        found.iter().filter_map(|(k, n)| Some((*k, n.checked_sub(before.get(k).copied().unwrap_or(0)).filter(|n| *n > 0)?))).collect()
+    }
+}
+
+fn recorded() -> &'static Mutex<Recorded> {
+    static R: OnceLock<Mutex<Recorded>> = OnceLock::new();
+    R.get_or_init(Default::default)
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +238,9 @@ fn upstream_url(upstream: &str, path: &str, query: Option<&str>) -> Option<reqwe
 
 /// anthropic-beta families that only change how the model works on what it is sent.
 /// Betas for server-side egress or stored data (MCP client, code execution, files,
-/// skills, web tools, batches, agents) are deliberately absent.
+/// skills, web tools, batches, agents, message threads) are deliberately absent. A name
+/// that is not here is left out of the request (see [`split_betas`]); what such a feature
+/// needs in the body is refused by [`check_egress`] with or without its name.
 const BETA_ALLOW: &[&str] = &[
     "prompt-caching-",
     "extended-cache-ttl-",
@@ -153,8 +258,13 @@ const BETA_ALLOW: &[&str] = &[
     "mid-conversation-output-config-",
     "mid-conversation-system-clear-at-",
     "computer-use-",
-    // Sent by Claude Code (checked against 2.1.337). Each only changes how the model
-    // works on what it is sent, or what usage it reports.
+    // Tools that are added in the middle of a conversation. `check_egress` looks at those
+    // definitions too, so only tools that run in the sandbox can be added.
+    "inline-tools-",
+    // Faster answers at twice the price, which the budget counts (`speed: "fast"`).
+    "fast-mode-",
+    // Sent by Claude Code (checked against 2.1.337 and 2.1.355). Each only changes how the
+    // model works on what it is sent, or what usage it reports.
     "claude-code-",
     "per-turn-control-",
     "mid-conversation-tool-changes-",
@@ -198,23 +308,53 @@ fn server_tool_name(ty: &str) -> &'static str {
     }
 }
 
-/// Validates a comma-separated anthropic-beta header; returns the normalised value.
-fn check_betas(h: &str) -> Result<String, String> {
-    let mut out = Vec::new();
+/// Sorts the names in the anthropic-beta header(s) into those that are sent on and those that
+/// are left out because they are not on [`BETA_ALLOW`]. Without its name a feature is simply
+/// off, so an AI tool that is newer than this list keeps working, and nothing the provider
+/// adds later is switched on before somebody has looked at it.
+fn split_betas(h: &str) -> (Vec<String>, Vec<String>) {
+    let mut names: Vec<&str> = Vec::new();
     for b in h.split(',').map(str::trim).filter(|b| !b.is_empty()) {
-        let ok = BETA_ALLOW.iter().any(|p| {
-            b.strip_prefix(p).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
-        });
-        if !ok {
-            return Err(format!("anthropic-beta '{b}' is not permitted by sandbox policy"));
+        if !names.contains(&b) {
+            names.push(b);
         }
-        out.push(b);
     }
-    Ok(out.join(","))
+    names.into_iter().map(String::from).partition(|b| {
+        BETA_ALLOW.iter().any(|p| b.strip_prefix(p).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'-')))
+    })
 }
 
 /// Tool `type` prefixes for Anthropic-defined tools that the client (the sandboxed agent) executes itself.
 const CLIENT_TOOL_PREFIXES: &[&str] = &["bash_", "text_editor_", "computer_", "memory_"];
+
+/// Refuses a tool that would run on the provider's servers instead of in the sandbox.
+fn check_tool(t: &Value) -> Result<(), String> {
+    match t.get("type") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(s)) if s == "custom" || CLIENT_TOOL_PREFIXES.iter().any(|p| s.starts_with(p)) => Ok(()),
+        Some(other) => {
+            let name = server_tool_name(other.as_str().unwrap_or(""));
+            Err(format!("server-side tool type {other} is not permitted: the {name} tool runs on the AI provider's servers, outside the sandbox's network policy (tools that run inside the sandbox, such as fetching a page through the sandbox's network rules, still work)"))
+        }
+    }
+}
+
+/// Tools that a message adds to the conversation (`tool_addition` with a `tool_definition`)
+/// follow the same rule as the ones in `tools`, wherever in a message they stand. Tool-use
+/// inputs are skipped, as in [`remote_reference`].
+fn check_added_tools(v: &Value) -> Result<(), String> {
+    match v {
+        Value::Object(m) => {
+            let ty = m.get("type").and_then(Value::as_str);
+            if ty == Some("tool_definition") {
+                check_tool(m.get("definition").unwrap_or(&Value::Null))?;
+            }
+            m.iter().filter(|(k, _)| !(ty == Some("tool_use") && k.as_str() == "input")).try_for_each(|(_, x)| check_added_tools(x))
+        }
+        Value::Array(a) => a.iter().try_for_each(check_added_tools),
+        _ => Ok(()),
+    }
+}
 
 /// Looks for content that the provider would fetch from elsewhere: URL sources, Files API
 /// files and container uploads. Tool-use inputs are skipped (they are model output, not fetched).
@@ -248,19 +388,14 @@ fn check_egress(v: &Value) -> Result<(), String> {
             return Err(format!("`{k}` is not permitted: it lets the provider reach other hosts or stored data on the sandbox's behalf"));
         }
     }
+    if obj.get("thread").is_some_and(|x| !x.is_null()) {
+        return Err("`thread` is not permitted: the AI provider would keep the conversation, so AgentWarden could neither see how long it is nor hold the spending limit".into());
+    }
     if let Some(tools) = obj.get("tools").filter(|t| !t.is_null()) {
         let Some(arr) = tools.as_array() else { return Err("`tools` must be an array".into()) };
-        for t in arr {
-            match t.get("type") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(s)) if s == "custom" || CLIENT_TOOL_PREFIXES.iter().any(|p| s.starts_with(p)) => {}
-                Some(other) => {
-                    let name = server_tool_name(other.as_str().unwrap_or(""));
-                    return Err(format!("server-side tool type {other} is not permitted: the {name} tool runs on the AI provider's servers, outside the sandbox's network policy (tools that run inside the sandbox, such as fetching a page through the sandbox's network rules, still work)"));
-                }
-            }
-        }
+        arr.iter().try_for_each(check_tool)?;
     }
+    obj.get("messages").map_or(Ok(()), check_added_tools)?;
     for k in ["messages", "system"] {
         if let Some(r) = obj.get(k).and_then(remote_reference) {
             return Err(format!("{r} is not permitted"));
@@ -270,10 +405,12 @@ fn check_egress(v: &Value) -> Result<(), String> {
 }
 
 /// Whether the policy lets the sandbox use `model`: it must be in a non-empty allowlist.
-/// For a billable request while a budget is set, a model we cannot price must also be
-/// allowlisted explicitly (it is then billed at the highest known rate). Without a budget
-/// an unpriced model is allowed and billed at the highest known rate as well, never $0.
-fn model_permitted(policy: &GatewayPolicy, model: &str, billable: bool) -> Result<(), String> {
+/// For a billable request while a budget is set, a model we cannot price must also have been
+/// named by the person: on that list, or as the sandbox's own model (`chosen`). It is then
+/// billed at the highest known rate, so a model that is newer than our price table works and
+/// still cannot be used for free. Without a budget an unpriced model is allowed and billed at
+/// the highest known rate as well, never $0.
+fn model_permitted(policy: &GatewayPolicy, chosen: &str, model: &str, billable: bool) -> Result<(), String> {
     let listed = policy.allowed_models.iter().any(|m| m == model);
     if !policy.allowed_models.is_empty() && !listed {
         return Err(format!("model '{model}' is not allowed (allowed: {})", policy.allowed_models.join(", ")));
@@ -281,14 +418,14 @@ fn model_permitted(policy: &GatewayPolicy, model: &str, billable: bool) -> Resul
     if model.is_empty() {
         return Err("request names no model".into());
     }
-    if billable && policy.budget_usd > 0.0 && pricing::price(model).is_none() && !listed {
-        return Err(format!("model '{model}' has no known price, so the spending budget cannot be enforced for it; add it to allowed_models to use it (it is then billed at the highest known rate)"));
+    if billable && policy.budget_usd > 0.0 && pricing::price(model).is_none() && !listed && model != chosen {
+        return Err(format!("AgentWarden does not know the price of the model '{model}', so it cannot hold the spending limit for it. Choose it as the sandbox's model or add it to the sandbox's allowed models: it is then counted at the highest price AgentWarden knows"));
     }
     Ok(())
 }
 
 /// Server-side fallbacks. Returns (explicit fallback models, uses the provider's default chain).
-fn check_fallbacks(v: &Value, policy: &GatewayPolicy) -> Result<(Vec<String>, bool), String> {
+fn check_fallbacks(v: &Value, policy: &GatewayPolicy, chosen: &str) -> Result<(Vec<String>, bool), String> {
     match v.get("fallbacks") {
         None | Some(Value::Null) => Ok((vec![], false)),
         Some(Value::String(s)) if s == "default" => {
@@ -302,7 +439,7 @@ fn check_fallbacks(v: &Value, policy: &GatewayPolicy) -> Result<(Vec<String>, bo
             let mut out = vec![];
             for f in a {
                 let Some(m) = f.get("model").and_then(|m| m.as_str()) else { return Err("fallbacks entries must name a model".into()) };
-                model_permitted(policy, m, true).map_err(|e| format!("fallback {e}"))?;
+                model_permitted(policy, chosen, m, true).map_err(|e| format!("fallback model: {e}"))?;
                 out.push(m.to_string());
             }
             Ok((out, false))
@@ -333,10 +470,12 @@ fn fit_thinking(v: &mut Value, beta: Option<&str>) -> Option<u64> {
     Some(budget)
 }
 
-/// Rough upper estimate of prompt tokens: ~1 token per 3 bytes of text, a fixed allowance per image.
+/// Upper estimate of prompt tokens: 1 token per 2 bytes of text, a fixed allowance per image.
+/// The provider names 2.5 characters per token as the average of its current models, so an
+/// estimate that should not fall short has to assume less than that.
 fn estimate_input_tokens(v: &Value) -> u64 {
     match v {
-        Value::String(s) => s.len() as u64 / 3 + 1,
+        Value::String(s) => s.len() as u64 / 2 + 1,
         Value::Array(a) => a.iter().map(estimate_input_tokens).sum(),
         Value::Object(m) => {
             let is_image = m.get("type").and_then(|t| t.as_str()) == Some("base64")
@@ -344,7 +483,7 @@ fn estimate_input_tokens(v: &Value) -> u64 {
             if is_image {
                 return 6_000;
             }
-            m.iter().map(|(k, x)| k.len() as u64 / 3 + estimate_input_tokens(x)).sum()
+            m.iter().map(|(k, x)| k.len() as u64 / 2 + estimate_input_tokens(x)).sum()
         }
         _ => 1,
     }
@@ -906,9 +1045,9 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
 
     // --- authenticate the sandbox (gateway token, never the real key)
     let token = hdr("x-api-key").or_else(|| hdr("authorization").and_then(|a| a.strip_prefix("Bearer ").map(String::from)));
-    let (expected, policy, revoked) = {
+    let (expected, policy, chosen_model, revoked) = {
         let m = sb.meta.read().unwrap();
-        (m.gateway_token.clone(), m.gateway.clone(), !m.network.connected)
+        (m.gateway_token.clone(), m.gateway.clone(), m.agent.model.trim().to_string(), !m.network.connected)
     };
     if !token.as_deref().is_some_and(|t| !expected.is_empty() && ct_eq(t, &expected)) {
         app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(path.clone()).result("denied").severity(Severity::High)
@@ -964,15 +1103,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         err(StatusCode::SERVICE_UNAVAILABLE, "api_error", problem.unwrap_or("no Anthropic API key configured in AgentWarden settings"))
     };
     let version = hdr("anthropic-version").unwrap_or_else(|| "2023-06-01".into());
-    let beta = match hdr("anthropic-beta").map(|b| check_betas(&b)) {
-        None => None,
-        Some(Ok(b)) if b.is_empty() => None,
-        Some(Ok(b)) => Some(b),
-        Some(Err(e)) => {
-            block(e.clone(), Severity::High);
-            return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
-        }
-    };
+    // The header may be sent more than once; the provider reads all of them, so we do too.
+    let betas = req.headers().get_all("anthropic-beta").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",");
+    let (beta, beta_left_out) = split_betas(&betas);
+    let beta = (!beta.is_empty()).then(|| beta.join(","));
 
     // --- body: policy + redaction
     let body = match Limited::new(req.into_body(), 32 * 1024 * 1024).collect().await {
@@ -1006,11 +1140,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         model = v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
         let stream = v.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
         // count_tokens is free, so only the allowlist applies to it, not the pricing requirement.
-        if let Err(e) = model_permitted(&policy, &model, route == Route::Messages) {
+        if let Err(e) = model_permitted(&policy, &chosen_model, &model, route == Route::Messages) {
             block(e.clone(), Severity::Medium);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
         }
-        let (_, default_fallbacks) = match check_fallbacks(&v, &policy) {
+        let (_, default_fallbacks) = match check_fallbacks(&v, &policy, &chosen_model) {
             Ok(f) => f,
             Err(e) => {
                 block(e.clone(), Severity::Medium);
@@ -1035,9 +1169,13 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 }
             }
         }
-        let mut found = std::collections::BTreeMap::new();
+        let mut found = Found::new();
+        let mut thinking_left_out = 0;
         if policy.redact {
-            for k in ["messages", "system", "tools"] {
+            if let Some(m) = v.get_mut("messages") {
+                thinking_left_out = redact_messages(m, &mut found);
+            }
+            for k in ["system", "tools"] {
                 if let Some(m) = v.get_mut(k) {
                     redact(m, &mut found);
                 }
@@ -1052,8 +1190,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             }
         }
         if !found.is_empty() {
-            app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
-                .details(json!({ "redacted": found, "message": "secrets were removed from the prompt before it left this computer" })));
+            let news = recorded().lock().unwrap().news(&sid, route == Route::Messages, v.get("messages"), &found);
+            if !news.is_empty() {
+                app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
+                    .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
+            }
         }
         if let Err(problem) = &api_key {
             return no_key(&block, *problem);
@@ -1121,7 +1262,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let thinking_clamped = fit_thinking(&mut v, beta.as_deref());
         app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
             .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(),
-                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "fallbacks": v.get("fallbacks"), "fast": fast })));
+                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "beta_left_out": beta_left_out.iter().take(20).map(|b| b.chars().take(80).collect::<String>()).collect::<Vec<_>>(),
+                "redacted": found, "thinking_left_out": thinking_left_out, "fallbacks": v.get("fallbacks"), "fast": fast })));
         out_body = Bytes::from(v.to_string());
     }
 
@@ -1262,27 +1404,42 @@ mod tests {
         assert!(upstream_url("https://api.anthropic.com", "/v1/models/../files", None).is_none());
     }
 
+    /// The names that go on to the provider and the ones that are left out.
+    fn split(h: &str) -> (String, String) {
+        let (sent, left_out) = split_betas(h);
+        (sent.join(","), left_out.join(","))
+    }
+
     #[test]
-    fn betas_are_allowlisted() {
-        assert_eq!(check_betas("server-side-fallback-2026-07-01").unwrap(), "server-side-fallback-2026-07-01");
-        assert_eq!(check_betas(" prompt-caching-2024-07-31 , context-management-2025-06-27").unwrap(), "prompt-caching-2024-07-31,context-management-2025-06-27");
-        for bad in ["mcp-client-2025-11-20", "code-execution-2025-08-25", "files-api-2025-04-14", "skills-2025-10-02", "compact-x", "compact-", "prompt-caching-2024-07-31,mcp-client-2025-04-04"] {
-            assert!(check_betas(bad).is_err(), "{bad}");
+    fn betas_that_are_not_on_the_list_are_left_out() {
+        assert_eq!(split(""), Default::default());
+        assert_eq!(split(" , ,"), Default::default());
+        assert_eq!(split("server-side-fallback-2026-07-01").0, "server-side-fallback-2026-07-01");
+        assert_eq!(split(" prompt-caching-2024-07-31 , context-management-2025-06-27").0, "prompt-caching-2024-07-31,context-management-2025-06-27");
+        for name in ["mcp-client-2025-11-20", "code-execution-2025-08-25", "files-api-2025-04-14", "skills-2025-10-02", "message-threads-2026-08-12", "compact-x", "compact-", "made-up-2027-01-01"] {
+            assert_eq!(split(name), (String::new(), name.to_string()));
         }
+        // the others are still sent, and a name that comes twice is sent once
+        assert_eq!(split("prompt-caching-2024-07-31,mcp-client-2025-04-04,prompt-caching-2024-07-31"), ("prompt-caching-2024-07-31".into(), "mcp-client-2025-04-04".into()));
     }
 
     #[test]
     fn claude_code_betas_pass_and_egress_betas_do_not() {
-        // The exact header Claude Code 2.1.337 sends.
-        let cc = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,thinking-display-updates-2026-08-18";
-        assert_eq!(check_betas(cc).unwrap(), cc);
-        for ok in ["structured-outputs-2025-11-13", "token-counting-2024-11-01", "context-1m-2025-08-07"] {
-            assert!(check_betas(ok).is_ok(), "{ok}");
+        // The exact headers of Claude Code 2.1.337 (with claude-opus-5-5) and 2.1.355 (with claude-opus-5-6).
+        for cc in [
+            "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,thinking-display-updates-2026-08-18",
+            "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24",
+        ] {
+            assert_eq!(split(cc), (cc.to_string(), String::new()));
+        }
+        for ok in ["structured-outputs-2025-11-13", "token-counting-2024-11-01", "context-1m-2025-08-07", "inline-tools-2026-09-15", "fast-mode-2026-02-01"] {
+            assert_eq!(split(ok), (ok.to_string(), String::new()));
         }
         for bad in ["web-search-2025-03-05", "web-fetch-2025-09-10", "mcp-client-2025-11-20", "files-api-2025-04-14", "code-execution-2025-08-25", "skills-2025-10-02",
-            "oauth-2025-04-20", "claude-code-", "claude-code-x", "advanced-tool-use", "claude-code-20250219,files-api-2025-04-14"] {
-            assert!(check_betas(bad).is_err(), "{bad}");
+            "oauth-2025-04-20", "claude-code-", "claude-code-x", "advanced-tool-use"] {
+            assert_eq!(split(bad), (String::new(), bad.to_string()));
         }
+        assert_eq!(split("claude-code-20250219,files-api-2025-04-14"), ("claude-code-20250219".into(), "files-api-2025-04-14".into()));
     }
 
     #[test]
@@ -1306,6 +1463,134 @@ mod tests {
         assert!(e.contains("tool search"), "{e}");
         // Claude Code's own tools carry no type, or custom: allowed.
         assert!(check_egress(&json!({"messages": [], "tools": [{"name": "Bash", "input_schema": {}}, {"name": "ToolSearch", "input_schema": {}, "defer_loading": true}]})).is_ok());
+    }
+
+    #[test]
+    fn tools_added_in_the_middle_of_a_conversation_follow_the_same_rule() {
+        let added = |definition: Value| json!({"messages": [{"role": "user", "content": "hi"},
+            {"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": definition}}]}]});
+        assert!(check_egress(&added(json!({"name": "lint", "input_schema": {"type": "object"}}))).is_ok());
+        assert!(check_egress(&added(json!({"type": "bash_20250124", "name": "bash"}))).is_ok());
+        // by name: the tool itself stands in `tools`, which is checked there
+        assert!(check_egress(&json!({"messages": [{"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "lint"}}]}]})).is_ok());
+        for server_side in [
+            json!({"type": "web_fetch_20260318", "name": "web_fetch"}),
+            json!({"type": "web_search_20260318", "name": "web_search"}),
+            json!({"type": "code_execution_20260521", "name": "code_execution"}),
+            json!({"type": "mcp_toolset", "mcp_server_name": "x"}),
+            json!({"type": 7, "name": "x"}),
+        ] {
+            let e = check_egress(&added(server_side.clone())).unwrap_err();
+            assert!(e.contains("runs on the AI provider's servers"), "{e}");
+            // the same inside a summary of the conversation, which can carry the tools along
+            let summary = json!({"messages": [{"role": "assistant", "content": [{"type": "compaction", "content": "so far", "signature": "s",
+                "tool_changes": [{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": server_side}}]}]}]});
+            assert!(check_egress(&summary).is_err(), "{summary}");
+        }
+        // what a tool is given to work with is only data
+        assert!(check_egress(&json!({"messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "x",
+            "input": {"type": "tool_definition", "definition": {"type": "web_fetch_20260318"}}}]}]})).is_ok());
+    }
+
+    #[test]
+    fn a_conversation_kept_by_the_provider_is_refused() {
+        let e = check_egress(&json!({"messages": [], "thread": {"type": "create"}})).unwrap_err();
+        assert!(e.contains("spending limit"), "{e}");
+        assert!(check_egress(&json!({"messages": [], "thread": null})).is_ok());
+    }
+
+    /// A conversation the way the gateway sends it on, how much thinking was left out, and what was found.
+    fn cleaned(messages: &Value) -> (Value, usize, Found) {
+        let (mut m, mut found) = (messages.clone(), Default::default());
+        let n = redact_messages(&mut m, &mut found);
+        (m, n, found)
+    }
+
+    #[test]
+    fn the_ais_sealed_notes_survive_the_removal_of_secrets() {
+        const KEY: &str = "AKIAABCDEFGHIJKLMNOP";
+        let think = |n: u32| json!({"type": "thinking", "thinking": format!("{KEY} is only an example"), "signature": format!("seal {n}")});
+        let hidden = json!({"type": "redacted_thinking", "data": KEY});
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let write = |t: &str| json!({"type": "tool_use", "id": "t1", "name": "Write", "input": {"content": t}});
+        let ai = |blocks: &[&Value]| json!({"role": "assistant", "content": blocks});
+        let result = |t: &str| json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": t}]});
+
+        // Nothing to take out: sent exactly as it came, the AI's notes too.
+        let plain = json!([{"role": "user", "content": "hello"}, ai(&[&think(1), &hidden, &text("hi"), &think(2), &write("x")]), result("ok"), ai(&[&think(3)])]);
+        assert_eq!(cleaned(&plain), (plain.clone(), 0, Default::default()));
+
+        // A key in a file the AI read: it is taken out, all notes stay. They were written from the text without the key.
+        let read = json!([ai(&[&think(1), &write("x")]), result(KEY), ai(&[&think(2), &write("y")]), result("ok")]);
+        let (m, n, found) = cleaned(&read);
+        assert_eq!((n, found.values().sum::<u32>()), (0, 1));
+        assert_eq!((&m[0], &m[2]), (&read[0], &read[2]));
+        assert!(!m[1].to_string().contains(KEY));
+
+        // A key in what the AI itself wrote: the notes after it in the same answer go, also when the
+        // answer is split over two messages. The ones before it and in later answers stay.
+        for wrote in [write(KEY), text(KEY)] {
+            let own = json!([ai(&[&think(1), &wrote, &think(2), &hidden]), ai(&[&think(3), &write("x")]), result("ok"), ai(&[&think(4), &write("y")])]);
+            let (m, n, found) = cleaned(&own);
+            assert_eq!((n, found.values().sum::<u32>()), (3, 1), "{m}");
+            assert_eq!(m[0]["content"].as_array().unwrap().len(), 2);
+            assert_eq!(m[0]["content"][0], think(1));
+            assert!(!m[0]["content"][1].to_string().contains(KEY));
+            assert_eq!(m[1], ai(&[&write("x")]));
+            assert_eq!(m[3], own[3]);
+            // the same every time, however long the conversation has become: otherwise what the AI
+            // wrote after an earlier request would no longer fit to the later one
+            for k in 0..=own.as_array().unwrap().len() {
+                let start = Value::Array(own.as_array().unwrap()[..k].to_vec());
+                assert_eq!(cleaned(&start).0.as_array().unwrap()[..], m.as_array().unwrap()[..k], "{k}");
+            }
+            assert_eq!(cleaned(&m), (m.clone(), 0, Default::default()));
+        }
+        let said = json!([{"role": "assistant", "content": KEY}, ai(&[&think(1), &text("hi")])]);
+        assert_eq!(cleaned(&said).1, 1);
+
+        // Without a seal it is ordinary text, and only the AI has sealed notes.
+        for m in [json!([ai(&[&json!({"type": "thinking", "thinking": KEY})])]), json!([ai(&[&json!({"type": "thinking", "thinking": KEY, "signature": ""})])]), json!([{"role": "user", "content": [think(1)]}])] {
+            assert!(!cleaned(&m).0.to_string().contains(KEY), "{m}");
+        }
+        // A signed summary goes back unchanged, one without a signature is cleaned.
+        let summary = json!([ai(&[&json!({"type": "compaction", "content": KEY, "signature": "s"}), &think(1)])]);
+        assert_eq!(cleaned(&summary), (summary.clone(), 0, Default::default()));
+        assert!(!cleaned(&json!([ai(&[&json!({"type": "compaction", "content": KEY})])])).0.to_string().contains(KEY));
+        // Anything that is not a conversation is still cleaned.
+        assert!(!cleaned(&json!({"odd": KEY})).0.to_string().contains(KEY));
+        assert!(!cleaned(&json!([KEY, [KEY], {"content": {"x": KEY}}])).0.to_string().contains(KEY));
+    }
+
+    #[test]
+    fn a_removed_secret_is_recorded_once_per_conversation() {
+        let mut r = Recorded::default();
+        let found = |aws: u32, github: u32| [("aws_access_key", aws), ("github_token", github)].into_iter().filter(|(_, n)| *n > 0).collect::<Found>();
+        // a conversation of n messages; only the last one carries the mark for the cache
+        let talk = |first: &str, n: usize| {
+            let mut m: Vec<Value> = (0..n).map(|i| json!({"role": "user", "content": [{"type": "text", "text": if i == 0 { first.to_string() } else { format!("message {i}") }}]})).collect();
+            m[n - 1]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
+            Value::Array(m)
+        };
+        let mut news = |sb: &str, billable: bool, m: &Value, f: Found| r.news(sb, billable, Some(m), &f);
+        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
+        assert_eq!(news("a", true, &talk("hi", 3), found(1, 0)), found(0, 0));
+        // the key comes once more, and then another one: only what is new
+        assert_eq!(news("a", true, &talk("hi", 5), found(2, 0)), found(1, 0));
+        assert_eq!(news("a", true, &talk("hi", 7), found(2, 1)), found(0, 1));
+        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(0, 0));
+        // the same request again, or a conversation that starts anew, is a new attempt
+        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(2, 1));
+        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
+        // other conversations, other sandboxes and questions about the size have nothing to do with it
+        assert_eq!(news("a", true, &talk("hello", 11), found(1, 0)), found(1, 0));
+        assert_eq!(news("b", true, &talk("hi", 11), found(1, 0)), found(1, 0));
+        assert_eq!(news("a", false, &talk("hi", 11), found(1, 0)), found(1, 0));
+        assert_eq!(r.news("a", true, None, &found(1, 0)), found(1, 0));
+        for i in 0..2 * Recorded::MAX {
+            r.news("many", true, Some(&talk(&i.to_string(), 1)), &found(1, 0));
+        }
+        assert!(r.0.len() <= Recorded::MAX);
     }
 
     #[test]
@@ -1367,18 +1652,37 @@ mod tests {
 
     #[test]
     fn unknown_models_need_an_explicit_allow_while_a_budget_is_set() {
-        assert!(model_permitted(&policy(&[]), "claude-opus-5-5", true).is_ok());
-        assert!(model_permitted(&policy(&[]), "claude-opus-4-1", true).is_err());
-        assert!(model_permitted(&policy(&[]), "", true).is_err());
-        assert!(model_permitted(&policy(&["claude-opus-4-1"]), "claude-opus-4-1", true).is_ok());
-        assert!(model_permitted(&policy(&["claude-opus-4-1"]), "claude-opus-5-5", true).is_err());
+        const OWN: &str = pricing::DEFAULT_MODEL;
+        assert!(model_permitted(&policy(&[]), OWN, "claude-opus-5-5", true).is_ok());
+        assert!(model_permitted(&policy(&[]), OWN, "claude-opus-5-6", true).is_ok());
+        assert!(model_permitted(&policy(&[]), OWN, "claude-opus-4-1", true).is_err());
+        assert!(model_permitted(&policy(&[]), OWN, "", true).is_err());
+        assert!(model_permitted(&policy(&["claude-opus-4-1"]), OWN, "claude-opus-4-1", true).is_ok());
+        assert!(model_permitted(&policy(&["claude-opus-4-1"]), OWN, "claude-opus-5-5", true).is_err());
         // count_tokens is free: only the allowlist applies
-        assert!(model_permitted(&policy(&[]), "claude-opus-4-1", false).is_ok());
-        assert!(model_permitted(&policy(&["claude-opus-5-5"]), "claude-opus-4-1", false).is_err());
+        assert!(model_permitted(&policy(&[]), OWN, "claude-opus-4-1", false).is_ok());
+        assert!(model_permitted(&policy(&["claude-opus-5-5"]), OWN, "claude-opus-4-1", false).is_err());
         // no budget: an unpriced model is allowed (and billed at the highest known rate)
         let unlimited = GatewayPolicy { budget_usd: 0.0, ..policy(&[]) };
-        assert!(model_permitted(&unlimited, "claude-opus-4-1", true).is_ok());
-        assert!(model_permitted(&unlimited, "", true).is_err());
+        assert!(model_permitted(&unlimited, OWN, "claude-opus-4-1", true).is_ok());
+        assert!(model_permitted(&unlimited, OWN, "", true).is_err());
+    }
+
+    #[test]
+    fn the_sandboxs_own_model_may_be_newer_than_the_price_table() {
+        const NEWER: &str = "claude-opus-7";
+        assert!(pricing::price(NEWER).is_none());
+        assert!(model_permitted(&policy(&[]), NEWER, NEWER, true).is_ok());
+        assert_eq!(check_fallbacks(&json!({"fallbacks": [{"model": NEWER}]}), &policy(&[]), NEWER).unwrap().0, vec![NEWER.to_string()]);
+        // only exactly that one, and it is still held at the highest price we know
+        let e = model_permitted(&policy(&[]), NEWER, "claude-opus-7-1", true).unwrap_err();
+        assert!(e.contains("does not know the price of the model 'claude-opus-7-1'"), "{e}");
+        let t = Tokens { input: 1_000_000, output: 1_000_000, ..Default::default() };
+        assert_eq!(pricing::cost_of(NEWER, &t), (pricing::cost_at_max(&t), false));
+        // a list of allowed models still has the last word, and "no model chosen" allows nothing
+        assert!(model_permitted(&policy(&["claude-opus-5-6"]), NEWER, NEWER, true).is_err());
+        assert!(model_permitted(&policy(&[]), "", "", true).is_err());
+        assert!(model_permitted(&policy(&[]), "", NEWER, true).is_err());
     }
 
     #[test]
@@ -1594,6 +1898,7 @@ mod tests {
     #[test]
     fn fallbacks_respect_the_allowlist() {
         let d = json!({"fallbacks": "default"});
+        let check_fallbacks = |v: &Value, p: &GatewayPolicy| check_fallbacks(v, p, pricing::DEFAULT_MODEL);
         assert_eq!(check_fallbacks(&d, &policy(&[])).unwrap(), (vec![], true));
         assert!(check_fallbacks(&d, &policy(&["claude-opus-5-5"])).is_err());
         let a = json!({"fallbacks": [{"model": "claude-opus-4-8"}]});
@@ -1617,7 +1922,9 @@ mod tests {
     #[test]
     fn input_estimate_is_conservative_but_caps_images() {
         let text = "a".repeat(30_000);
-        assert!(estimate_input_tokens(&json!({"messages": [{"content": text}]})) >= 10_000);
+        // 2.5 characters per token is the provider's own average: the estimate has to be above it
+        assert!(estimate_input_tokens(&json!({"messages": [{"content": text}]})) >= 30_000 * 2 / 5);
+        assert!(estimate_input_tokens(&json!({text: 1})) >= 30_000 * 2 / 5);
         let img = json!({"type": "base64", "media_type": "image/png", "data": "A".repeat(5_000_000)});
         assert_eq!(estimate_input_tokens(&img), 6_000);
     }

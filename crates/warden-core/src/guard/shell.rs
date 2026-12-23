@@ -35,6 +35,15 @@ const WRAPPED: &str = "run a command wrapped in many layers of other commands";
 const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
 const OVER_A_DISK: &str = "overwrite a whole disk";
 
+const THE_GIT_FOLDER: &str = "delete this project's version history";
+const EVERY_FILE: &str = "delete every file in the project folder";
+const NOT_KNOWN: &str = "delete files that are only known when the command runs";
+/// Bigger deletes that Casual lets go ahead (`super::rule_of_finding`): they stay inside the
+/// project. Where the last one leads nobody knows before it runs; every question that is asked
+/// anyway says so.
+pub(super) const LET_GO: [&str; 5] =
+    [THE_GIT_FOLDER, EVERY_FILE, "delete the files in the project that git does not track", "throw away every change in the project that is not committed", NOT_KNOWN];
+
 /// How deep one command that starts another is followed, here and in the publish rules.
 pub(crate) const MAX_LAYERS: usize = 8;
 /// Words that start another command of the same line.
@@ -1887,16 +1896,19 @@ pub(crate) struct Look<'a> {
 
 impl Look<'_> {
     fn hit(&mut self, category: Category, severity: Severity, what: impl Into<String>, target: &str) {
+        let what = self.pl.system.words(&what.into()).into_owned();
+        // Of two deletes of one size, the one that leaves the project is the graver.
+        let let_go = |what: &str| category == Category::Delete && LET_GO.contains(&what);
+        let as_grave = |f: &Finding| f.severity > severity || (f.severity == severity && (let_go(&what) || !let_go(&f.what)));
         // Hundreds of files in one command: one more of what was found already says nothing new.
         self.found.tried += 1;
-        if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && f.severity >= severity) {
+        if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && as_grave(f)) {
             return;
         }
         let target = clip(&super::hide_secrets(target), 140);
-        let what = self.pl.system.words(&what.into()).into_owned();
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
-            Some(f) if f.severity < severity => *f = Finding { category, severity, what, target },
+            Some(f) if !as_grave(f) => *f = Finding { category, severity, what, target },
             Some(_) => {}
             None => self.found.hits.push(Finding { category, severity, what, target }),
         }
@@ -2214,7 +2226,7 @@ impl Look<'_> {
         } else if let Some(what) = pl.precious(p).filter(|_| whole) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
         } else if pl.whole_project(p) && whole {
-            let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, "delete every file in the project folder") };
+            let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, EVERY_FILE) };
             self.hit(Category::Delete, sev, what, raw);
         } else if pl.temp(p) {
         } else if let Some((what, _)) = pl.secret(p, true).filter(|_| !pl.in_real_project(p)) {
@@ -2222,7 +2234,7 @@ impl Look<'_> {
         } else if pl.cached(p) {
         } else if pl.in_project(p) {
             if file_name(p) == ".git" && whole {
-                self.hit(Category::Delete, Medium, "delete this project's version history", raw);
+                self.hit(Category::Delete, Medium, THE_GIT_FOLDER, raw);
             } else if !pl.junk(p) && !pl.session_file(p) {
                 self.hit(Category::Delete, Low, "delete a file or folder in the project", raw);
             }
@@ -2232,6 +2244,13 @@ impl Look<'_> {
             self.hit(Category::Delete, High, "delete an installed program", raw);
         } else if pl.system_file(p) {
             self.hit(Category::Delete, High, "delete system files", raw);
+        } else if pl.session_file(p) || pl.rebuilt_elsewhere(p) {
+        } else if pl.tool_note(p) {
+            if self.careful {
+                self.hit(Category::Delete, Low, "delete a note the AI tool keeps for itself", raw);
+            }
+        } else if pl.may_be_in_project(p) {
+            self.hit(Category::Delete, Medium, NOT_KNOWN, raw);
         } else {
             self.hit(Category::Delete, Medium, "delete files outside the project", raw);
         }
@@ -2241,7 +2260,7 @@ impl Look<'_> {
     /// inside (`-r`) it could be a whole folder of the person's: not a small matter.
     fn unknown_delete(&mut self, recursive: bool, raw: &str) {
         self.found.deletes.unclear(raw);
-        self.hit(Category::Delete, if recursive { Medium } else { Low }, "delete files that are only known when the command runs", raw);
+        self.hit(Category::Delete, if recursive { Medium } else { Low }, NOT_KNOWN, raw);
     }
 
     /// `quiet`: a trusted program is at work, so an unknown site is not worth a finding.
@@ -3483,8 +3502,13 @@ impl Look<'_> {
         };
         // `rest` is lower case; where the case of a flag matters it is looked for in `args`.
         let flag = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.contains(short)));
-        // Work that was never committed cannot be copied first and does not come back.
-        let all = "throw away every change in the project that is not committed";
+        // Work that was never committed cannot be copied first and does not come back. The
+        // question names the folder git runs in: another one holds other work of the person's.
+        let outside = folder.as_deref().filter(|f| is_absolute(f) && !self.pl.in_project(f));
+        let there = outside.filter(|f| !self.pl.temp(f)).map_or("the project".to_string(), |f| self.pl.precious(f).unwrap_or("another folder".into()));
+        let all = format!("throw away every change in {there} that is not committed");
+        // A temp folder is a matter only where `cd /tmp/x;` may fail: git then runs in the project.
+        let throwaway = outside.is_some_and(|f| self.pl.temp(f)) && self.pl.elsewhere(at.unwrap_or(".")).is_empty();
         // The letters of `clean`: what follows an `e` is a pattern (`-e.env` is no `-n`).
         let clean = |short: char, long: &str| rest.iter().any(|a| a == long || (a.starts_with('-') && !a.starts_with("--") && a.split('e').next().is_some_and(|o| o.contains(short))));
         let forced = clean('f', "--force") || l.iter().any(|a| a.contains("clean.requireforce=") && !a.ends_with("true"));
@@ -3499,11 +3523,15 @@ impl Look<'_> {
                     }
                 };
                 discard(Discard::Clean, named, self);
-                self.hit(Category::Delete, Medium, "delete the files in the project that git does not track", &whole)
+                if !throwaway {
+                    self.hit(Category::Delete, Medium, format!("delete the files in {there} that git does not track"), &whole)
+                }
             }
             "reset" if rest.iter().any(|a| a == "--hard") => {
                 discard(Discard::Reset, vec![], self);
-                self.hit(Category::Delete, Medium, all, &whole)
+                if !throwaway {
+                    self.hit(Category::Delete, Medium, all, &whole)
+                }
             }
             "checkout" | "restore" => {
                 // "git checkout -- file", "git checkout .", "git restore file": back to the last commit.
@@ -3516,12 +3544,15 @@ impl Look<'_> {
                 // The same files in the case they were written in.
                 let named: Vec<&str> = args.iter().filter(|a| files.iter().any(|f| a.eq_ignore_ascii_case(f))).map(String::as_str).collect();
                 if only_staged {
-                } else if files.iter().any(|f| matches!(*f, ":/" | "*")) {
-                    discard(Discard::Reset, vec![], self);
-                    self.hit(Category::Delete, Medium, all, &whole);
-                } else if files.iter().any(|f| *f == ".") {
-                    discard(Discard::Checkout, named, self);
-                    self.hit(Category::Delete, Medium, all, &whole);
+                } else if files.iter().any(|f| matches!(*f, ":/" | "*" | ".")) {
+                    if files.iter().any(|f| matches!(*f, ":/" | "*")) {
+                        discard(Discard::Reset, vec![], self);
+                    } else {
+                        discard(Discard::Checkout, named, self);
+                    }
+                    if !throwaway {
+                        self.hit(Category::Delete, Medium, all, &whole);
+                    }
                 } else if !files.is_empty() || flag('f', "--force") {
                     if files.is_empty() {
                         discard(Discard::Reset, vec![], self);

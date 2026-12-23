@@ -10,9 +10,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-pub const MODEL: &str = "claude-opus-5-5";
+pub const MODEL: &str = warden_core::pricing::DEFAULT_MODEL;
 const API_VERSION: &str = "2023-06-01";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// The provider says with this stop reason that the answer does not have the form that was
+/// asked for (models after Claude 5.5). The request was fine, so it is sent once more.
+const WRONG_FORM: &str = "schema_enforcement_failed";
 const MAX_TOKENS: u32 = 16_000;
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest response body read from the API.
@@ -123,11 +126,42 @@ pub struct Usage {
     pub cost_usd: f64,
 }
 
+impl Usage {
+    fn of(v: &Value) -> Self {
+        let u = v.get("usage").cloned().unwrap_or(Value::Null);
+        let num = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let model = v.get("model").and_then(Value::as_str).unwrap_or(MODEL).chars().take(80).collect::<String>();
+        let tokens = warden_core::pricing::Tokens {
+            input: num("input_tokens"),
+            output: num("output_tokens"),
+            cache_write_5m: num("cache_creation_input_tokens"),
+            cache_read: num("cache_read_input_tokens"),
+            ..Default::default()
+        };
+        let (cost_usd, _) = warden_core::pricing::cost_of(&model, &tokens);
+        Usage { model, input_tokens: tokens.input, output_tokens: tokens.output, cost_usd }
+    }
+    /// Counts an earlier answer to the same question too: it was billed as well.
+    fn with(mut self, earlier: &Usage) -> Self {
+        self.input_tokens += earlier.input_tokens;
+        self.output_tokens += earlier.output_tokens;
+        self.cost_usd += earlier.cost_usd;
+        self
+    }
+}
+
+fn has_wrong_form(v: &Value) -> bool {
+    v.get("stop_reason").and_then(Value::as_str) == Some(WRONG_FORM)
+}
+
 /// Extracts the JSON proposal from a Messages API response.
 pub fn parse_response(v: &Value) -> Result<(Value, Usage), String> {
     let stop = v.get("stop_reason").and_then(Value::as_str).unwrap_or("");
     if stop == "refusal" {
         return Err("Claude declined to plan permissions for this task".into());
+    }
+    if has_wrong_form(v) {
+        return Err("the AI reply did not have the expected form".into());
     }
     let text = v
         .get("content")
@@ -150,18 +184,7 @@ pub fn parse_response(v: &Value) -> Result<(Value, Usage), String> {
     if !parsed.is_object() {
         return Err("the AI reply was not a JSON object".into());
     }
-    let u = v.get("usage").cloned().unwrap_or(Value::Null);
-    let num = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let model = v.get("model").and_then(Value::as_str).unwrap_or(MODEL).chars().take(80).collect::<String>();
-    let tokens = warden_core::pricing::Tokens {
-        input: num("input_tokens"),
-        output: num("output_tokens"),
-        cache_write_5m: num("cache_creation_input_tokens"),
-        cache_read: num("cache_read_input_tokens"),
-        ..Default::default()
-    };
-    let (cost_usd, _) = warden_core::pricing::cost_of(&model, &tokens);
-    Ok((parsed, Usage { model, input_tokens: tokens.input, output_tokens: tokens.output, cost_usd }))
+    Ok((parsed, Usage::of(v)))
 }
 
 fn api_error_message(body: &str) -> String {
@@ -204,6 +227,7 @@ pub async fn propose(upstream: &str, key: &str, user_message: &str) -> Result<(V
     let mut key_header = reqwest::header::HeaderValue::from_str(key).map_err(|_| "the stored API key contains invalid characters".to_string())?;
     key_header.set_sensitive(true);
     let mut with_fallbacks = true;
+    let mut earlier: Option<Usage> = None;
     loop {
         let mut req = http
             .post(&url)
@@ -226,7 +250,11 @@ pub async fn propose(upstream: &str, key: &str, user_message: &str) -> Result<(V
         let text = String::from_utf8_lossy(&body);
         if status.is_success() {
             let v: Value = serde_json::from_str(&text).map_err(|e| format!("the API returned invalid JSON ({e})"))?;
-            return parse_response(&v);
+            if earlier.is_none() && has_wrong_form(&v) && reserve().is_ok() {
+                earlier = Some(Usage::of(&v));
+                continue;
+            }
+            return parse_response(&v).map(|(plan, usage)| (plan, usage.with(&earlier.unwrap_or_default())));
         }
         let code = status.as_u16();
         if code == 400 && with_fallbacks && text.to_ascii_lowercase().contains("fallback") {
@@ -278,7 +306,7 @@ mod tests {
 
     #[test]
     fn parses_replies() {
-        let ok = json!({"model": "claude-opus-5-5", "stop_reason": "end_turn", "usage": {"input_tokens": 1000, "output_tokens": 500},
+        let ok = json!({"model": MODEL, "stop_reason": "end_turn", "usage": {"input_tokens": 1000, "output_tokens": 500},
             "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "{\"summary\": \"s\"}"}]});
         let (v, u) = parse_response(&ok).unwrap();
         assert_eq!(v["summary"], "s");
@@ -288,8 +316,32 @@ mod tests {
         assert_eq!(parse_response(&fenced).unwrap().0["a"], 1);
         assert!(parse_response(&json!({"stop_reason": "refusal", "content": []})).unwrap_err().contains("declined"));
         assert!(parse_response(&json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "{\"a\":"}]})).unwrap_err().contains("cut off"));
+        // a complete answer that the provider itself calls wrong is not used
+        let wrong = json!({"model": MODEL, "stop_reason": "schema_enforcement_failed", "usage": {"input_tokens": 1000, "output_tokens": 500},
+            "content": [{"type": "text", "text": "{\"summary\": \"s\"}"}]});
+        assert!(has_wrong_form(&wrong) && !has_wrong_form(&ok));
+        assert!(parse_response(&wrong).unwrap_err().contains("expected form"));
+        let both = u.clone().with(&Usage::of(&wrong));
+        assert_eq!((both.input_tokens, both.output_tokens, both.model.as_str()), (2000, 1000, MODEL));
+        assert!((both.cost_usd - 2.0 * u.cost_usd).abs() < 1e-12);
         assert!(parse_response(&json!({"content": [{"type": "text", "text": "[1,2]"}]})).is_err());
         assert!(parse_response(&json!({"content": []})).is_err());
+    }
+
+    /// The dashboard and the built-in agent are not Rust, so they name the default model themselves.
+    #[test]
+    fn everyone_uses_the_same_default_model() {
+        let page = include_str!("../../static/index.html");
+        assert!(page.contains(&format!("const DEFAULT_MODEL = '{MODEL}';")));
+        assert!(include_str!("../../static/ui-setup.js").contains(&format!("const REFERENCE_MODEL = '{MODEL}';")));
+        assert!(include_str!("../../../../agent/agent.mjs").contains(&format!("process.env.WARDEN_MODEL || \"{MODEL}\"")));
+        // and every model the dashboard suggests has a known price
+        let list = page.split("const MODELS = [").nth(1).and_then(|s| s.split(']').next()).unwrap();
+        let models: Vec<&str> = list.split(',').map(|m| m.trim().trim_matches('\'')).collect();
+        assert!(models.len() > 5 && models[0] == MODEL, "{models:?}");
+        for m in models {
+            assert!(warden_core::pricing::price(m).is_some(), "{m}");
+        }
     }
 
     #[test]

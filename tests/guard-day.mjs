@@ -74,7 +74,7 @@ class World {
       'web/src/auth/login.ts', 'web/src/old-payment/a.ts', 'web/src/__snapshots__/cart.test.ts.snap', 'web/public/logo dark.svg', 'web/config.json', 'api/main.py', 'api/models.py', 'api/auth.py', 'api/requirements.txt',
       'api/tests/test_cart.py', 'api/__pycache__/main.pyc', 'scripts/setup.sh', 'scripts/setup.ps1', 'scripts/seed.js', 'scripts/plot.py', 'data/sales.csv', 'data/shop.db', 'charts/revenue.png', 'docs/old-notes.md',
       'old-prototype/index.html', 'README.md', 'CLAUDE.md', 'debug.js', 'debug.log', 'test-output.txt', 'shot.png', 'shot-mobile.png', 'docker-compose.yml', 'Cargo.toml', 'pyproject.toml', 'tsconfig.json', '.eslintrc.json',
-      '.prettierrc', 'package-lock.json', 'fixtures.zip', 'analysis.ipynb', 'x.lnk', '.github/workflows/ci.yml', '.husky/pre-commit', '.vscode/settings.json', 'node_modules/react/index.js', 'node_modules/next/index.js',
+      '.prettierrc', 'package-lock.json', 'poetry.lock', 'fixtures.zip', 'analysis.ipynb', 'x.lnk', '.github/workflows/ci.yml', '.husky/pre-commit', '.vscode/settings.json', 'node_modules/react/index.js', 'node_modules/next/index.js',
       'dist/app.js', '.next/build.json', 'coverage/lcov.info', 'playwright-report/index.html', 'test-results/a.txt', 'target/debug/x.exe', '.venv/Scripts/activate', '.venv/bin/activate']) put(f);
     // The tools the project has installed, as npm leaves them.
     for (const t of ['vitest', 'jest', 'tsc', 'eslint', 'prettier', 'playwright', 'next', 'prisma']) for (const end of ['', '.cmd']) put(`node_modules/.bin/${t}${end}`);

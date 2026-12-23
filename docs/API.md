@@ -207,7 +207,7 @@ itself recorded as an `audit.export` event. `warden-verify <file>` checks it wit
 {
   "id": "a1b2c3d4e5", "name": "Research agent", "created": "...",
   "status": "created|running|paused|stopped|exited",
-  "agent": {"kind": "reference|command|claude-code|cli", "command": "", "task": "", "model": "claude-opus-5-5", "project": "C:\\...\\proj"},
+  "agent": {"kind": "reference|command|claude-code|cli", "command": "", "task": "", "model": "claude-opus-5-6", "project": "C:\\...\\proj"},
   "workspace": "C:\\...\\workspace",
   "identity": {"name": "agentwarden.a1b2c3d4e5", "sid": "S-1-15-2-..."},
   "grants": [{"path": "C:\\Users\\me\\Documents\\proj", "access": "read|write"}],
@@ -219,7 +219,7 @@ itself recorded as an `audit.export` event. `warden-verify <file>` checks it wit
   "pid": 1234,
   "stats": {"active_processes": 1, "total_processes": 3, "memory_bytes": 0, "peak_memory_bytes": 0, "cpu_time_ms": 0, "io_read_bytes": 0, "io_write_bytes": 0},
   "usage": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0, "blocked": 0,
-            "by_model": {"claude-opus-5-5": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}}},
+            "by_model": {"claude-opus-5-6": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}}},
   "snapshots": [{"id": "s1", "label": "before run", "created": "...", "files": 3, "bytes": 1024}]
 }
 ```

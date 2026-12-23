@@ -15,7 +15,7 @@
   if (!AW) return;
   const { S, $, h, api, act, toast, icon, card, openDialog, trunc } = AW;
 
-  const REFERENCE_MODEL = 'claude-opus-5-5';
+  const REFERENCE_MODEL = 'claude-opus-5-6';
   const TASK_MAX = 8000;
   const LOW_FALLBACK = { memory_mb: 1536, cpu_percent: 15, max_processes: 32 };
   const PROFILE_ORDER = ['casual', 'developer', 'strict', 'research'];
