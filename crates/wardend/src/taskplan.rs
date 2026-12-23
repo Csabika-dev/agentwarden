@@ -361,17 +361,18 @@ impl Adviser for PlanAdviser {
         let mut outside: Vec<&Finding> = vec![];
         let few = fixed.findings.len() <= MAX_LOOKED_UP;
         // Installs that are no usual work on the project: all of them are one question.
-        let news = if plan.allows(Category::Install) { None } else { usual::news(app, s, a, &fixed.findings, plan.writes()) };
+        let called_for = plan.allows(Category::Install);
+        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, plan.writes()) };
         for f in &fixed.findings {
             let c = f.category;
+            if c == Category::Install {
+                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
+                continue;
+            }
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
                 continue;
             }
             if !core::plannable(c) && fixed.rule != Rule::Allow {
-                continue;
-            }
-            if c == Category::Install {
-                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
                 continue;
             }
             // A few single files of the project, every one saved first: undone with a click. As
@@ -407,7 +408,7 @@ impl Adviser for PlanAdviser {
         if edits {
             key_parts.push(EDITS.into());
         }
-        let in_plans: Vec<Category> = outside.iter().map(|f| f.category).filter(|c| core::plannable(*c)).collect();
+        let in_plans: Vec<Category> = outside.iter().map(|f| f.category).filter(|c| core::plannable(*c) && !plan.allows(*c)).collect();
         let refuse = strict(app) && (!in_plans.is_empty() || edits);
         let mut reason = String::new();
         if fixed.rule == Rule::Allow {
@@ -422,7 +423,7 @@ impl Adviser for PlanAdviser {
         // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
         // the fixed rules ask about this install themselves, the question says so already.)
         let quiet = |f: &Finding| crate::guard::settings(app).is_ok_and(|cfg| warden_core::guard::rule_of_finding(&cfg, f) == Rule::Allow);
-        let unknown = news.as_ref().filter(|n| refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
+        let unknown = news.as_ref().filter(|n| called_for || refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
         let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {
             named.push("changing files in this project");
