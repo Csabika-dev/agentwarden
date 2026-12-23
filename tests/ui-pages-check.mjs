@@ -190,6 +190,7 @@ async function shot(name) {
 // Pages, how to open them and what must be on them (any of the texts).
 const PAGES = {
   protection: { open: 'page-protection', has: ['Protection'] },
+  record: { open: 'page-record', has: ['Activity'] },
   connections: { open: 'page-connections', has: ['Connections', 'connections'] },
   chain: { open: 'page-chain', has: ['AI add-ons', 'add-ons'] },
   vault: { open: 'page-vault', has: ['Keys and passwords'] },
@@ -278,6 +279,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
       await js('document.querySelector("#content").removeAttribute("tabindex"), document.activeElement.blur()');
     }
     check(!errors.length, `${tag}: no script errors ${errors.join(' | ')}`);
+    const raw = /.{0,60}(\[object |\bundefined\b|\bNaN\b).{0,30}/.exec(t);
+    check(!raw, `${tag}: no raw data ${raw ? raw[0] : ''}`);
     await shot(`${state}-${page}-${width}-${dark ? 'dark' : 'light'}`);
   }
 }
@@ -350,16 +353,32 @@ try {
   await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
   await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content .gd")', 'the dashboard to start on Protection');
   check(await js('AW.S.view') === 'protection', 'without sandboxes the dashboard starts on Protection');
-  const nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSystem")].map(b => b.innerText.trim())');
+  const nav = await js('[...document.querySelectorAll("#navMain .nav-btn, #navViews .nav-btn, #navSet .nav-btn, #navSystem")].map(b => b.innerText.trim())');
   check(Array.isArray(nav) && nav[0].startsWith('Protection'), `Protection comes first in the navigation (${(nav || []).join(', ')})`);
   check(await js('document.querySelector("#navMain").compareDocumentPosition(document.querySelector("#sbList")) & Node.DOCUMENT_POSITION_FOLLOWING') > 0, 'Protection sits above the sandboxes, the detail pages below them');
+  check(Array.isArray(nav) && nav.slice(1).join() === 'Activity,Connections,AI add-ons,Keys,Trust scores,Memory,Local AI,Settings', 'the other pages come in two groups: to look closer, and to set up');
+  // On a phone: first the light, and the list of pages behind one button.
+  await view(390, false);
+  await goTo('protection');
+  const lightAt = () => js('Math.round(document.querySelector(".gd-light").getBoundingClientRect().top + scrollY)');
+  const y = await lightAt();
+  check(y > 0 && y < 200, `390: the light starts above y=200 (${y})`);
+  const menu = () => js('({ open: document.querySelector("#menuBtn").getAttribute("aria-expanded"), seen: !!document.querySelector("#navSystem").getClientRects().length, name: document.querySelector("#menuName").textContent })');
+  const shut = await menu();
+  await js('document.querySelector("#menuBtn").click()');
+  const wide = await menu();
+  check(shut.open === 'false' && !shut.seen && shut.name === 'Protection' && wide.open === 'true' && wide.seen, `390: the row names the page, and its button opens the list (${JSON.stringify([shut, wide])})`);
+  await js('document.querySelector("#navSystem").click()');
+  const went = await menu();
+  check(went.open === 'false' && !went.seen && went.name === 'Settings', `390: choosing a page closes the list (${JSON.stringify(went)})`);
+  await view(1280, false);
 
   // ------------------------------------------------------------ 1. nothing protected yet
   console.log('\n== 1. first start: nothing protected ==');
   await look('first', 'protection', { want: ['Nothing is protected yet', 'AI tools on this PC', 'Claude Code'], not: ['Protection is on', 'Recent sessions'] });
   check(await js('(() => { const made = AW.integrations.section; let n = 0; AW.integrations.section = () => (n++, made()); AW.updateMounted(); AW.updateMounted(); AW.integrations.section = made; return n === 0 && !!document.querySelector("[data-slot=gd-tools] > section"); })()'),
     'the AI tools section is asked for once per visit and keeps itself up to date');
-  for (const p of ['connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
+  for (const p of ['record', 'connections', 'chain', 'memory', 'trust', 'review', 'settings']) await look('first', p);
   await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
 
   // The check of Guard mode: real pretend messages through the real warden-guard.exe.
@@ -447,14 +466,13 @@ try {
   await toolDoes('calm', 'Write', { file_path: path.join(project, 'todo.txt'), content: 'A list.\n' }, () => fs.writeFileSync(path.join(project, 'todo.txt'), 'A list.\n'));
   await api('POST', '/api/guard/seen', {});
   // This check runs under an AI tool when an AI tool runs it (Claude Code does): its own
-  // connections to the daemon are then really seen, and rightly stand out. Only that is let pass.
-  const net = (await api('GET', '/api/network/agents')).json || {};
-  const ownSeen = (net.agents || []).some(a => a.kind === 'tool' && a.hosts.some(x => x.seen === 'watched' && x.flag === 'own_port' && /^node(\.exe)?$/i.test(x.program || '')))
-    && !(net.agents || []).some(a => a.kind === 'tool' && a.hosts.some(x => x.flag && x.flag !== 'local_device' && !(x.seen === 'watched' && x.flag === 'own_port')));
-  if (ownSeen) console.log("  (the connection watcher sees this check's own node.exe under an AI tool: its card may show)");
+  // connections to the daemon are then really seen. AgentWarden's own port never stands out, so
+  // the page stays quiet about them.
   await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop everything'],
-    not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET.filter(q => !(ownSeen && q === 'Connections that stand out'))] });
-  check(await sessionBadges() > 0, 'fine: the session shows its trust badge');
+    not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
+  check(await js('![...document.querySelectorAll("[data-slot=gd-sessions] .tr-badge")].some(b => b.textContent === "New")'), 'fine: a session without a score has no badge that says so');
+  const pills = await js('[...document.querySelectorAll("#pills .pill")].map(p => p.textContent)');
+  check(pills.length === 1 && pills[0] === 'AgentWarden is running', `fine: one status pill when all is well (${pills.join(', ')})`);
   check(await js('(() => { const p = document.querySelectorAll(".gd-plan"); return p.length === 1 && p[0].textContent.startsWith("For this task: edit files in this project.") && /new request starts a new plan/.test(p[0].title); })()'), 'fine: the session shows its task\'s permission plan in one line');
   check(await notTrusted() === 0, 'fine: no project is marked as not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Recent sessions") && t.indexOf("Protection is on") < t.indexOf("AI tools on this PC"); })()'), 'fine: the light first, then the tools, then the rest');
@@ -551,12 +569,17 @@ try {
   // The real log of this PC, read with the rights this user has. What it says depends on them.
   check(ac.phase === 'done' && ac.verdict && ['intact', 'new', 'unconfirmed'].includes(ac.verdict.state), `the record was compared with ${ac.source} at the start, in ${ac.ms} ms: ${ac.verdict && ac.verdict.sentence}`);
   await reload();
-  const limits = ['drops old entries when it is full', 'a false alarm is possible', 'What it does not show: that the record is complete'];
-  await look('record', 'settings', { want: ['The record checks itself', ac.verdict.sentence, 'Check now', 'Try it: change one character', ...limits], not: ['I know about this', 'tamper-proof', 'cannot be changed', 'Not checked yet'] });
+  await look('record', 'settings', { want: ['The record checks itself', ac.verdict.sentence, 'Check now', 'Try it: change one character', 'What this cannot show'], not: ['I know about this', 'tamper-proof', 'cannot be changed', 'Not checked yet'] });
   await view(1280, false);
   await goTo('protection');
   check(!(await text()).includes('The record checks itself'), 'record: the Protection page stays quiet while nothing is wrong');
   await goTo('settings');
+  // The limits are folded, never gone.
+  const limits = ['does not prove that the record is complete', 'drops old entries when it is full', 'cause a false alarm'];
+  const own = await js('document.querySelector("[data-slot=auditcheck]").textContent') || '';
+  for (const l of limits) check(own.includes(l), `record: its limits say "${l}"`);
+  const groups = await js('[...document.querySelectorAll(".set-group")].map(g => g.querySelector("h2").textContent + ": " + [...g.querySelectorAll(".card-head h3, .caps summary strong")].map(x => x.textContent).join(", "))') || [];
+  check(groups.length === 3 && /^Protection: .*normal for your AI tools/.test(groups[0]) && /^This installation: .*About this installation.*The record checks itself/.test(groups[1]) && /^Sandboxes: .*What a sandbox can do on this PC$/.test(groups[2]), `the settings stand in three groups (${groups.join(' | ')})`);
   errors.length = 0;
   await js('document.querySelector("[data-fkey=ac-check]").click()');
   let second = ac;
@@ -567,7 +590,7 @@ try {
   await js('document.querySelector("[data-fkey=ac-try]").click()');
   await until('document.querySelector("[data-slot=auditcheck]").innerText.includes("Caught: ")', 'the trial to be caught');
   const tried = await js('document.querySelector("[data-slot=auditcheck]").innerText') || '';
-  check(/changed one digit in the time of record #\d+/.test(tried) && /no longer matches its own fingerprint\. The record on your disk was not touched\./.test(tried), 'Try it: names the record, and says that the real one was not touched');
+  check(/changed one digit in the time of entry #\d+/.test(tried) && /no longer matches its own fingerprint\. The record on your disk was not touched\./.test(tried), 'Try it: names the entry, and says that the real record was not touched');
   check(/Export the record/.test(tried) && /change one character and save it/.test(tried) && /warden-verify\.exe"/.test(tried) && /Keep it to yourself/.test(tried), 'Try it: says how to do it by hand, with the path of warden-verify');
   await until('!document.querySelector("#toasts").innerText.trim()', 'the notes to go', 12000);
   for (const [w, dark] of [[1280, false], [1280, true], [390, false], [390, true]]) {
@@ -594,7 +617,7 @@ try {
   const finding = 'Record #1234 was changed after 5 December 14:02.';
   await withState({ phase: 'done', known: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'changed', sentence: finding, key: 'test', from_seq: 1234, to_seq: 1234 } }, async () => {
     await reload();
-    await look('record-changed', 'protection', { want: ['The record checks itself', 'Changed: ', finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
+    await look('record-changed', 'protection', { want: [finding, 'I know about this', 'Export the record', 'Check now'], not: ['Try it: change one character'] });
     await view(1280, false);
     await js('document.querySelector("[data-fkey=ac-known]").click()');
     await until('document.querySelector("#dlg").open', 'the question about a known change');
@@ -605,18 +628,18 @@ try {
   const doubt = 'An earlier record is gone: on 5 December 14:02 it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
   await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
     await reload();
-    await look('record-unclear', 'protection', { want: ['The record checks itself', 'Have a look: ', doubt, 'I know about this'], not: ['Changed: '] });
+    await look('record-unclear', 'protection', { want: [doubt, 'I know about this'], not: ['Changed: '] });
   }, '*/api/auditcheck');
   // Nothing to know once and for all: no such button, and the card goes when it was seen.
   const crowded = { ...ac.verdict, state: 'unclear', kind: 'crowded', sentence: 'There are more than 200,000 lines. Older fingerprints may be hidden.', key: null };
   await withState({ phase: 'done', known: false, seen: false, verdict: crowded }, async () => {
     await reload();
-    await look('record-crowded', 'protection', { want: ['The record checks itself', 'Older fingerprints may be hidden'], not: ['I know about this'] });
+    await look('record-crowded', 'protection', { want: ['Older fingerprints may be hidden'], not: ['I know about this'] });
   }, '*/api/auditcheck');
   await withState({ phase: 'done', known: false, seen: true, verdict: crowded }, async () => {
     await reload();
     await goTo('protection');
-    check(!(await text()).includes('The record checks itself'), 'record: a crowded log that was marked as seen leaves the Protection page');
+    check(!(await text()).includes('Older fingerprints may be hidden'), 'record: a crowded log that was marked as seen leaves the Protection page');
   }, '*/api/auditcheck');
   await reload();
 
@@ -704,11 +727,20 @@ try {
   check((await api('PUT', '/api/review/config', { mode: 'advise' })).status === 200, 'Second opinion is turned on');
   const asks = (await api('GET', '/api/approvals')).json || [];
   check(asks.length > 0, `questions are waiting (${asks.map(a => a.kind || 'network').join(', ')})`);
-  await reload();
+  // A question that has just appeared does not take a click: it was meant for something else.
+  await view(1280, false);
+  await send('Page.navigate', { url: `${PAGE}/` });
+  await sleep(100);
+  const early = await js(`new Promise(done => { const t0 = performance.now(); (function look() {
+    const b = [...document.querySelectorAll('#approvals [data-aid] button')].find(x => x.textContent.trim() === 'Block');
+    if (!b) return performance.now() - t0 > 15000 ? done(null) : void setTimeout(look, 10);
+    b.click(); done(b.closest('[data-aid]').dataset.aid); })(); })`);
+  await sleep(300);
+  check(early && ((await api('GET', '/api/approvals')).json || []).some(a => String(a.id) === early), 'a question does nothing in its first 0.7 seconds');
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
   const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? waits for your answer: You marked this project/.test(bar) && !/wants to You/i.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
+  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'works where hidden instructions were found before', 'Open the report', 'Answer',
     'your AI tools load', 'Second opinion is on, but questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it', 'Security memory'], not: ['Protection is on', 'You were asked first'] });
   check(await sessionBadges() > 0, 'trouble: the sessions show their trust badges');
@@ -738,7 +770,22 @@ try {
   await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
-  for (const p of ['chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
+  for (const p of ['record', 'chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
+
+  // After its first moment a question takes the answer. What had the focus is gone then: it moves
+  // to the next question or to the page's title, never to the top of the page.
+  await view(1280, false);
+  const netAsk = ((await api('GET', '/api/approvals')).json || []).find(a => a.sandbox_id === sandbox);
+  if (check(!!netAsk, 'the sandbox still asks')) {
+    const block = `[...document.querySelectorAll('[data-aid="${netAsk.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
+    await until(`!!${block}`, 'the question of the sandbox');
+    await sleep(900);
+    await js(`${block}.focus(), ${block}.click()`);
+    await until(`!document.querySelector('[data-aid="${netAsk.id}"]')`, 'the answered question to go');
+    check(!((await api('GET', '/api/approvals')).json || []).some(a => a.id === netAsk.id), 'a question that has stood for a moment takes the answer');
+    await sleep(200);
+    check(await js('document.activeElement !== document.body && !!document.activeElement.closest("#approvals, #content")'), 'after the answer the focus is on the next question or on the page');
+  }
 
   // One session at a time, as a person opens them from the list. Who decided, in plain words.
   const sessions = (await api('GET', '/api/guard/sessions')).json || [];

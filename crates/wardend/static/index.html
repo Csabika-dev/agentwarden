@@ -1088,14 +1088,14 @@ async function loadInitialFeed() {
     }
   } catch (_) { /* offline */ }
 }
-// "Check now" wants the whole record read again. A plain check may read only what is new since the
-// last one. THE NAME OF THE PARAMETER BELONGS TO THE SERVICE (GET /api/audit/verify): it is
-// written here and nowhere else. A service that does not know it always reads everything.
-const FULL_CHECK = '?full=1';
+// "Check now" has the whole record read again. The check this page repeats by itself asks for less:
+// the service then reads what was added since the last one. A service that does not know the
+// parameter always reads everything.
+const QUICK_CHECK = '?quick=1';
 async function verifyAudit(showToast) {
   if (showToast) { S.checking = true; updateMounted(); }
   try {
-    const v = await api('GET', '/api/audit/verify' + (showToast ? FULL_CHECK : ''));
+    const v = await api('GET', '/api/audit/verify' + (showToast ? '' : QUICK_CHECK));
     S.verify = Object.assign({}, v || {}, { _at: Date.now() });
     if (showToast) {
       if (S.verify.ok) toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
