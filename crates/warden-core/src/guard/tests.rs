@@ -6,6 +6,7 @@ use super::*;
 
 mod in_variables;
 mod promised;
+mod root;
 
 const HOME: &str = r"C:\Users\me";
 const PROJECT: &str = r"C:\Users\me\code\shop";
