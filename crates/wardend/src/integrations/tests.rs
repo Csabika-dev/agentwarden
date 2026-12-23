@@ -351,7 +351,7 @@ fn a_changed_entry_is_not_shown_as_protected() {
     let cases: [(&str, &str, &str); 5] = [
         ("gemini", "\"matcher\": \"*\"", "\"matcher\": \"^activate_skill$\""),
         ("gemini", " BeforeTool\"", " BeforeTool | Out-Null\""),
-        ("claude-code", "\"timeout\": 30", "\"timeout\": 1, \"async\": true"),
+        ("claude-code", "\"timeout\": 150", "\"timeout\": 1, \"async\": true"),
         ("cursor", "\"timeout\": 60", "\"timeout\": 60, \"matcher\": \"Grep\""),
         ("grok", " PreToolUse\"", " PreToolUse; exit 0\""),
     ];
@@ -698,7 +698,7 @@ fn lists_every_tool_and_refuses_what_it_cannot_protect() {
         assert!(hold_seconds(id) < ASK_TIMEOUT);
     }
     assert!(dialect("claude-code").is_none() && dialect("chatgpt").is_none());
-    assert_eq!(hold_seconds("claude-code"), 20);
+    assert_eq!(hold_seconds("claude-code"), 140);
 }
 
 /// A search opens the files its filter takes: in every tool the filter counts like the file

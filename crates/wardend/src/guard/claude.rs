@@ -18,9 +18,25 @@ use super::dialect::{search, Dialect, HookEvent, HookReply, Outcome};
 pub struct Claude;
 
 /// The hook time limit to write into Claude Code's settings for the events that can wait
-/// for the person (seconds): longer than [`Dialect::ask_seconds`].
-#[allow(dead_code)] // for the settings writer in `integrations`
+/// for the person (seconds): longer than [`Dialect::ask_seconds`], with time left to copy files
+/// after a late yes.
 pub const HOOK_TIMEOUT_SECS: u64 = 150;
+/// What AgentWarden wrote there up to 0.2.1, and what counts where nobody can say.
+pub const OLD_TIMEOUT_SECS: u64 = 30;
+
+/// The seconds Claude Code waits for AgentWarden's hook on `event`, as its settings say now (the
+/// shortest, where there are several entries). None: there is no entry, or no number that makes
+/// sense.
+pub fn limit_in(settings: &Value, event: &str) -> Option<u64> {
+    let groups = settings.get("hooks")?.get(event)?.as_array()?;
+    let ours = groups.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().filter(|h| {
+        let program = h.get("command").and_then(Value::as_str).and_then(|c| c.rsplit(['\\', '/']).next()).unwrap_or_default().to_ascii_lowercase();
+        let arg = |n: usize| h.get("args").and_then(|a| a.get(n)).and_then(Value::as_str);
+        program.starts_with("warden-guard") && arg(0) == Some("hook") && arg(1) == Some(Claude.id())
+    });
+    let limits: Option<Vec<u64>> = ours.map(|h| h.get("timeout")?.as_f64().filter(|t| *t >= 1.0).map(|t| t as u64)).collect();
+    limits?.into_iter().min()
+}
 
 /// Claude Code cuts a hook's text off at 10,000 characters and shows only a preview of
 /// the rest, so a long notice could be missed. Stay far below.
@@ -288,5 +304,27 @@ mod tests {
         assert!(!Claude.asks_natively("PreToolUse", &bypass));
         assert!(!Claude.asks_natively("PreSkillShellCommand", &pre("Bash", json!({}))));
         assert!(Claude.ask_seconds() < HOOK_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn reads_how_long_claude_code_waits() {
+        let own = |timeout: Value| json!({ "type": "command", "command": "C:\\Program Files\\AgentWarden\\Warden-Guard.exe", "args": ["hook", "claude-code", "PreToolUse"], "timeout": timeout });
+        let settings = |hooks: Vec<Value>| json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": hooks }] } });
+        assert_eq!(limit_in(&settings(vec![own(json!(150))]), "PreToolUse"), Some(150));
+        assert_eq!(limit_in(&settings(vec![own(json!(45.5))]), "PreToolUse"), Some(45));
+        // Two of them: the one that gives up first counts. The person's own hooks do not.
+        assert_eq!(limit_in(&settings(vec![own(json!(150)), own(json!(30))]), "PreToolUse"), Some(30));
+        assert_eq!(limit_in(&settings(vec![json!({ "type": "command", "command": "my-lint.exe", "timeout": 5 }), own(json!(150))]), "PreToolUse"), Some(150));
+        // On Linux and macOS the program has no ending.
+        assert_eq!(limit_in(&settings(vec![json!({ "command": "/opt/agentwarden/warden-guard", "args": ["hook", "claude-code", "PreToolUse", "--limit", "150"], "timeout": 150 })]), "PreToolUse"), Some(150));
+        // Nothing that makes sense, also in only one of them.
+        for odd in [json!(null), json!("30"), json!(0), json!(-5), json!([30]), json!({})] {
+            assert_eq!(limit_in(&settings(vec![own(odd.clone())]), "PreToolUse"), None, "{odd}");
+            assert_eq!(limit_in(&settings(vec![own(json!(150)), own(odd.clone())]), "PreToolUse"), None, "{odd}");
+        }
+        assert_eq!(limit_in(&settings(vec![own(json!(1e99))]), "PreToolUse"), Some(u64::MAX));
+        for none in [json!({}), json!(null), json!({ "hooks": [] }), json!({ "hooks": { "PreToolUse": {} } }), settings(vec![]), settings(vec![own(json!(150))])] {
+            assert_eq!(limit_in(&none, "PreSkillShellCommand"), None, "{none}");
+        }
     }
 }
