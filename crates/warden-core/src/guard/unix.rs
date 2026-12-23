@@ -4,7 +4,7 @@
 //! The rules are one engine. Nothing here asks which system it runs on, so a Mac command is
 //! judged the same on a Windows PC. Only two things follow the person's home folder
 //! ([`System::of`]): how names are read (`a:b` is one name on Linux), and the words of a question,
-//! where "this PC" becomes "this Mac" or "this computer" ([`System::words`]).
+//! where "this PC" becomes "this Mac" ([`System::words`]).
 //!
 //! Places are compared in the normal form of [`super::paths::Places::norm`] (lower case), as they
 //! are meant ([`meant`]).
@@ -45,16 +45,12 @@ impl System {
     }
 
     /// A text in this system's words: "every user's files on this Mac" for "… on this PC".
+    /// (A computer with Linux is "this PC", as on AgentWarden's pages.)
     pub fn words(self, text: &str) -> Cow<'_, str> {
-        let mine = match self {
-            System::Mac => "Mac",
-            System::Linux => "computer",
-            System::Windows => return text.into(),
-        };
-        if !text.contains("PC") {
+        if self != System::Mac || !text.contains("PC") {
             return text.into();
         }
-        ["this PC", "This PC", "the whole PC"].iter().fold(text.to_string(), |t, pc| t.replace(pc, &pc.replace("PC", mine))).into()
+        ["this PC", "This PC", "the whole PC"].iter().fold(text.to_string(), |t, pc| t.replace(pc, &pc.replace("PC", "Mac"))).into()
     }
 }
 
