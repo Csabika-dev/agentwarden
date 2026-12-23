@@ -404,6 +404,9 @@ pub struct App {
     pub damaged_sandboxes: RwLock<Vec<DamagedSandbox>>,
     /// The daemon is ending: no agent starts any more (`sandbox::stop_all_agents`).
     pub stopping: AtomicBool,
+    /// The daemon no longer listens on its port, or will not in a moment, while connections made
+    /// before may still be open. Anybody can listen there from now on.
+    pub port_let_go: AtomicBool,
     pub approvals: Mutex<HashMap<String, Pending>>,
     pub agent_dir: PathBuf,
     pub node: Option<PathBuf>,
@@ -431,6 +434,7 @@ impl App {
             sandboxes: RwLock::new(HashMap::new()),
             damaged_sandboxes: RwLock::default(),
             stopping: AtomicBool::new(false),
+            port_let_go: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()),
             agent_dir,
             node,
