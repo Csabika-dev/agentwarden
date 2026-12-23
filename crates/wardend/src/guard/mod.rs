@@ -122,17 +122,11 @@ pub fn own_port() -> u16 {
     PORT.load(Ordering::Relaxed)
 }
 
-/// Why no AI tool can be protected on this system. None: it can (Windows).
-pub const UNSUPPORTED: Option<&str> = if cfg!(windows) { None } else { Some("Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.") };
-
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
 /// It sits next to wardend and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
 /// Each call writes that file again, so it always names this daemon.
 pub fn hook_program() -> Result<PathBuf, NotUsable> {
-    if let Some(why) = UNSUPPORTED {
-        return Err(NotUsable::not_ready(why, ""));
-    }
     let exe = expected_program()?;
     in_order(&exe)?;
     if let Some(data) = store::started_data() {
@@ -314,10 +308,14 @@ pub(crate) fn project_folder(app: &AppRef, key: &str, cwd: &Path) -> Option<(Pat
     Some((home, top))
 }
 
-/// Whether a folder holds far more than a project: a drive, the home folder, Documents.
+/// Whether a folder holds far more than a project: a drive, the home folder, Documents; on
+/// Linux and macOS also a system folder and a mounted disk as a whole.
 fn too_broad(home: &Path, d: &Path) -> bool {
     let (h, n) = (backup::norm_of(home), backup::norm_of(d));
-    d.parent().is_none() || (!h.is_empty() && lies_in(&h, &n)) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
+    d.parent().is_none()
+        || (!h.is_empty() && lies_in(&h, &n))
+        || ["documents", "desktop", "downloads", "onedrive"].iter().any(|x| n == format!("{h}/{x}"))
+        || (!cfg!(windows) && crate::fsafe::unix_broad(&d.to_string_lossy(), &home.to_string_lossy()).is_some())
 }
 
 /// Whether a path is a folder or lies in it (both as [`norm_of`]).
@@ -358,9 +356,8 @@ pub fn start(app: &AppRef, port: u16) {
         app.record(Draft::new("guard", "guard.backup", "daemon").details(json!({ "skipped": "unreadable", "sessions": dropped })));
     }
     // Without that file no tool's hook finds this daemon: nothing would be checked while
-    // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
-    // not work at all, that is no problem to repair: the list of AI tools says it.
-    if let Err(e) = hook_program().map(|_| ()).or_else(|e| if UNSUPPORTED.is_some() { Ok(()) } else { Err(e) }) {
+    // everything looked fine. So it is recorded and shown on the light.
+    if let Err(e) = hook_program() {
         eprintln!("Guard mode: the hook program is not ready: {e:#}");
         not_usable(app, &g, &e.into());
     }
@@ -372,7 +369,7 @@ pub fn start(app: &AppRef, port: u16) {
             g.tick(&app);
             // What a hook did without an answer (the daemon was busy) is taken in soon.
             hook::take_in_offline_log(&app);
-            if let (None, Ok(exe)) = (UNSUPPORTED, here::own_program()) {
+            if let Ok(exe) = here::own_program() {
                 let (app, g) = (app.clone(), g.clone());
                 let _ = tokio::task::spawn_blocking(move || keep_reachable(&app, &g, &exe.with_file_name(PROGRAM), port)).await;
             }
