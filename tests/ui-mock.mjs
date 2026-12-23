@@ -11,6 +11,7 @@
 //   &ai=on|off|down|second|slow   the local AI: on, off, Ollama gone, with the second opinion, and with one that gets no answers
 //   &flaky=1        every second GET /api/guard/state fails, as with a service that is busy
 //   &nosave=1       settings cannot be saved
+//   &newer=1        four quiet sessions that are newer than those of the state
 //   &old=1          leaves out the fields that older services do not send
 // GET /mock/changed?n=<files>[&noted=1] gives the newest session that many changed files; with noted=1 the
 // state says so too (changes_noted), as the service does when a command has finished.
@@ -339,6 +340,7 @@ const streams = new Set();
 let current = 'fine', M, opts = new URLSearchParams(), second = 'off', link = 'up', stateAsked = 0;
 function use(name, query) {
   current = name; opts = query; M = scenario(name); stateAsked = 0;
+  if (opts.get('newer') === '1') M.sessions.unshift(...['api', 'blog', 'docs', 'tools'].map((p, i) => session(`n${i}e2w3e4r5`, 'claude-code', p, 'Tidy the imports', 20, i)));
   const ai = opts.get('ai');
   if (ai && ai !== 'off') M.cfg.local_ai = { enabled: true, model: 'gemma4:12b' };
   second = ai === 'second' || ai === 'slow' ? 'advise' : 'off';

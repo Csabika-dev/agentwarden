@@ -127,13 +127,10 @@ document.head.append(h('style', {}, `
 .gd-back svg.i { transform: rotate(180deg); } /* not the Undo arrow: going back undoes nothing */
 /* Nothing but the light is true once the page has lost its connection for good. */
 .gd-cut > [data-slot]:not([data-slot="gd-light"]), .gd-cut > .gd-set { display: none; }
-/* The question of a protected AI tool, in the bar above every page. */
+/* The question of a protected AI tool, in the bar above every page: index.html has its look. The bar
+   scrolls, so a ring outside the question would be cut off. */
 .approval:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; }
-.approval .ask-title { font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
-.approval .ask-title strong { font-family: inherit; font-size: inherit; font-weight: 600; word-break: normal; overflow-wrap: anywhere; }
-.approval .ask-why { margin-top: 6px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-.approval .ask-why p { margin: 0 0 2px; max-width: 92ch; }
-.approval .btn-main { min-width: 104px; }
+.approval .ask-title strong { font-family: inherit; font-size: inherit; word-break: normal; }
 @media (max-width: 820px) {
   .gd-top { grid-template-columns: 56px minmax(0,1fr); }
   .gd-top .gd-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
@@ -690,7 +687,9 @@ function sessionsCard() {
     ? h('div', { class: 'callout bad' }, `The sessions could not be loaded: ${p.error}`)
     : h('p', { class: 'muted' }, 'Loading…'));
   if (!p.data.length && !protectedIds().length) return null; // the light already says what to do
-  const list = G.allSessions ? p.data : p.data.slice(0, SESSIONS_SHOWN);
+  // While the light is red because something was stopped, the session it is about is in the list, however old.
+  const stopped = (G.state.data || {}).light === 'red' ? p.data.find(s => Number(s.blocked)) : null;
+  const list = G.allSessions ? p.data : p.data.filter((s, i) => i < SESSIONS_SHOWN || s === stopped);
   const marked = new Set(); // "Not trusted" is about the folder: said once, not on each of its sessions
   const folderMark = s => {
     const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = String(s.cwd).toLowerCase();
