@@ -1,17 +1,64 @@
-# The macOS sandbox
+# AgentWarden on macOS
 
-> Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
-> pass on GitHub's `macos-latest` machine (`.github/workflows/test.yml`). It has not been tried on
-> other Macs or macOS versions, and no CI test runs Claude Code or the built-in agent in it. Two tests do
-> not count there: the one that writes to the login Keychain is not run, and the one that finds a process
-> which detached itself completely is skipped, because CI's Mac cannot be asked which sandbox a process is in.
-> Install it with [`setup.sh`](setup-unix.md).
->
-> This page describes the **sandbox backend** (`warden-platform`), the Keychain storage
-> (`warden-secrets`) and the macOS parts of the daemon `wardend`: the proxy and AI gateway on Unix
-> sockets and on its own per-sandbox ports, and start at login. Not built for macOS: the tray icon,
-> Guard mode (checking the AI tools you already use), MCP servers in their own sandbox and
-> automatic updates.
+You get [Guard mode](#guard-mode-on-macos), the [sandbox](#the-sandbox), the dashboard and the alerts. What is missing
+is [near the end](#not-on-macos-in-this-build). Install it with [`setup.sh`](setup-unix.md). Nothing needs administrator
+rights, and everything is per user.
+
+Status: **works on GitHub's Macs**, where the tests run. The real Claude Code runs in them, in Guard mode and in a
+sandbox, with a script in the place of the AI. Nobody has tried AgentWarden on their own Mac yet. Two sandbox tests do
+not count there: the one that writes to the login Keychain is not run, and the one that finds a process
+which detached itself completely is skipped, because GitHub's Mac cannot be asked which sandbox a process is in.
+
+## Guard mode on macOS
+
+[Guard mode](guard.md) checks the AI tools you already use: before each step it allows it, asks you or refuses it.
+The rules, the pages and the [limits](guard.md#honest-limits) are the same as on Windows. This was shown on a Mac with an
+Intel chip and macOS 15:
+
+| What | Shown by |
+|---|---|
+| The **real Claude Code** (2.1.337) is checked before and after each step. Keys are not read, hidden instructions are noticed, changed and deleted files come back with Undo, a lockdown holds | `tests/guard-e2e.mjs` |
+| While AgentWarden is stopped, Claude Code goes on without the check, or has risky steps refused if you chose that | the same test |
+| 19 pretend attacks and 6 everyday steps get the right answers, in the message formats of Claude Code, Codex, Copilot, Gemini CLI, Cursor and Grok | `tests/guard-check-e2e.mjs` |
+| **Protect** and **Remove protection** give every settings file back byte for byte | `tests/integrations-e2e.mjs` |
+| The command in a tool's settings starts the check through sh, bash and zsh, from folders with spaces, quotes, `$` or `ü` in their names | `integrations/hooktest/unix.rs` |
+| Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
+| One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 19.8 ms, the median of 200 |
+
+**No other AI tool was run on a Mac.** Codex, Copilot CLI and Gemini CLI were tried with the real programs on Windows
+only, and the page says so for each tool. What is written into their settings on macOS follows their source code and
+documentation ([integrations.md](integrations.md#the-command-line)).
+
+What is different on macOS:
+
+- **Finding the tools.** AgentWarden looks where their installers put them: the tools' settings folders, `/Applications`,
+  `~/Applications`, `~/.local/bin`, Homebrew, and npm's folders, also those of nvm, fnm, volta, mise, asdf, nodenv, pnpm,
+  Yarn and Bun. It never starts a tool to ask.
+- **Capital letters and accents.** Where the disk takes `Read Me.txt` and `READ ME.TXT` for one file, as Macs' disks usually
+  do, Undo does too, and puts the file back under its own name.
+- **Links.** `/tmp`, `/var` and `/etc` are macOS's own links into `/private`; AgentWarden knows both names. A file that a
+  tool opens through a link is judged by where the link leads, also when nothing is there yet. What is changed through a
+  link is saved where it leads. In a command, a link counts by its own name ([limits](guard.md#honest-limits)).
+- **Undo** gives a file its rights and its date back. A file you locked in the Finder comes back unlocked. Access lists,
+  Finder tags and other extended attributes may be lost.
+- **What starts AgentWarden at login** (`~/Library/LaunchAgents/dev.agentwarden.daemon.plist`) is protected like its other
+  files: a tool that wants to remove it is refused.
+- **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
+  the AI tool and says in one sentence what it wants, never the command. You can switch it off under **Settings**. The text
+  goes to macOS's own program `osascript` as a plain value, so nothing in it can run as a script (tested on a Mac).
+- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
+- **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
+
+Not tried, because GitHub's Macs have nobody in front of them:
+
+- How the notification looks. macOS may list it under **Script Editor**, the program that `osascript` belongs to.
+- What macOS itself asks, for example whether AgentWarden may look into your Documents, Desktop or Downloads. If you say no
+  there, AgentWarden cannot save files in these folders. Its question before a delete then says that it cannot undo it.
+
+## The sandbox
+
+This part describes the sandbox itself (`warden-platform`), and how the service `wardend` connects an agent in it: the
+proxy and the AI gateway on Unix sockets and on ports of their own.
 
 On macOS an agent runs as **your own macOS user**, inside a **Seatbelt** sandbox that
 AgentWarden generates for that sandbox alone. Seatbelt is the sandbox built into macOS (the
@@ -19,7 +66,7 @@ kernel checks every file open, network connection and process start against a pr
 needs administrator rights, nothing is installed system-wide, and nothing is changed outside
 your user account.
 
-## What the sandbox may do
+### What the sandbox may do
 
 Each start gets a fresh profile (`crates/warden-platform/src/macos/profile.rs`):
 
@@ -45,7 +92,7 @@ rule a real start can use, runs a short program under it and checks it really ra
 that fails (for example because `wardend` itself runs inside another sandbox or a container), the
 capability list says so in plain words and every start is refused.
 
-## How an agent reaches AgentWarden
+### How an agent reaches AgentWarden
 
 The sandbox cannot use the network, so the daemon gives each sandbox two **Unix sockets**, the
 counterpart of the Windows named pipes: one for the network proxy, one for the AI gateway.
@@ -80,7 +127,7 @@ and `TMPDIR` are in its workspace. Claude Code wants its temporary folder in `/t
 not write; `CLAUDE_CODE_TMPDIR` names the one in the workspace. Homebrew's Node.js runs from where it is,
 with `npm` and `npx`; of one in your home folder (nvm, fnm, volta) the sandbox gets a copy of `node` only.
 
-## Processes, pause and stop
+### Processes, pause and stop
 
 Every start gets its own session and process group. AgentWarden treats a process as part of the
 sandbox when it is in that group, when its parent is part of the sandbox (a child that left the
@@ -110,7 +157,7 @@ requires an entitlement from Apple.
 removes colour and cursor codes. The sandbox may use only that terminal, never your own Terminal
 windows.
 
-## Limits
+### Limits
 
 | Limit | macOS |
 |---|---|
@@ -120,7 +167,7 @@ windows.
 | Low-impact mode | the sandbox runs at lower priority (`nice` 10) |
 | Core dumps | off, so a crash cannot write the agent's memory to disk |
 
-## Granting and taking back
+### Granting and taking back
 
 A grant adds a rule to the sandbox's profile from its **next start**; a grant never follows a
 link and the whole disk cannot be granted. A running sandbox keeps the rules it started with
@@ -194,8 +241,10 @@ after a restart.
 - **MCP servers in their own sandbox**: an agent gets no MCP servers, and the log says why ("MCP
   servers can only be protected on Windows in this build"). The Windows host relays each server over its own named pipe
   with an AppContainer access list; the Unix version of that relay is not built.
-- **Guard mode**: the check program and the AI tools' hook commands are written for Windows.
-- **The tray icon**: use the dashboard in a browser.
+- **The attack stories** of the test lab: they need a tool server in a sandbox of its own. The
+  [check of Guard mode](testlab.md#check-guard-mode) with pretend attacks works.
+- **The icon next to the clock**: `./setup.sh --open` opens the dashboard.
+- **Automatic updates**: get the new download or the new source code, and run its `./setup.sh`.
 - **File read monitoring**: needs Endpoint Security (an Apple entitlement and administrator
   approval).
 - **A separate user account or a virtual machine per sandbox**: needs administrator rights or a
@@ -204,9 +253,14 @@ after a restart.
   does not read it yet, so a refusal shows only when the agent reports it ("Operation not
   permitted").
 
-## Tests (run on CI, macOS only)
+## Tests
 
-`cargo test -p warden-platform` on a Mac runs, in temporary folders only:
+Guard mode and the whole program: `node tests/all.mjs FOLDER` ([end to end](../TESTING.md#end-to-end-scripts), on GitHub's Macs by
+[e2e-macos.yml](../../.github/workflows/e2e-macos.yml)), and `cargo test -p warden-core -p wardend`. Written for Linux and
+macOS: `guard/tests/disk.rs` (copies and Undo), `integrations/hooktest/unix.rs` (each tool's command, through the shells),
+`integrations/places.rs` (where the tools are), `notify.rs` (the notification) and `tests/hook_program.rs` (the helper program).
+
+The sandbox: `cargo test -p warden-platform` on a Mac runs, in temporary folders only:
 
 - a sandboxed shell cannot read a file outside its grants, cannot list the folder its grants are
   in, and cannot write to a read-only grant;

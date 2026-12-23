@@ -153,6 +153,7 @@ token; requests that change something also need `X-Warden: 1`.
 | POST | `/api/setup/review`, `/api/setup/apply` | Check exactly what is ticked; create (and start) the sandbox | [setup.md](features/setup.md) |
 | GET | `/api/guard/state` | Guard mode in one answer. `alarm`: what the light calls out, `{kind:"blocked"\|"injection"\|"unanswered", tool_name, text, session, more}` or null; `copies`: `{bytes, limit_bytes}` of the copies for Undo | [guard.md](features/guard.md) |
 | GET | `/api/guard/sessions`, `/api/guard/sessions/:key` | What each AI tool outside a sandbox did. `ended`: when the tool said that it was over, or null; `undoable`: how many of its `changes` Undo can still put back. In the `actions` of one session, `kind:"injection"` is something with hidden instructions that it read, with the `signals` found there | [guard.md](features/guard.md) |
+| GET/PUT | `/api/notify` | Linux and macOS: the system's notification for a question that waits. GET: `{available, on, why, problem}`; `why`: the reason when it is not available, `problem`: the last one could not be shown. PUT `{on}` switches it | [linux.md](features/linux.md#guard-mode-on-linux) |
 | GET | `/api/publish` | The addresses each project may be sent to without a question. `forgotten`: `{removed, ts}` when an update removed addresses that an older version had saved after a No, or null | [publish-guard.md](features/publish-guard.md) |
 
 The AI gateway's budget rules and the sandbox's own `/warden/*` channel are described in
