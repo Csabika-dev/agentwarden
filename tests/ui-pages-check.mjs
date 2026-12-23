@@ -694,6 +694,16 @@ try {
     await goTo('protection');
     check(!(await text()).includes('Older fingerprints may be hidden'), 'record: a crowded log that was marked as seen leaves the Protection page');
   }, '*/api/auditcheck');
+  // Version 0.2.1 kept an address after a No as well. That list was cleaned once, and for a month Settings says so.
+  for (const [removed, days, says] of [[3, 1, /AgentWarden forgot 3 addresses on [A-Z][a-z]{2} \d+, .* Each one is asked about once more\./], [1, 29, /AgentWarden forgot one saved address on .* It is asked about once more\./], [3, 31, null]]) {
+    await withState({ forgotten: { removed, ts: new Date(Date.now() - days * 86400000).toISOString() } }, async () => {
+      await reload();
+      await goTo('settings');
+      await until('/No places allowed yet/.test(document.querySelector("[data-slot=publish]").innerText)', 'the places a project is sent to');
+      const said = await js('document.querySelector("[data-slot=publish]").innerText') || '';
+      check(says ? says.test(said) : !/forgot/.test(said), `settings: ${removed} forgotten, ${days} days ago: ${says ? 'said' : 'no longer said'} (${said.replace(/\s+/g, ' ').slice(180, 420)})`);
+    }, '*/api/publish');
+  }
   await reload();
 
   // ------------------------------------------------------------ 3. trouble
