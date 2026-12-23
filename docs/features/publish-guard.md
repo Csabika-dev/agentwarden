@@ -64,8 +64,9 @@ a fixed sentence says what cannot be undone. A command that deletes, forces or s
 volumes, buckets, releases) names them all; when they do not fit, it says how many more there are, with
 `main` and the like in front:
 
-> Claude Code wants to send this project's code to github.com/someone/shop. That was not one of this
-> project's destinations when the session started. Once it is sent, AgentWarden cannot take it back.
+> Claude Code wants to send this project's code to github.com/someone/shop. github.com/someone/shop was
+> not one of this project's destinations when the session started. Once it is sent, AgentWarden cannot
+> take it back.
 
 > Claude Code wants to publish this package to npm. Once it is published, AgentWarden cannot take it back.
 
