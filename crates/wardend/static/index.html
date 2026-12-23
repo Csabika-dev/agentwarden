@@ -362,6 +362,8 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .lab-head strong { font-weight: 600; }
 .lab-list p { margin: 4px 0 0; max-width: 92ch; }
 .stack > [data-slot]:empty { display: none; }
+.alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
+.card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
 .sb-header { padding-bottom: 0; }
 .sb-title h1 { overflow-wrap: anywhere; }
 .sb-controls { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -441,7 +443,7 @@ const NET_MODE_HELP = {
 const ANALYZER_MODES = [
   ['alert_only', 'Alert only', 'Raise alerts, never act on its own.'],
   ['suspend_on_high', 'Pause on high', 'Pause the sandbox when a high or critical alert is raised.'],
-  ['terminate_on_critical', 'Terminate on critical', 'Terminate the sandbox when a critical alert is raised.']
+  ['terminate_on_critical', 'Stop on critical', 'Pause the sandbox at a high alert, stop its agent at a critical one.']
 ];
 const TABS = [['overview', 'Overview'], ['alerts', 'Alerts'], ['activity', 'Activity'], ['terminal', 'Terminal'], ['network', 'Network'], ['files', 'Files'], ['processes', 'Processes'], ['usage', 'API usage'], ['timeline', 'Timeline'], ['audit', 'Activity record']];
 // The order of a sandbox's tabs, add-ons included, and the rarer ones, which wait behind "More".
@@ -1085,7 +1087,7 @@ function ingest(e, quiet) {
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
     if (!quiet && SEV_RANK[e.severity] >= 3) {
       const d = details(e);
-      toast('alert-' + pick(e.severity, SEVS, 'high'), `${e.severity === 'critical' ? 'Critical' : 'High'} alert in ${sbName(e.sandbox_id)}`, String(d.title || ''), String(d.explanation || ''), { action: { label: 'View evidence', fn: () => showEvidence(e) } });
+      toast('alert-' + pick(e.severity, SEVS, 'high'), `${sbName(e.sandbox_id)}: ${String(d.title || 'security alert')}`, trunc(alertParts(e).happened, 140), '', { action: { label: 'Show', fn: () => { S.selectedId = e.sandbox_id; goTab('alerts'); } } });
     }
     if (S.view === 'sandbox' && S.tab === 'alerts') markAlertsSeen();
     renderTabs(); renderSidebar();
@@ -1596,6 +1598,7 @@ function nowCard(sb) {
   const c = S.cache[sb.id] || { ctl: [], api: [], procs: new Map(), bySeq: new Map() };
   const start = c.ctl.find(e => e.action === 'sandbox.start'), since = start ? start.seq : 0;
   const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && a.seq > since);
+  const about = a => alertParts(a).happened;
   const b = (key, cls, label, fn) => h('button', { type: 'button', class: 'btn ' + cls, 'data-fkey': 'now-' + key, onclick: fn }, label);
   const report = (cls, label) => b('report', cls, label, () => AW.incident && AW.incident.open('sandbox', sb.id));
   const go = (id, cls, label) => b(id, cls, label, () => goTab(id));
@@ -1603,8 +1606,7 @@ function nowCard(sb) {
     h('div', { class: 'now-light ' + tone }, icon(ic)),
     h('div', { class: 'now-text' }, h('h2', {}, title), [].concat(text).filter(Boolean).map(t => h('p', {}, t))),
     h('div', { class: 'now-actions' }, ...actions));
-  // What an alert is about, in the words of the event it points at.
-  const about = a => { const e = a && (details(a).evidence_seq || []).map(n => c.bySeq.get(Number(n))).find(Boolean); return e ? describe(e) : ''; };
+
   const kind = (sb.agent || {}).kind, needsKey = kind === 'reference' || kind === 'claude-code';
   const noKey = needsKey && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && details(e).reason === NO_KEY) && !c.api.some(e => e.seq > since && e.action === 'api.response');
   const addKey = b('key', 'btn-primary', 'Add a key', () => goPage('system'));
@@ -1618,7 +1620,7 @@ function nowCard(sb) {
     const stop = b('stop', 'btn-danger', 'Stop the agent', () => terminate(sb)), on = b('resume', '', 'Let it continue', () => control(sb, 'resume'));
     if (p && p.source === 'analyzer') {
       const a = alerts.slice().reverse().find(x => x.seq > p.seq);
-      return say('hold', 'pause', 'AgentWarden paused this agent', [about(a) || why.replace(/^AgentWarden analyzer: /, '') + '.', 'Nothing runs until you decide.'], stop, on, report('btn-ghost', 'See what happened'));
+      return say('hold', 'pause', 'AgentWarden paused this agent', [a ? about(a) : why.replace(/^AgentWarden analyzer: /, '') + '.', 'Nothing runs until you decide.'], stop, on, report('btn-ghost', 'See what happened'));
     }
     return say('hold', 'pause', p && p.source === 'user' ? 'You paused this agent' : 'This agent is paused', 'Nothing runs until you let it continue.', on, stop);
   }
@@ -1626,7 +1628,7 @@ function nowCard(sb) {
     const cut = (sb.network || {}).connected === false ? 'Its network is cut: it reaches no website.' : '';
     const ask = S.approvals.filter(a => a.sandbox_id === sb.id);
     if (ask.length) return say('hold', 'approval', 'The agent is waiting for your answer', [ask.length === 1 ? 'The question is at the top of the page.' : `${ask.length} questions are at the top of the page.`, cut]);
-    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]) || String(details(alerts[0]).title || ''), cut], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
+    if (alerts.length) return say('hold', 'alert', 'Running, but something needs a look', [about(alerts[0]), cut], go('alerts', '', alerts.length === 1 ? 'See the alert' : `See the ${alerts.length} alerts`));
     return say('ok', 'check', 'Running. Nothing risky so far.', ['AgentWarden records what the agent does and alerts you to risky behaviour.', cut]);
   }
   // The run is over: the incident report counts what the agent tried, so page and report agree.
@@ -1792,6 +1794,12 @@ VIEWS.terminal = {
 };
 
 // ---- Files
+const osName = () => ({ linux: 'Linux', macos: 'macOS' })[(S.status || {}).os] || 'Windows';
+// A path in the sandbox's own workspace, without the long way there.
+function inWorkspace(sb, p) {
+  const w = String(sb.workspace || '');
+  return w && p.length > w.length && p.toLowerCase().startsWith(w.toLowerCase()) && /[\\/]/.test(p[w.length]) ? p.slice(w.length + 1) : p;
+}
 VIEWS.files = {
   mount(el, sb) {
     if (!sb) return needSandbox(el, 'files');
@@ -1803,7 +1811,7 @@ VIEWS.files = {
           h('p', { class: 'faint', style: 'font-size:12.5px' }, h('code', {}, sb.workspace || '')),
           slotDiv('crumbs'), slotDiv('list')),
         grantsEditor(sb)),
-      card('File activity', 'file', null, h('p', { class: 'muted', style: 'font-size:13px' }, 'Files the agent created, changed, deleted or tried to open.'), slotDiv('fact'))));
+      card('File activity', 'file', null, h('p', { class: 'muted', style: 'font-size:13px' }, `Files the agent created, changed or deleted. ${osName()} refuses everything outside its folders, but does not tell AgentWarden about each refused try.`), slotDiv('fact'))));
     browse(sb.id, f.path);
   },
   update(el, sb) {
@@ -1834,7 +1842,7 @@ VIEWS.files = {
       h('tbody', {}, c.files.slice(0, 400).map(e => h('tr', {},
         h('td', { class: 'nowrap faint' }, fmtTime(e.ts)),
         h('td', { class: 'nowrap' }, String(e.action || '').replace('file.', '')),
-        h('td', { class: 'trunc mono', title: describe(e) }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : (e.resource || '')),
+        h('td', { class: 'trunc mono', title: e.action === 'file.rename' ? describe(e) : e.resource || '' }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : inWorkspace(sb, e.resource || '')),
         h('td', {}, resBadge(e.result), SEV_RANK[e.severity] > 0 ? [' ', sevBadge(e.severity)] : null))))))
       : h('p', { class: 'muted' }, 'No file activity recorded yet.'));
   }
@@ -2171,63 +2179,90 @@ function modelChips(id, values) {
 // ---- Alerts (+ analyzer health/config)
 VIEWS.alerts = {
   mount(el, sb) {
-    el._flt = { sandbox: '', sev: '' };
+    if (!sb) return needSandbox(el, 'alerts');
+    ensureCache(sb.id);
+    el._flt = { sev: '' };
     const f = el._flt;
-    el.append(h('div', { class: 'grid-2' }, slotDiv('health'), analyzerConfigCard()),
-      h('div', { class: 'toolbar section' },
-        h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Security alerts'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the security analyst noticed, explained in plain language. Select "Show evidence" to see exactly what happened.')),
-        h('span', { class: 'spacer' }),
-        h('div', { class: 'field' }, h('label', { for: 'alSb' }, 'Sandbox'), h('select', { class: 'input', id: 'alSb', value: f.sandbox, onchange: ev => { f.sandbox = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'All sandboxes'), S.sandboxes.map(s => h('option', { value: s.id }, s.name || s.id)))),
-        h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s))))),
-      slotDiv('list'));
+    el.append(h('div', { class: 'toolbar' },
+      h('div', { class: 'stack', style: 'gap:2px' }, h('h2', {}, 'Security alerts'), h('span', { class: 'muted', style: 'font-size:13px' }, 'What the alert watcher noticed in this sandbox. "Show evidence" opens the exact entries of the activity record.')),
+      h('span', { class: 'spacer' }),
+      h('div', { class: 'field' }, h('label', { for: 'alSev' }, 'Minimum severity'), h('select', { class: 'input', id: 'alSev', value: f.sev, onchange: ev => { f.sev = ev.target.value; updateMounted(); } }, h('option', { value: '' }, 'Any'), SEVS.map(s => h('option', { value: s }, s))))),
+      slotDiv('list'),
+      h('div', { class: 'grid-2 section', 'data-watcher': '' }, slotDiv('health'), analyzerConfigCard()));
   },
-  update(el) {
+  update(el, sb) {
+    if (!sb) return;
     const an = S.status && S.status.analyzer;
-    slot(el, 'health', card('Security analyst', 'eye', null, an ? h('dl', { class: 'kv' },
+    slot(el, 'health', card('Alert watcher', 'eye', null, an ? h('dl', { class: 'kv' },
       h('dt', {}, 'Status'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Online' : 'Offline'), an.last_seen ? h('span', { class: 'faint' }, ` · last seen ${fmtAgo(an.last_seen)}`) : null),
       h('dt', {}, 'AI analysis'), h('dd', {}, an.ai_available ? 'Available' : h('span', { class: 'muted' }, 'Not available: rule-based checks only')),
       h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour)),
       h('dt', {}, 'Last error'), h('dd', {}, an.last_error ? h('span', { class: 'verify-bad' }, an.last_error) : h('span', { class: 'faint' }, 'None')))
       : h('p', { class: 'muted' }, 'Waiting for status…'),
-      an && !an.online ? h('div', { class: 'callout warn section' }, 'The analyst is not running, so no new alerts will be raised. Sandboxes are still isolated and everything is still recorded. Start warden-analyzer to resume analysis.') : null,
-      an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to enable AI explanations. Rule-based detection keeps working without one.') : null));
-    const f = el._flt;
-    const list = S.alerts.filter(a => (!f.sandbox || a.sandbox_id === f.sandbox) && (!f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]));
-    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', S.alerts.length ? 'No alerts match these filters.' : 'Nothing suspicious has been detected. Alerts appear here as soon as the analyst flags something.'));
+      an && !an.online ? h('div', { class: 'callout warn section' }, 'The alert watcher is not running, so no new alerts will be raised. Sandboxes still hold and everything is still recorded. Start warden-analyzer to get alerts again.') : null,
+      an && an.online && !an.ai_available ? h('div', { class: 'callout section' }, 'Add an Anthropic API key in Settings to let AI explain alerts. The fixed rules work without one.') : null));
+    const f = el._flt, mine = S.alerts.filter(a => a.sandbox_id === sb.id);
+    const list = mine.filter(a => !f.sev || (SEV_RANK[a.severity] || 0) >= SEV_RANK[f.sev]);
+    slot(el, 'list', list.length ? list.slice(0, 200).map(alertCard) : emptyState('No alerts', mine.length ? 'No alert is that serious.' : 'Nothing suspicious has been noticed in this sandbox. Alerts appear here at once.'));
   }
 };
-// The analyst's recommendation in words. "alert" and "none" ask for nothing beyond the explanation.
+// The recommendation in words. "alert" and "none" ask for nothing beyond the explanation.
 function alertAdvice(r) {
   const words = { none: '', alert: '', require_approval: 'ask for your approval before similar actions.', suspend: 'pause this sandbox.', terminate: 'terminate this agent.' };
   return r ? (Object.prototype.hasOwnProperty.call(words, r) ? words[r] : String(r)) : '';
 }
+// What an alert says, in parts. One without them (an older record, another program) has it all in
+// one text; what was done and what is left to do depend on the sandbox as it is now.
+function alertParts(a) {
+  const d = details(a), text = String(d.explanation || ''), taken = String(d.action_taken || 'none');
+  let p = { happened: String(d.happened || ''), why: String(d.why || ''), todo: String(d.todo || ''), technical: String(d.technical || '') };
+  if (!p.happened) {
+    const m = /^What happened: ([\s\S]*?) Why it matters: ([\s\S]*?) What to do: ([\s\S]*?)(?: \([^()]*\))?$/.exec(text);
+    const c = S.cache[a.sandbox_id], seqs = d.evidence_seq || [], e = seqs.length === 1 && c && c.bySeq.get(Number(seqs[0]));
+    p = m ? { happened: e ? describe(e) : m[1], why: m[2], todo: m[3], technical: m[1] } : { happened: text, why: '', todo: '', technical: '' };
+    const advice = alertAdvice(d.recommended_action);
+    if (!p.todo && advice) p.todo = advice.charAt(0).toUpperCase() + advice.slice(1);
+  }
+  const sb = sbById(a.sandbox_id);
+  if (/^sandbox (paused|terminated)/.test(taken)) {
+    p.done = !(sb && sb.status === 'paused');
+    p.todo = !p.done ? 'The agent is paused. Stop it, or let it continue if you asked for this.'
+      : taken.startsWith('sandbox terminated') ? 'AgentWarden stopped the agent. The incident report shows what it did.'
+      : sb && isActive(sb) ? 'AgentWarden paused the agent, and it was allowed to continue.' : 'AgentWarden paused the agent. It is not running any more.';
+  } else if (sb && !isActive(sb) && /\b(stop|pause|terminate)\b[^.]* (agent|sandbox)/i.test(p.todo)) {
+    p.done = true; p.todo = 'The agent is not running any more. The incident report shows what it did.';
+  }
+  return p;
+}
 function alertCard(a) {
-  const d = details(a);
+  const d = details(a), p = alertParts(a);
   const sev = pick(a.severity, SEVS, 'info');
   const ev = Array.isArray(d.evidence_seq) ? d.evidence_seq.filter(n => Number.isFinite(Number(n))) : [];
-  return h('article', { class: 'alert-card' + (a.seq > S.alertsSeenSeq ? ' unseen' : '') },
+  return h('article', { class: 'alert-card' + (alertIsNew(a) ? ' unseen' : '') },
     h('div', { class: 'strip sev-bg-' + sev }),
     h('div', { class: 'body' },
-      h('div', { class: 'row' }, sevBadge(sev), d.ai ? h('span', { class: 'badge badge-ai', title: 'Found by AI analysis' }, 'AI') : h('span', { class: 'badge', title: 'Found by a detection rule' }, 'Rule'),
-        h('span', { class: 'title grow' }, String(d.title || 'Security alert'))),
-      d.explanation ? h('div', { class: 'expl' }, String(d.explanation)) : null,
-      alertAdvice(d.recommended_action) ? h('div', { class: 'rec' }, h('b', {}, 'Recommended: '), alertAdvice(d.recommended_action)) : null,
-      d.action_taken && d.action_taken !== 'none' ? h('div', { class: 'rec' }, h('b', {}, 'Already done: '), String(d.action_taken)) : null,
+      h('div', { class: 'row' }, sevBadge(sev), d.ai ? h('span', { class: 'badge badge-ai', title: 'Found by AI analysis' }, 'AI') : null,
+        h('span', { class: 'title grow' }, String(d.title || 'Security alert')), h('span', { class: 'faint nowrap', style: 'font-size:12px', title: fmtDateTime(a.ts) }, fmtAgo(a.ts))),
+      p.happened ? h('div', { class: 'expl' }, p.happened) : null,
+      p.why ? h('div', { class: 'rec muted' }, p.why) : null,
+      p.todo ? h('div', { class: 'rec' }, p.done ? null : h('b', {}, 'What to do: '), p.todo) : null,
       h('div', { class: 'meta' },
-        h('span', {}, sbName(a.sandbox_id)), h('span', { title: fmtDateTime(a.ts) }, fmtAgo(a.ts)),
-        d.rule ? h('span', {}, 'Rule ', h('code', {}, String(d.rule))) : null,
-        h('span', {}, '#' + a.seq),
+        fold('alert-' + a.seq, 'Technical details', h('dl', { class: 'kv' },
+          p.technical ? [h('dt', {}, 'Match'), h('dd', { class: 'mono', style: 'font-size:12.5px' }, p.technical)] : null,
+          d.rule ? [h('dt', {}, d.ai ? 'Found by' : 'Rule'), h('dd', {}, h('code', {}, String(d.rule)))] : null,
+          d.action_taken && d.action_taken !== 'none' ? [h('dt', {}, 'Done at once'), h('dd', {}, String(d.action_taken))] : null,
+          h('dt', {}, 'Entry'), h('dd', {}, '#' + a.seq))),
         h('span', { class: 'spacer' }),
-        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ev-' + a.seq, onclick: () => showEvidence(a) }, icon('clock'), ev.length ? `Show evidence (${ev.length} event${ev.length > 1 ? 's' : ''})` : 'Show in timeline'))));
+        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ev-' + a.seq, onclick: () => showEvidence(a) }, icon('clock'), ev.length > 1 ? `Show evidence (${ev.length} events)` : 'Show evidence'))));
 }
 function analyzerConfigCard() {
   const body = h('div', { class: 'stack', style: 'gap:12px' }, h('p', { class: 'muted' }, 'Loading settings…'));
-  const c = card('Analyst settings', 'settings', null, body);
+  const c = card('Alert watcher settings', 'settings', null, body);
   (async () => {
     let cfg;
     try { cfg = await api('GET', '/api/analyzer/config'); } catch (err) {
       cfg = S.status && S.status.analyzer && S.status.analyzer.config;
-      if (!cfg) { body.replaceChildren(h('div', { class: 'callout bad' }, `Couldn't load the analyst settings: ${err.message}. ${fixFor(err)}`)); return; }
+      if (!cfg) { body.replaceChildren(h('div', { class: 'callout bad' }, `Couldn't load the alert watcher's settings: ${err.message}. ${fixFor(err)}`)); return; }
     }
     const d = { mode: cfg.mode || 'alert_only', ai_enabled: !!cfg.ai_enabled, model: cfg.model || '', max_calls_per_hour: cfg.max_calls_per_hour ?? 60 };
     const modeHelp = h('div', { class: 'hint' }, (ANALYZER_MODES.find(m => m[0] === d.mode) || [])[2] || '');
@@ -2237,7 +2272,7 @@ function analyzerConfigCard() {
         h('select', { class: 'input', id: 'an-mode', value: d.mode, onchange: ev => { d.mode = ev.target.value; modeHelp.textContent = (ANALYZER_MODES.find(m => m[0] === d.mode) || [])[2] || ''; } }, ANALYZER_MODES.map(([v, l]) => h('option', { value: v }, l))), modeHelp),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.ai_enabled, onchange: ev => { d.ai_enabled = ev.target.checked; } }), 'Use AI to analyse activity and explain alerts'),
       h('div', { class: 'form-grid' },
-        h('div', { class: 'field' }, h('label', { for: 'an-model' }, 'Analyst model'), h('input', { class: 'input mono', id: 'an-model', list: 'an-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value.trim(); } }), h('datalist', { id: 'an-model-dl' }, MODELS.map(m => h('option', { value: m })))),
+        h('div', { class: 'field' }, h('label', { for: 'an-model' }, 'AI model'), h('input', { class: 'input mono', id: 'an-model', list: 'an-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value.trim(); } }), h('datalist', { id: 'an-model-dl' }, MODELS.map(m => h('option', { value: m })))),
         h('div', { class: 'field' }, h('label', { for: 'an-max' }, 'Max AI calls per hour'), h('input', { class: 'input', id: 'an-max', type: 'number', min: '0', step: '1', value: String(d.max_calls_per_hour), oninput: ev => { d.max_calls_per_hour = ev.target.value; } }))),
       err,
       h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
@@ -2245,9 +2280,9 @@ function analyzerConfigCard() {
         if (!Number.isInteger(n) || n < 0) { err.textContent = 'Enter a whole number of 0 or more for AI calls per hour.'; return; }
         err.textContent = '';
         const body2 = { mode: d.mode, ai_enabled: d.ai_enabled, model: d.model, max_calls_per_hour: n };
-        const r = await act('save the analyst settings', () => api('PUT', '/api/analyzer/config', body2), 'Analyst settings saved');
+        const r = await act('save the alert watcher\'s settings', () => api('PUT', '/api/analyzer/config', body2), 'Alert watcher settings saved');
         if (r) pollStatus();
-      } }, 'Save analyst settings')));
+      } }, 'Save settings')));
   })();
   return c;
 }
@@ -2549,12 +2584,12 @@ async function stopAll() {
   const targets = S.sandboxes.filter(isActive);
   if (!targets.length) { toast('ok', 'No agents are running', 'There is nothing to stop.'); return; }
   const ok = await confirmDialog({ title: `Stop all ${targets.length} agent${targets.length > 1 ? 's' : ''}?`,
-    body: ['Every running or paused sandbox is stopped at once:', h('ul', {}, targets.map(t => h('li', {}, t.name || t.id))), 'Workspaces, snapshots and the activity record are kept.'], confirm: 'Stop all agents' });
+    body: ['Every running or paused sandbox is terminated immediately:', h('ul', {}, targets.map(t => h('li', {}, t.name || t.id))), 'Workspaces, snapshots and the audit log are kept.'], confirm: 'Stop all agents' });
   if (!ok) return;
   const res = await Promise.allSettled(targets.map(t => api('POST', sbPath(t, '/terminate'), { reason: 'stop all' })));
   const failed = res.map((r, i) => r.status === 'rejected' ? targets[i] : null).filter(Boolean);
-  if (failed.length) toast('error', `Couldn't stop ${failed.length} agent${failed.length > 1 ? 's' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Try "Stop agent" in each sandbox, or restart the AgentWarden service.');
-  else toast('ok', 'All agents stopped', `${targets.length} sandbox${targets.length > 1 ? 'es' : ''} stopped.`);
+  if (failed.length) toast('error', `Couldn't stop ${failed.length} agent${failed.length > 1 ? 's' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Try Terminate on each sandbox, or restart the AgentWarden service.');
+  else toast('ok', 'All agents stopped', `${targets.length} sandbox${targets.length > 1 ? 'es' : ''} terminated.`);
   refreshSandboxes();
 }
 
