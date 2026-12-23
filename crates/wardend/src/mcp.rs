@@ -717,7 +717,9 @@ pub fn shrink(v: &mut Value, budget: usize) -> bool {
 /// Redacts secrets in every string except binary payloads.
 fn redact_text(v: &mut Value, found: &mut BTreeMap<&'static str, u32>) {
     match v {
-        Value::String(_) => crate::gateway::redact(v, found),
+        Value::String(_) => {
+            crate::gateway::redact(v, found);
+        }
         Value::Array(a) => a.iter_mut().for_each(|x| redact_text(x, found)),
         Value::Object(m) => {
             let bin: Vec<bool> = m.keys().map(|k| binary_field(m, k)).collect();
