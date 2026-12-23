@@ -247,6 +247,12 @@ async function zoom(expr, { maxH = 0, pad = 0 } = {}) {
   return true;
 }
 const unzoom = () => mark('unzoom');
+/** A close-up of the page without the header and the menu: larger, and no button is cut in half. Its upper part, or the lower one. */
+async function zoomPage(lower = false) {
+  const m = await dash.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  const h = m.w * DASH.height / DASH.width, edge = 24; // make-video.mjs leaves so much around the rectangle
+  mark('zoom', null, { rect: { x: m.x + edge, y: (lower ? m.y + m.h - h : m.y) + edge, w: m.w - 2 * edge, h: h - 2 * edge } });
+}
 /** The element with this text (the smallest of the matching ones), as a page expression. */
 const byText = (css, text) => `[...document.querySelectorAll(${JSON.stringify(css)})].filter(e => e.offsetParent !== null && e.textContent.includes(${JSON.stringify(text)})).sort((a, b) => a.textContent.length - b.textContent.length)[0]`;
 
@@ -516,8 +522,8 @@ async function main() {
   log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
   still('question');
   await sleep(1100);
-  // The words of the question, enlarged; then back, to see the click on the real button.
-  await zoom(`document.querySelector('[data-aid="${ask.id}"] .what') || document.querySelector('[data-aid="${ask.id}"]')`, { pad: 8 });
+  // The question with both answers, enlarged; then back, to see the click on the real button.
+  await zoomPage();
   hold();
   await sleep(3000);
   unzoom();
@@ -550,8 +556,10 @@ async function main() {
   log(`files back in old-notes: ${back}`);
   caption(`All ${back} files are back`);
   still('undo');
-  await sleep(200);
-  await zoom(`(${byText('*', 'Undone for')})?.closest('.toast') || ${byText('*', 'Undone for')}`, { pad: 12 });
+  // The list of files from its title on, and the note in the corner that says how many.
+  await dash.js(`document.querySelector('#scroll').scrollBy({ top: (${byText('h2', 'Files it changed')}).closest('section').getBoundingClientRect().top - (innerHeight - document.querySelector('main').offsetWidth * ${DASH.height / DASH.width}) - 12, behavior: 'smooth' })`);
+  await sleep(600);
+  await zoomPage(true);
   hold();
   await sleep(2400);
   unzoom();
@@ -585,16 +593,12 @@ async function main() {
   caption('Red light: hidden instructions found');
   still('red');
   await sleep(1000);
-  await zoom(`(${byText('*', 'Something needs a look')})?.closest('section')`, { pad: 6, maxH: 300 });
+  // The light and, right below it, the decision with its buttons.
+  await zoomPage();
   await sleep(2800);
-  unzoom();
-  await show('li', 'may have read hidden instructions', 'center');
-  await sleep(300);
   caption('Needs your decision: risky steps wait for me');
-  // The words of the item (not its buttons), so that they can be enlarged more.
-  await zoom(`(${byText('.gd-name', 'may have read hidden instructions')})?.parentElement || (${byText('*', 'may have read hidden instructions')})?.closest('section')`, { pad: 10, maxH: 300 });
   hold();
-  await sleep(3000);
+  await sleep(3300);
   unzoom();
 
   // 5. The incident report.

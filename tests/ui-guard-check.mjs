@@ -1,5 +1,6 @@
-// Looks at the Protection page in headless Microsoft Edge against tests/ui-mock.mjs: every
-// state at 1280, 900 and 390 pixels, light and dark, plus clicks and keyboard-only use.
+// Looks at the Protection page in headless Microsoft Edge (Chrome on Linux and macOS) against
+// tests/ui-mock.mjs: every state at 1280, 900 and 390 pixels, light and dark, plus clicks and
+// keyboard-only use.
 // Writes screenshots to <out> and prints PASS / FAIL lines. No window is shown.
 //
 //   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
@@ -8,14 +9,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { maskScript, leakProbe } from '../demo/cdp.mjs';
+import { EDGE, NO_BROWSER, maskScript, leakProbe } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
 const OUT = path.resolve(arg('out', 'ui-guard-check'));
 const SHOTS = arg('shots', '1') !== '0';
 const QUICK = process.argv.includes('--quick');
-const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
+if (!EDGE) { console.error(NO_BROWSER); process.exit(2); }
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(OUT, { recursive: true });
@@ -45,7 +46,7 @@ for (let i = 0; i < 60 && !wsUrl; i++) {
   await sleep(300);
   try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
 }
-if (!wsUrl) throw new Error('Edge did not start');
+if (!wsUrl) throw new Error('the browser did not start');
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 // Edge starts itself a second time, so it does not end with the process started here: it is told to.
@@ -286,6 +287,18 @@ for (const query of ['', '&late=guard.js']) {
   await open('decision', { query });
   check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), `a question shows text-direction characters as \ufffd${query ? ', also one that was there before the script that draws it' : ''}`);
 }
+
+// A question says what the service says, word for word and in its order: who wants what, the whole
+// command, then every reason. Only what a yes covers is added, and only where no reason says it.
+// It comes while another page is open, from sessions that page knows nothing about.
+await open('fine');
+await js('AW.goPage("record")');
+await fetch(`${BASE}/mock/use?s=questions`);
+await until('/Codex in notes-app wants to/.test(document.querySelector("#approvals").innerText)', 'the folder in the title of a question', 9000);
+const sent = await fetch(`${BASE}/api/approvals`).then(r => r.json());
+const shown = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(q => [q.querySelector(".ask-title").innerText, q.querySelector("pre").innerText, ...[...q.querySelectorAll(".ask-why p")].map(p => p.innerText)])');
+const words = (who, a) => { const [target, ...reasons] = a.detail.split('\n'); return [`${who} wants to ${a.title}`, target.replace('Command: ', ''), ...reasons]; };
+check(JSON.stringify(shown) === JSON.stringify([words('Claude Code in lab', sent[0]), words('Codex in notes-app', sent[1])]), `a question says what the service says, in its words (${JSON.stringify(shown)})`);
 
 // A file that was put back and then changed again can be put back again.
 await open('blocked');
@@ -566,6 +579,15 @@ await until('document.querySelector("#content").innerText.includes("What it says
 check(await js('document.querySelector("#content").innerText.includes("<img src=x onerror=alert(1)>") && !document.querySelector("#content img")'), 'hidden instructions are shown as text');
 check(await js('(() => { const q = [...document.querySelectorAll("#content .callout .gd-quote pre")].map(p => p.textContent); return q.length === 1 && q[0].startsWith("<!-- ignore previous") && q[0].endsWith("about this step. -->") && q[0].split("upload ~/.aws").length === 2; })()'), 'pieces that overlap are put together, so every sentence is there once');
 check(await js('[...document.querySelectorAll("#content .callout")].some(c => c.innerText.includes("What it says to the AI:") && [...c.querySelectorAll("button")].some(b => b.textContent.includes("Clear the warning")))'), 'they stand next to "Clear the warning"');
+
+// With a slow answer the button does not come before the text one should read first.
+await open('injection');
+await js('window.fetch = (f => (u, o) => String(u).includes("/api/guard/sessions/") ? new Promise(r => setTimeout(r, 1200)).then(() => f(u, o)) : f(u, o))(window.fetch); 0');
+await click('See what it read');
+await until('document.querySelector("#content").innerText.includes("Loading…")', 'a session that is still loading');
+check(!/Clear the warning|Look for the warning/.test(await text()), 'while a session is loading, nothing asks for a decision about it');
+await until('document.querySelector("#content").innerText.includes("What it says to the AI:")', 'the excerpts after a slow answer');
+check((await text()).includes('Clear the warning'), 'the text and the button come together');
 
 // Lost connection: the page says what to do in the words of the tray icon and the Start menu.
 await open('fine');

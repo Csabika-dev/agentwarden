@@ -1,19 +1,24 @@
-// A small driver for headless Microsoft Edge over the DevTools protocol, for the demo recorders.
-// No dependencies (Node 22+). Every Edge it starts is headless and hidden, with a profile folder
+// A small driver for headless Microsoft Edge over the DevTools protocol, for the demo recorders and
+// the page checks in tests/. No dependencies (Node 22+). Every Edge it starts is headless and hidden, with a profile folder
 // of its own, and is stopped by its own process handle.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-export const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
+// On Linux and macOS: Chrome or Chromium, which are the same browser underneath.
+export const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge',
+  ...['Google Chrome', 'Chromium', 'Microsoft Edge'].map(a => `/Applications/${a}.app/Contents/MacOS/${a}`)].find(p => fs.existsSync(p));
+/** What to say when there is none. */
+export const NO_BROWSER = process.platform === 'win32' ? 'Microsoft Edge was not found' : 'neither Chrome nor Chromium was found';
 
 /**
  * Starts headless Edge and connects to its first page.
  * width/height: the page's size in CSS pixels; scale: device pixels per CSS pixel.
  */
 export async function launch({ debugPort, profile, width, height, scale = 1, edge = EDGE }) {
-  if (!edge) throw new Error('Microsoft Edge was not found');
+  if (!edge) throw new Error(NO_BROWSER);
   // The scale is given twice: the one set below counts for single pictures, recorded frames have this one.
   const proc = spawn(edge, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `--force-device-scale-factor=${scale}`,
     `--window-size=${Math.round(width * scale)},${Math.round(height * scale)}`, '--hide-scrollbars', '--mute-audio', '--no-first-run',
@@ -24,7 +29,7 @@ export async function launch({ debugPort, profile, width, height, scale = 1, edg
     await sleep(250);
     try { wsUrl = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
   }
-  if (!wsUrl) { proc.kill(); throw new Error('Edge did not start'); }
+  if (!wsUrl) { proc.kill(); throw new Error('the browser did not start'); }
   const ws = new WebSocket(wsUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   let nextId = 1;

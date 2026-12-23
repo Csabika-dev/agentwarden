@@ -168,42 +168,62 @@ impl Default for Room {
 }
 
 /// Every word Bash makes of one with lists in braces, in its order: `a/{b,c}` is `a/b` and `a/c`,
-/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `at`: the word's first `{`
-/// outside quotes. One in quotes opens no list: `node -e '{ f(a, b) }'` is one word.
-pub(super) fn braces(whole: &str, at: Option<usize>, room: &mut Room) -> Vec<String> {
-    let Some(at) = at.filter(|_| !whole.starts_with(['$', '@'])) else { return vec![whole.to_string()] };
+/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `quoted`: the parts of the
+/// word that stood in quotes. Nothing in them is a list (a JSON text, a GraphQL request, the code
+/// after `node -e`), and they stay as they are inside one: `{"a,b",c}` is `a,b` and `c`.
+pub(super) fn braces(whole: &str, quoted: &[(usize, usize)], sh: Sh, room: &mut Room) -> Vec<String> {
+    if !whole.contains('{') {
+        return vec![whole.to_string()];
+    }
+    // The word as the search for lists sees it, byte for byte: what stood in quotes is no bracket
+    // and no comma. (A part can end after the word's end: `"a$"'b'` loses its `$`.)
+    let mut bare = whole.as_bytes().to_vec();
+    for (from, to) in quoted {
+        if let Some(part) = bare.get_mut(*from..(*to).min(whole.len())) {
+            part.fill(b'"');
+        }
+    }
+    let Some(at) = bare.iter().position(|b| *b == b'{') else { return vec![whole.to_string()] };
     let mut out = vec![];
     // The words still to look at, the next one last, and from where on each may hold a list.
-    let mut todo = vec![(whole.to_string(), at)];
-    while let Some((w, from)) = todo.pop() {
-        let Some((a, b, parts)) = first_list(&w, from) else {
+    let mut todo = vec![(whole.to_string(), bare, at)];
+    while let Some((w, bare, from)) = todo.pop() {
+        let Some((a, b, commas)) = first_list(&bare, from, sh) else {
             out.push(w);
             continue;
         };
-        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|p| p.len()).sum::<usize>();
+        let range = if commas.is_empty() { range_of(&bare[a + 1..b]).unwrap_or_default() } else { vec![] };
+        let parts: Vec<(&str, &[u8])> = if commas.is_empty() {
+            range.iter().map(|p| (p.as_str(), p.as_bytes())).collect()
+        } else {
+            let starts = [a].into_iter().chain(commas.iter().copied());
+            starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| (&w[s + 1..e], &bare[s + 1..e])).collect()
+        };
+        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|(p, _)| p.len()).sum::<usize>();
         if room.over || parts.len() > room.words || letters > room.letters {
             room.over = true;
             return vec![whole.to_string()];
         }
         room.words -= parts.len();
         room.letters -= letters;
-        todo.extend(parts.iter().rev().map(|part| (format!("{}{part}{}", &w[..a], &w[b + 1..]), a)));
+        todo.extend(parts.iter().rev().map(|(part, seen)| ([&w[..a], *part, &w[b + 1..]].concat(), [&bare[..a], *seen, &bare[b + 1..]].concat(), a)));
     }
     out
 }
 
 /// The first list (`{a,b}`) or range (`{1..3}`) of a word from `from` on: where its brackets are,
-/// and what each word gets in their place.
-fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
+/// and where its own commas are (none: a range).
+fn first_list(c: &[u8], from: usize, sh: Sh) -> Option<(usize, usize, Vec<usize>)> {
     // The longest range that can be one: three numbers.
     const RANGE: usize = 70;
-    let c = w.as_bytes();
-    // The open brackets: where each is, and where its own commas are (None: `${...}`, no list).
+    // `${x}` is a variable, and in PowerShell `@{a = 1}` is a table.
+    let no_list = |i: usize| i > 0 && (c[i - 1] == b'$' || (c[i - 1] == b'@' && sh == Sh::Ps));
+    // The open brackets: where each is, and where its own commas are (None: no list).
     let mut open: Vec<(usize, Option<Vec<usize>>)> = vec![];
     let mut first: Option<(usize, usize, Vec<usize>)> = None;
     for i in from..c.len() {
         match c[i] {
-            b'{' => open.push((i, (i == 0 || c[i - 1] != b'$').then(Vec::new))),
+            b'{' => open.push((i, (!no_list(i)).then(Vec::new))),
             b',' => {
                 if let Some((_, Some(commas))) = open.last_mut() {
                     commas.push(i);
@@ -212,7 +232,7 @@ fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
             b'}' => {
                 let Some((a, Some(commas))) = open.pop() else { continue };
                 // Of a list inside another one, Bash works out the outer one first.
-                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && brace_range(&w[a + 1..i]).is_some())) {
+                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && range_of(&c[a + 1..i]).is_some())) {
                     first = Some((a, i, commas));
                 }
             }
@@ -223,14 +243,11 @@ fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
             break;
         }
     }
-    let (a, b, commas) = first?;
-    let parts = if commas.is_empty() {
-        brace_range(&w[a + 1..b])?
-    } else {
-        let starts = [a].into_iter().chain(commas.iter().copied());
-        starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| w[s + 1..e].to_string()).collect()
-    };
-    Some((a, b, parts))
+    first
+}
+
+fn range_of(inner: &[u8]) -> Option<Vec<String>> {
+    brace_range(std::str::from_utf8(inner).ok()?)
 }
 
 /// `1..3`, `01..10..3`, `a..e`: the words Bash makes of them, at most 32 (None otherwise).
@@ -271,6 +288,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut seg = Seg::default();
     let mut word = String::new();
     let mut mark = Mark::default();
+    // The parts of the word that stood in quotes.
+    let mut quoted: Vec<(usize, usize)> = vec![];
     // Open brackets, each with the variable that gets what is in it.
     let mut open: Vec<(Option<String>, bool)> = vec![];
     let mut ticks = false;
@@ -284,8 +303,6 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut redirect: Option<bool> = None;
     // The word held a backslash in front of a letter (Bash).
     let mut escaped = false;
-    // Where the word's first `{` outside quotes is.
-    let mut list_at = None;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
     // Here-documents announced on this line: (command index, end marker).
@@ -297,7 +314,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             if in_word {
                 let mut w = std::mem::take(&mut word);
                 let m = std::mem::take(&mut mark);
-                let list_at = std::mem::take(&mut list_at);
+                let in_quotes = std::mem::take(&mut quoted);
                 counted = (0, 0);
                 in_word = false;
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
@@ -311,7 +328,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
-                        let all = braces(&w, list_at, &mut out.room);
+                        let all = braces(&w, &in_quotes, sh, &mut out.room);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
                     }
@@ -350,7 +367,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 in_word = true;
                 if ch == '"' { mark.quoted = true } else { mark.plain = true }
                 let end = (i + 1..c.len().saturating_sub(1)).find(|j| c[*j] == '\n' && c[*j + 1] == ch && c.get(*j + 2) == Some(&'@')).unwrap_or(c.len());
+                let start = word.len();
                 word.extend(&c[(i + 1).min(end)..end]);
+                quoted.push((start, word.len()));
                 i = end + 2;
             }
             '\'' if sh != Sh::Cmd => {
@@ -361,6 +380,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 mark.text |= !in_word || word.ends_with('=');
                 in_word = true;
+                let start = word.len();
                 i += 1;
                 while i < c.len() {
                     mark.plain |= c[i] == '$';
@@ -374,6 +394,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     word.push(c[i]);
                     i += 1;
                 }
+                quoted.push((start, word.len()));
             }
             '"' => {
                 mark.text |= !in_word || word.ends_with('=');
@@ -402,6 +423,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     i += 1;
                 }
                 inner_commands(&word[start..], sh, &mut out.inner);
+                quoted.push((start, word.len()));
             }
             '\\' if sh == Sh::Bash => match next {
                 Some('\r') if c.get(i + 2) == Some(&'\n') => i += 2,
@@ -413,6 +435,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     escaped = true;
                 }
                 Some(n) => {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     mark.plain |= n == '$';
                     in_word = true;
@@ -422,6 +445,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             },
             '`' if sh == Sh::Ps => {
                 if let Some(n) = next.filter(|n| !matches!(n, '\n' | '\r')) {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     mark.plain |= n == '$';
                     in_word = true;
@@ -430,6 +454,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             }
             '^' if sh == Sh::Cmd => {
                 if let Some(n) = next.filter(|n| !matches!(n, '\n' | '\r')) {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     in_word = true;
                 }
@@ -438,7 +463,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
             // `git rev-parse --git-dir`/hooks/x: a part of the word that can be worked out.
             '`' if sh == Sh::Bash && place_end(&c, i + 1, '`').is_some() => {
                 let end = place_end(&c, i + 1, '`').unwrap_or(i);
+                let start = word.len();
                 word.extend(&c[i..=end]);
+                quoted.push((start, word.len()));
                 in_word = true;
                 i = end;
             }
@@ -584,7 +611,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if !in_word {
                     word.push('$');
                 }
+                let start = word.len();
                 word.extend(&c[i..=end]);
+                quoted.push((start, word.len()));
                 in_word = true;
                 i = end;
             }
@@ -596,6 +625,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 // What stands first in a command is still looked at as an argument.
                 seg.arg |= seg.words.is_empty() && !in_word;
+                quoted.push((word.len(), word.len() + text.len()));
                 word.push_str(&text);
                 (mark.quoted, in_word, i) = (true, true, end);
             }
@@ -629,7 +659,6 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     table = closing(&near).map_or(0, |e| i + near[..e].chars().count());
                     word.push(ch);
                 } else if word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty()) {
-                    list_at.get_or_insert(word.len());
                     word.push(ch);
                     in_word = true;
                 } else {

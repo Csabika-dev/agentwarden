@@ -46,7 +46,7 @@ stands in for it. This is what that leaves open:
 | Claude's suggestions for a new sandbox | A script with a hostile answer on purpose (`tests/setup-mock-ai.mjs`) | Whether the real suggestions are good |
 | Claude's explanation of alerts | Made-up answers in unit tests | The request itself: it was never sent |
 | Local AI, reading the task | A stand-in for Ollama (`tests/mock-ollama.mjs`), and 12 requests to a real local model ([measured](features/localai.md#measured)) | Other models |
-| Second opinion | The same stand-in; and the whole path with one real local model, 167 actions ([measured](features/second-opinion.md#measured)) | Other models |
+| Second opinion | The same stand-in; and the whole path with one real local model, 172 actions ([measured](features/second-opinion.md#measured)) | Other models |
 | Automatic updates | A local server that answers like GitHub's downloads | An update from GitHub |
 | Codex CLI (0.180.0), GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Each test prints what does not work yet <!-- REAL-TOOLS --> | How the real models word their commands; Codex's desktop app; Copilot in VS Code |
 | Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation <!-- REAL-TOOLS --> | The real programs |
@@ -109,5 +109,5 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
 | `tests/docs-check.mjs` | Links, anchors and pictures of these documents |
-| `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
+| `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, Windows Defender finds nothing in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |

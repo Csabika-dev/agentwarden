@@ -358,7 +358,7 @@ fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
     let Some(node) = app.node.clone().filter(|n| n.is_file()) else { return Ok(None) };
     // Resolve links (for example a version manager's "current" junction) here, in
     // the daemon: the copy is made from the real files.
-    let node = strip_unc(std::fs::canonicalize(&node).context("examining node.exe")?);
+    let node = real_node(&node).context("examining node.exe")?;
     let src = node.parent().map(Path::to_path_buf).unwrap_or_default();
     let dest = node_copy_dir(app, &node).context("reading node.exe")?;
     let root = app.data.join("runtime");
@@ -378,6 +378,88 @@ fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
         return Err(anyhow::Error::new(e).context(format!("copying Node.js from {} for use in sandboxes", src.display())));
     }
     Ok(Some(dest))
+}
+
+/// The file of Node.js behind links.
+#[cfg(windows)]
+fn real_node(node: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(node).map(strip_unc)
+}
+
+/// The file of Node.js behind links and behind the small starters that some version managers
+/// (volta, asdf, mise) put in PATH as `node`: a starter looks for the rest in your home folder,
+/// so a copy of it would be of no use. Node.js itself is asked where it is, once per starter.
+#[cfg(not(windows))]
+fn real_node(node: &Path) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::process::{Command, Stdio};
+    static ASKED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    let file = std::fs::canonicalize(node)?;
+    let named_node = file.file_name().is_some_and(|n| n == NODE_EXE);
+    if named_node && is_program(&file) {
+        return Ok(file);
+    }
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, real)) = asked.iter().find(|(starter, real)| *starter == file && real.is_file()) {
+        return Ok(real.clone());
+    }
+    // One program for many names (volta, mise) goes by the name it is called with.
+    let mut child = Command::new(if named_node { file.as_path() } else { Path::new(NODE_EXE) })
+        .args(["-p", "process.execPath"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::new(ErrorKind::TimedOut, "it did not say where Node.js is"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut said = String::new();
+    child.stdout.take().map(|mut o| o.read_to_string(&mut said)).transpose()?;
+    let real = std::fs::canonicalize(said.trim())?;
+    asked.push((file, real.clone()));
+    Ok(real)
+}
+
+/// Whether every sandbox sees this file: it is in a folder of the system. Your home folder, where
+/// nvm, fnm and other version managers put Node.js, is not in a sandbox.
+#[cfg(not(windows))]
+fn in_every_sandbox(p: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let system = warden_platform::macos::profile::SYSTEM_READ;
+    #[cfg(not(target_os = "macos"))]
+    let system = warden_platform::linux::pure::plan::SYSTEM;
+    system.iter().any(|d| p.starts_with(d))
+}
+
+/// Linux and macOS: Node.js as the built-in agent, another program and the security test can run it
+/// in a sandbox. One that a sandbox does not see runs from AgentWarden's own copy, as it does for
+/// command-line agents. That one also comes first in PATH.
+#[cfg(not(windows))]
+pub fn node_for_sandbox(app: &AppRef, identity: &Identity, node: &Path, env: &mut Vec<(String, String)>) -> Result<PathBuf> {
+    let real = real_node(node).with_context(|| format!("examining {}", node.display()))?;
+    let (dir, node) = if in_every_sandbox(&real) {
+        (real.parent().map(Path::to_path_buf).unwrap_or_default(), real)
+    } else {
+        let copy = node_runtime(app)?.context("Node.js was not found")?;
+        app.iso.grant(identity, &copy, Access::Read).context("letting the sandbox run its Node.js")?;
+        let node = copy.join(NODE_EXE);
+        (copy, node)
+    };
+    let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
+    if path.split(PATH_SEP).next() != dir.to_str() {
+        set_env(env, "PATH", format!("{}{PATH_SEP}{path}", dir.display()));
+    }
+    Ok(node)
+}
+
+/// `command` with `node` (see [`node_for_sandbox`]) in place of the Node.js that AgentWarden found.
+#[cfg(not(windows))]
+pub fn with_node(app: &AppRef, command: &str, node: &Path) -> String {
+    let prog = PathBuf::from(program_of(command));
+    let is_node = prog.is_absolute() && app.node.as_ref().is_some_and(|n| *n == prog || std::fs::canonicalize(&prog).is_ok_and(|p| p == *n));
+    if is_node { format!("{}{}", quote_arg(&node.display().to_string()), after_program(command)) } else { command.to_string() }
 }
 
 /// Copies the parts of a Node.js folder listed in [`NODE_FILES`] and [`NODE_PACKAGES`].
@@ -441,13 +523,15 @@ pub fn bridge_path() -> Result<PathBuf> {
     Ok(strip_unc(std::fs::canonicalize(&p).unwrap_or(p)))
 }
 
+/// The quotation marks around a program with a space in its path: a shell also knows `'`.
+const QUOTES: &[char] = if cfg!(windows) { &['"'] } else { &['"', '\''] };
+
 /// First token of a command line (MSVC quoting rules, enough for a program path).
 fn program_of(cmdline: &str) -> String {
     let c = cmdline.trim_start();
-    if let Some(rest) = c.strip_prefix('"') {
-        rest.split('"').next().unwrap_or("").to_string()
-    } else {
-        c.split_whitespace().next().unwrap_or("").to_string()
+    match c.chars().next().filter(|q| QUOTES.contains(q)) {
+        Some(q) => c[1..].split(q).next().unwrap_or("").to_string(),
+        None => c.split_whitespace().next().unwrap_or("").to_string(),
     }
 }
 
@@ -647,7 +731,7 @@ pub fn sandbox_program(app: &AppRef, cmd: &Path) -> PathBuf {
 
 /// The Node.js copy sandboxes use, without making one (for clean-up and PATH).
 fn existing_node_runtime(app: &AppRef) -> Option<PathBuf> {
-    let node = strip_unc(std::fs::canonicalize(app.node.as_ref()?).ok()?);
+    let node = real_node(app.node.as_ref()?).ok()?;
     node_copy_dir(app, &node).filter(|d| d.join(".complete").is_file())
 }
 
@@ -1008,7 +1092,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         }
     }
     if cmdline.chars().count() >= CMDLINE_MAX {
-        bail!("the agent's command line is too long for Windows ({} characters); remove some MCP servers or shorten the command", cmdline.chars().count());
+        bail!("the agent's command line is too long{} ({} characters); remove some MCP servers or shorten the command", if cfg!(windows) { " for Windows" } else { "" }, cmdline.chars().count());
     }
     // Last, after every check that can fail, so a failed start leaves no drive behind
     // (sandbox::start removes it if the launch itself fails).
@@ -1059,8 +1143,8 @@ fn sandbox_port_env(token: &str, proxy: u16, gateway: u16) -> Vec<(String, Strin
 /// nothing does, including a quote around the program that is never closed.
 fn after_program(cmdline: &str) -> &str {
     let c = cmdline.trim_start();
-    match c.strip_prefix('"') {
-        Some(rest) => rest.find('"').map(|i| &rest[i + 1..]).unwrap_or(""),
+    match c.chars().next().filter(|q| QUOTES.contains(q)) {
+        Some(q) => c[1..].find(q).map(|i| &c[i + 2..]).unwrap_or(""),
         None => c.find(char::is_whitespace).map(|i| &c[i..]).unwrap_or(""),
     }
 }
@@ -2009,6 +2093,44 @@ mod tests {
         assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
         assert_eq!(sandbox_program(&app, &bin.join("rclone")), bin.join("rclone"));
         let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base0);
+    }
+
+    /// nvm, fnm and other version managers keep Node.js in your home folder, which no sandbox sees.
+    #[cfg(not(windows))]
+    #[test]
+    fn node_in_the_home_folder_runs_from_a_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, base0) = test_app("node1u", None);
+        let base0 = std::fs::canonicalize(base0).unwrap();
+        let real = base0.join(".volta").join("tools").join("node").join("bin").join("node");
+        let starter = base0.join(".volta").join("bin").join("node");
+        for f in [&real, &starter] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&real, b"\x7fELF node").unwrap();
+        if cfg!(target_os = "macos") {
+            std::fs::write(&real, [0xCF, 0xFA, 0xED, 0xFE]).unwrap();
+        }
+        std::fs::write(&starter, format!("#!/bin/sh\necho '{}'\n", real.display())).unwrap();
+        std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(real_node(&real).unwrap(), real);
+        assert_eq!(real_node(&starter).unwrap(), real, "the starter was asked");
+
+        for node in [&real, &starter] {
+            let (app, base) = test_app("node2u", Some(node.clone()));
+            let copy = node_runtime(&app).unwrap().unwrap();
+            assert_eq!(std::fs::read(copy.join("node")).unwrap(), std::fs::read(&real).unwrap());
+            assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
+            let ran = copy.join("node");
+            let q = quote_arg(&ran.display().to_string());
+            assert_eq!(with_node(&app, &format!("{} agent.js --x", node.display()), &ran), format!("{q} agent.js --x"));
+            assert_eq!(with_node(&app, &format!("'{}' agent.js", node.display()), &ran), format!("{q} agent.js"));
+            assert_eq!(with_node(&app, "node agent.js", &ran), "node agent.js", "found through PATH");
+            assert_eq!(with_node(&app, "/usr/bin/python3 agent.py", &ran), "/usr/bin/python3 agent.py");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        assert!(!in_every_sandbox(&real) && in_every_sandbox(Path::new("/usr/bin/node")));
         let _ = std::fs::remove_dir_all(&base0);
     }
 

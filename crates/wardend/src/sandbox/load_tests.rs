@@ -57,6 +57,10 @@ async fn a_damaged_sandbox_is_kept_said_and_listed() {
     let data = data("bad");
     let tag = std::process::id();
     let (_, good) = put(&data, &format!("fine{tag}"));
+    let (ran_dir, ran) = put(&data, &format!("ran{tag}"));
+    let mut meta: Value = serde_json::from_str(&ran).unwrap();
+    meta["ext"]["changes"]["checkpoints"] = json!([{ "id": "c1", "created": warden_core::now_rfc3339(), "reason": "run", "roots": [], "files": 0, "bytes": 0, "stored_bytes": 0, "uncovered": 0, "complete": true, "duration_ms": 0 }]);
+    std::fs::write(ran_dir.join("sandbox.json"), meta.to_string()).unwrap();
     std::fs::create_dir_all(data.join("sandboxes").join("never-finished").join("workspace")).unwrap();
     let line = |n: usize, to: &str| good.lines().enumerate().map(|(i, l)| if i + 1 == n { to } else { l }).collect::<Vec<_>>().join("\n");
     let cases: Vec<(&str, Vec<u8>, &str, &str)> = vec![
@@ -96,8 +100,12 @@ async fn a_damaged_sandbox_is_kept_said_and_listed() {
         if run == 1 {
             // The others are opened as ever, and the list of sandboxes holds only them.
             let l = get(&app, "/api/sandboxes").await;
-            assert_eq!(l.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect::<Vec<_>>(), [format!("fine{tag}")]);
-            assert_eq!(app.sandbox(&format!("fine{tag}")).unwrap().status(), "stopped");
+            let mut ids: Vec<_> = l.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+            ids.sort();
+            assert_eq!(ids, [format!("fine{tag}"), format!("ran{tag}")]);
+            // One whose agent never ran has not "finished": it still waits for its first start.
+            assert_eq!(app.sandbox(&format!("fine{tag}")).unwrap().status(), "created");
+            assert_eq!(app.sandbox(&format!("ran{tag}")).unwrap().status(), "stopped");
             assert_eq!(s["damaged_sandboxes"].as_array().unwrap().len(), cases.len(), "neither the good one nor one that was never finished");
         }
         listed = list;

@@ -22,33 +22,51 @@ AI tool runs one of them, AgentWarden asks you once:
   in the command (`git -c alias.fp=… fp`) is read where it is used, so `git fp` asks like the `git push
   --force` it runs.
 - **Making something public**: `gh repo create --public`, `gh repo edit --visibility public`,
-  `gh gist create` (a public gist, or a secret one that anyone with its link can open).
+  `gh gist create` (a public gist, or a secret one that anyone with its link can open), and the same
+  through the API (`gh api -X PATCH repos/you/shop -f visibility=public`).
+- **Letting somebody in on GitHub or GitLab**: a collaborator, a member or a team, a deploy key, an SSH or
+  GPG key for your account, a webhook, a token for a runner, handing a repository over
+  (`gh api -X PUT repos/you/shop/collaborators/x`, `gh repo deploy-key add`, `gh ssh-key add`,
+  `glab api … projects/…/members`). The question names who and what: "give x admin access to the GitHub
+  repository you/shop".
+- **Other changes there**: what protects a branch, secrets (`gh secret set`), the check for leaked secrets,
+  `gh pr merge --admin`, `gh repo archive`, and every other API call that writes (`gh api` and `glab api`
+  with `-X PUT`, `POST`, `PATCH` or `DELETE`, or with `-f`, `-F` or `--input`; a GraphQL `mutation`), said as
+  far as its address tells it. `curl`, `wget` and `Invoke-RestMethod` to `api.github.com` or
+  `gitlab.com/api` are read the same way. What `gh` and `glab` do all day stays quiet both ways: reading,
+  comments, reviews, issues, pull requests, labels, running a failed job again. A file put into a
+  repository through the API counts as a push to it.
 - **Publishing a package, image or release**: `npm publish` (also pnpm, yarn, bun), `cargo publish`,
   `twine upload`, `uv`/`poetry`/`flit`/`hatch publish`, `gem push`, `dotnet nuget push`, `vsce publish`,
   `docker push`, `docker buildx build --push`, `gh release create`. A `--dry-run` publishes nothing and
   stays quiet; `--dry-run false`, `--dry-run=false` or `--no-dry-run` on the same line is no dry run and asks.
 - **Putting the project online**: `vercel --prod`, `netlify deploy --prod`, `firebase deploy`,
   `wrangler deploy`, `fly deploy`, also behind `npx`, `bunx` or `pnpm dlx`. A preview (without `--prod`)
-  stays quiet.
+  stays quiet. A folder published as it is (`gh-pages -d docs`, `surge ./dist`, `mkdocs gh-deploy`) asks with
+  its name; for `-d .` the question says that it is the whole project folder, and with `--dotfiles` that
+  hidden files such as `.env` go with it.
 - **Copying to another machine or a bucket**: `scp` and `rsync` to `host:path`, `aws s3 cp/sync/mv` to
   `s3://` (also from another bucket), `gsutil` and `gcloud storage` to `gs://`, `rclone copy/sync/move` to a
   remote (also one made on the spot, `:sftp,host=…:`), `az storage blob upload`.
-- **Deleting outside this PC**: `gh repo delete`, `gh release delete`, `gh api -X DELETE` (also `-XDELETE`),
+- **Deleting outside this PC**: `gh repo delete`, `gh release delete`, `gh issue delete`, `gh api -X DELETE` (also `-XDELETE`),
   `npm unpublish`, `aws s3 rm`, `aws s3 rb`, `aws s3 sync --delete`, moving files out of a bucket or remote
   (`aws s3 mv s3://…`, `gsutil mv gs://…`, `rclone move remote:…`), `rsync --delete` to another machine,
   `terraform destroy` (and `tofu`, `terragrunt`, `pulumi destroy`), `kubectl delete`, `helm uninstall`,
-  `terraform apply -auto-approve`, `docker volume rm`, `docker compose down -v`,
-  `docker system prune --volumes`, `prisma migrate reset`, `manage.py flush`,
+  `terraform apply -auto-approve`, `docker volume rm`, `docker compose down -v`, `docker rm -v`,
+  `docker system prune --volumes`, `podman system reset`, `prisma migrate reset`, `manage.py flush`,
   `dropdb`, and `DROP`, `TRUNCATE`, `FLUSHALL` or a `DELETE FROM` without `WHERE` given to `psql`, `mysql`, `sqlcmd`, `mongosh`,
   `redis-cli` or `sqlite3` on the command line, in a here-document, or from a command piped into it
   (`echo 'DROP …' | psql`), with SQL comments taken out first. The same inside `docker exec`,
   `docker compose exec` and `kubectl exec`.
 
 The question's title is what the tool wants to do, with the destination; the command stands next to it, and
-a fixed sentence says what cannot be undone:
+a fixed sentence says what cannot be undone. A command that deletes, forces or sends several branches (or
+volumes, buckets, releases) names them all; when they do not fit, it says how many more there are, with
+`main` and the like in front:
 
-> Claude Code wants to send this project's code to github.com/someone/shop. That was not one of this
-> project's destinations when the session started. Once it is sent, AgentWarden cannot take it back.
+> Claude Code wants to send this project's code to github.com/someone/shop. github.com/someone/shop was
+> not one of this project's destinations when the session started. Once it is sent, AgentWarden cannot
+> take it back.
 
 > Claude Code wants to publish this package to npm. Once it is published, AgentWarden cannot take it back.
 
