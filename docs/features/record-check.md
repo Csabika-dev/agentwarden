@@ -20,11 +20,11 @@ part reads those fingerprints back and compares.
   Asking for a check, an export and an incident report always read all of it.
 - **On one click**: **Settings > The record checks itself > Check now**. This also works during lockdown.
 - **It says one sentence**, for example:
-  - "The record is unchanged since 3 December."
-  - "Record #1234 was changed after 5 December 14:02."
-  - "The record was rewritten after 5 December 14:02: something in records #1201 to #1300 was changed, added
+  - "The record is unchanged since Dec 3."
+  - "Record #1234 was changed after Dec 5, 14:02."
+  - "The record was rewritten after Dec 5, 14:02: something in records #1201 to #1300 was changed, added
     or removed." (The chain fits, only the fingerprint does not. The exact entry cannot be told then.)
-  - "The newest records are missing: on 5 December 14:02 the record went up to #1300, now it ends at #1250."
+  - "The newest records are missing: on Dec 5, 14:02, the record went up to #1300, now it ends at #1250."
   - "The record's own chain fits together, but it could not be compared with the macOS log: …" It is never
     called intact when nothing could be compared.
 - **Something does not match**: a critical entry in the record, and the light turns red. "Mark as seen"
@@ -124,7 +124,7 @@ not be read to its end, the page says that too.
   when AgentWarden is started with the old path (a link in its place), when one of them fits the record, or
   when the record names that folder. If none of this is true, they are not used, and the page says how many
   there are.
-- "After 5 December 14:02" is the clock of this PC. If the clock was wrong then, so is the time. Which
+- "After Dec 5, 14:02" is the clock of this PC. If the clock was wrong then, so is the time. Which
   entries match does not depend on the clock.
 - Tested against the real log on Windows only. On Linux and macOS the readers' parsing is tested with
   stand-in output, not against a real journal or macOS log.

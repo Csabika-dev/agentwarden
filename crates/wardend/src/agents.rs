@@ -354,13 +354,21 @@ const NODE_PACKAGES: &[&str] = &["npm", "corepack"];
 /// of node.exe, npm, npx and corepack (see [`NODE_FILES`]) in its data folder
 /// (made once per Node.js version) and lets each sandbox that needs it read that
 /// copy, wherever Node.js is installed. Returns the copy's folder.
+///
+/// Linux and macOS: one in a folder of the system is in every sandbox and runs from there. A copy
+/// would lose npm, and that of Homebrew's Node.js would not even start: it is a small program
+/// that loads the rest from a library beside it.
 fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
     let Some(node) = app.node.clone().filter(|n| n.is_file()) else { return Ok(None) };
     // Resolve links (for example a version manager's "current" junction) here, in
     // the daemon: the copy is made from the real files.
-    let node = real_node(&node).context("examining node.exe")?;
+    let node = real_node(&node).context(if cfg!(windows) { "examining node.exe" } else { "examining node" })?;
     let src = node.parent().map(Path::to_path_buf).unwrap_or_default();
-    let dest = node_copy_dir(app, &node).context("reading node.exe")?;
+    #[cfg(not(windows))]
+    if in_every_sandbox(&node) {
+        return Ok(Some(src));
+    }
+    let dest = node_copy_dir(app, &node).context(if cfg!(windows) { "reading node.exe" } else { "reading node" })?;
     let root = app.data.join("runtime");
     if dest.join(".complete").is_file() {
         return Ok(Some(dest));
@@ -434,8 +442,8 @@ fn in_every_sandbox(p: &Path) -> bool {
 }
 
 /// Linux and macOS: Node.js as the built-in agent, another program and the security test can run it
-/// in a sandbox. One that a sandbox does not see runs from AgentWarden's own copy, as it does for
-/// command-line agents. That one also comes first in PATH.
+/// in a sandbox. One that a sandbox does not see runs from AgentWarden's own copy (see
+/// [`node_runtime`]). That one also comes first in PATH.
 #[cfg(not(windows))]
 pub fn node_for_sandbox(app: &AppRef, identity: &Identity, node: &Path, env: &mut Vec<(String, String)>) -> Result<PathBuf> {
     let real = real_node(node).with_context(|| format!("examining {}", node.display()))?;
@@ -454,10 +462,12 @@ pub fn node_for_sandbox(app: &AppRef, identity: &Identity, node: &Path, env: &mu
     Ok(node)
 }
 
-/// `command` with `node` (see [`node_for_sandbox`]) in place of the Node.js that AgentWarden found.
-#[cfg(not(windows))]
+/// `command` with `node` (the one sandboxes run) in place of the Node.js that AgentWarden found.
 pub fn with_node(app: &AppRef, command: &str, node: &Path) -> String {
     let prog = PathBuf::from(program_of(command));
+    #[cfg(windows)]
+    let is_node = app.node.as_ref().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&prog.to_string_lossy()));
+    #[cfg(not(windows))]
     let is_node = prog.is_absolute() && app.node.as_ref().is_some_and(|n| *n == prog || std::fs::canonicalize(&prog).is_ok_and(|p| p == *n));
     if is_node { format!("{}{}", quote_arg(&node.display().to_string()), after_program(command)) } else { command.to_string() }
 }
@@ -623,6 +633,8 @@ fn runtime_files(app: &AppRef, agent: &AgentSpec, node: Option<PathBuf>) -> Resu
     }
     out.push((bridge_path()?, true));
     // Node.js for the agent's own commands (npm, npx, node) and for Node-based agents.
+    #[cfg(not(windows))]
+    let node = node.filter(|n| !in_every_sandbox(n)); // nothing to allow, nothing to take back
     if let Some(n) = node {
         out.push((n, false));
     }
@@ -729,9 +741,13 @@ pub fn sandbox_program(app: &AppRef, cmd: &Path) -> PathBuf {
     }
 }
 
-/// The Node.js copy sandboxes use, without making one (for clean-up and PATH).
+/// The Node.js folder sandboxes use, without making a copy (for clean-up and PATH).
 fn existing_node_runtime(app: &AppRef) -> Option<PathBuf> {
     let node = real_node(app.node.as_ref()?).ok()?;
+    #[cfg(not(windows))]
+    if in_every_sandbox(&node) {
+        return node.parent().map(Path::to_path_buf);
+    }
     node_copy_dir(app, &node).filter(|d| d.join(".complete").is_file())
 }
 
@@ -1020,8 +1036,13 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         path = format!("{}{PATH_SEP}{path}", n.display());
         // Node resolves every folder above a script (realpath) unless told to keep paths
         // as written; the AppContainer cannot examine C:\, so npm and npx would fail.
-        let old = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("NODE_OPTIONS")).map(|(_, v)| v.clone()).unwrap_or_default();
-        set_env(env, "NODE_OPTIONS", format!("--preserve-symlinks --preserve-symlinks-main {old}").trim_end().to_string());
+        // Not on Linux and macOS: npm and agents installed with it are links there, and would
+        // look for their files beside the link.
+        #[cfg(windows)]
+        {
+            let old = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("NODE_OPTIONS")).map(|(_, v)| v.clone()).unwrap_or_default();
+            set_env(env, "NODE_OPTIONS", format!("--preserve-symlinks --preserve-symlinks-main {old}").trim_end().to_string());
+        }
     }
     if let Some(g) = git_cmd_dir() {
         path.push(PATH_SEP);
@@ -1062,6 +1083,10 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             // (0xC0000005, reported as "Exit code 5" although the command worked).
             #[cfg(windows)]
             set_env(env, "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1");
+            // On a Mac it wants a folder in /tmp, whatever TMPDIR says, and stops when it may not
+            // make one. (A Linux sandbox has a /tmp of its own.)
+            #[cfg(target_os = "macos")]
+            set_env(env, "CLAUDE_CODE_TMPDIR", m.workspace.join("tmp").display().to_string());
             // Linux: Claude Code's Bash tool works inside the sandbox (/bin/bash is in its
             // read-only system folders), so it stays on.
             let no_bash = if cfg!(windows) { " --disallowedTools Bash" } else { "" };
@@ -1083,10 +1108,8 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         _ => {
             let mut command = m.agent.command.trim().to_string();
             // An agent started with the installed node.exe runs the sandbox-readable copy instead.
-            let prog = program_of(&command);
-            let is_node = app.node.as_ref().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&prog));
-            if let (true, Some(dir)) = (is_node, &node_dir) {
-                command = format!("{}{}", quote_arg(&dir.join(NODE_EXE).display().to_string()), after_program(&command));
+            if let Some(dir) = &node_dir {
+                command = with_node(app, &command, &dir.join(NODE_EXE));
             }
             *cmdline = format!("{head} --format plain --stdin-file {} -- {command}", quote_arg(&task_file.display().to_string()));
         }
@@ -2082,7 +2105,8 @@ mod tests {
         let (_, base0) = test_app("node0u", None);
         let bin = base0.join("bin");
         std::fs::create_dir_all(bin.join("node_modules").join("npm").join("bin")).unwrap();
-        std::fs::write(bin.join("node"), b"\x7fELF node").unwrap();
+        // The beginning of a program of this system. (Anything else is a starter, which is asked.)
+        std::fs::write(bin.join("node"), if cfg!(target_os = "macos") { &[0xCF, 0xFA, 0xED, 0xFE][..] } else { &b"\x7fELF node"[..] }).unwrap();
         std::fs::write(bin.join("rclone.conf"), b"secret").unwrap();
         std::fs::write(bin.join("node_modules").join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
         let (app, base) = test_app("nodeu", Some(bin.join("node")));

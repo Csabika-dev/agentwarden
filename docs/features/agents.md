@@ -150,7 +150,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   - Claude Code's usual `cmd.exe` wrapper crashes in the sandbox (0xC0000005), so it is off
     (`CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1`).
   - Hooks are started without a shell.
-- **Node.js inside the sandbox.** The Node.js installer gives its folder permissions without
+- **Node.js inside the sandbox (Windows).** The Node.js installer gives its folder permissions without
   "ALL APPLICATION PACKAGES", so no sandbox can start the installed `node.exe`. A per-user
   `node.exe` may sit in a general folder (for example `%USERPROFILE%\bin` or `C:\tools`) next to
   scripts, keys or settings files, which a sandbox must not read.
@@ -166,6 +166,9 @@ replaces them. See `docs/API.md` for the rest of the API.
     deleted).
   - `NODE_OPTIONS` gets `--preserve-symlinks --preserve-symlinks-main`. Without them Node
     examines every folder above a script, and npm fails.
+- **Node.js inside the sandbox (Linux and macOS).** One in a folder of the system (`/usr`, `/opt`, Homebrew)
+  is in every sandbox and runs from there, with `npm` and `npx`. One in your home folder (nvm, fnm,
+  volta) is not in a sandbox: AgentWarden copies its `node` program, and `npm` and `npx` do not work then.
 - **Grants.** AgentWarden adds read and execute permission for the sandbox on these files:
   - The bridge.
   - `claude.exe`.

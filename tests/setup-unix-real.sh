@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # setup.sh for real on Linux or macOS: builds AgentWarden, installs it into a temporary home,
 # checks that the dashboard answers, that a second run changes nothing, that stopping ends a
-# running agent too, and that uninstall leaves only the kept data. CI runs it; nothing in your
-# own home folder is used, and nothing starts at login. Needs curl and Node.js.
+# running agent too, and that uninstall gives a protected AI tool its settings back and leaves only
+# the kept data. CI runs it; nothing in your own home folder is used, and nothing starts at login.
+# Needs curl and Node.js.
 #
 #   bash tests/setup-unix-real.sh NEW_FOLDER PORT     (also uses the port after PORT)
 #
@@ -106,16 +107,58 @@ if [ "$(uname -s)" = Linux ]; then
   ok "also with a data folder of its own"
 fi
 
-echo "=== 5. uninstall"
+echo "=== 5. uninstall while an AI tool is protected"
+# Settings as a person has them: a hook of their own, an order and an indentation of their own.
+settings="$HOME/.claude/settings.json" skill="$HOME/.claude/skills/agentwarden-safety/SKILL.md"
+mkdir "$HOME/.claude"
+cat > "$settings" << 'END'
+{
+      "theme" : "dark",
+  "model":"opus",
+	"hooks": { "PreToolUse": [ {"matcher": "Bash",
+        "hooks": [ { "type": "command", "command": "echo mine >> \"$HOME/my hook.log\"" } ] } ] },
+  "permissions": { "deny": [], "allow": [ "Read", "Bash(ls:*)" ] }
+}
+END
+cp "$settings" "$top/settings.json"
+
+# The installed AgentWarden protects Claude Code, and the program that its settings name checks a step.
+protect() {
+  local answer said
+  "$BASH" "$root/bin/setup.sh" --open --no-browser > /dev/null || bad "AgentWarden did not start again"
+  token=$(cat "$root/data/secrets/api.token")
+  answer=$(call POST /api/integrations/claude-code/protect '{"skill":true}')
+  grep -qF "$root/bin/warden-guard" "$settings" && [ -f "$skill" ] || bad "Claude Code was not protected: $answer"
+  said=$(node -p 'JSON.stringify({ session_id: "s1", cwd: process.env.HOME, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: process.env.HOME + "/.ssh/id_rsa" }, tool_use_id: "t1" })' |
+    "$root/bin/warden-guard" hook claude-code PreToolUse)
+  case $said in *'"permissionDecision":"ask"'*) ;; *) bad "no question before a key is read, but: $said" ;; esac
+  ok "Claude Code is protected: AgentWarden asks before a key is read"
+}
+given_back() {
+  cmp "$top/settings.json" "$settings" || bad "Claude Code's settings are not as they were: $(cat "$settings")"
+  [ ! -e "$skill" ] || bad "AgentWarden's skill is still there"
+  ok "Claude Code has its settings back, byte for byte"
+}
+protect
+"$BASH" "$root/bin/setup.sh" --uninstall || bad "the uninstall failed"
+given_back
+
+echo "=== 6. installed again, and uninstalled while it is stopped"
+# Only AgentWarden itself takes its lines out of a tool's settings, so the uninstall starts it once more.
+"$BASH" "$repo/setup.sh" --port "$port" --no-browser > "$top/again.txt" 2>&1 || bad "it could not be installed again: $(cat "$top/again.txt")"
+protect
+"$BASH" "$root/bin/setup.sh" --stop || bad "--stop failed"
+grep -qF "$root/bin/warden-guard" "$settings" || bad "stopping took the protection out of Claude Code"
 stops=$(grep -c '"daemon.stop"' "$root/data/audit/audit.jsonl")
 "$BASH" "$root/bin/setup.sh" --uninstall || bad "the uninstall failed"
+given_back
 [ -z "$(daemons)" ] || bad "wardend still runs: $(daemons)"
 ok "AgentWarden has stopped"
 [ "$(grep -c '"daemon.stop"' "$root/data/audit/audit.jsonl")" -gt "$stops" ] || bad "the stop is not in the activity log"
 ok "it stopped cleanly and recorded it; the activity log is kept"
 # macOS itself may keep caches in a home folder.
-left=$(find "$HOME" \( -path "$root/data" -o -path "$HOME/Library/Caches" \) -prune -o ! -type d -print)
+left=$(find "$HOME" \( -path "$root/data" -o -path "$HOME/Library/Caches" \) -prune -o ! -type d ! -path "$settings" -print)
 [ -z "$left" ] || bad "files left behind besides the kept data: $left"
 [ ! -e "$root/bin" ] || bad "the program folder is still there"
-ok "nothing is left but the kept data"
+ok "nothing of AgentWarden is left but the kept data"
 echo "setup.sh works on this system"

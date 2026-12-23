@@ -30,13 +30,13 @@ The AI tools do ask, but they show you a command. I wanted a question that says 
 ### Built during the event (December 20 to 27): what it does
 The largest new part is **Guard mode**: it checks the AI tools you already use. Before the event, AgentWarden could only protect an agent that it started itself, in a Windows sandbox.
 
-- **Guard mode (Windows).** A protected AI tool asks AgentWarden before it runs a command, changes a file or opens a website. Fixed rules allow it, ask you or block it. It helps a lot, but it is not a wall: the tool asks because its settings tell it to.
+- **Guard mode**, on Windows, Linux and macOS. A protected AI tool asks AgentWarden before it runs a command, changes a file or opens a website. Fixed rules allow it, ask you or block it. It helps a lot, but it is not a wall: the tool asks because its settings tell it to.
 - **Saved copies and Undo.** Before a delete, AgentWarden counts and saves the files the command names. One click puts them back.
 - **Hidden instructions.** When a tool reads text that gives orders to the AI, AgentWarden warns the AI, shows a red light and asks more from then on.
 - **Questions that matter.** Before code goes to a new address, before a file changes that runs by itself later, and before a step your task does not need.
 - **Lockdown.** One click pauses every sandbox and lets protected tools only read.
 - **Attack lab.** Pretend attacks go through Guard mode's real check. Four stories play an agent that obeys a trap; that agent is a script, not a real AI.
-- **Linux and macOS sandboxes**, without administrator rights, tested on GitHub's machines.
+- **Linux and macOS**: Guard mode and the sandbox, without administrator rights, tested on GitHub's machines.
 - **A Windows download** with one-click setup and a tray icon.
 
 Also new: a local AI as a second opinion, hiding keys from Claude Code, decoy keys, a check of AI add-ons, trust scores, an incident report and more.
@@ -91,7 +91,7 @@ Vibe coding does not mean unchecked: more than 1,000 tests run on each of Window
 A check that the AI tool asks for itself is cooperation, not a wall. That is why AgentWarden has two levels and says which one you are using. And tests that pass on one system say little about the next: the first runs on Linux and macOS showed how many of my tests quietly assumed Windows.
 
 ### What's next
-Guard mode with the real programs of all seven AI tools, <!-- REAL-TOOLS --> Guard mode on Linux and macOS, code-signed programs, and automatic updates (built, but still waiting for a key).
+Guard mode with the real programs of all seven AI tools, <!-- REAL-TOOLS --> code-signed programs, and automatic updates (built, but still waiting for a key).
 
 ### Honest limitations
-A script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Claude Code, Codex, GitHub Copilot and Gemini CLI were tried with the real program, in the terminal. Cursor, Antigravity and Grok Build are connected from their documentation only. <!-- REAL-TOOLS --> Hidden instructions are found by patterns, so a new wording can slip through. The Linux and macOS sandboxes were never tried with a real AI agent. The download is not code-signed, so Windows will probably warn. No human security expert has reviewed the code.
+A script an AI tool starts is not checked, and a program running as you can switch Guard mode off. For work you do not trust, use a sandbox. Claude Code, Codex, GitHub Copilot and Gemini CLI were tried with the real program, in the terminal. Cursor, Antigravity and Grok Build are connected from their documentation only. <!-- REAL-TOOLS --> Hidden instructions are found by patterns, so a new wording can slip through. On Linux and macOS only Claude Code ran, on GitHub's machines, with a script in the place of its AI. The download is not code-signed, so Windows will probably warn. No human security expert has reviewed the code.

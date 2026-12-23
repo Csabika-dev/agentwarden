@@ -14,6 +14,7 @@ mod packages;
 mod promised;
 mod root;
 mod searches;
+mod starters;
 mod unix;
 
 const HOME: &str = r"C:\Users\me";

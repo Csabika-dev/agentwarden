@@ -138,7 +138,14 @@ fn attributes(md: &std::fs::Metadata) -> u32 {
     std::os::windows::fs::MetadataExt::file_attributes(md)
 }
 
-#[cfg(not(windows))]
+/// macOS: a file or folder that iCloud (or another cloud program) keeps only on its servers.
+#[cfg(target_os = "macos")]
+fn attributes(md: &std::fs::Metadata) -> u32 {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    if std::os::macos::fs::MetadataExt::st_flags(md) & SF_DATALESS != 0 { NOT_ON_THIS_DISK } else { 0 }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn attributes(_md: &std::fs::Metadata) -> u32 {
     0
 }
@@ -278,10 +285,95 @@ pub fn as_on_disk(path: &Path) -> PathBuf {
     if len == 0 { path.to_path_buf() } else { dir.join(std::ffi::OsString::from_wide(&found.cFileName[..len])) }
 }
 
-/// Linux and macOS keep no second name for a file.
-#[cfg(not(windows))]
+/// macOS also finds a file in any letter case (on most of its disks), and by either way to
+/// write an accented letter.
+#[cfg(target_os = "macos")]
+pub fn as_on_disk(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    /// What the system writes: how much it is, where the name starts (counted from that
+    /// field) and how long it is with its NUL, and the name.
+    #[repr(C, align(4))]
+    struct Answer {
+        _size: u32,
+        start: i32,
+        len: u32,
+        name: [u8; 1024],
+    }
+    let (Some(dir), Some(_), Ok(c)) = (path.parent(), path.file_name(), std::ffi::CString::new(path.as_os_str().as_bytes())) else { return path.to_path_buf() };
+    let mut answer = Answer { _size: 0, start: 0, len: 0, name: [0; 1024] };
+    // SAFETY: an all-zero attrlist is valid.
+    let mut want: libc::attrlist = unsafe { std::mem::zeroed() };
+    want.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    want.commonattr = libc::ATTR_CMN_NAME;
+    // SAFETY: `c` is NUL-terminated and outlives the call; the call writes at most the given
+    // size to `answer`, any bytes of which are valid.
+    let asked = unsafe { libc::getattrlist(c.as_ptr(), (&raw mut want).cast(), (&raw mut answer).cast(), std::mem::size_of::<Answer>(), libc::FSOPT_NOFOLLOW) };
+    let start = usize::try_from(answer.start).ok().and_then(|s| s.checked_sub(8));
+    let name = start.zip((answer.len as usize).checked_sub(1)).and_then(|(s, len)| answer.name.get(s..s + len));
+    match name.filter(|n| asked == 0 && !n.is_empty()) {
+        Some(n) => dir.join(std::ffi::OsString::from_vec(n.to_vec())),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Linux finds a file by its own name only.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn as_on_disk(path: &Path) -> PathBuf {
     path.to_path_buf()
+}
+
+/// Whether the disk a folder is on tells capital letters in names apart, so that `README` and
+/// `readme` are two files. Linux: yes (a USB stick's own system does not, which is not looked
+/// at). macOS: it is chosen for each disk, and most do not. Windows: no.
+#[cfg(target_os = "macos")]
+pub fn tells_case_apart(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        /// The last answer: one folder is asked about once for each file in it.
+        static LAST: std::cell::RefCell<Option<(PathBuf, bool, Instant)>> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(known) = LAST.with(|l| l.borrow().as_ref().filter(|(d, _, at)| d == dir && at.elapsed() < Duration::from_secs(1)).map(|(_, apart, _)| *apart)) {
+        return known;
+    }
+    let asked = |d: &Path| {
+        let c = std::ffi::CString::new(d.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `c` is NUL-terminated and outlives the call.
+        match unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    };
+    // A folder that is not there (yet) lies on the disk of the nearest one that is.
+    let apart = dir.ancestors().find_map(asked).unwrap_or(false);
+    LAST.with(|l| *l.borrow_mut() = Some((dir.to_path_buf(), apart, Instant::now())));
+    apart
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tells_case_apart(_dir: &Path) -> bool {
+    !cfg!(windows)
+}
+
+/// Names read from one folder when a name is looked for in any letter case.
+const MAX_NAMES: usize = 50_000;
+
+/// What a folder holds under `name` (in lower case), whatever its letter case, for a path
+/// that is only known in lower case: at most one place, unless the disk tells case apart. The
+/// folder must come from [`plain_dir`] or [`entries`].
+pub fn in_any_case(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let plain = dir.join(name);
+    if !tells_case_apart(dir) {
+        return entry(&plain).map(|_| as_on_disk(&plain)).into_iter().collect();
+    }
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().take(MAX_NAMES);
+    let mut found: Vec<PathBuf> = names.filter(|e| e.file_name().to_string_lossy().to_lowercase() == name).map(|e| e.path()).collect();
+    if found.is_empty() && entry(&plain).is_some() {
+        found.push(plain);
+    }
+    found.sort();
+    found
 }
 
 /// Where one of the operating system's own links at the top of the disk leads (macOS:
@@ -330,7 +422,44 @@ const UNIX_SYSTEM_TREES: &[&str] = &[
 /// refused themselves; a folder inside them is fine (macOS's per-user temporary folder is in
 /// `/private/var/folders`, Linux's in `/tmp`).
 #[cfg_attr(windows, allow(dead_code))]
-const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/var/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+/// In the home folder: where everything of one kind goes. No project either, though a person
+/// may give one of them to a sandbox.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_HOME_BROAD: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Movies", "Videos", "Public", "Library", ".config", ".local", ".local/share"];
+
+/// Where disks are mounted, and how many names further down the disk itself is.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_DISKS: &[(&str, usize)] = &[("/Volumes", 1), ("/mnt", 1), ("/media", 2), ("/run/media", 2)];
+
+/// What a folder is that holds far more than one project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Broad {
+    /// All of a disk.
+    Disk,
+    System,
+    /// Where everything of one kind or of everybody goes: Documents, `/home`.
+    Many,
+}
+
+/// Linux and macOS: whether a folder (absolute, links resolved) holds far more than one
+/// project. Whatever the letter case. The home folder itself is not looked at.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn unix_broad(folder: &str, home: &str) -> Option<Broad> {
+    let p = unix_lexical(folder)?;
+    let same = |b: &str| p.eq_ignore_ascii_case(b);
+    // How many names below the folder that disks are mounted in.
+    let below = |dir: &str| if unix_inside(&p, dir, true) { p.split('/').count() - dir.split('/').count() } else { 0 };
+    // Somebody who works as root has a home folder in one of these.
+    let system = |t: &str| !unix_inside(home, t, true) && (unix_inside(&p, t, true) || unix_inside(t, &p, true));
+    if p == "/" || UNIX_DISKS.iter().any(|(dir, names)| (1..=*names).contains(&below(dir))) {
+        Some(Broad::Disk)
+    } else if UNIX_BROAD.iter().any(|b| same(b)) || UNIX_HOME_BROAD.iter().any(|f| !home.is_empty() && same(&format!("{}/{f}", home.trim_end_matches('/')))) {
+        Some(Broad::Many)
+    } else {
+        (below("/run/media") == 0 && UNIX_SYSTEM_TREES.iter().any(|t| system(t))).then_some(Broad::System)
+    }
+}
 /// In the home folder: keys, sign-in and start-up files, and what starts programs at login.
 #[cfg_attr(windows, allow(dead_code))]
 const UNIX_HOME_TREES: &[&str] = &[
@@ -471,6 +600,35 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_far_more_than_a_project_is_no_project_on_linux_and_macos() {
+        let linux = |p: &str| unix_broad(p, "/home/me");
+        for (what, folders) in [
+            (Broad::Disk, &["/", "/mnt/c", "/media/me", "/media/me/STICK", "/run/media/me/STICK"][..]),
+            (Broad::System, &["/usr", "/usr/share/app", "/etc", "/var/lib/x", "/run", "/run/media"]),
+            (Broad::Many, &["/opt", "/var", "/tmp", "/home", "/var/home", "/mnt", "/media", "/home/me/Documents", "/home/me/downloads", "/home/me/.config", "/home/me/.local/share"]),
+        ] {
+            for f in folders {
+                assert_eq!(linux(f), Some(what), "{f} holds more than a project");
+            }
+        }
+        for project in [
+            "/home/me/code/shop", "/home/me/Documents/book", "/home/me/.config/nvim", "/opt/shop", "/srv/www/shop", "/tmp/try", "/mnt/c/code", "/media/me/STICK/shop", "/run/media/me/STICK/shop",
+            "/home/you/shop", "/var/home/you/shop", "/var/www/shop",
+        ] {
+            assert_eq!(linux(project), None, "{project} can be a project");
+        }
+        let mac = |p: &str| unix_broad(p, "/Users/me");
+        for broad in ["/System/Library", "/Library", "/Users", "/Volumes", "/Volumes/Work", "/private/var", "/private/tmp", "/Applications", "/Users/me/Library", "/Users/me/Movies", "/users/ME/desktop"] {
+            assert!(mac(broad).is_some(), "{broad} holds more than a project");
+        }
+        for project in ["/Users/me/code/shop", "/Volumes/Work/shop", "/private/var/folders/zz/abc/T/try", "/private/tmp/try", "/Users/me/Library/Mobile Documents/shop"] {
+            assert_eq!(mac(project), None, "{project} can be a project");
+        }
+        // In a container the person is root.
+        assert_eq!((unix_broad("/root/shop", "/root"), unix_broad("/root/shop", "/home/me"), unix_broad("/root/Documents", "/root")), (None, Some(Broad::System), Some(Broad::Many)));
+    }
+
+    #[test]
     fn unix_names_that_cannot_be_checked_are_refused() {
         let r = |p: &str| unix_refusal(p, Some("/home/me"), &[], &[], false);
         for bad in ["/home/me/.ssh/a\tb", "/home/me/.ssh/a\u{7f}b", "relative/x", "/home/me/../me/.ssh/x", ""] {
@@ -596,6 +754,65 @@ mod tests {
         }
         assert_eq!(as_on_disk(Path::new(r"C:\")), Path::new(r"C:\"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One name each on Linux, one for all spellings on a Mac's usual disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_is_found_in_any_letter_case() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        std::fs::write(dir.join("File.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.join("File.txt"), dir.join("Link")).unwrap();
+        // The disk itself says whether it tells them apart, not the system's name.
+        let apart = !dir.join("FILE.TXT").exists();
+        assert_eq!(tells_case_apart(&dir), apart);
+        assert_eq!(tells_case_apart(&dir.join("not").join("there")), apart, "the disk of the nearest folder there is");
+        assert_eq!(in_any_case(&dir, "file.txt"), [dir.join("File.txt")]);
+        assert_eq!(in_any_case(&dir, "sub"), [dir.join("Sub")]);
+        assert_eq!(in_any_case(&dir, "link"), [dir.join("Link")], "a link keeps its own name");
+        assert!(in_any_case(&dir, "nothing").is_empty() && in_any_case(&dir.join("nothing"), "x").is_empty());
+        assert_eq!(as_on_disk(&dir.join("File.txt")), dir.join("File.txt"));
+        if apart {
+            std::fs::write(dir.join("file.txt"), b"y").unwrap();
+            assert_eq!(in_any_case(&dir, "file.txt"), [dir.join("File.txt"), dir.join("file.txt")]);
+            assert_eq!(as_on_disk(&dir.join("FILE.txt")), dir.join("FILE.txt"), "no such file");
+        } else {
+            assert_eq!(as_on_disk(&dir.join("FILE.txt")), dir.join("File.txt"));
+            assert_eq!(as_on_disk(&dir.join("LINK")), dir.join("Link"));
+            assert_eq!(as_on_disk(&dir.join("not there")), dir.join("not there"));
+            // The same letter as one sign and as two.
+            std::fs::write(dir.join("caf\u{e9}.txt"), b"x").unwrap();
+            assert_eq!(as_on_disk(&dir.join("cafe\u{301}.txt")), dir.join("caf\u{e9}.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Mac's disk can be made to tell capital letters apart. Tried on a small one in a file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_disk_that_tells_letters_apart_is_seen() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hdiutil = |args: &[&str]| std::process::Command::new("/usr/bin/hdiutil").args(args).output().unwrap();
+        let (image, at) = (dir.join("disk.dmg"), dir.join("disk"));
+        let (image, at) = (image.to_str().unwrap(), at.to_str().unwrap());
+        let made = hdiutil(&["create", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "aw-test", "-quiet", image]);
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let on = hdiutil(&["attach", image, "-mountpoint", at, "-nobrowse", "-quiet"]);
+        assert!(on.status.success(), "{}", String::from_utf8_lossy(&on.stderr));
+        let disk = Path::new(at);
+        let seen = std::panic::catch_unwind(|| {
+            std::fs::write(disk.join("README"), b"1").unwrap();
+            std::fs::write(disk.join("readme"), b"2").unwrap();
+            assert!(tells_case_apart(disk) && !tells_case_apart(&dir), "each disk says it for itself");
+            assert_eq!(in_any_case(disk, "readme"), [disk.join("README"), disk.join("readme")]);
+        });
+        hdiutil(&["detach", at, "-force", "-quiet"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        seen.unwrap();
     }
 
     #[cfg(unix)]

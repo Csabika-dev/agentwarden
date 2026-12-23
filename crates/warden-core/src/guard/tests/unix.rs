@@ -5,7 +5,7 @@
 use super::*;
 
 /// The same person on each system: their home folder, and a project in it.
-const PEOPLE: &[(&str, &str)] = &[(HOME, PROJECT), ("/home/sam", "/home/sam/code/shop"), ("/Users/sam", "/Users/sam/code/shop")];
+pub(super) const PEOPLE: &[(&str, &str)] = &[(HOME, PROJECT), ("/home/sam", "/home/sam/code/shop"), ("/Users/sam", "/Users/sam/code/shop")];
 
 fn person(home: &str) -> Context {
     let own = if home == HOME { vec![DATA.into()] } else { vec![format!("{home}/.local/share/agentwarden").into(), format!("{home}/.claude/settings.json").into()] };
@@ -13,12 +13,12 @@ fn person(home: &str) -> Context {
 }
 
 /// What the rules find when `tool` runs `cmd` in `cwd`.
-fn finds(home: &str, cwd: &str, tool: &str, cmd: &str) -> Assessment {
+pub(super) fn finds(home: &str, cwd: &str, tool: &str, cmd: &str) -> Assessment {
     assess(&Action { cwd: Some(cwd.into()), ..shell(tool, cmd) }, &cfg("casual"), &person(home))
 }
 
 /// Each of them asks in Casual, about this kind of thing, whoever's computer it is.
-fn ask(list: &[(&str, &str, Category)]) {
+pub(super) fn ask(list: &[(&str, &str, Category)]) {
     let mut missed = vec![];
     for (home, project) in PEOPLE {
         for (sh, cmd, cat) in list {
@@ -32,7 +32,7 @@ fn ask(list: &[(&str, &str, Category)]) {
 }
 
 /// Nothing is found in any of them, whoever's computer it is.
-fn quiet(list: &[(&str, &str)]) {
+pub(super) fn quiet(list: &[(&str, &str)]) {
     let mut loud = vec![];
     for (home, project) in PEOPLE {
         for (sh, cmd) in list {

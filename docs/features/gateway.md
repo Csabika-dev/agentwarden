@@ -71,16 +71,36 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   `cache_control`, the prompt is counted as a cache write (1.25x for the 5-minute cache, 2x if
   `ttl: "1h"` appears). What the provider then really reads from its cache is booked at the
   model's own lower rate: between 0.025x and 0.1x of the input price.
+- **The size of the prompt.** One token for two bytes of the request as it is written, plus 1,000.
+  - A picture counts as 6,000 tokens, however large its file is (the provider scales it down to
+    4,784 at most). Its data is left out of the length only where the provider sees a picture: in
+    an `image` block of a message or of a tool's result, as JPEG, PNG, GIF or WebP. The same data
+    anywhere else, for example in what a tool was called with, is text to the provider and counts
+    by its length as well.
+  - A request that names one of the provider's own tools for the sandbox (`bash_*`,
+    `text_editor_*`, `computer_*`, `memory_*`) counts 6,000 tokens more: the AI reads a
+    description of the tool that is not in the request.
 - **US-only inference.** `inference_geo: "us"` bills every token at 1.1x. The gateway also applies
   1.1x when the answer reports `usage.inference_geo: "us"`.
 - **Compaction.** If the request asks for server-side compaction (`context_management.edits` with a
   `compact_*` edit), the gateway adds one extra pass at the dearest model: the whole prompt plus a
   summary of up to 128,000 tokens, and that summary is then counted as part of the prompt of the
   answer.
-- **Fast mode** (`speed: "fast"`) at 2x, per attempt.
+- **Fast mode** (`speed: "fast"`) at 2x, for each model on its own: an entry of `fallbacks` can
+  have its own speed, and a model without fast mode answers at its normal price.
 
 The real cost is booked from the provider's `usage` (per attempt, from `usage.iterations` when
-present). If the answer ends without a final `usage` (for example the agent disconnected
+present). Where the answer leaves something open, the dearer reading is booked:
+
+- It names one speed only: that of the model that opened the stream, or, not streamed, of the one
+  that answered. Every other model counts as fast if the request asked for it and the model has a
+  fast mode.
+- A summary of the conversation (compaction) that names no model is booked at the price of the
+  requested model, which writes it.
+- What was written to the cache without saying for how long is booked at the lifetime the request
+  asked for.
+
+If the answer ends without a final `usage` (for example the agent disconnected
 mid-answer, or you pressed Esc in Claude Code), the gateway books the most the request could have
 cost, so a cut-off answer can never cost the budget less than it really cost:
 
@@ -117,9 +137,10 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 
 - **The prompt size is an estimate.** The gateway counts one token per two bytes of the request,
   plus 1,000. The provider's average is about 2.5 characters per token, so this is generous for
-  normal text, but it is not a proven upper bound: a prompt made of random characters, or large
-  images and PDFs, can have more tokens than that. The real cost is always booked afterwards, so
-  spending can then go above the budget by the difference, once.
+  normal text, but it is not a proven upper bound. Text made of random characters can have up to
+  twice as many tokens, and a PDF with many pages in a small file even more than that. The real
+  cost is always booked afterwards. Spending can then go above the budget by the difference, for
+  the requests that are on their way at that moment; the next one is refused.
 - **The price table is part of AgentWarden.** It was last compared with the provider's list on
   December 23, 2026. If a price changes later, or a new model costs more than every model in the
   table, the counted cost is off until you update.
@@ -153,10 +174,11 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 ## Tests
 
 - Unit tests:
-  - `cargo test -p wardend gateway::` covers the reservation (fallbacks with their own
-    `max_tokens`, cache writes, `inference_geo`, compaction), the 400 refusals, lowering
-    `max_tokens` to fit, and what is booked when no final usage arrived (reported prompt plus
-    full output for one pass; the full reserve otherwise). It also covers sealed notes in a
+  - `cargo test -p wardend gateway::` covers the reservation (the size of the prompt, fallbacks
+    with their own `max_tokens` and speed, cache writes, `inference_geo`, compaction), the 400
+    refusals, lowering `max_tokens` to fit, and what is booked: each model at its own speed,
+    summaries, cache writes without a lifetime, and answers without a final usage (reported prompt
+    plus full output for one pass; the full reserve otherwise). It also covers sealed notes in a
     conversation that contained a secret, one line per removed secret, and models without a price.
   - `cargo test -p wardend asks::` covers withdrawn questions and closed sandboxes.
   - `cargo test -p wardend sbcall::` covers the "no" answers for closed sandboxes and normal

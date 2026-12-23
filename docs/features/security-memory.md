@@ -5,7 +5,7 @@ project file, on a website or in an MCP server's tool descriptions, it
 remembers **where**. The next AI tool that starts work in that place is told
 from its first step, whichever tool it is:
 
-> On 20 December 2026 Claude Code found hidden instructions in README.md here.
+> On Dec 20 Claude Code found hidden instructions in README.md here.
 
 Without this, every tool and every new session meets the same trap as if for
 the first time. With it, what Claude Code ran into on Monday protects Codex or

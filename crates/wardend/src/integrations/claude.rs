@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{arr, J};
+use super::places::{self, Traces};
 use super::{settings, Env, Problem, Tool};
 use crate::guard::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 
@@ -36,15 +37,9 @@ fn newest_in(dir: &Path, prefix: &str) -> Option<Version> {
     std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| parse_version(e.file_name().to_string_lossy().strip_prefix(prefix)?)).max()
 }
 
-/// Where npm can have put Claude Code: its folder on Windows, a prefix in the home folder, one
-/// for each Node.js version of nvm, and the folders for every user. Not all of them exist.
-fn npm_packages(env: &Env) -> Vec<PathBuf> {
-    let mut roots = vec![env.appdata.join("npm").join("node_modules"), env.home.join(".npm-global").join("lib").join("node_modules")];
-    roots.extend(env.npm_global.iter().cloned());
-    let nvm = env.home.join(".nvm").join("versions").join("node");
-    roots.extend(std::fs::read_dir(nvm).into_iter().flatten().flatten().map(|e| e.path().join("lib").join("node_modules")));
-    roots.into_iter().map(|r| r.join("@anthropic-ai").join("claude-code")).collect()
-}
+const NPM: &str = "@anthropic-ai/claude-code";
+/// The second follows every new version.
+const HOMEBREW: [&str; 2] = ["Caskroom/claude-code", "Caskroom/claude-code@latest"];
 
 /// The installed version and the folder it was found in, read from where Claude Code
 /// keeps its program files (nothing is started). Several copies can be installed; the
@@ -53,7 +48,8 @@ fn version(env: &Env) -> Option<(Version, PathBuf)> {
     let native = env.home.join(".local").join("share").join("claude").join("versions");
     let vscode = env.home.join(".vscode").join("extensions");
     let mut copies = vec![(newest_in(&native, ""), native), (newest_in(&vscode, "anthropic.claude-code-"), vscode)];
-    copies.extend(npm_packages(env).into_iter().map(|npm| (settings(&npm.join("package.json")).and_then(|p| parse_version(p.get("version")?.as_str()?)), npm)));
+    copies.extend(HOMEBREW.iter().flat_map(|name| places::homebrew(env, name)).map(|cask| (newest_in(&cask, ""), cask)));
+    copies.extend(places::npm_packages(env, NPM).into_iter().map(|npm| (places::npm_version(&npm).and_then(|v| parse_version(&v)), npm)));
     copies.into_iter().filter_map(|(version, folder)| Some((version?, folder))).min()
 }
 
@@ -123,19 +119,21 @@ impl Tool for ClaudeCode {
 
     /// Tried with the real program (2.1.337, with its settings folder in a temporary place):
     /// the entries written here started the check program at the start of a session, for a
-    /// prompt, before and after a shell command and at the end. Each of the other tools says for
-    /// itself whether it was tried.
-    fn tested(&self) -> bool {
-        true
+    /// prompt, before and after a shell command and at the end (tests/guard-e2e.mjs; on Linux and
+    /// macOS on GitHub's Ubuntu 24.04 and macOS 15). Each of the other tools says for itself
+    /// whether it was tried.
+    fn tested_on(&self) -> &'static [&'static str] {
+        &["Windows", "Linux", "macOS"]
     }
 
     fn installed(&self, env: &Env) -> bool {
         let native = env.home.join(".local").join("bin");
         env.home.join(".claude").is_dir()
             || native.join("claude.exe").is_file()
-            || native.join("claude").is_file() // the native installer on Linux and macOS
+            || native.join("claude").is_file()
             || env.appdata.join("npm").join("claude.cmd").is_file()
-            || npm_packages(env).iter().any(|p| p.join("package.json").is_file())
+            || !places::npm_packages(env, NPM).is_empty()
+            || places::found(env, &Traces { homebrew: &HOMEBREW, programs: &["claude"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -174,8 +172,8 @@ impl Tool for ClaudeCode {
         }
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        vec![
             "A file you mention with @ goes into the conversation without a check.",
             "In a folder you have not marked as trusted in Claude Code, Claude Code runs no checks at all.",
             "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare.",
@@ -205,7 +203,7 @@ impl Tool for ClaudeCode {
 mod tests {
     use super::*;
     use crate::integrations::jsonedit;
-    use crate::integrations::tests::{scratch, Scratch};
+    use crate::integrations::tests::{scratch, Scratch, SPACED};
     use serde_json::json;
 
     fn with_version(s: &Scratch, v: &str) {
@@ -215,7 +213,7 @@ mod tests {
     }
 
     fn written(s: &Scratch) -> Value {
-        let entries = ClaudeCode.entries(&s.env, Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe")).unwrap();
+        let entries = ClaudeCode.entries(&s.env, Path::new(SPACED)).unwrap();
         jsonedit::value(&ClaudeCode.layout().add(None, &entries, &[]).unwrap()).unwrap()
     }
 
@@ -224,8 +222,8 @@ mod tests {
         let mut s = scratch("claude-entries");
         with_version(&s, "2.1.261");
         with_version(&s, "2.1.337");
-        let hook = |event: &str, seconds: u64| json!({ "type": "command", "command": r"C:\Program Files\AgentWarden\warden-guard.exe", "args": ["hook", "claude-code", event], "timeout": seconds });
-        let decides = |event: &str| json!({ "type": "command", "command": r"C:\Program Files\AgentWarden\warden-guard.exe", "args": ["hook", "claude-code", event, "--limit", "150"], "timeout": 150 });
+        let hook = |event: &str, seconds: u64| json!({ "type": "command", "command": SPACED, "args": ["hook", "claude-code", event], "timeout": seconds });
+        let decides = |event: &str| json!({ "type": "command", "command": SPACED, "args": ["hook", "claude-code", event, "--limit", "150"], "timeout": 150 });
         let all = |event: &str, seconds: u64| json!([{ "matcher": "*", "hooks": [hook(event, seconds)] }]);
         let plain = |event: &str, seconds: u64| json!([{ "hooks": [hook(event, seconds)] }]);
         assert_eq!(
@@ -251,7 +249,8 @@ mod tests {
         assert!(doc["hooks"].as_object().unwrap().values().all(|groups| groups[0].get("matcher").is_none_or(Value::is_string)));
     }
 
-    /// What AgentWarden 0.2.1 wrote, word for word.
+    /// What AgentWarden 0.2.1 wrote, word for word. (On Windows only: elsewhere it wrote nothing.)
+    #[cfg(windows)]
     fn old_settings(program: &Path) -> String {
         let p = json!(program.display().to_string());
         let hook = |event: &str, matcher: &str, seconds: u64| format!(r#"    "{event}": [ {{ {matcher}"hooks": [ {{ "type": "command", "command": {p}, "args": ["hook", "claude-code", "{event}"], "timeout": {seconds} }} ] }} ]"#);
@@ -268,6 +267,7 @@ mod tests {
         format!("{{\n  // mine\n  \"model\": \"opus\",\n  \"hooks\": {{\n{}\n  }}\n}}\n", entries.join(",\n"))
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_entry_of_an_older_agentwarden_still_counts_and_can_be_updated() {
         use crate::integrations::{entry, protect, unprotect};
@@ -348,26 +348,12 @@ mod tests {
         assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(&npm.display().to_string()) && err.contains("2.1.139"), "{err}");
     }
 
+    /// (Every place there is: places.rs. Here: the version that counts.)
     #[test]
-    fn finds_npm_and_native_installs_on_linux_and_macos() {
+    fn the_oldest_copy_that_npm_installed_decides() {
         let s = scratch("claude-npm-places");
         assert!(!ClaudeCode.installed(&s.env) && version(&s.env).is_none());
-        // Every place alone is found, with its version and its folder.
-        let places = [
-            s.env.home.join(".npm-global/lib/node_modules"),
-            s.env.home.join(".nvm/versions/node/v22.11.0/lib/node_modules"),
-            s.env.npm_global[0].clone(),
-        ];
-        for root in &places {
-            let npm = root.join("@anthropic-ai").join("claude-code");
-            std::fs::create_dir_all(&npm).unwrap();
-            assert!(!ClaudeCode.installed(&s.env), "an empty folder is no install: {}", npm.display());
-            std::fs::write(npm.join("package.json"), r#"{ "version": "2.1.340" }"#).unwrap();
-            assert!(ClaudeCode.installed(&s.env), "{}", npm.display());
-            assert_eq!(version(&s.env), Some(((2, 1, 340), npm.clone())));
-            std::fs::remove_dir_all(&npm).unwrap();
-        }
-        // A copy for each Node.js version of nvm: the oldest decides.
+        // One for each Node.js version of nvm.
         for (node, v) in [("v20.1.0", "2.1.200"), ("v22.11.0", "2.1.341")] {
             let npm = s.env.home.join(".nvm/versions/node").join(node).join("lib/node_modules/@anthropic-ai/claude-code");
             std::fs::create_dir_all(&npm).unwrap();
@@ -375,6 +361,11 @@ mod tests {
         }
         let (v, folder) = version(&s.env).unwrap();
         assert!(v == (2, 1, 200) && folder.to_string_lossy().contains("v20.1.0"), "{v:?} {}", folder.display());
+        assert!(ClaudeCode.installed(&s.env));
+        // Homebrew keeps one folder for each version.
+        let cask = s.dir.join("usr/Caskroom/claude-code@latest/2.1.150");
+        std::fs::create_dir_all(&cask).unwrap();
+        assert_eq!(version(&s.env).map(|(v, folder)| (v, folder == cask.parent().unwrap())), Some(((2, 1, 150), true)));
 
         // The native installer's program, with no settings folder yet.
         let s = scratch("claude-native-place");
@@ -382,17 +373,6 @@ mod tests {
         assert!(!ClaudeCode.installed(&s.env));
         std::fs::write(s.env.home.join(".local/bin/claude"), "").unwrap();
         assert!(ClaudeCode.installed(&s.env));
-    }
-
-    #[test]
-    fn the_folders_for_every_user_are_the_usual_ones() {
-        let all = crate::integrations::npm_global();
-        assert_eq!(all.is_empty(), cfg!(windows));
-        if cfg!(not(windows)) {
-            for p in ["/usr/local/lib/node_modules", "/usr/lib/node_modules", "/opt/homebrew/lib/node_modules"] {
-                assert!(all.iter().any(|a| a == Path::new(p)), "{p}");
-            }
-        }
     }
 
     #[test]

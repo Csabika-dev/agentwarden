@@ -693,8 +693,8 @@ pub fn start(app: &AppRef) {
 const LIMITS: [&str; 4] = [
     "Silence proves nothing: an agent that never goes looking for keys never touches a decoy.",
     "AgentWarden sees a decoy only where it already sees text. A key sent inside an encrypted (HTTPS) connection from a sandbox, or encrypted or cut into pieces first, is not seen.",
-    "In Guard mode a decoy is seen only when the AI tool reports the action or its output through its hook. A script that reads the file without reporting it is not seen.",
-    "Other secret scanners on this PC may report the decoy files in your home folder as leaked keys. That is why Guard mode's decoys are off until you turn them on.",
+    "With a protected AI tool, a decoy is seen only when the tool tells AgentWarden about the action or its output. A script that reads the file without saying so is not seen.",
+    "Other secret scanners on this PC may report the decoy files in your home folder as leaked keys. That is why the decoys for your AI tools are off until you turn them on.",
 ];
 
 fn state(app: &AppRef) -> Value {
@@ -847,18 +847,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn nothing_is_written_through_a_junction() {
-        let app = crate::api::test_app_for("decoy-junction");
+    fn nothing_is_written_through_a_link() {
+        let app = crate::api::test_app_for("decoy-link");
         let home = temp("jhome");
         let outside = temp("joutside");
         let link = home.join(".aws-backup");
-        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
-        assert!(ok, "could not make a junction for the test");
+        crate::testdir::link_folder(&link, &outside);
         plant_in_sandbox(&app, &home);
-        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing went through the junction");
-        let _ = std::fs::remove_dir(&link);
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing went through the link");
+        assert!(home.join(".ssh-backup").is_dir(), "the others were made");
+        crate::testdir::remove_link(&link);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&outside);
     }
