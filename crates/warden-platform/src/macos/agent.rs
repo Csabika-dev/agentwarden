@@ -39,6 +39,8 @@ struct Member {
     /// The first process while it is still `sandbox-exec` (before it runs the agent's
     /// command): reported once it has become the command.
     deferred: bool,
+    /// The log says that it is not in the sandbox's process group (said once).
+    left: bool,
 }
 
 #[derive(Default)]
@@ -223,7 +225,7 @@ impl MacAgent {
             let image = sys::path(b.pid);
             if b.pid == self.pid && image.as_deref() == Some(super::SANDBOX_EXEC) {
                 reg.total += 1;
-                reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: true });
+                reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: true, left: false });
                 continue;
             }
             let argv = sys::argv(b.pid);
@@ -251,10 +253,10 @@ impl MacAgent {
             }
             out.push(d);
             reg.total += 1;
-            reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: false });
+            reg.members.insert(b.pid, Member { bsd: b, image, usage: Usage::default(), status: None, exec_pending: false, deferred: false, left: left_group });
         }
         // Known members: new state, execs, resource use.
-        let mut execs = vec![];
+        let (mut execs, mut left) = (vec![], vec![]);
         for (pid, m) in reg.members.iter_mut() {
             if let Some(b) = current.get(pid) {
                 m.bsd = *b;
@@ -269,30 +271,47 @@ impl MacAgent {
                     m.exec_pending = false;
                     let cmdline = sys::argv(*pid).map(|a| join_args(&a));
                     m.image = image.clone();
-                    execs.push((*pid, m.bsd.ppid, image, cmdline, false));
+                    execs.push((m.bsd, image, cmdline, false));
                 }
             } else if m.exec_pending {
                 m.exec_pending = false;
                 let image = sys::path(*pid);
                 let cmdline = sys::argv(*pid).map(|a| join_args(&a));
                 m.image = image.clone().or(m.image.take());
-                execs.push((*pid, m.bsd.ppid, image, cmdline, true));
+                execs.push((m.bsd, image, cmdline, true));
+            }
+            // It was in the group when it was first seen and left it afterwards.
+            if m.bsd.pgid != self.pgid && !m.left && !m.bsd.zombie() {
+                m.left = true;
+                left.push((m.bsd, m.image.clone()));
             }
         }
-        for (pid, ppid, image, mut cmdline, exec) in execs {
+        for (b, image, mut cmdline, exec) in execs {
             if let Some(c) = cmdline.as_mut() {
                 if truncate_utf8(c, 32_000) {
                     c.push_str(" …[truncated]");
                 }
             }
-            let name = image.as_deref().map(base_name).unwrap_or_else(|| format!("pid {pid}"));
+            let name = image.as_deref().map(base_name).unwrap_or_else(|| format!("pid {}", b.pid));
             out.push(
                 Draft::new("process", "process.start", "os-monitor")
                     .sandbox(&self.sb)
                     .resource(image.clone().unwrap_or_default())
-                    .process(ProcInfo { pid, ppid: Some(ppid), image, cmdline })
+                    .process(ProcInfo { pid: b.pid, ppid: Some(b.ppid), image, cmdline })
                     .permission(PERMISSION)
-                    .details(json!({ "name": name, "observed": "full", "exec": exec, "found_by": if exec { "known" } else { "launch" }, "left_group": false })),
+                    .details(json!({ "name": name, "observed": "full", "exec": exec, "found_by": if exec { "known" } else { "launch" }, "left_group": b.pgid != self.pgid })),
+            );
+        }
+        for (b, image) in left {
+            let name = image.as_deref().map(base_name).unwrap_or_else(|| format!("pid {}", b.pid));
+            out.push(
+                Draft::new("process", "process.left_group", "os-monitor")
+                    .sandbox(&self.sb)
+                    .resource(image.clone().unwrap_or_default())
+                    .process(ProcInfo { pid: b.pid, ppid: Some(b.ppid), image, ..Default::default() })
+                    .permission(PERMISSION)
+                    .severity(Severity::Medium)
+                    .details(json!({ "name": name, "message": "a sandbox process left the sandbox's process group; AgentWarden still tracks, pauses and stops it" })),
             );
         }
         let mem: u64 = reg.members.values().map(|m| m.usage.footprint).sum();

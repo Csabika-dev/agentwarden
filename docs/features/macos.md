@@ -94,7 +94,8 @@ with the reason.
   instead, as on Windows.
 - **Resume** continues every process.
 - **Terminate** kills every process of the sandbox, including the ones that left its group.
-- A process that left the group shows up in the log as a medium-severity event.
+- A process that left the group shows up in the log as a medium-severity event: in its start
+  (`process.start` with `left_group`), or as `process.left_group` when it left after it was seen.
 
 **Process monitoring** reports starts (also a program replacing itself, `exec`) and exits with
 path, parent and full command line, from kqueue process events and a scan every 100 ms
@@ -209,6 +210,7 @@ after a restart.
   ports never;
 - pause freezes the group and a child that left the group (files they write stop growing),
   resume continues them, terminate kills every one of them;
+- a child that leaves the group a second after its start is reported once;
 - a process continued behind a pause ends the sandbox;
 - an orphan that detached with a double fork is found and stopped (when the start-up check
   proved Seatbelt's sandbox check works);
