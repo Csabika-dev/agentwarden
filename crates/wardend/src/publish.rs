@@ -120,9 +120,16 @@ impl Sessions {
     }
 }
 
+/// The first format of `known.json` in which only a yes adds a destination. Up to version 0.2.1
+/// a no in Guard mode added one too, and a file from then does not tell the two apart.
+const YES_ONLY: u32 = 1;
+
 /// Destinations the person said yes to, per project.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct KnownFile {
+    /// 0 when an older version wrote the file (see [`YES_ONLY`]).
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     projects: Vec<KnownProject>,
 }
@@ -173,23 +180,39 @@ fn shared(app: &AppRef) -> Option<Arc<Shared>> {
 }
 
 /// The saved destinations, checked: a damaged or edited file never adds an address that
-/// does not look like one, nor more than the caps.
-fn checked(mut k: KnownFile) -> KnownFile {
+/// does not look like one, nor more than the caps. Also how many were left out because an
+/// older version may have saved them after a no (see [`YES_ONLY`]).
+fn checked(mut k: KnownFile) -> (KnownFile, usize) {
     k.projects.retain(|p| !p.key.is_empty() && p.key.len() <= 1000);
     k.projects.truncate(MAX_PROJECTS);
+    let mut left_out = 0;
     for p in &mut k.projects {
         p.destinations.retain(|d| core::approved_addresses(&format!("dest:{}", d.address)) == [d.address.clone()]);
         p.destinations.truncate(MAX_DESTINATIONS);
         p.folder = core::shown(&p.folder);
+        if k.format < YES_ONLY {
+            let before = p.destinations.len();
+            // A sandbox's destinations were only ever saved after a yes.
+            p.destinations.retain(|d| d.from == "sandbox");
+            left_out += before - p.destinations.len();
+        }
     }
-    k
+    if left_out > 0 {
+        k.projects.retain(|p| !p.destinations.is_empty());
+    }
+    k.format = YES_ONLY;
+    (k, left_out)
 }
 
 fn install(app: &AppRef) -> Arc<Shared> {
     let file = app.data.join("publish").join("known.json");
-    let known: KnownFile = crate::follow::load(app, &file);
-    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(checked(known)) });
+    let (known, left_out) = checked(crate::follow::load(app, &file));
+    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(known) });
     all().lock().unwrap().insert(app.data.clone(), sh.clone());
+    if left_out > 0 {
+        save(app, &sh);
+        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": left_out })));
+    }
     sh
 }
 
@@ -665,12 +688,14 @@ impl Adviser for PublishAdviser {
 
 /// The audit log's guard checks: a yes to this adviser's question makes its addresses known
 /// for the project. Only the daemon's own records count; the addresses are checked again.
+/// "Decided by you" alone is not a yes: a no is recorded with the same word.
 fn on_event(app: &AppRef, ev: &Event) {
-    if ev.action != "guard.check" || ev.source != "daemon" {
+    if ev.action != "guard.check" || ev.source != "daemon" || ev.result != "ok" {
         return;
     }
     let d = &ev.details;
-    if d.get("decided_by").and_then(Value::as_str) != Some("you") {
+    let is = |field: &str, word: &str| d.get(field).and_then(Value::as_str) == Some(word);
+    if !is("decided_by", "you") || !is("rule", "allow") {
         return;
     }
     let mut addrs: Vec<String> = vec![];

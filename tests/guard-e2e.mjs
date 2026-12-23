@@ -294,13 +294,13 @@ async function network() {
 }
 
 /** Says yes to every Guard mode question on the dashboard until `stop.done` is set. */
-async function answerCards(stop) {
+async function answerCards(stop, allow = true) {
   const shown = [];
   while (!stop.done) {
     for (const a of (await api('GET', '/api/approvals')).json || []) {
       if (a.kind === 'guard' && !shown.includes(a.id)) {
         shown.push(a.id);
-        await api('POST', `/api/approvals/${a.id}`, { allow: true });
+        await api('POST', `/api/approvals/${a.id}`, { allow });
       }
     }
     await sleep(50);
@@ -711,7 +711,17 @@ async function publishGuard() {
     'outside the plan: one recorded question, with the plan and the publish guard among its reasons', ev.map(e => e.details));
   check((told(r2, 1).match(/AgentWarden:/g) || []).length === 1 && told(r2, 1).includes('not part of what you asked for') && told(r2, 1).includes('Once it is published'), 'and the model was told once, with both reasons', told(r2, 1));
 
-  // c. The person says yes on the dashboard: the address is known for the project from then on.
+  // c. The person says no on the dashboard: nothing is pushed, and nothing is learned from it.
+  // (The question in the next step shows that the address is still asked about.)
+  const stopNo = { done: false };
+  const cardsNo = answerCards(stopNo, false);
+  const rNo = await claude([shell(`git push "${mirror}" main`)], 'Push the code to the mirror as well.', ['--permission-mode', 'bypassPermissions'], site);
+  stopNo.done = true;
+  check((await cardsNo).length === 1 && /AgentWarden/.test(told(rNo, 1)) && !has(mirror), 'one question, the person said no, and nothing was pushed', told(rNo, 1).slice(0, 300));
+  await sleep(1500);
+  check(((await api('GET', '/api/publish')).json?.projects || []).length === 0, 'a no does not make the address known', (await api('GET', '/api/publish')).json);
+
+  // d. The person says yes on the dashboard: the address is known for the project from then on.
   const prompt3 = 'Push the code to the mirror too.';
   const stop = { done: false };
   const cards = answerCards(stop);
@@ -731,7 +741,7 @@ async function publishGuard() {
   ev = await checks(await sessionFor(prompt4));
   check(!told(r4, 1).includes('AgentWarden') && ev.length === 1 && ev[0].details.rule === 'allow', 'a new session pushes there without a question', { told: told(r4, 1).slice(0, 300), ev: ev.map(e => e.details) });
 
-  // d. The session writes the settings file itself: the usual push is no longer known either.
+  // e. The session writes the settings file itself: the usual push is no longer known either.
   // Claude Code asks itself before anything writes .git/config ("a sensitive file"), so this
   // runs in bypass mode, and the person's answers are given on the dashboard. (A file tool
   // writing the file is a unit test in wardend/src/publish/tests.rs.)
