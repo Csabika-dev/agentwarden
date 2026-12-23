@@ -13,6 +13,7 @@
 //! - `lockdown`: the emergency stop's file and what may still run while it is on
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
 //! - `netwatch`: reading network addresses however they are written, and which AI tool a connection belongs to
+//! - `known_sites`: the sites AgentWarden can recognise a connection by, for the Connections page only
 //! - `memory`: what security memory keeps about places where hidden instructions were found
 //! - `review`: the question to a local model about an action, and the check of its answer
 //! - `taskplan`: the permission plan of a task, made from the person's own request
@@ -54,6 +55,7 @@ pub mod hz_runlater;
 pub mod hz_publish;
 pub mod hz_auditcheck;
 pub mod inject;
+pub mod known_sites;
 pub mod lockdown;
 pub mod netwatch;
 pub mod packages;
