@@ -1,0 +1,92 @@
+# Changes
+
+What is new in each version, in plain words. The full list of commits is on
+[GitHub](https://github.com/Csabika-dev/agentwarden/commits/main).
+
+## 0.3.0 ({{DATE}})
+
+### Security fixes: please update
+
+- **A "No" to a push was saved like a "Yes".** When you refused a push to a new address, AgentWarden still remembered
+  the address, so the next push there went through without a question. Now a "No" remembers nothing. On the first start,
+  0.3.0 forgets the addresses that an older version saved, and says so under Settings, because it cannot tell which of
+  them you really allowed.
+- **`../..` passed as "inside the project" on the Casual level.** Deleting a folder two steps up, even your home folder,
+  was not asked about.
+- **Ways to read a key without a question**, for example through a variable in the same line, a list in braces, or a
+  search with several places. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
+  missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
+- **Words of the AI could count as your request.** Claude Code passes on two more things the way it passes on what you
+  type: its note that a background command has finished, with a name the AI chose, and prompts the AI scheduled for
+  itself. Both could widen what a task was allowed to do. Now only your own words can.
+- **A file you made yourself could be taken for the AI's.** You refuse a new file, then make one of that name yourself: a
+  later delete of it was not asked about, and it was not saved first. Now it is.
+- **The spending limit of a sandbox could be passed.** Text that called itself an image was hardly counted, so a program
+  in a sandbox could spend far more than its limit. Now only real pictures count as pictures.
+- **AgentWarden could be ended by a few unusual commands**, for example with `.Kill()` on its process. Now every way we
+  know is blocked, for the programs, the service and the entry that starts it.
+- **A command nested very deeply could end the program that answers.** The step was then not checked. Now such a command
+  is asked about.
+- **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
+  it is refused.
+
+### New
+
+- **Guard mode on Linux and macOS.** The same checks, questions, saved copies and Undo as on Windows. Tried on GitHub's
+  machines with the real Claude Code and a stand-in for its AI: Ubuntu, a Mac with an Intel chip and one with an Apple chip.
+- **Downloads for Linux and macOS**, for Intel, AMD, ARM and Apple chips. You need no Rust and no compiler:
+  [how to install](docs/INSTALL.md#linux-and-macos).
+- **Fake package names.** AgentWarden knows thousands of well-known packages from npm, PyPI and crates.io. Installing one
+  is quiet. A name that only looks like one (`reqeusts`) is always asked about, and the question says what it looks like.
+- **Site names on the Connections page:** on Windows a connection shows its site first (`github.com`), with the address
+  and the program beside it. AgentWarden asks Windows only about sites it already knows and never reads which ones you
+  visited.
+- **The local AI's second opinion asks whether you wanted this.** Before, it warned about nearly everything. Now a step
+  you asked for gets no warning ([measured](docs/features/second-opinion.md#measured)).
+- **Codex, GitHub Copilot CLI and Gemini CLI were tried with the real programs** (with a stand-in for their AI). What did
+  not work was fixed, and each has a list of what is left to do after "Protect".
+- **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. Type
+  what an AI tool might do and see the answer. Nothing is sent anywhere.
+- **The newest Claude models in sandboxes:** Claude Opus 5.6 is the new default. A model that is newer than AgentWarden
+  works too, and is counted at the highest known price until you update.
+- **AgentWarden starts with Windows** after the first install. You can turn that off in the menu of its icon.
+
+### Better
+
+- **The Protection page** says one thing at a time: a light, what waits for you, and your sessions with Undo.
+- **Questions** say who wants to do what, why it is asked, and what cannot be undone. They show the whole command. A
+  double click or a held Enter key can no longer answer a question you have not read.
+- **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
+  {{DAY_NEW}}. Version 0.2.1 asked about {{DAY_OLD}} of the same ones. One yes to a project's `.env` file counts for the session.
+- **The Casual level asks before a delete outside the project,** and before every delete that cannot be undone.
+- **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
+- **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
+  was up to four times too high), and a PDF as the provider counts it. A long conversation is no longer refused while its
+  budget still has room for the next answer.
+- **One key is one line in the record.** An AI program sends its whole conversation again with every request; a removed
+  key was recorded each time and lowered the sandbox's trust score each time.
+- **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
+  and what is left to do.
+- **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark.
+
+### Fixed
+
+- The incident report no longer lists a stopped theft under "What got through".
+- Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
+  a note was changed.
+- A newer Claude Code that sends feature names AgentWarden does not know keeps working in a sandbox; before, every request
+  was refused.
+- A damaged sandbox keeps its place in the menu and says what is wrong, instead of disappearing.
+- Copies for Undo are never thrown away while the session that made them is still running.
+- In a sandbox, harmless words such as `task-manager-with-a-long-name` are no longer taken for a key and cut out.
+- `wardend` refuses an option it does not know. Before, it ignored a mistyped `--port` and started on the usual port.
+
+## 0.2.1 (December 23, 2026)
+
+- **Undo changes** did not always appear on the Protection page after you allowed a delete. The copies were always made;
+  only the button was missing.
+
+## 0.2.0 (December 22, 2026)
+
+The first download for Windows: Guard mode, the Protection page, lockdown, the attack lab, sandboxes on three systems, and
+the setup with a tray icon.

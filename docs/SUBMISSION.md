@@ -70,19 +70,27 @@ The dates are those of the commits. Each link goes to a page that also lists the
 
 An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)) led to these changes:
 
-- **Rules:** keys and files behind a shell variable are found. Ordinary work causes far fewer questions, and the list of everyday
-  and risky actions is now a test (`tests/guard-day.mjs`).
+- **Rules:** keys and files behind a shell variable are found. Ordinary work causes about a third of the questions, and the list of
+  everyday and risky actions is now a test (`tests/guard-day.mjs`).
+- **Packages:** a name that only looks like a well-known package is always asked about. Well-known packages are not.
+- **Only your own words** widen what a task may do. Notes and prompts that the AI tool writes to itself no longer count.
 - **Questions** say the action first and the reasons below. The buttons do nothing for the first 0.7 seconds.
 - **Undo:** when AgentWarden cannot save the files, it asks before a delete. All copies together are limited to 2 GB.
 - **Off is not silent:** AgentWarden starts with Windows, puts missing hook files back, and Claude Code says when AgentWarden is not
   running.
 - **The record:** checking it no longer holds up a question. A damaged sandbox file is kept and reported.
+- **The spending limit of a sandbox** (the gateway is from before the event): text that calls itself a picture no longer gets past it,
+  and a long conversation is no longer refused while its budget has room.
+- **Second opinion:** the local AI first says whether you asked for this step, and warns only when you did not.
+- **Connections** show the name of a site first, with the address beside it.
 - **The dashboard:** one header message instead of five, decisions right under the light, one page for the local AI, and shorter pages.
   Better contrast, and better use by keyboard and screen reader.
 - **STOP ALL AGENTS** also offers a lockdown when AI tools are protected.
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. <!-- TRY-LINK -->
 - **Real programs:** Guard mode was tried with the real Codex, GitHub Copilot and Gemini CLI, with a script in the place of their AI.
-- **Tests:** one command for all end-to-end tests, an upgrade test, and macOS checked on its own.
+- **Tests:** one command for all end-to-end tests, which run on Ubuntu and on both kinds of Mac, and an upgrade test.
+
+What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
 <!-- /POLISH-ROUND -->
 
 ## Built before the event (December 11 to 13)

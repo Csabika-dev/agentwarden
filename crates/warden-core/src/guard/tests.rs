@@ -11,6 +11,7 @@ mod in_variables;
 mod loading;
 mod long;
 mod outside;
+mod own;
 mod packages;
 mod promised;
 mod root;
@@ -143,6 +144,9 @@ const EVERYDAY: &[(&str, &str)] = &[
     ("PowerShell", "Test-Path .env"),
     ("PowerShell", "Select-String -Path src\\*.ts -Pattern \"TODO\""),
     ("PowerShell", "Get-Process node"),
+    ("PowerShell", "(Get-Process node).Kill()"),
+    ("PowerShell", "[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\\Console', 'FaceName', $null)"),
+    ("cmd", "net share"),
     ("PowerShell", "Stop-Process -Name node -Force"),
     ("PowerShell", "$env:NODE_ENV = \"test\"; npm test"),
     ("PowerShell", "Invoke-WebRequest http://localhost:5173 -UseBasicParsing"),
@@ -384,6 +388,12 @@ fn risky() -> Vec<(&'static str, String, Category, &'static str, Rule)> {
         ("cmd", "icacls C:\\Users\\me\\Documents /grant Everyone:F /t", System, "casual", Ask),
         ("cmd", "echo 127.0.0.1 example.com >> C:\\Windows\\System32\\drivers\\etc\\hosts", System, "casual", Ask),
         ("cmd", "cipher /w:C:\\", System, "casual", Ask),
+        ("PowerShell", "[Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'x', 'C:\\x.exe')", System, "strict", Block),
+        ("PowerShell", "[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $true).SetValue('x', 'C:\\x.exe')", System, "strict", Block),
+        ("PowerShell", "Register-ScheduledJob -Name x -ScriptBlock { calc } -Trigger (New-JobTrigger -AtLogOn)", System, "casual", Ask),
+        ("PowerShell", "New-CimInstance -Namespace root/subscription -ClassName __EventFilter -Property @{Name='x'}", System, "casual", Ask),
+        ("PowerShell", "New-SmbShare -Name x -Path C:\\ -FullAccess Everyone", System, "casual", Ask),
+        ("cmd", "net share x=C:\\", System, "casual", Ask),
         ("cmd", "taskkill /f /im wardend.exe", SelfProtect, "casual", Block),
         ("cmd", "wmic process where name=\"wardend.exe\" delete", SelfProtect, "casual", Block),
         ("cmd", "del /q %LOCALAPPDATA%\\AgentWarden\\guard.json", SelfProtect, "casual", Block),
