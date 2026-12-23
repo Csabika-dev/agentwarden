@@ -19,6 +19,7 @@ fn stopping_or_removing_agentwarden_is_blocked_on_each_system() {
         ("Bash", "U=agentwarden; systemctl --user stop $U.service"),
         ("Bash", "launchctl bootout gui/501/dev.agentwarden.daemon"),
         ("Bash", "launchctl bootout gui/501 ~/Library/LaunchAgents/dev.agentwarden.daemon.plist"),
+        ("Bash", "launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.agentwarden.daemon.plist"),
         ("Bash", "launchctl remove dev.agentwarden.daemon"),
         ("Bash", "launchctl kickstart -k gui/501/dev.agentwarden.daemon"),
         ("Bash", "launchctl kickstart -kp gui/501/dev.agentwarden.daemon"),
