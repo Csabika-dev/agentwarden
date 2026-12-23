@@ -36,7 +36,6 @@ Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard
 | `setup-decoys` | It tests the setup for Windows |
 | `record-load` | It measures a release build, by hand |
 | `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
-| `guard-day` | Left out for now: it counts how often AgentWarden asks on an ordinary day, and its goal is not reached yet |
 
 **The downloads for Linux and macOS** are made by [packages.yml](../.github/workflows/packages.yml). Each one is installed on the machine that
 made it, with Rust out of reach: it updates an older version, runs an agent in a sandbox that cannot read the person's file, and is
