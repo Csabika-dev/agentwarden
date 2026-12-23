@@ -120,7 +120,7 @@ done: check the code before acting on one.
 - New event `guard.missed` (source daemon) with details `{count, off, no_answer, more_blocked}`.
 - `guard.config` can now come from source `daemon` with `details.problem` = `settings` | `hook_file` | `sessions`, result `error`.
 - `guard.backup` can have `skipped: "room"` with `{session, files}` and no path.
-- `GET /api/guard/state`: the light can be yellow with new reasons (unreadable settings, hook file, unchecked actions, unreadable sessions). 'Seen' clears them, except the hook-file problem.
+- `GET /api/guard/state`: the light can be yellow with new reasons (unreadable settings, hook file, unchecked actions, unreadable sessions). 'Seen' clears the one the light shows, except the hook-file problem.
 - `GET /api/guard/sessions/{key}/changes` can contain a folder entry with `can_restore: false` and `why_not: "only the first 300 files in it were copied"`.
 - `<data>/guard/offline.jsonl` has a new line shape `{ts, tool_id, unchecked: "off" | "no_answer"}`. The daemon takes the file in at start and on every 2-second tick, through `offline.taken.jsonl`.
 - Hook program: a hold whose answer never comes is refused (Claude Code: deny; other tools: exit 2 with stderr). Before, the action was allowed.
@@ -151,7 +151,7 @@ done: check the code before acting on one.
 - Casual still allows deletes below 'dangerous', including unknown recursive targets and `git reset --hard`, as the brief's casual profile says.
 - With the default `when_off: allow`, an action goes ahead unchecked when the daemon is off or silent for 5 seconds. It is now counted and shown, not prevented.
 - If `guard.json` cannot be read while the daemon is off, the hook program allows.
-- Copies: 300 files per deleted folder; 20 sessions with copies and 200 sessions in all; no free-space check; rebuildable folders inside the project are not copied; a copy slower than the tool's hook limit (20 s for Claude Code) ends in a refusal (`decided_by: "copy_slow"`). Wiring pass: files on a network drive or share are not copied.
+- Copies: 300 files per deleted folder; 20 sessions with copies, 2 GB of copies and 200 sessions in all; no free-space check; rebuildable folders inside the project are not copied; a copy slower than the tool's hook limit (20 s for Claude Code) ends in a refusal (`decided_by: "copy_slow"`). Wiring pass: files on a network drive or share are not copied.
 - Secrets in records are hidden by pattern; an unusual form stays as typed in the local audit log and session file.
 - The unit tests leave `wardend-g-*` folders in %TEMP% (249 at the end) because the shared test utility never removes them. I did not delete them: I cannot tell mine from other engineers' running tests.
 - The e2e daemon writes `warden-guard.json` into the shared target folder's `debug` directory, as before; it now names a stopped daemon until the next start rewrites it.
@@ -256,7 +256,7 @@ done: check the code before acting on one.
 - Hook program (part G / tool integrations): when the daemon cannot be reached, call `warden_core::lockdown::is_on(data_folder)` and, if on, `warden_core::lockdown::allows(&kind, fixed_rule)`; refuse with FOR_MODEL/FOR_USER otherwise.
 - Part G: map a tool's web search to `ActionKind::Web`, not `Search`. `allows()` lets `Search` through because the brief names it read-only, meaning a search in local files.
 - Part G: `GET /api/guard/state` must return `protected` as an array of the protected tools; ui-lockdown.js counts it to choose its wording. Optionally add a `lockdown` field there from `crate::lockdown::is_on(app)`.
-- Tray (its own part): two menu entries. Show "Lockdown: stop everything" when `GET /api/lockdown` says `on: false` and "End lockdown" when true; call `POST /api/lockdown/start` or `/api/lockdown/end` with the person's token, the header `X-Warden: 1` and the body `{"by":"tray"}`.
+- Tray (its own part): two menu entries. Show "Lockdown: stop new actions" when `GET /api/lockdown` says `on: false` and "End lockdown" when true; call `POST /api/lockdown/start` or `/api/lockdown/end` with the person's token, the header `X-Warden: 1` and the body `{"by":"tray"}`.
 - Protection page (part U): place `window.AW.lockdown.control()` on the page. `window.AW.lockdown.banner()` may be placed too; it is null while the script shows the notice itself.
 - Integrator: decide whether the header's STOP ALL AGENTS button should also offer lockdown; nothing was changed there.
 - Update part: its idle check should treat `crate::lockdown::is_on(app)` as "not idle", so no update restarts the daemon during a lockdown.

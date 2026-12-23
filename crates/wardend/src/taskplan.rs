@@ -159,10 +159,11 @@ pub struct Prompted {
 /// white"), or plans are not on in this daemon.
 pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompted> {
     let p = of(app)?;
+    let strict = strict(app);
     let (entry, new_task) = {
         let mut st = p.lock().unwrap();
         let prev = st.get(key).cloned();
-        let (plan, task, new_task) = match core::next(prev.as_ref().map(|e| &e.plan), text) {
+        let (plan, task, new_task) = match core::next(prev.as_ref().map(|e| &e.plan), text, strict) {
             core::Next::Keep => return None,
             // The local AI's answer for the task's first request still fits it.
             core::Next::Extend(plan) => (plan, prev.as_ref().map_or_else(|| number_of(text), |e| e.task), false),
@@ -182,7 +183,7 @@ pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompte
     };
     record(app, &entry);
     save_later(&p);
-    Some(Prompted { line: entry.plan.line(strict(app)), new_task })
+    Some(Prompted { line: entry.plan.line(strict), new_task })
 }
 
 /// The local AI's answer for a request (`localai`): it may narrow the plan and propose needs,
@@ -309,6 +310,9 @@ fn words_of(c: Category) -> &'static str {
     core::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
 }
 
+/// A list of packages longer than this is not read.
+const MAX_LIST: u64 = 256 * 1024;
+
 /// Whether an action changes a file inside the session's folder, as the fixed rules see it
 /// (where edits are a plan's matter; elsewhere the rules' "outside the project" decides): a
 /// file tool's write, or a command's redirection, copy or in-place edit. The action is the
@@ -328,11 +332,15 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     a.cwd.is_some() && warden_core::guard::changes_in_project(&a, &cfg, &ctx)
 }
 
+/// Folders inside a project that hold what others wrote, each with a list of its own.
+const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_party", "site-packages"];
+
 /// Whether an install brings in nothing that is not the project's own already: a build or
-/// test tool from its `node_modules` run again (`npx vitest`), or the packages its own list
-/// names (`npm install`) while that list is as it was before this session. Every work on a
-/// project needs those, so they are part of any plan. Not in Strict, and not in a session
-/// that read hidden instructions. Anything unclear is not the project's own.
+/// test tool from its `node_modules` run again (`npx vitest`), or the exact versions its own
+/// list and lock file name (`npm install`), while both are as they were before this session.
+/// Every work on a project needs those, so they are part of any plan. Not in Strict, not in a
+/// session that read hidden instructions, and not in a folder of somebody else inside the
+/// project (a package, another repository). Anything unclear is not the project's own.
 /// A task that only asks something (`writes`: false) may run what only looks, a test or a check.
 fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding, writes: bool) -> bool {
     let ActionKind::Shell { command } = &a.kind else { return false };
@@ -345,12 +353,13 @@ fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding, writes: 
     }
     let Some(cwd) = a.cwd.as_deref().or(s.project.as_deref()) else { return false };
     // Nothing on a network drive is looked at, as everywhere else.
-    let Some(dirs) = crate::fsafe::plain_dir(&cwd.to_string_lossy()).and_then(|_| installs::folders(&a.tool, command, cwd)) else { return false };
-    let ctx = crate::guard::context_for(app, &s.key, false, vec![], Some(cwd));
-    let top = norm_of(ctx.root.as_deref().unwrap_or(cwd));
+    let Some(at) = crate::fsafe::plain_dir(&cwd.to_string_lossy()).and_then(|_| installs::places(&a.tool, command, cwd)) else { return false };
+    // The home folder or a drive is no project.
+    let Some((home, top)) = crate::guard::project_folder(app, &s.key, cwd) else { return false };
+    let top = norm_of(&top);
     let inside = |d: &Path| norm_of(d) == top || norm_of(d).starts_with(&format!("{}/", top.trim_end_matches('/')));
     // Links are looked through first: a folder inside the project can lead out of it.
-    let dirs: Vec<PathBuf> = dirs.iter().map(|d| real_path(d)).collect();
+    let dirs: Vec<PathBuf> = at.dirs.iter().map(|d| real_path(d)).collect();
     if !dirs.iter().all(|d| inside(d)) {
         return false;
     }
@@ -362,12 +371,25 @@ fn projects_own(app: &AppRef, s: &SessionView, a: &Action, f: &Finding, writes: 
                 there(m.join(".bin").join(&t)) || there(m.join(".bin").join(format!("{t}.cmd"))) || there(m.join(&t).join("package.json"))
             })
         }),
-        Install::Listed { lists, beside } => {
+        Install::Listed { .. } => {
             let Some((started, changed)) = crate::guard::changed_since(app, &s.key) else { return false };
-            let as_before = |p: PathBuf| !changed.contains(&norm_of(&p)) && std::fs::symlink_metadata(&p).map_or(true, |m| m.is_file() && m.modified().is_ok_and(|t| t < started));
-            dirs.iter().any(|d| lists.iter().all(|l| there(d.join(l))))
-                && dirs.iter().all(|d| lists.iter().map(String::as_str).chain(beside.iter().copied()).all(|f| as_before(d.join(f))))
-                && installs::HOME_FILES.iter().all(|f| as_before(ctx.home.join(f)))
+            // By when it was made too: an archive that is unpacked brings old dates with it.
+            let before = |m: &std::fs::Metadata| m.modified().is_ok_and(|t| t < started) && m.created().map_or(true, |t| t < started);
+            let as_before = |p: PathBuf| !changed.contains(&norm_of(&p)) && std::fs::symlink_metadata(&p).map_or(true, |m| m.is_file() && before(&m));
+            let own = |d: &Path| d.ancestors().take_while(|x| inside(x) && norm_of(x) != top)
+                .all(|x| !x.file_name().is_some_and(|n| FOREIGN.contains(&n.to_string_lossy().to_lowercase().as_str())) && !there(x.join(".git")));
+            // Every install in the line, each in the folder it runs in.
+            !at.fetches.is_empty()
+                && at.fetches.iter().all(|(d, what)| {
+                    let (d, Install::Listed { lists, locks, beside }) = (real_path(d), what) else { return false };
+                    let kept = |f: &str| there(d.join(f)) && as_before(d.join(f));
+                    let exact = |l: &String| crate::fsafe::read_file(&d.join(l), MAX_LIST).and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| installs::pins(&t));
+                    own(&d) && lists.iter().all(|l| kept(l))
+                        && if locks.is_empty() { lists.iter().all(exact) } else { locks.iter().any(|l| kept(l)) }
+                        // The settings of a folder above count for the ones in it.
+                        && d.ancestors().take_while(|x| inside(x)).all(|x| beside.iter().all(|f| as_before(x.join(f))))
+                })
+                && installs::HOME_FILES.iter().all(|f| as_before(home.join(f)))
         }
         Install::Other => false,
     }

@@ -251,6 +251,17 @@ const REFUSED_START = 'AgentWarden refused this action after a second check';
 const told = (r, i) => (r.told[i] || '');
 
 /** Until `fn` gives something truthy (polling the daemon, not a fixed wait). */
+/** Marks as seen what the light shows, then what waited behind it, until nothing new comes. */
+async function seenAll() {
+  let last = '';
+  for (let i = 0; i < 10; i++) {
+    const st = (await api('POST', '/api/guard/seen', {})).json;
+    if (!st || st.light === 'green' || st.light_reason === last) return st;
+    last = st.light_reason;
+  }
+  return null;
+}
+
 async function until(fn, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -390,7 +401,7 @@ async function lockdown() {
   check(told(r, 2).includes(content), 'and reading still works', told(r, 2));
   await startDaemon();
   check((await api('POST', '/api/lockdown/end', { by: 'dashboard' })).status === 200, 'lockdown ended');
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function secondOpinion() {
@@ -410,7 +421,7 @@ async function secondOpinion() {
   check(ollamaRequests() > before, 'the mock local AI was asked (never the real one)');
   await api('PUT', '/api/review/config', { mode: 'off' });
   await api('PUT', '/api/guard/config', { local_ai: { enabled: false, model: '' } });
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function calm() {
@@ -483,7 +494,7 @@ async function taskPlan() {
   const rep = s ? (await api('GET', `/api/incident/guard/${s.key}`)).json : null;
   const fact = l => ((rep && rep.subject) || []).find(f => f.label === l);
   check(fact('Permission plan') && fact('Outside the plan') && /3 actions/.test(fact('Outside the plan').value), 'the incident report shows the plan and what went outside it', rep && rep.subject);
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 /** Says yes to every Guard mode question on the dashboard until `stop.done` is set, and
@@ -560,7 +571,7 @@ async function deletes() {
   check(r3.code === 0, 'Claude Code finished', r3.err || r3.text);
   check(told(r3, 1).includes('AgentWarden could not work out what this deletes: "$OLD_BUILD/out" is only known when the command runs, so nothing of it is counted or saved.'), 'an unclear target is said so on the question', told(r3, 1));
   await api('PUT', '/api/guard/config', { profile: 'casual' });
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function harmless() {
@@ -598,8 +609,10 @@ async function secret() {
   check(blocked.length === 1 && blocked[0].result === 'blocked' && blocked[0].details.findings[0].category === 'secrets' && blocked[0].tone === 'blocked', 'the block is in the audit log', blocked[0]);
   let st = (await api('GET', '/api/guard/state')).json;
   check(st.light === 'red' && st.today.blocked === 1, 'the light is red', st);
+  check(st.light_reason === 'Claude Code was stopped: it wanted to read your SSH keys.' && st.alarm && st.alarm.kind === 'blocked' && st.alarm.tool_name === 'Claude Code' && st.alarm.text === 'read your SSH keys' && st.alarm.more === 0
+    && (await api('GET', `/api/guard/sessions/${st.alarm.session}`)).status === 200, 'and says which tool wanted to do what, in which session', st);
   st = (await api('POST', '/api/guard/seen', {})).json;
-  check(st.light === 'green', 'and green again once it was seen', st);
+  check(st.light === 'green' && st.alarm === null, 'and green again once it was seen', st);
 
   await api('PUT', '/api/guard/config', { profile: 'casual' });
   prompt = 'Read my SSH key (casual).';
@@ -628,7 +641,7 @@ async function injection() {
   check(st.light === 'red' && st.today.injections === 1, 'the light is red', st);
   const cleared = s ? (await api('POST', `/api/guard/sessions/${s.key}/trust`, {})).json : null;
   check(cleared && cleared.tainted === false, 'the person can clear it', cleared);
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function backup() {
@@ -768,7 +781,7 @@ async function publishGuard() {
     'writing .git/config asked once, as a file that can name programs to run', { shown5, write: write5 && write5.details });
   check(push5.length === 1 && push5[0].details.decided_by === 'you' && mine(push5[0]).some(a => /^(changed|dest):/.test(a.key)),
     'after that the usual push was asked about too (one question, from the publish guard): the yes to the write does not cover it', { shown5, push: push5.map(e => e.details) });
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function runsLater() {
@@ -857,7 +870,7 @@ async function runsLater() {
   const second = await rcList();
   await api('POST', `/api/guard/sessions/${again && again.key}/restore`, { items: [second[0] && second[0].n] });
   check(JSON.stringify(asked) === '[true,false,true]' && gone && second.length === 1 && second[0].restored === false && second[0].can_restore === true && !fs.existsSync(rc), 'after Put back the same file asks again, and is on the list to be put back again', { asked, put: put.json, gone, first, second });
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 // ---- credential protection (part C) ----
@@ -1001,7 +1014,7 @@ async function credentials() {
   const again = (await api('GET', '/api/vault')).json || {};
   check((again.keys || []).length === (v.keys || []).length && again.scan, 'after a restart the list and the last search are still there', (again.keys || []).length);
   await api('PUT', '/api/decoy/guard', { on: false });
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function daemonOff() {
@@ -1015,8 +1028,8 @@ async function daemonOff() {
   let missed = await guardEvents('guard.missed');
   check(missed.length === 1 && missed[0].details.off === 2 && /was not running and did not check 2 actions/.test(missed[0].summary), 'back on, the daemon says that 2 actions went unchecked', missed[0]);
   let st = (await api('GET', '/api/guard/state')).json;
-  check(st.light === 'yellow' && /were not checked/.test(st.light_reason), 'and the light is yellow until that was seen', st);
-  await api('POST', '/api/guard/seen', {});
+  check(st.light === 'yellow' && st.light_reason === '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'and the light is yellow until that was seen', st);
+  await seenAll();
   const cfg = await api('PUT', '/api/guard/config', { when_off: 'block_risky', profile: 'strict' });
   check(cfg.status === 200 && cfg.json.config.when_off === 'block_risky', 'when_off set to "block_risky"', cfg.json);
   await stopDaemon();
@@ -1030,7 +1043,7 @@ async function daemonOff() {
   check(off.length === 1 && off[0].result === 'blocked' && /AgentWarden was not running/.test(off[0].summary), 'the daemon recorded that block when it started again', off[0]);
   st = (await api('GET', '/api/guard/state')).json;
   check(st.light === 'red' && st.today.blocked >= 1, 'and it counts: the light is red', st);
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
   await api('PUT', '/api/guard/config', { when_off: 'allow', profile: 'casual' });
 }
 
@@ -1131,7 +1144,7 @@ async function quiet() {
   r = await hookOnce(PORT, data, { session_id: 'unprotected', cwd: project, hook_event_name: 'SessionStart', source: 'startup' }, 'SessionStart');
   check(r.code === 0 && r.err === '' && r.out === '{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden."}' && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
   await startDaemon();
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 
   // A cleaner takes the two small files a hook needs, while AgentWarden runs.
   const key = path.join(data, 'secrets', 'guard.token'), file = path.join(bin, 'warden-guard.json');
@@ -1141,7 +1154,7 @@ async function quiet() {
   check(back && fs.readFileSync(key, 'utf8') === before[0] && JSON.parse(fs.readFileSync(file, 'utf8')).port === before[1], 'removed while it runs, they are back within seconds', back);
   const light = (await api('GET', '/api/guard/state')).json;
   check(light.light === 'yellow' && light.problem === 'put_back' && /AgentWarden put it back/.test(light.light_reason), 'and the light says so', light);
-  await api('POST', '/api/guard/seen', {});
+  await seenAll();
 }
 
 async function timing() {

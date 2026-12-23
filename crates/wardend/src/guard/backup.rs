@@ -9,7 +9,8 @@
 //! to them), files over 20 MB, anything once a session's copies reach 500 MB, and folders
 //! a command rebuilds (`node_modules`, build output). Of a deleted folder the first 300
 //! files are copied, the nearest first; the list of changes then names the folder as
-//! not fully copied. Copies are kept for the 20 newest sessions.
+//! not fully copied. Copies are kept for the 20 newest sessions, and take at most 2 GB
+//! together: the oldest session's go first, never those of the session that is changing files.
 //!
 //! Putting a file back first keeps the present version (`<n>.now.bin`), so it can be
 //! undone, and refuses when the file changed again after the tool's own change unless
@@ -35,6 +36,8 @@ fn is_link(md: &std::fs::Metadata) -> bool {
 pub const MAX_FILE: u64 = 20 * 1024 * 1024;
 pub const MAX_SESSION: u64 = 500 * 1024 * 1024;
 pub const MAX_SESSIONS_WITH_COPIES: usize = 20;
+/// What the copies of all sessions may take together.
+const MAX_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
 /// Files copied from one folder that is about to be deleted.
 const MAX_FOLDER_FILES: usize = 300;
 /// Files looked at for one action.
@@ -69,6 +72,33 @@ pub struct FileRec {
     pub restored: Option<String>,
     /// When put back: whether a file was there (its content is kept for undoing).
     pub kept_present: Option<bool>,
+    /// The size of that kept version.
+    pub kept_size: u64,
+}
+
+impl FileRec {
+    /// Whether AgentWarden holds a version of the file.
+    pub fn on_disk(&self) -> bool {
+        self.copy || self.kept_present == Some(true)
+    }
+
+    /// What its versions take on the disk.
+    pub fn kept_bytes(&self) -> u64 {
+        (if self.copy { self.size } else { 0 }) + (if self.kept_present == Some(true) { self.kept_size } else { 0 })
+    }
+}
+
+/// A smaller total for the test daemon with this data folder.
+#[cfg(test)]
+pub static TEST_TOTAL: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// What the copies of all sessions of one daemon may take together.
+pub fn max_total(_data: &Path) -> u64 {
+    #[cfg(test)]
+    if let Some((_, n)) = TEST_TOTAL.lock().unwrap().iter().rev().find(|(d, _)| d == _data) {
+        return *n;
+    }
+    MAX_TOTAL
 }
 
 /// What is at a path right now.
@@ -346,23 +376,38 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
                 .details(json!({ "session": key, "tool_id": action.app, "path": rec.path, "skipped": "too_many" })));
         }
     }
-    // Copies are kept for the newest sessions only.
+    make_room(app, g, key);
+    // The record of a copy is all that leads back to it: saved now, not a moment later.
+    g.flush();
+    unsaved
+}
+
+/// Copies are kept for the newest sessions only, and up to a total: the oldest session's go
+/// first. Never those of `key`, the session that is changing files or being put back.
+fn make_room(app: &AppRef, g: &Guard, key: &str) {
     let with_copies = g.sessions_with_copies();
-    for old in with_copies.iter().take(with_copies.len().saturating_sub(MAX_SESSIONS_WITH_COPIES)) {
+    let too_many = with_copies.len().saturating_sub(MAX_SESSIONS_WITH_COPIES);
+    let limit = max_total(app.data.as_path());
+    for (i, old) in with_copies.iter().enumerate().filter(|(_, old)| *old != key) {
+        if i >= too_many && g.copied() <= limit {
+            break;
+        }
         let _ = std::fs::remove_dir_all(g.session_dir(old).join("backup"));
         let removed = g.session(old, |s| {
-            let copies = s.files.iter_mut().filter(|f| f.copy);
+            let copies = s.files.iter_mut().filter(|f| f.on_disk());
             copies.map(|f| {
-                f.copy = false;
-                f.why_not = Some("its copy was removed to make room for newer sessions".into());
+                // The version from before an Undo went with it.
+                if f.kept_present == Some(true) {
+                    (f.kept_present, f.kept_size) = (None, 0);
+                }
+                if std::mem::take(&mut f.copy) {
+                    f.why_not = Some("its copy was removed to make room for newer sessions".into());
+                }
             })
             .count()
         });
         record_removed(app, old, removed.unwrap_or(0));
     }
-    // The record of a copy is all that leads back to it: saved now, not a moment later.
-    g.flush();
-    unsaved
 }
 
 /// Puts a file on the session's list of changes, unless it is there. Answers its number.
@@ -546,7 +591,7 @@ fn runs_later_name(p: &Path) -> Option<later::Hit> {
 /// since, in a way AgentWarden did not see. A later change it did see has its own line.
 fn undone<'a>(f: &'a FileRec, all: &[FileRec]) -> Option<&'a str> {
     let was = f.restored.as_deref()?;
-    let again = !all.iter().any(|x| x.n > f.n && x.norm == f.norm) && f.after.is_some_and(|a| a != now_at(&f.path)) && op(f).is_some();
+    let again = f.after.is_some_and(|a| a != now_at(&f.path)) && op(f).is_some() && !all.iter().any(|x| x.n > f.n && x.norm == f.norm);
     (!again).then_some(was)
 }
 
@@ -554,9 +599,23 @@ fn shown<'a>(f: &'a FileRec, all: &[FileRec]) -> Option<&'a str> {
     undone(f, all).or_else(|| op(f))
 }
 
-/// How many changes a session has to show.
-pub fn count(s: &Session) -> usize {
-    s.files.iter().filter(|f| shown(f, &s.files).is_some()).count()
+/// Why a change that was not put back yet cannot be.
+fn no_copy(f: &FileRec) -> Option<String> {
+    (f.existed && !f.copy).then(|| f.why_not.clone().unwrap_or_else(|| "no copy was kept".into()))
+}
+
+/// How many changes a session has to show, and how many of them Undo can still put back: as
+/// [`changes`] lists them.
+pub fn count(files: &[FileRec]) -> (usize, usize) {
+    let (mut all, mut left) = (0, 0);
+    for f in files {
+        let back = undone(f, files).is_some();
+        if back || op(f).is_some() {
+            all += 1;
+            left += usize::from(!back && no_copy(f).is_none());
+        }
+    }
+    (all, left)
 }
 
 /// `GET /api/guard/sessions/{key}/changes`.
@@ -570,13 +629,7 @@ pub fn changes(g: &Guard, key: &str) -> Option<Vec<Value>> {
                 Now::File { size, .. } => size,
                 _ => f.size,
             };
-            let why_not = if back {
-                f.kept_present.is_none().then(|| "the version from before it was put back was not kept".to_string())
-            } else if f.existed && !f.copy {
-                Some(f.why_not.clone().unwrap_or_else(|| "no copy was kept".into()))
-            } else {
-                None
-            };
+            let why_not = if back { f.kept_present.is_none().then(|| "the version from before it was put back was not kept".to_string()) } else { no_copy(f) };
             Some(json!({ "n": f.n, "ts": f.ts, "path": f.path, "op": op, "size": size, "can_restore": why_not.is_none(), "why_not": why_not, "restored": back }))
         })
         .collect(),
@@ -734,7 +787,10 @@ fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
         return Err("it was changed again after it was put back; undoing would lose that change".into());
     }
     if kept {
-        replace(&dir.join(format!("{}.now.bin", f.n)), &f.path)
+        let version = dir.join(format!("{}.now.bin", f.n));
+        replace(&version, &f.path)?;
+        let _ = std::fs::remove_file(&version); // it is the file again
+        Ok(())
     } else if now == Now::Missing {
         Ok(())
     } else {
@@ -775,10 +831,11 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
         };
         match result {
             Ok((restored, kept)) => {
+                let kept_size = if kept == Some(true) { std::fs::metadata(dir.join(format!("{n}.now.bin"))).map_or(0, |m| m.len()) } else { 0 };
                 g.session(key, |s| {
                     if let Some(rec) = s.files.iter_mut().find(|r| r.n == n) {
                         rec.restored = restored;
-                        rec.kept_present = kept;
+                        (rec.kept_present, rec.kept_size) = (kept, kept_size);
                         rec.after = Some(now_at(&rec.path));
                     }
                     // Taken back by the person: whoever writes such a file again is asked again.
@@ -792,6 +849,7 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
             Err(why) => skipped.push(json!({ "n": n, "why": why })),
         }
     }
+    make_room(app, g, key);
     g.flush();
     app.record(Draft::new("guard", "guard.restore", "user").details(json!({
         "session": key, "tool_id": tool, "restored": done.len(), "skipped": skipped.len(), "paths": done.iter().take(20).collect::<Vec<_>>(), "force": force,
