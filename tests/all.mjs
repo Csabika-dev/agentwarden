@@ -31,7 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { win, exe, SYSTEM } from './system.mjs';
+import { win, mac, exe, SYSTEM } from './system.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -146,6 +146,7 @@ class Test {
     this.groups = [];
     this.log = fs.openSync(path.join(out, `${test.name}.log`), 'w');
     for (const d of [this.project, path.join(this.dir, 'claude')]) fs.mkdirSync(d, { recursive: true });
+    if (mac) this.keychain();
   }
   // The programs, copied when a test first needs them (tests of a single file never do). Only the
   // programs and what an installation has beside them: cargo's own folder holds gigabytes more.
@@ -226,6 +227,17 @@ class Test {
     const runs = spawnSync(node, ['-v']).status === 0;
     fs.writeSync(this.log, `[all.mjs] Node.js ${runs ? `of the service: ${node}` : 'cannot run from the home folder; the usual one is used'}\n`);
     return runs ? { PATH: `${bin}${path.delimiter}${process.env.PATH}` } : {};
+  }
+  // macOS: AgentWarden keeps the AI key in the login Keychain, which belongs to the home folder. The
+  // test's own gets one too. (Without one macOS asks in a window, and the service waits for the answer.)
+  keychain() {
+    const file = path.join(this.home, 'Library', 'Keychains', 'login.keychain-db');
+    for (const d of ['Keychains', 'Preferences']) fs.mkdirSync(path.join(this.home, 'Library', d), { recursive: true });
+    for (const a of [['create-keychain', '-p', 'test', file], ['set-keychain-settings', file], ['unlock-keychain', '-p', 'test', file],
+      ['list-keychains', '-d', 'user', '-s', file], ['default-keychain', '-d', 'user', '-s', file]]) {
+      const r = spawnSync('/usr/bin/security', a, { env: this.env(this.own), encoding: 'utf8', timeout: 20000 });
+      if (r.status !== 0) fs.writeSync(this.log, `[all.mjs] security ${a[0]}: ${r.stderr || r.error || r.signal}\n`);
+    }
   }
   // Linux and macOS: the test's own home folder is the home folder of everything it starts.
   get own() { return win ? {} : { HOME: this.home }; }
