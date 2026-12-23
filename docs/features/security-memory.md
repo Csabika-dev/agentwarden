@@ -175,7 +175,7 @@ tests:
   fields ("this one blocks", "this one never ends", "this is a false alarm")
   are ignored.
 - **Only you can change memory.** Marking a false alarm, forgetting, importing
-  and exporting need the dashboard's sign-in. The security analyst's access can
+  and exporting need the dashboard's sign-in. The alert watcher's access can
   read the list and nothing else; the hook program's access is refused.
 - **A sandbox never learns what is in the store.** There is no request a
   sandboxed agent can make to read or change it, the file lives in

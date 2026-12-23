@@ -205,7 +205,7 @@ words, never a path, a command or a file name.
 | `DELETE /api/anomaly/profiles/{id}/normal/{key}` | asks about it again; answers like GET |
 | `POST /api/anomaly/profiles/{id}/reset` | forgets the project; answers like GET |
 
-The security analyst's token and the hook program's token are refused on the three routes that
+The alert watcher's token and the hook program's token are refused on the three routes that
 change something (tested).
 
 ## When something is wrong
@@ -273,7 +273,7 @@ change something (tested).
   key. Where a tool asks you itself and AgentWarden never learns the answer, that session teaches
   nothing and the answer does not count.
 - **Not built in this round:** the alert for sandboxed agents (inside a sandbox the wall settles
-  which folders can be reached; the security analyst's rules stay the only source of sandbox
+  which folders can be reached; the alert watcher's rules stay the only source of sandbox
   alerts), rules about bursts of new programs, learning per website, a list of recent unusual
   actions on the card, an on/off switch.
 - Guard core now calls the adviser and writes the records the learner reads (a yes carries
