@@ -52,7 +52,7 @@
       projField,
       h('div', { class: 'field' }, h('div', { id: 'aw-preset-label', class: 'label', style: 'font-weight:600;margin-bottom:4px' }, 'When to ask you'), presetBox));
 
-    const cliInp = h('input', { class: 'input mono', id: 'aw-cli', spellcheck: 'false', value: '', oninput: ev => { d.aw_cli = ev.target.value; } });
+    const cliInp = h('input', { class: 'input mono', id: 'aw-cli', spellcheck: 'false', value: d.aw_cli || '', oninput: ev => { d.aw_cli = ev.target.value; } });
     const cliProj = h('input', { class: 'input mono', id: 'aw-cli-project', spellcheck: 'false', value: '', placeholder: `Optional: ${AW.pathExample()}`,
       oninput: ev => { d.aw_project = ev.target.value; } });
     const cliBox = h('fieldset', { 'data-aw': 'cli' }, h('legend', {}, 'Command-line agent'),
