@@ -204,6 +204,8 @@ pub struct Missed {
     pub no_answer: u64,
     /// What came back was too large to look at for hidden instructions.
     pub too_big: u64,
+    /// What came back was not looked at: no answer in time, or a message nobody can read.
+    pub unseen: u64,
     /// The ids of the tools, each once.
     pub tools: Vec<String>,
 }
@@ -213,13 +215,14 @@ const MAX_TOOLS: usize = 20;
 
 impl Missed {
     pub fn is_empty(&self) -> bool {
-        self.off + self.no_answer + self.too_big == 0
+        self.off + self.no_answer + self.too_big + self.unseen == 0
     }
 
     pub fn add(&mut self, other: Missed) {
         self.off += other.off;
         self.no_answer += other.no_answer;
         self.too_big += other.too_big;
+        self.unseen += other.unseen;
         for t in other.tools {
             if !self.tools.contains(&t) && self.tools.len() < MAX_TOOLS {
                 self.tools.push(t);
@@ -246,6 +249,9 @@ impl Missed {
         }
         if self.too_big > 0 {
             out.push(format!("What {whose} got back from {} was too large to check for hidden instructions.", plural(self.too_big, "action")));
+        }
+        if self.unseen > 0 {
+            out.push(format!("What {whose} got back from {} was not checked for hidden instructions.", plural(self.unseen, "action")));
         }
         out.join(" ")
     }
@@ -352,14 +358,20 @@ mod tests {
 
     #[test]
     fn what_was_not_checked_is_counted_and_says_why() {
-        let missed = |off, no_answer, too_big, tools: &[&str]| Missed { off, no_answer, too_big, tools: tools.iter().map(|t| t.to_string()).collect() };
+        let missed = |off, no_answer, too_big, tools: &[&str]| Missed { off, no_answer, too_big, unseen: 0, tools: tools.iter().map(|t| t.to_string()).collect() };
         assert_eq!(missed(1, 0, 0, &["claude-code"]).sentence(), "1 action of Claude Code was not checked: AgentWarden was not running. It cannot be undone here. Look in Claude Code at what it did.");
         assert_eq!(missed(0, 2, 0, &["claude-code", "codex"]).sentence(), "2 actions of your AI tools were not checked: AgentWarden did not answer in time. They cannot be undone here. Look in your AI tools at what they did.");
         assert!(missed(2, 1, 0, &["codex"]).sentence().starts_with("3 actions of Codex were not checked: AgentWarden was not running, or did not answer in time."));
         assert_eq!(missed(0, 0, 2, &["codex"]).sentence(), "What Codex got back from 2 actions was too large to check for hidden instructions.");
         assert!(missed(1, 0, 1, &["codex"]).sentence().ends_with("at what it did. What Codex got back from 1 action was too large to check for hidden instructions."));
+        let unseen = Missed { unseen: 1, ..missed(0, 0, 0, &["codex"]) };
+        assert_eq!(unseen.sentence(), "What Codex got back from 1 action was not checked for hidden instructions.");
+        assert!(!unseen.is_empty());
         let mut m = Missed::default();
         assert!(m.is_empty());
+        m.add(unseen.clone());
+        assert_eq!(m, unseen);
+        m = serde_json::from_value(json!({ "off": 0, "tools": [] })).unwrap(); // as an older version saved it
         m.add(missed(1, 0, 0, &["codex"]));
         m.add(missed(1, 2, 0, &["codex", "cursor"]));
         assert_eq!(m, missed(2, 2, 0, &["codex", "cursor"]));

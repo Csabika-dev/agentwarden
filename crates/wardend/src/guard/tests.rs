@@ -19,6 +19,7 @@ use crate::testdir::{link_folder, remove_link};
 mod disk;
 
 mod installs;
+mod unread;
 
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
@@ -1120,6 +1121,10 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let again = Guard::load(&app.data).state(&app);
     assert_eq!((again["light"].as_str(), again["problem"].as_str()), (Some("yellow"), Some("missed")));
     assert_eq!(again["light_reason"], format!("{why} What Claude Code got back from 1 action was too large to check for hidden instructions."));
+    std::fs::write(&offline, format!("{}\n", unchecked("result"))).unwrap();
+    super::hook::take_in_offline_log(&app);
+    assert_eq!(events(&app, "guard.missed").pop().map(|e| (e.details["count"].clone(), e.details["unseen"].clone())), Some((json!(0), json!(1))));
+    assert!(of(&app).state(&app)["light_reason"].as_str().unwrap().ends_with(" What Claude Code got back from 1 action was not checked for hidden instructions."));
     let (_, state) = call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     assert_eq!((state["light"].as_str(), state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("green"), None, Some(false)));
     assert_eq!(Guard::load(&app.data).state(&app)["light"], "green", "seen is seen, after a restart too");
@@ -2038,6 +2043,12 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
     let r = super::hook::caught_for_test(&app2, async { panic!("broken (part of the test)") }).await;
     assert!(r.get("exit").is_none() && r.get("hold").is_none(), "{r}");
     assert_eq!(call(&app2, "GET", "/api/guard/state", None).await.1["light"], "yellow");
+    // Also where the answer is worked out beside the call, because files are copied first.
+    let (app3, proj) = setup("g-failed3");
+    super::hook::BREAKS.lock().unwrap().push(app3.data.clone());
+    let r = super::hook::handle_safely(&app3, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": message("s1", &proj, "Bash", json!({ "command": "echo hi" })) })).await;
+    assert_eq!(r, json!({ "failed": true }));
+    assert_eq!(call(&app3, "GET", "/api/guard/state", None).await.1["light"], "yellow");
 }
 
 #[test]

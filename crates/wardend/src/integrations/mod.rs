@@ -25,7 +25,7 @@ mod hookfile;
 #[cfg(test)]
 mod hooktest;
 mod jsonedit;
-mod payload;
+pub(crate) mod payload;
 mod places;
 mod shell;
 
@@ -52,9 +52,6 @@ use crate::state::{App, AppRef};
 use hookfile::{Layout, Ours};
 use jsonedit::J;
 use places::this_pc;
-
-#[allow(unused_imports)] // for Guard mode's hook program: turns what a tool wrote into the payload
-pub use payload::stdin_to_payload;
 
 /// The skill's folder name in every tool.
 const SKILL: &str = "agentwarden-safety";
