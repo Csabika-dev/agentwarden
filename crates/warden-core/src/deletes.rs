@@ -143,7 +143,10 @@ pub enum Why {
     NotLocal,
     SessionFull,
     DiskFull,
+    /// The folder AgentWarden keeps its copies in cannot be written.
+    NoFolder,
     TooMany,
+    /// The copy failed for the file itself (another program holds it, no right to read it).
     Error,
 }
 
@@ -215,6 +218,15 @@ impl Scope {
         !self.copies_off && (!self.lost.is_empty() || (self.stopped.is_some() && !self.git))
     }
 
+    /// Files that were to be saved first, and in the end could not be.
+    pub fn not_saved(&mut self, files: u64) {
+        self.saved = self.saved.saturating_sub(files);
+        match self.lost.iter_mut().find(|l| l.why == Why::Error) {
+            Some(l) => l.files += files,
+            None => self.lost.push(Lost { why: Why::Error, files, bytes: 0 }),
+        }
+    }
+
     fn reasons(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .lost
@@ -230,8 +242,9 @@ impl Scope {
                     Why::NotLocal => some("is not on this PC's own disk", "are not on this PC's own disk"),
                     Why::SessionFull => "this session's copies would pass 500 MB".into(),
                     Why::DiskFull => "there is not enough free disk space for the copies".into(),
+                    Why::NoFolder => "the folder it keeps copies in cannot be written".into(),
                     Why::TooMany => format!("it saves at most {} files for one command", thousands(self.limit_saved)),
-                    Why::Error => some("could not be read", "could not be read"),
+                    Why::Error => some("file could not be copied", "files could not be copied"),
                 }
             })
             .collect();

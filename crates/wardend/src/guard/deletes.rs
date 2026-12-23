@@ -84,6 +84,8 @@ pub struct Facts {
     pub used: u64,
     /// Free bytes where the copies go (None: not known).
     pub free: Option<u64>,
+    /// The folder the copies go to: tried before anything is said to be saved.
+    pub copies: Option<PathBuf>,
 }
 
 /// Whether an action is worth looking at: a delete the fixed rules found and do not block.
@@ -518,6 +520,8 @@ impl Walk {
                 known += 1;
                 continue;
             }
+            // On the session's list without a copy: it is not copied a second time either.
+            let not_copied = facts.known.contains_key(&norm_of(&p));
             let why = if !backup::on_local_disk(&p) {
                 Some(Why::NotLocal)
             } else if save.len() >= limits.save {
@@ -528,6 +532,8 @@ impl Walk {
                 Some(Why::TooBig)
             } else if facts.used + planned + size > MAX_SESSION {
                 Some(Why::SessionFull)
+            } else if not_copied {
+                Some(Why::Error)
             } else {
                 None
             };
@@ -539,11 +545,19 @@ impl Walk {
                 }
             }
         }
-        // There must be room on the disk for the copies, with some left over.
-        if !save.is_empty() && facts.free.is_some_and(|free| planned + KEEP_FREE > free) {
+        // There must be room on the disk for the copies, with some left over, and the folder
+        // they go to must take them.
+        let none_fits = if save.is_empty() || scope.copies_off {
+            None
+        } else if facts.free.is_some_and(|free| planned + KEEP_FREE > free) {
+            Some(Why::DiskFull)
+        } else {
+            facts.copies.as_deref().is_some_and(|d| !backup::can_write(d)).then_some(Why::NoFolder)
+        };
+        if let Some(why) = none_fits {
             lost.extend(save.drain(..).map(|p| {
                 let size = fsafe::entry(&p).and_then(|k| if let Kind::File { size, .. } = k { Some(size) } else { None }).unwrap_or(0);
-                (p, Why::DiskFull, size)
+                (p, why, size)
             }));
         }
         if scope.copies_off {
@@ -663,6 +677,25 @@ pub fn with<T>(key: &str, found: Option<&Found>, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// The question about a delete AgentWarden cannot undo. `key`: what a yes covers.
+fn question(scope: &Scope, key: &str) -> Option<Advice> {
+    scope.asks().then(|| Advice { source: "deletes", floor: Rule::Ask, reason: scope.line().unwrap_or_else(|| "AgentWarden cannot undo this delete.".into()), key: key.to_string(), evidence_seq: vec![] })
+}
+
+impl Found {
+    /// AgentWarden's own trouble, and the same for the next file: no room, or no folder that
+    /// takes copies.
+    pub fn no_place(&self) -> bool {
+        self.scope.lost.iter().any(|l| matches!(l.why, Why::NoFolder | Why::DiskFull))
+    }
+
+    /// So many files that were to be saved first could not be: the question says that now.
+    pub fn not_saved(&mut self, files: u64) -> Option<Advice> {
+        self.scope.not_saved(files);
+        question(&self.scope, &self.key)
+    }
+}
+
 /// Asks before a delete AgentWarden cannot undo.
 pub struct Deletes;
 
@@ -675,7 +708,7 @@ impl Adviser for Deletes {
         NOW.with(|n| {
             let n = n.borrow();
             let (_, scope, yes) = n.as_ref().filter(|(k, ..)| *k == s.key)?;
-            scope.asks().then(|| Advice { source: "deletes", floor: Rule::Ask, reason: scope.line().unwrap_or_else(|| "AgentWarden cannot undo this delete.".into()), key: yes.clone(), evidence_seq: vec![] })
+            question(scope, yes)
         })
     }
 }
@@ -691,10 +724,11 @@ pub fn facts(g: &super::store::Guard, key: &str, data: &Path) -> Facts {
             started: chrono::DateTime::parse_from_rfc3339(&s.started).ok().map(SystemTime::from),
             known: s.files.iter().map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
             used: s.files.iter().filter(|f| f.copy).map(|f| f.size).sum(),
-            free: None,
+            ..Default::default()
         })
         .unwrap_or_default();
     f.free = free_space(data);
+    f.copies = Some(g.copies_dir(key));
     f
 }
 

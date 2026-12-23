@@ -190,6 +190,7 @@ fn why_text(why: &str) -> &'static str {
         "cloud" => "it is kept in the cloud, not on this PC",
         "not_local" => "it is not on this PC's own disk",
         "disk_full" => "there was not enough free disk space for a copy",
+        "no_folder" => "the folder AgentWarden keeps copies in could not be written",
         _ => "the copy could not be made",
     }
 }
@@ -204,9 +205,19 @@ fn why_word(why: Why) -> &'static str {
         Why::NotLocal => "not_local",
         Why::SessionFull => "session_full",
         Why::DiskFull => "disk_full",
+        Why::NoFolder => "no_folder",
         Why::TooMany => "too_many",
         Why::Error => "error",
     }
+}
+
+/// Whether a copy can be put into this folder: tried, not guessed. A folder that was made
+/// read-only, a full disk or a program that guards it all look fine from the outside.
+pub(super) fn can_write(dir: &Path) -> bool {
+    let probe = dir.join("probe.tmp");
+    let ok = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&probe, b"AgentWarden")).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
 }
 
 /// Copies made for one delete that are recorded one by one; more are recorded as one.
@@ -264,9 +275,11 @@ fn coming(c: &Announced, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf
 
 /// Copies the files an action is about to change or delete. Blocking file work. `planned`:
 /// what a delete hits, worked out first (`deletes::look`); its list replaces the action's own.
-pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, planned: Option<&Found>) {
+/// Answers how many of a delete's files were to be saved and could not be: the person has not
+/// been told that these are gone for good.
+pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, planned: Option<&Found>) -> u64 {
     if !cfg.backups {
-        return;
+        return 0;
     }
     let cwd = action.cwd.as_deref();
     // Build output and package folders are remade by a command: no copy.
@@ -318,14 +331,12 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         }
     }
     if files.is_empty() && partly.is_empty() && planned.is_none_or(|f| f.save.is_empty() && f.lost.is_empty()) {
-        return;
+        return 0;
     }
     for p in files {
         copy_one(app, g, key, action, cfg, ctx, &p, true);
     }
-    if let Some(f) = planned {
-        save_planned(app, g, key, action, cfg, ctx, f);
-    }
+    let unsaved = planned.map_or(0, |f| save_planned(app, g, key, action, cfg, ctx, f));
     // A folder with more files than are copied is on the list itself, as not restorable,
     // so the list never looks complete when it is not.
     for dir in partly {
@@ -351,6 +362,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     }
     // The record of a copy is all that leads back to it: saved now, not a moment later.
     g.flush();
+    unsaved
 }
 
 /// Puts a file on the session's list of changes, unless it is there. Answers its number.
@@ -379,15 +391,17 @@ pub(super) fn norm_of(p: &Path) -> String {
 
 /// What a delete hits: copied (said one by one for the first few, then once for all), and
 /// what cannot be copied put on the list of changes as such, so the list never looks
-/// complete when it is not.
-fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, f: &Found) {
-    let (mut copied, mut bytes) = (0u64, 0u64);
+/// complete when it is not. Answers how many that were to be copied could not be.
+fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConfig, ctx: &Context, f: &Found) -> u64 {
+    let (mut copied, mut bytes, mut unsaved) = (0u64, 0u64, 0u64);
     for (i, p) in f.save.iter().enumerate() {
-        if let Some((true, size)) = copy_one(app, g, key, action, cfg, ctx, p, i < SAID_ONE_BY_ONE) {
-            if i >= SAID_ONE_BY_ONE {
+        match copy_one(app, g, key, action, cfg, ctx, p, i < SAID_ONE_BY_ONE) {
+            Some((true, size)) if i >= SAID_ONE_BY_ONE => {
                 copied += 1;
                 bytes += size;
             }
+            Some((false, _)) => unsaved += 1,
+            _ => {}
         }
     }
     if copied > 0 {
@@ -419,6 +433,7 @@ fn save_planned(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &Guard
         let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(dir), norm: key_of(dir), existed: true, why_not: Some(why), ..Default::default() };
         g.session(key, |s| add(s, rec));
     }
+    unsaved
 }
 
 /// Copies one file, unless the session has it already. `say`: record the copy on its own.
@@ -462,13 +477,23 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     })?;
     rec.n = n;
     if rec.existed && skipped.is_none() {
-        let to = g.session_dir(key).join("backup").join(format!("{n}.bin"));
-        match std::fs::create_dir_all(to.parent().unwrap_or(&to)).and_then(|_| std::fs::copy(p, &to)) {
-            Ok(_) => rec.copy = true,
-            Err(_) => {
+        let dir = g.copies_dir(key);
+        let to = dir.join(format!("{n}.bin"));
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(p, &to)) {
+            Ok(_) => {
+                rec.copy = true;
+                g.mended("copies");
+            }
+            Err(e) => {
                 // Half a copy (a full disk) is of no use and only takes room.
                 let _ = std::fs::remove_file(&to);
-                skipped = Some("error");
+                // AgentWarden's own trouble goes on the light: it will be the same for the next
+                // file. One file that another program holds does not.
+                let full = matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded);
+                skipped = Some(if full { "disk_full" } else if can_write(&dir) { "error" } else { "no_folder" });
+                if skipped != Some("error") {
+                    g.warn("copies");
+                }
             }
         }
     }
