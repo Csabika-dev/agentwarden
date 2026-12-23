@@ -36,6 +36,7 @@ Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard
 | `setup-decoys` | It tests the setup for Windows |
 | `record-load` | It measures a release build, by hand |
 | `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
+| `guard-day` | Left out for now: it counts how often AgentWarden asks on an ordinary day, and its goal is not reached yet |
 
 **The downloads for Linux and macOS** are made by [packages.yml](../.github/workflows/packages.yml). Each one is installed on the machine that
 made it, with Rust out of reach: it updates an older version, runs an agent in a sandbox that cannot read the person's file, and is
@@ -107,7 +108,7 @@ The tests need the tools from "build from source" ([Windows](INSTALL.md#windows-
 
 `tests/all.mjs` runs them, several at a time, and prints one table. Each test gets a data folder, a home folder and ports of its own
 and, where it needs one, its own service. Your AgentWarden, your AI tools and their settings are not touched. `--list` shows the
-tests, `--only guard,mcp` picks some.
+tests, `--only guard,mcp` picks some, `--skip docs` leaves some out.
 
 - The tests with the real Claude Code are skipped, and the table says so, when it is not installed.
 - The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
