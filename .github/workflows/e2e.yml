@@ -116,6 +116,16 @@ jobs:
       - name: End-to-end tests
         run: node tests/all.mjs target/debug --skip guard-day --lanes ${{ startsWith(inputs.os, 'macos') && 3 || 4 }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
 
+      # "Try AgentWarden in your browser" (demo/site), built and played like a visitor would: every
+      # story, on a wide screen and a phone's. The comparison with the real program is for Windows,
+      # because the page plays a Windows PC.
+      - name: The page to try in the browser
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          rustup target add wasm32-wasip1
+          node demo/build-site.mjs "$RUNNER_TEMP/site"
+          node tests/site-check.mjs "$RUNNER_TEMP/site"
+
       # The tests' folders are kept when something failed: their services' logs and records.
       - name: Collect the logs
         if: failure()
