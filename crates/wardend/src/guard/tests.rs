@@ -1735,6 +1735,90 @@ async fn a_slow_copy_never_outlasts_the_tool_and_lockdown_still_stops_it() {
     crate::lockdown::end(&app, "dashboard");
 }
 
+/// The copies go on being made after the tool had to be told no: the same action goes through
+/// on a second try, and Undo has every file.
+#[tokio::test]
+async fn what_slow_copies_stopped_goes_through_on_a_second_try() {
+    let (app, proj) = setup("g-slow-again");
+    let files = ["a.txt", "b.txt"].map(|f| proj.join(f));
+    files.iter().for_each(|f| std::fs::write(f, "mine").unwrap());
+    let rm = json!({ "command": "rm a.txt b.txt" });
+    super::hook::SLOW_COPIES.lock().unwrap().push((app.data.clone(), Duration::from_millis(2600)));
+    // A tool that waits 12 seconds gets its answer after 2.
+    let first = json!({ "tool": "claude-code", "event": "PreToolUse", "payload": message("s1", &proj, "Bash", rm.clone()), "limit": 12 });
+    let mut r = super::hook::handle(&app, first).await;
+    if let Some(id) = r["hold"]["id"].as_str() {
+        r = super::hook::handle(&app, json!({ "hold": id })).await;
+    }
+    let r = printed(&r);
+    assert_eq!((r["hookSpecificOutput"]["permissionDecision"].as_str(), newest_check(&app).details["decided_by"].as_str()), (Some("deny"), Some("copy_slow")));
+    let model = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+    assert!(model.contains("took longer than the tool can wait. Nothing was changed, and the copies are still being made. You may try the same action once more, but do not try"), "{model}");
+    assert!(r["systemMessage"].as_str().unwrap().ends_with(" Saving copies for Undo took too long, but trying it again usually works."), "{r}");
+    // The work goes on without the tool.
+    let copied = || events(&app, "guard.backup").len();
+    for _ in 0..500 {
+        if copied() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(copied(), 2);
+    super::hook::SLOW_COPIES.lock().unwrap().retain(|(d, _)| *d != app.data);
+    tool_does(&app, "s1", &proj, "Bash", rm, || files.iter().for_each(|f| std::fs::remove_file(f).unwrap())).await;
+    assert_eq!(copied(), 2, "nothing was left to copy");
+    let key = key_of(&app, "s1");
+    let list = changes(&app, &key).await;
+    assert_eq!(list.iter().map(|c| (c["op"].as_str().unwrap(), c["can_restore"] == true)).collect::<Vec<_>>(), [("delete", true); 2], "{list:?}");
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 2);
+    assert!(files.iter().all(|f| std::fs::read_to_string(f).unwrap() == "mine"));
+}
+
+/// The second try can come while the first one's copies are still being made.
+#[tokio::test]
+async fn two_runs_never_copy_the_same_file() {
+    use warden_core::guard::{Action, ActionKind, GuardConfig};
+    let (app, proj) = setup("g-two-copies");
+    hook(&app, "SessionStart", json!({ "session_id": "s1", "cwd": proj })).await;
+    let (g, key, cfg) = (of(&app), key_of(&app, "s1"), GuardConfig::default());
+    let files = ["a.bin", "b.bin", "c.bin"].map(|f| proj.join(f));
+    files.iter().for_each(|f| std::fs::write(f, vec![7u8; 4 << 20]).unwrap());
+    let edit = Action {
+        app: "claude-code".into(),
+        session: "s1".into(),
+        cwd: Some(proj.clone()),
+        tool: "Write".into(),
+        kind: ActionKind::Write { paths: files.iter().map(|f| f.to_string_lossy().into_owned()).collect() },
+    };
+    let ctx = super::context_for(&app, &key, false, vec![], Some(&proj));
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                together.wait();
+                super::backup::before_change(&app, &g, &key, &edit, &cfg, &ctx, None)
+            });
+        }
+    });
+    let kept = g.session(&key, |s| s.files.iter().map(|f| (f.path.file_name().unwrap().to_string_lossy().into_owned(), f.copy)).collect::<Vec<_>>()).unwrap();
+    assert_eq!(kept, ["a.bin", "b.bin", "c.bin"].map(|f| (f.to_string(), true)));
+
+    // The other run is at the file, and cannot save it: so this delete cannot be undone.
+    let d = proj.join("d.txt");
+    std::fs::write(&d, "mine").unwrap();
+    let norm = super::backup::norm_of(&super::backup::pretty(&d));
+    let file = (key.clone(), norm.clone());
+    g.copying.lock().unwrap().insert(file.clone());
+    let (app2, msg) = (app.clone(), message("s1", &proj, "Bash", json!({ "command": "rm d.txt" })));
+    let second = tokio::spawn(async move { hook_answer(&app2, "PreToolUse", msg).await });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!second.is_finished(), "it waits for the copy of the first");
+    g.session(&key, |s| s.files.push(super::backup::FileRec { n: 99, path: d.clone(), norm, existed: true, size: 4, ..Default::default() }));
+    g.copying.lock().unwrap().remove(&file);
+    let asked = reason(&second.await.unwrap());
+    assert!(asked.contains("AgentWarden cannot undo this") && asked.contains("could not be copied"), "{asked}");
+}
+
 #[tokio::test]
 async fn lockdown_ends_a_pause_for_good() {
     let (app, proj) = setup("g-pause-lock");

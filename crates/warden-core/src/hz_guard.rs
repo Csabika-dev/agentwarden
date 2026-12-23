@@ -75,7 +75,7 @@ fn check(e: &Event) -> String {
         ("block", "lockdown") => format!("Lockdown was on, so AgentWarden refused it: {who} wanted to {doing}."),
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. The second opinion (the local AI) advised against it."),
         ("block", "copy_failed") => format!("{who} wanted to {doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If {who} tries again, the question says what cannot be undone."),
-        ("block", "copy_slow") => format!("{who} wanted to {doing}. It was blocked: saving copies for Undo took too long."),
+        ("block", "copy_slow") => format!("{who} wanted to {doing}. It was blocked: saving copies for Undo took too long, but trying it again usually works."),
         ("block", "format") => format!("{who} wanted to {doing}. AgentWarden could not check that step in the form {who} sent it (for example several web addresses at once), so it was not allowed."),
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. Your rules block that."),
         ("ask", "test") => format!("{who} wanted to {doing}. {because}. AgentWarden would have asked you first."),
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(tone(&locked), Some("info"));
         let review = sentence(&check_ev("block", "review", f.clone())).unwrap();
         assert!(review.ends_with("The second opinion (the local AI) advised against it.") && !review.to_lowercase().contains("your rules"), "{review}");
-        assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().ends_with("It was blocked: saving copies for Undo took too long."));
+        assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().ends_with("It was blocked: saving copies for Undo took too long, but trying it again usually works."));
         assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
         assert!(sentence(&check_ev("block", "format", f.clone())).unwrap().contains("could not check that step in the form Claude Code sent it"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
