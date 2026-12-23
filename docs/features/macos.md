@@ -1,7 +1,7 @@
 # The macOS sandbox
 
 > Status: **works on CI's Mac.** The end-to-end tests in `crates/warden-platform/src/macos/tests.rs`
-> pass on GitHub's `macos-latest` machine (`.github/workflows/ci.yml`). It has not been tried on
+> pass on GitHub's `macos-latest` machine (`.github/workflows/test.yml`). It has not been tried on
 > other Macs or macOS versions, and no CI test runs Claude Code or the reference agent in it. Two tests do
 > not count there: the one that writes to the login Keychain is not run, and the one that finds a process
 > which detached itself completely is skipped, because CI's Mac cannot be asked which sandbox a process is in.
@@ -221,7 +221,7 @@ after a restart.
 
 The pure parts (profile text, launch helpers, `lsof` parsing, the LaunchAgent file, the socket
 layout and its length check, the daemon's LaunchAgent install and removal with a stand-in for
-`launchctl`, the folder refusal list) are tested on every OS. On CI (`.github/workflows/ci.yml`)
+`launchctl`, the folder refusal list) are tested on every OS. On CI (`.github/workflows/test.yml`)
 the end-to-end tests run in a step of their own on `macos-latest`, one at a time and with their
 output (`cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1`). The Keychain test writes to the real login Keychain and runs only with
 `WARDEN_TEST_KEYCHAIN=1`.
