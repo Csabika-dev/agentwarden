@@ -71,7 +71,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    the present version first, so putting back can be undone. A file that was
    changed again after the tool's change is left alone unless you insist.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
-   is checked then. You can choose "block risky actions" instead (see limits).
+   is checked then. You can choose to block everything that would need a question
+   instead; that works for Claude Code only (see limits).
    Claude Code tells you so at the start of a session. When AgentWarden is back,
    it tells you how many actions went ahead unchecked.
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
@@ -220,7 +221,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
   `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
-  its files could not be saved). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
+  several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion) and `lab` when true.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
