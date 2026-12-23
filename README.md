@@ -26,7 +26,7 @@ its dashboard opens only there.
 | Who enforces it | The tool itself: its settings tell it to ask AgentWarden before each step | The operating system: your folders stay closed except the ones you share, and the only way to the network is through AgentWarden |
 | Against an agent that was taken over | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it | **A wall.** It does not depend on the agent playing along. It is only as strong as the operating system and AgentWarden's own code; known gaps are [listed](docs/LIMITATIONS.md#sandboxes) |
 | Use it for | Your everyday work | Work and projects you do not trust |
-| Systems | Windows | Windows, Linux, macOS |
+| Systems | Windows, Linux, macOS | Windows, Linux, macOS |
 
 **Why not just the tool's own prompts?** They show you a command. AgentWarden says what it would do, saves copies
 first, remembers where hidden instructions were found, and uses one set of rules for every tool. Keep the tool's own
@@ -34,8 +34,8 @@ prompts on: AgentWarden comes on top of them.
 
 ## For judges: 60 seconds
 
-- **The entry, built during ForgeHacks since December 20:** Guard mode, lockdown, the attack lab, the Linux and macOS
-  sandboxes, the Windows download and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
+- **The entry, built during ForgeHacks since December 20:** Guard mode, lockdown, the attack lab, Linux and macOS,
+  the Windows download and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
 - **The starting point, built December 11 to 13:** the Windows sandbox with its dashboard, AI gateway, alerts,
   connected tools and Undo. Tag `pre-event`; [every change since then](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main).
 - **Look at first:** [Guard mode](docs/features/guard.md), the [check with pretend attacks](docs/features/testlab.md#check-guard-mode),
@@ -104,7 +104,7 @@ Update, remove, build from source: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Linux and macOS
 
-The sandbox and the dashboard, without Guard mode. Setup builds from the source code, needs Rust and never runs `sudo`
+Guard mode, the sandbox and the dashboard. Setup builds from the source code, needs Rust and never runs `sudo`
 ([details](docs/INSTALL.md#linux-and-macos)):
 
 ```bash
@@ -137,7 +137,8 @@ powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Port 7879
   [trust scores](docs/features/trust.md), [a record that checks itself](docs/features/record-check.md).
 - **[Attack lab](docs/features/testlab.md#check-guard-mode):** pretend attacks through the real check, and four attack stories.
 - **Optional, on your own PC:** [local AI](docs/features/localai.md) and [second opinion](docs/features/second-opinion.md).
-- **[Linux](docs/features/linux.md) and [macOS](docs/features/macos.md) sandboxes,** and [setup](docs/features/tray-and-setup.md) with a tray icon.
+- **[Linux](docs/features/linux.md) and [macOS](docs/features/macos.md):** Guard mode and the sandbox. On Windows, a
+  [setup](docs/features/tray-and-setup.md) with a tray icon.
   [Signed updates](docs/features/updates.md) are built, but not in use yet.
 
 [Every feature with its limits, marked "Event" or "Before"](docs/FEATURES.md).
@@ -154,8 +155,8 @@ separately. The code is Rust; the dashboard is plain HTML and JavaScript.
 ## What is tested
 
 More than 1,000 tests pass on each of Windows, Ubuntu and macOS on GitHub's machines. On Ubuntu and macOS they start
-real sandboxes and try to get out. GitHub's machines start no Windows sandbox and no AI tool. The end-to-end scripts do, with
-the real Claude Code and a stand-in for its AI model. One command runs them, by hand on one Windows 11 PC.
+real sandboxes and try to get out, and the end-to-end scripts run there too: with the real Claude Code and a stand-in for its
+AI model. On Windows these scripts, which start a sandbox and an AI tool, are run by hand on one Windows 11 PC.
 [Numbers, commands, and what is not proven](docs/TESTING.md).
 
 ## Known limitations
@@ -166,7 +167,8 @@ the real Claude Code and a stand-in for its AI model. One command runs them, by 
    and Gemini CLI were tried in the terminal; each leaves [gaps of its own](docs/features/integrations.md#limits-honest). <!-- REAL-TOOLS -->
 3. **Patterns have gaps.** Hidden instructions and disguised commands in a new wording can slip through.
 4. **Not everything is visible.** Single file reads in a sandbox are not logged, and the contents of HTTPS traffic are not looked at.
-5. **Linux and macOS:** only tested on GitHub's machines, never with a real AI agent.
+5. **Linux and macOS:** only tested on GitHub's machines, with the real Claude Code and a stand-in for its AI. No other AI
+   tool ran there, and nobody has tried it on their own computer yet.
 6. **Early software:** not code-signed, no automatic updates yet, no review by a human security expert.
 
 [All limits](docs/LIMITATIONS.md).
