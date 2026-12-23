@@ -98,9 +98,8 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
 on the newest sandbox. *Protection* is always the first entry in the sidebar, above the
-sandboxes; the pages that go into detail (Activity, Connections, AI add-ons, Keys, Trust scores,
-Memory) are listed under *Look closer*, and *Local AI* and *Settings* under *Set up*. On a narrow
-screen the list opens with the *Menu* button in the row above the page. A link that ends in
+sandboxes; the pages that go into detail (Connections, AI add-ons, Trust scores, Memory, Second
+opinion) are listed under *In detail* at the bottom, above *Settings*. A link that ends in
 `#protection` (for example `/auth?t=<token>#protection` from the tray or setup) always opens it;
 the browser keeps the `#protection` through the sign-in redirect.
 
