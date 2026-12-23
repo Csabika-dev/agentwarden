@@ -1453,6 +1453,8 @@ try {
     };
     await view(1280, false);
     await goTo('record');
+    // A row holds what happened in five minutes of the clock: just after a new five began there are few.
+    await until(`Math.max(0, ...${ROWS}.filter(r => r.said.includes('beat.txt')).map(r => r.n)) > 50`, 'a row with more than 50 entries', 90000);
     await openBiggest('Activity');
     const open1 = await compare('Activity', '');
     const ones = () => js(`[...document.querySelectorAll('.ones .rec-row')].map(b => b.dataset.fkey)`);
