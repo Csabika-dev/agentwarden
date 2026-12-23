@@ -251,7 +251,7 @@
         r.cleanup && (r.cleanup.errors || []).length ? h('div', { class: 'callout bad section' }, 'Some test leftovers could not be removed: ', (r.cleanup.errors || []).join('; ')) : null),
       risky.length ? card('Risky settings', 'alert', null,
         h('p', { class: 'muted' }, 'These are not broken protections: your settings allow them. The lab did not try them, because it never sends anything anywhere. Change them if you did not mean to allow this.'),
-        h('div', { class: 'stack', style: 'gap:8px' }, risky.map((x, i) => h('div', { key: x.id, class: 'row callout warn', style: 'gap:10px' }, h('span', { style: 'flex:1' }, x.text), fixButton(x.fix, 'fix-r-' + i))))) : null,
+        h('div', { class: 'stack', style: 'gap:8px' }, risky.map((x, i) => h('div', { key: x.id, class: 'callout warn key-hint' }, h('span', {}, x.text), fixButton(x.fix, 'fix-r-' + i))))) : null,
       // Not `checks.map(checkItem)`: map also passes the index and the whole list, which then appeared as a badge.
       card('What was tested', 'list', null, h('ul', { class: 'lab-list' }, checks.map((c, i) => checkItem(c, i)))));
   }

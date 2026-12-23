@@ -212,7 +212,7 @@ what AgentWarden answers. Nothing is carried out: a message only says what a too
 is no tool behind it. The only program started is AgentWarden's own `warden-guard.exe`. No AI tool and no
 model is started, and you are not asked anything.
 
-Open **Test lab** (or **Test it with pretend attacks** at the bottom of the Protection page) and click
+Open the test lab with **Test your protection** at the bottom of the Protection page, and click
 **Start the test**. It takes a few seconds.
 
 ### What is sent

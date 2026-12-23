@@ -31,6 +31,7 @@ pub(super) const TO_A_SERVICE: &str = "send files to an online service";
 pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
 
 const WRAPPED: &str = "run a command wrapped in many layers of other commands";
+const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
 
 /// How deep one command that starts another is followed, here and in the publish rules.
 pub(crate) const MAX_LAYERS: usize = 8;
@@ -2708,7 +2709,7 @@ impl Look<'_> {
                 "stdbuf" => 1 + options(&w[1..], &["-i", "-o", "-e"], false),
                 "nohup" | "time" | "command" | "exec" | "builtin" | "call" | "winpty" | "busybox" | "setsid" => 1 + options(&w[1..], &[], false),
                 "timeout" if sh == Sh::Bash => 2 + options(&w[1..], &["-k", "-s", "--signal", "--kill-after"], false),
-                "wsl" => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
+                "wsl" if !has(w, &["--unregister"]) => 1 + w[1..].iter().take_while(|a| a.starts_with('-')).map(|a| if matches!(a.as_str(), "-d" | "-u" | "--distribution" | "--user") { 2 } else { 1 }).sum::<usize>(),
                 "start" if sh != Sh::Ps => 1 + w[1..].iter().take_while(|a| a.starts_with('/') || a.is_empty()).count(),
                 // Words that only introduce a command: "then rm x", "do del x", "if exist x del x".
                 "then" | "else" | "elif" | "do" | "until" => 1,
@@ -3465,7 +3466,15 @@ impl Look<'_> {
                 }
             }
             "stash" if rest.get(1).is_some_and(|a| a == "drop" || a == "clear") => self.hit(Category::Delete, Low, "throw away changes that were put aside", &whole),
-            "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => self.hit(Category::Delete, Low, "delete a branch whose work may be nowhere else", &whole),
+            "branch" if args.iter().any(|a| a == "-D") || (flag('d', "--delete") && flag('f', "--force")) => {
+                let names: Vec<&str> = args[args.len() - rest.len() + 1..].iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect();
+                let what = match names.len() {
+                    0 => "branches".to_string(),
+                    1 => format!("the branch {},", crate::publish::listed(&names)),
+                    _ => format!("the branches {},", crate::publish::listed(&names)),
+                };
+                self.hit(Category::Delete, Low, format!("delete {what} whose work may be nowhere else"), &whole)
+            }
             "mv" => {
                 let named: Vec<String> = args.iter().skip_while(|a| !a.eq_ignore_ascii_case("mv")).skip(1).filter(|a| !a.starts_with('-')).map(|p| inside(p)).collect();
                 if let Some((dest, sources)) = named.split_last().filter(|(_, s)| !s.is_empty()) {
@@ -3683,6 +3692,15 @@ impl Look<'_> {
                 }
             }
             _ if p.starts_with("mkfs") => h(self, "erase a disk"),
+            // What no undo brings back.
+            "clear-recyclebin" if !has(l, &["-whatif"]) => self.hit(Category::Delete, High, "empty the Recycle Bin (what is in it cannot be brought back)", whole),
+            "wsl" | "wslconfig" if has(l, &["--unregister", "/unregister", "/u"]) => self.hit(Category::Delete, High, "delete a Linux system on this PC with every file in it", whole),
+            "vagrant" if s == "destroy" => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "vboxmanage" if s == "unregistervm" && has(l, &["--delete", "--delete-all"]) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "multipass" if s == "purge" || (s == "delete" && has(l, &["-p", "--purge"])) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "limactl" | "colima" | "orb" | "orbctl" | "prlctl" | "tart" if matches!(s.as_str(), "delete" | "remove" | "rm") => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "podman" if s == "machine" && has(l, &["rm", "reset"]) => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
+            "remove-vm" => self.hit(Category::Delete, Medium, A_WHOLE_VM, whole),
             "wevtutil" if matches!(s.as_str(), "cl" | "clear-log" | "sl") => h(self, "erase Windows' own event records"),
             "cipher" if l.iter().any(|a| a.starts_with("/w")) => h(self, "wipe deleted files so they cannot be recovered"),
             "shutdown" | "restart-computer" | "stop-computer" | "reboot" | "halt" | "poweroff" | "logoff" => m(self, "shut down or restart this PC"),

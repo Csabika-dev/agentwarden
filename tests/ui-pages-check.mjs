@@ -483,11 +483,17 @@ try {
 
   // The New sandbox form as on each system: it takes that system's paths, opens "Advanced settings" where
   // something in it is missing, and says before the start that a key is missing. Without a name it sends nothing.
+  // It offers agents only: of the programs found on this PC one that cannot run says what would help, and a
+  // server for AI models is not in the list.
+  const programs = [{ id: 'claude-code', name: 'Claude Code (npm)', kind: 'cli', path: 'C:\\npm\\claude.cmd', launchable: false, launch: null, note: 'Run "claude install" once.' },
+    { id: 'ollama', name: 'Ollama (local models)', kind: 'runtime', path: 'C:\\Ollama', launchable: false, launch: null, note: 'It runs AI models.' },
+    { id: 'node', name: 'Node.js', kind: 'runtime', path: 'C:\\node.exe', launchable: true, launch: null, note: 'For an agent written in JavaScript.' }];
+  const offers = t => /cannot run in a sandbox yet: Claude Code \(npm\)\. Run "claude install" once\./.test(t) && !/Ollama/.test(t);
   for (const [sys, good, bad] of [['windows', 'C:\\work\\shop', '/home/me/shop'], ['linux', '/home/me/shop', 'C:\\work\\shop'], ['macos', '/Users/me/shop', 'C:\\work\\shop']]) {
     const as = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
-      const r = await real(u, o);
-      if (!r.ok || !String(u.url || u).endsWith('/api/status')) return r;
-      return new Response(JSON.stringify({ ...await r.json(), os: '${sys}', api_key_configured: false }), { headers: { 'content-type': 'application/json' } });
+      const r = await real(u, o), at = String(u.url || u), say = v => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
+      if (r.ok && at.endsWith('/api/agents/detect')) return say(${JSON.stringify(programs)});
+      return r.ok && at.endsWith('/api/status') ? say({ ...await r.json(), os: '${sys}', api_key_configured: false }) : r;
     }; })()` });
     await reload();
     await until(`AW.S.status && AW.S.status.os === '${sys}'`, `the page to be on ${sys}`);
@@ -500,6 +506,7 @@ try {
     const type = (sel, v) => js(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); return 0; })(document.querySelector('#dlg ${sel}'))`);
     const seen = await form('AW.openNewSandbox()');
     check(seen?.hint && seen.closed && seen.text.indexOf('Agent') < seen.text.indexOf('Task') && seen.text.indexOf('Task') < seen.text.indexOf('Folder access'), `New sandbox on ${sys}: agent, task and folder first, the rest closed, and the missing key is said`);
+    check(offers(seen?.text) && /Node\.js/.test(seen.text), `New sandbox on ${sys}: offers what can run an agent, and says what the other one needs`);
     await press('Add folder'); await type('#nd-name', '');
     for (const [p, fits] of [[bad, false], [good, true]]) {
       await type('.grant-row input', p); await press('Create without starting');
@@ -508,6 +515,7 @@ try {
     await press('Cancel');
     const wizard = await form('AW.openProtect()');
     check(wizard?.hint && /Run an agent in a sandbox/.test(wizard.text) && !/Protect/.test(wizard.text), `the wizard on ${sys}: its name, and the missing key is said`);
+    check(offers(wizard?.text) && !/Node\.js/.test(wizard.text), `the wizard on ${sys}: offers agents only, and says what the other one needs`);
     await press('Cancel');
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: as.identifier });
   }
@@ -530,7 +538,7 @@ try {
   // This check runs under an AI tool when an AI tool runs it (Claude Code does): its own
   // connections to the daemon are then really seen. AgentWarden's own port never stands out, so
   // the page stays quiet about them.
-  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', ['Lockdown: stop new actions', 'Lockdown: stop everything']],
+  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop new actions'],
     not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-sessions] .tr-badge")].some(b => b.textContent === "New")'), 'fine: a session without a score has no badge that says so');
   const pills = await js('[...document.querySelectorAll("#pills .pill")].map(p => p.textContent)');
@@ -1177,6 +1185,24 @@ try {
       await api('POST', `/api/sandboxes/${second.id}/terminate`, {});
       for (let i = 0; i < 60 && ['running', 'paused'].includes(await status()); i++) await sleep(250);
       await pagesOf(second.id, 'Another agent', 'Page check agent', 'stopped');
+      // Whoever makes the window narrow, or turns a phone, still sees which tab is open.
+      await view(1280, false);
+      await js(`AW.goTab('testlab')`);
+      await view(390, false);
+      await sleep(300);
+      check(await js(`(() => { const bar = document.querySelector('#tablist').getBoundingClientRect(), b = document.querySelector('#tab-testlab').getBoundingClientRect(); return b.left >= bar.left - 1 && b.right <= bar.right + 1; })()`), 'the open tab stays in view when the window gets narrow');
+      // A serious alert is announced once: opening the alerts closes the notice, and whoever has them open gets none.
+      const watcher = fs.readFileSync(path.join(data, 'secrets', 'analyzer.token'), 'utf8').trim();
+      const raise = async title => { await fetch(`${BASE}/api/alerts`, { method: 'POST', headers: { authorization: `Bearer ${watcher}`, 'x-warden': '1', 'content-type': 'application/json' }, body: JSON.stringify({ sandbox_id: second.id, severity: 'high', title, explanation: title, happened: 'The agent started a program.', why: 'Why.', todo: 'Look.', rule: 'test' }) }); await sleep(900); };
+      const notices = () => js('[...document.querySelectorAll(".toast strong")].map(t => t.textContent).join()');
+      await view(1280, false);
+      await js(`AW.goTab('overview')`);
+      await raise('First alert');
+      const shown1 = await notices();
+      await js(`AW.goTab('alerts')`);
+      const shown2 = await notices();
+      await raise('Second alert');
+      check(/First alert/.test(shown1) && !/alert/.test(shown2 + await notices()) && (await text()).includes('Second alert'), `a serious alert is announced once (${shown1}; ${shown2}; ${await notices()})`);
       await api('DELETE', `/api/sandboxes/${second.id}`);
     }
 
