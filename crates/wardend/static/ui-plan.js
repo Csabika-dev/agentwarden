@@ -20,7 +20,7 @@
   const text = v => (typeof v === 'string' ? v : '');
 
   AW.plan = {
-    /** The plan of a session's latest task in one line, or null when there is none yet. */
+    /** What a session's latest task may do without a question, in one line; null when there is no plan yet. */
     line(s) {
       const p = s && s.plan;
       const line = p && text(p.line);
@@ -28,11 +28,19 @@
       const proposed = (Array.isArray(p.proposed) ? p.proposed : []).map(n => NEED[n]).filter(Boolean);
       const tip = [
         `Task ${Number(p.task) || 1} of this session: ${text(p.kind_words) || 'this task'}, ${SOURCE[p.source] || SOURCE.fixed}.`,
-        'Steps AgentWarden recognises as outside the plan are asked about first (refused in the Strict profile), even where your profile would allow it. It recognises the tool\'s own file edits, common shell edits and uploads such as git push; a change made out of sight, for example inside a script, is not counted. The plan never allows what your profile does not.',
+        'AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. It recognises the tool\'s own file edits, common shell edits and uploads such as git push; a change made out of sight, for example inside a script, is not counted. The plan never allows what your level does not.',
         proposed.length ? `The local AI thinks this task may also need ${proposed.join(', ')}: AgentWarden asks when it comes up.` : '',
         'A new request starts a new plan; a reply that goes on with the task keeps it, and adds what it names ("you can also delete files").',
       ].filter(Boolean).join(' ');
-      return h('div', { class: 'gd-sub gd-plan', title: tip }, line);
+      // The first sentence says what is allowed. What is asked about first is the usual list: it is
+      // on the session's page, and here in the tip.
+      const [allowed, ...rest] = line.split(/(?<=\.) /);
+      return h('div', { class: 'gd-sub gd-plan', title: [...rest, tip].join(' ') }, allowed);
+    },
+    /** The whole plan, for the session's page. */
+    whole(s) {
+      const line = s && s.plan && text(s.plan.line);
+      return line ? h('div', {}, line, h('div', { class: 'gd-sub' }, 'AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. A new request starts a new plan.')) : null;
     },
   };
 })();

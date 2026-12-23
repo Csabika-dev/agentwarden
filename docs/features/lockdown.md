@@ -15,12 +15,12 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 ## How to use it
 
-**Start.** Click **Lockdown: stop everything** on the Protection page, or choose it in the tray
-icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
-emergency. A red banner appears above every page. If a sandbox could not be frozen, the banner
-names it; the Protection page lists what happened to every sandbox. If no AI tool outside a
-sandbox is protected by AgentWarden, the banner and the switch say that lockdown stops sandboxes
-only.
+**Start.** Click **Lockdown: stop new actions** on the Protection page, or **Lockdown: stop everything**
+in the tray icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
+emergency. A red banner appears above every page. On the Protection page the light then says since when
+lockdown is on and what it does, names every sandbox that could not be paused, and has the button
+**End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
+outside a sandbox is protected by AgentWarden, it says that lockdown stops sandboxes only.
 
 **While it is on** you can still look at everything (audit log, files, changes, alerts), stop a
 sandbox for good, undo what a protected AI tool changed (Undo on the Protection page puts files
@@ -171,10 +171,11 @@ the file alone, and `warden_core::lockdown::allows(&kind, fixed_rule)` says whet
 pass. `FOR_MODEL` and `FOR_USER` are the two sentences to answer with. `Search` means searching
 files on this PC; a tool's web search must be passed as `Web`, which is refused.
 
-In the dashboard: `window.AW.lockdown.control()` returns the switch for the Protection page.
-The notice is already shown above every page by `ui-lockdown.js` itself.
-`window.AW.lockdown.banner()` returns it only where that was not possible, and null otherwise,
-so placing it never shows the notice twice.
+In the dashboard, `window.AW.lockdown` has `start()`, `end()` (asks first), `on()` (true, false, or null
+while not known), `since()`, `tools()` (how many AI tools are protected, from the same look as the
+light; null while not known) and, for the Protection page, `control()` (the row "In an emergency"),
+`meaning()` and `more()` (what the light says) and `notice()` (sandboxes that are still paused after a
+lockdown). `ui-lockdown.js` puts the banner above every page itself.
 
 ### Wired into Guard mode
 
@@ -183,8 +184,8 @@ so placing it never shows the notice twice.
 - The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
   its own format; other tools get exit code 2 with `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
-  `protected` is empty the dashboard says "No AI tool outside a sandbox is protected by
-  AgentWarden, so lockdown stops sandboxes only".
+  `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
+  only."
 - Tested with the real Claude Code in `tests/guard-e2e.mjs` (section 13), also with the daemon
   stopped.
 
