@@ -52,10 +52,11 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   - private keys (PEM, OpenSSH, PGP, age), also when the end of the file is missing,
   - the password in an address (`postgres://shop:...@db.example.com/shop`), unless it is one from a
     manual (`password`, `postgres`) or has a `$` or a bracket in it, as a variable has,
-  - four or more characters after `password=` or `pwd=`.
+  - what stands after `password=` or `pwd=`, up to the next space or semicolon (four characters or
+    more).
 
-  Everything else is sent as it is: for example `password: ...` in a YAML or JSON file, a key in a
-  format that is not on this list, or a secret that is encoded.
+  Everything else is sent as it is: for example `password: ...` in a YAML or JSON file, the end of a
+  password with a space in it, a key in a format that is not on this list, or a secret that is encoded.
 - **Only what looks like a secret is changed, and never a name.**
   - Secrets are looked for in the texts of the conversation, of the system prompt and of the tools,
     not in the settings of a request (for example `metadata` or `stop_sequences`) and not in the
