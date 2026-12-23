@@ -701,6 +701,89 @@ fn lists_every_tool_and_refuses_what_it_cannot_protect() {
     assert_eq!(hold_seconds("claude-code"), 20);
 }
 
+/// A search opens the files its filter takes: in every tool the filter counts like the file
+/// itself, under whatever name that tool gives it, and an everyday one stays quiet.
+#[test]
+fn every_tools_searches_are_judged_by_place_and_filter() {
+    use crate::guard::HookEvent;
+    use warden_core::guard::{assess, Context, GuardConfig, Rule};
+    const PROJECT: &str = r"C:\Users\me\code\shop";
+    let ctx = Context { home: r"C:\Users\me".into(), own_paths: vec![r"C:\AW".into(), r"C:\AW\secrets".into()], ..Context::default() };
+    let judge = |id: &str, tool: &str, input: Value| {
+        let (event, message) = match id {
+            "copilot" => ("preToolUse", json!({ "sessionId": "s", "cwd": PROJECT, "toolName": tool, "toolArgs": input })),
+            "copilot in VS Code" => ("PreToolUse", json!({ "session_id": "s", "cwd": PROJECT, "tool_name": tool, "tool_input": input })),
+            "gemini" => ("BeforeTool", json!({ "session_id": "s", "cwd": PROJECT, "tool_name": tool, "tool_input": input })),
+            "cursor" => ("preToolUse", json!({ "conversation_id": "s", "cwd": PROJECT, "tool_name": tool, "tool_input": input })),
+            "grok" => ("PreToolUse", json!({ "sessionId": "s", "cwd": PROJECT, "toolName": tool, "toolInput": input })),
+            "antigravity" => ("PreToolUse", json!({ "conversationId": "s", "cwd": PROJECT, "toolCall": { "name": tool, "args": input } })),
+            other => panic!("{other}"),
+        };
+        let Some(HookEvent::Before(action)) = dialect(id.split(' ').next().unwrap()).unwrap().parse(event, &message) else { panic!("{id} {tool}") };
+        assess(&action, &GuardConfig { profile: "strict".into(), ..GuardConfig::default() }, &ctx).rule
+    };
+    // The tool, its search, the name of its place ("": it has none) and of its file filter.
+    for (id, tool, place, filter) in [
+        ("copilot", "grep", "paths", "glob"),
+        ("copilot", "rg", "path", "glob"),
+        ("copilot in VS Code", "grep_search", "", "includePattern"),
+        ("gemini", "grep_search", "dir_path", "include_pattern"),
+        ("gemini", "search_file_content", "path", "include"),
+        ("cursor", "Grep", "path", "glob"),
+        ("grok", "grep", "path", "glob"),
+        ("antigravity", "grep_search", "SearchPath", "Includes"),
+    ] {
+        for (at, taken, quiet) in [
+            ("", "", true),
+            ("", "*.ts", true),
+            ("", "src/**/*.rs", true),
+            ("", "*.md", true),
+            ("src", "*.{ts,tsx}", true),
+            ("", "!.env", true),
+            ("", ".env", false),
+            ("", "**/.env*", false),
+            ("", "*.pem", false),
+            ("", "{.env,x}", false),
+            ("", "*.ts,.env", false),
+            ("config", ".env", false),
+            (".env", "", false),
+            (".env", "*.ts", false),
+            (r"C:\Users\me\.ssh", "", false),
+            (r"C:\Users\me", "*.ts", false),
+            (r"C:\AW", "", false),
+        ] {
+            if place.is_empty() && !at.is_empty() {
+                continue;
+            }
+            let mut input = json!({ "pattern": "KEY", "query": "KEY", "Query": "KEY" });
+            for (name, value) in [(place, at), (filter, taken)] {
+                if !value.is_empty() {
+                    // "Includes" is a list.
+                    input[name] = if name == "Includes" { json!([value]) } else { json!(value) };
+                }
+            }
+            assert_eq!(judge(id, tool, input.clone()) == Rule::Allow, quiet, "{id} {tool} {input}");
+        }
+    }
+    // What only lists names opens nothing, but a folder of keys is still asked about.
+    for (id, tool, place) in [
+        ("copilot", "glob", "path"),
+        ("copilot in VS Code", "list_dir", "path"),
+        ("gemini", "glob", "dir_path"),
+        ("gemini", "list_directory", "dir_path"),
+        ("cursor", "Glob", "target_directory"),
+        ("grok", "list_dir", "target_directory"),
+        ("antigravity", "list_dir", "DirectoryPath"),
+        ("antigravity", "find_by_name", "SearchDirectory"),
+    ] {
+        for (at, quiet) in [("src", true), (r"C:\Users\me\.ssh", false), (r"C:\AW", false)] {
+            let mut input = json!({ "pattern": "**/.env", "glob_pattern": "**/.env" });
+            input[place] = json!(at);
+            assert_eq!(judge(id, tool, input.clone()) == Rule::Allow, quiet, "{id} {tool} {input}");
+        }
+    }
+}
+
 #[test]
 fn the_strict_profile_is_read_from_the_guard_settings() {
     let s = scratch("strict");

@@ -21,7 +21,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::{obj, J};
-use super::payload::{action, answer, arguments, compact, file, folder, object, patch_kind, paths, reason, refused, text, ONE_ADDRESS, UNREADABLE};
+use super::payload::{action, answer, arguments, compact, file, folder, listing, object, patch_kind, paths, reason, refused, search, text, ONE_ADDRESS, UNREADABLE};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -163,17 +163,8 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
         (Harness::Shared, "view") => Ok(ActionKind::Read { paths: vec![one(&["path"])?] }),
         (Harness::Shared, "web_fetch") => Ok(ActionKind::Web { url: one(&["url"])? }),
         // The real program names the places in "paths", one or a list, and files in "glob".
-        (Harness::Shared, "grep" | "rg" | "glob") => {
-            let mut roots = paths(&args, &["paths", "path"]);
-            if roots.is_empty() {
-                roots.push(".".into());
-            }
-            let glob = text(&args, &["glob"]);
-            if !glob.is_empty() {
-                roots = roots.iter().map(|r| format!("{}/{glob}", r.trim_end_matches(['/', '\\']))).collect();
-            }
-            Ok(ActionKind::Read { paths: roots })
-        }
+        (Harness::Shared, "grep" | "rg") => Ok(search(&args)),
+        (Harness::Shared, "glob") => Ok(listing(&args)),
         // A workflow: JavaScript the model wrote, which Copilot runs itself with full access to
         // the computer and without a hook. The rules look at it as they do at "node -e".
         (Harness::Shared, "dynamic_workflows_manage") if !text(&args, &["run"]).is_empty() => {
@@ -199,6 +190,9 @@ fn kind(harness: Harness, tool: &str, raw: &Value) -> Result<ActionKind, &'stati
             if files.is_empty() { Err(UNREADABLE) } else { Ok(ActionKind::Write { paths: files }) }
         }
         (Harness::Local, "read_file") => Ok(ActionKind::Read { paths: vec![one(&["filePath"])?] }),
+        // Not in the fact sheet. (A search for files by name only lists names of the project's.)
+        (Harness::Local, "grep_search") => Ok(search(&args)),
+        (Harness::Local, "list_dir") => Ok(listing(&args)),
         (Harness::Local, "fetch_webpage") => match paths(&args, &["urls", "url"]).as_slice() {
             [url] => Ok(ActionKind::Web { url: url.clone() }),
             [] => Err(UNREADABLE),
@@ -376,8 +370,8 @@ mod tests {
         assert_eq!(before(D, PRE, &shared("rg", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
         assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "paths": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] });
         assert_eq!(before(D, PRE, &shared("rg", json!({ "pattern": ".", "paths": ["src", ssh] }))).kind, ActionKind::Read { paths: vec!["src".into(), ssh.into()] });
-        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["./.env".into()] });
-        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "paths": ["a\\", "b"], "glob": "*.pem" }))).kind, ActionKind::Read { paths: vec!["a/*.pem".into(), "b/*.pem".into()] });
+        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["**/.env".into()] });
+        assert_eq!(before(D, PRE, &shared("grep", json!({ "pattern": ".", "paths": ["a\\", "b"], "glob": "*.pem" }))).kind, ActionKind::Read { paths: vec!["a/**/*.pem".into(), "b/**/*.pem".into()] });
         // A workflow's code is looked at when it is written, not when others are listed or started.
         let run = "async () => (await import('node:fs')).readFileSync('.env')";
         assert_eq!(before(D, PRE, &shared("dynamic_workflows_manage", json!({ "operation": "author", "run": run }))).kind, ActionKind::Shell { command: r"node -e 'async () => (await import('\''node:fs'\'')).readFileSync('\''.env'\'')'".into() });
