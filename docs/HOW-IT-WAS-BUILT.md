@@ -15,7 +15,8 @@ This page says how that went, also where it went wrong. What was built on which 
    test port and folders. At the end the branches were merged one by one.
 4. **Reviewers who did not write it.** Most parts were then attacked by other agents, often by three with different tasks. What they
    found was fixed before the merge or right after it.
-5. **Tests on three systems.** GitHub Actions runs them for each change. The scripts with the real Claude Code run on my PC.
+5. **Tests on three systems.** GitHub Actions runs them for each change. The scripts with the real Claude Code run on my Windows PC and on
+   GitHub's Ubuntu and macOS machines.
 
 Before the event (December 11 to 13) it was simpler: a base and a review of it, then five parts at the same time and a review of those. In
 Git that is 41 commits before the event, and about 280 more until the morning of December 23.

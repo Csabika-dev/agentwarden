@@ -208,18 +208,12 @@ does not cover; the records and the dashboard therefore say "the request sent to
 - Plans are kept in `<data>\taskplan\plans.json`: at most 200 sessions; the session unused the longest is
   dropped first. No request text is kept, only a number to match the local AI's answer with its request.
 
-## Sandbox mode
-
-For a sandbox, the plan can choose the access to the project folder you granted: a task that only asks,
-explains or looks something up gets the folder **read-only**; any other task gets what you chose. It
-never grants more than you chose, and never a folder you did not choose. The rule is built and tested
-(`taskplan::folder_access`), but **it is not yet applied when a sandbox starts**: that is one call in the
-sandbox's start step, left to the next merge. Until then sandboxes use the access you chose.
-
 ## Honest limits
 
 - **It is Guard mode, not a wall.** Like every Guard mode check, the plan works because the AI tool asks
   AgentWarden before each step. See [Guard mode](guard.md).
+- **Not for sandboxes.** An agent in a sandbox gets the folders and the access you chose when you started
+  it, whatever the task says.
 - **Only steps it recognises.** The plan works on the kinds of risk Guard mode already finds in an
   action, plus two of its own: edits in the project (the tool's own file tools, and shell commands whose
   text says they change a file: redirections such as `echo x > README.md`, `sed -i`, `tee`, `cp`,

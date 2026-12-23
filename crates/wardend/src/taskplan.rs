@@ -292,18 +292,6 @@ pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Fin
     usual::news(app, s, a, findings, &plan).is_none()
 }
 
-/// Sandbox mode: the access a task gets to a folder the person granted. A task that only
-/// asks, explains or looks something up gets it read-only; any other task gets what the
-/// person chose. Never more than the person chose.
-#[allow(dead_code)] // to be called by `sandbox::start` for each grant (see docs/features/auto-permissions.md)
-pub fn folder_access(task: &str, chosen: warden_core::platform::Access) -> warden_core::platform::Access {
-    use warden_core::platform::Access;
-    match core::plan_task(task) {
-        Some(p) if chosen == Access::Write && !p.writes() => Access::Read,
-        _ => chosen,
-    }
-}
-
 // ---------------------------------------------------------------- the adviser
 
 struct PlanAdviser;
@@ -650,15 +638,5 @@ mod tests {
         assert_eq!(brief(&app, &format!("s{}", MAX_SESSIONS + 4))["kind"], "fix");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("failing"), "no request text is kept");
-    }
-
-    #[test]
-    fn a_sandbox_task_that_only_asks_gets_the_folder_read_only() {
-        use warden_core::platform::Access;
-        assert_eq!(folder_access("What does this project do?", Access::Write), Access::Read);
-        assert_eq!(folder_access("Look up how to deploy this", Access::Write), Access::Write, "deploying changes things");
-        assert_eq!(folder_access("Fix the failing test", Access::Write), Access::Write);
-        assert_eq!(folder_access("Fix the failing test", Access::Read), Access::Read, "never more than the person chose");
-        assert_eq!(folder_access("ok", Access::Write), Access::Write, "no task in it: what the person chose");
     }
 }
