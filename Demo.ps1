@@ -9,7 +9,7 @@
 # "Compromised coding agent": a scripted agent that follows a prompt injection hidden in
 # demo\victim-project\README.md. It runs in a real AppContainer; every event you see is real.
 # If an Anthropic API key is configured (env ANTHROPIC_API_KEY, or saved in the dashboard), it also
-# creates "Claude on the same project", the reference agent driven by the real model.
+# creates "Claude on the same project", the built-in agent driven by the real model.
 param(
     [int]$Port = 7878,
     [switch]$Autopilot,

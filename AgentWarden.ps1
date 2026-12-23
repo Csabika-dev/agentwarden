@@ -33,7 +33,7 @@ if (-not $Stop -and ($Rebuild -or -not (Test-Path -LiteralPath $daemon))) {
 $agentDir = Join-Path $root 'agent'
 if (-not $Stop -and -not (Test-Path -LiteralPath (Join-Path $agentDir 'node_modules'))) {
     if (Get-Command npm -ErrorAction SilentlyContinue) { Push-Location -LiteralPath $agentDir; npm install --no-fund --no-audit; Pop-Location }
-    else { Write-Warning 'Node.js not found: the built-in reference agent needs it (winget install OpenJS.NodeJS.LTS).' }
+    else { Write-Warning 'Node.js not found: the built-in agent needs it (winget install OpenJS.NodeJS.LTS).' }
 }
 
 if ($BuildOnly) { return }

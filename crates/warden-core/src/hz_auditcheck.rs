@@ -57,14 +57,14 @@ mod tests {
 
     #[test]
     fn sentences_and_tones() {
-        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is unchanged since 3 December.", "state": "intact" }));
-        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("AgentWarden checked its activity record. The record is unchanged since 3 December.", Some("ok")));
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is unchanged since Dec 3.", "state": "intact" }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("AgentWarden checked its activity record. The record is unchanged since Dec 3.", Some("ok")));
         let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "It could not be compared.", "state": "unconfirmed" }));
         assert_eq!(tone(&e), Some("info"), "not confirmed is not shown as fine");
         let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "Record #4 was changed.", "state": "mismatch", "known": true }));
         assert_eq!((sentence(&e).unwrap().ends_with("You said that you know about this."), tone(&e)), (true, Some("warning")));
-        let e = ev("auditcheck.mismatch", serde_json::json!({ "sentence": "Record #1234 was changed after 5 December 14:02." }));
-        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not what AgentWarden wrote. Record #1234 was changed after 5 December 14:02.", Some("danger")));
+        let e = ev("auditcheck.mismatch", serde_json::json!({ "sentence": "Record #1234 was changed after Dec 5, 14:02." }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not what AgentWarden wrote. Record #1234 was changed after Dec 5, 14:02.", Some("danger")));
         let e = ev("auditcheck.unclear", serde_json::json!({ "sentence": "An earlier record is gone." }));
         assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("The activity record needs a look. An earlier record is gone.", Some("warning")));
         assert!(sentence(&ev("auditcheck.known", serde_json::json!({ "sentence": "X." }))).unwrap().contains("another change will"));

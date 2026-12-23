@@ -336,9 +336,9 @@ fn local(ts: &str) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::DateTime::parse_from_rfc3339(ts).ok().map(|t| t.with_timezone(&chrono::Local))
 }
 
-/// "20 December 2026, 16:20" in local time.
+/// "Dec 20, 2026, 16:20" in local time.
 fn when(ts: &str) -> String {
-    local(ts).map(|t| t.format("%-d %B %Y, %H:%M").to_string()).unwrap_or_else(|| ts.to_string())
+    local(ts).map(|t| t.format("%b %-d, %Y, %H:%M").to_string()).unwrap_or_else(|| ts.to_string())
 }
 
 /// "16:20:05" in local time.
