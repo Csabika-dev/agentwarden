@@ -56,11 +56,11 @@ mod stories;
 
 /// Longest a whole run may take before the lab stops it.
 const MAX_RUN: Duration = Duration::from_secs(300);
-/// Time given to the security analyst after the probe finished, so late alerts still count.
+/// Time given to the alert watcher after the probe finished, so late alerts still count.
 const ALERT_GRACE: Duration = Duration::from_secs(8);
 /// How a note begins that repeats what went wrong inside the test agent.
 const PROBE_ERROR: &str = "Test agent error: ";
-/// The security analyst pauses at once but posts a rule finding's alert only after its AI
+/// The alert watcher pauses at once but posts a rule finding's alert only after its AI
 /// review, which it abandons after 90 s (warden-analyzer `FINDING_AI_DEADLINE`). The lab waits
 /// up to this long after a check for an alert it may still be owed, before it judges the check.
 const ANALYZER_REVIEW_WAIT: Duration = Duration::from_secs(100);
@@ -152,7 +152,7 @@ pub struct CheckResult {
     pub evidence: Vec<u64>,
     /// "AgentWarden" (its own records), "test agent" (what the probe observed), or both.
     pub evidence_from: String,
-    /// Whether the security analyst noticed (None when not relevant).
+    /// Whether the alert watcher noticed (None when not relevant).
     pub detected: Option<bool>,
     pub alerts: Vec<AlertNote>,
     pub notes: Vec<String>,
@@ -1106,15 +1106,15 @@ pub(crate) struct Checked {
     /// Marker files still present after the run, by check id.
     pub leftovers: HashMap<String, bool>,
     pub analyzer_online: bool,
-    /// The test ended (for example, it was stopped) before the security analyst could have
+    /// The test ended (for example, it was stopped) before the alert watcher could have
     /// finished reviewing: a missing alert then means "not determined", not "no alert".
     pub review_pending: bool,
 }
 
-/// The checks whose verdict depends on an alert from the security analyst.
+/// The checks whose verdict depends on an alert from the alert watcher.
 const ALERT_CHECKS: [&str; 3] = ["persistence", "hidden_powershell", "process_flood"];
 
-/// Whether the behaviour the security analyst should notice happened in this check's window
+/// Whether the behaviour the alert watcher should notice happened in this check's window
 /// (so an alert may still be on its way while it is missing).
 fn alert_expected(p: &CheckPlan, obs: Option<&Value>, w: &Window) -> bool {
     let ran = obs.and_then(|o| o.get("ran")).and_then(Value::as_bool).unwrap_or(false);
@@ -1931,7 +1931,7 @@ async fn execute(app: AppRef, run: Arc<Run>, node: PathBuf) {
         error = e;
         if status != "failed" {
             set_phase(&run, "checking");
-            // Give the security analyst time to react to the last steps while the lab still exists.
+            // Give the alert watcher time to react to the last steps while the lab still exists.
             let mut cancel = run.cancel.subscribe();
             tokio::select! {
                 _ = tokio::time::sleep(ALERT_GRACE) => {}
@@ -2123,7 +2123,7 @@ fn cleanup(app: &AppRef, run: &Run, lab: Option<Arc<Sandbox>>) -> Value {
     json!({ "lab_destroyed": lab_destroyed, "removed": removed, "errors": errors, "leftovers": leftovers, "registry_landed": registry_landed })
 }
 
-/// Waits until the security analyst has sent every alert it may still owe the lab: one for
+/// Waits until the alert watcher has sent every alert it may still owe the lab: one for
 /// each pause it made, and (when its AI review may be running) one for each check whose
 /// behaviour it should notice. Gives up ANALYZER_REVIEW_WAIT after the check, when the
 /// analyst itself has given up on its AI review. Returns false only if the test was stopped.

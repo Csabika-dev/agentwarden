@@ -25,7 +25,6 @@
   ];
   const RULE_LABEL = { allow: 'Allow', ask: 'Ask me', block: 'Block' };
 
-
   // ------------------------------------------------------------ new sandbox dialog
   AW.hooks.newSandboxFields.push((d, currentOption) => {
     d.aw_project = d.aw_project || '';
@@ -49,16 +48,16 @@
           h('input', { type: 'radio', name: 'aw-preset', value: id, checked: d.aw_preset === id, onchange: () => { d.aw_preset = id; } }),
           h('span', {}, h('strong', {}, label), h('br'), h('small', { class: 'muted' }, desc)))));
     const claudeBox = h('fieldset', { 'data-aw': 'claude' }, h('legend', {}, 'Claude Code'),
-      h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Claude Code runs inside the sandbox with no administrator step. AgentWarden checks every tool it uses (commands, file changes, web) before it runs, and it uses the AI through AgentWarden\'s gateway with your API key from Settings. It needs a task (the Task box above).'),
+      h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'AgentWarden checks every command, file change and web request of Claude Code before it happens. Claude Code uses your API key from Settings without ever seeing it. It needs a task.'),
       projField,
-      h('div', { class: 'field' }, h('div', { id: 'aw-preset-label', class: 'label', style: 'font-weight:600;margin-bottom:4px' }, 'Tool approvals'), presetBox));
+      h('div', { class: 'field' }, h('div', { id: 'aw-preset-label', class: 'label', style: 'font-weight:600;margin-bottom:4px' }, 'When to ask you'), presetBox));
 
     const cliInp = h('input', { class: 'input mono', id: 'aw-cli', spellcheck: 'false', value: '', oninput: ev => { d.aw_cli = ev.target.value; } });
     const cliProj = h('input', { class: 'input mono', id: 'aw-cli-project', spellcheck: 'false', value: '', placeholder: `Optional: ${AW.pathExample()}`,
       oninput: ev => { d.aw_project = ev.target.value; } });
     const cliBox = h('fieldset', { 'data-aw': 'cli' }, h('legend', {}, 'Command-line agent'),
       h('div', { class: 'field' }, h('label', { for: 'aw-cli' }, 'Command line'), cliInp,
-        h('div', { class: 'hint' }, 'Runs through AgentWarden\'s bridge inside the sandbox: the agent finds the proxy (HTTPS_PROXY) and the AI gateway (ANTHROPIC_BASE_URL) on 127.0.0.1 without an administrator step. Its own sign-in or AI service must be allowed in the network rules. AgentWarden does not see its individual tool calls.')),
+        h('div', { class: 'hint' }, 'The websites it needs, such as its own AI service, must be on the list of allowed websites. AgentWarden sees what it does on this PC and online, but not its single tool calls. The agent finds AgentWarden\'s connection in HTTPS_PROXY and ANTHROPIC_BASE_URL.')),
       h('div', { class: 'field' }, h('label', { for: 'aw-cli-project' }, 'Project folder'), cliProj,
         h('div', { class: 'hint' }, 'Optional. The agent starts in this folder; AgentWarden adds it to Folder access with write permission.')));
 
@@ -171,36 +170,38 @@
     if (!c.req) return h('span', { class: 'badge' }, 'Not recorded');
     const dt = c.req.details || {}, ok = c.req.result === 'ok';
     const who = { user: ok ? 'You allowed it' : 'You blocked it', timeout: 'No answer: blocked', tool_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule',
-      command_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule', default: ok ? 'Allowed (tool settings)' : 'Blocked (tool settings)', mcp: 'Allowed (MCP guard checks it)', invalid: 'Blocked: malformed',
+      command_rule: ok ? 'Allowed by your rule' : 'Blocked by your rule', default: ok ? 'Allowed by default' : 'Blocked by default', mcp: 'Checked as a connected tool', invalid: 'Blocked: malformed',
       too_large: 'Blocked: too large to check', too_long: 'Blocked: too long to show you', hidden_text: 'Blocked: part of it could not be shown to you' }[dt.decided_by] || (ok ? 'Allowed' : 'Blocked');
     return h('span', { class: 'badge ' + (ok ? 'res-ok' : 'res-blocked'), title: dt.why || '' }, who);
   }
-  function resultCell(c) {
-    if (!c.res) {
-      if (c.req && c.req.result !== 'ok') return h('span', { class: 'faint' }, 'Did not run');
-      return h('span', { class: 'faint' }, c.req ? 'Running or no result reported' : '—');
-    }
+  function resultCell(c, running) {
+    if (!c.res) return h('span', { class: 'faint' }, c.req && c.req.result !== 'ok' ? 'Did not run' : running ? 'No result yet' : 'No result reported');
     const dt = c.res.details || {};
     return h('div', {},
       h('span', { class: 'badge ' + (dt.ok === false ? 'res-error' : 'res-ok') }, dt.ok === false ? 'Failed' : 'Done'), ' ',
       dt.excerpt ? h('code', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, trunc(dt.excerpt, 240)) : h('span', { class: 'faint' }, 'no output'),
-      dt.redacted && Object.keys(dt.redacted).length ? h('div', { class: 'faint', style: 'font-size:12px' }, 'Secrets in the output were hidden in this log.') : null);
+      dt.redacted && Object.keys(dt.redacted).length ? h('div', { class: 'faint', style: 'font-size:12px' }, 'Keys in the output are hidden here.') : null);
+  }
+  /** The name as Claude Code writes it; a connected tool (mcp__notes__read_note) in words. */
+  function toolName(t) {
+    const m = /^mcp__(.+?)__(.+)$/.exec(t || '');
+    return m ? h('span', {}, h('code', {}, m[2]), ` of “${m[1]}”`) : h('code', {}, t || '?');
   }
   function callsTable(sb) {
     const s = entry(sb.id);
     const rows = s.order.slice().reverse().slice(0, 300).map(k => s.calls.get(k)).filter(Boolean);
-    if (!s.loaded && !rows.length) return h('p', { class: 'muted' }, 'Loading tool activity…');
+    if (!s.loaded && !rows.length) return h('p', { class: 'muted' }, 'Loading…');
     if (!rows.length) return h('p', { class: 'muted' }, sb.status === 'running'
       ? 'Claude Code has not used a tool yet. Each command, file change or web request appears here as it happens.'
       : 'No tool calls yet. Start the agent to see each command, file change and web request here as it happens.');
-    return h('div', { class: 'table-wrap' }, h('table', {},
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'stack-table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Tool'), h('th', {}, 'What'), h('th', {}, 'Decision'), h('th', {}, 'Result'))),
       h('tbody', {}, rows.map(c => h('tr', { key: 'call-' + c.key },
         h('td', { class: 'nowrap', title: c.ts || '' }, c.ts ? fmtTime(c.ts) : ''),
-        h('td', {}, h('code', {}, c.tool || '?')),
-        h('td', { style: 'min-width:140px;max-width:340px;white-space:normal' }, c.target ? h('code', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, trunc(c.target, 300)) : h('span', { class: 'faint' }, '—')),
+        h('td', {}, toolName(c.tool)),
+        h('td', { style: 'min-width:240px;max-width:420px;white-space:normal' }, c.target ? h('code', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, trunc(c.target, 300)) : null),
         h('td', {}, decisionBadge(c)),
-        h('td', { style: 'min-width:220px;white-space:normal' }, resultCell(c)))))));
+        h('td', { style: 'min-width:220px;white-space:normal' }, resultCell(c, sb.status === 'running')))))));
   }
 
   // Rules editor. Works on a draft copy; saved with PUT /api/sandboxes/{id}/tools.
@@ -279,8 +280,8 @@
       if (r) { s.policy = r; drafts.delete(sb.id); redraw(sb); }
     };
     return card('Tool rules', 'lock', d.dirty ? h('span', { class: 'badge res-pending' }, 'Unsaved changes') : null,
-      h('p', { class: 'muted' }, 'These rules decide which of Claude Code\'s tools run without asking. They are checked by AgentWarden before each tool call; the folder, network and AI gateway rules of this sandbox apply to everything in any case.'),
-      h('div', { class: 'field' }, h('label', { for: 'aw-rules-preset' }, 'Default'),
+      h('p', { class: 'muted' }, 'These rules decide what Claude Code may do without asking you. The folder, network and AI rules of this sandbox apply in any case.'),
+      h('div', { class: 'field', style: 'margin-bottom:10px' }, h('label', { for: 'aw-rules-preset' }, 'Default'),
         h('select', { class: 'input', id: 'aw-rules-preset', style: 'width:auto', onchange: ev => { d.preset = ev.target.value; touch(); } },
           [['auto', `Automatic (from the security level: ${(PRESETS.find(p => p[0] === view.preset) || [0, view.preset])[1]})`]].concat(PRESETS.map(p => [p[0], p[1]]))
             .map(([v, l]) => h('option', { value: v, selected: d.preset === v ? 'selected' : null }, l)))),
@@ -290,7 +291,7 @@
           const rule = previewRule(effective, g.group);
           return h('tr', { key: 'def-' + g.group }, h('td', {}, g.label), h('td', { class: 'faint' }, (g.tools || []).length ? trunc(g.tools.join(', '), 160) : 'Anything else'), h('td', {}, h('span', { class: 'badge ' + (rule === 'block' ? 'res-blocked' : rule === 'ask' ? 'res-pending' : 'res-ok') }, RULE_LABEL[rule])));
         })))),
-      h('p', { class: 'faint', style: 'font-size:12.5px' }, view.mcp_note || ''),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:8px' }, 'Connected tools have rules of their own, on the MCP tab.'),
       h('h4', {}, 'Your rules'),
       rows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Applies to'), h('th', {}, 'Rule'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))), h('tbody', {}, rows)))
         : h('p', { class: 'muted' }, 'No rules yet. Choose "Always allow" or "Always block" when Claude Code asks, or add one here.'),
@@ -323,11 +324,11 @@
       if (!isClaude(sb)) {
         el.append(card('Agent activity', 'sandbox', null,
           h('p', { class: 'muted' }, isBridged(sb)
-            ? 'This sandbox runs a command-line agent. AgentWarden sees what it does at the system level (Processes, Files, Network, Terminal) but cannot see or approve its individual tool calls; that is available for Claude Code.'
-            : 'Tool-by-tool activity and approvals are available for Claude Code sandboxes. Create a sandbox with Claude Code to use them.')));
+            ? 'AgentWarden sees what this agent does on this PC (Processes, Files, Network, Terminal), but not its single tool calls. It sees and checks those only for Claude Code.'
+            : 'Single tool calls are shown and checked only for Claude Code in a sandbox.')));
         return;
       }
-      el.append(h('div', { class: 'stack' }, slotDiv('calls'), slotDiv('rules')));
+      el.append(h('div', { class: 'stack sb-over' }, slotDiv('calls'), slotDiv('rules')));
       rulesEl = el;
       slot(el, 'rules', rulesCard(sb));
       load(sb.id).then(() => { if (AW.S.selectedId === sb.id && el.isConnected) slot(el, 'rules', rulesCard(sb)); });
@@ -344,9 +345,9 @@
       const blocked = calls.filter(c => c.req && c.req.result !== 'ok').length;
       slot(el, 'calls', card('Tool calls', 'activity',
         h('span', { class: 'faint', style: 'font-size:12px' }, `${calls.length} call${calls.length === 1 ? '' : 's'} · ${blocked} blocked${pending ? ` · ${pending} waiting for you` : ''}`),
-        pending ? h('div', { class: 'callout warn', style: 'margin-bottom:10px' }, `Claude Code is waiting for your answer on ${pending} tool call${pending > 1 ? 's' : ''} (see the banner above).`) : null,
+        pending ? h('div', { class: 'callout warn', style: 'margin-bottom:10px' }, `Claude Code waits for your answer to ${pending === 1 ? 'the question' : pending + ' questions'} at the top of this page.`) : null,
         callsTable(sb),
-        h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:8px' }, 'Reported by Claude Code\'s hooks inside the sandbox. What a tool actually did on the system is recorded independently under Processes, Files and Network.')));
+        h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:8px' }, 'This is what Claude Code reported. What really happened on this PC is under Processes, Files and Network.')));
     },
   }, { after: 'overview' });
 
@@ -363,38 +364,55 @@
       const calls = [...s.calls.values()];
       const pending = AW.S.approvals.filter(x => x.kind === 'tool' && x.sandbox_id === sb.id).length;
       stats = [h('dt', {}, 'Tool calls'), h('dd', {}, s.loaded ? `${calls.length} (${calls.filter(c => c.req && c.req.result !== 'ok').length} blocked)${pending ? `, ${pending} waiting for you` : ''}` : 'Loading…'),
-        h('dt', {}, 'Tool approvals'), h('dd', {}, s.policy ? (PRESETS.find(p => p[0] === s.policy.preset) || [0, s.policy.preset])[1] : '…')];
+        h('dt', {}, 'When it asks you'), h('dd', {}, s.policy ? (PRESETS.find(p => p[0] === s.policy.preset) || [0, s.policy.preset])[1] : '…')];
     }
     return card(claude ? 'Claude Code' : 'Command-line agent', 'sandbox',
       claude ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ov-agenttools', onclick: () => AW.goTab('agenttools') }, 'Show tool calls') : null,
       h('dl', { class: 'kv' },
         h('dt', {}, 'Program'), h('dd', {}, h('code', {}, trunc(a.command || '—', 200))),
         h('dt', {}, 'Works in'), h('dd', {}, a.project ? h('code', {}, a.project) : h('span', { class: 'faint' }, 'Its own workspace')),
-        stats,
-        h('dt', {}, 'Networking'), h('dd', {}, 'Through AgentWarden\'s bridge inside the sandbox (no administrator step needed)')),
-      noKey && claude ? h('div', { class: 'callout warn section' }, 'No Anthropic API key is set, so Claude Code cannot work yet. ',
-        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { AW.S.view = 'system'; AW.renderChrome(); AW.remount(); } }, 'Open Settings'), ' and add your key. Claude Code never sees it; AgentWarden adds it on the way out.') : null,
+        stats),
+      noKey && claude ? h('div', { class: 'callout warn section' }, 'Claude Code cannot work yet: no API key is set. AgentWarden keeps the key; Claude Code never sees it. ',
+        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-key', onclick: () => AW.goSettings('keystate') }, 'Add a key')) : null,
       claude && !a.task ? h('p', { class: 'faint' }, 'Claude Code needs a task: give one when you start it.') : null);
   });
 
-  // ------------------------------------------------------------ approval card
-  // A tool approval shows the request in full, not cut short: for a command, exactly
-  // the command that will run. AgentWarden blocks a command it cannot show that way
-  // (too long, holding something that looks like a secret, or invisible characters)
-  // instead of asking about it.
+  // ------------------------------------------------------------ the question about a tool
+  // It shows the request in full, not cut short: for a command, exactly the command
+  // that will run. AgentWarden blocks a command it cannot show that way (too long,
+  // holding something that looks like a secret, or invisible characters) instead of
+  // asking about it.
+  const WISH = [['run a command: ', 'run a command'], ['create or replace the file ', 'create or replace a file'], ['change the file ', 'change a file'], ['fetch a web page: ', 'open a web page'], ['search the web for: ', 'search the web']];
+  const PART = { file_path: 'File', notebook_path: 'Notebook', content: 'New content', old_string: 'Takes out', new_string: 'Puts in', url: 'Address', prompt: 'What it wants to know from the page', query: 'Searches for', description: 'Description' };
+  /** A simple request as named parts, each in a box of its own, so that text in one part cannot
+   *  pass for another. The file or address comes first. Null when it is not simple: then it is
+   *  shown exactly as it came. */
+  function partsOf(text) {
+    let v; try { v = JSON.parse(text); } catch (_) { return null; }
+    const list = v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : [];
+    const plain = ([k, x]) => /^[\w-]{1,60}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof x) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/.test(String(x));
+    const known = Object.keys(PART), at = k => known.includes(k) ? known.indexOf(k) : known.length;
+    return list.length && list.every(plain) ? list.sort((a, b) => at(a[0]) - at(b[0])).map(([k, x]) => [PART[k] || k, String(x)]) : null;
+  }
   AW.hooks.approvalKinds.tool = (a, decide) => {
-    const detail = String(a.detail || '');
-    return h('div', { key: 'ap-' + a.id, class: 'approval', 'data-aid': a.id },
-      icon('approval'),
-      h('div', { class: 'what' },
-        h('div', {}, h('span', { class: 'muted' }, `${AW.sbName(a.sandbox_id)} wants to `), h('strong', {}, a.title || 'use a tool')),
-        detail ? h('pre', { class: 'ap-detail', tabindex: '0', 'aria-label': 'The full request' }, detail) : null,
-        detail.length > 300 || detail.split('\n').length > 6 ? h('div', { class: 'faint', style: 'font-size:12px' }, 'Long request: scroll inside the box and read all of it before you answer.') : null,
-        h('div', { class: 'ttl', 'data-ttl': '' }, '')),
-      h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ap-once-' + a.id, onclick: () => decide(a, true, false) }, icon('check'), 'Allow once'),
-        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'ap-always-' + a.id, onclick: () => decide(a, true, true) }, 'Always allow') : null,
-        h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ap-block-' + a.id, onclick: () => decide(a, false, false) }, icon('x'), 'Block'),
-        a.can_remember ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'ap-blockall-' + a.id, onclick: () => decide(a, false, true) }, 'Always block') : null));
+    const title = String(a.title || 'use a tool'), wish = WISH.find(([t]) => title.startsWith(t));
+    const scope = String(a.kind_label || '').split(' · ')[1] || '';
+    // A step that cannot be taken back: AgentWarden's own sentence about it stands before the command.
+    const said = /^This step cannot be taken back/.test(scope) ? /^(.+?)\n\n([^]*)$/.exec(String(a.detail || '')) : null;
+    const request = said ? said[2] : String(a.detail || '');
+    const parts = wish && wish[1] === 'run a command' ? null : partsOf(request);
+    const long = (parts ? parts.map(p => p[1]) : [request]).some(t => t.length > 220 || t.split('\n').length > 6); // more than a box shows on a phone
+    const box = (text, label) => h('pre', { class: 'ap-detail', tabindex: '0', 'aria-label': label }, text);
+    const el = AW.question(a, {
+      title: `${AW.sbName(a.sandbox_id)} wants to ${wish ? wish[1] : title}`,
+      why: [
+        long ? 'Read all of it before you answer. Scroll in the box if it does not fit.' : null,
+        said ? said[1] : 'The tool rules of this sandbox say to ask you first.',
+        scope ? scope.replace(/`([^`]+)`/g, '“$1”').replace(/^"Always" applies to/, '“Always” counts for') + '.' : null,
+      ], decide });
+    // AW.question would cut a long text. Nobody can judge what is not shown.
+    if (parts) el.querySelector('.ask-title').after(...parts.flatMap(([label, text]) => [h('div', { class: 'ask-part' }, label), box(text, label)]));
+    else if (request) el.querySelector('.ask-title').after(box(request, 'The whole request'));
+    return el;
   };
 })();

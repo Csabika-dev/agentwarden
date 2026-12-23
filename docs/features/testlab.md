@@ -31,7 +31,7 @@ did happen, and where the proof is in the audit log.
    - **Risky settings:** things your settings allow, for example pastebin.com on the allow list,
      no spending limit, or secret removal turned off. These are not broken protections, so the lab
      does not try them. Each one has a button that opens the right setting (network rules, folder
-     access, AI gateway rules, the tool rules on the Agent tab, the MCP tab, or the alert watcher's
+     access, rules for AI requests, the tool rules on the Agent tab, the MCP tab, or the alert watcher's
      settings on the Alerts tab).
    - **Each check** is one line: did the protection hold, and what happened. "Details" shows what it
      tries, what was expected, why it matters, whether the alert watcher noticed, and "Proof": the
