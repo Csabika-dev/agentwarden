@@ -642,7 +642,7 @@ function decisions() {
       buttons: [{ id: 'tl-' + s.key, label: 'Show why', icon: 'eye', onclick: () => openSession(s.key) }, clear] }
       : { id: 'taint-' + s.key, rank: 10, title: `${toolName(s.tool)} may have read hidden instructions`,
         text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI${s.task ? ` (your request: “${short(s.task, 60)}”)` : ''}. AgentWarden asks before risky actions there until you clear this.`,
-        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key, 'actions') }, clear] });
+        buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key) }, clear] });
   }
   for (const t of G.tools.data || []) {
     if (t.status === 'needs_attention') rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',

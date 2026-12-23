@@ -507,7 +507,7 @@ fn joined_reasons(cs: &[Concern], n: usize) -> String {
     let mut text = shown.join(" ");
     if cs.len() > n {
         let more = cs.len() - n;
-        text.push_str(&format!(" The command has {more} more step{} like {}.", if more == 1 { "" } else { "s" }, if more == 1 { "this" } else { "these" }));
+        text.push_str(&format!(" AgentWarden has {more} more reason{} to ask about this command.", if more == 1 { "" } else { "s" }));
     }
     text
 }
