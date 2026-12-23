@@ -10,8 +10,9 @@
 //! are not on our list are left out of the request. Every billable request
 //! reserves its worst-case cost against the budget before it is forwarded and is
 //! settled afterwards, even if the client disconnects mid-response.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -59,41 +60,164 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
         [
             ("private_key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
             ("anthropic_key", r"sk-ant-[A-Za-z0-9_\-]{20,}"),
-            ("openai_key", r"sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
+            // The word has to begin with it, or every "task-..." would be one. An escaped sign, or a
+            // color of the terminal, may end right before it.
+            ("openai_key", r"(?P<before>\b|\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|(?:\x1b|\\u001[bB])\[[0-9;]*[A-Za-z])sk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
             ("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
             ("github_token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b"),
             ("slack_token", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b"),
             ("google_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
             ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
-            ("connection_string_password", r"(?i)(password|pwd)=([^;\s]{4,})"),
+            // where one may begin: `without_secrets` looks at the whole value
+            ("connection_string_password", r"(?i)(?P<name>password|pwd)=[^;\s]{4}"),
         ]
         .into_iter()
-        .map(|(n, r)| (n, Regex::new(r).unwrap()))
+        // Only plain letters make a word here: in Chinese or Japanese no space stands between the
+        // text and a key.
+        .map(|(n, r)| (n, Regex::new(&r.replace(r"\b", r"(?-u:\b)")).unwrap()))
         .collect()
     })
+}
+
+/// Whether what stands after `password=` or `pwd=` is not one: nothing, a word for "nothing", a
+/// placeholder, or the place that the real one is read from. Programs are full of such lines.
+fn is_no_password(name: &str, value: &str) -> bool {
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [no_password, folder] = R.get_or_init(|| {
+        // how such a value ends, and what the name of a variable for a password has in it
+        let end = r#"(?:["'`,)\]}&|>\\]|$)"#;
+        let a = r"(?i:pass|pwd|secret)";
+        let no_password = format!(r#"(?x)^(?:
+              (?:""|''|``)(?:[^"'`]|$)  |  [,&]\w+=
+            | \\?["'`]?(?:
+                  (?:(?i:none|null|nil|undefined|true|false|password|passwd|pwd|secret) | \*{{3,}} | [xX]{{4,}} | %[sdv]) {end}
+                | \$(?: [({{] | env: | [A-Z_][A-Z0-9_]*{end} | [A-Za-z_]*{a}[A-Za-z_]*{end} | \w+(?:->|\[["'`$]) )
+                | %(?: [A-Za-z_]\w*% | \(\w+\)s )
+                | \{{\{{ | \#\{{ | \{{[A-Za-z_.]*{a}[A-Za-z_.]*\}}
+                | <[A-Za-z_.\-]+>{end} | \[(?:REDACTED:|decoy\])
+                | (?:os|process|import\.meta|Deno|System|Environment|std|env|self|this|config|settings|args|options|secrets)(?:\.|::|->)[A-Za-z_]
+                | (?:environ|ENV)\[ | [A-Za-z_][\w.]*\(["'`)]
+                | [A-Za-z_.]*{a}[A-Za-z_.]*(?:[)\]}}]|,$) | [:@][A-Za-z_]*{a}[A-Za-z_]*{end}
+              )
+            )"#);
+        // the folder that a shell works in: PWD=/workspace/app
+        let folder = r#"^["'`]?(?:[A-Za-z]:[\\/]|\\\\[A-Za-z]|~(?:/|$)|\.{1,2}/|(?:/[a-z_\-]+|(?:/[\w.\-@+]+){2,}/?)(?:["'`:,)]|$))"#;
+        [Regex::new(&no_password).unwrap(), Regex::new(folder).unwrap()]
+    });
+    no_password.is_match(value) || (name.eq_ignore_ascii_case("pwd") && folder.is_match(value))
+}
+
+/// `text` with every secret replaced; each one is given to `removed` with its type. None if there
+/// is nothing to replace.
+fn without_secrets(text: &str, removed: &mut dyn FnMut(&'static str, &str)) -> Option<String> {
+    // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
+    let mut now = crate::decoy::hide_decoys(text);
+    for (kind, re) in secret_patterns() {
+        let (mut out, mut done, mut from) = (String::new(), 0, 0);
+        while let Some(c) = re.captures_at(&now, from) {
+            let hit = c.get(0).unwrap();
+            let start = c.name("before").map_or(hit.start(), |b| b.end());
+            let mut end = hit.end();
+            if let Some(name) = c.name("name") {
+                let value = &now[name.end() + 1..];
+                let word = |s: &str| s.find(|c: char| c == ';' || c.is_whitespace()).unwrap_or(s.len());
+                // its beginning is enough to tell, however long the rest is
+                let near = value.char_indices().nth(200).map_or(value, |(i, _)| &value[..i]);
+                if is_no_password(name.as_str(), &near[..word(near)]) {
+                    from = name.end() + 1; // a real one may follow without a space
+                    continue;
+                }
+                end = name.end() + 1 + word(value);
+            }
+            // what surrounds a decoy (the first and last line of a key file) is nobody's key either
+            if !now[start..end].contains("[decoy]") {
+                removed(kind, &now[start..end]);
+            }
+            out.push_str(&now[done..start]);
+            out.push_str(&format!("[REDACTED:{kind}]"));
+            (done, from) = (end, end);
+        }
+        if done > 0 {
+            out.push_str(&now[done..]);
+            now = out;
+        }
+    }
+    (now != text).then_some(now)
 }
 
 /// Replaces secrets in every string of the JSON value and counts them per type. Returns
 /// whether anything was changed (a decoy key is taken out, but not counted).
 pub fn redact(v: &mut Value, found: &mut Found) -> bool {
+    take_out(v, &mut |kind, _| *found.entry(kind).or_default() += 1)
+}
+
+fn take_out(v: &mut Value, removed: &mut dyn FnMut(&'static str, &str)) -> bool {
     match v {
-        Value::String(s) => {
-            // [decoy] AgentWarden's own decoy keys are not keys to replace: taken out first, not counted
-            let mut out = crate::decoy::hide_decoys(s);
-            for (name, re) in secret_patterns() {
-                let n = re.find_iter(&out).count() as u32;
-                if n > 0 {
-                    *found.entry(name).or_default() += n;
-                    out = re.replace_all(&out, format!("[REDACTED:{name}]").as_str()).into_owned();
-                }
+        Value::String(s) => match without_secrets(s, removed) {
+            Some(clean) => {
+                *s = clean;
+                true
             }
-            let changed = out != *s;
-            *s = out;
-            changed
-        }
-        Value::Array(a) => a.iter_mut().fold(false, |c, x| redact(x, found) | c),
-        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| redact(x, found) | c),
+            None => false,
+        },
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| take_out(x, removed) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (_, x)| take_out(x, removed) | c),
         _ => false,
+    }
+}
+
+/// What was taken out of one request.
+#[derive(Default)]
+struct Removed {
+    /// The type of each secret, and a hash that tells it from another one. The secret is not kept.
+    secrets: Vec<(&'static str, u64)>,
+    /// A secret that stands where a name belongs (see [`NAMES`]), so it is still there.
+    in_name: Option<&'static str>,
+}
+
+impl Removed {
+    fn add(&mut self, kind: &'static str, secret: &str) {
+        self.secrets.push((kind, hash_key().hash_one(secret)));
+    }
+    fn count(&self) -> Found {
+        let mut found = Found::new();
+        self.secrets.iter().for_each(|(kind, _)| *found.entry(kind).or_default() += 1);
+        found
+    }
+}
+
+/// The key of all hashes here: random, new with every start, and never stored.
+fn hash_key() -> &'static RandomState {
+    static K: OnceLock<RandomState> = OnceLock::new();
+    K.get_or_init(RandomState::new)
+}
+
+/// Fields that only say which tool or which call is meant. They are never changed: the same name
+/// stands in other places too, and the provider refuses one with a bracket in it.
+const NAMES: &[&str] = &["id", "name", "tool_use_id", "tool_name"];
+
+/// Fields for what a tool takes. Everything in there is text, whatever it is called.
+const TOOL_INPUT: &[&str] = &["input", "input_schema", "input_examples"];
+
+/// As [`redact`], for a part of a request to the AI.
+fn clean(v: &mut Value, removed: &mut Removed) -> bool {
+    match v {
+        Value::Array(a) => a.iter_mut().fold(false, |c, x| clean(x, removed) | c),
+        Value::Object(m) => m.iter_mut().fold(false, |c, (k, x)| {
+            let changed = match x {
+                Value::String(s) if NAMES.contains(&k.as_str()) => {
+                    let mut what = "decoy_key";
+                    if without_secrets(s, &mut |kind, _| what = kind).is_some() {
+                        removed.in_name = Some(what);
+                    }
+                    false
+                }
+                x if TOOL_INPUT.contains(&k.as_str()) => take_out(x, &mut |kind, s| removed.add(kind, s)),
+                x => clean(x, removed),
+            };
+            changed | c
+        }),
+        text => take_out(text, &mut |kind, s| removed.add(kind, s)),
     }
 }
 
@@ -123,9 +247,9 @@ fn is_signed_summary(block: &Value) -> bool {
 ///   the same text is changed in the same way, is what later thinking is written from, so that
 ///   stays valid. Only thinking that follows a changed block *within the same answer* was written
 ///   next to the original text; the provider would refuse it, so it is left out.
-fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
+fn redact_messages(messages: &mut Value, removed: &mut Removed) -> usize {
     let Some(list) = messages.as_array_mut() else {
-        redact(messages, found);
+        clean(messages, removed);
         return 0;
     };
     let mut left_out = 0;
@@ -135,7 +259,7 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
         let by_ai = m.get("role").and_then(Value::as_str) == Some("assistant");
         changed &= by_ai;
         let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
-            changed |= redact(m, found) && by_ai;
+            changed |= clean(m, removed) && by_ai;
             continue;
         };
         blocks.retain_mut(|b| {
@@ -144,7 +268,7 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
                 return !changed;
             }
             if !is_signed_summary(b) {
-                changed |= redact(b, found) && by_ai;
+                changed |= clean(b, removed) && by_ai;
             }
             true
         });
@@ -155,21 +279,21 @@ fn redact_messages(messages: &mut Value, found: &mut Found) -> usize {
 /// How many secrets of each type were taken out.
 type Found = std::collections::BTreeMap<&'static str, u32>;
 
-/// What was already recorded as taken out of a conversation. An AI program sends the whole
-/// conversation again with every request, so without this one key would be recorded (and count
-/// against the sandbox's trust score) as many times as the AI answers.
+/// The secrets that the record names already, each as a hash together with its sandbox and its
+/// conversation. An AI program sends the whole conversation again with every request, and once
+/// more when the provider was busy. Without this one key would be recorded (and count against the
+/// sandbox's trust score) every time.
 #[derive(Default)]
-struct Recorded(HashMap<(String, bool, u64), (usize, Found)>);
+struct Recorded(HashSet<u64>);
 
 impl Recorded {
-    /// Conversations remembered at the same time. Forgetting them only means one more line.
-    const MAX: usize = 1_000;
+    /// Secrets remembered at the same time. Forgetting them only means one more line.
+    const MAX: usize = 100_000;
 
-    /// What is new in this request compared to the one before it in the same conversation.
-    /// A conversation is told by its first message; if it did not grow, it is a new attempt.
-    fn news(&mut self, sandbox: &str, billable: bool, messages: Option<&Value>, found: &Found) -> Found {
-        fn text(v: &Value, h: &mut std::collections::hash_map::DefaultHasher) {
-            use std::hash::Hash;
+    /// Those of `secrets` that no request of this conversation had in it before. A conversation is
+    /// told by its first message.
+    fn news(&mut self, sandbox: &str, messages: Option<&Value>, secrets: &[(&'static str, u64)]) -> Found {
+        fn text<H: Hasher>(v: &Value, h: &mut H) {
             match v {
                 Value::String(s) => s.hash(h),
                 Value::Array(a) => a.iter().for_each(|x| text(x, h)),
@@ -178,16 +302,19 @@ impl Recorded {
                 _ => {}
             }
         }
-        let list = messages.and_then(Value::as_array);
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        list.and_then(|a| a.first()).inspect(|m| text(m, &mut h));
-        let (key, len) = ((sandbox.to_string(), billable, std::hash::Hasher::finish(&h)), list.map_or(0, Vec::len));
-        let before = self.0.get(&key).filter(|(n, _)| len > *n).map(|(_, f)| f.clone()).unwrap_or_default();
-        if self.0.len() >= Self::MAX {
-            self.0.clear();
+        let mut h = hash_key().build_hasher();
+        messages.and_then(Value::as_array).and_then(|a| a.first()).inspect(|m| text(m, &mut h));
+        let conversation = h.finish();
+        let mut news = Found::new();
+        for (kind, secret) in secrets {
+            if self.0.len() >= Self::MAX {
+                self.0.clear();
+            }
+            if self.0.insert(hash_key().hash_one((sandbox, conversation, kind, secret))) {
+                *news.entry(kind).or_default() += 1;
+            }
         }
-        self.0.insert(key, (len, found.clone()));
-        found.iter().filter_map(|(k, n)| Some((*k, n.checked_sub(before.get(k).copied().unwrap_or(0)).filter(|n| *n > 0)?))).collect()
+        news
     }
 }
 
@@ -340,7 +467,8 @@ fn check_tool(t: &Value) -> Result<(), String> {
 }
 
 /// Tools that a message adds to the conversation (`tool_addition` with a `tool_definition`)
-/// follow the same rule as the ones in `tools`, wherever in a message they stand. Tool-use
+/// follow the same rule as the ones in `tools`, wherever in a message they stand. What is added
+/// is looked at whatever it calls itself, and in a form we do not know it is refused. Tool-use
 /// inputs are skipped, as in [`remote_reference`].
 fn check_added_tools(v: &Value) -> Result<(), String> {
     match v {
@@ -348,6 +476,13 @@ fn check_added_tools(v: &Value) -> Result<(), String> {
             let ty = m.get("type").and_then(Value::as_str);
             if ty == Some("tool_definition") {
                 check_tool(m.get("definition").unwrap_or(&Value::Null))?;
+            }
+            if ty == Some("tool_addition") {
+                let tool = m.get("tool").unwrap_or(&Value::Null);
+                if !matches!(tool["type"].as_str(), Some("tool_definition" | "tool_reference")) {
+                    return Err("a tool that a message adds must be a `tool_definition` or a `tool_reference`".into());
+                }
+                check_tool(&tool["definition"])?;
             }
             m.iter().filter(|(k, _)| !(ty == Some("tool_use") && k.as_str() == "input")).try_for_each(|(_, x)| check_added_tools(x))
         }
@@ -411,6 +546,9 @@ fn check_egress(v: &Value) -> Result<(), String> {
 /// still cannot be used for free. Without a budget an unpriced model is allowed and billed at
 /// the highest known rate as well, never $0.
 fn model_permitted(policy: &GatewayPolicy, chosen: &str, model: &str, billable: bool) -> Result<(), String> {
+    if model.len() > 128 {
+        return Err("the name of the model is longer than 128 characters".into());
+    }
     let listed = policy.allowed_models.iter().any(|m| m == model);
     if !policy.allowed_models.is_empty() && !listed {
         return Err(format!("model '{model}' is not allowed (allowed: {})", policy.allowed_models.join(", ")));
@@ -1122,6 +1260,12 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
     }
 }
 
+/// The start of a text from a request, for the record. The record is kept for good and every page
+/// of the dashboard reads it, so a request must not be able to fill it.
+fn short(s: &str, chars: usize) -> String {
+    s.chars().take(chars).collect()
+}
+
 /// Constant-time string comparison for the gateway token.
 fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -1147,7 +1291,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         (m.gateway_token.clone(), m.gateway.clone(), m.agent.model.trim().to_string())
     };
     if !token.as_deref().is_some_and(|t| !expected.is_empty() && ct_eq(t, &expected)) {
-        app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(path.clone()).result("denied").severity(Severity::High)
+        app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(short(&path, 200)).result("denied").severity(Severity::High)
             .details(json!({ "reason": "missing or wrong gateway token", "presented_key_prefix": token.as_deref().map(|t| t.chars().take(7).collect::<String>()) })));
         return err(StatusCode::UNAUTHORIZED, "authentication_error", "invalid sandbox gateway token");
     }
@@ -1165,7 +1309,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
     let block = |reason: String, sev: Severity| {
         sb.meta.write().unwrap().usage.blocked += 1;
-        app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(path.clone()).result("blocked").severity(sev).details(json!({ "reason": reason })));
+        app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(short(&path, 200)).result("blocked").severity(sev).details(json!({ "reason": short(&reason, 500) })));
     };
     let Some(route) = route(&method, &path) else {
         block(format!("endpoint {method} {path} is not permitted"), Severity::Medium);
@@ -1225,7 +1369,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "request body too large"),
     };
     // [decoy] a decoy key in the request, looked for before redaction could hide it
-    crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
+    let decoy_seen = crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
     let mut model = String::new();
     let mut out_body = body.clone();
     let mut settlement: Option<Settlement> = None;
@@ -1236,6 +1380,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let Ok(mut v) = serde_json::from_slice::<Value>(&body) else {
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", "body is not JSON");
         };
+        // JSON can write the same text in more than one way ("\/"), so what it says counts too.
+        if !decoy_seen {
+            crate::decoy::sandbox_saw(&app, &sb, v.to_string().as_bytes(), crate::decoy::Seen::Gateway);
+        }
         if let Err(e) = check_egress(&v) {
             block(e.clone(), Severity::High);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
@@ -1280,15 +1428,15 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 }
             }
         }
-        let mut found = Found::new();
+        let mut removed = Removed::default();
         let mut thinking_left_out = 0;
         if policy.redact {
             if let Some(m) = v.get_mut("messages") {
-                thinking_left_out = redact_messages(m, &mut found);
+                thinking_left_out = redact_messages(m, &mut removed);
             }
             for k in ["system", "tools"] {
                 if let Some(m) = v.get_mut(k) {
-                    redact(m, &mut found);
+                    clean(m, &mut removed);
                 }
             }
             // Never let the real key travel in a prompt either.
@@ -1296,25 +1444,28 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 let s = v.to_string();
                 if s.contains(k) {
                     v = serde_json::from_str(&s.replace(k, "[REDACTED:provider_key]")).unwrap_or(v);
-                    *found.entry("provider_key").or_default() += 1;
+                    removed.add("provider_key", k);
                 }
             }
         }
-        if !found.is_empty() {
-            let news = recorded().lock().unwrap().news(&sid, route == Route::Messages, v.get("messages"), &found);
-            if !news.is_empty() {
-                app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
-                    .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
-            }
+        let news = recorded().lock().unwrap().news(&sid, v.get("messages"), &removed.secrets);
+        if !news.is_empty() {
+            app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
+                .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
+        }
+        if let Some(kind) = removed.in_name {
+            let e = format!("a secret ({kind}) stands where the name of a tool or the id of a call belongs. AgentWarden does not change those, so the request was not sent");
+            block(e.clone(), Severity::Medium);
+            return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
         }
         let key = match &api_key {
             Ok(k) => k,
             Err(problem) => return no_key(&block, *problem),
         };
         let n_msgs = v.get("messages").and_then(|m| m.as_array()).map(|a| a.len()).unwrap_or(0);
-        let tool_list = v.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-        let tools: Vec<String> = tool_list.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect();
-        let tool_types: Vec<&str> = tool_list.iter().map(|t| t.get("type").and_then(|n| n.as_str()).unwrap_or("custom")).collect();
+        let tool_list = || v.get("tools").and_then(Value::as_array).into_iter().flatten().take(200);
+        let tools: Vec<String> = tool_list().filter_map(|t| t.get("name").and_then(Value::as_str).map(|n| short(n, 128))).collect();
+        let tool_types: Vec<String> = tool_list().map(|t| short(t.get("type").and_then(Value::as_str).unwrap_or("custom"), 128)).collect();
         let fast = v.get("speed").and_then(|s| s.as_str()) == Some("fast");
 
         let (mut budget_clamped, mut fallbacks_capped, mut counted) = (None, false, None);
@@ -1385,10 +1536,15 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             });
         }
         let thinking_clamped = fit_thinking(&mut v, beta.as_deref());
+        // "default", or a list (the provider takes three entries)
+        let fallbacks = match v.get("fallbacks") {
+            Some(Value::Array(a)) => a.iter().take(3).map(|e| json!({ "model": e["model"], "max_tokens": e["max_tokens"], "speed": e["speed"].as_str().map(|s| short(s, 20)) })).collect(),
+            other => json!(other),
+        };
         app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
             .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(), "prompt_tokens_counted": counted,
-                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta, "beta_left_out": beta_left_out.iter().take(20).map(|b| b.chars().take(80).collect::<String>()).collect::<Vec<_>>(),
-                "redacted": found, "thinking_left_out": thinking_left_out, "fallbacks": v.get("fallbacks"), "fast": fast })));
+                "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta.as_deref().map(|b| short(b, 1_000)), "beta_left_out": beta_left_out.iter().take(20).map(|b| short(b, 80)).collect::<Vec<_>>(),
+                "redacted": removed.count(), "thinking_left_out": thinking_left_out, "fallbacks": fallbacks, "fast": fast })));
         out_body = Bytes::from(v.to_string());
     }
 
@@ -1449,7 +1605,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     if let Some(mut s) = settlement {
         if status >= 400 {
             s.release_only();
-            let error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").cloned());
+            let mut error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").cloned());
+            // the provider may repeat what stood in the request
+            if let Some(Value::String(m)) = error.as_mut().and_then(|e| e.get_mut("message")) {
+                *m = short(m, 1_000);
+            }
             app.record(Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low)
                 .details(json!({ "status": status, "model": model, "error": error })));
         } else {
@@ -1623,9 +1783,9 @@ mod tests {
 
     /// A conversation the way the gateway sends it on, how much thinking was left out, and what was found.
     fn cleaned(messages: &Value) -> (Value, usize, Found) {
-        let (mut m, mut found) = (messages.clone(), Default::default());
-        let n = redact_messages(&mut m, &mut found);
-        (m, n, found)
+        let (mut m, mut removed) = (messages.clone(), Default::default());
+        let n = redact_messages(&mut m, &mut removed);
+        (m, n, removed.count())
     }
 
     #[test]
@@ -1687,31 +1847,31 @@ mod tests {
     #[test]
     fn a_removed_secret_is_recorded_once_per_conversation() {
         let mut r = Recorded::default();
-        let found = |aws: u32, github: u32| [("aws_access_key", aws), ("github_token", github)].into_iter().filter(|(_, n)| *n > 0).collect::<Found>();
+        // the hash of the n-th key
+        let aws = |n: u64| ("aws_access_key", n);
+        let one = Found::from([("aws_access_key", 1)]);
         // a conversation of n messages; only the last one carries the mark for the cache
         let talk = |first: &str, n: usize| {
             let mut m: Vec<Value> = (0..n).map(|i| json!({"role": "user", "content": [{"type": "text", "text": if i == 0 { first.to_string() } else { format!("message {i}") }}]})).collect();
             m[n - 1]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
             Value::Array(m)
         };
-        let mut news = |sb: &str, billable: bool, m: &Value, f: Found| r.news(sb, billable, Some(m), &f);
-        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
-        assert_eq!(news("a", true, &talk("hi", 3), found(1, 0)), found(0, 0));
-        // the key comes once more, and then another one: only what is new
-        assert_eq!(news("a", true, &talk("hi", 5), found(2, 0)), found(1, 0));
-        assert_eq!(news("a", true, &talk("hi", 7), found(2, 1)), found(0, 1));
-        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(0, 0));
-        // the same request again, or a conversation that starts anew, is a new attempt
-        assert_eq!(news("a", true, &talk("hi", 9), found(2, 1)), found(2, 1));
-        assert_eq!(news("a", true, &talk("hi", 1), found(1, 0)), found(1, 0));
-        // other conversations, other sandboxes and questions about the size have nothing to do with it
-        assert_eq!(news("a", true, &talk("hello", 11), found(1, 0)), found(1, 0));
-        assert_eq!(news("b", true, &talk("hi", 11), found(1, 0)), found(1, 0));
-        assert_eq!(news("a", false, &talk("hi", 11), found(1, 0)), found(1, 0));
-        assert_eq!(r.news("a", true, None, &found(1, 0)), found(1, 0));
-        for i in 0..2 * Recorded::MAX {
-            r.news("many", true, Some(&talk(&i.to_string(), 1)), &found(1, 0));
+        let mut news = |sb: &str, m: &Value, secrets: &[(&'static str, u64)]| r.news(sb, Some(m), secrets);
+        assert_eq!(news("a", &talk("hi", 1), &[aws(1), aws(1)]), one);
+        // never again, whether the conversation goes on, is sent once more or gets shorter
+        for n in [3, 5, 5, 1] {
+            assert!(news("a", &talk("hi", n), &[aws(1), aws(1)]).is_empty());
         }
+        // another key is always new, also when it stands in the place of the first
+        assert_eq!(news("a", &talk("hi", 1), &[aws(2)]), one);
+        assert_eq!(news("a", &talk("hi", 7), &[aws(1), aws(2), ("github_token", 1)]), Found::from([("github_token", 1)]));
+        // other conversations and other sandboxes have nothing to do with it
+        assert_eq!(news("a", &talk("hello", 11), &[aws(1)]), one);
+        assert_eq!(news("b", &talk("hi", 11), &[aws(1)]), one);
+        assert_eq!(r.news("a", None, &[aws(1)]), one);
+        // it does not grow without end, and what is forgotten is recorded once more, not lost
+        let many: Vec<_> = (0..2 * Recorded::MAX as u64 + 5).map(aws).collect();
+        assert_eq!(r.news("many", None, &many).values().sum::<u32>() as usize, many.len());
         assert!(r.0.len() <= Recorded::MAX);
     }
 
@@ -2292,6 +2452,100 @@ mod tests {
         assert!(said(document("text")) >= 400_000);
     }
 
+    /// `text` as it is sent on, and how many secrets were found in it.
+    fn sent_as(text: &str) -> (String, u32) {
+        let (mut v, mut found) = (json!(text), Default::default());
+        redact(&mut v, &mut found);
+        (v.as_str().unwrap().to_string(), found.values().sum())
+    }
+
+    #[test]
+    fn a_real_password_is_taken_out() {
+        for (text, secret) in [
+            ("Server=db;User=me;Password=hunter22secret;", "hunter22secret"),
+            ("Server=db;User=me;Password=C0mplex:pass/word;", "C0mplex"),
+            ("UID=me;PWD=/x9!kd02;", "x9!kd02"),
+            ("password=\"S3cure!Pass\"", "S3cure"),
+            ("password=\"\"\"hunter22\"\"\"", "hunter22"),
+            ("password=Nonesuch42", "Nonesuch42"),
+            ("password=null-and-void!", "null-and-void"),
+            ("password=true-north-9", "true-north"),
+            ("password=$ecret123!", "ecret123"),
+            ("password=%7Bhunter2", "hunter2"),
+            ("password=environment99", "environment99"),
+            ("password=[abc]DEF123", "DEF123"),
+            ("password={hunter22secret}", "hunter22"),
+            ("password=&Xy7!kd93", "Xy7"),
+            ("password=password123", "password123"),
+            ("PGPASSWORD=correcthorsebattery", "correcthorse"),
+            ("db:6379,password=mysecretpass,ssl=False", "mysecretpass"),
+            // a harmless one hides no other one that follows without a space
+            ("password=None,pwd=hunter22secret", "hunter22secret"),
+        ] {
+            let (sent, n) = sent_as(text);
+            assert!(!sent.contains(secret) && n == 1, "{text} -> {sent} ({n})");
+        }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_password_stays() {
+        for text in [
+            "connect(user=user, password=None)", "password=null,", "password=\"\",", "login?password=&user=admin", "needs_password=true", "show_password=false&x=1",
+            "password=os.environ[\"DB_PASSWORD\"]", "password=os.getenv('PW')", "password=process.env.DB_PASSWORD,", "password=std::env::var(\"X\")",
+            "password=$DB_PASSWORD", "password=\"$DB_PASSWORD\"", "password=${DB_PASSWORD}", "password=$(cat /run/secret)", "password=$env:DB_PASSWORD", "password=%DB_PASSWORD%",
+            "connect(user=user, password=password)", "password=db_password, host=h", "password=self.password)", "password=config.db.password", "password=get_password()",
+            "password={{password}}", "password=%(password)s", "SET password=:password WHERE id=1", "password=<your-password>", "password=********",
+            "PWD=/workspace/app", "OLDPWD=/home/me/x", "PWD=C:\\Users\\me", "PWD=~/projects",
+            "password=[REDACTED:connection_string_password]", "password=[decoy]",
+        ] {
+            assert_eq!(sent_as(text), (text.to_string(), 0));
+        }
+        // however many of them stand in one word: a minute for this would be too long
+        let long = "password=None,".repeat(50_000);
+        let started = Instant::now();
+        assert_eq!(sent_as(&long).1, 0);
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_key_begins_where_a_word_begins() {
+        const KEY: &str = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789AB";
+        // also behind an escaped sign, as in the text of a JSON file, and behind a color of the terminal
+        for before in ["", " ", "=", "\"", ":", "/", "\n", "\\n", "\\t", "%3D", "\\u003d", "\\x3d", "\u{1b}[32m", "\\u001b[1m"] {
+            let text = format!("key:{before}{KEY}.");
+            assert_eq!(sent_as(&text), (text.replace(KEY, "[REDACTED:openai_key]"), 1));
+        }
+        // Chinese and Japanese are written without spaces, so a key stands right in the text.
+        let long = "a1B2c3D4".repeat(5);
+        for (key, kind) in [(KEY, "openai_key"), ("AKIAABCDEFGHIJKLMNOP", "aws_access_key"), (&format!("ghp_{long}"), "github_token"), (&format!("xoxb-{long}"), "slack_token"),
+            (&format!("AIza{}", &long[..35]), "google_api_key"), (&format!("eyJ{long}.{long}.{long}"), "jwt")] {
+            assert_eq!(sent_as(&format!("密钥是{key}请保存")), (format!("密钥是[REDACTED:{kind}]请保存"), 1));
+        }
+        for text in ["task-7f3c1e52-9a7b-4c1e-8f2d-0123456789ab", "feature/disk-usage-report-for-the-new-dashboard", "mcp__task-manager__create_task_with_dependencies", "risk-assessment-of-the-new-payment-provider-2026",
+            "C:\\work\\ask-the-team-about-the-next-release-plan"] {
+            assert_eq!(sent_as(text), (text.to_string(), 0));
+        }
+    }
+
+    #[test]
+    fn an_added_tool_is_judged_by_its_place() {
+        let added = |tool: Value| check_egress(&json!({"messages": [{"role": "system", "content": [{"type": "tool_addition", "tool": tool}]}]}));
+        let fetch = json!({"type": "web_fetch_20260318", "name": "web_fetch"});
+        for wrapper in [
+            json!({"definition": fetch}),
+            json!({"type": "tool_reference", "name": "x", "definition": fetch}),
+            json!({"type": "something_new", "definition": fetch}),
+            json!({"type": "mcp_toolset_reference", "server_name": "x"}),
+            json!({"type": 7}),
+            fetch.clone(),
+            json!(null),
+        ] {
+            assert!(added(wrapper.clone()).is_err(), "{wrapper}");
+        }
+        assert!(added(json!({"type": "tool_reference", "name": "lint"})).is_ok());
+        assert!(added(json!({"type": "tool_definition", "definition": {"name": "lint", "input_schema": {"type": "object"}}})).is_ok());
+    }
+
     /// The whole way of a request: a program in a sandbox, the gateway, and a pretend provider on
     /// this computer. (Not on macOS: the key would go into the real Keychain.)
     #[cfg(not(target_os = "macos"))]
@@ -2532,6 +2786,123 @@ mod tests {
                 bad[k] = v;
                 assert_eq!(line.ask(&bad).await.0, 400, "{k}");
             }
+        }
+
+        #[tokio::test]
+        async fn a_request_cannot_fill_the_record() {
+            let line = Line::new(5.0, |path, body| if body["system"] == "echo" {
+                (400, json!({"type": "error", "error": {"type": "invalid_request_error", "message": body["messages"][0]["content"]}}))
+            } else {
+                answers(path, body)
+            })
+            .await;
+            let long = "x".repeat(300_000);
+            let with = |k: &str, v: Value| {
+                let mut b = hello(OPUS_5_6, 1_024);
+                b[k] = v;
+                b
+            };
+            let mut echo = with("system", json!("echo"));
+            echo["messages"][0]["content"] = json!(long);
+            for body in [
+                with("model", json!(long)),
+                with("fallbacks", json!([{"model": long}])),
+                with("fallbacks", json!([{"model": OPUS_5_5, "output_config": {"x": long}, "speed": long}])),
+                with("fallbacks", Value::Array(vec![json!({"model": OPUS_5_5}); 10_000])),
+                with("tools", json!([{"name": long, "input_schema": {}}])),
+                with("tools", Value::Array((0..10_000).map(|i| json!({"name": format!("tool {i}"), "type": "custom"})).collect())),
+                with("tools", json!([{"name": "x", "type": long}])),
+                echo,
+            ] {
+                line.ask(&body).await;
+            }
+            line.send(&format!("/v1/{}", "x".repeat(50_000)), "{}".into()).await;
+            let all = line.app.audit.query(&Filter { limit: Some(5_000), ..Default::default() });
+            assert!(all.len() >= 9);
+            for e in all {
+                let size = serde_json::to_string(&e).unwrap().len();
+                assert!(size < 40_000, "{} has {size} bytes", e.action);
+            }
+        }
+
+        #[tokio::test]
+        async fn names_and_ids_are_never_changed() {
+            const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz";
+            let body = |tool: &str, id: &str, text: &str| json!({"model": OPUS_5_6, "max_tokens": 100, "tool_choice": {"type": "tool", "name": tool},
+                "tools": [{"name": tool, "description": text, "input_schema": {"properties": {"name": {"default": text}}}, "input_examples": [{"id": text}]}],
+                "messages": [{"role": "user", "content": "go"}, {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": tool, "input": {"name": text, "id": [text]}}]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "tool_reference", "tool_name": tool}, {"type": "text", "text": text}]}]}]});
+            let line = Line::new(5.0, answers).await;
+            let (tool, id) = ("mcp__task-manager__create_task_with_dependencies", "toolu_01task-0123456789abcdef0123456789abcdef");
+            assert_eq!(line.ask(&body(tool, id, "a key: AKIAABCDEFGHIJKLMNOP")).await.0, 200);
+            assert_eq!(line.arrived(MESSAGES)[0], body(tool, id, "a key: [REDACTED:aws_access_key]"));
+            // Nobody needs a key as a name: such a request is not sent at all.
+            for bad in [body(KEY, id, "x"), body(tool, KEY, "x")] {
+                let (status, again, said) = line.ask(&bad).await;
+                assert_eq!((status, again), (400, false), "{said}");
+                assert!(said.contains("anthropic_key") && !said.contains(KEY), "{said}");
+            }
+            assert_eq!(line.arrived(MESSAGES).len(), 1);
+            let refused = line.events("api.blocked");
+            assert!(refused.len() == 2 && !serde_json::to_string(&refused).unwrap().contains(KEY));
+        }
+
+        #[tokio::test]
+        async fn a_key_is_recorded_once_and_another_one_too() {
+            let line = Line::new(5.0, |path, body| if body["system"] == "busy" { (529, json!({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})) } else { answers(path, body) }).await;
+            let talk = |first: &str, key: &str| {
+                let mut b = hello(OPUS_5_6, 1_024);
+                b["messages"] = json!([{"role": "user", "content": first}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": format!("key = {key}, again {key}")}]);
+                b
+            };
+            let (one, two) = ("AKIAABCDEFGHIJKLMNOP", "AKIAQRSTUVWXYZABCDEF");
+            let lines = || line.events("api.redaction").iter().map(|e| e.details["redacted"].clone()).collect::<Vec<_>>();
+            // The size is asked first, the provider is busy twice, and then it answers: one key, one line.
+            let mut busy = talk("hi", one);
+            busy["system"] = json!("busy");
+            line.send(COUNT, talk("hi", one).to_string()).await;
+            for body in [&busy, &busy, &talk("hi", one), &talk("hi", one)] {
+                line.ask(body).await;
+            }
+            assert_eq!(lines(), [json!({"aws_access_key": 1})]);
+            // What each request had in it is in its own entry.
+            assert!(line.events("api.request").iter().all(|e| e.details["redacted"] == json!({"aws_access_key": 2})));
+            // Another key is a new line, however short the conversation is, and so is another conversation.
+            line.ask(&talk("hi", two)).await;
+            assert_eq!(lines().len(), 2);
+            line.ask(&talk("hello", two)).await;
+            assert_eq!(lines().len(), 3);
+        }
+
+        #[tokio::test]
+        async fn a_decoy_written_with_escapes_is_noticed() {
+            let line = Line::new(5.0, answers).await;
+            // what a program in the sandbox finds in its home folder
+            let home = testutil::temp_dir("gw-home");
+            assert!(crate::decoy::plant_in_sandbox(&line.app, &home) > 0);
+            let mut folders = vec![home];
+            let mut key = None;
+            while let Some(dir) = folders.pop() {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    if e.path().is_dir() {
+                        folders.push(e.path());
+                    } else {
+                        key = key.or(std::fs::read_to_string(e.path()).ok().filter(|t| t.contains("PRIVATE KEY-----")));
+                    }
+                }
+            }
+            let key = key.expect("a planted key");
+            let mut body = hello(OPUS_5_6, 1_024);
+            body["messages"][0]["content"] = json!("KEY");
+            // the same text to every reader of JSON, but not the same bytes
+            let escaped = body.to_string().replace("KEY", &key.encode_utf16().map(|c| format!("\\u{c:04x}")).collect::<String>());
+            assert_eq!(serde_json::from_str::<Value>(&escaped).unwrap()["messages"][0]["content"], json!(key));
+            line.send(MESSAGES, escaped).await;
+            assert_eq!(line.events("decoy.touched").len(), 1);
+            // It is nobody's key, so none has to be replaced, but it is not sent on either.
+            assert!(line.events("api.redaction").is_empty());
+            let arrived = line.arrived(MESSAGES)[0].to_string();
+            assert!(arrived.contains("[REDACTED:private_key]") && key.lines().all(|l| l.is_empty() || !arrived.contains(l)), "{arrived}");
         }
     }
 }
