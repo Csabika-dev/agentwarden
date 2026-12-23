@@ -305,6 +305,13 @@ fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
+/// A reason of this adviser without the sentence that only names a push ("Claude Code wants
+/// to …", for the question's title), for when the publish rules name it better.
+pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
+    let named = reason.strip_prefix(tool).is_some_and(|r| r.starts_with(" wants to "));
+    reason.split_once(". ").filter(|_| named).map_or(reason, |(_, rest)| rest)
+}
+
 /// "deleting files", "sending files or data to a website".
 fn words_of(c: Category) -> &'static str {
     core::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
@@ -453,6 +460,7 @@ impl Adviser for PlanAdviser {
         if fixed.rule == Rule::Allow {
             // The fixed rules have nothing to say, so the question has to say what this is.
             match outside.first() {
+                Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", warden_core::guard::tool_name(&a.app), f.what)),
                 Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
                 Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
                 None => {}
@@ -476,7 +484,7 @@ impl Adviser for PlanAdviser {
             let need = in_plans.first().and_then(|c| core::need_of(*c)).unwrap_or(EDITS);
             reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", core::ask_for(need)));
         } else {
-            reason.push_str(" A yes allows it for the rest of this task.");
+            reason.push_str(" If you say yes, it is allowed for the rest of this task.");
         }
         Some(Advice { source: SOURCE, floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")), evidence_seq: vec![] })
     }
