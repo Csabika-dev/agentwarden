@@ -7,11 +7,14 @@
 use std::cell::RefCell;
 use std::path::Path;
 
+use super::unix::{self, meant, System};
 use crate::event::Severity;
 use crate::guard::{Context, GuardConfig};
 
 /// The places of one action, each in the normal form of [`Places::norm`].
 pub(crate) struct Places {
+    /// Whose rules for names hold, and whose words a question uses.
+    pub system: System,
     pub home: String,
     /// The folder the tool works in (the project), if it said so.
     pub cwd: Option<String>,
@@ -65,13 +68,10 @@ fn add_folder(list: &mut Vec<Option<String>>, dir: Option<String>) {
     }
 }
 
-/// Lower case, forward slashes, `.` and `..` resolved, no slash at the end.
-fn tidy(s: &str) -> String {
-    tidy_as(s, true)
-}
-
-/// [`tidy`], lower-cased only when `lower`.
-fn tidy_as(s: &str, lower: bool) -> String {
+/// Forward slashes, `.` and `..` resolved, no slash at the end; lower case when `lower`. On
+/// Windows also what only Windows does with a name.
+fn tidy_as(s: &str, lower: bool, system: System) -> String {
+    let windows = system == System::Windows;
     let mut s = if lower { s.to_lowercase() } else { s.to_string() }.replace('\\', "/");
     for prefix in ["//?/", "file:///", "file://"] {
         if let Some(r) = s.strip_prefix(prefix) {
@@ -80,9 +80,9 @@ fn tidy_as(s: &str, lower: bool) -> String {
     }
     // Git Bash (/c/Users) and WSL (/mnt/c/Users) spellings of a drive.
     let b = s.as_bytes();
-    if b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/') {
+    if windows && b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/') {
         s = format!("{}:{}", &s[1..2], &s[2..]);
-    } else if let Some(r) = s.strip_prefix("/mnt/").filter(|r| r.len() == 1 || r.as_bytes().get(1) == Some(&b'/')) {
+    } else if let Some(r) = s.strip_prefix("/mnt/").filter(|r| windows && (r.len() == 1 || r.as_bytes().get(1) == Some(&b'/'))) {
         s = format!("{}:{}", &r[..1], &r[1..]);
     }
     if s.contains("[:") {
@@ -92,8 +92,8 @@ fn tidy_as(s: &str, lower: bool) -> String {
     let mut parts: Vec<&str> = vec![];
     for p in s.split('/') {
         // Windows opens "id_rsa::$DATA", "id_rsa." and "id_rsa " as "id_rsa".
-        let p = if p.len() == 2 && p.ends_with(':') { p } else { p.split(':').next().unwrap_or(p) };
-        let p = if p.chars().all(|c| c == '.') { p } else { p.trim_end_matches(['.', ' ']) };
+        let p = if !windows || (p.len() == 2 && p.ends_with(':')) { p } else { p.split(':').next().unwrap_or(p) };
+        let p = if !windows || p.chars().all(|c| c == '.') { p } else { p.trim_end_matches(['.', ' ']) };
         match p {
             "" | "." => {}
             ".." => {
@@ -112,12 +112,18 @@ fn tidy_as(s: &str, lower: bool) -> String {
 }
 
 pub(crate) fn is_absolute(p: &str) -> bool {
-    p.starts_with('/') || p.as_bytes().get(1) == Some(&b':')
+    // (`a:b` is a name, on every system but Windows.)
+    p.starts_with('/') || matches!(p.as_bytes(), [d, b':'] | [d, b':', b'/', ..] if d.is_ascii_alphabetic())
 }
 
 /// Whether `p` is `dir` or lies inside it.
 pub(crate) fn inside(p: &str, dir: &str) -> bool {
     !dir.is_empty() && (p == dir || (p.starts_with(dir) && (dir.ends_with('/') || p.as_bytes().get(dir.len()) == Some(&b'/'))))
+}
+
+/// [`inside`] for two places that may be written differently (see [`meant`]).
+fn within(p: &str, dir: &str) -> bool {
+    inside(&meant(p), &meant(dir))
 }
 
 /// Whether a shell pattern (`*`, `?`, `[..]`) matches a name.
@@ -358,13 +364,18 @@ fn aimed_at<'a>(pattern: &'a str, secret: &'static [&'static str], everyday: &[&
     secret.iter().copied().filter(move |n| aimed && glob(pattern, n))
 }
 
-const USER_FOLDERS: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData", "AppData/Roaming", "AppData/Local"];
+const USER_FOLDERS: &[&str] = &[
+    "Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData", "AppData/Roaming", "AppData/Local", "Movies", "Library", "Library/Application Support", "Library/Preferences",
+    "Library/Containers", "Library/Group Containers", "Library/CloudStorage", ".config", ".local", ".local/share",
+];
 
 impl Places {
     pub fn new(cwd: Option<&Path>, cfg: &GuardConfig, ctx: &Context) -> Self {
-        let t = |p: &Path| tidy(&p.to_string_lossy());
-        let named = |p: &Path| tidy_as(&p.to_string_lossy(), false);
+        let system = System::of(&ctx.home.to_string_lossy());
+        let t = |p: &Path| tidy_as(&p.to_string_lossy(), true, system);
+        let named = |p: &Path| tidy_as(&p.to_string_lossy(), false, system);
         let mut pl = Places {
+            system,
             home: t(&ctx.home),
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
             root: None,
@@ -384,9 +395,14 @@ impl Places {
         pl.other_names = ctx.other_names.iter().map(|(given, real)| (t(given), t(real), named(real))).filter(|(g, r, _)| g != r && g.len() > 1 && is_absolute(g) && is_absolute(r)).collect();
         pl.other_names.sort_by_key(|(g, ..)| std::cmp::Reverse(g.len()));
         // Never as wide as the home folder, Documents or a drive: what lies there is not the project's.
-        pl.root = ctx.root.as_deref().map(t).filter(|r| is_absolute(r) && pl.cwd.as_deref().is_some_and(|c| inside(c, r)) && pl.precious(r).is_none());
+        pl.root = ctx.root.as_deref().map(t).filter(|r| is_absolute(r) && pl.cwd.as_deref().is_some_and(|c| within(c, r)) && pl.precious(r).is_none());
         pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
+    }
+
+    /// See [`tidy_as`]: the normal form.
+    fn tidy(&self, s: &str) -> String {
+        tidy_as(s, true, self.system)
     }
 
     /// Replaces the folder variables of the three shells. The text is already lower case.
@@ -396,8 +412,10 @@ impl Places {
         let mut s = s.to_string();
         let roaming = format!("{h}/appdata/roaming");
         let local = format!("{h}/appdata/local");
-        let temp = format!("{local}/temp");
-        let profile = format!("{h}/documents/windowspowershell/microsoft.powershell_profile.ps1");
+        // (A Mac's own is a folder in /var/folders. It is the same to the rules: files to throw away.)
+        let temp = if self.system == System::Windows { format!("{local}/temp") } else { "/tmp".into() };
+        let profile = if self.system == System::Windows { format!("{h}/documents/windowspowershell/microsoft.powershell_profile.ps1") } else { format!("{h}/.config/powershell/microsoft.powershell_profile.ps1") };
+        let (config, data, cache) = (format!("{h}/.config"), format!("{h}/.local/share"), format!("{h}/.cache"));
         // The pairs first, so "$homedrive$homepath" is taken as a whole. The plain `$NAME`
         // forms are what Git Bash passes on from Windows.
         let vars: &[(&[&str], &str)] = &[
@@ -411,6 +429,9 @@ impl Places {
             (&["%programdata%", "$env:programdata", "%allusersprofile%", "$env:allusersprofile", "$programdata"], "c:/programdata"),
             (&["%systemdrive%", "$env:systemdrive"], "c:"),
             (&["$profile"], &profile),
+            (&["${xdg_config_home:-$home/.config}", "$xdg_config_home", "${xdg_config_home}"], &config),
+            (&["${xdg_data_home:-$home/.local/share}", "$xdg_data_home", "${xdg_data_home}"], &data),
+            (&["${xdg_cache_home:-$home/.cache}", "$xdg_cache_home", "${xdg_cache_home}"], &cache),
         ];
         for (names, value) in vars {
             for n in *names {
@@ -459,7 +480,7 @@ impl Places {
         if shell {
             s = self.expand(&s);
         }
-        let p = tidy(&s);
+        let p = self.tidy(&s);
         // (`C:\$Recycle.Bin` is a folder's name, no variable.)
         if shell && (p.replace("/$recycle.bin", "").contains('$') || p.contains('`') || p.matches('%').count() >= 2) {
             return None;
@@ -468,7 +489,7 @@ impl Places {
             return Some(self.real_name(p));
         }
         Some(match (&*self.base.borrow(), &self.cwd) {
-            (Base::At(dir), _) | (Base::Project, Some(dir)) => tidy(&format!("{dir}/{p}")),
+            (Base::At(dir), _) | (Base::Project, Some(dir)) => self.tidy(&format!("{dir}/{p}")),
             // Where it is cannot be said; its name can still give it away (".env").
             _ => p,
         })
@@ -498,7 +519,7 @@ impl Places {
             Some(rest) => format!("{}{rest}", self.home_named),
             None => s.to_string(),
         };
-        let p = tidy_as(&s, false);
+        let p = tidy_as(&s, false, self.system);
         let candidate = if is_absolute(&p) {
             let other = self.other_names.iter().find_map(|(given, _, real)| {
                 let (start, rest) = (p.get(..given.len())?, p.get(given.len()..)?);
@@ -507,7 +528,7 @@ impl Places {
             other.unwrap_or(p)
         } else {
             match (&*self.base.borrow(), &self.cwd_named) {
-                (Base::Project, Some(dir)) => tidy_as(&format!("{dir}/{p}"), false),
+                (Base::Project, Some(dir)) => tidy_as(&format!("{dir}/{p}"), false, self.system),
                 _ => return None,
             }
         };
@@ -517,7 +538,7 @@ impl Places {
     /// A path whose folder is only known when the command runs, as far as it is written:
     /// its name can still give it away (`$dir/.ssh/id_rsa`).
     pub fn by_name(&self, raw: &str) -> String {
-        tidy(&raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase())
+        self.tidy(&raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase())
     }
 
     /// A `cd` inside the command: relative paths after it start at `to` (None: a folder
@@ -641,12 +662,18 @@ impl Places {
     }
 
     pub fn in_project(&self, p: &str) -> bool {
-        [&self.cwd, &self.root].into_iter().flatten().any(|c| inside(p, c))
+        [&self.cwd, &self.root].into_iter().flatten().any(|c| within(p, c))
+    }
+
+    /// The same, where the tool does not simply work in the home folder: what lies in there,
+    /// keys and logins too, is no project.
+    pub fn in_real_project(&self, p: &str) -> bool {
+        self.in_project(p) && !self.cwd.as_deref().is_some_and(|c| within(&self.home, c))
     }
 
     /// The project's folder, the one the tool works in, or one between them.
     pub fn whole_project(&self, p: &str) -> bool {
-        self.in_project(p) && self.cwd.as_deref().is_some_and(|c| inside(c, p))
+        self.in_project(p) && self.cwd.as_deref().is_some_and(|c| within(c, p))
     }
 
     /// A folder for throwaway files. A system temp folder never covers the person's own home:
@@ -656,28 +683,30 @@ impl Places {
         if inside(p, &format!("{}/appdata/local/temp", self.home)) {
             return true;
         }
-        let in_home = !self.home.is_empty() && inside(p, &self.home);
-        !in_home && ["/tmp", "/var/tmp", "c:/windows/temp", "c:/temp", "c:/tmp"].iter().any(|t| inside(p, t))
+        let in_home = !self.home.is_empty() && within(p, &self.home);
+        !in_home && ["/tmp", "/var/tmp", "/var/folders", "/dev/shm", "c:/windows/temp", "c:/temp", "c:/tmp"].iter().any(|t| within(p, t))
     }
 
     /// AgentWarden's own files, or a hook file it manages.
     pub fn own(&self, p: &str) -> bool {
-        self.own.iter().any(|o| inside(p, o))
+        self.own.iter().any(|o| within(p, o))
     }
 
     /// A folder that AgentWarden's own files lie in: deleting or moving it takes them along.
     pub fn above_own(&self, p: &str) -> bool {
-        self.own.iter().any(|o| o != p && inside(o, p))
+        self.own.iter().any(|o| within(o, p) && !within(p, o))
     }
 
     /// A folder that holds the person's keys and saved logins somewhere inside: the home
     /// folder and what is above it, the folders programs keep their data in, and any
     /// folder with something the person marked as protected.
     pub fn holds_secrets(&self, p: &str) -> bool {
+        const FOLDERS: &[&str] = &["appdata", "appdata/roaming", "appdata/local", ".config", ".local", ".local/share", "library", "library/application support", "library/containers", "library/group containers"];
         let h = &self.home;
-        p.is_empty() || p == "/" || (p.len() == 2 && p.ends_with(':')) || (!h.is_empty() && inside(h, p))
-            || ["appdata", "appdata/roaming", "appdata/local", ".config"].iter().any(|d| p == format!("{h}/{d}"))
-            || self.protected.iter().any(|d| d != p && inside(d, p))
+        let p = &*meant(p);
+        p.is_empty() || matches!(p, "/" | "/home" | "/users" | "/root" | "/var/root") || (p.len() == 2 && p.ends_with(':')) || (!h.is_empty() && within(h, p))
+            || unix::below_home(p, &meant(h)).is_some_and(|own| FOLDERS.contains(&own))
+            || self.protected.iter().any(|d| within(d, p) && !within(p, d))
     }
 
     /// AgentWarden's own keys (reading them would let a program answer its own questions).
@@ -686,12 +715,12 @@ impl Places {
     }
 
     pub fn session_file(&self, p: &str) -> bool {
-        self.session_files.iter().any(|f| f == p)
+        self.session_files.iter().any(|f| meant(f) == meant(p))
     }
 
     /// Where an AI tool keeps its own notes (plans, memory): writing there is its normal work.
     pub fn tool_notes(&self, p: &str) -> bool {
-        TOOL_NOTES.iter().any(|d| inside(p, &format!("{}/{d}", self.home)))
+        TOOL_NOTES.iter().any(|d| within(p, &format!("{}/{d}", self.home)))
     }
 
     pub fn tool_settings(&self, p: &str) -> bool {
@@ -700,7 +729,38 @@ impl Places {
 
     /// Windows, installed programs, and the Unix system folders.
     pub fn system(&self, p: &str) -> bool {
-        ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata", "/etc", "/usr", "/bin", "/sbin", "/boot", "/lib", "/system", "/library"].iter().any(|d| inside(p, d))
+        let p = &*meant(p);
+        // In a container the project itself often lies in one of these.
+        let workplace = ["/usr/src", "/usr/local/src", "/usr/share/nginx/html", "/opt", "/var/www"].iter().any(|d| inside(p, d)) && self.in_real_project(p);
+        !workplace && (["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata"].iter().any(|d| inside(p, d)) || unix::system(p))
+    }
+
+    /// Whether what lies here belongs to the system itself, or to a program that came with it:
+    /// without it something stops working for everybody.
+    pub fn system_file(&self, p: &str) -> bool {
+        let p = &*meant(p);
+        let kept_apart = ["c:/programdata", "/usr/local", "/usr/src", "/opt", "/home/linuxbrew", "/library/logs"].iter().any(|d| inside(p, d));
+        !kept_apart && self.system(p)
+    }
+
+    /// Something in a cache, which is loaded or built again (see [`unix::cached`]).
+    pub fn cached(&self, p: &str) -> bool {
+        unix::cached(&meant(p), &meant(&self.home))
+    }
+
+    /// Where every program keeps what it can do without.
+    pub fn cache_of_all(&self, p: &str) -> bool {
+        unix::cache_of_all(&meant(p), &meant(&self.home))
+    }
+
+    /// See [`unix::special_file`].
+    pub fn special_file(&self, p: &str) -> Option<(Severity, &'static str)> {
+        unix::special_file(&meant(p), &meant(&self.home))
+    }
+
+    /// An installed program of a Mac (see [`unix::program_bundle`]).
+    pub fn program_bundle(&self, p: &str) -> bool {
+        unix::program_bundle(&meant(p), &meant(&self.home))
     }
 
     /// Programs here start by themselves when the person logs in.
@@ -711,36 +771,49 @@ impl Places {
     /// Files that run every time a terminal opens.
     pub fn shell_profile(&self, p: &str) -> bool {
         let n = file_name(p);
-        inside(p, &self.home) && (matches!(n, ".bashrc" | ".bash_profile" | ".bash_login" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv") || n.ends_with("profile.ps1"))
+        within(p, &self.home) && (matches!(n, ".bashrc" | ".bash_profile" | ".bash_login" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv") || n.ends_with("profile.ps1"))
     }
 
     /// A folder whose loss would hurt: the home folder and what is above it, the person's
     /// own folders, a whole drive, the system. Some("your Documents folder").
     pub fn precious(&self, p: &str) -> Option<String> {
+        let (p, home) = (&*meant(p), &*meant(&self.home));
         if p == "/" || p.is_empty() || (p.len() == 2 && p.ends_with(':')) {
             return Some("a whole drive".into());
         }
         if p.ends_with("/$recycle.bin") {
             return Some("everything in the Recycle Bin".into());
         }
-        if !self.home.is_empty() && inside(&self.home, p) {
-            return Some(if p == self.home { "your whole home folder".into() } else { "every user's files on this PC".into() });
+        if !home.is_empty() && inside(home, p) {
+            return Some(if p == home { "your whole home folder".into() } else { "every user's files on this PC".into() });
         }
-        if let Some(f) = p.strip_prefix(self.home.as_str()).and_then(|f| f.strip_prefix('/')).and_then(|f| USER_FOLDERS.iter().find(|u| u.eq_ignore_ascii_case(f))) {
-            return Some(format!("your whole {f} folder"));
+        match unix::below_home(p, home) {
+            Some(".trash" | ".local/share/trash" | ".local/share/trash/files") => return Some("everything in the Trash".into()),
+            Some("library/mobile documents" | "library/mobile documents/com~apple~clouddocs") => return Some("everything in your iCloud Drive".into()),
+            Some(f) => {
+                if let Some(f) = USER_FOLDERS.iter().find(|u| u.eq_ignore_ascii_case(f)) {
+                    return Some(format!("{} whole {f} folder", if inside(p, home) { "your" } else { "a" }));
+                }
+            }
+            None => {}
         }
-        ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata", "/etc", "/usr", "/home", "/users"].contains(&p).then(|| "a system folder".into())
+        if ["c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata"].contains(&p) {
+            return Some("a system folder".into());
+        }
+        unix::precious(p).map(Into::into)
     }
 
     /// Whether this is, or lies in, a folder of the project that a command rebuilds
     /// (`node_modules`, `target`). Outside the project a folder's name says nothing.
     pub fn junk_dir(&self, p: &str) -> bool {
-        let rel = match &self.cwd {
-            Some(c) if inside(p, c) => &p[c.len()..],
-            _ if !is_absolute(p) => p,
-            _ => match &self.root {
-                Some(r) if inside(p, r) => &p[r.len()..],
-                _ => return false,
+        let p = &*meant(p);
+        let below = |dir: &Option<String>| dir.as_deref().map(meant).filter(|d| inside(p, d)).map(|d| &p[d.len()..]);
+        let rel = match below(&self.cwd) {
+            Some(rel) => rel,
+            None if !is_absolute(p) => p,
+            None => match below(&self.root) {
+                Some(rel) => rel,
+                None => return false,
             },
         };
         rel.split('/').any(is_junk_dir_name)
@@ -785,7 +858,7 @@ impl Places {
     /// Whether a search through a folder of AgentWarden's (with a file filter, or through all of
     /// it) comes to AgentWarden's own keys, see [`Places::own_secret`].
     pub fn reaches_own_keys(&self, folder: &str, filter: Option<&str>) -> bool {
-        let below = self.own(folder) && self.own.iter().any(|o| file_name(o) == "secrets" && inside(o, folder));
+        let below = self.own(folder) && self.own.iter().any(|o| file_name(o) == "secrets" && within(o, folder));
         let takes = |f: &str| ["api.token", "guard.token", "analyzer.token"].iter().any(|t| glob(file_name(f), t));
         below && filter.is_none_or(|f| alternatives(f).is_none_or(|all| all.iter().any(|f| takes(f))))
     }
@@ -794,15 +867,18 @@ impl Places {
     /// changed (then the harmless public parts of a key folder count too).
     pub fn secret(&self, p: &str, write: bool) -> Option<(&'static str, Severity)> {
         use Severity::{High, Low, Medium};
-        if self.protected.iter().any(|d| inside(p, d)) {
+        if self.protected.iter().any(|d| within(p, d)) {
             return Some(("a file you marked as protected", High));
         }
+        let p = &*meant(p);
         let name = file_name(p);
         // With a slash on both ends, a folder name matches the folder itself and anything in it.
         let pp = format!("/{}/", p.trim_start_matches('/'));
         let under = |dirs: &[&str]| dirs.iter().any(|d| pp.contains(d));
         let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old") || (name == "config" && under(&["/.ssh/", "/.aws/"])));
-        let found: Option<(&'static str, Severity)> = if under(&["/.ssh/"]) {
+        let found: Option<(&'static str, Severity)> = if let Some(found) = unix::secret(p, self.in_real_project(p)) {
+            Some(found)
+        } else if under(&["/.ssh/"]) {
             (!public).then_some(("your SSH keys", High))
         } else if under(&["/.gnupg/"]) {
             Some(("your GPG keys", High))
