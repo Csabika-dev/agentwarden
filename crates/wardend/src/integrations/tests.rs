@@ -933,6 +933,16 @@ fn requests_default_to_installing_the_skill() {
     assert!(request(&Bytes::from_static(b"not json")).is_err());
 }
 
+/// The hook program refuses steps by itself too (lockdown, a question that got lost), and has no
+/// format of its own for a tool but Claude Code's and what `payload::deny` knows.
+#[test]
+fn every_tool_can_be_told_no_without_its_dialect() {
+    for tool in tools().iter().filter(|t| t.id() != "claude-code") {
+        let no = payload::deny(tool.id(), "preToolUse", &serde_json::json!({ "toolName": "run" }), "No.", "");
+        assert!(no.exit == 0 && no.stdout.is_some_and(|o| o.contains(r#""deny""#)), "{}", tool.id());
+    }
+}
+
 /// The supply chain check knows AgentWarden's own hook again in exactly the form written
 /// here, for every tool and for a folder with and without spaces; a changed copy is news.
 #[test]
