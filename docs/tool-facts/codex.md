@@ -1,6 +1,6 @@
 # Tool facts: codex
 
-Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so.
+Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so. Codex 0.180.0 itself was run on 2026-12-23 with `tests/codex-real-e2e.mjs`, in a terminal; the desktop app and the editor extension were not.
 
 ## Summary
 

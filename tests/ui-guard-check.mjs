@@ -5,14 +5,14 @@
 //
 //   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
 //   (--quick skips the loads of every state at every width; the mock is started here when
-//   nothing answers on that port)
+//   nothing answers on that port; Edge listens 1500 ports higher, or on --debug-port)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EDGE, NO_BROWSER } from '../demo/cdp.mjs';
+import { EDGE, NO_BROWSER, maskScript, leakProbe } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
-const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', 9395));
+const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
 const OUT = path.resolve(arg('out', 'ui-guard-check'));
 const SHOTS = arg('shots', '1') !== '0';
 const QUICK = process.argv.includes('--quick');
@@ -35,6 +35,11 @@ if (!(await answers())) {
 }
 
 // --- headless Edge over the DevTools protocol (as demo/record-video.mjs) ---------------
+// Two runs that steer the same browser would both report faults that are none.
+if (await fetch(`http://127.0.0.1:${DEBUG}/json/version`).then(() => true, () => false)) {
+  console.error(`another browser is already on debug port ${DEBUG}: wait for that run, or give a different --port`);
+  process.exit(2);
+}
 const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let wsUrl;
 for (let i = 0; i < 60 && !wsUrl; i++) {
@@ -44,6 +49,8 @@ for (let i = 0; i < 60 && !wsUrl; i++) {
 if (!wsUrl) throw new Error('the browser did not start');
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+// Edge starts itself a second time, so it does not end with the process started here: it is told to.
+process.on('uncaughtException', e => { console.log(`FAIL the check stopped: ${e.stack}`); ws.send(JSON.stringify({ id: 0, method: 'Browser.close' })); setTimeout(() => process.exit(1), 500); });
 let nextId = 1;
 const pending = new Map(), errors = [];
 ws.onmessage = m => {
@@ -276,8 +283,10 @@ await shot('keyboard-focus-1280-light');
 
 // --- problems found in review ----------------------------------------------------------
 // A command shown for a decision must not be reordered by text-direction characters.
-await open('decision');
-check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), 'a question shows text-direction characters as \ufffd');
+for (const query of ['', '&late=guard.js']) {
+  await open('decision', { query });
+  check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), `a question shows text-direction characters as \ufffd${query ? ', also one that was there before the script that draws it' : ''}`);
+}
 
 // A file that was put back and then changed again can be put back again.
 await open('blocked');
@@ -415,6 +424,12 @@ await js('document.querySelector("#dlg button[type=submit]").click()');
 await until('/^The check for Claude Code is up to date/.test(document.querySelector("#dlg").innerText)', 'the newer check to be written');
 await click('Done');
 check(!(await inTools()).includes('Update the check') && await js('document.activeElement.dataset.tool') === 'claude-code', 'then the offer is gone, and the focus is on the row of the tool');
+// A question and the light come together: nothing waits under a green light. (The page stays open, the
+// service has a question from now on, and says so with an event.)
+await open('fine');
+await fetch(`${BASE}/mock/use?s=decision`);
+await js('AW.hooks.events.forEach(f => f({ category: "approval" }))');
+await until('document.querySelector("#gd-said").innerText === "Something is waiting for you"', 'the light to follow a question at once', 1000);
 // "Mark as seen" takes off only what the light shows. What waited behind it comes next.
 await open('trouble');
 lit = await lightSays();
@@ -563,9 +578,9 @@ await fetch(`${BASE}/mock/link?s=up`);
 await open('fine');
 const post = (route, body, method = 'POST') => fetch(BASE + route, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 await post('/api/guard/config', { when_off: 'block_risky' }, 'PUT');
-await post('/api/integrations/codex/protect', { skill: true });
+await post('/api/integrations/cursor/protect', { skill: true }); // not Codex, which waits for a step of the person first
 await js('location.reload()');
-await until('document.querySelector("#content")?.innerText.includes("AgentWarden is checking Claude Code and Codex")', 'two protected tools', 8000);
+await until('document.querySelector("#content")?.innerText.includes("AgentWarden is checking Claude Code and Cursor")', 'two protected tools', 8000);
 await fetch(`${BASE}/mock/link?s=down`);
 await until('document.querySelector("#content").innerText.includes("AgentWarden is not running")', 'the light without the service', 12000);
 check((await text()).includes('Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'), 'without the service: what is blocked for Claude Code is not claimed for the other tools');
@@ -586,6 +601,13 @@ await open('fine');
 check(/Local AI\s+Off\. Reads your task/.test(await text()), 'Protection has one line about the local AI');
 await click('Set up');
 await until('document.querySelector("#content").innerText.includes("Step 1")', '"Set up" to open the Local AI page');
+
+// The demo video shows C:\Users\you. Its mask finds the name also where a long path is cut into pieces.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: maskScript('sam') });
+await open('fine');
+await js('document.querySelector("[data-slot=gd-sessions] li button").click()');
+await until('document.querySelector("#content").innerText.includes("Folder")', 'the session page');
+check((await text()).includes('C:\\Users\\you\\') && await js(leakProbe('sam')) === null, 'the mask of the demo video hides the user name in every path');
 
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');

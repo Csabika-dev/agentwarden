@@ -153,29 +153,60 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
     }
 }
 
-fn parse_args() -> Args {
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ".".into());
+/// What the command line asks for.
+enum Asked {
+    Run(Args),
+    Say(String),
+    #[cfg(not(windows))]
+    Autostart(String, Args),
+}
+
+/// An option this program does not know, or one without its value, is refused: a mistyped
+/// `--port` must not start a service on the usual port instead.
+fn read_args(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     let mut a = Args { data: PathBuf::from("warden-data"), port: 7878, agent_dir: PathBuf::from("agent"), analyzer: true, open: false };
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter();
     while let Some(arg) = it.next() {
+        // `--data --port 7900`: the folder was forgotten.
+        let mut value = |what: &str| it.next().filter(|v| !v.is_empty() && !v.starts_with("--")).ok_or(format!("{arg} needs {what} after it"));
         match arg.as_str() {
-            "--data" => a.data = it.next().map(PathBuf::from).unwrap_or(a.data),
-            "--port" => a.port = it.next().and_then(|p| p.parse().ok()).unwrap_or(a.port),
-            "--agent-dir" => a.agent_dir = it.next().map(PathBuf::from).unwrap_or(a.agent_dir),
+            "--data" => a.data = value("a folder")?.into(),
+            "--port" => a.port = value("a number")?.parse().ok().filter(|p| *p > 0).ok_or("--port needs a number from 1 to 65535 after it")?,
+            "--agent-dir" => a.agent_dir = value("a folder")?.into(),
             "--no-analyzer" => a.analyzer = false,
             "--open" => a.open = true,
             #[cfg(not(windows))]
-            "--install-autostart" | "--uninstall-autostart" | "--autostart-entry" => std::process::exit(autostart_cli(&arg, &a)),
+            "--install-autostart" | "--uninstall-autostart" | "--autostart-entry" => return Ok(Asked::Autostart(arg, a)),
+            "-V" | "--version" => return Ok(Asked::Say(format!("wardend {}", env!("CARGO_PKG_VERSION")))),
             "-h" | "--help" => {
-                println!("wardend [--data DIR] [--port 7878] [--agent-dir DIR] [--no-analyzer] [--open]");
-                #[cfg(not(windows))]
-                println!("wardend [--data DIR] [--port 7878] --install-autostart | --uninstall-autostart   (start at login, this user only)");
-                println!("wardend --autostart-entry   (prints the file that starts this copy at login, if there is one)");
-                std::process::exit(0);
+                let mut usage = "wardend [--data DIR] [--port 7878] [--agent-dir DIR] [--no-analyzer] [--open]\nwardend --version".to_string();
+                if cfg!(not(windows)) {
+                    usage += "\nwardend [--data DIR] [--port 7878] --install-autostart | --uninstall-autostart   (start at login, this user only)\n\
+                              wardend --autostart-entry   (prints the file that starts this copy at login, if there is one)";
+                }
+                return Ok(Asked::Say(usage));
             }
-            other => eprintln!("ignoring unknown argument {other}"),
+            other => return Err(format!("unknown option {other}")),
         }
     }
+    Ok(Asked::Run(a))
+}
+
+fn parse_args() -> Args {
+    let mut a = match read_args(std::env::args().skip(1)) {
+        Ok(Asked::Run(a)) => a,
+        Ok(Asked::Say(text)) => {
+            println!("{text}");
+            std::process::exit(0);
+        }
+        #[cfg(not(windows))]
+        Ok(Asked::Autostart(what, a)) => std::process::exit(autostart_cli(&what, &a)),
+        Err(e) => {
+            eprintln!("wardend did not start: {e}. All options: wardend --help");
+            std::process::exit(2);
+        }
+    };
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ".".into());
     if !a.agent_dir.exists() && exe_dir.join("agent").exists() {
         a.agent_dir = exe_dir.join("agent");
     }
@@ -367,4 +398,43 @@ async fn main() -> anyhow::Result<()> {
         let _ = c.kill();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(args: &[&str]) -> Result<Asked, String> {
+        read_args(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn options_as_the_scripts_and_the_tray_give_them() {
+        let Ok(Asked::Run(a)) = read(&["--data", "C:\\my data", "--agent-dir", "agent", "--port", "7900", "--no-analyzer", "--open"]) else { panic!() };
+        assert_eq!((a.data, a.port, a.agent_dir, a.analyzer, a.open), ("C:\\my data".into(), 7900, "agent".into(), false, true));
+        let Ok(Asked::Run(a)) = read(&[]) else { panic!() };
+        assert_eq!((a.port, a.analyzer, a.open), (7878, true, false));
+    }
+
+    /// Once `--version` was no option and only ignored: the service started, on the port of the
+    /// AgentWarden that was in use.
+    #[test]
+    fn a_question_or_a_slip_starts_nothing() {
+        for version in ["-V", "--version"] {
+            assert!(matches!(read(&["--port", "7900", version]), Ok(Asked::Say(t)) if t == format!("wardend {}", env!("CARGO_PKG_VERSION"))));
+        }
+        assert!(matches!(read(&["--help"]), Ok(Asked::Say(t)) if t.contains("--agent-dir")));
+        for (args, why) in [
+            (&["--prot", "7900"][..], "unknown option --prot"),
+            (&["7900"], "unknown option 7900"),
+            (&["--port"], "--port needs a number after it"),
+            (&["--port", "seven"], "--port needs a number from 1 to 65535 after it"),
+            (&["--port", "0"], "--port needs a number from 1 to 65535 after it"),
+            (&["--port", "78780"], "--port needs a number from 1 to 65535 after it"),
+            (&["--data", "--port", "7900"], "--data needs a folder after it"),
+            (&["--data", ""], "--data needs a folder after it"),
+        ] {
+            assert_eq!(read(args).err().as_deref(), Some(why), "{args:?}");
+        }
+    }
 }

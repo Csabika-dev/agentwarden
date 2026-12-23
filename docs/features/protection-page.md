@@ -48,7 +48,8 @@ a tool is protected the page stays short: one big button, and those rows without
   much space the copies for Undo use (`copies` of the state).
 - **AI tools on this PC.** Drawn by the integrations part (`AW.integrations.section()`): one row per
   tool, with *Details and limits*, where *Remove protection* is too. Tools that are not on this PC are
-  folded. A gap in a tool's protection is always visible under its name.
+  folded. A gap in a tool's protection is always visible under its name, and so is what a newer check
+  would bring, with *Update the check* (`update` of the tool): nothing is wrong then, so it is not yellow.
 - **How careful should AgentWarden be?** Casual, Developer or Strict (and *My own rules* when there are
   some), with what the chosen one means. Choosing saves. *Adjust the rules* opens a form: Allow / Ask
   me / Block for each kind of action (turning AgentWarden off is always blocked), trusted websites,
@@ -115,8 +116,8 @@ for a question), *Check*, *Paused* or *Lockdown*.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the
   sidebar word), and every 60 s if the service has no such route. The wait is chosen again after
   every look and when the page is shown, so opening the page never keeps a 20 s wait. Sessions are fetched again
-  only when the state changed, or on a `guard` / `integration` event (at most every 2 s; an
-  `approval` event only looks at the state). No event says that a command has finished, so the
+  only when the state changed, or on a `guard` / `integration` event (the first at once, so that no question
+  waits under a green light, then at most every 2 s; an `approval` event only looks at the state). No event says that a command has finished, so the
   state's `changes_noted` grows when one that may have changed files has: that is what brings *Undo changes* after a slow delete. It stops after a 401, like the rest of the dashboard.
 - Routes used: everything under `/api/guard/...` and `GET /api/integrations`.
   A route that answers 404 hides its part of the page; other errors are shown in place with the

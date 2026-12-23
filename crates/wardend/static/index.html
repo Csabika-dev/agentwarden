@@ -260,7 +260,7 @@ tbody tr:hover td { background: var(--hover); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.trunc { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 tr.hl td { background: color-mix(in srgb, var(--warn) 14%, transparent) !important; }
-pre.json { margin: 0; padding: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+pre.json { margin: 0; padding: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .hash { font-family: var(--mono); font-size: 12px; word-break: break-all; }
 
 /* Forms */
@@ -1041,7 +1041,7 @@ function toast(kind, title, msg, fix, opts = {}) {
   }
   while (box.children.length >= 5) box.firstElementChild.remove();
   const role = kind === 'error' || kind.startsWith('alert') ? 'alert' : 'status';
-  const el = h('div', { class: 'toast ' + kind, role },
+  const el = h('div', { class: 'toast ' + kind, role, 'data-alert-of': opts.alertOf || null },
     h('strong', {}, title),
     h('button', { type: 'button', class: 'btn btn-ghost btn-sm x', 'aria-label': 'Dismiss notification', onclick: () => el.remove() }, icon('x')),
     msg ? h('div', { class: 'msg' }, msg) : null,
@@ -1333,8 +1333,10 @@ function ingest(e, quiet) {
   if (e.category === 'alert' && !e.lab && !(AW.isLabSandbox && AW.isLabSandbox(e.sandbox_id))) { // [feature D] test-lab alerts belong to the test report (the service marks them "lab")
     S.alerts.unshift(e); if (S.alerts.length > 1000) S.alerts.length = 1000;
     if (!quiet && SEV_RANK[e.severity] >= 3) {
-      const d = details(e);
-      toast('alert-' + pick(e.severity, SEVS, 'high'), `${sbName(e.sandbox_id)}: ${String(d.title || 'security alert')}`, trunc(alertParts(e).happened, 140), '', { action: { label: 'Show', fn: () => { S.selectedId = e.sandbox_id; goTab('alerts'); } } });
+      const title = `${sbName(e.sandbox_id)}: ${String(details(e).title || 'security alert')}`;
+      // Whoever has the alerts of this sandbox in front sees it there, at the top.
+      if (S.view === 'sandbox' && S.tab === 'alerts' && S.selectedId === e.sandbox_id && !document.hidden) announce(title);
+      else toast('alert-' + pick(e.severity, SEVS, 'high'), title, trunc(alertParts(e).happened, 140), '', { alertOf: e.sandbox_id, action: { label: 'Show', fn: () => { S.selectedId = e.sandbox_id; goTab('alerts'); } } });
     }
     if (S.view === 'sandbox' && S.tab === 'alerts') markAlertsSeen();
     renderTabs(); renderSidebar();
@@ -1580,9 +1582,9 @@ const renderSidebar = gated(() => {
 });
 function agentLabel(sb) {
   const a = sb.agent || {};
-  if (a.kind === 'reference') return 'Reference agent';
+  if (a.kind === 'reference') return 'Built-in agent';
   const cmd = String(a.command || '').trim();
-  return cmd ? trunc(base(cmd.replace(/^"([^"]+)".*$/, '$1').split(' ')[0]), 28) : 'Custom command';
+  return cmd ? trunc(base(cmd.replace(/^"([^"]+)".*$/, '$1').split(' ')[0]), 28) : 'Program';
 }
 // ---- questions
 function renderApprovals() {
@@ -1820,6 +1822,7 @@ function showOpenTab() {
   const box = list.getBoundingClientRect(), r = b.getBoundingClientRect();
   if (r.left < box.left) list.scrollLeft -= box.left - r.left; else if (r.right > box.right) list.scrollLeft += r.right - box.right;
 }
+window.addEventListener('resize', showOpenTab);
 function tabKeys(ev) {
   const tabs = shownTabs(), i = tabs.findIndex(t => t[0] === S.tab);
   let j = null;
@@ -1850,6 +1853,7 @@ function alertIsNew(a) {
   return a.seq > Math.max(S.alertsSeenSeq, seenAlerts[a.sandbox_id] || 0) && S.sandboxes.some(sb => sb.id === a.sandbox_id);
 }
 function markAlertsSeen() {
+  for (const t of document.querySelectorAll('[data-alert-of]')) if (t.dataset.alertOf === S.selectedId) t.remove();
   const newest = S.alerts.find(a => a.sandbox_id === S.selectedId);
   if (!newest || !alertIsNew(newest)) return;
   seenAlerts[newest.sandbox_id] = newest.seq;
@@ -1961,7 +1965,7 @@ VIEWS.overview = {
       h('div', { class: 'section' }, h('div', { class: 'muted', style: 'font-size:12px' }, `Processor, last 3 minutes (100% is all ${ncpu} cores${ncpuGuess ? ' this browser reports' : ''})`), spark(cpuSeries, 100))));
     const a = sb.agent || {};
     slot(el, 'agent', card('Agent', 'sandbox', null, h('dl', { class: 'kv' },
-      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Reference agent (Claude)' : a.kind === 'claude-code' ? 'Claude Code' : a.kind === 'cli' ? 'Command-line agent' : 'A program you chose'), // [feature A] agent kind labels
+      h('dt', {}, 'Agent'), h('dd', {}, a.kind === 'reference' ? 'Built-in agent (Claude)' : a.kind === 'claude-code' ? 'Claude Code' : a.kind === 'cli' ? 'Command-line agent' : 'A program you chose'), // [feature A] agent kind labels
       a.kind !== 'reference' ? [h('dt', {}, 'Command'), h('dd', {}, h('code', {}, a.command || '—'))] : null,
       a.kind !== 'command' ? [h('dt', {}, 'AI model'), h('dd', {}, h('code', {}, a.model || '—'))] : null,
       h('dt', {}, 'Task'), h('dd', { style: 'white-space:pre-wrap' }, a.task ? trunc(a.task, 600) : h('span', { class: 'faint' }, 'No task given')),
@@ -3176,6 +3180,11 @@ function unfinished(task, go) {
     h('button', { type: 'button', class: 'btn btn-sm', autofocus: true, 'data-first': '', onclick: go }, 'Continue where you stopped'));
 }
 /** from: values to start with. Then nothing unfinished is offered. Resolves to true when a sandbox was created. */
+/** Found on this PC, but not for a sandbox: one grey line in a form. A command-line tool says what would help. */
+function cannotRun(options) {
+  const out = options.filter(o => o.disabled);
+  return out.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${out.map(o => o.label).join(', ')}.`, out.map(o => (o.help ? ' ' + o.help : ''))) : null;
+}
 async function openNewSandbox(from) {
   if (S.agents == null) await loadAgents();
   const n = S.sandboxes.length + 1, offer = from ? null : sandboxDraft;
@@ -3184,9 +3193,10 @@ async function openNewSandbox(from) {
     grants: [], mode: 'ask', allow: [], block: [], block_private: true,
     budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
   }, from);
-  const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference' }]
-    .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
-    .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
+  const options = [{ key: 'reference', label: 'Built-in agent (Claude)', desc: 'Comes with AgentWarden. Works with Claude, with your API key from Settings.', kind: 'reference' }]
+    // Node.js and Python can run an agent. A server for AI models (Ollama) is none.
+    .concat((S.agents || []).filter(a => a.kind !== 'runtime' || a.launchable !== false).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, help: a.kind === 'cli' ? a.note : '', desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
+    .concat([{ key: 'custom', label: 'Another program', desc: 'Run any program or script you choose.', kind: 'command', command: '' }]);
   const made = await openDialog(close => {
     const errs = {};
     const fieldErr = k => (errs[k] = h('div', { class: 'err', id: 'nd-err-' + k, role: 'alert' }));
@@ -3205,7 +3215,6 @@ async function openNewSandbox(from) {
     const hint = keyHint(() => close(null));
     const syncCmd = () => { cmdField.style.display = isCmd() ? '' : 'none'; hint.style.display = keyMissing(kindNow()) ? '' : 'none'; };
 
-    const unusable = options.filter(o => o.disabled).map(o => o.label);
     const agentOpts = h('div', { class: 'agent-opts' }, options.filter(o => !o.disabled).map(o => h('label', { class: 'agent-opt' },
       h('input', { type: 'radio', name: 'nd-agent', value: o.key, checked: d.agentKey === o.key,
         onchange: () => { d.agentKey = o.key; if (o.kind === 'command' && o.command != null && (o.key !== 'custom' || !d.command)) { d.command = o.command; cmdInp.value = o.command; } syncCmd(); } }),
@@ -3289,8 +3298,7 @@ async function openNewSandbox(from) {
     const form = h('form', { class: 'dlg-body', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(true); } },
       h('div', {}, h('h2', {}, 'New sandbox'), h('p', { class: 'muted', style: 'margin-top:4px' }, 'The defaults are safe: the agent gets its own empty workspace, no access to your files, and must ask before reaching any website.')),
       offer ? unfinished(offer.task.trim(), () => { close('again'); openNewSandbox(offer); }) : null,
-      h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts,
-        unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
+      h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts, cannotRun(options)),
       hint, cmdField, ...extra.filter(x => x.at === 'agent'),
       h('div', { class: 'field' }, h('label', { for: 'nd-task' }, 'Task'),
         h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }, d.task),
@@ -3332,6 +3340,7 @@ const AW = window.AW = {
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, copyPath,
   tabHead, factRow, unfinished,
+  cannotRun,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form
