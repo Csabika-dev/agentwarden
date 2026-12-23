@@ -173,7 +173,7 @@ async function visit({ name, width, height, theme, yes }) {
     check(/Refused: lockdown is on/.test(await terminal()), `${name}: during lockdown the AI is refused`);
     await shot('locked');
     await follow(`!${locked}`, 'End lockdown');
-    await ended('/One press stopped it/', 'it goes on after lockdown');
+    await ended('/You stopped it/', 'it goes on after lockdown');
     await shot('end');
 
     // What only the real program can do says so.
