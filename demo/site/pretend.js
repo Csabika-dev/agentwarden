@@ -89,6 +89,7 @@ const streams = new Set(); // open EventSources
 const heard = new Set();   // functions the page around the dashboard wants called
 let trust = [];            // the trust scores, worked out from the record
 let paused = null;         // { until, tool }
+let wholeCheck = null;     // when the whole record was last checked
 let alarms = [];           // what the light calls out and the person has not seen: { seq, ts, session, kind, tool_name, text }
 let last = null;           // the last check, for the light
 let noted = 0;             // finished actions that may have changed files
@@ -386,11 +387,15 @@ function setConfig(body) {
 function settings() { const { profiles, categories } = ask('about', { config }); return { config, profiles, categories }; }
 
 const at = () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+/** What the log file would take on the disk. */
+const logBytes = () => new TextEncoder().encode(`${lines.join('\n')}\n`).length;
+/** Here the whole record is always read: it is short. */
+function verify() { wholeCheck = now(); return { ...ask('verify', { lines: lines.join('\n') }), full: true, checked: wholeCheck, bytes: logBytes() }; }
 /** Method and path -> the answer. `$` stands for one part of the path. */
 const ROUTES = {
   'GET /api/status': () => {
     const s = fixed.answers['/api/status'], e = events[events.length - 1];
-    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { seq: e.seq, head_hash: e.hash } };
+    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { ...s.audit, seq: e.seq, head_hash: e.hash, bytes: logBytes(), checked: wholeCheck || events[0].ts } };
   },
   'GET /api/sandboxes': () => [],
   'GET /api/alerts': () => [],
@@ -401,7 +406,7 @@ const ROUTES = {
     return { ok: true };
   },
   'GET /api/events': (_, q) => search(q),
-  'GET /api/audit/verify': () => ask('verify', { lines: lines.join('\n') }),
+  'GET /api/audit/verify': verify,
   'GET /api/auditcheck': () => { const a = copy(fixed.answers['/api/auditcheck']); a.verdict.records = events.length; a.verdict.sentence = a.verdict.sentence.replace(/\d\d:\d\d/, fixed.at); return a; },
   'GET /api/auditcheck/try': tryChange,
   'GET /api/guard/state': state,
@@ -428,7 +433,7 @@ const ROUTES = {
   'GET /api/lockdown': lockdown,
   'POST /api/lockdown/start': startLockdown,
   'POST /api/lockdown/end': endLockdown,
-  'GET /api/publish': () => ({ projects: known.length ? [{ key: norm(SHOP), folder: SHOP, last: known[known.length - 1].added, destinations: known }] : [], max_projects: 200, max_destinations: 50 }),
+  'GET /api/publish': () => ({ projects: known.length ? [{ key: norm(SHOP), folder: SHOP, last: known[known.length - 1].added, destinations: known }] : [], max_projects: 200, max_destinations: 50, forgotten: null }),
   'POST /api/publish/forget': (_, _q, body) => {
     const gone = known.filter(k => body.address == null || k.address === body.address);
     if (!gone.length) throw new Refusal(404, 'That destination is not in the list.');

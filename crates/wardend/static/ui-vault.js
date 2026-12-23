@@ -6,7 +6,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, icon, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, icon, slot, slotDiv, when, fmtAgo } = AW;
 // A card whose parts keep the same distance from each other.
 const card = (title, iconName, actions, ...body) => AW.card(title, iconName, actions, h('div', { class: 'stack' }, ...body));
 const PAGE = 'vault';
@@ -76,7 +76,8 @@ function searchCard() {
       h('button', { type: 'submit', class: 'btn btn-primary', 'data-fkey': 'vault-search', style: 'align-self:flex-end', disabled: !!running }, icon('search'), 'Look for keys')),
     st.refused ? h('div', { class: 'callout bad', role: 'alert' }, st.refused) : null,
     known.length ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Projects your AI tools used:'),
-      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', key: p, 'data-fkey': 'vault-in-' + p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'), AW.trunc(AW.base(p), 40)))) : null,
+      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', style: 'max-width:100%', key: p, 'data-fkey': 'vault-in-' + p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'),
+        h('span', { style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, AW.trunc(AW.base(p), 40))))) : null,
     running ? h('p', { class: 'muted', role: 'status' }, `Looking in ${running.folder}…`) : null,
     h('p', { class: 'hint' }, `One search looks at up to ${Number(c.files || 0).toLocaleString()} files of up to ${c.file_mb || 0} MB each and stops after ${c.seconds || 0} seconds. Links and files kept only in a cloud service are not opened.`));
 }
@@ -123,7 +124,7 @@ function resultCard() {
   const out = leftOut(r);
   const c = (st.data && st.data.caps) || {};
   return card('What the last search found', 'list', null,
-    h('p', { class: 'muted', style: 'overflow-wrap:anywhere', title: fmtDateTime(r.started) }, `${r.folder}, ${fmtAgo(r.started)}: `, plural(r.files, 'file', 'files'), ' looked at.'),
+    h('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, `${r.folder}, `, when(r.started, fmtAgo), ': ', plural(r.files, 'file', 'files'), ' looked at.'),
     r.stopped ? h('div', { class: 'callout warn' }, `Not everything was looked at. ${(STOPPED[r.stopped] || (() => 'It stopped at a limit.'))(c)} Choose a smaller folder to see the rest.`) : null,
     !all.length ? h('p', {}, icon('check'), ' No key in a format AgentWarden knows, in what it looked at.') : null,
     sure.length ? h('div', { class: 'stack' },
@@ -145,7 +146,7 @@ function sessionLine(p) {
   const from = p.file ? [p.place === 'search' ? 'a search in ' : '', h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, p.file)] : PLACES[p.place] || PLACES.tool;
   return h('li', { key: p.origin + p.session },
     p.hidden ? 'Hidden from ' : '', p.hidden ? (p.tool || 'the AI tool') + ' in ' : who + ' got it from ', from,
-    h('span', { class: 'muted', title: fmtDateTime(p.last) }, ` ${fmtAgo(p.last)}` + (p.count > 1 ? `, ${p.count} times` : '')));
+    h('span', { class: 'muted' }, ' ', when(p.last, fmtAgo), (p.count > 1 ? `, ${p.count} times` : '')));
 }
 
 async function mark(k, replaced) {

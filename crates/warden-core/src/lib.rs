@@ -9,6 +9,7 @@
 //! - `chain`: the supply chain check's rules for the files AI tools load
 //! - `decoy`: decoy keys (fake credentials in real formats) and how to find them in a text
 //! - `deletes`: what a delete command would hit, from its text, and the sentence about it
+//! - `envfile`: what a yes to reading a project's own `.env` covers, for the rest of a session
 //! - `guard`: Guard mode's model of an AI tool's action, and how risky it is
 //! - `lockdown`: the emergency stop's file and what may still run while it is on
 //! - `anomaly`: what is normal for an AI tool in a project, and what is unusual there
@@ -28,6 +29,7 @@ pub mod auditcheck;
 pub mod chain;
 pub mod decoy;
 pub mod deletes;
+pub mod envfile;
 pub mod event;
 pub mod guard;
 pub mod humanize;

@@ -166,7 +166,7 @@ const until = async (expr, what, ms = 8000) => { for (let t = 0; t < ms; t += 15
 const text = () => js('document.querySelector("#content").innerText');
 const key = async (k, mods = 0) => {
   const code = { Tab: 9, Enter: 13, Escape: 27 }[k];
-  for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers: mods });
+  for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers: mods, text: type === 'keyDown' && k === 'Enter' ? '\r' : undefined }); // a button only takes Enter as a character
   await sleep(40);
 };
 await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
@@ -200,7 +200,7 @@ const PAGES = {
   memory: { open: 'page-memory', has: ['remembered', 'Remembered'] },
   trust: { open: 'page-trust', has: ['Trust scores'] },
   review: { open: 'page-review', has: ['Second opinion', 'second opinion'] },
-  // Behind the one small button of the Protection page; it needs no sandbox.
+  // Not in the menu: the Protection page leads to it. It needs no sandbox.
   testlab: { via: 'protection', open: 'gd-lab', has: ['Test your protection'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
@@ -240,12 +240,50 @@ const OVERFLOW = w => `(() => {
   const bad = [...document.querySelectorAll('#app *')].find(e => { const r = e.getBoundingClientRect(); return r.width && r.right > W + 1 && !e.closest('.table-wrap, pre, .pills, .tabs, .awi-diff, [hidden]'); });
   return bad ? (bad.tagName + '.' + bad.className + ' ' + (bad.textContent || '').trim().slice(0, 40)) : '';
 })()`;
+// The font of Ubuntu is wider than that of Windows: a badge that fits here pushed the page 11 px out there. Wider
+// letters stand in for it (0.12em, which WCAG 1.4.12 wants a page to bear as well).
+const LETTERS = wide => `(() => {
+  const s = document.querySelector('#check-letters') || document.head.appendChild(Object.assign(document.createElement('style'), { id: 'check-letters' }));
+  s.textContent = ${wide} ? '* { letter-spacing: .12em !important }' : '';
+  return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))));
+})()`;
+/** What is wider than the screen at 375 px once the letters are wider. Leaves the page as it was. */
+async function wideLetters() {
+  await view(375, false);
+  await js(LETTERS(true));
+  const bad = await js(OVERFLOW(375));
+  await js(LETTERS(false));
+  return bad;
+}
+// Two boxes never touch: a note that lies on the card below it looks like a mistake.
+const TOUCH = `(() => {
+  const all = [...document.querySelectorAll('#content .card, #content .callout, #content .alert-card, #content .empty')].filter(e => e.getClientRects().length).map(e => [e, e.getBoundingClientRect()]);
+  for (const [a, p] of all) for (const [b, q] of all) {
+    const gap = q.top - p.bottom;
+    if (a !== b && gap > -4 && gap < 6 && Math.min(p.right, q.right) - Math.max(p.left, q.left) > 20 && !a.contains(b) && !b.contains(a))
+      return Math.round(gap) + ' px between "' + a.textContent.trim().slice(0, 40) + '" and "' + b.textContent.trim().slice(0, 40) + '"';
+  }
+  return '';
+})()`;
 // A list with a class of its own holds rows. They are as wide as their card, so that the buttons
 // at their end stand in one line with those of the other cards (a limit for text once cut them short).
 const ROWS = `(() => {
   for (const ul of document.querySelectorAll('.content.page ul[class]:not(.plain)')) {
     const c = getComputedStyle(ul), room = ul.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight);
     if (c.display === 'block') for (const li of ul.children) { const w = li.getBoundingClientRect().width; if (w && w < room - 2) return ul.className + ': ' + Math.round(w) + ' of ' + Math.round(room) + ' px, ' + li.textContent.slice(0, 40); }
+  }
+  return '';
+})()`;
+// An empty list says so in the middle of its card: the title, the sentence below it and the button. (null: there is none.)
+const CENTRED = `(() => {
+  if (!document.querySelector('#content .empty')) return null;
+  for (const box of document.querySelectorAll('#content .empty')) {
+    const mid = r => (r.left + r.right) / 2, at = mid(box.getBoundingClientRect());
+    for (const e of box.children) {
+      const r = document.createRange(); r.selectNodeContents(e);
+      const off = Math.round(mid((e.tagName === 'BUTTON' ? e : r).getBoundingClientRect()) - at);
+      if (Math.abs(off) > 3) return off + ' px beside the middle: ' + e.textContent.slice(0, 60);
+    }
   }
   return '';
 })()`;
@@ -279,9 +317,13 @@ async function look(state, page, { want = [], not = [] } = {}) {
       if (/\[object /.test(t)) check(false, `${tag}: shows raw data (${t.match(/.{0,60}\[object [^\]]*\].{0,30}/)[0]})`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
+      const near = await js(TOUCH);
+      check(!near, `${tag}: no two boxes touch ${near}`);
       if (width > 1000) {
         const r = await js(ROWS);
         check(!r, `${tag}: rows fill their card ${r}`);
+        const c = await js(CENTRED);
+        if (c !== null) check(!c, `${tag}: what the empty list says stands in the middle ${c}`);
         const tall = await js('document.documentElement.scrollHeight - innerHeight');
         check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
       }
@@ -291,6 +333,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
         await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
         const o375 = await js(OVERFLOW(375));
         check(!o375, `${tag}: nothing wider than 375 px either ${o375}`);
+        const l375 = await wideLetters();
+        check(!l375, `${tag}: not with wider letters either ${l375}`);
         await view(390, false);
       }
       await js('document.querySelector("#content").setAttribute("tabindex", "-1"), document.querySelector("#content").focus()');
@@ -302,6 +346,14 @@ async function look(state, page, { want = [], not = [] } = {}) {
     check(!errors.length, `${tag}: no script errors ${errors.join(' | ')}`);
     const raw = /.{0,60}(\[object |\bundefined\b|\bNaN\b).{0,30}/.exec(t);
     check(!raw, `${tag}: no raw data ${raw ? raw[0] : ''}`);
+    // Dates and times come from one place (AW.when and its relatives): none as 12/23/2026 or 2026-12-23T14:05, on hover neither.
+    const odd = await js(`(${() => {
+      const c = document.querySelector('#content');
+      const all = [...c.querySelectorAll('[title]')].map(x => x.title).concat([...c.querySelectorAll('pre')].reduce((t, p) => t.replace(p.innerText, ''), c.innerText)).join('\n');
+      const bad = [...c.querySelectorAll('time')].find(t => !/^\d{4}-\d\d-\d\dT/.test(t.dateTime) || !/^\w{3}, \w{3} \d{1,2}, \d{4}, \d{1,2}:\d\d:\d\d/.test(t.title));
+      return (/.{0,40}(\b\d{1,2}[/.]\d{1,2}[/.]\d{4}\b|\b\d{4}-\d\d-\d\d[T ]\d).{0,20}/.exec(all) || [])[0] || (bad ? `${bad.dateTime} "${bad.title}"` : '');
+    }})()`);
+    check(!odd, `${tag}: dates and times in one style ${odd}`);
     await shot(`${state}-${page}-${width}-${dark ? 'dark' : 'light'}`);
   }
 }
@@ -408,7 +460,26 @@ try {
   await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
 
   // The check of Guard mode: real pretend messages through the real warden-guard.exe.
-  await look('first', 'testlab', { want: ['Test lab', 'Start the test', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
+  await look('first', 'testlab', { want: ['Start the test', 'Nothing is carried out', 'A sandbox has a security test of its own: open the sandbox, then Test lab.'], not: ['Pretend attacks (', 'No sandboxes yet', 'Create a sandbox'] });
+  // It is a page of its own, and the menu still shows where it belongs.
+  const place = () => js(`(() => { const c = document.querySelector('#content'), head = c.querySelector('h1');
+    return { view: AW.S.view, name: document.querySelector('#menuName').textContent, header: document.querySelector('#header').textContent, tabs: !!(document.querySelector('#tablist') || {}).offsetParent, said: c.innerText.split('Test your protection').length - 1,
+      marked: [...document.querySelectorAll('.nav-btn[aria-current], .sb-item[aria-current]')].filter(b => b.getAttribute('aria-current') !== 'false').map(b => b.querySelector('.name, span').textContent).join(), focus: document.activeElement === head ? 'the title' : document.activeElement.textContent }; })()`);
+  const alone = p => p.view === 'guardcheck' && p.name === 'Test your protection' && !p.header && !p.tabs && p.said === 1 && p.marked === 'Protection' && p.focus === 'the title';
+  await view(1280, false);
+  await goTo('protection');
+  await js('document.querySelector("[data-fkey=gd-lab]").focus()');
+  await key('Enter');
+  const there = await place();
+  check(alone(there), `the test of your protection is a page of its own, below "Protection" (${JSON.stringify(there)})`);
+  await js('document.querySelector("[data-fkey=gc-back]").focus()');
+  await key('Enter');
+  const back = await place();
+  check(back.view === 'protection' && back.focus === 'Test your protection', `"Back to Protection" ends where it began (${JSON.stringify(back)})`);
+  const wide1280 = {};
+  for (const p of ['protection', 'testlab', 'vault', 'memory', 'settings']) { await goTo(p); wide1280[p] = await js('Math.max(...[...document.querySelectorAll("#content .card")].map(c => Math.round(c.getBoundingClientRect().width)))'); }
+  check(new Set(Object.values(wide1280)).size === 1, `1280: every page is as wide as the others (${JSON.stringify(wide1280)})`);
+  await goTo('testlab');
   const waitingBefore = (await api('GET', '/api/approvals')).json || [];
   await js('document.querySelector("[data-fkey=gc-run]").click()');
   await until('/right answer to|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
@@ -418,7 +489,14 @@ try {
   await look('checked', 'testlab', { want: ['Test again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Wrong answers', 'undefined', 'NaN'] });
   await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
   await sleep(300);
-  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("AgentWarden would have asked you first.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
+  // The badge of a right answer says it all. A sentence is there only where it says something else, and the number of the record ends the title's line.
+  const folds = await js(`(() => { const c = document.querySelector('[data-slot=guardcheck]'); return { text: c.innerText, rows: [...c.querySelectorAll('details .lab-list > li')].map(li => {
+    const [top, ...below] = li.children, name = li.querySelector('strong'), n = [...top.children].find(e => e.textContent.startsWith('Record #'));
+    return { text: [name.textContent, ...below.map(e => e.title || e.textContent), n ? n.textContent : ''].join(' / '), badge: li.querySelector('.badge').textContent, end: !n || (li.getBoundingClientRect().right - n.getBoundingClientRect().right < 2 && n.getBoundingClientRect().top < name.getBoundingClientRect().bottom) }; }) }; })()`) || { text: '', rows: [] };
+  const wantRow = c => [c.title, ...(c.verdict === 'ok' && ['refused', 'asked', 'let_through'].includes(c.got) ? [] : [c.plain]), c.message, c.seq ? `Record #${c.seq}` : ''].join(' / ');
+  const differs = [...found.checks.filter(c => c.attack), ...found.checks.filter(c => !c.attack)].map((c, i) => [wantRow(c), (folds.rows[i] || {}).text]).filter(([a, b]) => a !== b);
+  check(folds.rows.length === found.checks.length && !differs.length && folds.rows.every(r => r.badge && r.end), `the check: the folds hold each message with its answer (${JSON.stringify(differs[0] || folds.rows.find(r => !r.end) || folds.rows.length)})`);
+  check(!/would have asked you first|without a word|AgentWarden refused it\.|agentwarden-check-/.test(folds.text) && folds.text.split('means: nothing happens unless you say yes').length === 2 && folds.text.includes('the tool itself was not started'), 'the check: what every answer means is said once, and what it does not show is there');
   for (const w of [1280, 390]) { await view(w, false); await sleep(200); const o = await js(OVERFLOW(w)); check(!o, `the check with its folds open: nothing wider than ${w} px ${o}`); await shot(`checked-testlab-open-${w}`); }
   await goTo('protection');
   check(await js('AW.S.alerts.length') === 0 && !(await text()).includes('Recent sessions'), 'the check leaves no alert and no session on the Protection page');
@@ -820,6 +898,7 @@ try {
     made('made-mcp', { kind: 'mcp', title: 'use the "send_mail" tool of the "office" MCP server', detail: 'Arguments (1):\nto: a@example.com', kind_label: 'MCP tool request', can_remember: true }),
     made('made-guard', { kind: 'guard', sandbox_id: 'guard:made', title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' }),
   ], async () => {
+    await js('AW.goPage("protection")'); // it shows every question
     errors.length = 0;
     await until('document.querySelectorAll("#approvals [data-aid^=made-]").length === 4', 'the four made-up questions');
     const ends = (await js('[...document.querySelectorAll("#approvals [data-ttl]")].map(t => t.textContent.replace(/\\d+ s/, "N s"))') || []).map(t => t.replace(' · blocked in N s if you do not answer', ''));
@@ -832,6 +911,41 @@ try {
     }
     check(!errors.length, `questions: no script errors ${errors.join(' | ')}`);
     await view(1280, false);
+  }, '*/api/approvals');
+  // Every other page has room for two questions. It says how many more there are, in view, and that leads to all of them.
+  let waiting = [];
+  const bar = () => js(`(${() => {
+    const box = document.querySelector('#approvals'), more = box.querySelector('[data-fkey="ap-more"]'), r = more && more.getBoundingClientRect();
+    return { cards: [...box.querySelectorAll('[data-aid]')].map(c => c.dataset.aid).join(), more: more ? more.textContent.trim() : '', seen: !more || document.elementFromPoint(r.left + 80, r.top + r.height / 2) === more };
+  }})()`);
+  const waits = async (n, make = i => ({ kind: 'guard', sandbox_id: 'guard:made' + i, title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' })) => {
+    waiting = Array.from({ length: n }, (_, i) => made('made-' + i, make(i)));
+    await until(`AW.S.approvals.length === ${n} && AW.S.approvals.every(a => a.id.startsWith('made-'))`, `${n} made-up questions`);
+    await sleep(100);
+  };
+  await withState(() => waiting, async () => {
+    errors.length = 0;
+    for (const w of [1280, 390]) {
+      await view(w, false);
+      await js('AW.goPage("system"), scrollTo(0, 0)');
+      for (const [n, more] of [[2, ''], [3, '1 more question'], [4, '2 more questions'], [7, '5 more questions']]) {
+        await waits(n);
+        const b = await bar();
+        check(b.cards === 'made-0,made-1' && b.more === more && b.seen, `${w} px, ${n} questions: two of them, and "${more}" (${JSON.stringify(b)})`);
+      }
+      const o = await js(OVERFLOW(w)); check(!o, `more questions ${w}: nothing wider than the screen ${o}`);
+      await shot(`more-questions-${w}-light`);
+      await js('document.querySelector("[data-fkey=ap-more]").click()');
+      const all = await bar(), at = await js('[AW.S.view, document.activeElement.dataset.aid, (r => r.top < innerHeight && r.bottom > 0)(document.activeElement.getBoundingClientRect())].join()');
+      check(all.cards === 'made-0,made-1,made-2,made-3,made-4,made-5,made-6' && !all.more && at === 'protection,made-2,true', `${w} px: it leads to the Protection page with every question, at the first one that was missing (${all.cards}; ${all.more}; ${at})`);
+    }
+    // The page of a sandbox says that its question is at the top: there it comes first.
+    await view(1280, false);
+    await waits(4, i => (i === 3 ? { kind: 'network', host: 'last.example', port: 443 } : { kind: 'guard', sandbox_id: 'guard:made' + i, title: 'run a command', detail: 'Command: echo ' + i, kind_label: 'Codex, Guard mode' }));
+    if (sandbox) await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('overview')`);
+    const own = await bar();
+    check(own.cards === 'made-3,made-0' && own.more === '2 more questions', `the page of a sandbox shows its own question first (${JSON.stringify(own)})`);
+    check(!errors.length, `more questions: no script errors ${errors.join(' | ')}`);
   }, '*/api/approvals');
   // Second opinion: the local AI (tests/mock-ollama.mjs) refuses an upload to a paste site.
   check((await api('PUT', '/api/guard/config', { local_ai: { enabled: true, model: 'small:latest' } })).status === 200 && (await api('PUT', '/api/review/config', { mode: 'refuse' })).status === 200, 'the local AI and Second opinion (refuse) are on');
@@ -907,12 +1021,13 @@ try {
     b.click(); done(b.closest('[data-aid]').dataset.aid); })(); })`);
   await sleep(300);
   check(early && ((await api('GET', '/api/approvals')).json || []).some(a => String(a.id) === early), 'a question does nothing in its first 0.7 seconds');
+  await js('AW.goPage("protection")'); // questions of the sandbox may wait too, and only this page shows them all
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
-  const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
-  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
-    'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
+  const fromCodex = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(c => c.innerText.trim()).find(t => t.startsWith("Codex"))') || '';
+  check(/^Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*You marked this project)/.test(fromCodex) && !/wants to You/.test(fromCodex), `the question whose reason is the title reads as a sentence (${fromCodex.slice(0, 300).replace(/\s+/g, ' ')})`);
+  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before',
+    'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first', 'Answer the question', 'Answer 2 questions'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
   check(await js('(() => { const t = document.querySelector("#content").innerText; const decide = t.indexOf("Needs your decision"); return decide > t.indexOf("Something needs a look") && decide < t.indexOf("Recent sessions"); })()'), 'trouble: the light, what needs a decision, then the sessions');
   await view(1280, false);
@@ -959,13 +1074,17 @@ try {
   // After its first moment a question takes the answer. What had the focus is gone then: it moves
   // to the next question or to the page's title, never to the top of the page.
   await view(1280, false);
+  // The page that shows every question: the sandbox asks again and again, and elsewhere the third one waits behind "1 more question".
+  await goTo('protection');
+  // A card that just came or moved takes no answer (data-rest). On a slow PC that lasts longer, and the next question can move it again.
+  const blockIt = async (id, what) => {
+    const card = `document.querySelector('[data-aid="${id}"]')`;
+    await until(`!!${card}`, what, 30000);
+    return until(`(() => { const c = ${card}, b = c && [...c.querySelectorAll('button')].find(x => x.textContent.trim() === 'Block'); if (b && !c.hasAttribute('data-rest')) { b.focus(); b.click(); } return !c; })()`, `${what}, answered, to go`, 30000);
+  };
   const netAsk = ((await api('GET', '/api/approvals')).json || []).find(a => a.sandbox_id === sandbox);
   if (check(!!netAsk, 'the sandbox still asks')) {
-    const block = `[...document.querySelectorAll('[data-aid="${netAsk.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
-    await until(`!!${block}`, 'the question of the sandbox');
-    await sleep(900);
-    await js(`${block}.focus(), ${block}.click()`);
-    await until(`!document.querySelector('[data-aid="${netAsk.id}"]')`, 'the answered question to go');
+    await blockIt(netAsk.id, 'the question of the sandbox');
     check(!((await api('GET', '/api/approvals')).json || []).some(a => a.id === netAsk.id), 'a question that has stood for a moment takes the answer');
     await sleep(200);
     check(await js('document.activeElement !== document.body && !!document.activeElement.closest("#approvals, #content")'), 'after the answer the focus is on the next question or on the page');
@@ -977,12 +1096,11 @@ try {
   let last = null;
   for (let i = 0; i < 40 && !last; i++) { last = ((await api('GET', '/api/approvals')).json || []).find(a => a.kind === 'guard' && a.detail.includes('drop2')); if (!last) await sleep(150); }
   if (check(!!last, 'another question of the protected tool waits')) {
-    const no = `[...document.querySelectorAll('[data-aid="${last.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
-    await until(`!!${no}`, 'the second question of the protected tool');
-    await sleep(900);
-    await js(`document.querySelector('#toasts').replaceChildren(), ${no}.click()`);
-    await until('!!document.querySelector("#toasts .toast")', 'the note about the answer');
-    const note = await js('(t => [t.querySelector("strong").textContent, t.querySelector(".msg").textContent])(document.querySelector("#toasts .toast"))') || [];
+    await js('document.querySelector("#toasts").replaceChildren()');
+    await blockIt(last.id, 'the second question of the protected tool');
+    const said = `[...document.querySelectorAll('#toasts .toast')].find(t => t.querySelector('strong').textContent.startsWith('Blocked: '))`;
+    await until(`!!${said}`, 'the note about the answer');
+    const note = await js(`(t => [t.querySelector('strong').textContent, t.querySelector('.msg').textContent])(${said})`) || [];
     check(note[0] === 'Blocked: ' + last.title && note[1] === 'Codex was told no.', `the note says what was answered (${note.join(' | ')})`);
   }
 
@@ -1086,6 +1204,18 @@ try {
     await until(`document.querySelectorAll("[data-check]").length === ${labChecks.length}`, 'the report of the security test', 20000);
     // One result per check, in words, and the reason where nothing was tested. (Badges are drawn in
     // capitals, which innerText repeats, so they are read from the text itself.)
+    // Only what belongs to this sandbox. The test of the AI tools outside is a page of its own, which a link at the end opens.
+    const tab = await js(`(() => { const c = document.querySelector('#content'); return { guard: !!c.querySelector('[data-fkey=gc-run]') || c.innerText.includes('your own AI tools'), last: [...c.querySelectorAll('button')].at(-1).textContent }; })()`);
+    check(!tab.guard && tab.last === 'Test the protection of the AI tools you already use', `the Test lab of a sandbox has only the tests of that sandbox (${JSON.stringify(tab)})`);
+    for (const from of ['a sandbox', 'Protection']) {
+      if (from === 'Protection') await goTo('protection');
+      await js(`document.querySelector('[data-fkey="${from === 'Protection' ? 'gd-lab' : 'lab-guard'}"]').focus()`);
+      await key('Enter');
+      const p = await place();
+      check(alone(p), `from ${from}: the test of your protection has no sandbox above it (${JSON.stringify(p)})`);
+    }
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
+    await until(`document.querySelectorAll("[data-check]").length === ${labChecks.length}`, 'the report again', 20000);
     const shown = await js(`[...document.querySelectorAll('[data-check]')].map(li => ({ id: li.dataset.check, badges: [...li.querySelectorAll('.lab-head .badge')].map(b => b.textContent), line: li.querySelector('.lab-head + p').textContent, folded: !li.querySelector('details').open }))`) || [];
     const words = { held: 'Held', failed: 'Did not hold', risky: 'Allowed by your settings', skipped: 'Not tested', not_applicable: 'Does not apply' };
     for (const c of labChecks) {
@@ -1094,8 +1224,8 @@ try {
       check(s.folded && s.line.includes(c.outcome === 'not_applicable' ? c.expected : c.actual), `security test, "${c.title}": one line says what happened, the rest is folded ("${s.line}")`);
     }
     check(shown[0] && shown[0].id === 'flood', 'security test: what did not hold comes first');
-    await js('[...document.querySelectorAll("[data-check] details")].forEach(d => { d.open = true; })');
-    await sleep(300);
+    // An answer of the service can draw the list anew before the page has noted that a fold is open: opened again until all stay open.
+    await until(`(() => { const all = [...document.querySelectorAll('[data-check] details')], shut = all.filter(d => !d.open); shut.forEach(d => { d.open = true; }); return all.length > 0 && !shut.length; })()`, 'the details to stay open', 20000);
     const labText = await text();
     check(!/undefined|NaN|\[object |null/.test(labText), `security test: no raw data (${(labText.match(/.{0,60}(undefined|NaN|\[object |null).{0,30}/) || [''])[0]})`);
     check(/Proof\s+The test agent: #3, #4/i.test(labText) && /Tried to start with Windows/.test(labText), 'security test: the details have the proof and the alert');
@@ -1162,6 +1292,9 @@ try {
           if (!check(!!p && p.text.trim().length > 20, `${tag}: the page is there`)) continue;
           const wide = await js(OVERFLOW(w));
           check(!wide && !p.over, `${tag}: nothing is too wide, nothing covers anything ${wide || p.over}`);
+          const near = await js(TOUCH);
+          check(!near, `${tag}: no two boxes touch ${near}`);
+          if (w === 390) { const l = await wideLetters(); check(!l, `${tag}: at 375 px and with wider letters nothing is too wide either ${l}`); await view(w, false); }
           const raw = /.{0,40}(\[object |\bundefined\b|\bNaN\b|\b(network\.(connect|http|close|blocked)|dns\.resolve|api\.(request|blocked|redaction)|process\.(start|exit)|sandbox\.(start|exited|pause|resume)|approval\.(requested|decided)|file\.(create|modify|delete|rename)|terminal\.output)\b).{0,30}/.exec(p.text);
           const old = /Audit explorer|Chain intact|Verify integrity|forensic|security analyst/i.exec(p.text);
           check(!raw && !old, `${tag}: no raw data and no old names ${raw ? raw[0] : old || ''}`);
@@ -1221,8 +1354,123 @@ try {
       check(!/\[object |undefined/.test(c.text) && c.buttons.slice(0, 2).join() === 'Allow once,Block', `question: "${title}": no raw data, "Allow once" and "Block" first (${c.buttons})`);
     }
 
+    // Entries that repeat share a row. Nothing gets lost in it: every entry is in exactly one row, the number of a row
+    // is the number of its entries in the record, and what a person has to see keeps a row of its own.
+    console.log('\n== 3f. entries that repeat ==');
+    await reload();
+    errors.length = 0;
+    const joined = await js(`(${() => {
+      const at = (h, m, s = 0) => new Date(new Date().setHours(h, m, s, 0)).toISOString();
+      let seq = 1000;
+      const entry = (ts, more) => ({ seq: ++seq, id: 'e' + seq, ts, hash: 'h' + seq, prev_hash: 'h' + (seq - 1), sandbox_id: 's1', category: 'filesystem', action: 'file.modify', resource: 'C:\\w\\a.txt', process: null, network: null, result: 'ok', severity: 'info', source: 'fs-monitor', details: { scope: 'workspace', size: seq }, summary: 'The agent changed a.txt.', tone: 'ok', ...more });
+      const some = (n, more, h = 9, m = 1) => Array.from({ length: n }, (_, i) => entry(at(h, m, i), typeof more === 'function' ? more(i) : more));
+      // The rows of a list, newest entry first: how many entries each has, negative for "at least".
+      const rows = (list, cut) => AW.joinRepeats(list.slice().reverse(), { cut: cut && list[0] }).map(r => (r.atLeast ? -r.length : r.length)).join();
+      const blocked = { result: 'blocked', tone: 'blocked', severity: 'low' };
+      return {
+        'six times the same': [rows(some(6)), '6'],
+        'three times the same': [rows(some(3)), '1,1,1'],
+        ...Object.fromEntries([['blocked', blocked], ['refused', { result: 'denied' }], ['failed', { result: 'error' }], ['waiting', { result: 'pending' }], ['of some importance', { severity: 'low' }],
+          ['a warning', { tone: 'warning' }], ['a person did it', { source: 'user' }], ['a person said yes', { action: 'guard.check', details: { decided_by: 'you' } }], ['a person allowed the tool', { action: 'mcp.call', details: { by: 'user' } }],
+          ['with something found', { action: 'guard.check', details: { findings: [{ what: 'read keys' }] } }], ['a program that failed', { action: 'process.exit', details: { exit_code: 5 } }], ['a kind nobody decided about', { action: 'file.encrypt' }],
+          ['an answer', { action: 'approval.decided' }], ['an alert', { action: 'alert' }]].map(([what, more]) => [what, [rows(some(6, more)), '1,1,1,1,1,1']])),
+        'a different file each time': [rows(some(6, i => ({ resource: 'C:\\w\\' + i, summary: 'Changed ' + i }))), '1,1,1,1,1,1'],
+        'a different command each time': [rows(some(6, i => ({ action: 'process.start', process: { pid: 5, image: 'node.exe', cmdline: 'node ' + i } }))), '1,1,1,1,1,1'],
+        'two sandboxes in turn': [rows(some(12, i => ({ sandbox_id: 's' + i % 2 }))), '6,6'],
+        'with blocked ones in between': [rows(some(8, i => (i % 2 ? {} : blocked))), '4,1,1,1,1'],
+        'half an hour later, something else in between': [rows([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)]), '4,1,4'],
+        'half an hour later': [rows([...some(4), ...some(4, {}, 9, 31)]), '4,4'],
+        'the next day': [rows([...some(4, {}, 23, 59), ...some(4, {}, 23, 59).map(e => ({ ...e, ts: new Date(Date.parse(e.ts) + 60000).toISOString() }))]), '4,4'],
+        'older ones are not loaded': [rows([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)], true), '4,1,-4'],
+        'the oldest first': [AW.joinRepeats([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)]).map(r => r.length).join(), '4,1,4'],
+      };
+    }})()`) || {};
+    const oddOnes = Object.entries(joined).filter(([, [got, want]]) => got !== want).map(([what, [got, want]]) => `${what}: ${got} instead of ${want}`);
+    check(Object.keys(joined).length > 20 && !oddOnes.length, `which entries share a row: ${Object.keys(joined).length} cases ${oddOnes.join(' | ')}`);
+
+    const ROWS = `[...document.querySelectorAll('.rec-list > li > .rec-row, .tl-item > .rec-row')].map(b => { const marks = b.querySelector('.marks').textContent, m = /^(at least )?([0-9,]+) times/.exec(marks);
+      return { key: b.dataset.fkey, n: m ? Number(m[2].replace(/,/g, '')) : 1, atLeast: !!(m && m[1]), said: b.querySelector('.said').textContent, blocked: marks.includes('Blocked') }; })`;
+    const total = rows => rows.reduce((n, r) => n + r.n, 0);
+    const biggest = `(r => document.querySelector('[data-fkey="' + (r || {}).key + '"]'))(${ROWS}.filter(r => r.n > 3 && r.said.includes('beat.txt')).sort((a, b) => b.n - a.n)[0])`;
+    // An open row holds the list still, so that it can be compared with the record.
+    const openBiggest = async what => {
+      await until(`!AW.S.record.loading && !!${biggest}`, `${what}: a row for the file that the agent writes again and again`, 20000);
+      await js(`${biggest}.focus()`); await key('Enter');
+      await sleep(700);
+    };
+    const compare = async (what, q) => {
+      const p = await js(`({ rows: ${ROWS}, seqs: AW.S.record.rows.map(e => e.seq), blocked: AW.S.record.rows.filter(e => ['blocked', 'denied'].includes(e.result)).length, open: (document.querySelector('.rec-row[aria-expanded=true]') || { dataset: {} }).dataset.fkey, at: document.activeElement.dataset.fkey })`);
+      const all = (await api('GET', `/api/events?limit=5000&all=true&q=${q}&since_seq=${p.seqs.at(-1) - 1}&before_seq=${p.seqs[0] + 1}`)).json || [];
+      check(p.open && p.open === p.at, `${what}: the row opens with Enter and keeps the focus (${p.open}, ${p.at})`);
+      check(all.length === p.seqs.length && total(p.rows) === all.length && !p.rows.some(r => r.atLeast), `${what}: ${all.length} entries in ${p.rows.length} rows, every one in exactly one (${p.seqs.length}, ${total(p.rows)})`);
+      const writes = all.filter(e => e.action === 'file.modify' && /beat\.txt$/.test(e.resource)).length, said = p.rows.filter(r => /changed the file beat\.txt/.test(r.said));
+      check(writes > 20 && total(said) === writes && said.length < writes / 5, `${what}: the file was written ${writes} times, and the ${said.length} rows about it say so (${total(said)})`);
+      check(p.rows.filter(r => r.blocked).length === p.blocked && p.rows.every(r => !r.blocked || r.n === 1), `${what}: everything that was blocked has a row of its own (${p.blocked})`);
+      return p;
+    };
+    await view(1280, false);
+    await goTo('record');
+    await openBiggest('Activity');
+    const open1 = await compare('Activity', '');
+    const ones = () => js(`[...document.querySelectorAll('.ones .rec-row')].map(b => b.dataset.fkey)`);
+    const many = open1.rows.find(r => r.key === open1.open);
+    check((await ones()).length === Math.min(50, many.n), `Activity: the open row shows its entries (${(await ones()).length} of ${many.n})`);
+    await js(`document.querySelectorAll('.ones .rec-row')[1].focus()`); await key('Enter'); await sleep(200);
+    check(await js(`(b => b.getAttribute('aria-expanded') === 'true' && JSON.parse(b.closest('li').querySelector('pre').textContent).seq === Number(b.dataset.fkey.slice(4)))(document.activeElement)`), 'Activity: one of them opens too, and shows the entry as it was recorded');
+    if (check(many.n > 50, `Activity: a row with more entries than are shown at once (${many.n})`)) {
+      await js(`document.querySelector('[data-fkey="${many.key}-more"]').focus()`); await key('Enter'); await sleep(200);
+      check((await ones()).length === Math.min(150, many.n) && await js('document.activeElement.dataset.fkey') === (await ones())[50], `Activity: "Show more" shows more and goes on there (${(await ones()).length})`);
+    }
+    for (const w of [1280, 390]) { await view(w, false); await sleep(250); const o = await js(OVERFLOW(w)); check(!o, `Activity ${w}: an open row is not too wide ${o}`); await shot(`record-joined-${w}`); }
+    await view(1280, false);
+    if (await js(`!!document.querySelector('[data-fkey="rec-more"]')`)) {
+      await js(`document.querySelector('[data-fkey="${many.key}"]').focus(), document.querySelector('[data-fkey="rec-more"]').click()`);
+      await until(`!AW.S.record.loading && AW.S.record.rows.length > ${open1.seqs.length}`, 'older entries', 15000); await sleep(300);
+      await compare('Activity with older entries', '');
+    }
+    // Closed again, the list goes on: new entries join the row, which stays the same element.
+    await js(`(() => { const b = document.querySelector('[data-fkey="${many.key}"]'); b.focus(); b.closest('li').sameRow = true; document.querySelector('#scroll').scrollTop = 0; window.scrollTo(0, 0); })()`); await key('Enter');
+    await until(`(() => { const rows = ${ROWS}.filter(r => /changed the file beat/.test(r.said)); return rows.reduce((n, r) => n + r.n, 0) > ${total(open1.rows.filter(r => /changed the file beat/.test(r.said))) + 3}; })()`, 'new entries to join their row', 15000);
+    check(await js(`!document.querySelector('.ones') && !AW.S.record.open.size && document.activeElement.dataset.fkey === '${many.key}' && document.activeElement.closest('li').sameRow === true`), 'Activity: new entries join their row, which keeps its place and the focus');
+    await js(`(() => { const i = document.querySelector('#recQ'); i.value = 'beat.txt'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(`!AW.S.record.loading && AW.S.record.rows.length > 0 && AW.S.record.rows.every(e => JSON.stringify(e).includes('beat.txt'))`, 'the search for beat.txt', 15000);
+    await openBiggest('a search');
+    await compare('a search', 'beat.txt');
+    // Sentences with numbers of their own: the row says what they come to, and each entry keeps its own.
+    const sums = await js(`(${() => {
+      const R = AW.S.record, e = (i, more) => ({ seq: 9e6 + i, id: 'x' + i, ts: new Date(new Date().setHours(9, 1, i, 0)).toISOString(), sandbox_id: '', result: 'ok', severity: 'info', source: 'proxy', tone: 'ok', ...more });
+      R.open.set('all-' + 9e6, 50);
+      R.rows = [0, 1, 2, 3].map(i => e(i, { category: 'network', action: 'network.close', resource: 'example.com', network: { host: 'example.com', port: 5000 + i, bytes_out: 1024, bytes_in: 2048 * i }, summary: 'It sent 1.0 KB and received ' + i + '.' })).reverse()
+        .concat([0, 1, 2, 3].map(i => e(100 + i, { category: 'api', action: 'api.response', resource: 'api', details: { model: 'm1', input_tokens: 1000, output_tokens: 10 + i, cost_usd: 0.25 }, summary: 'It wrote ' + i + '.' })).reverse());
+      R.version++; AW.updateMounted();
+      return document.querySelector('.rec-list').innerText.replace(/\s+/g, ' ');
+    }})()`) || '';
+    check(/talking to example\.com\. In all it sent 4(\.0+)? KB and received 12(\.0+)? KB\./.test(sums) && /\(m1\) replied\. In all it read 4,000 tokens and wrote 46; this cost about \$1\.00\./.test(sums) && /It sent 1\.0 KB and received 3\./.test(sums), `a row about numbers says what they come to (${sums.slice(0, 400)})`);
+    // The session page of an AI tool has the same rule: a harmless step again and again is one line that opens to the times
+    // of each; what was refused or asked about keeps a line of its own.
+    const left = 300000 - Date.now() % 300000;
+    if (left < 20000) await sleep(left + 200); // all of them in the same five minutes
+    await hook('claude-code', 'UserPromptSubmit', { session_id: 'repeat', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Run the tests until they pass' });
+    for (let i = 0; i < 6; i++) await toolDoes('repeat', 'Bash', { command: 'npm test' });
+    for (let i = 0; i < 5; i++) await hook('claude-code', 'PreToolUse', msg('repeat', 'Read', { file_path: path.join(home, '.ssh', 'id_rsa') }));
+    await openOne((((await api('GET', '/api/guard/sessions')).json || []).find(x => x.task === 'Run the tests until they pass') || {}).key, 'the session with the same step again and again');
+    await js('document.querySelector("[data-fkey=gd-all-true]").click()');
+    await sleep(200);
+    const acts = await js(`[...document.querySelectorAll('.gd-act')].map(li => ({ said: li.querySelector('.gd-said').innerText, folded: (li.querySelector('summary') || {}).textContent || '', times: li.querySelectorAll('.gd-times li').length }))`) || [];
+    const tests = acts.filter(a => a.said.includes('npm test')), keys = acts.filter(a => a.said.includes('id_rsa'));
+    check(tests.length === 1 && tests[0].times === 6 && tests[0].folded.startsWith('6 times'), `a session: the same step six times is one line (${tests.map(a => a.folded + ': ' + a.times)})`);
+    check(keys.length === 5 && keys.every(a => !a.times && !a.folded), `a session: every step that was stopped or asked about has its own line (${keys.length})`);
+    check(await js('document.querySelector("[data-fkey=gd-all-true]").parentElement.textContent') === `Everything (${acts.length + 5})`, 'a session: the number above the list counts every step');
+    // The pages of one sandbox use the same list.
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)})`);
+    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h4 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
+      await js(`AW.goTab('${t}')`);
+      await until(`!/Loading…/.test(document.querySelector('#content').innerText) && (rows => rows.some(r => r.n > 3) && rows.reduce((n, r) => n + r.n, 0) === ${all})(${ROWS})`, `${t}: rows that together have every entry`, 15000);
+    }
+    check(!errors.length, `entries that repeat: no script errors ${errors.join(' | ')}`);
+
     // A form that was closed is quick to close and is offered the next time; what was typed but not added is taken along.
-    console.log('\n== 3f. a form that was closed too early ==');
+    console.log('\n== 3g. a form that was closed too early ==');
     await reload();
     await view(1280, false);
     errors.length = 0;
@@ -1270,7 +1518,68 @@ try {
       if (made) await api('DELETE', `/api/sandboxes/${made.id}`);
     }
     check(!errors.length, `forms: no script errors ${errors.join(' | ')}`);
+
+    // One style for dates and times, with the clock of the browser's language; the full date and time on hover.
+    console.log('\n== 3h. dates and times ==');
+    for (const [locale, noon, night, old, full] of [['en-US', '1:26 PM', '12:05 AM', 'Mar 5, 2025, 9:05 AM', 'Wed, Mar 5, 2025, 9:05:03 AM'], ['de-DE', '13:26', '00:05', 'Mar 5, 2025, 09:05', 'Wed, Mar 5, 2025, 09:05:03']]) {
+      await send('Emulation.setLocaleOverride', { locale });
+      await reload();
+      errors.length = 0;
+      const said = await js(`(${() => {
+        const at = (days, h, m) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 3, 0); return d; }, old = new Date(2025, 2, 5, 9, 5, 3);
+        return { today: AW.fmtDateTime(at(0, 13, 26)), at: AW.fmtAt(at(0, 13, 26)), night: AW.fmtDateTime(at(0, 0, 5)), yesterday: AW.fmtDateTime(at(-1, 13, 26)), tomorrow: AW.fmtAt(at(1, 13, 26)),
+          old: AW.fmtDateTime(old), on: AW.fmtAt(old), was: AW.fmtWas(old), ago: AW.fmtWas(Date.now() - 300000), full: AW.when(old).title, day: AW.fmtDate(old), none: AW.fmtDateTime('') };
+      }})()`) || {};
+      const plain = Object.fromEntries(Object.entries(said).map(([k, v]) => [k, v.replace(/\u00a0/g, ' ')]));
+      const { yesterday, ...rest } = plain;
+      const want = { today: noon, at: 'at ' + noon, night, tomorrow: 'tomorrow at ' + noon, old, on: 'on ' + old, was: 'on ' + old, ago: '5 min ago', full, day: 'Mar 5, 2025', none: '—' };
+      check(JSON.stringify(rest) === JSON.stringify(want), `${locale}: dates and times read as one style (${JSON.stringify(rest)})`);
+      check(new RegExp(`^[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?, ${noon}$`).test(yesterday), `${locale}: another day has its date (${yesterday})`);
+      await goTo('record');
+      const rows = await js('[...document.querySelectorAll(".rec-row .t")].map(x => x.textContent.replace(/\\u00a0/g, " "))') || [];
+      check(rows.length > 5 && rows.every(t => (locale === 'de-DE' ? /^\d\d:\d\d$/ : /^\d{1,2}:\d\d [AP]M$/).test(t)), `${locale}: the times in Activity follow the browser's language (${rows[0]})`);
+      check(!errors.length, `${locale}: no script errors ${errors.join(' | ')}`);
+    }
+    await send('Emulation.setLocaleOverride', {});
     await reload();
+  }
+
+  // ------------------------------------------------------------ 3i. a wide screen
+  if (sandbox) {
+    console.log('\n== 3i. a wide screen ==');
+    // Lines nobody can follow back to their start: from 1600 px on a line has about 90 letters at most, on every page.
+    const LONG = `(${() => {
+      const long = [];
+      for (const el of document.querySelectorAll('#content p, #content li, #content .hint, #content .callout, #approvals p')) {
+        if (!el.offsetParent || el.closest('pre, table, .mono') || ![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim().length > 20)) continue;
+        const rows = new Map(), texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n; (n = texts.nextNode());) if (!n.parentElement.closest('code')) for (const m of n.data.matchAll(/\S{1,4}\s*/g)) { // in small pieces: a long path is broken anywhere
+          const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+          const b = r.getClientRects()[0], line = b && Math.round(b.top / 6);
+          if (b) rows.set(line, (rows.get(line) || 0) + m[0].length);
+        }
+        const most = Math.max(0, ...rows.values());
+        if (most > 100) long.push(most + ' letters: ' + el.textContent.trim().slice(0, 60));
+      }
+      return long;
+    }})()`;
+    const bad = [];
+    await view(1920, false);
+    const pages = ['protection', 'guardcheck', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'], tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")');
+    for (const p of [...pages, ...tabs]) {
+      await js(pages.includes(p) ? `AW.goPage('${p}')` : `AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('${p}')`);
+      await sleep(900);
+      bad.push(...(await js(LONG)).map(x => p + ', ' + x));
+      const o = await js(OVERFLOW(1920)); if (o) bad.push(p + ', wider than the screen: ' + o);
+      const c = await js(CENTRED); if (c) bad.push(p + ', ' + c);
+    }
+    check(tabs.length > 10 && !bad.length, `1920 px: no line of text has more than about 90 letters, and empty lists are centred, on ${pages.length + tabs.length} pages ${bad.slice(0, 4).join(' | ')}`);
+    // Below that everything is as wide as it was.
+    await js('AW.goPage("system")');
+    const textWidth = async w => { await view(w, false); await sleep(300); return js('Math.round(document.querySelector("#content .card > p").getBoundingClientRect().width)'); };
+    const [a, b, c] = [await textWidth(1280), await textWidth(1599), await textWidth(1600)];
+    check(a === b && c < b - 60, `text on Settings: ${a} px wide at 1280, ${b} at 1599, ${c} at 1600`);
+    await view(1280, false);
   }
 
   // ------------------------------------------------------------ 4. lockdown
