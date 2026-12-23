@@ -172,6 +172,17 @@ export function hiddenConsole({ exe, args = '', cwd, env, scratch, cols = 110, r
     async calm(ms = 500, atMost = 8000) {
       for (const until = Date.now() + atMost; Date.now() < until && Date.now() - last < ms;) await sleep(50);
     },
+    /** Types a line and presses Enter once the line stands on the screen: an Enter that comes too
+     *  soon counts as part of a pasted text, or is lost. False: the line never showed. */
+    async enter(line, ms = 20000) {
+      const plain = text => text.replace(/\s+/g, ''); // a long line is wrapped
+      c.stdin.write(line);
+      let shown = false;
+      for (const until = Date.now() + ms; !shown && Date.now() < until;) { await sleep(50); shown = plain(screen.text()).includes(plain(line)); }
+      await this.calm(300);
+      c.stdin.write('\r');
+      return shown;
+    },
     /** Ends the program, if it still runs, and everything it started. */
     async close() {
       c.stdin.end();
