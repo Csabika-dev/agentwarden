@@ -12,6 +12,8 @@ INSTALL
 3. AgentWarden opens in your browser, and its icon is next to the clock (maybe behind the
    small arrow ^). Open the Protection page and choose which AI tools to protect. Setup
    itself changes no AI tool.
+4. AgentWarden starts with Windows, so your AI tools are checked after a restart too. Turn
+   that off in the menu of its icon.
 
 WHAT WINDOWS WILL PROBABLY SAY
 These programs are NOT code-signed yet, so Windows does not know who made them. It will
