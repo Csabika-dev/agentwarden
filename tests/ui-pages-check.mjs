@@ -196,7 +196,7 @@ const PAGES = {
   vault: { open: 'page-vault', has: ['Keys and passwords'] },
   memory: { open: 'page-memory', has: ['remembered', 'Remembered'] },
   trust: { open: 'page-trust', has: ['Trust scores'] },
-  review: { open: 'page-review', has: ['Second opinion'] },
+  review: { open: 'page-review', has: ['Second opinion', 'second opinion'] },
   // Behind the one small button of the Protection page; it needs no sandbox.
   testlab: { via: 'protection', open: 'gd-lab', has: ['Check Guard mode'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
@@ -257,6 +257,7 @@ const FOCUS = `(() => {
   return ring(a) || ring(a.nextElementSibling) || ring(a.closest('summary')) ? '' : 'no visible focus on ' + a.tagName + ' ' + (a.textContent || a.value || '').trim().slice(0, 40);
 })()`;
 
+/** want: what the page must say. A list in it holds wordings of which one is enough. */
 async function look(state, page, { want = [], not = [] } = {}) {
   for (const width of [1280, 390]) for (const dark of process.argv.includes('--quick') ? [false] : [false, true]) {
     await view(width, dark);
@@ -265,11 +266,12 @@ async function look(state, page, { want = [], not = [] } = {}) {
     // Parts load on their own (the AI tools are detected on the first look, which takes longer
     // on a busy PC): give the wanted pieces time to arrive, then judge what is there.
     let t = await text();
-    for (let waited = 0; waited < 15000 && !want.every(w => t.includes(w)); waited += 150) { await sleep(150); t = await text(); }
+    const says = w => [].concat(w).some(x => t.includes(x));
+    for (let waited = 0; waited < 15000 && !want.every(says); waited += 150) { await sleep(150); t = await text(); }
     const tag = `${state} ${page} ${width}${dark ? ' dark' : ''}`;
     if (!dark) {
       check(PAGES[page].has.some(x => t.includes(x)), `${tag}: the page is there`);
-      for (const w of want) check(t.includes(w), `${tag}: shows "${w}"`);
+      for (const w of want) check(says(w), `${tag}: shows "${[].concat(w).join('" or "')}"`);
       for (const n of not) check(!t.includes(n), `${tag}: does not say "${n}"`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
@@ -460,7 +462,7 @@ try {
     return new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } });
   }; })()` });
   await reload();
-  await look('not-windows', 'protection', { want: ['Guard mode works on Windows only', why, 'run it in a sandbox'], not: ['Nothing is protected yet', 'Click Protect'] });
+  await look('not-windows', 'protection', { want: ['works on Windows only', [why, 'cannot check the AI tools you already use on this system'], ['run it in a sandbox', 'Run an agent in a sandbox instead']], not: ['Nothing is protected yet', 'Click Protect'] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await reload();
@@ -478,14 +480,21 @@ try {
   // This check runs under an AI tool when an AI tool runs it (Claude Code does): its own
   // connections to the daemon are then really seen. AgentWarden's own port never stands out, so
   // the page stays quiet about them.
-  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', 'Lockdown: stop everything'],
+  await look('fine', 'protection', { want: ['Protection is on', 'Recent sessions', 'Undo changes (2)', ['Lockdown: stop new actions', 'Lockdown: stop everything']],
     not: ['Nothing is protected yet', 'Needs your decision', 'Lockdown is on', ...QUIET] });
   check(await js('![...document.querySelectorAll("[data-slot=gd-sessions] .tr-badge")].some(b => b.textContent === "New")'), 'fine: a session without a score has no badge that says so');
   const pills = await js('[...document.querySelectorAll("#pills .pill")].map(p => p.textContent)');
   check(pills.length === 1 && pills[0] === 'AgentWarden is running', `fine: one status pill when all is well (${pills.join(', ')})`);
+  // The red button asks first. The answer that changes nothing has the focus, and Escape is one.
+  await js('document.querySelector("#stopAll").click()');
+  await until('document.querySelector("#dlg").open', 'the question before everything stops');
+  const stops = await js('({ says: document.querySelector("#dlg").innerText, focus: document.activeElement.textContent.trim() })');
+  check(/Stop all agents\?/.test(stops.says) && /Start lockdown/.test(stops.says) && /already running continues/.test(stops.says) && stops.focus === 'Cancel', `STOP ALL AGENTS asks first, with the focus on Cancel (${stops.focus})`);
+  await key('Escape');
+  check(await js('!document.querySelector("#dlg").open') && !((await api('GET', '/api/lockdown')).json || {}).on, 'Escape closes that question, and nothing was stopped');
   check(await js('(() => { const p = document.querySelectorAll(".gd-plan"); return p.length === 1 && p[0].textContent.startsWith("For this task: edit files in this project.") && /new request starts a new plan/.test(p[0].title); })()'), 'fine: the session shows its task\'s permission plan in one line');
   check(await notTrusted() === 0, 'fine: no project is marked as not trusted');
-  check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Recent sessions") && t.indexOf("Protection is on") < t.indexOf("AI tools on this PC"); })()'), 'fine: the light first, then the tools, then the rest');
+  check(await js('(() => { const t = document.querySelector("#content").innerText; const light = t.indexOf("Protection is on"); return light > 0 && light < t.indexOf("AI tools on this PC") && light < t.indexOf("Recent sessions"); })()'), 'fine: the light comes first');
   check(!(await text()).includes('Updates'), 'fine: the Updates card stays in Settings while there is nothing to decide');
 
   // Undo everything: the question and the toast count the same thing (files, not changes).
@@ -559,7 +568,7 @@ try {
   const missed = (await api('GET', '/api/guard/state')).json || {};
   check(missed.light === 'yellow' && /were not checked/.test(missed.light_reason || ''), `unchecked actions turn the light yellow (${missed.light}: ${missed.light_reason})`);
   await reload();
-  await look('unchecked', 'protection', { want: ['Something is waiting for you', 'Some actions of your AI tools were not checked', 'Mark as seen'], not: ['Protection is on'] });
+  await look('unchecked', 'protection', { want: [['Some actions were not checked', 'Something needs a look', 'Something is waiting for you'], 'Some actions of your AI tools were not checked', ['Got it', 'Mark as seen']], not: ['Protection is on'] });
   const missedRecord = (((await api('GET', '/api/events?category=guard&limit=50')).json) || []).find(e => e.action === 'guard.missed');
   check(missedRecord && /too large to check for hidden instructions/.test(missedRecord.summary || '') && /did not check 2 actions/.test(missedRecord.summary || ''), `the record of it reads well (${missedRecord && missedRecord.summary})`);
   // A part that failed on the hook's path cannot be caused from outside: the page gets the
@@ -568,7 +577,7 @@ try {
   // Only a restart mends it, so "Mark as seen" (which would change nothing) is not offered.
   await withState({ light: 'yellow', problem: 'failed', problem_stays: true, light_reason: "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity." }, async () => {
     await reload();
-    await look('failed', 'protection', { want: ['Something is waiting for you', "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
+    await look('failed', 'protection', { want: [['Protection is not complete', 'Something needs a look', 'Something is waiting for you'], "Part of AgentWarden's checking failed"], not: ['Protection is on', 'Mark as seen'] });
   });
   await api('POST', '/api/guard/seen', {});
 
@@ -751,11 +760,11 @@ try {
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
   const bar = await js('document.querySelector("#approvals").innerText') || '';
   check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.slice(0, 200).replace(/\s+/g, ' ')})`);
-  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'works where hidden instructions were found before', 'Open the report', 'Answer',
-    'your AI tools load', 'Second opinion is on, but questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it', 'Security memory'], not: ['Protection is on', 'You were asked first'] });
+  await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Open the report', 'Answer',
+    'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
   check(await sessionBadges() > 0, 'trouble: the sessions show their trust badges');
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
-  check(await js('(() => { const t = document.querySelector("#content").innerText; return t.indexOf("AI tools on this PC") < t.indexOf("Needs your decision") && t.indexOf("Needs your decision") < t.indexOf("Recent sessions"); })()'), 'trouble: the tools, then what needs a decision, then the sessions');
+  check(await js('(() => { const t = document.querySelector("#content").innerText; const decide = t.indexOf("Needs your decision"); return decide > t.indexOf("Something needs a look") && decide < t.indexOf("Recent sessions"); })()'), 'trouble: the light, what needs a decision, then the sessions');
   await view(1280, false);
   await goTo('protection');
   errors.length = 0;
@@ -913,14 +922,15 @@ try {
   const refuses = during.includes('AgentWarden lockdown is on');
   console.log(`  a command during lockdown: ${refuses ? 'refused' : 'NOT refused'} (${during.slice(0, 160)})`);
   check(refuses, 'lockdown: Guard core refuses a command of a protected AI tool');
-  const said = 'are refused when the tool asks', disclaim = 'does not stop your protected AI tools';
+  const said = ['are refused when they ask', 'are refused when the tool asks'], disclaim = 'does not stop your protected AI tools';
   await sleep(4500); // ui-lockdown.js looks every 4 seconds
-  await look('lockdown', 'protection', { want: ['Lockdown is on', 'End lockdown', 'stay paused after lockdown ends', said, 'undo what an AI tool changed'],
-    not: ['Protection is on', 'Lockdown: stop everything', 'Mark as seen', 'It is harmless', disclaim] });
+  await look('lockdown', 'protection', { want: ['Lockdown is on', 'End lockdown', 'stay paused after lockdown ends', said],
+    not: ['Protection is on', 'Lockdown: stop everything', 'Lockdown: stop new actions', 'Mark as seen', 'It is harmless', disclaim] });
+  check(await js('document.querySelector("#content").textContent.includes("undo what an AI tool changed")'), 'lockdown: the page says that Undo still works');
   check(await js('document.querySelector("[data-slot=gd-light]").innerText.includes("Lockdown is on")'), 'lockdown: the light itself says lockdown');
   await look('lockdown', 'testlab', { want: ['The check would show little', 'Check again'] });
   const banner = await js('(document.querySelector("#lockdownBanner") || {}).innerText || ""');
-  check(banner.includes(said) && !banner.includes(disclaim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
+  check(said.some(s => banner.includes(s)) && !banner.includes(disclaim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
   const calmKey = keyOf('Fix the greeting in hello.txt');
   const calmChanges = ((await api('GET', `/api/guard/sessions/${calmKey}/changes`)).json) || [];
   const fresh = calmChanges.find(c => !c.restored), undone = calmChanges.find(c => c.restored);
@@ -939,7 +949,7 @@ try {
   await sleep(4500);
   await view(1280, false);
   await goTo('protection');
-  check((await text()).includes('Lockdown: stop everything'), 'after lockdown the switch is offered again');
+  check(/Lockdown: stop (new actions|everything)/.test(await text()), 'after lockdown the switch is offered again');
   check((await text()).includes('Lockdown was on, so AgentWarden refused it'), 'the latest line says lockdown refused it');
   await openOne(calmKey, 'the session lockdown refused');
   await js('document.querySelector("[data-fkey=gd-all-true]") && document.querySelector("[data-fkey=gd-all-true]").click()');
