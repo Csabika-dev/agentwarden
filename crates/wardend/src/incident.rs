@@ -2012,7 +2012,7 @@ mod tests {
 
     fn unchanged(records: u64) -> Told {
         let report = warden_core::audit::VerifyReport { ok: true, records, first_bad_seq: None, reason: None, head_hash: "00".into() };
-        Told { report, state: crate::auditcheck::Called::Unchanged, says: "All entries fit together.".into() }
+        Told { report, fits: true, state: crate::auditcheck::Called::Unchanged, says: "All entries fit together.".into() }
     }
 
     fn proc(action: &str, pid: u32, ppid: Option<u32>, cmd: &str) -> Draft {

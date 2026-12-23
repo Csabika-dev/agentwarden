@@ -766,6 +766,14 @@ fn an_exported_file() {
         let (r, t) = with("\"ok\":true", sandbox, events, bad);
         assert!(r == FileResult::FitsInPart && t.starts_with("HAVE A LOOK: ") && t.contains("when this was exported: The newest entries are missing.[2J\n") && !t.contains("INTACT") && !t.contains("UNCHANGED"), "{t}");
     }
+    // A record with a known problem can lose more on the way: that is still counted.
+    let fits = r#""ok":false,"fits":true,"state":"not_complete","says":"The newest entries are missing.""#;
+    let (r, t) = with("\"ok\":true", None, &w.events, fits);
+    assert!(r == FileResult::FitsInPart && t.starts_with("HAVE A LOOK: all 40 records"), "{t}");
+    let (r, t) = with("\"ok\":true", None, &w.events[..35], fits);
+    assert!(r == FileResult::Broken && t.starts_with("NOT COMPLETE: the export was made with 40 records, but the file ends at #35.") && t.ends_with("when this was exported: The newest entries are missing."), "{t}");
+    let (r, t) = with("\"ok\":true", None, &e, fits);
+    assert!(r == FileResult::Broken && t.starts_with("CHANGED: the file's first line says"), "{t}");
     let (r, t) = run(&full.replacen("\"ok\":true", "\"ok\":false", 1).replacen("\"reason\":null", "\"reason\":\"it does not fit\"", 1));
     assert!(r == FileResult::FitsInPart && t.starts_with("HAVE A LOOK: ") && t.contains("it does not fit"), "of an earlier version: {t}");
     let (r, t) = with("\"ok\":true", None, &w.events, r#""ok":true,"state":"not_compared_yet","says":"Not compared yet.""#);

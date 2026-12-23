@@ -379,6 +379,9 @@ pub struct Told {
     /// `ok` only when neither of the two found anything.
     #[serde(flatten)]
     pub report: VerifyReport,
+    /// The entries fit each other up to the last one, whatever the comparison found. `records` and
+    /// `head_hash` are then the record's end, and `warden-verify` holds an export against them.
+    pub fits: bool,
     pub state: Called,
     /// The same for a person, in a sentence or two. It ends up in files that are read later.
     pub says: String,
@@ -461,7 +464,7 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
             }
         }
     };
-    Told { report: r, state, says }
+    Told { report: r, fits: !now, state, says }
 }
 
 /// How long a report waits for a comparison that is under way. Longer than it takes for a
