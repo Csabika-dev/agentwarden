@@ -146,8 +146,12 @@ that connects (`curl`, `wget`, `ping`, `nc`, `ssh`, `Invoke-WebRequest` and the 
 | Sentences for the audit records | `crates/warden-core/src/hz_netwatch.rs` |
 | The page | `crates/wardend/static/ui-netwatch.js` |
 
-**Sandboxes.** The proxy already records every connection and refusal of a sandbox in the audit
-log. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
+**Sandboxes.** The proxy already records the connections and refusals of a sandbox in the audit
+log. A refused connection costs a program nothing, so it can cause thousands in a second. The first
+20 are recorded one by one. Those that follow become one record every ten seconds with their number
+(`repeated`), and the list counts it as that many. If they went to different addresses, the record
+names the last one (`other_addresses`), and the list counts the others without a name. Addresses that
+stand out have records of their own, so a crowd of others cannot hide them. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
 `network.blocked` records to the list. The list keeps the number of the newest record it holds, in
 the same file. At start AgentWarden reads every newer record again from the audit log, so a crash or
 a power cut between a record and the next save loses nothing and counts nothing twice. A site name

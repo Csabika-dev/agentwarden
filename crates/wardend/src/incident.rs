@@ -2350,6 +2350,7 @@ mod tests {
     /// (it took 20 s for this in a debug build when every entry was compared with every other).
     #[test]
     fn many_different_entries_stay_fast() {
+        use std::time::{Duration, Instant};
         let mut evs = vec![];
         for i in 0..40_000u64 {
             let mut e: Event = serde_json::from_value(json!({ "seq": i + 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": "s", "os": "windows",
@@ -2358,9 +2359,25 @@ mod tests {
             evs.push(e);
         }
         let chain = VerifyReport { ok: true, records: 1, first_bad_seq: None, reason: None, head_hash: "00".into() };
-        let t = std::time::Instant::now();
-        let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        let who = Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() };
+        let report = |n: usize| {
+            let t = Instant::now();
+            let r = build("sandbox", "s", &who, &evs[..n], Coverage::default(), Changes::default(), &chain);
+            (t.elapsed(), r)
+        };
+        let (mut took, r) = report(evs.len());
+        // A slow or busy computer needs longer for everything. There, four times as many entries may
+        // take about four times as long, not sixteen times. Tried again, as the load can change between the two.
+        let mut tries = vec![];
+        while took >= Duration::from_secs(10) {
+            let quarter = report(evs.len() / 4).0;
+            tries.push((took, quarter));
+            if took < quarter * 10 {
+                break;
+            }
+            assert!(tries.len() < 3, "all entries, and a quarter of them: {tries:?}");
+            took = report(evs.len()).0;
+        }
         assert_eq!((r.got_through_total, r.blocked_total), (20_000, 20_000));
         assert_eq!((r.got_through.len(), r.blocked.len(), r.timeline.len()), (LIST_MAX, LIST_MAX, TIMELINE_MAX));
     }

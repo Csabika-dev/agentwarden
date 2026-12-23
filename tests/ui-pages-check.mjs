@@ -215,17 +215,20 @@ async function goTo(page) {
   await sleep(1200); // the parts load their data when the page is shown
 }
 
+// The dashboard, with every script. Before that it has not gone back to the page it was on yet
+// (ui-guard.js), and would leave the page that a test opened meanwhile.
+const LOADED = 'document.readyState === "complete" && !!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")';
 // A fresh start of the dashboard, so every part loads what the routes say now.
 async function reload() {
   await view(1280, false);
   await send('Page.navigate', { url: `${PAGE}/` });
-  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to load again');
+  await until(LOADED, 'the dashboard to load again', 20000);
 }
 // After the daemon was started again: it has new tokens, so the page is opened with the new one.
 async function signIn() {
   await waitForDaemon();
   await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
-  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to open again');
+  await until(LOADED, 'the dashboard to open again', 20000);
 }
 // The other parts' pieces on the page, found by their own marks (texts can be shared).
 const sessionBadges = () => js('document.querySelectorAll("[data-slot=gd-sessions] li .tr-badge").length');
