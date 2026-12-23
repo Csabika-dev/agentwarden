@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { maskScript, leakProbe } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
@@ -47,6 +48,8 @@ for (let i = 0; i < 60 && !wsUrl; i++) {
 if (!wsUrl) throw new Error('Edge did not start');
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+// Edge starts itself a second time, so it does not end with the process started here: it is told to.
+process.on('uncaughtException', e => { console.log(`FAIL the check stopped: ${e.stack}`); ws.send(JSON.stringify({ id: 0, method: 'Browser.close' })); setTimeout(() => process.exit(1), 500); });
 let nextId = 1;
 const pending = new Map(), errors = [];
 ws.onmessage = m => {
@@ -279,8 +282,10 @@ await shot('keyboard-focus-1280-light');
 
 // --- problems found in review ----------------------------------------------------------
 // A command shown for a decision must not be reordered by text-direction characters.
-await open('decision');
-check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), 'a question shows text-direction characters as \ufffd');
+for (const query of ['', '&late=guard.js']) {
+  await open('decision', { query });
+  check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), `a question shows text-direction characters as \ufffd${query ? ', also one that was there before the script that draws it' : ''}`);
+}
 
 // A file that was put back and then changed again can be put back again.
 await open('blocked');
@@ -417,6 +422,12 @@ check(newer.title === 'Update the check for Claude Code' && newer.go === 'Update
 await js('document.querySelector("#dlg button[type=submit]").click()');
 await until('document.querySelector("#toasts").innerText.includes("The check for Claude Code is up to date")', 'the newer check to be written');
 check(!(await inTools()).includes('Update the check') && await js('document.activeElement.dataset.tool') === 'claude-code', 'then the offer is gone, and the focus is on the row of the tool');
+// A question and the light come together: nothing waits under a green light. (The page stays open, the
+// service has a question from now on, and says so with an event.)
+await open('fine');
+await fetch(`${BASE}/mock/use?s=decision`);
+await js('AW.hooks.events.forEach(f => f({ category: "approval" }))');
+await until('document.querySelector("#gd-said").innerText === "Something is waiting for you"', 'the light to follow a question at once', 1000);
 // "Mark as seen" takes off only what the light shows. What waited behind it comes next.
 await open('trouble');
 lit = await lightSays();
@@ -576,6 +587,13 @@ await open('fine');
 check(/Local AI\s+Off\. Reads your task/.test(await text()), 'Protection has one line about the local AI');
 await click('Set up');
 await until('document.querySelector("#content").innerText.includes("Step 1")', '"Set up" to open the Local AI page');
+
+// The demo video shows C:\Users\you. Its mask finds the name also where a long path is cut into pieces.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: maskScript('sam') });
+await open('fine');
+await js('document.querySelector("[data-slot=gd-sessions] li button").click()');
+await until('document.querySelector("#content").innerText.includes("Folder")', 'the session page');
+check((await text()).includes('C:\\Users\\you\\') && await js(leakProbe('sam')) === null, 'the mask of the demo video hides the user name in every path');
 
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');
