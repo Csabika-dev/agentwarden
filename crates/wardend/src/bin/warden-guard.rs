@@ -56,6 +56,9 @@ mod claude;
 #[allow(dead_code)]
 #[path = "../guard/dialect.rs"]
 mod dialect;
+#[allow(dead_code)]
+#[path = "../guard/here.rs"]
+mod here;
 
 use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -148,6 +151,11 @@ struct Daemon {
     data: PathBuf,
     port: u16,
     pid: Option<u32>,
+    /// Which processes the daemon can see (see `here::process_view`).
+    #[cfg_attr(windows, allow(dead_code))]
+    sees: Option<String>,
+    /// The person's home folder, as the daemon knows it.
+    home: Option<PathBuf>,
     /// AgentWarden's own files and the hook files it manages.
     own: Vec<PathBuf>,
 }
@@ -156,15 +164,17 @@ impl Daemon {
     fn find() -> Option<Self> {
         if let (Some(data), Some(port)) = (test_var("WARDEN_GUARD_DATA"), test_var("WARDEN_GUARD_PORT").and_then(|p| p.to_str()?.parse().ok())) {
             let data = PathBuf::from(data);
-            return Some(Self { own: vec![data.clone()], data, port, pid: None });
+            return Some(Self { own: vec![data.clone()], data, port, pid: None, sees: None, home: None });
         }
-        let exe = std::env::current_exe().ok()?;
-        let v: Value = serde_json::from_slice(&std::fs::read(exe.with_file_name("warden-guard.json")).ok()?).ok()?;
-        let data = PathBuf::from(v.get("data")?.as_str()?);
+        let exe = here::own_program().ok()?;
+        let v: Value = serde_json::from_slice(&std::fs::read(exe.with_file_name(here::HOOK_FILE)).ok()?).ok()?;
+        let text = |name: &str| v.get(name).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+        let data = PathBuf::from(text("data")?);
         let mut own: Vec<PathBuf> = v.get("own").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
         own.push(data.clone());
         own.extend(exe.parent().map(PathBuf::from));
-        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid: v.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()), own })
+        let pid = v.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
+        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid, sees: text("sees"), home: text("home").map(PathBuf::from), own })
     }
 
     /// False only when the daemon's process is surely gone: then there is no need to
@@ -187,9 +197,16 @@ impl Daemon {
         }
     }
 
-    #[cfg(not(windows))]
+    /// As on Windows. A closed port answers at once here, so this saves no time; but the port
+    /// of a daemon that is gone may belong to another program by now, which must get neither
+    /// the key nor what the tool is doing.
+    #[cfg(unix)]
     fn may_be_running(&self) -> bool {
-        true
+        let Some(pid) = self.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 0) else { return true };
+        // SAFETY: signal 0 is not sent to anybody, it only asks whether the process is there.
+        let there = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+        // "No such process" says nothing to a program that sees other processes than the daemon.
+        there || self.sees != here::process_view()
     }
 
     fn connect(&self) -> Option<TcpStream> {
@@ -339,8 +356,11 @@ impl Daemon {
     }
 
     fn context(&self) -> Context {
-        let home = test_var("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        Context { home, own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![], root: None }
+        let home = test_var("WARDEN_HOME").map(PathBuf::from).or_else(|| self.home.clone()).or_else(here::home_folder).unwrap_or_default();
+        // A home folder behind a link (/home is one to /var/home on some systems) is known by
+        // both names, as in the daemon.
+        let real = if cfg!(windows) { home.clone() } else { std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone()) };
+        Context { home: real.clone(), own_paths: self.own.clone(), own_port: self.port, own_pid: self.pid.unwrap_or(0), tainted: false, session_files: vec![], other_names: vec![], root: None }.also_named(&home, real)
     }
 
     /// The daemon is not running (`off`) or did not answer: what the person chose for
@@ -410,13 +430,25 @@ impl Daemon {
     /// Keeps a line for the daemon to record when it can: a block, an action that went ahead
     /// unchecked, or one the person was asked about here.
     fn note(&self, line: Value) {
-        let path = self.data.join("guard").join("offline.jsonl");
+        let folder = self.data.join("guard");
+        let path = folder.join("offline.jsonl");
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_OFFLINE_LOG) {
             return;
         }
-        let _ = std::fs::create_dir_all(self.data.join("guard"));
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
+        let (mut dir, mut file) = (std::fs::DirBuilder::new(), std::fs::OpenOptions::new());
+        dir.recursive(true);
+        file.create(true).append(true);
+        // For this user's eyes only: it says what their AI tools did.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            dir.mode(0o700);
+            file.mode(0o600);
+        }
+        let _ = dir.create(folder);
+        if let Ok(mut f) = file.open(path) {
+            // In one piece: a tool runs several hooks at the same moment.
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }
@@ -444,9 +476,10 @@ fn how_to_start() -> String {
     if cfg!(windows) {
         return "Start it: Start menu > AgentWarden.".into();
     }
-    // Linux and macOS: setup keeps a copy of itself next to the programs.
-    match std::env::current_exe().ok().map(|e| e.with_file_name("setup.sh")).filter(|s| s.is_file()) {
-        Some(setup) => format!("Start it: '{}' --open", setup.display()),
+    // Linux and macOS: setup keeps a copy of itself next to the programs. Quoted so that the
+    // line works as it is in a terminal, whatever the folder is called.
+    match here::own_program().ok().map(|e| e.with_file_name("setup.sh")).filter(|s| s.is_file()) {
+        Some(setup) => format!("Start it: '{}' --open", setup.to_string_lossy().replace('\'', r"'\''")),
         None => "Start it to be protected again.".into(),
     }
 }
@@ -523,7 +556,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
         // Nobody listens on this port: the daemon is off.
-        Daemon { own: vec![data.clone()], data, port: 9, pid: None }
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, sees: None, home: None }
     }
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
@@ -545,7 +578,7 @@ mod tests {
     #[test]
     fn no_answer_is_not_the_same_as_switched_off() {
         let d = daemon("no-answer");
-        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("WARDEN_HOME").map(PathBuf::from).or_else(here::home_folder).unwrap_or_default();
         // A project below the home folder (only a name, nothing is there): what lies in the
         // temp folder counts as rebuilt.
         let project = home.join("code").join("aw-test-shop");
@@ -700,7 +733,7 @@ mod tests {
         // Reading goes on, even with settings that cannot be read; reading a secret does not.
         std::fs::write(d.data.join("guard.json"), "not json").unwrap();
         assert!(d.without_daemon("claude-code", "PreToolUse", &read, true).is_none());
-        let home = std::env::var_os("WARDEN_HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("WARDEN_HOME").map(PathBuf::from).or_else(here::home_folder).unwrap_or_default();
         let key = pre("Read", json!({ "file_path": home.join(".ssh").join("id_rsa") }));
         assert!(d.without_daemon("claude-code", "PreToolUse", &key, true).is_some());
         // Other tools: the plainest no. What comes after an action is not refused.
@@ -709,6 +742,100 @@ mod tests {
         assert!(d.without_daemon("claude-code", "PostToolUse", &bash, true).is_none());
         // Nothing went ahead unchecked while it was on.
         assert!(!offline.exists());
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+}
+
+/// What is different on each system.
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+
+    fn daemon(tag: &str) -> Daemon {
+        let data = std::env::temp_dir().join(format!("aw-guard-sys-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, sees: here::process_view(), home: None }
+    }
+
+    #[test]
+    fn only_a_process_that_is_surely_gone_counts_as_gone() {
+        let mut d = daemon("gone");
+        assert!(d.may_be_running(), "nothing is known about it");
+        d.pid = Some(std::process::id());
+        assert!(d.may_be_running());
+        // One that ran and ended.
+        let mut child = if cfg!(windows) { std::process::Command::new("cmd").args(["/C", "exit"]).spawn() } else { std::process::Command::new("true").spawn() }.unwrap();
+        child.wait().unwrap();
+        d.pid = Some(child.id());
+        drop(child);
+        assert!(!d.may_be_running());
+        #[cfg(unix)]
+        {
+            // The first process belongs to root, and nobody else may send it a signal.
+            d.pid = Some(1);
+            assert!(d.may_be_running());
+            // Numbers that mean a group of processes, or none at all.
+            for odd in [0, u32::MAX, i32::MAX as u32 + 1] {
+                d.pid = Some(odd);
+                assert!(d.may_be_running(), "{odd}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    /// In a container or a Flatpak the daemon's number is not there, or is somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_number_from_somewhere_else_says_nothing() {
+        let mut d = daemon("elsewhere");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        d.pid = Some(child.id());
+        for sees in [None, Some("pid:[1]".to_string())].into_iter().filter(|s| *s != here::process_view()) {
+            d.sees = sees;
+            assert!(d.may_be_running(), "{:?}", d.sees);
+        }
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn lines_written_at_the_same_moment_stay_whole() {
+        let d = daemon("lines");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let d = &d;
+                s.spawn(move || (0..50).for_each(|n| d.note(json!({ "thread": t, "n": n, "target": "x".repeat(300) }))));
+            }
+        });
+        let text = std::fs::read_to_string(d.data.join("guard").join("offline.jsonl")).unwrap();
+        assert_eq!(text.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok()).count(), 8 * 50);
+        assert_eq!(text.lines().count(), 8 * 50);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(d.data.join("guard")), mode(d.data.join("guard").join("offline.jsonl"))), (0o700, 0o600));
+        }
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    /// The person's key folder is theirs under both names of a home folder behind a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_folder_behind_a_link_is_known_by_both_names() {
+        let mut d = daemon("home-link");
+        let (real, link) = (d.data.join("really").join("me"), d.data.join("me"));
+        std::fs::create_dir_all(real.join("notes")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        d.home = Some(link.clone());
+        let ctx = d.context();
+        assert_eq!(ctx.home, std::fs::canonicalize(&real).unwrap());
+        for home in [&real, &link] {
+            let action = Action { app: "claude-code".into(), kind: warden_core::guard::ActionKind::Delete { paths: vec![home.display().to_string()] }, ..Default::default() };
+            let a = assess(&action, &GuardConfig::default(), &ctx);
+            assert!(a.findings.iter().any(|f| f.what.contains("your whole home folder")), "{home:?}: {:?}", a.findings);
+        }
         let _ = std::fs::remove_dir_all(&d.data);
     }
 }
