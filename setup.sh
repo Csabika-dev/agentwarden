@@ -2,13 +2,14 @@
 # AgentWarden setup for Linux and macOS, for this user only. No administrator rights: it never
 # runs sudo, and prints the command when a system package is missing.
 #
-#   ./setup.sh                 build AgentWarden from this source code, install and start it
+#   ./setup.sh                 install AgentWarden and start it
 #   ./setup.sh --uninstall     remove it (settings and records are kept)
 #
-# Installing builds the programs with cargo (cargo fetches the Rust packages named in Cargo.lock;
-# nothing else is downloaded), copies them to a folder of your own, starts AgentWarden and prints
-# the dashboard's address. Run it again to update or repair: when nothing changed, it changes
-# nothing.
+# Installing copies the programs to a folder of your own, starts AgentWarden and prints the
+# dashboard's address. In the unpacked download the programs are ready, in bin/, and nothing is
+# built or fetched. In the source code they are built with cargo first (cargo fetches the Rust
+# packages named in Cargo.lock; nothing else is downloaded). Run it again to update or repair:
+# when nothing changed, it changes nothing.
 #
 # Uninstalling first takes AgentWarden out of every AI tool, ends a lockdown and removes Guard
 # mode's decoy files, all through the running AgentWarden, then removes start at login and the
@@ -636,15 +637,51 @@ check_tools() {
   exit 1
 }
 
-# The programs of this version, one per line.
+# The programs of this version, one per line. (warden-release is the publisher's own tool.)
 programs() {
-  local f
-  printf 'wardend\nwarden-analyzer\n'
-  for f in "$HERE"/crates/wardend/src/bin/*.rs; do
-    if [ -f "$f" ]; then basename -- "$f" .rs; fi
-  done
+  printf 'wardend\nwarden-analyzer\nwarden-bridge\nwarden-guard\nwarden-mcp\nwarden-verify\n'
   # Each Linux sandbox's first process. wardend looks for it next to itself.
   [ "$OS" != Linux ] || printf 'warden-sandbox-init\n'
+}
+
+# A download has the programs in bin/ beside this file. The source code has them to build.
+is_download() { [ -d "$HERE/bin" ] && [ ! -f "$HERE/Cargo.toml" ]; }
+
+# Whether the download is whole and its programs run on this computer, before anything is changed.
+check_download() {
+  local p said code missing='' why fix
+  BUILT="$HERE/bin"
+  for p in $(programs); do
+    [ -f "$BUILT/$p" ] || missing="$missing bin/$p"
+  done
+  for p in agent skills; do
+    [ -d "$HERE/$p" ] || missing="$missing $p"
+  done
+  [ -z "$missing" ] || die "This download is not complete:$missing missing. Unpack it again, or download it again. Nothing was changed."
+  said=$("$BUILT/wardend" --version 2>&1)
+  code=$?
+  case $code:$said in
+    0:"wardend "*) VERSION=${said#wardend }; return ;;
+  esac
+  why="It said: $said (code $code)" fix="Build AgentWarden from its source code instead: https://github.com/Csabika-dev/agentwarden"
+  case $said in
+    *"Exec format error"* | *"cannot execute binary"* | *"Bad CPU type"*)
+      why="They are made for another processor; this computer has $(uname -m)."
+      fix="Get the download for it: linux-x64 for x86_64, linux-arm64 for aarch64, macos-arm64 for a Mac with an Apple chip, macos-x64 for one with an Intel chip." ;;
+    *libssl* | *libcrypto*)
+      why="OpenSSL 3 is missing (libssl.so.3)."
+      if command -v apt-get > /dev/null 2>&1; then fix="Install it with: sudo apt install libssl3"
+      elif command -v dnf > /dev/null 2>&1; then fix="Install it with: sudo dnf install openssl-libs"
+      elif command -v pacman > /dev/null 2>&1; then fix="Install it with: sudo pacman -S openssl"
+      else fix="Install OpenSSL 3 with your system's package manager."; fi ;;
+    *GLIBC*) why="This Linux is older than they need (glibc 2.35, as in Ubuntu 22.04, Debian 12 or Fedora 36)." ;;
+    *"No such file"* | *"required file not found"* | *": not found"*) why="They need glibc, and this Linux has another C library." ;;
+    *"ermission denied"*) why="No program may be started from this folder." fix="Unpack the download in your home folder, with tar, and run setup there." ;;
+  esac
+  warn "The programs of this download do not run here. Nothing was changed."
+  warn "  $why"
+  warn "  $fix"
+  exit 1
 }
 
 build() {
@@ -726,19 +763,23 @@ at_exit() {
 install() {
   local changed=yes moved=no was_running=no code=0
   say "Installing AgentWarden"
-  [ "$HERE" != "$BIN" ] || die "This is the installed copy of setup. To update or repair AgentWarden, run setup.sh from the source code."
-  if [ ! -f "$HERE/Cargo.toml" ] || [ ! -d "$HERE/crates" ]; then
-    die "Run setup.sh from AgentWarden's source code: there is no Cargo.toml next to it."
+  [ "$HERE" != "$BIN" ] || die "This is the installed copy of setup. To update or repair AgentWarden, run the setup.sh of the newer download or of the source code."
+  if ! is_download && { [ ! -f "$HERE/Cargo.toml" ] || [ ! -d "$HERE/crates" ]; }; then
+    die "Run setup.sh in the unpacked download or in AgentWarden's source code: next to it is neither the folder bin nor Cargo.toml."
   fi
   if [ $INSTALLED = no ] && [ -d "$BIN" ] && [ -n "$(ls -A "$BIN")" ]; then
     die "$BIN already exists and was not made by AgentWarden's setup. Choose another folder with --install-dir."
   fi
   usable_data || die "The data folder $DATA already holds other files. Choose a new or empty folder with --data-dir."
   [ "$OLD_STATE" != installing ] || say "(The last setup did not finish; it is completed now.)"
-  check_tools
-  build
-  VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$HERE/Cargo.toml" | head -n 1)
-  [ -n "$VERSION" ] || VERSION=unknown
+  if is_download; then
+    check_download
+  else
+    check_tools
+    build
+    VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$HERE/Cargo.toml" | head -n 1)
+    [ -n "$VERSION" ] || VERSION=unknown
+  fi
 
   # Port: keep the one of an earlier installation, else 7878 or the next free one.
   if [ -z "$PORT" ]; then
