@@ -113,6 +113,7 @@ went unchecked stay on the light until you have seen them, also after a restart.
 
 ```
 AI tool ── runs before/after each action ──> warden-guard hook <tool> <event>
+                                                  │  GET /guard/hello (is that AgentWarden?)
                                                   │  POST /guard/hook (own token)
                                                   ▼
                                     wardend: guard/hook.rs
@@ -142,12 +143,22 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   action whose message is larger is refused, and a result that large is noted
   as not checked for hidden instructions; a message nested deeper than 64
   levels is passed on with the deep part as text, so it is still checked),
-  reads its token from `<data>/secrets/guard.token`, posts to the daemon and
-  prints the answer. It finds the daemon through `warden-guard.json` next to
-  itself, which the daemon writes at every start (data folder, port, process
-  id, AgentWarden's own files). The daemon looks every two seconds whether both
-  files are there and puts them back if something removed them (`guard.config`
-  problem `hook_file` with `repaired`). Whatever goes wrong, it prints nothing and
+  reads its token from `<data>/secrets/guard.token`, has the daemon prove that
+  it is AgentWarden, sends the message and prints the answer. It finds the
+  daemon through `warden-guard.json` next to itself, which the daemon writes at
+  every start (data folder, port, process id, AgentWarden's own files). The
+  daemon looks every two seconds whether both files are there and puts them back
+  if something removed them (`guard.config` problem `hook_file` with `repaired`).
+- **Nobody else is told anything.** Once AgentWarden has ended, any program can
+  listen on its port, even one that another user of the computer started. So each
+  connection of the hook program begins with a random number, and only a program
+  that answers it with the right hash gets the token and the message
+  (`guard/proof.rs`: HMAC-SHA256 of the number and the port, with the token as
+  the key). Any other answer means that AgentWarden is not running, and nothing
+  of it reaches the tool. As long as the process that `warden-guard.json` names
+  may still be your `wardend`, it counts as "did not answer" instead: a damaged
+  token file does not switch the check off.
+- **Without an answer.** Whatever goes wrong, the hook program prints nothing and
   exits with 0, which every tool reads as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the

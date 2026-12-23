@@ -14,6 +14,10 @@
 //! them, because an AI tool passes its project's environment on to its hooks.
 //! `WARDEN_GUARD_TIMING` makes it report how long it ran.
 //!
+//! Every connection begins with a question of its own (`GET /guard/hello`): whoever listens
+//! there has to prove that it is this daemon (`guard/proof.rs`) before it gets this program's
+//! key or a word about the tool. After the daemon has ended, its port is free for anybody.
+//!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
 //! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
 //! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
@@ -44,7 +48,7 @@
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -62,6 +66,9 @@ mod dialect;
 #[allow(dead_code)]
 #[path = "../guard/here.rs"]
 mod here;
+#[allow(dead_code)]
+#[path = "../guard/proof.rs"]
+mod proof;
 
 use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -79,11 +86,13 @@ mod guard {
 const MAX_INPUT: usize = 16 * 1024 * 1024 - 4096;
 /// The largest answer read from the daemon. An answer that hides keys holds the tool's whole
 /// result again, as text inside text, which can be several times as long.
-const MAX_ANSWER: u64 = 4 * MAX_INPUT as u64;
+const MAX_ANSWER: usize = 4 * MAX_INPUT;
+/// The largest answer read from somebody who still has to prove who they are: a few lines.
+const MAX_HELLO: usize = 4096;
 /// The daemon is on this PC: if it does not take the connection at once, it is not there.
 const CONNECT: Duration = Duration::from_millis(300);
-/// How long the daemon gets for an ordinary answer. Questions to the person use the
-/// daemon's "hold" answer and wait as long as the daemon says.
+/// How long the daemon gets for an ordinary answer, its proof included. Questions to the person
+/// use the daemon's "hold" answer and wait as long as the daemon says.
 const ANSWER: Duration = Duration::from_secs(5);
 /// How much longer than the daemon says this program waits for that answer, counted from its
 /// own start. The daemon keeps ten seconds free before the tool gives up: a daemon that hangs
@@ -155,12 +164,116 @@ fn shallow(input: &[u8]) -> Cow<'_, [u8]> {
 /// What came of asking the daemon.
 enum Asked {
     Answer(HookReply),
-    /// Nobody there: it is not running.
+    /// Nobody there, or only somebody else: it is not running.
     Off,
     /// It is there, but gave no answer that can be used in time.
     NoAnswer,
     /// It was asking the person, or copying files first, and the answer never came.
     Lost,
+}
+
+/// What came of asking whoever took the connection for the daemon's proof.
+enum Proof {
+    Right,
+    /// Another answer, or the connection ended without one.
+    Wrong,
+    /// Nothing, or not all of it, in time.
+    Silent,
+}
+
+/// The time until then. None: it is up.
+fn left(until: Instant) -> Option<Duration> {
+    until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+}
+
+/// Reads what the other side sends, until `whole` says that this is all of it, the connection
+/// ends or `most` bytes are there. None: not by `until`. That is the time for all of it: a read
+/// timeout alone would start again with each piece.
+fn read(s: &mut TcpStream, until: Instant, most: usize, whole: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    let mut got = Vec::new();
+    let mut piece = vec![0; most.min(64 * 1024)];
+    while got.len() < most && !whole(&got) {
+        s.set_read_timeout(Some(left(until)?)).ok()?;
+        match s.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&piece[..n]),
+            Err(e) if e.kind() == Interrupted => {}
+            Err(e) if matches!(e.kind(), TimedOut | WouldBlock) => return None,
+            Err(_) => break,
+        }
+    }
+    Some(got)
+}
+
+/// The first lines of an answer in small letters, and what follows them. None: they are not all
+/// there.
+fn parts(answer: &[u8]) -> Option<(String, &[u8])> {
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
+    Some((String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase(), &answer[end + 4..]))
+}
+
+/// Whether the first lines of an answer say that it is one, in the form the daemon writes.
+fn is_good(head: &str) -> bool {
+    head.starts_with("http/1.1 200") && !head.contains("transfer-encoding")
+}
+
+/// Whether this is the daemon's program. (An update puts a running one into another folder, and
+/// Linux says so when the file of a running program was deleted.)
+fn is_daemon(program: &Path) -> bool {
+    let name = program.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    name.trim_end_matches(" (deleted)") == if cfg!(windows) { "wardend.exe" } else { "wardend" }
+}
+
+/// Whether a process belongs to this user, and which program it runs. None: that is not said.
+/// To be refused says nothing: in a sandbox of its own a tool may not look at the processes of
+/// this user either.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn who_is(pid: u32) -> (Option<bool>, Option<PathBuf>) {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only asks for this process's user number.
+    let me = unsafe { libc::geteuid() };
+    (std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid() == me), std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+}
+
+/// As on Linux.
+#[cfg(target_os = "macos")]
+fn who_is(pid: u32) -> (Option<bool>, Option<PathBuf>) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(pid) = libc::c_int::try_from(pid) else { return (None, None) };
+    // SAFETY: each call gets a buffer and its size, and what it says it wrote is read from it.
+    unsafe {
+        let mut about: libc::proc_bsdshortinfo = std::mem::zeroed();
+        let size = std::mem::size_of_val(&about) as libc::c_int;
+        let told = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut about).cast(), size) == size;
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let length = libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
+        let program = usize::try_from(length).ok().filter(|n| *n > 0).map(|n| PathBuf::from(std::ffi::OsStr::from_bytes(&path[..n])));
+        (told.then(|| about.pbsi_uid == libc::geteuid()), program)
+    }
+}
+
+/// As on Linux, but only which program it is: the list of all processes says that to everybody.
+#[cfg(windows)]
+fn who_is(pid: u32) -> (Option<bool>, Option<PathBuf>) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    // SAFETY: plain Win32 calls on a handle this function opens and closes itself; the entry they
+    // fill in says its own size.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return (None, None);
+        }
+        let mut one = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..std::mem::zeroed() };
+        let mut more = Process32FirstW(all, &mut one) != 0;
+        while more && one.th32ProcessID != pid {
+            more = Process32NextW(all, &mut one) != 0;
+        }
+        CloseHandle(all);
+        let name = one.szExeFile.split(|c| *c == 0).next().unwrap_or_default();
+        (None, more.then(|| PathBuf::from(String::from_utf16_lossy(name))))
+    }
 }
 
 /// Where the daemon is.
@@ -195,7 +308,7 @@ impl Daemon {
     }
 
     /// False only when the daemon's process is surely gone: then there is no need to
-    /// wait for a connection that nobody takes.
+    /// wait for a connection that nobody takes. (True proves nothing, see `hello`.)
     #[cfg(windows)]
     fn may_be_running(&self) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
@@ -214,9 +327,7 @@ impl Daemon {
         }
     }
 
-    /// As on Windows. A closed port answers at once here, so this saves no time; but the port
-    /// of a daemon that is gone may belong to another program by now, which must get neither
-    /// the key nor what the tool is doing.
+    /// As on Windows. A closed port answers at once here, so this saves little time.
     #[cfg(unix)]
     fn may_be_running(&self) -> bool {
         let Some(pid) = self.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 0) else { return true };
@@ -226,14 +337,43 @@ impl Daemon {
         there || self.sees != here::process_view()
     }
 
+    /// False only when the process that is noted as the daemon surely is not: its number went to
+    /// another user's process or to another program. What cannot be told counts as "it may be",
+    /// and nothing can be told about a process that has ended since.
+    fn may_be_ours(&self) -> bool {
+        // Where other processes are seen than where the daemon is, its number says nothing.
+        let Some(pid) = self.pid.filter(|_| self.sees == here::process_view()) else { return true };
+        let (mine, program) = who_is(pid);
+        mine != Some(false) && program.is_none_or(|p| is_daemon(&p))
+    }
+
     fn connect(&self) -> Option<TcpStream> {
         TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), CONNECT).ok()
     }
 
-    /// One request to the daemon. None: no usable answer by `until`.
+    /// Asks whoever took this connection to prove that it is the daemon: that it knows the key,
+    /// for a number made up just now and for this port. It is told nothing else.
+    fn hello(&self, s: &mut TcpStream, token: &str, until: Instant) -> Proof {
+        let Some(number) = proof::fresh_number() else { return Proof::Silent };
+        let _ = (s.set_write_timeout(Some(ANSWER)), s.set_nodelay(true));
+        let ask = format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}: {number}\r\n\r\n", proof::PATH, self.port, proof::HEADER);
+        if s.write_all(ask.as_bytes()).is_err() {
+            return Proof::Wrong;
+        }
+        // The connection stays open for the message, so the answer ends where its first lines say.
+        let as_long = |head: &str| head.lines().any(|l| l.strip_prefix("content-length:").is_some_and(|n| n.trim() == proof::DIGITS.to_string()));
+        let whole = |got: &[u8]| parts(got).is_some_and(|(head, said)| !as_long(&head) || said.len() >= proof::DIGITS);
+        match read(s, until, MAX_HELLO, whole) {
+            None => Proof::Silent,
+            Some(got) if parts(&got).is_some_and(|(head, said)| is_good(&head) && as_long(&head) && proof::is_right(said, token, &number, self.port)) => Proof::Right,
+            Some(_) => Proof::Wrong,
+        }
+    }
+
+    /// One request to the daemon, on a connection it has given its proof on. None: no usable
+    /// answer by `until`.
     fn post(&self, mut s: TcpStream, token: &str, body: &[u8], until: Instant) -> Option<Value> {
-        s.set_write_timeout(Some(ANSWER)).ok()?;
-        let _ = s.set_nodelay(true);
+        s.set_write_timeout(Some(left(until)?.min(ANSWER))).ok()?;
         let head = format!(
             "POST /guard/hook HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\nX-Warden: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.port,
@@ -241,24 +381,9 @@ impl Daemon {
         );
         s.write_all(head.as_bytes()).ok()?;
         s.write_all(body).ok()?;
-        // The time is for the whole answer. A read timeout alone would start again with each piece.
-        let mut answer = Vec::new();
-        let mut piece = vec![0; 64 * 1024];
-        while (answer.len() as u64) < MAX_ANSWER {
-            s.set_read_timeout(Some(until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?)).ok()?;
-            match s.read(&mut piece) {
-                Ok(0) => break,
-                Ok(n) => answer.extend_from_slice(&piece[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return None,
-            }
-        }
-        let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
-        let head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
-        if !head.starts_with("http/1.1 200") || head.contains("transfer-encoding") {
-            return None;
-        }
-        serde_json::from_slice(&answer[end + 4..]).ok()
+        let got = read(&mut s, until, MAX_ANSWER, |_| false)?;
+        let (_, answer) = parts(&got).filter(|(head, _)| is_good(head))?;
+        serde_json::from_slice(answer).ok()
     }
 
     /// Asks the daemon about this message. `limit`: the seconds the tool waits, as the hook's
@@ -267,13 +392,27 @@ impl Daemon {
         if !self.may_be_running() {
             return Asked::Off;
         }
-        let Some(connection) = self.connect() else { return Asked::Off };
-        // Without its key this program cannot ask, but somebody is there: a tool that cleans
-        // up removed the file while the daemon runs (which puts it back within seconds).
+        // The key is read before the connection is made. Each start of the daemon makes a new one,
+        // once the port is its own. So a proof that fits this key comes from the daemon that had
+        // the port already, and not from one that started since then and is asked by somebody who
+        // took this connection.
         let token = std::fs::read_to_string(self.data.join("secrets").join("guard.token")).unwrap_or_default();
         let token = token.trim();
+        let Some(mut connection) = self.connect() else { return Asked::Off };
+        // Without its key this program cannot ask, but somebody is there: a tool that cleans
+        // up removed the file while the daemon runs (which puts it back within seconds).
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Asked::NoAnswer;
+        }
+        let until = Instant::now() + ANSWER;
+        match self.hello(&mut connection, token, until) {
+            Proof::Right => {}
+            // Somebody else has its port and its process number: it is not running.
+            Proof::Wrong if !self.may_be_ours() => return Asked::Off,
+            // It may be there all the same, or was until a moment ago. A key file that somebody
+            // damaged must not make it count as switched off, where most settings let
+            // everything go ahead.
+            Proof::Wrong | Proof::Silent => return Asked::NoAnswer,
         }
         // The tool's message goes in as it came; the names after it are this program's own
         // and win over anything of the same name inside a message that is not what it seems.
@@ -281,12 +420,15 @@ impl Daemon {
         body.extend_from_slice(b"{\"payload\":");
         body.extend_from_slice(if input.iter().all(u8::is_ascii_whitespace) { b"null" } else { input });
         body.extend_from_slice(format!(",\"tool\":{},\"event\":{},\"limit\":{}}}", json!(tool), json!(event), json!(limit)).as_bytes());
-        let Some(mut answer) = self.post(connection, token, &body, Instant::now() + ANSWER) else { return Asked::NoAnswer };
+        let Some(mut answer) = self.post(connection, token, &body, until) else { return Asked::NoAnswer };
         // The daemon is asking the person, or copying files: come back and wait for the answer.
+        // It may have ended since, so this connection too begins with its proof.
         if let Some(hold) = answer.get("hold") {
             let claim = || {
                 let until = started + Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600)) + LATE;
-                self.post(self.connect()?, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), until)
+                let mut connection = self.connect()?;
+                let Proof::Right = self.hello(&mut connection, token, until.min(Instant::now() + ANSWER)) else { return None };
+                self.post(connection, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), until)
             };
             match claim() {
                 Some(a) => answer = a,
@@ -778,20 +920,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    const KEY: &str = "atokenmadeforthistest";
+
+    fn with_key(d: &Daemon) {
+        std::fs::create_dir_all(d.data.join("secrets")).unwrap();
+        std::fs::write(d.data.join("secrets").join("guard.token"), KEY).unwrap();
+    }
+
+    /// The daemon's part at the start of each connection.
+    fn prove(c: &mut TcpStream) {
+        let (mut asked, mut buf) = (String::new(), [0u8; 512]);
+        while !asked.ends_with("\r\n\r\n") {
+            let n = c.read(&mut buf).unwrap();
+            asked.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+        }
+        let number = asked.lines().find_map(|l| l.strip_prefix(proof::HEADER)?.strip_prefix(": ")).unwrap();
+        let said = proof::answer(KEY, number, c.local_addr().unwrap().port());
+        write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{said}", said.len()).unwrap();
+    }
+
     #[test]
     fn a_daemon_that_dies_while_it_works_did_not_answer() {
         let mut d = daemon("dies");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         d.port = listener.local_addr().unwrap().port();
-        // Takes each call, reads the start of it and is gone.
-        let server = std::thread::spawn(move || (0..2).for_each(|_| drop(listener.accept().map(|(mut c, _)| c.read(&mut [0u8; 64])))));
+        // Takes each call, reads the start of it and is gone. The last time it gave its proof before.
+        let server = std::thread::spawn(move || {
+            for n in 0..3 {
+                let mut c = listener.accept().unwrap().0;
+                if n == 2 {
+                    prove(&mut c);
+                }
+                let _ = c.read(&mut [0u8; 64]);
+            }
+        });
         let delete = pre("Bash", json!({ "command": "rm -rf old-photos" }));
         // Its key file is gone, but it is there: not "off" (a cleaner may have removed the file).
         let ask = |d: &Daemon| d.ask("claude-code", "PreToolUse", None, &delete, Instant::now());
         assert!(matches!(ask(&d), Asked::NoAnswer));
-        std::fs::create_dir_all(d.data.join("secrets")).unwrap();
-        std::fs::write(d.data.join("secrets").join("guard.token"), "atokenmadeforthistest").unwrap();
+        with_key(&d);
         assert!(matches!(ask(&d), Asked::NoAnswer));
+        // Whoever gave the proof was there, whatever is noted (here this test's own process).
+        d.pid = Some(std::process::id());
+        assert!(!d.may_be_ours() && matches!(ask(&d), Asked::NoAnswer));
         server.join().unwrap();
         // Nobody listens any more: it is off.
         assert!(matches!(ask(&d), Asked::Off));
@@ -801,8 +972,7 @@ mod tests {
     #[test]
     fn a_daemon_that_hangs_does_not_use_up_the_tools_time() {
         let mut d = daemon("hangs");
-        std::fs::create_dir_all(d.data.join("secrets")).unwrap();
-        std::fs::write(d.data.join("secrets").join("guard.token"), "atokenmadeforthistest").unwrap();
+        with_key(&d);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         d.port = listener.local_addr().unwrap().port();
         // Says "come back for the answer", and then only a letter now and then: each piece
@@ -811,6 +981,7 @@ mod tests {
             let mut asked = String::new();
             for n in 0..2 {
                 let (mut c, _) = listener.accept().unwrap();
+                prove(&mut c);
                 let mut buf = [0u8; 4096];
                 while !asked.contains("\"limit\":150}") {
                     let got = c.read(&mut buf).unwrap();
@@ -970,6 +1141,31 @@ mod system_tests {
             }
         }
         let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    /// A number that somebody else's process got, or another program, is not the daemon.
+    #[test]
+    fn only_a_process_that_surely_is_another_one_counts_as_another_one() {
+        let mut d = daemon("ours");
+        assert!(d.may_be_ours(), "nothing is known about it");
+        // This test, which this user runs, but which is not called wardend.
+        d.pid = Some(std::process::id());
+        assert!(d.may_be_running() && !d.may_be_ours());
+        // The first process of the computer, which this user may not look into.
+        d.pid = Some(if cfg!(windows) { 4 } else { 1 });
+        assert!(d.may_be_running() && !d.may_be_ours());
+        // Where other processes are seen than where the daemon is, a number says nothing.
+        d.sees = Some("pid:[1]".into());
+        assert!(d.may_be_ours());
+        (d.pid, d.sees) = (Some(u32::MAX - 3), here::process_view());
+        assert!(d.may_be_ours(), "nobody has this number, so nothing is said about it");
+        let _ = std::fs::remove_dir_all(&d.data);
+
+        let own: &[&str] = if cfg!(windows) { &[r"C:\Programs\AgentWarden\bin\wardend.exe", r"D:\x\WARDEND.EXE"] } else { &["/home/me/.local/share/agentwarden/bin/wardend", "/x/bin/wardend (deleted)"] };
+        assert!(own.iter().all(|p| is_daemon(Path::new(p))));
+        for other in ["", "/", "/usr/bin/node", "/x/wardend/node", "/x/warden-guard", "/x/notwardend", "/x/wardend.txt"] {
+            assert!(!is_daemon(Path::new(other)), "{other}");
+        }
     }
 
     /// In a container or a Flatpak the daemon's number is not there, or is somebody else's.

@@ -14,6 +14,7 @@
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
 //! - `here.rs`: what the hook program must know as well: names, the home folder.
+//! - `proof.rs`: how the hook program knows that it is talking to this daemon.
 //! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
 //! - `trial.rs`: whether the system starts the hook program at all, and if not, why.
 //! - `api.rs`: the dashboard's routes.
@@ -35,6 +36,8 @@ mod dialect;
 mod here;
 mod hook;
 mod lab;
+#[allow(dead_code)] // one part is for the hook program only
+mod proof;
 mod said;
 mod store;
 mod trial;
@@ -50,6 +53,7 @@ pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
 /// Claude Code's time limits, for the settings writer in `integrations`.
 pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 pub use here::{own_program, PROGRAM};
+pub use proof::PATH as HELLO;
 pub(crate) use store::clip;
 pub use trial::NotUsable;
 pub(crate) use trial::cannot_start;
