@@ -9,6 +9,53 @@
 What a system cannot do is reported as unsupported, not pretended. The dashboard shows this list for your own computer, with
 the reason and the fix where there is one: **Settings**, at the end, **What a sandbox can do on this PC**.
 
+## What is not the same as on Windows
+
+What you notice when you use it. The pages about [Linux](features/linux.md) and [macOS](features/macos.md) say why.
+
+Linux and macOS:
+
+- AgentWarden does not start when you log in until you run `./setup.sh --autostart`. While it is not running, nothing is checked.
+- After a crash it starts again by itself only with that switched on (Linux: only where systemd does it).
+- There is no icon next to the clock and no menu entry. `./setup.sh --open` opens the dashboard.
+- Only a waiting question is announced with a notification. Blocked steps and hidden instructions are seen in the dashboard.
+- Of the AI tools, only Claude Code was tried there with the real program.
+- For a sandbox only Claude Code is found by itself. For another agent you type its command.
+- A sandbox stays with the version of Claude Code it was made with. When an update has removed that version, you make a new sandbox.
+- An agent in a sandbox gets no connected tools (MCP).
+- The test lab has no attack stories. Its pretend attacks and its security test work.
+- You type the path of a folder; there is no window to choose it.
+- AgentWarden does not update itself. You get the new version and run its `setup.sh`. (On Windows this is built, but waits for a key.)
+- The Connections page names a site only when the AI tool named it itself, or when it is Anthropic's.
+- Network disks that are mounted are treated like any other disk. Windows leaves network drives alone.
+- In a sandbox, a program that runs for less than a tenth of a second can be missing in the record.
+- With Node.js from nvm, fnm or volta, `npm` and `npx` do not work in a sandbox.
+
+Linux only:
+
+- The AI key is in a file that only you can read, not encrypted.
+- Ubuntu 23.10 and later need one step by an administrator before a sandbox can start. Guard mode does not need it.
+- The limits of a sandbox need systemd. Those for memory and processor were never tried.
+- A folder that you give a running sandbox counts from its next start. Taking one back works at once.
+- Undo does not bring back access lists and extended attributes.
+- The notification needs a desktop and the program `notify-send`.
+
+macOS only:
+
+- There is no processor limit. Memory and the number of programs are checked ten times a second.
+- Each change of a sandbox's folders counts from its next start, also when you take one back.
+- If AgentWarden crashes, an agent in a sandbox can go on running, and nobody watches it.
+- When you have saved an AI key, macOS asks you after every update whether AgentWarden may read it.
+- A file that you had locked comes back unlocked with Undo, and Finder tags can be lost.
+- The rules do not know the commands that switch off a protection of macOS (`spctl`, `csrutil`, `tccutil`, removing the quarantine
+  mark). Only Strict asks about them, and only with `sudo`.
+- Cursor's terminal program is reported to run no checks on a Mac.
+- macOS may refuse a program that a browser saved. [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
+
+One thing is better than on Windows: agents that only know a TCP proxy need no step by an administrator.
+
+## Each part, by system
+
 - **Working**: used and tested on Windows 11.
 - **CI**: covered by tests that pass on GitHub's Ubuntu 24.04 or Mac.
 - **Built**: in this build, but not proven end to end on a real system. Parts of it have unit tests.
