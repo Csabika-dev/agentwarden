@@ -1314,6 +1314,30 @@ fn trust_questions_say_what_is_known() {
     assert!(lines[2].starts_with("This session has caused problems"));
 }
 
+#[tokio::test]
+async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
+    let (app, proj) = setup("g-trust-yes");
+    // Its own session: the scores are shared by all tests of this program.
+    let run = |cmd: &str| message("trust-yes", &proj, "Bash", json!({ "command": cmd }));
+    assert!(silent(&hook(&app, "PreToolUse", run("npm install -g typescript")).await), "Casual allows it");
+    let key = key_of(&app, "trust-yes");
+    crate::trust::set_risky_for_test("session", &key);
+    assert!(silent(&hook(&app, "PreToolUse", run("npm install left-pad")).await), "a small step stays quiet");
+    let r = printed(&hook(&app, "PreToolUse", run("npm install -g typescript")).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
+    let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("This session has caused problems already") && why.contains("A yes covers this kind of step for the rest of the session."), "{why}");
+    // The person said yes in Claude Code: the command ran.
+    let mut done = run("npm install -g typescript");
+    done["tool_response"] = json!({ "stdout": "", "stderr": "" });
+    hook(&app, "PostToolUse", done).await;
+    assert!(silent(&hook(&app, "PreToolUse", run("npm install -g eslint")).await), "the same kind of step");
+    // Another kind of step is another question.
+    assert!(!silent(&hook(&app, "PreToolUse", run("git reset --hard")).await));
+    // Lockdown takes the yes back, as it does every other yes.
+    of(&app).session(&key, |s| assert!(s.yes.contains(&("trust".to_string(), "install".to_string()))));
+}
+
 // ---------------------------------------------------------------- automatic permissions (taskplan)
 
 /// A plan check through the hook: the one guard.check of the last call, with its outside_plan.
