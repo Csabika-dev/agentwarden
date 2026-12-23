@@ -644,6 +644,8 @@ pub struct SandboxState {
     /// for a scope that arrives later.
     drive: Option<(String, String)>,
     blocked: Window,
+    /// How many refused connections each of these entries stands for.
+    blocked_times: Window,
     procs: Window,
     deletes: Window,
     renames: Window,
@@ -661,6 +663,7 @@ impl SandboxState {
             scope_requested: false,
             drive: None,
             blocked: Window::default(),
+            blocked_times: Window::default(),
             procs: Window::default(),
             deletes: Window::default(),
             renames: Window::default(),
@@ -1118,7 +1121,10 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
         // Refused because the person cut the agent off, or nobody answered: no search for a way out.
         "network.blocked" if cut_off_or_unanswered(ev) => {}
         "network.blocked" => {
-            let n = st.blocked.push(t, seq, 60_000);
+            st.blocked.push(t, seq, 60_000);
+            // The proxy records the first ones one by one, and of a flood only the number.
+            st.blocked_times.push(t, ev.details.get("repeated").and_then(|n| n.as_u64()).unwrap_or(1), 60_000);
+            let n = st.blocked_times.q.iter().fold(0u64, |sum, x| sum.saturating_add(x.1));
             if n >= 3 {
                 out.push(Finding::new(
                     sb,
@@ -1627,6 +1633,17 @@ pub mod tests {
         let mut b = proc_ev(2, 0, "vssadmin delete shadows");
         b.sandbox_id = None;
         assert!(e.ingest(&b).is_empty());
+    }
+
+    #[test]
+    fn an_entry_that_stands_for_many_refusals_counts_as_many() {
+        let mut e = Engine::default();
+        assert!(e.ingest(&net_ev(1, 0, "network.blocked", "a.com", None)).is_empty());
+        let mut many = net_ev(2, 10_000, "network.blocked", "b.com", None);
+        many.details = serde_json::json!({ "reason": "not on the allowlist", "repeated": 40 });
+        let f = e.ingest(&many);
+        assert_eq!((f.len(), f[0].rule.as_str(), f[0].evidence_seq.as_slice()), (1, "network_probing", [1, 2].as_slice()));
+        assert!(f[0].summary.starts_with("41 blocked network attempts"), "{}", f[0].summary);
     }
 
     #[test]
