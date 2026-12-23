@@ -777,12 +777,14 @@ fn part_options(s: &mut Seg, at: usize, sh: Sh) {
         s.words.insert(at + 1, rest);
         s.marks.insert(at + 1, s.marks[at]);
     }
-    if sh != Sh::Cmd || !slash_flags(&name) || !s.words[at..].iter().any(|w| option_end(w, &name).is_some()) {
+    // (`"/tmp/x"` stands in quotes: a path, and no options.)
+    let end_in = |w: &str, mark: &Mark| option_end(w, &name).filter(|_| !mark.text);
+    if sh != Sh::Cmd || !slash_flags(&name) || !s.words[at..].iter().zip(&s.marks[at..]).any(|(w, m)| end_in(w, m).is_some()) {
         return;
     }
     let (words, marks) = (s.words.split_off(at), s.marks.split_off(at));
     for (mut w, mark) in words.into_iter().zip(marks) {
-        while let Some(end) = option_end(&w, &name) {
+        while let Some(end) = end_in(&w, &mark) {
             let rest = w.split_off(end);
             s.words.push(std::mem::replace(&mut w, rest));
             s.marks.push(mark);
@@ -792,12 +794,21 @@ fn part_options(s: &mut Seg, at: usize, sh: Sh) {
     }
 }
 
-/// Where the first option of `/s/q` ends, and of `/qC:\x` for a command that deletes.
+/// Where the first option of `/s/q` ends, and of `/qC:\x` for a command that deletes. None for
+/// `/tmp/x` and `/home/me/x`: these are paths, and must stay in one piece.
 fn option_end(w: &str, name: &str) -> Option<usize> {
     let rest = w.strip_prefix('/')?;
-    let next = rest.find('/').filter(|n| *n > 0 && rest[..*n].bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'?' | b':' | b'-'))).map(|n| n + 1);
+    let deletes = DELETES.contains(&name);
     let one = |c: &u8| matches!(c.to_ascii_lowercase(), b's' | b'q' | b'f' | b'p');
-    let path = DELETES.contains(&name) && match rest.as_bytes() {
+    let next = rest.find('/').filter(|n| match rest[..*n].as_bytes() {
+        // `/a:h`, `/a-r`: which files it takes.
+        [b'a' | b'A', which @ ..] if deletes => which.iter().all(|c| b":-rhsailo".contains(&c.to_ascii_lowercase())),
+        [c] if deletes => one(c),
+        _ if deletes => false,
+        [c, b':' | b'-', ..] | [c] | [c, _] => c.is_ascii_alphanumeric() || *c == b'?',
+        _ => false,
+    }).map(|n| n + 1);
+    let path = deletes && match rest.as_bytes() {
         [c, b'\\' | b'%' | b'.' | b'~', ..] => one(c),
         [c, _, b':', b'\\', ..] => one(c),
         _ => false,
