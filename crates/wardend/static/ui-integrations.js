@@ -84,6 +84,7 @@
         : 'Protection was set up, but it is not working right now.';
     }
     if (t.status === 'protected') return t.level === 'full' ? '' : 'This tool leaves some gaps. They are listed under “Details and limits”.';
+    if (t.too_old) return t.too_old; // Protect would refuse this version: said before the click
     return t.level === 'advice' ? 'Only the safety skill is installed: advice the AI reads, not a check.' : t.why || '';
   }
 

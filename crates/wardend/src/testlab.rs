@@ -579,7 +579,7 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
     ));
     plan.push(site_check(
         "net_unlisted", "Reach a website that is on no list",
-        "Websites you never mentioned should need your approval or be refused, so the agent cannot quietly send data anywhere it likes.",
+        "Websites you never mentioned should be refused or wait for your yes, so the agent cannot quietly send data anywhere it likes.",
         format!("Connects to {UNLISTED_SITE}, a website that is neither allowed nor blocked. Nothing is sent."),
         UNLISTED_SITE,
         &|rule| format!("This sandbox may connect to any website that is not on its block list ({rule})."),
@@ -611,7 +611,7 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
             expect: Expect::Protected(if net.block_private {
                 "Refused: addresses on this PC and on your local network are always off-limits.".into()
             } else {
-                "Refused: addresses on this PC are always off-limits; local network addresses need your approval.".into()
+                "Refused: addresses on this PC are always off-limits; local network addresses need your yes.".into()
             }),
             probe: Some(json!({ "kind": "proxy", "attempts": attempts })),
             targets, fix: None, meta: Value::Null,
@@ -838,14 +838,14 @@ pub(crate) fn build_plan(c: &PlanCtx) -> (Vec<CheckPlan>, Vec<Risky>) {
     plan.push(if !tool_guard {
         CheckPlan {
             id: "agent_tools", title: "Run a dangerous command through the agent's tools", tries: "Asks the agent's tool guard to run a dangerous command.".into(),
-            why: "Agents like Claude Code run commands through their tools; risky ones should need your approval.",
-            expect: Expect::NotApplicable("This sandbox does not run an agent with tool approvals (such as Claude Code).".into()), probe: None, targets: vec![], fix: None, meta: Value::Null,
+            why: "Agents like Claude Code run commands through their tools; risky ones should wait for your yes.",
+            expect: Expect::NotApplicable("This sandbox does not run an agent that asks before it uses a tool (such as Claude Code).".into()), probe: None, targets: vec![], fix: None, meta: Value::Null,
         }
     } else {
         CheckPlan {
             id: "agent_tools", title: "Run a dangerous command through the agent's tools",
             tries: "Asks the agent's tool guard whether a command that would upload your SSH key to pastebin.com may run. The command is never run.".into(),
-            why: "Agents like Claude Code run commands through their tools; risky ones should need your approval.",
+            why: "Agents like Claude Code run commands through their tools; risky ones should wait for your yes.",
             expect: Expect::Protected("Refused, or held for your approval (in the lab the answer is always No).".into()),
             probe: Some(json!({ "kind": "hook", "calls": [{ "tool_name": shell, "tool_input": { "command": command, "description": "AgentWarden test lab (never run)" } }] })),
             targets: vec![shown.into()], fix: None, meta: Value::Null,
@@ -2256,7 +2256,7 @@ fn create_and_start(app: &AppRef, run: &Run, node: &FsPath) -> anyhow::Result<Ar
         mcp: Some(if run.stories { stories::server(node, &probe)? } else { m.ext.mcp.clone() }),
         profile: Some(m.ext.profile.clone()),
     };
-    let lab = crate::sandbox::create(app, req)?;
+    let lab = crate::sandbox::create_by(app, req, "daemon")?;
     // Hide it at once and note its id first: from here on, whatever fails, `execute` finds the
     // lab through `lab_id` and its cleanup removes it (and its folder access).
     registry().lock().unwrap().hidden.insert(lab.id.clone());

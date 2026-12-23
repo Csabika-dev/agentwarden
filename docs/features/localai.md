@@ -51,8 +51,8 @@ Code:
 
 The setting is `local_ai: {enabled, model}` in `<data>/guard.json`. Guard mode owns that file and writes
 it through `PUT /api/guard/config`. The card reads it with `GET /api/guard/config`, changes only `local_ai`
-and sends the whole config back. The local AI reads the file again each time it needs it. A file that is
-missing or cannot be read means "off".
+and sends the whole config back. The local AI reads the file again each time it needs it. Without a file it
+is off. While the file cannot be read, the last settings that could be read count.
 
 ### For Guard mode
 

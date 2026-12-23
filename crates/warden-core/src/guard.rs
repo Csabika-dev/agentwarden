@@ -514,11 +514,33 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
 
 /// Decides one action: every reason it is risky, and the strictest rule among them.
 pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    ranked(inspect(action, cfg, ctx).hits, cfg, ctx)
+}
+
+/// [`assess`] for an action whose files were looked up on disk. `seen` names them as they are
+/// there, with every link followed; `given` as the tool named them. Either can be the one that
+/// says what a file is: the folder a link leads to, or the link (`~/.kube`, which leads to
+/// `dotfiles/kube`). So what only the tool's names tell about secrets, the system and AgentWarden
+/// itself counts too. Whether a file lies in the project is a matter of the disk alone.
+pub fn assess_both(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    let mut findings = inspect(seen, cfg, ctx).hits;
+    if given.kind != seen.kind {
+        for f in inspect(given, cfg, ctx).hits {
+            let telling = matches!(f.category, Category::Secrets | Category::System | Category::SelfProtect);
+            if telling && !findings.iter().any(|x| x.category == f.category && x.severity >= f.severity) {
+                findings.push(f);
+            }
+        }
+    }
+    ranked(findings, cfg, ctx)
+}
+
+/// The findings, the one that decides first, and the rule it leads to.
+fn ranked(mut findings: Vec<Finding>, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let rule = |f: &Finding| {
         let r = rule_of_finding(cfg, f);
         if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
-    let mut findings = inspect(action, cfg, ctx).hits;
     findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
     Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
 }

@@ -27,10 +27,11 @@ Linux and macOS:
 - You type the path of a folder; there is no window to choose it.
 - AgentWarden does not update itself. You get the new version and run its `setup.sh`. (On Windows this is built, but waits for a key.)
 - The Connections page names a site only when the AI tool named it itself, or when it is Anthropic's.
-- Network disks that are mounted are treated like any other disk. Windows leaves network drives alone.
+- Network disks that are mounted are treated like any other disk. One that stops answering can stop the checks too
+  ([what to do](LIMITATIONS.md#linux-and-macos)). Windows leaves network drives alone.
 - In a sandbox, a program that runs for less than a tenth of a second can be missing in the record.
 - With Node.js from nvm, fnm or volta, `npm` and `npx` do not work in a sandbox.
-- A sandbox's Undo leaves out files with a name that Windows does not allow (`aux.c`, `what?.txt`).
+- A sandbox's Undo leaves out files with a name that Windows does not allow (`aux.c`, `what?.txt`). Guard mode's Undo does not.
 
 Linux only:
 
@@ -38,7 +39,7 @@ Linux only:
 - Ubuntu 23.10 and later need one step by an administrator before a sandbox can start. Guard mode does not need it.
 - The limits of a sandbox need systemd. Those for memory and processor were never tried.
 - A folder that you give a running sandbox counts from its next start. Taking one back works at once.
-- Undo does not bring back access lists and extended attributes.
+- Undo does not bring back access lists, extended attributes, and a group that is not your own.
 - Of two names that differ only in capital letters, a sandbox's Undo covers one. Guard mode's Undo covers both.
 - The notification needs a desktop and the program `notify-send`.
 

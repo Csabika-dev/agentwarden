@@ -51,6 +51,9 @@ step() { printf -- '- %s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 die()  { printf '%s\n' "$*" >&2; exit 1; }
 
+# A path as one word for the shell, in the commands that setup prints: also one with an apostrophe.
+quoted() { printf "'%s'" "$(printf '%s\n' "$1" | LC_ALL=C sed "s/'/'\\\\''/g")"; }
+
 # ---- places
 
 absolute() { case $1 in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
@@ -225,13 +228,25 @@ json_pairs() {
 # object under KEY.
 json_on() { json_pairs | awk -F '\t' -v d="$1" -v k="${2-}" '$1 == d && $4 == k && $2 == "on" && $3 == "true" { found = 1 } END { exit !found }'; }
 
-running() { api GET /api/status; }
+# Whether this installation's AgentWarden answers. Any program can listen on its port, also one of
+# another user: it is neither taken for AgentWarden nor given the key. So the process that holds
+# the data folder is looked at first. It has to be started for this port and to have the port by
+# now: wardend writes its process id down first, and a new key only after it has the port.
+running() {
+  local pid
+  pid=$(noted_pid) && [ ! "$DATA/secrets/wardend.pid" -nt "$DATA/secrets/api.token" ] || return 1
+  for_port "$pid" && api GET /api/status
+}
 
-wait_running() {   # wait_running SECONDS, or until the program has ended
-  local until=$((SECONDS + $1)) early=$((SECONDS + 3))
+wait_running() {   # wait_running SECONDS, or until no program of ours is left that could answer
+  local until=$((SECONDS + $1)) early=$((SECONDS + 3)) pid any
   while [ "$SECONDS" -lt "$until" ]; do
     running && return 0
-    [ "$SECONDS" -lt "$early" ] || [ -n "$(own_pids wardend)" ] || return 1
+    if [ "$SECONDS" -ge "$early" ] && ! kill -0 "$STARTED" 2>/dev/null; then
+      any=no
+      for pid in $(own_pids wardend); do for_port "$pid" && any=yes; done
+      [ $any = yes ] || return 1
+    fi
     sleep 0.5
   done
   return 1
@@ -239,19 +254,27 @@ wait_running() {   # wait_running SECONDS, or until the program has ended
 
 port_used() { ( exec 3<> "/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; }
 
+# The port that a wardend was started for, from its command. (Without --port it takes 7878.)
+port_in() { case "$1 " in *" --port "*) set -- "${1##* --port }"; printf '%s' "${1%% *}" ;; *) printf 7878 ;; esac; }
+for_port() { [ "$(port_in "$(ps -ww -o args= -p "$1" 2>/dev/null)")" = "$PORT" ]; }
+
+# The process id that the wardend with this data folder wrote down, while it runs.
+noted_pid() {
+  local pid='' uid name
+  [ -f "$DATA/secrets/wardend.pid" ] && IFS= read -r pid < "$DATA/secrets/wardend.pid"
+  case $pid in '' | *[!0-9]*) return 1 ;; esac
+  # The number may belong to another program by now.
+  read -r uid name <<< "$(ps -ww -o uid= -o comm= -p "$pid" 2>/dev/null)"
+  [ "$uid" = "$(id -u)" ] && [ "${name##*/}" = wardend ] && printf '%s' "$pid"
+}
+
 # This installation's running programs named $1, by their full path and never by name alone.
 # One started by hand can show another spelling of the path (./wardend, a linked folder): on
 # Linux the system knows the program behind it, and wardend writes its process id down.
 own_pids() {
-  local pid args uid name noted='' me
+  local pid args noted='' me
   me=$(id -u)
-  [ "$1" = wardend ] && [ -f "$DATA/secrets/wardend.pid" ] && IFS= read -r noted < "$DATA/secrets/wardend.pid"
-  case $noted in *[!0-9]*) noted='' ;; esac
-  if [ -n "$noted" ]; then
-    # The number may belong to another program by now.
-    read -r uid name <<< "$(ps -ww -o uid= -o comm= -p "$noted" 2>/dev/null)"
-    if [ "$uid" = "$me" ] && [ "${name##*/}" = wardend ]; then printf '%s\n' "$noted"; else noted=''; fi
-  fi
+  [ "$1" != wardend ] || ! noted=$(noted_pid) || printf '%s\n' "$noted"
   # Two -o options: macOS reads everything after the first "=" as a heading.
   ps -ww -U "$me" -o pid= -o args= 2>/dev/null | while read -r pid args; do
     [ "$pid" != "$noted" ] || continue
@@ -282,12 +305,27 @@ end_programs() {   # end_programs NAME SECONDS: asks them to stop, then ends wha
   [ -z "$(own_pids "$1")" ]
 }
 
+# The command of a wardend on our port that was started by hand under another spelling of its path,
+# and whose process id is not written down (any more): it may be this installation's. Linux knows
+# the program behind a process: there it is another copy's, or own_pids has found it.
+by_hand() {
+  local pid args
+  ps -ww -U "$(id -u)" -o pid= -o args= 2>/dev/null | while read -r pid args; do
+    case ${args%% *} in /*) continue ;; wardend | */wardend) ;; *) continue ;; esac
+    case $(readlink "/proc/$pid/exe" 2>/dev/null) in */wardend | */"wardend (deleted)") continue ;; esac
+    [ "$(port_in "$args")" != "$PORT" ] || printf '%s\n' "$args"
+  done
+}
+
 # True only when no AgentWarden of this installation runs any more.
 stop_daemon() {
+  local other
   end_programs wardend 15 || return 1
   end_programs warden-analyzer 5 || return 1   # it ends by itself when wardend is gone
-  running || return 0
-  warn "An AgentWarden with this data folder still answers on port $PORT, but its process was not found. Stop it where you started it."
+  other=$(by_hand)
+  [ -n "$other" ] || return 0
+  warn "An AgentWarden that was started by hand still answers on port $PORT, and setup cannot tell whether it is this one: $other"
+  warn "Stop it where you started it."
   return 1
 }
 
@@ -295,15 +333,18 @@ start_daemon() {
   local log="$DATA/wardend.log"
   make_data || return 1
   [ -f "$log" ] && mv -f -- "$log" "$DATA/wardend.previous.log"
-  ( umask 077 && : > "$log" )   # the log holds the dashboard link, which signs in
+  ( umask 077 && : > "$log" )   # nobody else needs to read it
   # The whole subshell writes to the log and becomes the daemon, so that nothing keeps setup's own
   # output open (./setup.sh | tee would otherwise never end).
   ( cd -- "$BIN" && exec nohup "$BIN/wardend" --data "$DATA" --agent-dir "$BIN/agent" --port "$PORT" ) >> "$log" 2>&1 < /dev/null &
+  STARTED=$!
 }
 
 did_not_start() {
   warn "AgentWarden did not start. The end of its log ($DATA/wardend.log):"
-  tail -n 15 "$DATA/wardend.log" 2>/dev/null | sed 's/^/  /' >&2
+  # Where RUST_BACKTRACE is set, as many Rust developers have it, a long list of functions follows
+  # the reason. It stays in the log.
+  sed '/^Stack backtrace:/,$d' "$DATA/wardend.log" 2>/dev/null | tail -n 15 | sed 's/^/  /' >&2
 }
 
 show_dashboard() {
@@ -350,7 +391,7 @@ sandbox_note() {
       say "Sandboxes do not work on this system yet, so AgentWarden starts no agent:"
       printf '%s\n' "$detail" | tr '\001' '\n' | sed 's/^/  /'
       if [ "$status" = needs_admin ]; then
-        say "Setup does not run this for you. Afterwards stop and open AgentWarden once ('$BIN/setup.sh' --stop, then --open)."
+        say "Setup does not run this for you. Afterwards stop and open AgentWarden once ($(quoted "$BIN/setup.sh") --stop, then --open)."
       fi ;;
   esac
 }
@@ -483,8 +524,9 @@ uninstall() {
   fi
   if running; then
     clean_tools
-  elif [ "$OLD_STATE" = removing ]; then
-    # An uninstall that was interrupted after this step may have removed the programs already.
+  elif [ "$OLD_STATE" = removing ] && [ ! -x "$BIN/wardend" ]; then
+    # An uninstall that was interrupted after this step has removed the programs already. While
+    # they are there, AgentWarden may have been opened since, and may protect a tool again.
     say "  Already done by the uninstall that was interrupted."
   else
     PROBLEMS="  AgentWarden could not be started to check your AI tools.
@@ -780,7 +822,7 @@ at_exit() {
 }
 
 install() {
-  local changed=yes moved=no was_running=no code=0
+  local changed=yes moved=no was_running=no first=no code=0
   say "Installing AgentWarden"
   [ "$HERE" != "$BIN" ] || die "This is the installed copy of setup. To update or repair AgentWarden, run the setup.sh of the newer download or of the source code."
   if ! is_download && { [ ! -f "$HERE/Cargo.toml" ] || [ ! -d "$HERE/crates" ]; }; then
@@ -791,6 +833,7 @@ install() {
   fi
   usable_data || die "The data folder $DATA already holds other files. Choose a new or empty folder with --data-dir."
   [ "$OLD_STATE" != installing ] || say "(The last setup did not finish; it is completed now.)"
+  [ "$OLD_STATE" = installed ] || first=yes
   if is_download; then
     check_download
   else
@@ -888,7 +931,7 @@ install() {
   key_note $changed
   if [ ! -d "$BIN/agent/node_modules" ]; then
     say "The built-in agent (optional) needs Node.js 20 or newer and one npm package."
-    say "  For it, run: (cd '$HERE/agent' && npm ci) and then setup again."
+    say "  For it, run: (cd $(quoted "$HERE/agent") && npm ci) and then setup again."
   fi
   say "Programs: $BIN"
   say "Data:     $DATA"
@@ -896,12 +939,17 @@ install() {
     say "The data folder was not made by setup, so --uninstall --remove-data will not delete anything in it."
     case $(ls -ld -- "$DATA") in
       d???------*) ;;
-      *) warn "Other users of this computer may be able to read it. To close it: chmod 700 '$DATA'" ;;
+      *) warn "Other users of this computer may be able to read it. To close it: chmod 700 $(quoted "$DATA")" ;;
     esac
   fi
-  say "Open it again:  '$BIN/setup.sh' --open"
-  [ "$AUTOSTART" = yes ] || say "Start at login: run setup again with --autostart"
-  say "Remove it:      '$BIN/setup.sh' --uninstall"
+  say "Open it again:  $(quoted "$BIN/setup.sh") --open"
+  [ "$AUTOSTART" = yes ] || [ $first = yes ] || say "Start at login: $(quoted "$HERE/setup.sh") --autostart"
+  say "Remove it:      $(quoted "$BIN/setup.sh") --uninstall"
+  if [ "$AUTOSTART" = no ] && [ $first = yes ]; then
+    warn ""
+    warn "AgentWarden does not start again after a restart. Until you start it, nothing your AI tools do is checked."
+    warn "To start it when you log in: $(quoted "$HERE/setup.sh") --autostart"
+  fi
   return $code
 }
 
@@ -913,7 +961,7 @@ main() {
   local action=install
   HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
   BIN='' DATA='' PORT='' VERSION=unknown AUTOSTART=no WANT_AUTOSTART='' BROWSER=yes FORCE=no REMOVE_DATA=no
-  INSTALLED=no OLD_STATE='' OLD_DATA='' OLD_PORT='' BUILT='' RESTART=no
+  INSTALLED=no OLD_STATE='' OLD_DATA='' OLD_PORT='' BUILT='' RESTART=no STARTED=''
   while [ $# -gt 0 ]; do
     case $1 in
       --port | --install-dir | --data-dir)
@@ -952,14 +1000,16 @@ main() {
     *)
       [ $INSTALLED = yes ] || die "AgentWarden is not installed in $BIN."
       if [ $action = stop ]; then
-        if [ -z "$(own_pids wardend)" ] && ! running; then say "AgentWarden is not running."; exit 0; fi
+        if [ -z "$(own_pids wardend)" ] && [ -z "$(by_hand)" ]; then say "AgentWarden is not running."; exit 0; fi
         stop_daemon || die "AgentWarden could not be stopped."
-        say "AgentWarden has stopped. It checks nothing until you start it again: '$BIN/setup.sh' --open"
+        say "AgentWarden has stopped. It checks nothing until you start it again: $(quoted "$BIN/setup.sh") --open"
       else
         if ! running; then
           start_daemon
           wait_running 60 || { did_not_start; exit 1; }
         fi
+        # An uninstall was interrupted, and now it is used again.
+        [ "$OLD_STATE" != removing ] || write_marker installed
         show_dashboard
       fi ;;
   esac

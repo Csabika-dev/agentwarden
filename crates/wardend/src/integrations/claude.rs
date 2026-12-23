@@ -5,7 +5,7 @@
 //! no shell in between, so the program's folder needs no quoting.
 use std::path::{Path, PathBuf};
 
-use anyhow::{ensure, Result};
+use anyhow::{bail, Result};
 use serde_json::Value;
 
 use super::hookfile::{group, Layout};
@@ -57,18 +57,18 @@ fn shown(v: Version) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
+/// Often a forgotten second copy, so the message says where it is.
+fn too_old(oldest: Option<&(Version, PathBuf)>) -> Option<String> {
+    let (v, folder) = oldest.filter(|(v, _)| *v < EXEC_FORM)?;
+    Some(format!("Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}.", shown(*v), folder.display()))
+}
+
 /// The entries for the installed version. `limit`: how long Claude Code waits before an action,
 /// and whether the entry says so to the check program too. (AgentWarden up to 0.2.1 did not.)
 fn entries_with(env: &Env, program: &Path, limit: u64, named: bool) -> Result<Vec<(&'static str, J)>> {
     let oldest = version(env);
-    if let Some((v, folder)) = &oldest {
-        // Often a forgotten second copy, so the message says where it is.
-        ensure!(
-            *v >= EXEC_FORM,
-            "Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}. Update it, or remove it if you no longer use it, then click Protect again.",
-            shown(*v),
-            folder.display()
-        );
+    if let Some(why) = too_old(oldest.as_ref()) {
+        bail!("{why} Update it, or remove it if you no longer use it, then click Protect again.");
     }
     let version = oldest.map(|(v, _)| v);
     // Claude Code goes on without the check when the check itself fails. Only the Strict
@@ -162,6 +162,10 @@ impl Tool for ClaudeCode {
         ))
         .into_iter()
         .collect()
+    }
+
+    fn too_old(&self, env: &Env) -> Option<String> {
+        too_old(version(env).as_ref()).map(|why| format!("{why} Update it, or remove it if you no longer use it, then click Protect."))
     }
 
     fn notes(&self, env: &Env) -> Vec<String> {
@@ -346,6 +350,10 @@ mod tests {
         let err = ClaudeCode.entries(&s.env, Path::new(r"C:\AW\warden-guard.exe")).unwrap_err().to_string();
         // The message names the copy, which is not the one the person thinks of first.
         assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(&npm.display().to_string()) && err.contains("2.1.139"), "{err}");
+        // The same is said in the tool's row, before anybody clicks Protect.
+        let row = super::super::entry(&ClaudeCode, &s.env, None).0;
+        assert_eq!(row["status"], "off", "{row}");
+        assert!(row["next_step"].as_str().is_some_and(|n| n == row["too_old"] && n.contains("Claude Code 2.0.76 is too old") && n.ends_with("then click Protect.")), "{row}");
     }
 
     /// (Every place there is: places.rs. Here: the version that counts.)

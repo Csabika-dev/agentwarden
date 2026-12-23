@@ -215,17 +215,20 @@ async function goTo(page) {
   await sleep(1200); // the parts load their data when the page is shown
 }
 
+// The dashboard, with every script. Before that it has not gone back to the page it was on yet
+// (ui-guard.js), and would leave the page that a test opened meanwhile.
+const LOADED = 'document.readyState === "complete" && !!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")';
 // A fresh start of the dashboard, so every part loads what the routes say now.
 async function reload() {
   await view(1280, false);
   await send('Page.navigate', { url: `${PAGE}/` });
-  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to load again');
+  await until(LOADED, 'the dashboard to load again', 20000);
 }
 // After the daemon was started again: it has new tokens, so the page is opened with the new one.
 async function signIn() {
   await waitForDaemon();
   await send('Page.navigate', { url: `${PAGE}/auth?t=${token}` });
-  await until('!!window.AW && AW.S.sbLoaded && !!document.querySelector("#content")', 'the dashboard to open again');
+  await until(LOADED, 'the dashboard to open again', 20000);
 }
 // The other parts' pieces on the page, found by their own marks (texts can be shared).
 const sessionBadges = () => js('document.querySelectorAll("[data-slot=gd-sessions] li .tr-badge").length');
@@ -306,6 +309,18 @@ const FOCUS = `(() => {
   return ring(a) || ring(a.nextElementSibling) || ring(a.closest('summary')) ? '' : 'no visible focus on ' + a.tagName + ' ' + (a.textContent || a.value || '').trim().slice(0, 40);
 })()`;
 
+// The headings as a screen reader lists them: the page's name first, and no level left out.
+const HEADINGS = `(() => {
+  let last = 0;
+  for (const e of document.querySelectorAll('#header h1, #content h1, #content h2, #content h3, #content h4')) {
+    if (!e.getClientRects().length) continue;
+    const n = Number(e.tagName[1]);
+    if (n > last + 1) return e.tagName + ' "' + e.textContent.trim().slice(0, 40) + '" after H' + last;
+    last = n;
+  }
+  return last ? '' : 'no heading at all';
+})()`;
+
 /** want: what the page must say. A list in it holds wordings of which one is enough. */
 async function look(state, page, { want = [], not = [] } = {}) {
   for (const width of [1280, 390]) for (const dark of process.argv.includes('--quick') ? [false] : [false, true]) {
@@ -327,6 +342,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
       check(!o, `${tag}: nothing wider than the screen ${o}`);
       const near = await js(TOUCH);
       check(!near, `${tag}: no two boxes touch ${near}`);
+      const skips = await js(HEADINGS);
+      check(!skips, `${tag}: no level of headings is left out ${skips}`);
       if (width > 1000) {
         const r = await js(ROWS);
         check(!r, `${tag}: rows fill their card ${r}`);
@@ -1395,6 +1412,8 @@ try {
           check(!wide && !p.over, `${tag}: nothing is too wide, nothing covers anything ${wide || p.over}`);
           const near = await js(TOUCH);
           check(!near, `${tag}: no two boxes touch ${near}`);
+          const skips = await js(HEADINGS);
+          check(!skips, `${tag}: no level of headings is left out ${skips}`);
           if (w === 390) { const l = await wideLetters(); check(!l, `${tag}: at 375 px and with wider letters nothing is too wide either ${l}`); await view(w, false); }
           const raw = /.{0,40}(\[object |\bundefined\b|\bNaN\b|\b(network\.(connect|http|close|blocked)|dns\.resolve|api\.(request|blocked|redaction)|process\.(start|exit)|sandbox\.(start|exited|pause|resume)|approval\.(requested|decided)|file\.(create|modify|delete|rename)|terminal\.output)\b).{0,30}/.exec(p.text);
           const old = /Audit explorer|Chain intact|Verify integrity|forensic|security analyst/i.exec(p.text);
@@ -1566,7 +1585,7 @@ try {
     check(await js('document.querySelector("[data-fkey=gd-all-true]").parentElement.textContent') === `Everything (${acts.length + 5})`, 'a session: the number above the list counts every step');
     // The pages of one sandbox use the same list.
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)})`);
-    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h4 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
+    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h3 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
       await js(`AW.goTab('${t}')`);
       await until(`!/Loading…/.test(document.querySelector('#content').innerText) && (rows => rows.some(r => r.n > 3) && rows.reduce((n, r) => n + r.n, 0) === ${all})(${ROWS})`, `${t}: rows that together have every entry`, 15000);
     }

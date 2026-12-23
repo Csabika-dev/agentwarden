@@ -10,10 +10,12 @@
 //!
 //! - `dialect.rs`, `claude.rs`: one tool's hook format (the others live in `integrations`).
 //! - `store.rs`: settings, pause, the light, sessions and their counters.
+//! - `settings.rs`: the settings on disk, and what holds while that file cannot be read.
 //! - `backup.rs`: copies of files before they change, and putting them back.
 //! - `deletes.rs`: what a delete would hit, saved first, and a question when it cannot be.
 //! - `hook.rs`: what happens on one hook call.
 //! - `here.rs`: what the hook program must know as well: names, the home folder.
+//! - `proof.rs`: how the hook program knows that it is talking to this daemon.
 //! - `lab.rs`: the test lab's pretend messages: what makes them tests, and what that changes.
 //! - `trial.rs`: whether the system starts the hook program at all, and if not, why.
 //! - `api.rs`: the dashboard's routes.
@@ -25,6 +27,7 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
 use warden_core::guard::Context;
 
+use crate::integrations::payload;
 use crate::state::{ApiTokens, AppRef};
 
 mod api;
@@ -35,7 +38,11 @@ mod dialect;
 mod here;
 mod hook;
 mod lab;
+#[allow(dead_code)] // one part is for the hook program only
+mod proof;
+mod protected;
 mod said;
+mod settings;
 mod store;
 mod trial;
 #[cfg(test)]
@@ -50,6 +57,7 @@ pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
 /// Claude Code's time limits, for the settings writer in `integrations`.
 pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 pub use here::{own_program, PROGRAM};
+pub use proof::PATH as HELLO;
 pub(crate) use store::clip;
 pub use trial::NotUsable;
 pub(crate) use trial::cannot_start;
@@ -399,15 +407,15 @@ pub fn start(app: &AppRef, port: u16) {
     });
 }
 
-/// Guard mode's settings as Guard core uses them, for the parts that follow them. An error
-/// when the person's settings file could not be used: then the standard ones are in use, and
-/// a part that keeps its own copy should keep what it had rather than loosen anything.
-pub fn settings(app: &AppRef) -> Result<warden_core::guard::GuardConfig, String> {
-    let g = store::of(app);
-    if g.settings_unusable() {
-        return Err("Guard mode's settings file could not be used; it was kept as guard.json.bad".into());
-    }
-    Ok(g.config())
+/// Guard mode's settings as Guard core uses them, for the parts that follow them.
+pub fn settings(app: &AppRef) -> warden_core::guard::GuardConfig {
+    store::of(app).config()
+}
+
+/// Whether the Strict level stands in for settings of the person that could not be read, and
+/// that nobody knows any more.
+pub fn settings_lost(app: &AppRef) -> bool {
+    store::of(app).settings_lost()
 }
 
 /// When a Guard session started, and the files on its list of changes: each by its path as
