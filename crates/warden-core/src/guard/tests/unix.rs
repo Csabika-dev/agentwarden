@@ -255,16 +255,16 @@ fn caches_temporary_folders_and_devices_are_everyday() {
 fn a_question_uses_the_words_of_the_persons_system() {
     let hosts = "echo '1.2.3.4 x' >> /etc/hosts";
     assert_eq!(said(HOME, hosts), "change where web addresses lead on this PC (its hosts file)");
-    assert_eq!(said("/home/sam", hosts), "change where web addresses lead on this computer (its hosts file)");
+    assert_eq!(said("/home/sam", hosts), "change where web addresses lead on this PC (its hosts file)");
     assert_eq!(said("/Users/sam", hosts), "change where web addresses lead on this Mac (its hosts file)");
     assert_eq!(said("/Users/sam", "rm -rf /home"), "delete every user's files on this Mac");
     assert_eq!(said("/Users/sam", "npm i -g serve"), "install a program for the whole Mac");
-    assert_eq!(said("/home/sam", "npm i -g serve"), "install a program for the whole computer");
+    assert_eq!(said("/home/sam", "npm i -g serve"), "install a program for the whole PC");
     assert_eq!(said("/home/sam", "cp x.service ~/.config/systemd/user/"), "make a program start every time you log in");
     assert_eq!(said("/Users/sam", "cp x.plist /Library/LaunchDaemons/"), "make a program start every time this Mac starts");
     assert_eq!(said("/Users/sam", "cat ~/Library/Keychains/login.keychain-db"), "read the macOS Keychain (your saved passwords)");
     assert_eq!(said("/home/sam", "cat ~/.local/share/keyrings/login.keyring"), "read your keyring (your saved passwords)");
-    assert_eq!(said("/home/sam", "echo k >> ~/.ssh/authorized_keys"), "change the list of SSH keys that may log in to this computer");
+    assert_eq!(said("/home/sam", "echo k >> ~/.ssh/authorized_keys"), "change the list of SSH keys that may log in to this PC");
     assert_eq!(said("/Users/sam", "rm -rf ~/.Trash/*"), "delete everything in the Trash");
     // Which system it is comes from the home folder alone.
     for (home, system) in [
