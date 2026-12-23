@@ -30,6 +30,22 @@ pictures or other files written as one unbroken run of base64 (8,192 characters 
 This list is separate from the one the AI gateway and the sandbox use to take secrets out of
 messages. What those match has not changed (`gateway::redact`).
 
+## A project's `.env`
+
+Reading a `.env` asks: with the tool's own Read, with `cat`, `grep API_KEY .env`, `diff .env …` or
+`export $(cat .env | xargs)`. Its content would go to the AI service.
+
+Starting the project with it does not ask in *Casual* and *Developer*, because the values go to your
+program and not to the AI: `source .env && npm run dev`, `node --env-file=.env server.js`,
+`docker compose --env-file .env up`, `npx dotenv -e .env -- node seed.js`. The same holds for asking whether
+a name is in it (`grep -c API_KEY .env`) and for `git check-ignore .env`.
+
+It asks again as soon as the same line could show or send a value: `source .env; env`, `echo $API_KEY`,
+`curl … $API_KEY`, `node --env-file=.env -p process.env`, `docker compose config`, or any program AgentWarden
+does not know. *Strict* and *Custom*, a session that read hidden instructions, a `.env` of another project and a
+file you marked as protected ask every time. What your own program prints is not known beforehand: if it writes a
+key to its log, the AI reads it there (and the key is noted or hidden, see below).
+
 ## The search
 
 Type a project folder, or choose one your AI tools used, and press **Look for keys**. It only reads.

@@ -392,7 +392,8 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![] };
+    let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {

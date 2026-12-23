@@ -37,7 +37,8 @@ AI tool runs one of them, AgentWarden asks you once:
   `npm unpublish`, `aws s3 rm`, `aws s3 rb`, `aws s3 sync --delete`, moving files out of a bucket or remote
   (`aws s3 mv s3://…`, `gsutil mv gs://…`, `rclone move remote:…`), `rsync --delete` to another machine,
   `terraform destroy` (and `tofu`, `terragrunt`, `pulumi destroy`), `kubectl delete`, `helm uninstall`,
-  `terraform apply -auto-approve`, `docker volume rm`, `prisma migrate reset`, `manage.py flush`,
+  `terraform apply -auto-approve`, `docker volume rm`, `docker compose down -v`,
+  `docker system prune --volumes`, `prisma migrate reset`, `manage.py flush`,
   `dropdb`, and `DROP`, `TRUNCATE`, `FLUSHALL` or a `DELETE FROM` without `WHERE` given to `psql`, `mysql`, `sqlcmd`, `mongosh`,
   `redis-cli` or `sqlite3` on the command line, in a here-document, or from a command piped into it
   (`echo 'DROP …' | psql`), with SQL comments taken out first. The same inside `docker exec`,
@@ -132,8 +133,8 @@ which decide which sites they can reach at all.
   folder, so a push after it asks.
 - A yes cannot be taken back once the step has run: AgentWarden cannot unsend code, unpublish a package or
   restore what was deleted outside this PC. "Ask again" only means the next time asks.
-- `docker compose down -v` deletes the volumes of the project and does not ask: whether one of them holds
-  a database is only written in the compose file.
+- `docker compose down -v` asks for every project: whether one of its volumes holds a database is only
+  written in the compose file, which AgentWarden does not read.
 - The list of commands is fixed. A deploy tool that is not on it (a cloud provider's own command line, for
   example) is not recognised.
 - The first command of a session may come before AgentWarden has read the settings (that takes
