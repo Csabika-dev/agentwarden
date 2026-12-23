@@ -18,6 +18,13 @@ allowed silently (see "Honest limits" for what it recognises):
 - In the **Strict** profile a step outside the plan is **refused**. If the task does need it, say so in
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
   files". A bare "ok, do it" adds nothing but, after a question, edits in the project (see below).
+- **The project's own tools and packages** are part of every plan in Casual and Developer: running a
+  well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
+  fetching what the project's own list names (`npm install`, `pip install -r requirements.txt`) while
+  neither that list nor the package manager's settings were changed in this session. AgentWarden still
+  asks about a new package, another registry, a program for the whole PC, a tool that puts something
+  online or empties a database (`npx prisma migrate reset`), and about all of it in a session that read
+  hidden instructions.
 - Steps inside the plan follow your profile exactly as before. The plan **never allows what your
   profile does not**: anything your profile asks about or refuses stays that way.
 - Reading passwords and keys, changing the system, hidden (encoded) commands, downloading and running a

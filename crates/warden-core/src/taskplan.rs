@@ -18,6 +18,8 @@
 //!   that is too small costs a question; one that is too big would cost a check.
 //!
 //! No I/O here, so the daemon and its tests decide the same way.
+pub mod installs;
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
