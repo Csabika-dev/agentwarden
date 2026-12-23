@@ -621,10 +621,18 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         _ => String::new(),
     };
     let what = does(&q);
+    let (then, hint) = match by {
+        // Nobody's "no": the copies go on being made, so a second try finds them.
+        "copy_slow" => (
+            "Nothing was changed, and the copies are still being made. You may try the same action once more, but do not try to reach the same result another way. If it is stopped again, tell the user what you wanted to do and why; they decide.",
+            " Saving copies for Undo took too long, but trying it again usually works.",
+        ),
+        _ => ("Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.", ""),
+    };
     Outcome {
         rule: Rule::Block,
-        for_model: format!("AgentWarden blocked this action: it would {what}.{why} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."),
-        for_user: format!("AgentWarden blocked this: it would {what}.{why}"),
+        for_model: format!("AgentWarden blocked this action: it would {what}.{why} {because_of} {then}"),
+        for_user: format!("AgentWarden blocked this: it would {what}.{why}{hint}"),
         warning: None,
         output: None,
     }

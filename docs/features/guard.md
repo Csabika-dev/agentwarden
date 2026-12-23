@@ -387,7 +387,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   cannot be written. Copying waits no longer than the tool waits for its
   hook (140 seconds for Claude Code, 20 with an entry of AgentWarden 0.2.1 or
   older; files that a cloud folder has to download first can take longer);
-  after that the action is refused (`copy_slow`).
+  after that the action is refused (`copy_slow`). The copies go on being made, so
+  the same action usually goes through when it is tried again, and the AI tool
+  is told that it may try once more.
   Files on a network drive or share are not copied and their paths are not
   followed: looking at them would make Windows contact that computer. Copies are a
   convenience, not a backup: keep using git, File History or your cloud folder.
