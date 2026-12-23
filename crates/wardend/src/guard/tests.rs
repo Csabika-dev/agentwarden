@@ -364,9 +364,8 @@ async fn a_yes_to_an_env_file_holds_only_once_where_more_care_is_needed() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join(".env"), "KEY=x\n").unwrap();
     asked_twice(&app, "s1", &proj, read(&other), "another project").await;
-    if link_folder(&proj.join("lib"), &other) {
-        asked_twice(&app, "s2", &proj, read(&proj.join("lib")), "a folder that leads out of the project").await;
-    }
+    link_folder(&proj.join("lib"), &other);
+    asked_twice(&app, "s2", &proj, read(&proj.join("lib")), "a folder that leads out of the project").await;
     let home = home_of(&app.data).unwrap();
     std::fs::write(home.join(".env"), "KEY=x\n").unwrap();
     asked_twice(&app, "s3", &home, read(&home), "the home folder is no project").await;
