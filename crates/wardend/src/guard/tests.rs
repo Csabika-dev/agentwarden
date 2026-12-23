@@ -225,7 +225,7 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id2 })).await });
     let shown = card(&key).await;
     let listed = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap();
-    assert_eq!((listed["kind"].as_str(), listed["title"].as_str(), listed["kind_label"].as_str(), listed["can_remember"].as_bool()), (Some("guard"), Some("read your SSH keys (used to log in to servers)"), Some("Claude Code, Guard mode"), Some(false)));
+    assert_eq!((listed["kind"].as_str(), listed["title"].as_str(), listed["kind_label"].as_str(), listed["can_remember"].as_bool()), (Some("guard"), Some("read your SSH keys"), Some("Claude Code, Guard mode"), Some(false)));
     assert!(call(&app, "GET", "/api/guard/state", None).await.1["pending"].as_u64().unwrap() >= 1);
     assert!(crate::asks::decide(&app, &shown, false, false));
     let r = printed(&waiting.await.unwrap());

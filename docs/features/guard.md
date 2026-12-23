@@ -270,8 +270,10 @@ tool ask about because no answer came in time).
   off or that does not support them. AgentWarden blocks direct attempts on its
   own files and hooks, but this is not a guarantee.
 - **Commands are read, not run.** The check understands common command forms. A
-  command built at run time (from a variable, a file, another program's output)
-  can do something the check did not see. Where it can tell that something is
+  command built at run time (from a file, another program's output, a variable
+  set somewhere else) can do something the check did not see. What the same line
+  sets is followed: `K=~/.ssh/id_rsa; cat $K` is judged like the plain command,
+  and so are loops, pipes into `xargs` and functions of that line. Where it can tell that something is
   hidden (encoded commands, piped downloads, a command too long to read to the
   end) it says so; a script file is judged by its name, not its content.
 - **A command is text.** In a command, a path is compared as it is written.
@@ -285,6 +287,9 @@ tool ask about because no answer came in time).
 - **Searches.** Searching your home folder, or a folder that holds one of your
   protected paths, asks. A search inside the project is allowed and can show a
   `.env` or key file that lies in the project.
+- **Documentation.** Reading a fixed list of official documentation sites
+  (react.dev, docs.stripe.com, postgresql.org and the like) is quiet. Sending
+  something there, or running a script from there, is not.
 - **Uploads.** Sending a file asks unless the site is on *your* list of trusted
   sites. Text sent in a request to a well-known developer site (GitHub, npm,
   PyPI and the like) is not asked about, so data can leave that way.
@@ -324,10 +329,11 @@ tool ask about because no answer came in time).
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
   in web addresses). A secret in an unusual form stays as typed in the audit
   log and the session file on this PC.
-- **The project folder** is the folder the session started in. For a tool that
-  works somewhere else it is the nearest folder above with a `.git`, and without
-  one the folder the tool reports. A drive, your home folder, Documents, Desktop
-  and Downloads never count as one project.
+- **The project folder** is the folder the session started in; when the tool
+  changes into a sub-folder, the rest of the project still counts as inside. For
+  a tool that works somewhere else it is the nearest folder above with a `.git`,
+  and without one the folder the tool reports. A drive, your home folder,
+  Documents, Desktop and Downloads never count as one project.
 - **Hidden instructions** are found by patterns. New wordings can slip through,
   and a text that only talks about prompt injection can cause a warning (it then
   warns without tainting the session). The warning asks the AI to ignore the

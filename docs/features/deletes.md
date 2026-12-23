@@ -32,7 +32,7 @@ the way Bash, PowerShell and cmd read them.
 delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden
 then counts and saves the targets in both folders, and the question says "up to" that many files. Only
 `cd x && ...` is taken as certain: what follows runs only once the folder was entered. `cd -`, `~-` and a
-folder in a variable are only known when the command runs, and are said so.
+folder in a variable that the line does not set itself are only known when the command runs, and are said so.
 
 Folders a command can rebuild (`node_modules`, `__pycache__`, `.next` and the like, and inside a project
 also `target`, `dist`, `build`, `.gradle`) are not counted or saved, and the question says they are left
