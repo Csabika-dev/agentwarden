@@ -88,7 +88,7 @@
     const rank = o => (o.id === 'claude-code' ? 0 : 1);
     const usable = detected.filter(o => !o.disabled).sort((a, b) => rank(a) - rank(b));
     return usable.concat([
-      { key: 'reference', label: 'AgentWarden reference agent', desc: 'Built in. Talks to Claude through the AgentWarden gateway. No setup needed.', kind: 'reference', command: '' },
+      { key: 'reference', label: 'AgentWarden reference agent', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference', command: '' },
       { key: 'custom', label: 'Another program', desc: 'Run any program or script you choose.', kind: 'command', command: '' },
     ], detected.filter(o => o.disabled));
   }
@@ -112,7 +112,7 @@
   // path box for screen readers when no visible <label for=id> exists.
   function folderChooser({ id, onChosen, title, hint, label }) {
     const err = errBox();
-    const inp = h('input', { class: 'input mono', id, spellcheck: 'false', autocomplete: 'off', placeholder: 'C:\\Users\\you\\Projects\\my-site',
+    const inp = h('input', { class: 'input mono', id, spellcheck: 'false', autocomplete: 'off', placeholder: AW.pathExample(),
       'aria-label': label || null, 'aria-describedby': hint ? id + '-hint' : null });
     let busy = false;
     const pickBtn = h('button', { type: 'button', class: 'btn' }, icon('folder'), 'Choose folder…');
@@ -185,11 +185,13 @@
         const cmdInp = h('input', { class: 'input mono', id: 'awp-cmd', value: st.command, spellcheck: 'false', placeholder: 'python agent.py', oninput: ev => { st.command = ev.target.value; err.textContent = ''; } });
         const cmdField = h('div', { class: 'field' }, h('label', { for: 'awp-cmd' }, 'Program to run'), cmdInp,
           h('div', { class: 'hint' }, 'It starts inside the sandbox, in its own workspace folder.'));
-        const syncCmd = () => { cmdField.style.display = st.agentKey === 'custom' ? '' : 'none'; };
-        const radios = h('div', { class: 'agent-opts' }, options.map((o, i) => h('label', { class: 'agent-opt' },
-          h('input', { type: 'radio', name: 'awp-agent', value: o.key, checked: st.agentKey === o.key, disabled: o.disabled, 'data-first': st.agentKey === o.key ? '' : null,
+        const hint = AW.keyHint(() => close(null));
+        const syncCmd = () => { cmdField.style.display = st.agentKey === 'custom' ? '' : 'none'; hint.style.display = AW.keyMissing(opt().kind) ? '' : 'none'; };
+        const unusable = options.filter(o => o.disabled).map(o => o.label);
+        const radios = h('div', { class: 'agent-opts' }, options.filter(o => !o.disabled).map(o => h('label', { class: 'agent-opt' },
+          h('input', { type: 'radio', name: 'awp-agent', value: o.key, checked: st.agentKey === o.key, 'data-first': st.agentKey === o.key ? '' : null,
             onchange: () => { st.agentKey = o.key; err.textContent = ''; syncCmd(); } }),
-          h('span', { class: 'box' }, h('strong', {}, o.label, o.detected && !o.disabled ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Found on this PC') : null), h('small', {}, trunc(o.desc || '', 160))))));
+          h('span', { class: 'box' }, h('strong', {}, o.label, o.detected ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'Found on this PC') : null), h('small', {}, trunc(o.desc || '', 160))))));
         syncCmd();
         return h('form', { class: 'stack', style: 'gap:16px', onsubmit: ev => {
           ev.preventDefault();
@@ -197,8 +199,9 @@
           show(1);
         } },
           head('Run an agent in a sandbox', 'It can use only the folders and websites you approve. Nothing changes until then.'),
-          h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios),
-          cmdField, err,
+          h('fieldset', {}, h('legend', {}, 'Which agent do you want to run?'), radios,
+            unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
+          hint, cmdField, err,
           h('div', { class: 'dlg-actions dlg-sticky' },
             h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Cancel'),
             h('button', { type: 'submit', class: 'btn btn-primary' }, 'Next')));
@@ -479,6 +482,7 @@
     setTimeout(() => {
       const dlg = $('#dlg');
       if (!dlg || !dlg.open) return;
+      const adv = $('#nd-adv'); if (adv) adv.open = true;
       if (st.name.trim()) setVal('#nd-name', st.name.trim());
       setVal('#nd-task', st.task.trim());
       const radio = dlg.querySelector(`input[name="nd-agent"][value="${CSS.escape(o.key)}"]`);
