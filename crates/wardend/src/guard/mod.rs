@@ -331,7 +331,7 @@ pub(crate) fn project_folder(app: &AppRef, key: &str, cwd: &Path) -> Option<(Pat
 
 /// Whether a folder holds far more than a project: a drive, the home folder, Documents; on
 /// Linux and macOS also a system folder and a mounted disk as a whole.
-fn too_broad(home: &Path, d: &Path) -> bool {
+pub(crate) fn too_broad(home: &Path, d: &Path) -> bool {
     let (h, n) = (backup::norm_of(home), backup::norm_of(d));
     d.parent().is_none()
         || (!h.is_empty() && lies_in(&h, &n))
