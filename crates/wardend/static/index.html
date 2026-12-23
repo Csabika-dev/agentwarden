@@ -332,11 +332,6 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 @keyframes tin { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* Feeds, tree, terminal, timeline */
-.feed { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
-.feed li { display: grid; grid-template-columns: 78px 22px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
-.feed li:last-child { border-bottom: 0; }
-.feed .t { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
-.feed .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .rec-check { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
 .rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); } .rec-check .rec-wrong { font-size: 14px; color: var(--text); }
 .rec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
@@ -354,6 +349,10 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .rec-row > svg.i { margin-top: 2px; color: var(--faint); transition: transform .15s; }
 .rec-row[aria-expanded="true"] > svg.i { transform: rotate(90deg); }
 .rec-more { padding: 2px 16px 14px 116px; } .rec-more p { margin: 0 0 6px; font-size: 13px; }
+/* the entries of a row that stands for several */
+.rec-each { padding: 0 0 10px 100px; } .ones { list-style: none; margin: 0; padding: 0; } .rec-each > .btn { margin: 6px 0 0 16px; }
+.rec-each .rec-row { grid-template-columns: auto minmax(0,1fr) 16px; padding-top: 4px; padding-bottom: 4px; } .rec-each .said { font-size: 13px; }
+.rec-each .rec-more { padding: 2px 12px 10px 16px; }
 .cat { color: var(--muted); display: inline-flex; }
 .cat-alert { color: var(--sev-high); } .cat-approval { color: var(--warn); } .cat-network, .cat-dns { color: var(--sev-low); }
 .tree { font-size: 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
@@ -372,14 +371,13 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .tl-min { margin-top: 14px; }
 .tl-min > h4 { position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 1; font-variant-numeric: tabular-nums; }
 .tl-list { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border); }
-.tl-item { position: relative; display: grid; grid-template-columns: 70px 22px minmax(0,1fr) auto; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm); align-items: start; font-size: 13px; }
+.tl-item { position: relative; border-radius: var(--radius-sm); }
+.tl-item > .rec-row { padding: 4px 8px; border-radius: var(--radius-sm); } .tl-item > .rec-row .said { font-size: 13px; }
+.tl-item > .rec-more { padding-left: 108px; } .tl-item > .rec-each { padding-left: 92px; }
 .tl-item::before { content: ""; position: absolute; left: -20px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
 .tl-item.sev-dot-medium::before { background: var(--sev-medium); } .tl-item.sev-dot-high::before { background: var(--sev-high); } .tl-item.sev-dot-critical::before { background: var(--sev-critical); }
 .tl-item.hl { background: color-mix(in srgb, var(--warn) 16%, transparent); outline: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); }
 .tl-item.alertself { background: var(--danger-soft); }
-.tl-item .t { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; padding-top: 1px; }
-.tl-item .txt { overflow-wrap: anywhere; }
-.tl-item .meta { font-size: 12px; color: var(--faint); }
 .alert-card { display: grid; grid-template-columns: 4px minmax(0,1fr); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .alert-card + .alert-card { margin-top: 10px; }
 .alert-card .strip { background: var(--sev-info); }
@@ -433,7 +431,6 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .approval > .row { flex: 1 1 100%; }
   .approval .btn-sm { height: 44px; padding: 0 16px; font-size: 14px; }
   .term { height: 60vh; }
-  .feed li { grid-template-columns: 64px 20px minmax(0,1fr) auto; } .feed .txt { -webkit-line-clamp: 4; }
   .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
   .cap-row { grid-template-columns: 1fr; }
 }
@@ -451,6 +448,8 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .rec-row { grid-template-columns: 18px minmax(0,1fr) auto 16px; gap: 2px 10px; padding: 8px 12px; } .rec-row .cat, .rec-row .said, .rec-row > svg.i { grid-row: 1; } .rec-row .said { grid-column: 2 / 4; } .rec-row .t { grid-column: 2; grid-row: 2; }
   .rec-row .marks { grid-column: 3; grid-row: 2; }
   .rec-more { padding: 4px 12px 12px; }
+  .rec-each { padding-left: 28px; } .rec-each .rec-row { grid-template-columns: auto minmax(0,1fr) 16px; } .rec-each .rec-row .t, .rec-each .rec-row .said { grid-row: 1; grid-column: auto; } .rec-each > .btn { margin-left: 12px; }
+  .tl-item > .rec-more { padding-left: 8px; } .tl-item > .rec-each { padding-left: 16px; }
 }
 /* Windows contrast themes: their own colours, but the focus and the place in the menu stay visible. */
 @media (forced-colors: active) {
@@ -539,7 +538,6 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
   .file-row { grid-template-columns: 22px minmax(0,1fr) auto; gap: 0 8px; } .file-row .when { grid-column: 2 / -1; grid-row: 2; }
   .grant-row { grid-template-columns: minmax(0,1fr) auto; } .grant-row > :first-child { grid-column: 1 / -1; }
   .sb-controls .sb-menu { right: auto; left: 0; }
-  .feed li { grid-template-columns: 18px minmax(0,1fr) auto; gap: 2px 10px; align-items: start; padding: 8px 12px; } .feed .t { grid-column: 2; grid-row: 2; } .feed .cat { grid-row: 1; }
 }
 @media (max-width: 1000px) { .sb-cols, .sb-cols.did-rules { grid-template-columns: minmax(0, 1fr); } .sb-now { grid-template-columns: 56px minmax(0, 1fr); } .now-actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; } }
 </style>
@@ -604,7 +602,7 @@ const TABS = [['overview', 'Overview'], ['alerts', 'Alerts'], ['activity', 'Acti
 // The order of a sandbox's tabs, add-ons included, and the rarer ones, which wait behind "More".
 const TAB_ORDER = ['overview', 'agenttools', 'alerts', 'activity', 'terminal', 'network', 'changes', 'testlab', 'files', 'processes', 'usage', 'mcp', 'timeline', 'audit'];
 const MORE_TABS = new Set(['files', 'processes', 'usage', 'mcp', 'timeline', 'audit']);
-const FEED_CAP = 500;
+const FEED_CAP = 2000; // entries of a sandbox that "Live activity" starts with
 const LS_SEEN = 'agentwarden.alertsSeenSeq';
 
 // ---------------------------------------------------------------- state (single object)
@@ -625,12 +623,12 @@ const S = {
   maxSeq: 0,
   sse: 'connecting',
   es: null, sseBackoff: 1000,
-  feed: { sandbox: '', items: [], buffer: [], paused: false, category: '', loading: false, error: null }, // the tab "Activity" of one sandbox
+  feed: { sandbox: '', rows: [], done: true, part: false, buffer: [], paused: false, category: '', open: new Map(), loading: false, error: null, version: 0 }, // the tab "Activity" of one sandbox
   cache: {},               // sandbox id -> per-sandbox event cache
   hist: {},                // sandbox id -> [{t, mem, cpu}]
   verify: null,            // /api/audit/verify result
   checking: false,         // true while a check somebody asked for runs
-  record: { only: '', rows: [], fresh: [], open: new Set(), filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, error: null, version: 0 }, // the page "Activity", and the tab "Activity record" of the sandbox `only`
+  record: { only: '', rows: [], done: false, part: false, fresh: [], open: new Map(), filters: { q: '', category: '', severity: '', sandbox: '' }, loading: false, done: false, error: null, version: 0 }, // the page "Activity", and the tab "Activity record" of the sandbox `only`
   timeline: { sandbox: '', events: [], evidence: new Set(), alert: null, loading: false, version: 0, key: '' },
   files: {},               // sandbox id -> {path, entries, error, loading}
   analyzerCfg: null,
@@ -1396,27 +1394,21 @@ function ensureCache(id) { if (id && !S.cache[id]) loadCache(id); return id ? S.
 function feedPush(e) {
   const f = S.feed;
   if (!f.sandbox || e.sandbox_id !== f.sandbox) return;
-  if (f.paused) { f.buffer.unshift(e); if (f.buffer.length > FEED_CAP) f.buffer.length = FEED_CAP; updatePauseBtn(); return; }
-  f.items.unshift(e); if (f.items.length > FEED_CAP) f.items.length = FEED_CAP;
-  const list = mounted.tab === 'activity' && mounted.el && mounted.el.querySelector('[data-feed]');
-  if (!list) return;
-  if (!$('#feedCat')._kinds.includes(e.category)) feedKinds();
-  if (f.category && e.category !== f.category) return;
-  const empty = list.querySelector('[data-empty]'); if (empty) empty.remove();
-  list.prepend(feedRow(e));
-  while (list.children.length > FEED_CAP) list.lastElementChild.remove();
+  f.buffer.unshift(e); if (f.buffer.length > MOST.entries) f.buffer.length = MOST.entries;
+  if (!f.paused && !f.open.size) showFeed(); // while the list is held or an entry is open in it, it must not move under the reader
+  updatePauseBtn();
 }
-function feedRow(e) {
-  return h('li', {},
-    h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
-    catIcon(e.category),
-    h('span', { class: 'txt ' + toneClass(e), title: describe(e) }, describe(e)),
-    h('span', { class: 'row', style: 'gap:4px;flex-wrap:nowrap' }, e.result && e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
+/** Puts what has arrived at the top of the list. The next redraw shows it. */
+function showFeed() {
+  const f = S.feed;
+  if (f.buffer.length >= MOST.entries) Object.assign(f, { rows: [], done: false, part: true }); // held for so long that some are missing in between
+  f.rows = f.buffer.concat(f.rows); f.buffer = []; f.version++;
 }
 // "Pause" is what the control bar does to the agent: this button only keeps the list still.
 function updatePauseBtn() {
-  const b = mounted.el && mounted.el.querySelector('[data-pause]'), f = S.feed;
-  if (b) b.replaceChildren(icon(f.paused ? 'play' : 'pause'), f.paused ? (f.buffer.length ? `Show ${fmtNum(f.buffer.length)} new` : 'Go on') : 'Hold the list');
+  const b = mounted.el && mounted.el.querySelector('[data-pause]'), f = S.feed, n = f.buffer.length;
+  const text = n ? `Show ${fmtNum(n)} new` : f.paused ? 'Go on' : 'Hold the list';
+  if (b && b.textContent !== text) b.replaceChildren(icon(n || f.paused ? 'play' : 'pause'), text);
 }
 
 // timeline live append
@@ -2130,54 +2122,64 @@ VIEWS.activity = {
   mount(el, sb) {
     if (!sb) return needSandbox(el, 'activity');
     el.append(
-      tabHead('Live activity', 'What happens in this sandbox, the newest first. The last 500 entries are shown; older ones are in the activity record.',
-        h('div', { class: 'field' }, h('label', { for: 'feedCat' }, 'Kind'), h('select', { class: 'input', id: 'feedCat', onchange: ev => { S.feed.category = ev.target.value; renderFeedList(); } })),
+      tabHead('Live activity', 'What happens in this sandbox, the newest first. Older entries are in the activity record.',
+        h('div', { class: 'field' }, h('label', { for: 'feedCat' }, 'Kind'), h('select', { class: 'input', id: 'feedCat', onchange: ev => { S.feed.category = ev.target.value; feedChanged(); } })),
         h('button', { type: 'button', class: 'btn', 'data-pause': '', onclick: togglePause })),
-      h('ul', { class: 'feed', 'data-feed': '', 'aria-label': 'Live activity' }));
+      slotDiv('feed'));
+    S.feed.open.clear();
+    if (!S.feed.paused) showFeed();
     loadFeed(sb.id);
-    updatePauseBtn(); renderFeedList();
+    updatePauseBtn();
+  },
+  update(el) {
+    const f = S.feed, box = el.querySelector('[data-slot="feed"]');
+    if (!box || box._ver === f.version) return; // built again only when something changed
+    box._ver = f.version;
+    feedKinds();
+    const rows = liveRows(f, { shown: e => !f.category || e.category === f.category });
+    slot(el, 'feed', rows.length ? entryList('Live activity', rows, { open: f.open, changed: feedChanged }) : h('p', { class: 'muted' },
+      f.loading ? 'Loading…' : f.error ? `The activity could not be read: ${f.error}` : f.category ? 'No entry of this kind is shown here. Older ones are in the activity record.' : 'Nothing happened yet. What the agent does appears here at once.'));
   }
 };
+function feedChanged() {
+  const f = S.feed;
+  if (f.buffer.length && !f.paused && !f.open.size) showFeed(); // the last open entry was closed
+  f.version++; updatePauseBtn(); updateMounted();
+}
 /** Loads the newest entries of a sandbox once; after that feedPush keeps them current. */
 async function loadFeed(id) {
   const f = S.feed;
   if (f.sandbox === id) return;
-  Object.assign(f, { sandbox: id, items: [], buffer: [], paused: false, category: '', loading: true, error: null });
+  Object.assign(f, { sandbox: id, rows: [], done: true, part: false, buffer: [], paused: false, category: '', loading: true, error: null, version: f.version + 1 });
+  f.open.clear();
   let got = [];
   try { got = await api('GET', '/api/events?' + qs({ sandbox: id, limit: FEED_CAP, all: 'true' })); } catch (err) { if (f.sandbox === id) f.error = err.message; }
   if (f.sandbox !== id) return;
   got = (Array.isArray(got) ? got : []).sort((a, b) => b.seq - a.seq);
   // What arrived while the answer was on its way is newer than it.
   const top = got.length ? got[0].seq : 0;
-  f.items = f.items.filter(e => e.seq > top).concat(got).slice(0, FEED_CAP);
+  f.rows = f.rows.filter(e => e.seq > top).concat(got);
+  if (got.length >= FEED_CAP) { f.done = false; endWhole(f); }
   f.loading = false;
   if (f.error) f.sandbox = ''; // asked again when the tab is opened again
-  renderFeedList();
+  feedChanged();
 }
 /** The kinds to choose from: only those that are in the list. */
 function feedKinds() {
   const sel = mounted.el && mounted.el.querySelector('#feedCat'); if (!sel) return;
   const f = S.feed, name = k => KIND_NAME[k] || capital(k);
-  const kinds = [...new Set(f.items.map(e => e.category))].sort((a, b) => name(a).localeCompare(name(b)));
+  const kinds = [...new Set(f.rows.map(e => e.category))].sort((a, b) => name(a).localeCompare(name(b)));
   if (f.category && !kinds.includes(f.category)) kinds.push(f.category);
   if (String(sel._kinds) === String(kinds)) return;
   sel._kinds = kinds;
   sel.replaceChildren(h('option', { value: '' }, 'Everything'), ...kinds.map(k => h('option', { value: k }, name(k))));
   sel.value = f.category;
 }
-function renderFeedList() {
-  const list = mounted.el && mounted.el.querySelector('[data-feed]'), f = S.feed; if (!list) return;
-  feedKinds();
-  const rows = f.items.filter(e => !f.category || e.category === f.category).map(feedRow);
-  list.replaceChildren(...rows);
-  if (!rows.length) list.append(h('li', { 'data-empty': '', style: 'display:block' }, h('span', { class: 'muted' },
-    f.loading ? 'Loading…' : f.error ? `The activity could not be read: ${f.error}` : f.category ? 'None of the last 500 entries is of this kind.' : 'Nothing happened yet. What the agent does appears here at once.')));
-}
 function togglePause() {
   const f = S.feed;
-  f.paused = !f.paused;
-  if (!f.paused) { f.items = f.buffer.concat(f.items).slice(0, FEED_CAP); f.buffer = []; renderFeedList(); }
-  updatePauseBtn();
+  f.paused = !f.paused && !f.buffer.length; // with something new waiting, the button shows it
+  if (!f.paused) showFeed();
+  feedChanged();
 }
 
 // ---- Processes
@@ -2759,7 +2761,7 @@ function showEvidence(a) {
 }
 
 // ---- Timeline
-const newTimeline = (sandbox, more) => Object.assign({ sandbox, events: [], evidence: new Set(), alert: null, loading: true, error: null, older: false, version: 0, key: '' }, more);
+const newTimeline = (sandbox, more) => Object.assign({ sandbox, events: [], evidence: new Set(), alert: null, open: new Map(), loading: true, error: null, older: false, version: 0, key: '' }, more);
 VIEWS.timeline = {
   mount(el, sb) {
     if (S.timeline.alert && S.timeline.pending) S.timeline.pending = false;
@@ -2787,21 +2789,21 @@ VIEWS.timeline = {
       if (!cur || cur.key !== key) { cur = { key, items: [] }; groups.push(cur); }
       cur.items.push(e);
     }
-    const alertSeq = t.alert ? t.alert.seq : null;
+    // The oldest minute may have begun before the oldest entry that is loaded. It is left out, so that every number is right.
+    const left = t.older && groups.length > 1 ? groups.shift().items.length : 0;
+    const self = e => !!t.alert && e.seq === t.alert.seq, marked = e => self(e) || t.evidence.has(e.seq);
     let firstHl = null;
+    const on = { open: t.open, changed: () => { t.version++; updateMounted(); }, under: e => (marked(e) ? `Entry #${e.seq}, ${self(e) ? 'the alert itself' : 'led to the alert'}` : '') };
+    // For an alert only what lies around its evidence is loaded: nothing can be counted there, so every entry has its row.
     const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}`)),
-      h('ol', { class: 'tl-list' }, g.items.map(e => {
-        const hl = t.evidence.has(e.seq), self = e.seq === alertSeq;
-        const li = h('li', { class: `tl-item sev-dot-${pick(e.severity, SEVS, 'info')}${hl ? ' hl' : ''}${self ? ' alertself' : ''}`, tabindex: hl || self ? '-1' : null },
-          h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
-          catIcon(e.category),
-          h('div', { class: 'txt ' + toneClass(e), title: `Entry #${e.seq}, ${e.action}` }, describe(e), hl || self ? h('div', { class: 'meta' }, `Entry #${e.seq}, `, self ? 'the alert itself' : 'led to the alert') : null),
-          h('span', { class: 'row', style: 'gap:4px' }, e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null));
-        if ((hl || self) && !firstHl) firstHl = li;
+      h('ol', { class: 'tl-list' }, joinRepeats(g.items, { joins: e => !t.alert && ordinary(e), cut: t.older && !left && g.items[0] }).map(r => {
+        const e = r[0], hl = marked(e), li = entryRow(r, on);
+        li.className = `tl-item sev-dot-${pick(e.severity, SEVS, 'info')}${self(e) ? ' alertself' : hl ? ' hl' : ''}`;
+        if (hl) { li.tabIndex = -1; firstHl = firstHl || li; }
         return li;
       }))));
     const atBottom = (() => { const sc = $('#scroll'); return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60; })();
-    slot(el, 'tl', t.older ? h('p', { class: 'muted' }, `Only the last ${fmtNum(t.events.length)} entries are shown. The activity record has the older ones.`) : null, nodes);
+    slot(el, 'tl', t.older ? h('p', { class: 'muted' }, `Only the last ${fmtNum(t.events.length - left)} entries are shown. The activity record has the older ones.`) : null, nodes);
     if (firstHl) firstHl = box.querySelector('.tl-item.hl, .tl-item.alertself'); // the live node (slot patches in place)
     if (t.alert && firstHl && !box._scrolled) { box._scrolled = true; firstHl.scrollIntoView({ block: 'center' }); firstHl.focus({ preventScroll: true }); }
     else if (!t.alert && atBottom && t.key && box._initial) { $('#scroll').scrollTop = $('#scroll').scrollHeight; }
@@ -2850,6 +2852,119 @@ async function loadTimeline() {
   t.loading = false; t.version++; updateMounted();
 }
 
+// ---- Entries that repeat
+// An agent that writes one file every second fills a list with one sentence. Such entries share a row: it says how
+// often and from when to when, and opens to show each. Named here is what an agent or an AI tool does again and again;
+// a kind that is added later keeps a row for every entry until somebody decides about it.
+const REPEATS = new Set(['file.create', 'file.modify', 'file.delete', 'file.rename', 'file.access', 'process.start', 'process.exit', 'terminal.output',
+  'network.connect', 'network.http', 'network.close', 'dns.resolve', 'api.request', 'api.response', 'mcp.call', 'tool.request', 'tool.result', 'guard.check', 'guard.backup']);
+/** May it share a row? Never when it was refused, failed, waits or was asked about, when anything stood out about it, or when a person did it. */
+function ordinary(e) {
+  const d = details(e);
+  return REPEATS.has(e.action) && (e.result || 'ok') === 'ok' && !(SEV_RANK[e.severity] > 0) && ['ok', 'info'].includes(e.tone || 'ok')
+    && e.source !== 'user' && !['you', 'user'].includes(d.decided_by || d.by) && !(d.findings || []).length && !d.exit_code;
+}
+// Kinds whose sentences have numbers of their own: the row says what they come to.
+const sum = (r, of) => r.reduce((n, e) => n + (Number(of(e)) || 0), 0);
+const IN_ALL = {
+  'network.close': r => `The agent finished talking to ${(r[0].network || {}).host || r[0].resource}. In all it sent ${fmtBytes(sum(r, e => e.network && e.network.bytes_out))} and received ${fmtBytes(sum(r, e => e.network && e.network.bytes_in))}.`,
+  'api.response': r => `The AI model (${details(r[0]).model}) replied. In all it read ${fmtNum(sum(r, e => details(e).input_tokens))} tokens and wrote ${fmtNum(sum(r, e => details(e).output_tokens))}; this cost about ${fmtCost(sum(r, e => details(e).cost_usd))}.`,
+};
+const TOGETHER = 5 * 60000, FEW = 4;
+const IDS = new Set(['id', 'ts', 'hash', 'prev_hash', 'call_id', 'tool_use_id', 'ip', 'ips', 'stop_reason']);
+/** Which five minutes of the clock an entry lies in, and what it is about in them: everything it says but numbers, times
+ *  and ids. Worked out once, because a list is drawn again with every new entry. */
+const about = new WeakMap();
+function aboutOf(e) {
+  if (!about.has(e)) {
+    const slot = Math.floor(new Date(e.ts) / TOGETHER);
+    about.set(e, { slot, act: slot + JSON.stringify(e, (k, v) => (typeof v === 'number' || IDS.has(k) || (k === 'summary' && IN_ALL[e.action]) ? undefined : v)) });
+  }
+  return about.get(e);
+}
+/** The rows of a list of entries: each an array, nearly always of one. The same act again within the same five minutes
+ *  shares the row of the first of them. Fewer than four keep their own rows: their order says more than their number.
+ *  cut: the entry at which the list was cut off. A row of its five minutes is `atLeast`, because the rest may be missing. */
+function joinRepeats(list, { joins = ordinary, cut = null } = {}) {
+  const same = new Map();
+  for (const e of list) if (joins(e)) { const { act } = aboutOf(e); if (same.has(act)) same.get(act).push(e); else same.set(act, [e]); }
+  return list.flatMap(e => {
+    const r = joins(e) && same.get(aboutOf(e).act);
+    if (!r || r.length < FEW) return [[e]];
+    r.atLeast = !!cut && aboutOf(cut).slot === aboutOf(e).slot;
+    return r[0] === e ? [r] : [];
+  });
+}
+const MOST = { rows: 500, entries: 5000 };
+/** The rows of L = { rows: entries, the newest first; done: there are no older ones; part: see endWhole }. New entries come
+ *  into it for as long as the page is open, so at some length its end gives way. */
+function liveRows(L, { shown = () => true, most = MOST } = {}) {
+  const rows = () => joinRepeats(L.rows.filter(shown), { cut: L.part && L.rows[L.rows.length - 1] });
+  const r = rows(), keep = Math.min(most.entries, r.length > most.rows ? L.rows.indexOf(r[most.rows][0]) : Infinity);
+  if (L.rows.length <= keep) return r;
+  L.rows.length = keep; L.done = false; endWhole(L);
+  return rows();
+}
+/** The record has older entries than L. So L ends where five minutes begin: then every number in it is right. If that would
+ *  leave no more than `had` entries, it stays as it is, and L.part says that its last five minutes are not complete. */
+function endWhole(L, had = 0) {
+  const { slot } = aboutOf(L.rows[L.rows.length - 1]), n = L.rows.findIndex(e => aboutOf(e).slot === slot);
+  L.part = n <= had;
+  if (!L.part) L.rows.length = n;
+}
+const EACH = 50; // how many entries of a shared row are shown when it is opened
+/** How many are shown now, 0 while the row is closed. An entry that was open before others joined it stays open. */
+const shownOf = (r, open) => (open.size ? r.reduce((n, e, i) => Math.max(n, open.get('all-' + e.seq) || 0, open.has(e.seq) ? Math.max(EACH, i + 1) : 0), 0) : 0);
+/** ["164 times", "1:20 PM to 1:26 PM"] for a row that stands for several; the second is empty when all were in one minute. */
+function howOften(r) {
+  const [from, to] = [r[0].ts, r[r.length - 1].ts].sort().map(fmtTime);
+  return [`${r.atLeast ? 'at least ' : ''}${fmtNum(r.length)} times`, from === to ? '' : `${from} to ${to}`];
+}
+/** One row of a list of entries. on: { open: what is open in this list, changed: draws the list again, under: (entry) => a second line }. */
+function entryRow(r, on) {
+  const { open, changed } = on, a = r[0], z = r[r.length - 1], many = r.length > 1, first = a.seq < z.seq ? a : z, [times, span] = many ? howOften(r) : [];
+  const shown = many ? shownOf(r, open) : Number(open.has(a.seq));
+  // The oldest entry names the row: new ones join at the other end of it.
+  const id = 'rec-' + first.seq, all = 'all-' + first.seq;
+  const toggle = () => {
+    if (!shown) open.set(many ? all : a.seq, EACH);
+    else for (const e of r) { open.delete(e.seq); open.delete('all-' + e.seq); }
+    changed();
+  };
+  const one = e => { open.set(all, shown); if (open.has(e.seq)) open.delete(e.seq); else open.set(e.seq, 1); changed(); };
+  const more = () => { open.set(all, shown + 100); changed(); const next = $(`[data-fkey="one-${r[shown].seq}"]`); if (next) next.focus({ preventScroll: true }); };
+  const under = [span, on.under && on.under(a)].filter(Boolean).join(', ');
+  return h('li', { key: id },
+    h('button', { type: 'button', class: 'rec-row', 'data-fkey': id, 'aria-expanded': String(!!shown), onclick: toggle },
+      h('span', { class: 't', title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
+      catIcon(a.category),
+      h('span', { class: 'said' }, h('span', { class: toneClass(a) }, many && IN_ALL[a.action] ? IN_ALL[a.action](r) : describe(a)), under ? h('span', { class: 'in' }, under) : null),
+      h('span', { class: 'marks' }, many ? h('span', { class: 'badge' }, times) : null,
+        a.result && a.result !== 'ok' ? resBadge(a.result) : null, SEV_RANK[a.severity] > 0 ? sevBadge(a.severity) : null),
+      icon('chevron')),
+    !shown ? null : !many ? entryMore(a) : h('div', { class: 'rec-each' },
+      h('ul', { class: 'ones' }, r.slice(0, shown).map(e => h('li', { key: 'one-' + e.seq },
+        h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'one-' + e.seq, 'aria-expanded': String(open.has(e.seq)), onclick: () => one(e) },
+          h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+          h('span', { class: 'said' }, IN_ALL[e.action] ? describe(e) : 'Entry #' + e.seq),
+          icon('chevron')),
+        open.has(e.seq) ? entryMore(e) : null))),
+      r.length > shown ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': id + '-more', onclick: more }, `Show ${fmtNum(Math.min(100, r.length - shown))} more`) : null));
+}
+/** The entry as it was recorded. */
+const entryMore = e => h('div', { class: 'rec-more' },
+  h('p', { class: 'muted' }, `Entry #${e.seq}, ${fmtDateTime(e.ts)}. Kind: ${KIND_NAME[e.category] || e.category || 'other'}.`),
+  h('pre', { class: 'json', tabindex: '0' }, JSON.stringify(e, null, 2)));
+/** A list of entries, with a heading for each day. */
+function entryList(label, rows, on) {
+  let day = '';
+  return h('ul', { class: 'rec-list', 'aria-label': label }, rows.map(r => {
+    const d = fmtDay(r[0].ts), head = d === day ? null : h('li', { key: 'day-' + d, class: 'day' }, d);
+    day = d;
+    return [head, entryRow(r, on)];
+  }));
+}
+
 // ---- Activity: everything AgentWarden recorded, about every AI tool and every sandbox (a page of its own)
 // What each kind of entry is about, in the words of the other pages.
 const KIND_GROUPS = [
@@ -2891,7 +3006,7 @@ const recordView = tab => ({
   update(el) {
     const R = S.record, f = R.filters;
     slot(el, 'check', recordCheck());
-    slot(el, 'fresh', R.fresh.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-fresh', onclick: showFresh }, icon('refresh'), `Show ${fmtNum(R.fresh.length)} new ${R.fresh.length === 1 ? 'entry' : 'entries'}`) : null);
+    slot(el, 'fresh', R.fresh.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-fresh', onclick: () => { takeFresh(); updateMounted(); } }, icon('refresh'), `Show ${fmtNum(R.fresh.length)} new ${R.fresh.length === 1 ? 'entry' : 'entries'}`) : null);
     const box = el.querySelector('[data-slot="rows"]');
     if (!box || box._ver === R.version) return; // built again only when something changed
     box._ver = R.version;
@@ -2902,13 +3017,8 @@ const recordView = tab => ({
       slot(el, 'more');
       return;
     }
-    let day = '';
-    slot(el, 'rows', h('ul', { class: 'rec-list', 'aria-label': 'Recorded activity' }, R.rows.map(e => {
-      const d = fmtDay(e.ts), head = d === day ? null : h('li', { key: 'day-' + d, class: 'day' }, d);
-      day = d;
-      return [head, recordRow(e)];
-    })));
-    slot(el, 'more', h('div', { class: 'row' }, R.done
+    slot(el, 'rows', entryList('Recorded activity', liveRows(R, { most: R.most }), { open: R.open, changed: () => { R.version++; updateMounted(); }, under: e => { const place = R.only ? '' : recordPlace(e); return place && 'in ' + place; } }));
+    slot(el, 'more', R.error ? h('div', { class: 'callout bad', style: 'margin-bottom:8px' }, `The older entries could not be read: ${R.error}`) : null, h('div', { class: 'row' }, R.done
       ? h('p', { class: 'muted' }, 'No older entries.')
       : h('button', { type: 'button', class: 'btn', 'data-fkey': 'rec-more', disabled: R.loading, onclick: () => loadRecord(false) }, R.loading ? 'Loading…' : 'Load older entries')));
   }
@@ -2945,34 +3055,31 @@ function recordPlace(e) {
   const sb = sbById(id) || ((S.status || {}).damaged_sandboxes || []).find(d => d.id === id);
   return sb ? sb.name || 'a sandbox without a name' : S.sbLoaded ? 'a deleted sandbox' : '';
 }
-function recordRow(e) {
-  const open = S.record.open.has(e.seq), where = S.record.only ? '' : recordPlace(e);
-  return h('li', { key: 'rec-' + e.seq },
-    h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'rec-' + e.seq, 'aria-expanded': String(open), onclick: () => { if (open) S.record.open.delete(e.seq); else S.record.open.add(e.seq); S.record.version++; updateMounted(); } },
-      h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
-      catIcon(e.category),
-      h('span', { class: 'said' }, h('span', { class: toneClass(e) }, describe(e)), where ? h('span', { class: 'in' }, 'in ' + where) : null),
-      h('span', { class: 'marks' }, e.result && e.result !== 'ok' ? resBadge(e.result) : null, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null),
-      icon('chevron')),
-    open ? h('div', { class: 'rec-more' },
-      h('p', { class: 'muted' }, `Entry #${e.seq}, ${fmtDateTime(e.ts)}. Kind: ${KIND_NAME[e.category] || e.category || 'other'}.`),
-      h('pre', { class: 'json', tabindex: '0' }, JSON.stringify(e, null, 2))) : null);
-}
 let recordReq = 0;
 async function loadRecord(reset) {
   const R = S.record, f = R.filters, my = ++recordReq;
-  if (reset) { R.rows = []; R.fresh = []; R.done = false; }
+  if (reset) { R.rows = []; R.fresh = []; R.done = R.part = false; R.most = MOST; }
   R.loading = true; R.error = null; R.version++; updateMounted();
-  const before = !reset && R.rows.length ? R.rows[R.rows.length - 1].seq : '';
+  const had = R.rows.length, enough = joinRepeats(R.rows).length + 50;
   try {
-    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: R.only || f.sandbox, min_severity: f.severity, before_seq: before, limit: 100, all: 'true' })); // all: the whole record, however old
-    if (my !== recordReq) return;
-    const got = Array.isArray(list) ? list : [];
-    R.rows = R.rows.concat(got); R.done = got.length < 100;
-    // What arrived while the answer was on its way is newer than it.
-    const top = R.rows.length ? R.rows[0].seq : 0;
-    R.fresh = R.fresh.filter(e => e.seq > top);
-    if (reset) { R.rows = R.fresh.concat(R.rows); R.fresh = []; }
+    // A hundred entries can be a single row. So this goes on until there is something to read, but not without an end: an
+    // agent can repeat itself for days.
+    for (let page = 1; ; page++) {
+      const limit = page > 1 ? 500 : 100, before = R.rows.length ? R.rows[R.rows.length - 1].seq : '';
+      const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: R.only || f.sandbox, min_severity: f.severity, before_seq: before, limit, all: 'true' })); // all: the whole record, however old
+      if (my !== recordReq) return;
+      const got = Array.isArray(list) ? list : [];
+      R.rows = R.rows.concat(got); R.done = got.length < limit; R.part = !R.done;
+      // What arrived while the answer was on its way is newer than it.
+      const top = R.rows.length ? R.rows[0].seq : 0;
+      R.fresh = R.fresh.filter(e => e.seq > top);
+      if (reset) { R.rows = R.fresh.concat(R.rows); R.fresh = []; }
+      if (R.done) break;
+      const whole = { rows: R.rows.slice() };
+      endWhole(whole, had);
+      if (page === 8 || (!whole.part && joinRepeats(whole.rows).length >= enough)) { Object.assign(R, whole); break; }
+    }
+    R.most = { rows: joinRepeats(R.rows).length + MOST.rows, entries: R.rows.length + MOST.entries }; // what a person asked for does not give way at once
   } catch (err) {
     if (my !== recordReq) return;
     R.error = err.message;
@@ -2987,14 +3094,13 @@ function recordPush(e) {
   if (R.only && e.sandbox_id !== R.only) return;
   if ((f.category && e.category !== f.category) || (f.sandbox && e.sandbox_id !== f.sandbox) || (f.severity && !(SEV_RANK[e.severity] >= SEV_RANK[f.severity]))) return;
   if (f.q.trim() && !JSON.stringify(e).toLowerCase().includes(f.q.trim().toLowerCase())) return;
-  R.fresh.unshift(e);
-  if (!R.loading && !R.open.size && Math.max($('#scroll').scrollTop, window.scrollY) < 120) showFresh();
+  R.fresh.unshift(e); if (R.fresh.length > MOST.entries) R.fresh.length = MOST.entries;
+  if (!R.loading && !R.open.size && Math.max($('#scroll').scrollTop, window.scrollY) < 120) takeFresh(); // drawn with everything else that is new
 }
-function showFresh() {
+function takeFresh() {
   const R = S.record;
-  R.rows = R.fresh.concat(R.rows); R.fresh = [];
-  if (R.rows.length > 500) { R.rows.length = 500; R.done = false; }
-  R.version++; updateMounted();
+  if (R.fresh.length >= MOST.entries) Object.assign(R, { rows: [], done: false, part: true }); // so many that some are missing in between
+  R.rows = R.fresh.concat(R.rows); R.fresh = []; R.version++;
 }
 
 // ---- System: settings
@@ -3339,7 +3445,8 @@ const AW = window.AW = {
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, copyPath,
-  tabHead, factRow, unfinished,
+  // joinRepeats: the rows of a list in which entries that repeat share one, howOften: what such a row says.
+  tabHead, factRow, unfinished, joinRepeats, howOften,
   cannotRun,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab

@@ -165,7 +165,7 @@ const until = async (expr, what, ms = 8000) => { for (let t = 0; t < ms; t += 15
 const text = () => js('document.querySelector("#content").innerText');
 const key = async (k, mods = 0) => {
   const code = { Tab: 9, Enter: 13, Escape: 27 }[k];
-  for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers: mods });
+  for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers: mods, text: type === 'keyDown' && k === 'Enter' ? '\r' : undefined }); // a button only takes Enter as a character
   await sleep(40);
 };
 await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
@@ -1220,8 +1220,108 @@ try {
       check(!/\[object |undefined/.test(c.text) && c.buttons.slice(0, 2).join() === 'Allow once,Block', `question: "${title}": no raw data, "Allow once" and "Block" first (${c.buttons})`);
     }
 
+    // Entries that repeat share a row. Nothing gets lost in it: every entry is in exactly one row, the number of a row
+    // is the number of its entries in the record, and what a person has to see keeps a row of its own.
+    console.log('\n== 3f. entries that repeat ==');
+    await reload();
+    errors.length = 0;
+    const joined = await js(`(${() => {
+      const at = (h, m, s = 0) => new Date(new Date().setHours(h, m, s, 0)).toISOString();
+      let seq = 1000;
+      const entry = (ts, more) => ({ seq: ++seq, id: 'e' + seq, ts, hash: 'h' + seq, prev_hash: 'h' + (seq - 1), sandbox_id: 's1', category: 'filesystem', action: 'file.modify', resource: 'C:\\w\\a.txt', process: null, network: null, result: 'ok', severity: 'info', source: 'fs-monitor', details: { scope: 'workspace', size: seq }, summary: 'The agent changed a.txt.', tone: 'ok', ...more });
+      const some = (n, more, h = 9, m = 1) => Array.from({ length: n }, (_, i) => entry(at(h, m, i), typeof more === 'function' ? more(i) : more));
+      // The rows of a list, newest entry first: how many entries each has, negative for "at least".
+      const rows = (list, cut) => AW.joinRepeats(list.slice().reverse(), { cut: cut && list[0] }).map(r => (r.atLeast ? -r.length : r.length)).join();
+      const blocked = { result: 'blocked', tone: 'blocked', severity: 'low' };
+      return {
+        'six times the same': [rows(some(6)), '6'],
+        'three times the same': [rows(some(3)), '1,1,1'],
+        ...Object.fromEntries([['blocked', blocked], ['refused', { result: 'denied' }], ['failed', { result: 'error' }], ['waiting', { result: 'pending' }], ['of some importance', { severity: 'low' }],
+          ['a warning', { tone: 'warning' }], ['a person did it', { source: 'user' }], ['a person said yes', { action: 'guard.check', details: { decided_by: 'you' } }], ['a person allowed the tool', { action: 'mcp.call', details: { by: 'user' } }],
+          ['with something found', { action: 'guard.check', details: { findings: [{ what: 'read keys' }] } }], ['a program that failed', { action: 'process.exit', details: { exit_code: 5 } }], ['a kind nobody decided about', { action: 'file.encrypt' }],
+          ['an answer', { action: 'approval.decided' }], ['an alert', { action: 'alert' }]].map(([what, more]) => [what, [rows(some(6, more)), '1,1,1,1,1,1']])),
+        'a different file each time': [rows(some(6, i => ({ resource: 'C:\\w\\' + i, summary: 'Changed ' + i }))), '1,1,1,1,1,1'],
+        'a different command each time': [rows(some(6, i => ({ action: 'process.start', process: { pid: 5, image: 'node.exe', cmdline: 'node ' + i } }))), '1,1,1,1,1,1'],
+        'two sandboxes in turn': [rows(some(12, i => ({ sandbox_id: 's' + i % 2 }))), '6,6'],
+        'with blocked ones in between': [rows(some(8, i => (i % 2 ? {} : blocked))), '4,1,1,1,1'],
+        'half an hour later, something else in between': [rows([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)]), '4,1,4'],
+        'half an hour later': [rows([...some(4), ...some(4, {}, 9, 31)]), '4,4'],
+        'the next day': [rows([...some(4, {}, 23, 59), ...some(4, {}, 23, 59).map(e => ({ ...e, ts: new Date(Date.parse(e.ts) + 60000).toISOString() }))]), '4,4'],
+        'older ones are not loaded': [rows([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)], true), '4,1,-4'],
+        'the oldest first': [AW.joinRepeats([...some(4), ...some(1, blocked, 9, 2), ...some(4, {}, 9, 31)]).map(r => r.length).join(), '4,1,4'],
+      };
+    }})()`) || {};
+    const oddOnes = Object.entries(joined).filter(([, [got, want]]) => got !== want).map(([what, [got, want]]) => `${what}: ${got} instead of ${want}`);
+    check(Object.keys(joined).length > 20 && !oddOnes.length, `which entries share a row: ${Object.keys(joined).length} cases ${oddOnes.join(' | ')}`);
+
+    const ROWS = `[...document.querySelectorAll('.rec-list > li > .rec-row, .tl-item > .rec-row')].map(b => { const marks = b.querySelector('.marks').textContent, m = /^(at least )?([0-9,]+) times/.exec(marks);
+      return { key: b.dataset.fkey, n: m ? Number(m[2].replace(/,/g, '')) : 1, atLeast: !!(m && m[1]), said: b.querySelector('.said').textContent, blocked: marks.includes('Blocked') }; })`;
+    const total = rows => rows.reduce((n, r) => n + r.n, 0);
+    const biggest = `(r => document.querySelector('[data-fkey="' + (r || {}).key + '"]'))(${ROWS}.filter(r => r.n > 3 && r.said.includes('beat.txt')).sort((a, b) => b.n - a.n)[0])`;
+    // An open row holds the list still, so that it can be compared with the record.
+    const openBiggest = async what => {
+      await until(`!AW.S.record.loading && !!${biggest}`, `${what}: a row for the file that the agent writes again and again`, 20000);
+      await js(`${biggest}.focus()`); await key('Enter');
+      await sleep(700);
+    };
+    const compare = async (what, q) => {
+      const p = await js(`({ rows: ${ROWS}, seqs: AW.S.record.rows.map(e => e.seq), blocked: AW.S.record.rows.filter(e => ['blocked', 'denied'].includes(e.result)).length, open: (document.querySelector('.rec-row[aria-expanded=true]') || { dataset: {} }).dataset.fkey, at: document.activeElement.dataset.fkey })`);
+      const all = (await api('GET', `/api/events?limit=5000&all=true&q=${q}&since_seq=${p.seqs.at(-1) - 1}&before_seq=${p.seqs[0] + 1}`)).json || [];
+      check(p.open && p.open === p.at, `${what}: the row opens with Enter and keeps the focus (${p.open}, ${p.at})`);
+      check(all.length === p.seqs.length && total(p.rows) === all.length && !p.rows.some(r => r.atLeast), `${what}: ${all.length} entries in ${p.rows.length} rows, every one in exactly one (${p.seqs.length}, ${total(p.rows)})`);
+      const writes = all.filter(e => e.action === 'file.modify' && /beat\.txt$/.test(e.resource)).length, said = p.rows.filter(r => /changed the file beat\.txt/.test(r.said));
+      check(writes > 20 && total(said) === writes && said.length < writes / 5, `${what}: the file was written ${writes} times, and the ${said.length} rows about it say so (${total(said)})`);
+      check(p.rows.filter(r => r.blocked).length === p.blocked && p.rows.every(r => !r.blocked || r.n === 1), `${what}: everything that was blocked has a row of its own (${p.blocked})`);
+      return p;
+    };
+    await view(1280, false);
+    await goTo('record');
+    await openBiggest('Activity');
+    const open1 = await compare('Activity', '');
+    const ones = () => js(`[...document.querySelectorAll('.ones .rec-row')].map(b => b.dataset.fkey)`);
+    const many = open1.rows.find(r => r.key === open1.open);
+    check((await ones()).length === Math.min(50, many.n), `Activity: the open row shows its entries (${(await ones()).length} of ${many.n})`);
+    await js(`document.querySelectorAll('.ones .rec-row')[1].focus()`); await key('Enter'); await sleep(200);
+    check(await js(`(b => b.getAttribute('aria-expanded') === 'true' && JSON.parse(b.closest('li').querySelector('pre').textContent).seq === Number(b.dataset.fkey.slice(4)))(document.activeElement)`), 'Activity: one of them opens too, and shows the entry as it was recorded');
+    if (check(many.n > 50, `Activity: a row with more entries than are shown at once (${many.n})`)) {
+      await js(`document.querySelector('[data-fkey="${many.key}-more"]').focus()`); await key('Enter'); await sleep(200);
+      check((await ones()).length === Math.min(150, many.n) && await js('document.activeElement.dataset.fkey') === (await ones())[50], `Activity: "Show more" shows more and goes on there (${(await ones()).length})`);
+    }
+    for (const w of [1280, 390]) { await view(w, false); await sleep(250); const o = await js(OVERFLOW(w)); check(!o, `Activity ${w}: an open row is not too wide ${o}`); await shot(`record-joined-${w}`); }
+    await view(1280, false);
+    if (await js(`!!document.querySelector('[data-fkey="rec-more"]')`)) {
+      await js(`document.querySelector('[data-fkey="${many.key}"]').focus(), document.querySelector('[data-fkey="rec-more"]').click()`);
+      await until(`!AW.S.record.loading && AW.S.record.rows.length > ${open1.seqs.length}`, 'older entries', 15000); await sleep(300);
+      await compare('Activity with older entries', '');
+    }
+    // Closed again, the list goes on: new entries join the row, which stays the same element.
+    await js(`(() => { const b = document.querySelector('[data-fkey="${many.key}"]'); b.focus(); b.closest('li').sameRow = true; document.querySelector('#scroll').scrollTop = 0; window.scrollTo(0, 0); })()`); await key('Enter');
+    await until(`(() => { const rows = ${ROWS}.filter(r => /changed the file beat/.test(r.said)); return rows.reduce((n, r) => n + r.n, 0) > ${total(open1.rows.filter(r => /changed the file beat/.test(r.said))) + 3}; })()`, 'new entries to join their row', 15000);
+    check(await js(`!document.querySelector('.ones') && !AW.S.record.open.size && document.activeElement.dataset.fkey === '${many.key}' && document.activeElement.closest('li').sameRow === true`), 'Activity: new entries join their row, which keeps its place and the focus');
+    await js(`(() => { const i = document.querySelector('#recQ'); i.value = 'beat.txt'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(`!AW.S.record.loading && AW.S.record.rows.length > 0 && AW.S.record.rows.every(e => JSON.stringify(e).includes('beat.txt'))`, 'the search for beat.txt', 15000);
+    await openBiggest('a search');
+    await compare('a search', 'beat.txt');
+    // Sentences with numbers of their own: the row says what they come to, and each entry keeps its own.
+    const sums = await js(`(${() => {
+      const R = AW.S.record, e = (i, more) => ({ seq: 9e6 + i, id: 'x' + i, ts: new Date(new Date().setHours(9, 1, i, 0)).toISOString(), sandbox_id: '', result: 'ok', severity: 'info', source: 'proxy', tone: 'ok', ...more });
+      R.open.set('all-' + 9e6, 50);
+      R.rows = [0, 1, 2, 3].map(i => e(i, { category: 'network', action: 'network.close', resource: 'example.com', network: { host: 'example.com', port: 5000 + i, bytes_out: 1024, bytes_in: 2048 * i }, summary: 'It sent 1.0 KB and received ' + i + '.' })).reverse()
+        .concat([0, 1, 2, 3].map(i => e(100 + i, { category: 'api', action: 'api.response', resource: 'api', details: { model: 'm1', input_tokens: 1000, output_tokens: 10 + i, cost_usd: 0.25 }, summary: 'It wrote ' + i + '.' })).reverse());
+      R.version++; AW.updateMounted();
+      return document.querySelector('.rec-list').innerText.replace(/\s+/g, ' ');
+    }})()`) || '';
+    check(/talking to example\.com\. In all it sent 4(\.0+)? KB and received 12(\.0+)? KB\./.test(sums) && /\(m1\) replied\. In all it read 4,000 tokens and wrote 46; this cost about \$1\.00\./.test(sums) && /It sent 1\.0 KB and received 3\./.test(sums), `a row about numbers says what they come to (${sums.slice(0, 400)})`);
+    // The pages of one sandbox use the same list.
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)})`);
+    for (const [t, all] of [['activity', 'AW.S.feed.rows.length'], ['audit', 'AW.S.record.rows.length'], ['timeline', `[...document.querySelectorAll('.tl-min h4 .faint')].reduce((n, x) => n + Number(/[0-9,]+/.exec(x.textContent)[0].replace(/,/g, '')), 0)`]]) {
+      await js(`AW.goTab('${t}')`);
+      await until(`!/Loading…/.test(document.querySelector('#content').innerText) && (rows => rows.some(r => r.n > 3) && rows.reduce((n, r) => n + r.n, 0) === ${all})(${ROWS})`, `${t}: rows that together have every entry`, 15000);
+    }
+    check(!errors.length, `entries that repeat: no script errors ${errors.join(' | ')}`);
+
     // A form that was closed is quick to close and is offered the next time; what was typed but not added is taken along.
-    console.log('\n== 3f. a form that was closed too early ==');
+    console.log('\n== 3g. a form that was closed too early ==');
     await reload();
     await view(1280, false);
     errors.length = 0;
