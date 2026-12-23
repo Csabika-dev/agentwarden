@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod in_variables;
+
 const HOME: &str = r"C:\Users\me";
 const PROJECT: &str = r"C:\Users\me\code\shop";
 const DATA: &str = r"C:\Users\me\AppData\Local\AgentWarden";
@@ -17,6 +19,7 @@ fn ctx() -> Context {
         tainted: false,
         session_files: vec![],
         other_names: vec![],
+        root: None,
     }
 }
 

@@ -47,6 +47,22 @@ enum Base {
     Unknown,
 }
 
+/// Where a command is, and where else it can be.
+pub(crate) struct Folder {
+    base: Base,
+    alts: Vec<Option<String>>,
+    held: Vec<Option<String>>,
+    stack: Vec<(Base, Vec<Option<String>>)>,
+}
+
+/// One more folder a command can be in; more than a few are one that is not known.
+fn add_folder(list: &mut Vec<Option<String>>, dir: Option<String>) {
+    let dir = if list.len() < 4 { dir } else { None };
+    if !list.contains(&dir) {
+        list.push(dir);
+    }
+}
+
 /// Lower case, forward slashes, `.` and `..` resolved, no slash at the end.
 fn tidy(s: &str) -> String {
     tidy_as(s, true)
@@ -100,16 +116,37 @@ pub(crate) fn inside(p: &str, dir: &str) -> bool {
 
 /// Whether a shell pattern (`*`, `?`, `[..]`) matches a name.
 pub(crate) fn glob(pattern: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
-            Some((b'[', rest)) if rest.contains(&b']') => !n.is_empty() && m(&rest[rest.iter().position(|c| *c == b']').unwrap() + 1..], &n[1..]),
-            Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && m(rest, &n[1..]),
+    let (p, n) = (pattern.as_bytes(), name.as_bytes());
+    // Where a star was, and how far into the name it reaches: only the last one is tried
+    // again, so many of them take no longer.
+    let (mut i, mut k, mut star) = (0, 0, None);
+    if p.len() > 64 {
+        return false;
+    }
+    loop {
+        if p.get(i) == Some(&b'*') {
+            star = Some((i + 1, k));
+            i += 1;
+            continue;
+        }
+        if k == n.len() {
+            return i == p.len();
+        }
+        let step = match p.get(i) {
+            Some(b'?') => Some(1),
+            Some(b'[') if p[i + 1..].contains(&b']') => p[i + 1..].iter().position(|c| *c == b']').map(|e| e + 2),
+            Some(c) if *c == n[k] => Some(1),
+            _ => None,
+        };
+        match (step, star) {
+            (Some(s), _) => (i, k) = (i + s, k + 1),
+            (None, Some((after, from))) => {
+                star = Some((after, from + 1));
+                (i, k) = (after, from + 1);
+            }
+            (None, None) => return false,
         }
     }
-    pattern.len() <= 64 && m(pattern.as_bytes(), name.as_bytes())
 }
 
 /// Replaces a variable where its name ends (`$home/x`, not `$homework`).
@@ -330,9 +367,7 @@ impl Places {
         if before != self.here() || before.is_none() {
             let into = if certain { &self.held } else { &self.alts };
             let mut v = into.borrow_mut();
-            if !v.contains(&before) && v.len() < 4 {
-                v.push(before);
-            }
+            add_folder(&mut v, before);
         }
     }
 
@@ -359,9 +394,7 @@ impl Places {
         let held: Vec<_> = self.held.borrow_mut().drain(..).collect();
         let mut alts = self.alts.borrow_mut();
         for h in held {
-            if !alts.contains(&h) && alts.len() < 4 {
-                alts.push(h);
-            }
+            add_folder(&mut alts, h);
         }
     }
 
@@ -398,6 +431,38 @@ impl Places {
         };
         *self.base.borrow_mut() = saved;
         out
+    }
+
+    /// Where the command is now, to come back to.
+    pub fn place(&self) -> Folder {
+        Folder { base: self.base.borrow().clone(), alts: self.alts.borrow().clone(), held: self.held.borrow().clone(), stack: self.stack.borrow().clone() }
+    }
+
+    pub fn back_to(&self, f: &Folder) {
+        *self.base.borrow_mut() = f.base.clone();
+        *self.alts.borrow_mut() = f.alts.clone();
+        *self.held.borrow_mut() = f.held.clone();
+        *self.stack.borrow_mut() = f.stack.clone();
+    }
+
+    /// It can be in any of these now (`cd $X`, where X has several values).
+    pub fn in_one_of(&self, all: &[Folder]) {
+        let mut dirs: Vec<Option<String>> = vec![];
+        for f in all {
+            self.back_to(f);
+            dirs.push(self.here());
+        }
+        let last = self.here();
+        // A folder with the person's keys is the one to think of when something is read.
+        let secret = |d: &Option<String>| d.as_deref().is_some_and(|d| self.secret(&format!("{d}/x"), false).is_some());
+        if let Some(k) = dirs.iter().rposition(secret) {
+            self.back_to(&all[k]);
+        }
+        let here = self.here();
+        let mut alts = self.alts.borrow_mut();
+        for d in dirs.into_iter().chain([last]).filter(|d| *d != here) {
+            add_folder(&mut alts, d);
+        }
     }
 
     pub fn back_to_project(&self) {

@@ -180,6 +180,9 @@ pub struct Context {
     /// reached through a link or a short name (`C:\Users\RUNNER~1`). A command writes paths
     /// with the name the tool was given; everything they are compared with has the real one.
     pub other_names: Vec<(PathBuf, PathBuf)>,
+    /// The project's own folder, when the tool now works in a folder below it (`cd web`):
+    /// what lies in here is in the project too. None: `Action::cwd` is the project.
+    pub root: Option<PathBuf>,
 }
 
 impl Context {
@@ -194,6 +197,7 @@ impl Context {
 
 pub(crate) mod paths;
 mod shell;
+mod vars;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
@@ -345,7 +349,7 @@ pub fn validate(mut c: GuardConfig) -> Result<GuardConfig, String> {
 }
 
 /// A file an action is about to change or delete, as far as the action says so itself.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Announced {
     /// In the normal form the rules compare (lower case).
     pub path: PathBuf,
@@ -361,7 +365,7 @@ pub struct Announced {
 }
 
 /// How a file is changed, as far as the action says so.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Way {
     /// It is written.
     #[default]
@@ -387,7 +391,7 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, vars: vec![] };
+    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![] };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {
