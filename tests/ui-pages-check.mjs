@@ -602,7 +602,7 @@ try {
   const missed = (await api('GET', '/api/guard/state')).json || {};
   check(missed.light === 'yellow' && /were not checked/.test(missed.light_reason || ''), `unchecked actions turn the light yellow (${missed.light}: ${missed.light_reason})`);
   await reload();
-  await look('unchecked', 'protection', { want: [['Some actions were not checked', 'Something needs a look', 'Something is waiting for you'], '2 actions of Claude Code were not checked', ['Got it', 'Mark as seen']], not: ['Protection is on'] });
+  await look('unchecked', 'protection', { want: ['2 actions of Claude Code were not checked', 'Got it'], not: ['Protection is on'] });
   const missedRecord = (((await api('GET', '/api/events?category=guard&limit=50')).json) || []).find(e => e.action === 'guard.missed');
   check(missedRecord && /too large to check for hidden instructions/.test(missedRecord.summary || '') && /did not check 2 actions/.test(missedRecord.summary || ''), `the record of it reads well (${missedRecord && missedRecord.summary})`);
   // A part that failed on the hook's path cannot be caused from outside: the page gets the

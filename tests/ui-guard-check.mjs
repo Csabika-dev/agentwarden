@@ -399,7 +399,19 @@ for (const [id, said, never] of [['cursor', "Built from the tool's documentation
 await open('long');
 let lit = await lightSays();
 check(lit.buttons.includes('Open Activity') && !lit.buttons.includes('See what happened') && lit.text.endsWith('And 12 more.'), 'what belongs to no session is found in Activity');
-check((await js('document.querySelector("#approvals").innerText')).includes('Allow in this session'), 'a yes that holds for the session says so');
+const yes = await js('document.querySelector("#approvals").innerText');
+check(yes.includes('Allow in this session') && yes.split(/ this session\./).length === 2, 'a yes that holds for the session says so, once');
+// An older check that still does its work: a newer one is offered in the row of its tool. That is no gap.
+await open('fine', { query: '&offer=1' });
+const inTools = () => js('document.querySelector("[data-slot=gd-tools]").innerText');
+check((await lightSays()).title === 'Protection is on' && !(await text()).includes('Needs your decision') && (await inTools()).includes("AgentWarden's question waits 20 seconds"), 'a newer check is offered in the row of its tool, and nothing turns yellow');
+await click('Update the check');
+await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the dialog of the newer check');
+const newer = await js('(() => { const d = document.querySelector("#dlg"); return { title: d.querySelector("h2").innerText, go: d.querySelector("button[type=submit]").innerText, boxes: d.querySelectorAll("input").length, open: d.querySelectorAll("details[open]").length, old: d.querySelectorAll(".awi-diff .del").length, says: d.querySelector(".awi-plain").innerText }; })()');
+check(newer.title === 'Update the check for Claude Code' && newer.go === 'Update the check' && !newer.boxes && !newer.open && newer.old === 1 && newer.says.startsWith('AgentWarden replaces its own lines'), `its dialog says what happens, and asks nothing else (${JSON.stringify(newer)})`);
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('document.querySelector("#toasts").innerText.includes("The check for Claude Code is up to date")', 'the newer check to be written');
+check(!(await inTools()).includes('Update the check') && await js('document.activeElement.dataset.tool') === 'claude-code', 'then the offer is gone, and the focus is on the row of the tool');
 // "Mark as seen" takes off only what the light shows. What waited behind it comes next.
 await open('trouble');
 lit = await lightSays();
