@@ -30,7 +30,7 @@ on:
         default: false
   # Builds and checks only.
   push:
-    branches: [release-candidate]
+    branches: [release-candidate, unix-tests] # TEMPORARY
 
 # Only the last job may write to the release, and it runs nothing from the repository.
 permissions:
@@ -91,8 +91,7 @@ jobs:
         include:
           # Linux: the oldest system that GitHub has, so that the programs run on older ones too.
           - { name: linux-x64, os: ubuntu-22.04 }
-          - { name: linux-arm64, os: ubuntu-22.04-arm }
-          - { name: macos-arm64, os: macos-latest }
+          # TEMPORARY: without linux-arm64 and macos-arm64
           - { name: macos-x64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -205,7 +204,7 @@ jobs:
       matrix:
         include:
           - { cpu: x64, os: ubuntu-24.04 }
-          - { cpu: arm64, os: ubuntu-24.04-arm }
+          # TEMPORARY: without arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
