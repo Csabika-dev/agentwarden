@@ -12,7 +12,7 @@ event".** The second list is my starting point, which I built the weekend before
 
 The dates are those of the commits. Each link goes to a page that also lists the limits.
 
-**Guard mode, for the AI tools you already use (Windows)**
+**Guard mode, for the AI tools you already use**
 
 - [Guard mode](features/guard.md): a protected tool asks AgentWarden before each step. AgentWarden allows it, asks you or blocks it, saves
   copies of files for Undo, and looks for hidden instructions in what the tool reads. (Dec 20)
@@ -56,6 +56,7 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Not in use yet, because
   there is no publisher key. (Dec 20)
 - [Linux sandbox](features/linux.md) and [macOS sandbox](features/macos.md), both without administrator rights. (Dec 21)
+- Guard mode on [Linux](features/linux.md) and [macOS](features/macos.md), tried with the real Claude Code. (Dec 23)
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
 - [Tests on Windows, Ubuntu and macOS](TESTING.md#what-ci-proves-and-what-not) with GitHub Actions. (Dec 21)
 - [A Windows download](features/tray-and-setup.md#the-download), so that Rust and a compiler are not needed. (Dec 22)

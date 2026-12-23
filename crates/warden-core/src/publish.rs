@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use sha2::{Digest, Sha256};
 
-use crate::guard::{command_words, hide_secrets, Sh, Words};
+use crate::guard::{command_words, hide_secrets, started, Sh, Words};
 
 mod forge;
 
@@ -236,10 +236,25 @@ fn prog(first: &str) -> String {
 /// A name from the command, safe to show and to keep in a record: no secrets, no control
 /// or invisible characters, at most 100 characters.
 pub fn shown(s: &str) -> String {
+    let s = safe(s);
+    if s.chars().count() <= 100 { s } else { format!("{}…", s.chars().take(100).collect::<String>()) }
+}
+
+/// A folder, safe to show like [`shown`]. A long one is cut in the middle: its beginning alone
+/// (`/private/var/folders/…` on a Mac) does not say which folder it is.
+pub fn folder_shown(s: &str) -> String {
+    let s = safe(s);
+    let n = s.chars().count();
+    if n <= 100 {
+        return s;
+    }
+    format!("{}…{}", s.chars().take(30).collect::<String>(), s.chars().skip(n - 69).collect::<String>())
+}
+
+fn safe(s: &str) -> String {
     let s = hide_userinfo(&hide_secrets(s));
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= 100 { s } else { format!("{}…", s.chars().take(100).collect::<String>()) }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Several names in a sentence: "a, b and c". Too many for a line: "main, a and 12 more", with
@@ -638,7 +653,7 @@ fn without_comments(sql: &str) -> String {
 }
 
 /// The command a tool runs for another one: `npx vercel --prod`, `pnpm dlx wrangler deploy`,
-/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`.
+/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`, `uv run twine upload x`.
 fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
     let after = |from: usize, takes: &[&str]| {
         let mut k = from;
@@ -655,7 +670,7 @@ fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
         // The container's name stands before the command.
         "docker" | "podman" | "docker-compose" => after(at(&["exec"])? + 1, &["-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--index"]) + 1,
         "kubectl" | "oc" if at(&["exec"]).is_some() => args.iter().position(|a| a == "--")? + 1,
-        _ => return None,
+        _ => return started(p, args),
     };
     let mut inner = args.get(start..).filter(|r| !r.is_empty())?.to_vec();
     // `vercel@latest`, `firebase-tools@13`: the package is called something else than its program.
@@ -682,8 +697,8 @@ fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str, dir: Option<&str
         match (if here { dir } else { Some(name) }, hidden) {
             (None, false) => "the whole project folder".to_string(),
             (None, true) => "the whole project folder, hidden files such as .env included,".into(),
-            (Some(f), false) => format!("the folder {}", shown(f)),
-            (Some(f), true) => format!("the folder {}, hidden files included,", shown(f)),
+            (Some(f), false) => format!("the folder {}", folder_shown(f)),
+            (Some(f), true) => format!("the folder {}, hidden files included,", folder_shown(f)),
         }
     };
     let service = match p {
@@ -1278,7 +1293,7 @@ pub fn address_key(raw: &str) -> Option<(String, bool)> {
 /// How an address is named on a question: "github.com/owner/repo" or "the folder c:/src/site".
 pub fn address_shown(key: &str) -> String {
     match key.strip_prefix("folder:") {
-        Some(p) => format!("the folder {}", shown(p)),
+        Some(p) => format!("the folder {}", folder_shown(p)),
         None => shown(key),
     }
 }

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 use warden_core::deletes::{self as core, Discard, Lost, Plan, Scope, Stop, Target, Why};
 use warden_core::guard::{self as rules, Action, ActionKind, Assessment, Category, Context, GuardConfig, Rule};
 
-use super::backup::{self, norm_of, MAX_FILE, MAX_SESSION};
+use super::backup::{self, id_of, norm_of, MAX_FILE, MAX_SESSION};
 use crate::advise::{Advice, Adviser, SessionView};
 use crate::fsafe::{self, Kind};
 use crate::state::AppRef;
@@ -64,6 +64,9 @@ const MAX_LOST_LISTED: usize = 50;
 /// A file whose time of change is this close before the session started counts as changed in it.
 const SLACK: Duration = Duration::from_secs(2);
 
+/// Patterns that take whatever is in a folder.
+const EVERYTHING: [&str; 2] = ["*", "*.*"];
+
 /// What a delete would hit, and what to copy first.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
@@ -76,7 +79,7 @@ pub struct Found {
     pub folder: Option<PathBuf>,
     /// What a yes covers.
     pub key: String,
-    /// Places the look took in full (`norm_of`): the backup step does not walk them again.
+    /// Places the look took in full (`id_of`): the backup step does not walk them again.
     pub covered: std::collections::HashSet<String>,
     /// All of it, by `norm_of`, when it is a few files named one by one and every one is
     /// saved first (or is the session's own): a step that is easily undone. Else empty.
@@ -88,7 +91,7 @@ pub struct Found {
 pub struct Facts {
     /// When the session started.
     pub started: Option<SystemTime>,
-    /// Files on the session's list of changes, by `norm_of`: whether nothing of the
+    /// Files on the session's list of changes, by `id_of`: whether nothing of the
     /// person's is lost by deleting them again (a copy was kept, or the session made them).
     pub known: HashMap<String, bool>,
     /// Files the session has deleted already.
@@ -132,9 +135,9 @@ struct Walk {
     home: String,
     entries: usize,
     stopped: Option<Stop>,
-    /// Files that would go, by `norm_of`: (path, size).
+    /// Files that would go, by `id_of`: (path, size).
     files: HashMap<String, (PathBuf, u64)>,
-    /// What would go but cannot be copied, by `norm_of`.
+    /// What would go but cannot be copied, by `id_of`.
     lost: HashMap<String, (PathBuf, Why)>,
     /// The places it hits (for where they lie).
     hit: Vec<PathBuf>,
@@ -142,7 +145,7 @@ struct Walk {
     git: bool,
     /// Places taken in full (see [`Found::covered`]).
     covered: std::collections::HashSet<String>,
-    /// Links among what goes, by `norm_of`.
+    /// Links among what goes, by `id_of`.
     links: BTreeSet<String>,
     /// Where what lies behind a link the delete may go through is.
     behind: Vec<String>,
@@ -192,35 +195,25 @@ impl Walk {
     }
 
     fn lose(&mut self, p: &Path, why: Why) {
-        self.lost.entry(norm_of(p)).or_insert((p.to_path_buf(), why));
+        self.lost.entry(id_of(p)).or_insert((p.to_path_buf(), why));
     }
 
     fn file(&mut self, p: &Path, size: u64) {
-        self.files.entry(norm_of(p)).or_insert((p.to_path_buf(), size));
+        self.files.entry(id_of(p)).or_insert((p.to_path_buf(), size));
     }
 
     /// The entries of a folder that match one part of a target.
     fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>) -> Vec<(PathBuf, Kind)> {
         if !core::is_pattern(part) {
-            // The name as the command wrote it comes first; on Linux it is the only one.
-            if let Some(n) = named {
-                let p = dir.join(n);
-                if let Some(k) = fsafe::entry(&p) {
-                    return vec![(fsafe::as_on_disk(&p), k)];
-                }
-                if cfg!(target_os = "linux") {
-                    return vec![];
-                }
-            }
-            let p = dir.join(part);
-            // One look-up along the path: not what the entry cap is for.
-            if let Some(k) = fsafe::entry(&p) {
-                return vec![(fsafe::as_on_disk(&p), k)];
-            }
-            // Linux keeps names as they are written; the target is in lower case.
-            if !cfg!(target_os = "linux") {
-                return vec![];
-            }
+            // The name as the command wrote it comes first, and where the disk tells capital
+            // letters apart it is the only one. If that is not known: all that are called so.
+            // (Look-ups along the path are not what the entry cap is for.)
+            let wrote = named.map(|n| dir.join(n)).filter(|p| fsafe::tells_case_apart(dir) || fsafe::entry(p).is_some());
+            let there = match wrote {
+                Some(p) => vec![fsafe::as_on_disk(&p)],
+                None => fsafe::in_any_case(dir, part),
+            };
+            return there.into_iter().filter_map(|p| fsafe::entry(&p).map(|k| (p, k))).collect();
         }
         let mut out = vec![];
         for (p, k) in fsafe::entries(dir, self.left()) {
@@ -247,7 +240,7 @@ impl Walk {
         let parts: Vec<&str> = path.split('/').collect();
         let named: Vec<&str> = named.split('/').collect();
         let named = |i: usize| (named.len() == parts.len()).then(|| named[i]);
-        let root = match root_of(parts[0]) {
+        let root = match root_of(path) {
             Root::At(root) => root,
             // No such drive: nothing there to lose.
             Root::Missing => return vec![],
@@ -305,9 +298,12 @@ impl Walk {
     }
 
     fn target(&mut self, t: &Target) {
-        // `x/*`: the folder's contents are looked at here, not left to the backup step.
-        if let Some((dir, "*" | "*.*")) = t.path.rsplit_once('/') {
-            self.covered.insert(dir.to_string());
+        // `x/*`: the folder's contents are looked at here, not left to the backup step, which
+        // knows the folder by the name the command gave it, or by its own.
+        let said = if t.named.is_empty() { &t.path } else { &t.named };
+        let whole = said.rsplit_once('/').filter(|(_, name)| EVERYTHING.contains(name));
+        if let Some((dir, _)) = whole {
+            self.covered.insert(id_of(Path::new(dir)));
         }
         if t.deep {
             return self.deep(t);
@@ -318,6 +314,9 @@ impl Walk {
             self.missing += 1;
         }
         for (p, kind) in found {
+            if let (Some(_), Some(dir)) = (whole, p.parent()) {
+                self.covered.insert(id_of(dir));
+            }
             self.hit.push(p.clone());
             self.take_target(&p, kind, t);
         }
@@ -334,7 +333,7 @@ impl Walk {
     /// A link that goes: never followed. `through`: the delete may go on behind it, so where
     /// it leads is said (read from the link itself, nothing behind it is opened).
     fn link(&mut self, p: &Path, through: bool) {
-        let n = norm_of(p);
+        let n = id_of(p);
         self.covered.insert(n.clone());
         self.lose(p, Why::Link);
         if self.links.insert(n) && through {
@@ -357,18 +356,18 @@ impl Walk {
         self.folder |= matches!(kind, Kind::Folder);
         match kind {
             Kind::File { size, .. } => {
-                self.covered.insert(norm_of(p));
+                self.covered.insert(id_of(p));
                 self.file(p, size)
             }
             Kind::Folder if self.rebuilt(p) => {
-                self.covered.insert(norm_of(p));
+                self.covered.insert(id_of(p));
             }
             Kind::Folder if recursive => {
-                self.covered.insert(norm_of(p));
+                self.covered.insert(id_of(p));
                 self.all(p)
             }
             Kind::Folder if contents => {
-                self.covered.insert(norm_of(p));
+                self.covered.insert(id_of(p));
                 for (q, k) in fsafe::entries(p, self.left()) {
                     if !self.step() {
                         break;
@@ -421,6 +420,9 @@ impl Walk {
         for (dir, kind) in self.resolve_named(root, root_named) {
             if kind != Kind::Folder {
                 continue;
+            }
+            if EVERYTHING.contains(&name) {
+                self.covered.insert(id_of(&dir));
             }
             self.hit.push(dir.clone());
             let mut folders = VecDeque::from([dir]);
@@ -533,15 +535,14 @@ impl Walk {
         for (p, size) in files {
             scope.files += 1;
             scope.bytes += size;
-            if facts.known.get(&norm_of(&p)) == Some(&true) {
+            let known_as = id_of(&p);
+            if facts.known.get(&known_as) == Some(&true) {
                 known += 1;
                 continue;
             }
             // On the session's list without a copy: it is not copied a second time either.
-            let not_copied = facts.known.contains_key(&norm_of(&p));
-            let why = if p.to_str().is_none() {
-                Some(Why::Error) // it could not be put back under its name (see `backup::listed`)
-            } else if !backup::on_local_disk(&p) {
+            let not_copied = facts.known.contains_key(&known_as);
+            let why = if !backup::on_local_disk(&p) {
                 Some(Why::NotLocal)
             } else if save.len() >= limits.save {
                 Some(Why::TooMany)
@@ -624,14 +625,15 @@ enum Root {
     /// No such drive (Windows only: on Linux and macOS every path starts at `/`).
     #[cfg_attr(not(windows), allow(dead_code))]
     Missing,
-    /// A network share, or a drive that is not a fixed disk of this PC.
+    /// A network share, a drive that is not a fixed disk of this PC, a device.
     NotLocal,
 }
 
-/// The top of a path in normal form: `c:` → `C:\`, `` → `/`.
-fn root_of(first: &str) -> Root {
+/// The top of a path in normal form: `c:/x` → `C:\`, `/x` → `/`.
+fn root_of(path: &str) -> Root {
     #[cfg(windows)]
     {
+        let first = path.split('/').next().unwrap_or_default();
         let b = first.as_bytes();
         if !(b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic()) {
             return Root::NotLocal;
@@ -644,7 +646,7 @@ fn root_of(first: &str) -> Root {
     }
     #[cfg(not(windows))]
     {
-        if first.is_empty() { Root::At(PathBuf::from("/")) } else { Root::NotLocal }
+        if backup::on_local_disk(Path::new(path)) { Root::At(PathBuf::from("/")) } else { Root::NotLocal }
     }
 }
 
@@ -757,7 +759,7 @@ pub fn facts(g: &super::store::Guard, key: &str, data: &Path) -> Facts {
     let mut f = g
         .session(key, |s| Facts {
             started: chrono::DateTime::parse_from_rfc3339(&s.started).ok().map(SystemTime::from),
-            known: s.files.iter().map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
+            known: s.files.iter().filter(|f| f.existed || f.made()).map(|f| (f.norm.clone(), f.copy || !f.existed)).collect(),
             gone: s.files.iter().filter(|f| f.restored.is_none() && f.after == Some(backup::Now::Missing)).count(),
             used: s.files.iter().filter(|f| f.copy).map(|f| f.size).sum(),
             ..Default::default()

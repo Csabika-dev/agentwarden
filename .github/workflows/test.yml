@@ -25,9 +25,11 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Linux packages (OpenSSL for reqwest's native-tls)
+      # OpenSSL for reqwest's native-tls; the shells an AI tool may run a hook with
+      # (crates/wardend/src/integrations/hooktest/unix.rs tries each one that is there).
+      - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config zsh fish dash
 
       # Ubuntu 23.10+ refuses unprivileged user namespaces through AppArmor unless a
       # profile allows them. A user installs the one-time fix AgentWarden prints; the CI

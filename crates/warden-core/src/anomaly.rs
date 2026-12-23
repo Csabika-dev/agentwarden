@@ -654,9 +654,9 @@ pub fn secs_of(ts: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(ts).ok().map(|t| t.timestamp())
 }
 
-/// "21 December 2026" for a time in seconds since 1970.
+/// "Dec 21, 2026" for a time in seconds since 1970.
 pub fn date_text(at: i64) -> String {
-    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%-d %B %Y").to_string()).unwrap_or_default()
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%b %-d, %Y").to_string()).unwrap_or_default()
 }
 
 /// Whether `at` is on another day than every time in `days`: another UTC day, and at
@@ -1534,7 +1534,7 @@ mod tests {
 
     #[test]
     fn dates_read_plainly() {
-        assert_eq!(date_text(secs_of("2026-12-21T09:30:00Z").unwrap()), "21 December 2026");
+        assert_eq!(date_text(secs_of("2026-12-21T09:30:00Z").unwrap()), "Dec 21, 2026");
         assert_eq!(secs_of("yesterday"), None);
         assert_eq!(secs_of("1970-01-02T00:00:01+00:00"), Some(86_401));
     }

@@ -8,6 +8,8 @@
 //! - A refusal is `{"decision":"deny","reason":…}` with a short reason. Cursor's
 //!   `{"permission":"deny"}` would be read as "allow" here.
 //! - Exit codes get lost through PowerShell, so every answer is JSON on exit 0.
+//! - On Linux and macOS a command with a space in it runs through sh. Grok first looks for
+//!   `$NAME` in its text and does not run the hook when no such variable is set.
 //! - The message carries each field twice, in camelCase and in snake_case.
 //! - Grok's documentation does not give the argument names of its file tools; the ones
 //!   read here are those of the tool it grew out of.
@@ -51,7 +53,7 @@ impl Tool for Grok {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let command = |event: &str| shell::bare_or_powershell(program, ID, event);
+        let command = |event: &str| shell::here(program, ID, event, shell::bare_or_powershell);
         let J::Obj(mut before) = command_entry(command("PreToolUse"), [("timeout", ASK_TIMEOUT.into())]) else { unreachable!() };
         if env.strict {
             before.push(("failClosed".to_string(), J::from(true)));
@@ -59,15 +61,18 @@ impl Tool for Grok {
         Ok(vec![("PreToolUse", group(None, J::Obj(before))), ("PostToolUse", group(None, command_entry(command("PostToolUse"), [("timeout", SCAN_TIMEOUT.into())])))])
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
             "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
             "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
-            "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.",
             "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
             "If you moved Grok's settings folder (GROK_HOME), AgentWarden does not find it.",
-        ]
+        ];
+        if cfg!(windows) {
+            out.insert(out.len() - 2, "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.");
+        }
+        out
     }
 
     fn owns_file(&self) -> bool {
@@ -158,7 +163,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, PLAIN, SPACED};
 
     const D: &GrokDialect = &GrokDialect;
 
@@ -223,16 +228,17 @@ mod tests {
     fn writes_the_file_of_the_fact_sheet() {
         let mut s = scratch("grok-entries");
         let doc = |env: &Env, program: &str| jsonedit::value(&Grok.layout().add(None, &Grok.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
+        let run = |event: &str| line(PLAIN, &format!("hook grok {event}"), "{}");
         assert_eq!(
-            doc(&s.env, r"C:\AgentWarden\warden-guard.exe"),
+            doc(&s.env, PLAIN),
             json!({ "hooks": {
-                "PreToolUse": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook grok PreToolUse", "timeout": 120 }] }],
-                "PostToolUse": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook grok PostToolUse", "timeout": 30 }] }],
+                "PreToolUse": [{ "hooks": [{ "type": "command", "command": run("PreToolUse"), "timeout": 120 }] }],
+                "PostToolUse": [{ "hooks": [{ "type": "command", "command": run("PostToolUse"), "timeout": 30 }] }],
             } })
         );
-        assert_eq!(doc(&s.env, r"C:\Program Files\AgentWarden\warden-guard.exe")["hooks"]["PreToolUse"][0]["hooks"][0]["command"], r"& 'C:\Program Files\AgentWarden\warden-guard.exe' hook grok PreToolUse");
+        assert_eq!(doc(&s.env, SPACED)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], line(SPACED, "hook grok PreToolUse", "& '{}'"));
         s.env.strict = true;
-        let strict = doc(&s.env, r"C:\AgentWarden\warden-guard.exe");
+        let strict = doc(&s.env, PLAIN);
         assert_eq!(strict["hooks"]["PreToolUse"][0]["hooks"][0]["failClosed"], true);
         assert!(strict["hooks"]["PostToolUse"][0]["hooks"][0].get("failClosed").is_none());
         // Every entry has the nested list and a type: without them Grok drops the whole file.

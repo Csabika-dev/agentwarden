@@ -696,6 +696,18 @@ pub fn tool_by_image(image: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.images.contains(&image.as_str()) || windows_name.as_deref().is_some_and(|w| t.images.contains(&w)))
 }
 
+/// The name a program on Linux or macOS is known by, from where its file lies. Claude Code's own
+/// installer keeps the program under its version number (`~/.local/share/claude/versions/2.1.337`):
+/// there the folder says which program it is.
+pub fn image_at(path: &str) -> &str {
+    let mut names = path.trim_end_matches(" (deleted)").rsplit('/');
+    let file = names.next().unwrap_or(path);
+    match (names.next(), names.next()) {
+        (Some("versions"), Some(program)) if !program.is_empty() && file.starts_with(|c: char| c.is_ascii_digit()) => program,
+        _ => file,
+    }
+}
+
 pub fn tool_by_id(id: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.id == id)
 }
@@ -1048,9 +1060,9 @@ pub struct Tick {
     pub flagged: Vec<Flagged>,
 }
 
-/// AgentWarden's own programs. They talk to the daemon all the time and are not listed,
-/// as long as they run from the daemon's own folder.
-pub const OWN_PROGRAMS: [&str; 6] = ["wardend.exe", "warden-guard.exe", "warden-bridge.exe", "warden-mcp.exe", "warden-analyzer.exe", "warden-tray.exe"];
+/// AgentWarden's own programs (on Windows their names end in ".exe"). They talk to the daemon
+/// all the time and are not listed, as long as they run from the daemon's own folder.
+pub const OWN_PROGRAMS: [&str; 6] = ["wardend", "warden-guard", "warden-bridge", "warden-mcp", "warden-analyzer", "warden-tray"];
 
 /// Folds one snapshot into the list. `me` is the daemon's own process id and `own_dir` the
 /// folder its programs are in (lower case). `live` carries the open connections from the
@@ -1062,8 +1074,9 @@ pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut Live, book: &mut
     own_ports.sort_unstable();
     let mut tick = Tick { own_ports, ..Default::default() };
     let is_ours = |p: &Proc| {
-        let from_own_dir = p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once('\\').is_some_and(|(dir, _)| dir == own_dir));
-        p.pid == me || (from_own_dir && OWN_PROGRAMS.contains(&p.image.to_ascii_lowercase().as_str()))
+        let from_own_dir = p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once(['/', '\\']).is_some_and(|(dir, _)| dir == own_dir));
+        let image = p.image.to_ascii_lowercase();
+        p.pid == me || (from_own_dir && OWN_PROGRAMS.contains(&image.strip_suffix(".exe").unwrap_or(&image)))
     };
     let mut now_live = Live::new();
     for c in snap.conns.iter().filter(|c| c.is_open() && c.pid != 0) {
@@ -1864,5 +1877,40 @@ mod unix_names {
         assert_eq!(super::tool_by_image("CODEX.EXE").map(|t| t.id), Some("codex"));
         assert!(super::tool_by_image("claude.sh").is_none());
         assert!(super::tool_by_image("node").is_none());
+    }
+
+    #[test]
+    fn a_program_kept_under_its_version_number_is_known_by_its_folder() {
+        let known = |path: &str| super::tool_by_image(super::image_at(path)).map(|t| t.id);
+        assert_eq!(known("/home/me/.local/share/claude/versions/2.1.337"), Some("claude-code"));
+        assert_eq!(known("/Users/me/.local/share/claude/versions/2.1.337"), Some("claude-code"));
+        assert_eq!(known("/home/me/.local/share/claude/versions/2.1.337 (deleted)"), Some("claude-code"), "it was updated while it runs");
+        assert_eq!(known("/opt/homebrew/bin/codex"), Some("codex"));
+        for (path, name) in [("/home/me/.nvm/versions/node/v22.1.0/bin/node", "node"), ("/usr/bin/python3.12", "python3.12"), ("/home/me/versions/7", "me"), ("/versions/7", "7"), ("node", "node"), ("", "")] {
+            assert_eq!(super::image_at(path), name, "{path}");
+        }
+    }
+
+    #[test]
+    fn agentwardens_own_programs_are_not_listed_on_linux_and_macos_either() {
+        use super::*;
+        let me = 900;
+        let started = |pid, image: &str, path: Option<&str>| Proc { pid, parent: 200, image: image.into(), created: Some(u64::from(pid)), path: path.map(str::to_string) };
+        let to_own_port = |pid| Conn { pid, state: 5, local_port: 50000 + pid as u16, remote: "127.0.0.1".parse().unwrap(), remote_port: 7878 };
+        let snap = Snapshot {
+            procs: vec![
+                Proc { pid: 200, parent: 1, image: "claude".into(), created: Some(20), path: None },
+                started(230, "warden-guard", Some("/Users/Jörg/Agent Warden/bin/warden-guard")),
+                started(240, "warden-guard", Some("/tmp/warden-guard")),
+                started(250, "curl", None),
+            ],
+            conns: vec![Conn { pid: me, state: STATE_LISTEN, local_port: 7878, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 }, to_own_port(230), to_own_port(240), to_own_port(250)],
+            problems: vec![],
+        };
+        let mut book = Book::default();
+        let own_dir = "/Users/Jörg/Agent Warden/bin".to_ascii_lowercase();
+        let t = fold(&snap, me, &own_dir, &mut Live::new(), &mut book, "2026-12-20T10:00:00.000Z");
+        assert_eq!((t.own, t.attributed), (1, 2));
+        assert_eq!(t.flagged.iter().map(|f| f.pid).collect::<Vec<_>>(), [240, 250], "a look-alike elsewhere, and a tool that is not AgentWarden's");
     }
 }

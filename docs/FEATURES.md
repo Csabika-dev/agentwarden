@@ -5,7 +5,7 @@ Every feature has a page of its own, with a list of what it does not cover.
 **Built: "Event" = built December 20 to 27, 2026. "Before" = built December 11 to 13, not part of the hackathon entry.**
 The dates are in [What was built when](SUBMISSION.md).
 
-## Guard mode: the AI tools you already use (Windows)
+## Guard mode: the AI tools you already use
 
 | Feature | What it does | Built | Details |
 |---|---|---|---|
@@ -21,7 +21,7 @@ The dates are in [What was built when](SUBMISSION.md).
 | **Security memory** | Remembers where hidden instructions were found, and warns the next AI tool that works there, whichever tool it is. It only warns and asks; it never blocks. | Event | [security-memory.md](features/security-memory.md) |
 | **AI add-ons (supply chain check)** | Reads the add-ons your AI tools load (connected tools, skills, hooks, rules files) and points out what looks risky, such as a hook that downloads and runs code. It only reads; it knows no list of vulnerable versions. | Event | [supply-chain.md](features/supply-chain.md) |
 | **Safety skill** | A short text that teaches the AI tool careful habits. Advice, not a check. | Event | [safety-skill.md](features/safety-skill.md) |
-| **Guard mode check** | Sends pretend attacks through Guard mode's real check program and shows which were refused, asked about or let through. No AI tool and no model is started. | Event | [testlab.md](features/testlab.md#check-guard-mode) |
+| **Guard mode check** | Sends pretend attacks through Guard mode's real helper program and shows which were refused, asked about or let through. No AI tool and no model is started. | Event | [testlab.md](features/testlab.md#check-guard-mode) |
 
 ## Agents in a sandbox
 
@@ -38,7 +38,7 @@ The dates are in [What was built when](SUBMISSION.md).
 | **Connected tools (MCP gateway)** | Each connected tool server (MCP) runs in a sandbox of its own. Every call is checked against your rules; answers are cleaned of keys and searched for hidden instructions. Only servers that run on this PC (stdio), and only on Windows. | Before | [mcp.md](features/mcp.md) |
 | **Changes and Undo** | Saves the folders the agent may change before each run, lists every file it created, changed or deleted, and puts back one file or everything. | Before | [changes.md](features/changes.md) |
 | **Warnings about hidden instructions** | When a file, page or output looks like orders to the AI, Claude Code is told to treat the text as data. An alert can pause the sandbox. It works by patterns, so a clever text can get past it. | Event | [injection.md](features/injection.md) |
-| **Sandbox test** | Runs up to 17 harmless imitation attacks in a hidden copy of your sandbox and reports which protections held. Windows only. | Before | [testlab.md](features/testlab.md#what-is-tested) |
+| **Sandbox test** | Runs up to 17 harmless imitation attacks in a hidden copy of your sandbox and reports which protections held. | Before | [testlab.md](features/testlab.md#what-is-tested) |
 | **Attack stories** | Four stories show what happens when an agent obeys a trap. The agent there is a script, so whether a real AI would have resisted is not measured. Windows only. | Event | [testlab.md](features/testlab.md#attack-stories) |
 
 ## For both: see what happened, and stop it

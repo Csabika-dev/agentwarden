@@ -626,7 +626,7 @@ mod imp {
         for pid in sys::all_pids() {
             let Some(b) = sys::bsdinfo(pid) else { continue };
             let path = sys::path(pid);
-            let image = path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).or_else(|| sys::name(pid)).unwrap_or_default();
+            let image = path.as_deref().map(|p| warden_core::netwatch::image_at(p).to_string()).or_else(|| sys::name(pid)).unwrap_or_default();
             // Windows file time (100 ns since 1601), the unit `netwatch` compares.
             let created = Some((b.start.0 + 11_644_473_600) * 10_000_000 + b.start.1 * 10);
             let want_path = image.to_ascii_lowercase().starts_with("warden");
