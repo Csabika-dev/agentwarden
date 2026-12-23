@@ -426,12 +426,12 @@ fn check_query(route: Route, query: Option<&str>) -> Result<(), String> {
 /// Plain name of a provider-side tool type, for refusal messages.
 fn server_tool_name(ty: &str) -> &'static str {
     match ty {
-        t if t.starts_with("web_search") => "web search",
-        t if t.starts_with("web_fetch") => "web fetch",
-        t if t.starts_with("code_execution") => "code execution",
-        t if t.starts_with("mcp") => "remote MCP",
-        t if t.starts_with("tool_search") => "tool search",
-        _ => "this",
+        t if t.starts_with("web_search") => "the web search tool",
+        t if t.starts_with("web_fetch") => "the web fetch tool",
+        t if t.starts_with("code_execution") => "the code execution tool",
+        t if t.starts_with("mcp") => "the remote MCP tool",
+        t if t.starts_with("tool_search") => "the tool search tool",
+        _ => "this tool",
     }
 }
 
@@ -461,7 +461,7 @@ fn check_tool(t: &Value) -> Result<(), String> {
         Some(Value::String(s)) if s == "custom" || CLIENT_TOOL_PREFIXES.iter().any(|p| s.starts_with(p)) => Ok(()),
         Some(other) => {
             let name = server_tool_name(other.as_str().unwrap_or(""));
-            Err(format!("server-side tool type {other} is not permitted: the {name} tool runs on the AI provider's servers, outside the sandbox's network policy (tools that run inside the sandbox, such as fetching a page through the sandbox's network rules, still work)"))
+            Err(format!("server-side tool type {other} is not permitted: {name} runs on the AI provider's servers, outside the sandbox's network policy (tools that run inside the sandbox, such as fetching a page through the sandbox's network rules, still work)"))
         }
     }
 }
@@ -1479,7 +1479,9 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 if let Some(url) = upstream_url(&app.upstream, "/v1/messages/count_tokens", query.as_deref()) {
                     counted = count_tokens(to_provider(Method::POST, url, key), &v).await;
                 }
-                // The provider calls its count an estimate that can be off by a small amount.
+                // The provider calls its count an estimate that can be off by a small amount. It
+                // holds for the fallbacks too: older models, which count fewer tokens for the
+                // same text, have none.
                 est_input = counted.map_or(est_input, |n| n + n / 20 + 1_000);
                 if let Some(refusal) = closed() {
                     return refusal;
@@ -1743,6 +1745,10 @@ mod tests {
         assert!(e.contains("web search tool runs on the AI provider's servers"), "{e}");
         let e = check_egress(&json!({"messages": [], "tools": [{"type": "tool_search_tool_regex_20251119", "name": "tool_search"}]})).unwrap_err();
         assert!(e.contains("tool search"), "{e}");
+        for unknown in [json!("image_generation_20270101"), json!(7)] {
+            let e = check_egress(&json!({"messages": [], "tools": [{"type": unknown, "name": "x"}]})).unwrap_err();
+            assert!(e.contains("is not permitted: this tool runs on the AI provider's servers"), "{e}");
+        }
         // Claude Code's own tools carry no type, or custom: allowed.
         assert!(check_egress(&json!({"messages": [], "tools": [{"name": "Bash", "input_schema": {}}, {"name": "ToolSearch", "input_schema": {}, "defer_loading": true}]})).is_ok());
     }
