@@ -22,7 +22,7 @@
 //!   (`www.shop.example` for `d3.cdn.example`), the answer holds the address of the target, so
 //!   the name the person knows is the one that is found.
 //!
-//! On Linux and macOS an ordinary user cannot ask such a memory: there are no names.
+//! Built for Windows only: on Linux and macOS there are no names.
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::time::Duration;

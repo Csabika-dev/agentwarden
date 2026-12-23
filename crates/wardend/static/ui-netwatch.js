@@ -10,8 +10,8 @@ const PAGE = 'connections', ROWS = 8;
 const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 document.head.append(h('style', {}, `
 .nw-at { display: flex; flex-wrap: wrap; gap: 0 16px; }
-.nw-at > .mono { flex: 0 1 260px; overflow-wrap: anywhere; } .nw-at > .muted { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
-.nw-note { margin-top: 4px; color: var(--muted); }
+.nw-at > :first-child { flex: 0 1 320px; overflow-wrap: anywhere; } .nw-at > .muted { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.nw-note { margin-top: 4px; color: var(--muted); } .nw-note .badge { height: auto; min-height: 20px; }
 .nw-part { margin-top: 16px; }
 `));
 
@@ -47,7 +47,10 @@ function flagNote(f) {
 }
 /** An address with its port, as programs write it. */
 const at = x => (x.port == null ? x.ip || '—' : `${String(x.ip || '').includes(':') ? `[${x.ip}]` : x.ip || '—'}:${x.port}`);
-const firstCell = (text, beside, ...notes) => h('td', {}, h('div', { class: 'nw-at' }, h('span', { class: 'mono' }, text), beside ? h('span', { class: 'muted' }, beside) : null), notes);
+const firstCell = (text, beside, ...notes) => h('td', {}, h('div', { class: 'nw-at' }, typeof text === 'string' ? h('span', { class: 'mono' }, text) : text, beside ? h('span', { class: 'muted' }, beside) : null), notes);
+/** Which site an address belongs to, as far as AgentWarden knows. It informs only: other sites can share the address. */
+const site = x => x.looked_up || x.service;
+const siteName = x => h('span', {}, h('span', { class: x.looked_up ? 'mono' : null }, site(x)), x.other_names ? h('span', { class: 'muted' }, ` and ${plural(x.other_names, 'other name', 'other names')}`) : null);
 
 async function refresh() {
   try { data = await AW.api('GET', '/api/network/agents'); failed = false; } catch (_) { failed = true; }
@@ -84,7 +87,8 @@ function toolCard(a) {
   const marked = x => x.flag && x.flag !== 'own_port', seen = [...watched.filter(marked), ...watched.filter(x => !marked(x))];
   const shown = all.has(a.id || a.name) ? seen : seen.slice(0, Math.max(ROWS, seen.filter(marked).length));
   const seenRows = shown.map(x => h('tr', {},
-    firstCell(at(x), x.program || 'an unknown program', flagNote(x.flag),
+    firstCell(site(x) ? siteName(x) : at(x), (site(x) ? at(x) + ' · ' : '') + (x.program || 'an unknown program'), flagNote(x.flag),
+      x.suspicious ? note('A site often used to pass data to strangers. Another site can share this address.') : null,
       x.unanswered ? note(noAnswer(x) ? 'A try only: nothing had answered when AgentWarden looked.' : `${plural(x.unanswered, 'time', 'times')} nothing had answered when AgentWarden looked.`) : null),
     h('td', { class: 'num' }, num(x.count)),
     h('td', {}, when(x.last))));
@@ -101,8 +105,9 @@ function toolCard(a) {
       h('p', { class: 'muted' }, 'Named by the tool itself in a web call or a command. This is where AgentWarden can ask you first.'),
       table([['Site'], ['Times', 'num'], ['Last']], saidRows)) : null,
     h('div', { class: said.length ? 'nw-part' : null }, h('h3', { class: 'sub-title' }, 'Connections seen'),
-      h('p', { class: 'muted' }, 'Seen on this PC after they were made. AgentWarden did not filter or stop them, and misses most that last only a moment.'),
-      seen.length ? table([['Address and program'], ['Times', 'num'], ['Last']], seenRows)
+      h('p', { class: 'muted' }, 'Seen on this PC after they were made. AgentWarden did not filter or stop them, and misses most that last only a moment.'
+        + (seen.some(x => !x.flag && !site(x)) ? ' A row with only an address means: AgentWarden does not know this address. That alone is no warning.' : '')),
+      seen.length ? table([['Site, address and program'], ['Times', 'num'], ['Last']], seenRows)
         : h('p', {}, 'None seen so far. That does not mean there were none.'),
       seen.length > shown.length ? h('button', { type: 'button', class: 'btn btn-sm', style: 'margin-top:8px', 'data-fkey': 'nw-all-' + a.name, onclick: () => { all.add(a.id || a.name); AW.updateMounted(); } }, `Show all ${num(seen.length)}`) : null),
     droppedLine(a));
@@ -115,7 +120,8 @@ function limitsCard() {
       li('Sandbox: every connection goes through AgentWarden, which allows or blocks it. Nothing gets past that. The list holds the newest 200 sites of each sandbox, from the time AgentWarden has been recording.'),
       li('AI tools outside a sandbox: AgentWarden looks at this PC\'s list of open connections every few seconds. It sees them; it does not filter them. A connection that opens and closes in between is missed, and most quick requests are that short. So an empty list here does not mean that nothing happened.'),
       li('What protects you from the cloud metadata address is the question AgentWarden asks before a protected tool acts. This page is a second look afterwards.'),
-      li('A connection is only an address and a port. Which site it belongs to is known only when the tool named the site before acting.'),
+      li('A connection is only an address and a port. The site shown first is the one this PC looked up for that address (on Windows only). Take it as a hint: another site can share the address.'),
+      li('AgentWarden never reads which sites you visited. To find a name for an address, it asks this PC only about sites it knows, sites you trust and sites the tool named.'),
       li('A tool is recognised by the file name of its program (for example claude.exe) and the programs it starts. Tools that run inside another program, such as a script in node.exe or an extension in an editor, are not recognised here.'),
       li('For an app such as Cursor or the Claude desktop app, everything the app and the programs started inside it do is listed under the tool. That includes commands you type in its terminal yourself.'),
       li('How much data was sent cannot be measured without administrator rights, so it is not shown. Other kinds of traffic (UDP, QUIC, DNS lookups) are not visible either.'),
