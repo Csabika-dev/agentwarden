@@ -337,6 +337,8 @@
   }
 
   AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false) };
+  // The Protection page may have been drawn already, with a plain list in this place.
+  if (S.view === 'protection') AW.updateMounted();
 
   // Until the Protection page exists, the section gets a page of its own so it can be reached.
   setTimeout(() => {

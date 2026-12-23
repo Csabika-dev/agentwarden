@@ -109,7 +109,7 @@ if (TOKEN) {
 const EXPECT = {
   first: 'Nothing is protected yet', none: 'did not find an AI tool', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
   questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time',
-  missed: 'Some actions were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
+  missed: 'Some actions were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
 for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
@@ -312,6 +312,12 @@ await open('errors');
 // The text belongs to the AI tools part (ui-integrations.js), or to the page's own stand-in without it.
 check(/AI tools could not be loaded/.test(await text()), 'an error loading the AI tools is shown');
 
+// The answers can be there before ui-integrations.js is: its section still takes the place of the plain list.
+await open('fine', { query: '&late=integrations.js' });
+check(await js('document.querySelectorAll("[data-slot=gd-tools] .awi-tool").length') === 3, 'the AI tools keep their rows when their script comes after the answers');
+await sleep(4500);
+check(await js('document.querySelectorAll("[data-slot=gd-tools] .awi-tool").length') === 3 && await js('document.querySelectorAll("[data-slot=gd-tools] section").length') === 1, 'and after the next look they are there once');
+
 // A pause of one tool says which tool.
 await open('fine');
 await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15, tool: 'claude-code' }) });
@@ -357,6 +363,30 @@ await open('stopped');
 t = await js('document.querySelector("#content .gd-latest").innerText');
 check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
+
+// Refused because AgentWarden itself was in the way: the row says so once, and what to do.
+await click('See what happened');
+await until('document.querySelector("#content").innerText.includes("What it did")', 'the session in which something was stopped');
+t = await text();
+check(t.split('AgentWarden did not answer in time').length === 2 && t.includes('If you want this step, let the AI tool try it again.'), 'a step AgentWarden did not answer in time: said once, with what to do');
+await open('copies');
+await click('Show details');
+await until('document.querySelector("#content").innerText.includes("What it did")', 'the session without copies');
+t = await text();
+check(t.split('AgentWarden could not save the files first').length === 2 && t.includes('Cannot be undone'), 'a yes that came to nothing because no copy could be saved: said once');
+
+// A gap in the protection says what to do. What looking at it does not mend has no "Got it".
+await open('put_back');
+t = await text();
+check(t.includes('look in your AI tool at what it did before that') && t.includes('Got it'), 'a file that was missing: what to look at');
+await click('Open Activity');
+check(await js('AW.S.view') === 'record', '"Open Activity" leads to Activity');
+await open('record');
+t = await text();
+check(t.includes('Check that the disk is not full') && t.includes('AppData\\Local\\AgentWarden') && !t.includes('Got it'), 'a record that cannot be written: what to check, where, and no button that changes nothing');
+await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15 }) });
+await until('document.querySelector("#content").innerText.includes("Protection is paused until")', 'the pause', 8000);
+check((await text()).includes('The activity record is not complete'), 'a pause does not hide a gap');
 
 // Where Guard mode does not work, the page offers nothing that would do nothing.
 await open('mac');
@@ -412,6 +442,17 @@ await open('fine');
 await fetch(`${BASE}/mock/link?s=down`);
 await until('document.querySelector("#content").innerText.includes("AgentWarden is not running")', 'the light to say that AgentWarden is not running', 12000);
 check(/Start menu > AgentWarden/.test(await text()) && !(await text()).includes('Protection is on'), 'without the service the light does not claim protection, and says how to start it');
+await fetch(`${BASE}/mock/link?s=up`);
+// Blocking without the service works for Claude Code only: the light must not claim it for the others.
+await open('fine');
+const post = (route, body, method = 'POST') => fetch(BASE + route, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+await post('/api/guard/config', { when_off: 'block_risky' }, 'PUT');
+await post('/api/integrations/codex/protect', { skill: true });
+await js('location.reload()');
+await until('document.querySelector("#content")?.innerText.includes("AgentWarden is checking Claude Code and Codex")', 'two protected tools', 8000);
+await fetch(`${BASE}/mock/link?s=down`);
+await until('document.querySelector("#content").innerText.includes("AgentWarden is not running")', 'the light without the service', 12000);
+check((await text()).includes('Claude Code cannot do what would need a question, as you chose. Your other AI tools are not checked.'), 'without the service: what is blocked for Claude Code is not claimed for the other tools');
 await fetch(`${BASE}/mock/link?s=up`);
 await open('fine');
 await fetch(`${BASE}/mock/link?s=out`);

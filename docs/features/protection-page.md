@@ -13,10 +13,11 @@ a tool is protected the page stays short: one big button, and those rows without
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
   triangle: a question is open), *Something needs a look* (red square with a cross), *Protection is
   paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed). A gap in the
-  protection is yellow and says what it is: *Protection is not complete* (with how to restart
-  AgentWarden, when only that helps), *Some actions were not checked*, *Some actions may not have been
-  checked*, *Some changes cannot be undone*, *The activity record is not complete*, *A question was not
-  answered in time*. Without the service the light is grey: *AgentWarden is not running* or, after a
+  protection is yellow and says what it is and what to do: *Protection is not complete* (with how to
+  restart AgentWarden, when only that helps), *Some actions were not checked* and *Some actions may not
+  have been checked* (with *Open Activity*, which knows when), *Some changes cannot be undone* and *The
+  activity record is not complete* (with AgentWarden's data folder, where the disk may be full), *A
+  question was not answered in time*. A pause does not hide such a gap. Without the service the light is grey: *AgentWarden is not running* or, after a
   restart, *Not connected*, each with what to do. Each state has its own shape and words, so it does
   not depend on colour.
   The sentence says what happened (`alarm` of `/api/guard/state`; `light_reason` without it), for
@@ -76,7 +77,9 @@ was):
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
   (the last 200 actions). Each row says who decided, from `decided_by`: your rules (when they
   blocked), you, the AI tool's own question, nobody in time, AgentWarden protecting itself,
-  lockdown, the second opinion, a pause, AgentWarden not running, or copies that took too long. A
+  lockdown, the second opinion, a pause, a step AgentWarden cannot check in the form it was sent,
+  AgentWarden not running or not answering in time (then: let the
+  AI tool try it again), copies that took too long, or copies that could not be saved after your yes. A
   reason that the sentence already gives is not repeated;
 - its trust score (`AW.trust.card('session', key)`).
 
