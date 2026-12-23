@@ -2328,6 +2328,15 @@ VIEWS.terminal = {
 const osName = () => ({ linux: 'Linux', macos: 'macOS' })[(S.status || {}).os] || 'Windows';
 // A folder's full path as this PC's system writes it, and an example of one.
 const isFullPath = p => osName() === 'Windows' ? /^([a-zA-Z]:[\\/]|\\\\)/.test(p) : p.startsWith('/');
+// A path for comparing: one name for one file, however it is written. Linux tells capital letters apart.
+const pathKey = p => {
+  const s = String(p || '');
+  if (osName() === 'Windows') return s.replace(/\//g, '\\').replace(/(?<=.)\\+$/, '').toLowerCase();
+  const plain = s.replace(/(?<=.)\/+$/, '');
+  return osName() === 'Linux' ? plain : plain.toLowerCase();
+};
+// Whether a path is this folder, or lies in it.
+const inFolder = (p, folder) => { const k = pathKey(p), f = pathKey(folder); return !!f && (k === f || k.startsWith(f + (osName() === 'Windows' ? '\\' : '/'))); };
 const pathExample = () => ({ Linux: '/home/you/project', macOS: '/Users/you/project' })[osName()] || 'C:\\Users\\you\\Documents\\project';
 // A path in the sandbox's own workspace, without the long way there.
 function inWorkspace(sb, p) {
@@ -2402,7 +2411,7 @@ function rebaseList(base, draft, cur) {
   for (const x of cur) if (!b.has(x) && !out.includes(x)) out.push(x); // added elsewhere
   return out;
 }
-const grantKey = p => String(p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const grantKey = p => pathKey(String(p || '').trim());
 function rebaseGrants(base, draft, cur) {
   const bm = new Map(base.map(g => [grantKey(g.path), g])), cm = new Map(cur.map(g => [grantKey(g.path), g]));
   const out = [], seen = new Set();
@@ -3535,7 +3544,7 @@ const AW = window.AW = {
 };
 
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
-Object.assign(AW, { isFullPath, pathExample, keyMissing, keyHint });
+Object.assign(AW, { isFullPath, pathExample, pathKey, inFolder, keyMissing, keyHint });
 Object.assign(AW, { onWindows, howToStart, osName }); // the words that fit the system
 
 // ---------------------------------------------------------------- boot
