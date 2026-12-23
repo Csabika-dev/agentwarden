@@ -264,6 +264,9 @@ project. The result is a warning, not good news, when:
 - a pause or a lockdown decided about any of the messages, also when it lasted for a part of the check;
 - Guard mode is paused for one of your AI tools, or a tool in the list needs attention.
 
+Every message is listed with the answer it got. A sentence is there only when it says more than that: your
+settings allow it, it was not tried, or the answer was wrong. The number at the right is its record in Activity.
+
 Below the result is a list of the AI tools on this PC. For each one it says whether the hook entry really
 is in the tool's settings (read only, the same information as on the Protection page). A tool that has it
 also gets two messages in its own format: one that must be refused and one that must go through. Both get
