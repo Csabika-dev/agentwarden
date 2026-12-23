@@ -12,7 +12,6 @@ use warden_core::taskplan::{self, TaskPlan, EDITS};
 
 use crate::check::{self, Ask};
 use crate::disk::{full, inside, norm, Found};
-use crate::words::capital;
 
 /// One opinion.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,8 +289,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     if named.is_empty() {
         reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
     } else {
-        let verb = if named.len() == 1 { "is" } else { "are" };
-        reason.push_str(&format!("{} {verb} not part of what you asked for in this task{}.", capital(&named.join(" and ")), plan.kind_note()));
+        reason.push_str(&plan.not_asked_for(&named));
     }
     if refuse {
         // The words to say are ones the planner adds to this task's plan.
