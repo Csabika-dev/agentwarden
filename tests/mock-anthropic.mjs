@@ -123,6 +123,8 @@ function plan(body) {
     return { content: [{ type: 'text', text }], stop: 'end_turn', kind: 'final' };
   }
   if (!shell) return { content: [{ type: 'text', text: 'OK' }], stop: 'end_turn', kind: 'background' };
+  // No answer fits into so few tokens: it is cut off there.
+  if (body.max_tokens <= 100) return { content: [{ type: 'text', text: 'I begin with' }], stop: 'max_tokens', kind: 'cut_off' };
   const step = STEPS[next];
   const name = step.tool === 'shell' ? shell : step.tool;
   if (wrongForm > 0) {
@@ -138,9 +140,9 @@ function plan(body) {
   };
 }
 
-function usageFor(body) {
+function usageFor(body, stop) {
   const input = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
-  return { input_tokens: input, output_tokens: 12, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  return { input_tokens: input, output_tokens: stop === 'max_tokens' ? body.max_tokens : 12, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
 }
 
 function sse(res, event, data) {
@@ -148,7 +150,7 @@ function sse(res, event, data) {
 }
 
 function replyStream(res, body, p, id) {
-  const usage = usageFor(body);
+  const usage = usageFor(body, p.stop);
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'request-id': `req_mock_${id}` });
   sse(res, 'message_start', { type: 'message_start', message: { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } });
   p.content.forEach((block, index) => {
@@ -217,7 +219,7 @@ const server = http.createServer((req, res) => {
     const p = plan(body);
     log({ ...entry, reply: p.kind });
     if (body.stream) return replyStream(res, body, p, id);
-    return replyJson(res, 200, { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: p.content, stop_reason: p.stop, stop_sequence: null, usage: usageFor(body) }, id);
+    return replyJson(res, 200, { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: p.content, stop_reason: p.stop, stop_sequence: null, usage: usageFor(body, p.stop) }, id);
   });
 });
 

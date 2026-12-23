@@ -1427,6 +1427,8 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
             mu.requests += 1;
             add(&mut mu.input_tokens, pt.input);
             add(&mut mu.output_tokens, pt.output);
+            add(&mut mu.cache_read_tokens, pt.cache_read);
+            add(&mut mu.cache_write_tokens, pt.cache_write_5m.saturating_add(pt.cache_write_1h));
             mu.cost_usd += c;
         }
         (u.cost_usd, meta.gateway.budget_usd)
@@ -3268,6 +3270,19 @@ mod tests {
             line.sb.meta.write().unwrap().gateway.budget_usd = 0.0;
             assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 200);
             assert!(line.spent() > 5.0);
+        }
+
+        #[tokio::test]
+        async fn each_model_has_its_cache_counted_too() {
+            let usage = json!({"input_tokens": 4, "cache_creation_input_tokens": 5_200, "cache_read_input_tokens": 24_800, "output_tokens": 812});
+            let line = Line::new(5.0, move |_, _| (200, json!({"id": "m", "type": "message", "role": "assistant", "model": OPUS_5_6, "content": [], "stop_reason": "end_turn", "usage": usage}))).await;
+            assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 200);
+            let used = serde_json::to_value(&line.sb.meta.read().unwrap().usage).unwrap();
+            for of in [&used, &used["by_model"][OPUS_5_6]] {
+                assert_eq!((&of["input_tokens"], &of["cache_write_tokens"], &of["cache_read_tokens"], &of["output_tokens"]), (&json!(4), &json!(5_200), &json!(24_800), &json!(812)), "{used}");
+            }
+            // The file of a sandbox that an older version made has no such numbers.
+            assert!(serde_json::from_value::<crate::state::ModelUsage>(json!({"requests": 1, "input_tokens": 2, "output_tokens": 3, "cost_usd": 0.5})).is_ok());
         }
 
         #[tokio::test]

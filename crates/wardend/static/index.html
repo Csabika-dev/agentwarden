@@ -878,6 +878,8 @@ function fmtBytes(n) {
 }
 const fmtCost = n => { n = Number(n) || 0; return '$' + n.toFixed(n && n < 0.1 ? 4 : 2); }; // a request can cost less than a cent
 const fmtNum = n => (Number(n) || 0).toLocaleString();
+// Of a long conversation nearly everything is in the AI's cache, and the provider names that apart from the rest.
+const tokensRead = u => ['input_tokens', 'cache_read_tokens', 'cache_write_tokens'].reduce((n, k) => n + (Number(u[k]) || 0), 0);
 // ---- Dates and times, the same on every page: today "1:26 PM" (or "13:26", as the browser's language has it), on another
 // day of this year "Dec 23, 1:26 PM", and older ones with the year. when() puts the full date and time on hover.
 const MONTH = { month: 'short', day: 'numeric' };
@@ -965,7 +967,7 @@ function describeLocal(e) {
     case 'approval.requested': return `Asked for permission to reach ${hp}`;
     case 'approval.decided': return `Network request to ${hp} was ${d.allow === true ? 'allowed' : d.allow === false ? 'blocked' : 'decided'}${d.remember ? ' (remembered)' : ''}`;
     case 'api.request': return `AI request${d.model ? ' to ' + d.model : ''}`;
-    case 'api.response': return `AI reply from ${d.model || 'model'}: ${fmtNum(d.input_tokens)} in / ${fmtNum(d.output_tokens)} out tokens, ${fmtCost(d.cost_usd)}`;
+    case 'api.response': return `AI reply from ${d.model || 'model'}: ${fmtNum(tokensRead(d))} in / ${fmtNum(d.output_tokens)} out tokens, ${fmtCost(d.cost_usd)}`;
     case 'api.blocked': return `AI request blocked${d.reason ? ': ' + d.reason : ''}`;
     case 'api.redaction': {
       // details.redacted is a map of secret kind -> count (gateway.rs).
@@ -2673,22 +2675,22 @@ VIEWS.usage = {
     slot(el, 'kpi', card('What the agent asked the AI, and what it cost', 'dollar', null,
       h('div', { class: 'tiles' }, spentTile(u, g),
         tile('Requests', fmtNum(u.requests), `${fmtNum(u.blocked)} blocked by AgentWarden`),
-        tile('Tokens the AI read', fmtNum(u.input_tokens), `and ${fmtNum(u.cache_read_tokens)} from its cache`),
-        tile('Tokens the AI wrote', fmtNum(u.output_tokens), `and ${fmtNum(u.cache_write_tokens)} into its cache`)),
+        tile('Tokens the AI read', fmtNum(tokensRead(u)), `${fmtNum(u.cache_read_tokens)} of them from its cache`),
+        tile('Tokens the AI wrote', fmtNum(u.output_tokens))),
       budgetBar(u.cost_usd, g.budget_usd)));
     const bm = Object.entries(u.by_model || {});
     const maxCost = Math.max(1e-9, ...bm.map(([, m]) => Number(m.cost_usd) || 0));
     slot(el, 'models', card('By AI model', 'api', null, bm.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Read'), h('th', { class: 'num' }, 'Written'), h('th', { class: 'num' }, 'Cost'), h('th', { style: 'width:22%' }, h('span', { class: 'sr-only' }, 'Compared with the most expensive model')))),
       h('tbody', {}, bm.sort((a, b) => (b[1].cost_usd || 0) - (a[1].cost_usd || 0)).map(([name, m]) => h('tr', {},
-        h('td', { class: 'mono' }, name), h('td', { class: 'num' }, fmtNum(m.requests)), h('td', { class: 'num' }, fmtNum(m.input_tokens)), h('td', { class: 'num' }, fmtNum(m.output_tokens)), h('td', { class: 'num' }, fmtCost(m.cost_usd)),
+        h('td', { class: 'mono' }, name), h('td', { class: 'num' }, fmtNum(m.requests)), h('td', { class: 'num' }, fmtNum(tokensRead(m))), h('td', { class: 'num' }, fmtNum(m.output_tokens)), h('td', { class: 'num' }, fmtCost(m.cost_usd)),
         h('td', {}, bar((Number(m.cost_usd) || 0) / maxCost * 100, 'ok', 'Cost compared with the most expensive model')))))))
       : h('p', { class: 'muted' }, 'No request was answered so far.')));
     const c = S.cache[sb.id];
     if (!c || c.loading) { slot(el, 'calls', h('p', { class: 'muted' }, 'Loading…')); return; }
     const rows = c.api.slice(0, 200);
     slot(el, 'calls', rows.length ? h('ul', { class: 'rec-list' }, rows.map(e => factRow(e, (e, d) => [
-      ['AI model', d.model], ['Answer', d.status != null ? 'HTTP ' + d.status : ''], ['Tokens read', d.input_tokens != null ? fmtNum(d.input_tokens) : ''], ['Tokens written', d.output_tokens != null ? fmtNum(d.output_tokens) : ''],
+      ['AI model', d.model], ['Answer', d.status != null ? 'HTTP ' + d.status : ''], ['Tokens read', d.input_tokens != null && d.usage_complete !== false ? fmtNum(tokensRead(d)) : ''], ['Tokens written', d.output_tokens != null && d.usage_complete !== false ? fmtNum(d.output_tokens) : ''],
       ['Cost', d.cost_usd != null ? fmtCost(d.cost_usd) : ''], ['Took', d.latency_ms != null ? fmtDur(d.latency_ms) : ''], ['Ended because', d.stop_reason], ['Sent in parts', d.stream ? 'yes' : '']])))
       : h('p', { class: 'muted' }, 'No request so far.'));
   }
@@ -2955,7 +2957,7 @@ function ordinary(e) {
 const sum = (r, of) => r.reduce((n, e) => n + (Number(of(e)) || 0), 0);
 const IN_ALL = {
   'network.close': r => `The agent finished talking to ${(r[0].network || {}).host || r[0].resource}. In all it sent ${fmtBytes(sum(r, e => e.network && e.network.bytes_out))} and received ${fmtBytes(sum(r, e => e.network && e.network.bytes_in))}.`,
-  'api.response': r => `The AI model (${details(r[0]).model}) replied. In all it read ${fmtNum(sum(r, e => details(e).input_tokens))} tokens and wrote ${fmtNum(sum(r, e => details(e).output_tokens))}; this cost about ${fmtCost(sum(r, e => details(e).cost_usd))}.`,
+  'api.response': r => `The AI model (${details(r[0]).model}) replied. In all it read ${fmtNum(sum(r, e => tokensRead(details(e))))} tokens and wrote ${fmtNum(sum(r, e => details(e).output_tokens))}; this cost about ${fmtCost(sum(r, e => details(e).cost_usd))}.`,
 };
 const TOGETHER = 5 * 60000, FEW = 4;
 const IDS = new Set(['id', 'ts', 'hash', 'prev_hash', 'call_id', 'tool_use_id', 'ip', 'ips', 'stop_reason']);
