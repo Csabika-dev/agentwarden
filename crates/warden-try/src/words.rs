@@ -5,6 +5,7 @@
 use serde_json::{json, Value};
 use warden_core::guard::words::{self, Loss, Question, Why};
 use warden_core::guard::{self as core, ActionKind, GuardConfig, Rule};
+use warden_core::hz_light::{self, Called};
 use warden_core::inject::Scan;
 
 use crate::advisers::without_name;
@@ -143,23 +144,21 @@ pub fn warning(action: &core::Action, scan: &Scan, taints: bool) -> String {
     warning
 }
 
-/// Guard mode's light and its one sentence. `alarm`: something was blocked or found in the
-/// last 15 minutes and the person has not looked yet.
-pub fn light(q: &Value) -> Value {
-    let protected = q["protected"].as_u64().unwrap_or(0);
-    let (light, reason) = if q["lockdown"] == true {
-        ("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".to_string())
-    } else if q["alarm"] == true {
-        ("red", "AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.".to_string())
-    } else if q["pending"].as_u64().unwrap_or(0) > 0 {
-        ("yellow", "An AI tool is waiting for your answer.".to_string())
-    } else if let Some(until) = q["paused"].as_str() {
-        let whom = q["paused_tool"].as_str().map(core::tool_name).unwrap_or("every AI tool");
-        ("yellow", format!("Guard mode is paused for {whom} until {until}."))
-    } else if protected == 0 {
-        ("green", "Guard mode is ready. No AI tool is protected yet.".to_string())
-    } else {
-        ("green", format!("AgentWarden is checking {protected} AI tool{}.", if protected == 1 { "" } else { "s" }))
+/// Guard mode's light, its one sentence and what it calls out. `alarms`: those of the last 15
+/// minutes that the person has not seen, the oldest first.
+pub fn light(q: &Value) -> Result<Value, String> {
+    let count = |k: &str| q[k].as_u64().unwrap_or(0) as usize;
+    let open: Vec<Called> = if q["alarms"].is_null() { vec![] } else { crate::read(&q["alarms"])? };
+    let called = hz_light::shown(&open.iter().collect::<Vec<_>>());
+    let is_red = called.is_some_and(|(c, _)| c.alarm.is_red());
+    let (light, reason) = match (called, q["paused"].as_str()) {
+        _ if q["lockdown"] == true => ("red", hz_light::LOCKDOWN.to_string()),
+        (Some((c, more)), _) if is_red => ("red", c.sentence(more)),
+        _ if count("pending") > 0 => ("yellow", hz_light::questions(count("pending"))),
+        (Some((c, more)), _) => ("yellow", c.sentence(more)),
+        (None, Some(until)) => ("yellow", hz_light::paused(q["paused_tool"].as_str(), until)),
+        _ if count("protected") == 0 => ("green", hz_light::NONE_PROTECTED.to_string()),
+        _ => ("green", hz_light::checking(count("protected"))),
     };
-    json!({ "light": light, "light_reason": reason })
+    Ok(json!({ "light": light, "light_reason": reason, "alarm": called.map(|(c, more)| c.view(more)) }))
 }

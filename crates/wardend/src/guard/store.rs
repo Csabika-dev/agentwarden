@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{self as core, GuardConfig};
-use warden_core::hz_light::{self, Alarm, Missed};
+use warden_core::hz_light::{self, Called, Missed};
 
 use super::backup::FileRec;
 use crate::state::{write_atomic, AppRef};
@@ -84,50 +84,19 @@ struct Saved {
     last: Option<Value>,
 }
 
-/// One alarm, with the record and the session it is about.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Called {
-    seq: u64,
-    ts: String,
-    /// Empty for what the hook program stopped while AgentWarden was not running.
-    session: String,
-    #[serde(flatten)]
-    alarm: Alarm,
-}
-
-impl Called {
-    fn fresh(&self) -> bool {
-        fresh(&self.ts)
-    }
-
-    /// Trying the same thing again is no second alarm.
-    fn same(&self, other: &Called) -> bool {
-        self.session == other.session && self.alarm == other.alarm
-    }
-}
-
 /// Whether something happened so lately that the light still calls it out.
 fn fresh(ts: &str) -> bool {
     parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES))
 }
 
 impl Saved {
-    /// The alarm the light shows (the newest red one, else the newest question nobody
-    /// answered), and how many others there are.
+    /// The alarm the light shows, and how many others there are.
     fn called(&self) -> Option<(&Called, usize)> {
-        let open: Vec<&Called> = self.alarms.iter().filter(|c| c.fresh()).collect();
-        let shown = *open.iter().rev().find(|c| c.alarm.is_red()).or(open.last())?;
-        let mut others: Vec<&Called> = vec![];
-        for c in open {
-            if !c.same(shown) && !others.iter().any(|o| o.same(c)) {
-                others.push(c);
-            }
-        }
-        Some((shown, others.len()))
+        hz_light::shown(&self.alarms.iter().filter(|c| fresh(&c.ts)).collect::<Vec<_>>())
     }
 
     fn call_out(&mut self, c: Called) {
-        self.alarms.retain(Called::fresh);
+        self.alarms.retain(|c| fresh(&c.ts));
         self.alarms.push(c);
         let extra = self.alarms.len().saturating_sub(MAX_ALARMS);
         self.alarms.drain(..extra);
@@ -355,10 +324,10 @@ pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
 /// What the light says about a problem.
 fn problem_text(kind: &str) -> &'static str {
     match kind {
-        "settings" => "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
-        "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
+        "settings" => "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
+        "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
-        "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
+        "failed" => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
@@ -748,17 +717,14 @@ impl Guard {
     /// before a pause and the state of the tools.
     fn first(&self, app: &AppRef, s: &Saved, pending: usize) -> Option<(&'static str, String, About)> {
         if crate::lockdown::is_on(app) {
-            return Some(("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".into(), About::Now));
+            return Some(("red", hz_light::LOCKDOWN.into(), About::Now));
         }
         let record = crate::auditcheck::light(app); // [auditcheck] the record and its fingerprints
         let is = |tone: &str| record.as_ref().filter(|(t, _)| *t == tone).map(|(_, why)| why.clone());
         if let Some(why) = is("red") {
             return Some(("red", why, About::Record));
         }
-        let called = s.called().map(|(c, more)| {
-            let more = if more > 0 { format!(" And {more} more.") } else { String::new() };
-            (c.alarm.is_red(), format!("{}{more}", c.alarm.sentence()))
-        });
+        let called = s.called().map(|(c, more)| (c.alarm.is_red(), c.sentence(more)));
         match &called {
             Some((true, why)) => return Some(("red", why.clone(), About::Alarm)),
             _ if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) => {
@@ -767,7 +733,7 @@ impl Guard {
             _ => {}
         }
         if pending > 0 {
-            return Some(("yellow", "An AI tool is waiting for your answer.".into(), About::Now));
+            return Some(("yellow", hz_light::questions(pending), About::Now));
         }
         if let Some((_, why)) = called {
             return Some(("yellow", why, About::Alarm));
@@ -800,17 +766,16 @@ impl Guard {
         let (light, reason) = if let Some((light, why, _)) = first {
             (light, why)
         } else if let Some(p) = &paused {
-            let whom = p.tool.as_deref().map(core::tool_name).unwrap_or("every AI tool");
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-            ("yellow", format!("Guard mode is paused for {whom} until {until}."))
+            ("yellow", hz_light::paused(p.tool.as_deref(), &until))
         } else if let Some(t) = with_status("needs_attention").first() {
             ("yellow", format!("{} needs attention.", clip(t["name"].as_str().unwrap_or("An AI tool"), 60)))
         } else if protected.is_empty() {
-            ("green", "Guard mode is ready. No AI tool is protected yet.".to_string())
+            ("green", hz_light::NONE_PROTECTED.to_string())
         } else {
-            ("green", format!("AgentWarden is checking {} AI tool{}.", protected.len(), if protected.len() == 1 { "" } else { "s" }))
+            ("green", hz_light::checking(protected.len()))
         };
-        let alarm = s.called().map(|(c, more)| json!({ "kind": c.alarm.kind, "tool_name": c.alarm.tool_name, "text": c.alarm.text, "session": c.session, "more": more }));
+        let alarm = s.called().map(|(c, more)| c.view(more));
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
             "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected,

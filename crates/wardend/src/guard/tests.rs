@@ -418,7 +418,7 @@ async fn a_pause_records_everything_and_ends_by_itself() {
     }
     let (st, state) = call(&app, "POST", "/api/guard/pause", Some(json!({ "minutes": 15 }))).await;
     assert_eq!((st, state["light"].as_str()), (StatusCode::OK, Some("yellow")));
-    assert!(state["light_reason"].as_str().unwrap().starts_with("Guard mode is paused for every AI tool until"));
+    assert!(state["light_reason"].as_str().unwrap().starts_with("Protection is paused for every AI tool until"));
     assert!(state["paused"]["until"].is_string() && state["paused"]["tool"].is_null());
     // Paused: the risky read is not stopped, but it is recorded with what was found.
     assert!(silent(&hook(&app, "PreToolUse", read()).await));
@@ -1064,7 +1064,7 @@ async fn settings_that_cannot_be_read_are_kept_and_reported() {
     std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"strict\", \"when_off\": ").unwrap();
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
     assert_eq!((state["light"].as_str(), state["profile"].as_str()), (Some("yellow"), Some("casual")));
-    assert_eq!(state["light_reason"], "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
+    assert_eq!(state["light_reason"], "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
     assert!(std::fs::read_to_string(app.data.join("guard.json.bad")).unwrap().contains("strict"), "the file is kept");
     let e = events(&app, "guard.config");
     assert_eq!((e.len(), e[0].details["problem"].as_str(), e[0].source.as_str()), (1, Some("settings"), "daemon"));

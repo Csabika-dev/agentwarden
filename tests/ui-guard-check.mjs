@@ -380,8 +380,8 @@ for (const [sc, title, said, buttons] of [
   ['stopped', LOOK, 'Claude Code was stopped: it wanted to stop or remove AgentWarden. And 2 more.', 'See what happened, Mark as seen, Pause protection'],
   ['injection', LOOK, 'Claude Code read hidden instructions in docs-site. See what it read before you go on.', 'Mark as seen, Pause protection'], // its row below leads there
   ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it, Pause protection'],
-  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what they did.', 'Open Activity, Got it, Pause protection'],
-  ['decision', 'Something is waiting for you', 'An AI tool is waiting for your answer.', 'Answer the question, Pause protection'],
+  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'Open Activity, Got it, Pause protection'],
+  ['decision', 'Something is waiting for you', 'An AI tool has a question for you.', 'Answer the question, Pause protection'],
 ]) {
   await open(sc);
   const l = await lightSays();
