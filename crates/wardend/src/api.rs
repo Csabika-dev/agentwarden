@@ -717,6 +717,15 @@ struct AlertReq {
     ai: bool,
     #[serde(default)]
     action_taken: String,
+    // The same in parts, for the page. An alert without them is shown from its explanation.
+    #[serde(default)]
+    happened: String,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    todo: String,
+    #[serde(default)]
+    technical: String,
 }
 
 fn analyzer_only(c: &Caller) -> R<()> {
@@ -728,11 +737,14 @@ fn analyzer_only(c: &Caller) -> R<()> {
 
 async fn raise_alert(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(a): Json<AlertReq>) -> R<Json<Value>> {
     analyzer_only(&c)?;
-    let mut d = Draft::new("alert", "alert.raised", "analyzer")
-        .severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium))
-        .resource(a.title.clone())
-        .details(json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
-            "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken }));
+    let mut details = json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
+        "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken });
+    for (k, v) in [("happened", a.happened), ("why", a.why), ("todo", a.todo), ("technical", a.technical)] {
+        if !v.trim().is_empty() {
+            details[k] = json!(v);
+        }
+    }
+    let mut d = Draft::new("alert", "alert.raised", "analyzer").severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium)).resource(a.title.clone()).details(details);
     if let Some(s) = &a.sandbox_id {
         d = d.sandbox(s);
     }
@@ -933,6 +945,19 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/alerts", &[("cookie", &cookie), ("x-warden", "1")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1"), ("x-warden-actor", "analyzer")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], alert).await.0, StatusCode::OK);
+        // An alert in parts: kept as sent, with keys taken out as in the explanation; one without them stays as it was.
+        let text = "It read ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 from a file.";
+        let parts = json!({ "severity": "high", "title": "t2", "explanation": text, "happened": text, "why": text, "todo": text, "technical": text }).to_string();
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1")], &parts).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], &parts).await.0, StatusCode::OK);
+        let log = std::fs::read_to_string(app.audit.path()).unwrap();
+        let alerts: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["action"] == "alert.raised").collect();
+        assert_eq!(alerts.len(), 2, "only the alert watcher's own");
+        for k in ["happened", "why", "todo", "technical"] {
+            assert!(alerts[0]["details"].get(k).is_none(), "{:?}", alerts[0]);
+            assert_eq!(alerts[1]["details"][k], alerts[1]["details"]["explanation"]);
+        }
+        assert!(!log.contains("ghp_a1B2c3"), "{:?}", alerts[1]);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("cookie", &cookie), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::OK);
 

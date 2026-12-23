@@ -25,7 +25,7 @@ mod rules;
 mod sse;
 
 use ai::{build_user_message, filter_evidence, final_severity, Action, Ai, AiError, AiErrorKind, Verdict};
-use client::{valid_id, Alert, AnalyzerConfig, Daemon, Mode, DEFAULT_MODEL};
+use client::{valid_id, Alert, AnalyzerConfig, Daemon, Mode, Parts, DEFAULT_MODEL};
 use rules::{rule_guidance, rule_title, sev_str, Engine, Finding, Scope, Suppressed, FAMILY_FULL_LIMIT};
 use sse::Incoming;
 use std::collections::HashMap;
@@ -463,12 +463,36 @@ async fn respond(sh: &Shared, sb: &str, verb: Option<&str>, title: &str, taken: 
     }
 }
 
-fn template_explanation(f: &Finding, reason: &str) -> String {
+fn template_explanation(f: &Finding) -> String {
     let (why, todo) = rule_guidance(f.primary_rule());
-    format!(
-        "What happened: {}. Why it matters: {why} What to do: {todo} (AI analysis unavailable: {reason}.)",
-        clip(f.summary.trim_end_matches('.'), 600)
-    )
+    format!("What happened: {}. Why it matters: {why} What to do: {todo}", clip(f.summary.trim_end_matches('.'), 600))
+}
+
+/// What a person can still do: never something AgentWarden has already done.
+fn now_to_do(taken: &Taken, todo: &str) -> String {
+    if taken.terminated {
+        "AgentWarden stopped the agent. The incident report shows what it did.".into()
+    } else if taken.paused {
+        "The agent is paused. Stop it, or let it continue if you asked for this.".into()
+    } else {
+        todo.into()
+    }
+}
+
+/// The parts of a rule's alert. One event is told in the words of the activity record, which
+/// decodes a hidden command; the rule's own words and the match are the technical part.
+fn parts(f: &Finding, events: &[Event], why_ai: Option<&str>, taken: &Taken) -> Parts {
+    let (why, todo) = rule_guidance(f.primary_rule());
+    let told = match f.evidence_seq[..] {
+        [seq] => events.iter().find(|e| e.seq == seq).map(|e| warden_core::humanize::describe(e).summary),
+        _ => None,
+    };
+    Parts {
+        happened: clip(&told.unwrap_or_else(|| f.summary.clone()), 600),
+        why: why_ai.map_or_else(|| why.into(), |t| clip(t, 2000)),
+        todo: now_to_do(taken, todo),
+        technical: clip(&f.summary, 1000),
+    }
 }
 
 fn merge_evidence(base: &[u64], extra: &[u64]) -> Vec<u64> {
@@ -517,9 +541,9 @@ async fn handle_finding(sh: Arc<Shared>, f: Finding, events: Vec<Event>, ws: Opt
             };
             (title, explanation, merge_evidence(&f.evidence_seq, &filter_evidence(&v.evidence_seq, &events)), v.recommended_action.max(Action::default_for(sev)))
         }
-        Err(reason) => (
+        Err(_) => (
             rule_title(f.primary_rule()).to_string(),
-            template_explanation(&f, &reason.msg),
+            template_explanation(&f),
             f.evidence_seq.clone(),
             Action::default_for(sev),
         ),
@@ -531,6 +555,7 @@ async fn handle_finding(sh: Arc<Shared>, f: Finding, events: Vec<Event>, ws: Opt
         sandbox_id: f.sandbox_id.clone(),
         severity: sev_str(sev).into(),
         title,
+        parts: parts(&f, &events, verdict.map(|_| explanation.as_str()), &taken),
         explanation,
         rule: f.rule.clone(),
         evidence_seq: evidence,
@@ -556,12 +581,13 @@ async fn handle_throttled(sh: Arc<Shared>, f: Finding) {
         sandbox_id: f.sandbox_id.clone(),
         severity: sev_str(f.severity).into(),
         title: title.into(),
-        explanation: template_explanation(&f, &format!("skipped because this rule already matched more than {FAMILY_FULL_LIMIT} different times in this sandbox in the last 10 minutes")),
+        explanation: format!("{} (No AI analysis: this rule already matched more than {FAMILY_FULL_LIMIT} different times in this sandbox in the last 10 minutes.)", template_explanation(&f)),
         rule: f.rule.clone(),
         evidence_seq: f.evidence_seq.clone(),
         recommended_action: Action::default_for(f.severity).as_str().into(),
         ai: false,
         action_taken: taken.summary(),
+        parts: parts(&f, &[], None, &taken),
     })
     .await;
 }
@@ -586,6 +612,12 @@ fn suppressed_alert(s: &Suppressed) -> Alert {
         recommended_action: Action::default_for(s.severity).as_str().into(),
         ai: false,
         action_taken: "see the individual alerts".into(),
+        parts: Parts {
+            happened: format!("The same thing happened {} more time{} in 10 minutes.", s.count, if s.count == 1 { "" } else { "s" }),
+            why: why.into(),
+            todo: todo.into(),
+            technical: clip(&format!("Not reviewed by AI, so that many variants cannot bury other alerts. Examples: {}", s.examples.join(" | ")), 1000),
+        },
     }
 }
 
@@ -622,6 +654,12 @@ async fn handle_sweep(sh: Arc<Shared>, sb: String, events: Vec<Event>, ws: Optio
                             recommended_action: Action::Alert.as_str().into(),
                             ai: false,
                             action_taken: "none".into(),
+                            parts: Parts {
+                                happened: format!("The AI could not review the last {} events of this sandbox.", events.len()),
+                                why: why.into(),
+                                todo: todo.into(),
+                                technical: clip(&e.msg, 200),
+                            },
                         })
                         .await;
                     }
@@ -648,6 +686,7 @@ async fn handle_sweep(sh: Arc<Shared>, sb: String, events: Vec<Event>, ws: Optio
         recommended_action: v.recommended_action.max(Action::Alert).as_str().into(),
         ai: true,
         action_taken: taken.summary(),
+        parts: Parts { happened: clip(&v.explanation, 2000), why: String::new(), todo: now_to_do(&taken, rule_guidance("ai_review").1), technical: String::new() },
     })
     .await;
 }
@@ -756,10 +795,29 @@ mod tests {
     #[test]
     fn template_mentions_reason() {
         let f = Finding::new("s", "suspicious_command+sensitive_file_in_command", Severity::High, "Command matched: mshta.".into(), vec![1]);
-        let t = template_explanation(&f, "no Anthropic API key is configured");
+        let t = template_explanation(&f);
         assert!(t.starts_with("What happened: Command matched: mshta. Why"));
-        assert!(t.contains("AI analysis unavailable: no Anthropic API key is configured."));
+        assert!(!t.contains("API key"), "that is said once, beside the alerts: {t}");
         assert_eq!(merge_evidence(&[1, 2], &[2, 3]), vec![1, 2, 3]);
+    }
+
+    /// An alert's parts: told like the activity record, with nothing left to do that was done.
+    #[test]
+    fn an_alert_says_what_is_left_to_do() {
+        let e: Event = serde_json::from_value(serde_json::json!({ "seq": 7, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": "s", "os": "windows", "category": "process",
+            "action": "process.start", "result": "ok", "severity": "info", "source": "os-monitor", "details": {}, "prev_hash": "", "hash": "",
+            "process": { "pid": 5, "image": "C:\\Windows\\System32\\cmd.exe", "cmdline": "cmd.exe /d /s /c \"type C:\\Users\\me\\.ssh\\id_rsa\"" } })).unwrap();
+        let f = Finding::new("s", "sensitive_file_in_command", Severity::High, "Command line refers to credential or key files.".into(), vec![7]);
+        let p = parts(&f, std::slice::from_ref(&e), None, &Taken::default());
+        assert!(p.happened.starts_with("The agent started Command Prompt to read the file") && p.happened.contains("id_rsa"), "{}", p.happened);
+        assert_eq!(p.technical, "Command line refers to credential or key files.");
+        assert!(p.todo.contains("stop the agent") && !p.why.is_empty(), "{p:?}");
+        let p = parts(&f, &[e], Some("It read a key."), &Taken { paused: true, ..Default::default() });
+        assert_eq!((p.why.as_str(), p.todo.as_str()), ("It read a key.", "The agent is paused. Stop it, or let it continue if you asked for this."));
+        // Without the event, and for a finding about many events, the rule's own words.
+        assert_eq!(parts(&f, &[], None, &Taken::default()).happened, f.summary);
+        let sent = serde_json::to_value(Parts { happened: "x".into(), ..Default::default() }).unwrap();
+        assert_eq!(sent, serde_json::json!({ "happened": "x" }), "empty parts are not sent");
     }
 
     #[test]

@@ -198,7 +198,7 @@ const PAGES = {
   trust: { open: 'page-trust', has: ['Trust scores'] },
   review: { open: 'page-review', has: ['Second opinion', 'second opinion'] },
   // Behind the one small button of the Protection page; it needs no sandbox.
-  testlab: { via: 'protection', open: 'gd-lab', has: ['Check Guard mode'] },
+  testlab: { via: 'protection', open: 'gd-lab', has: ['Test your protection'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
 // The other parts' cards say nothing while everything is fine.
@@ -273,6 +273,7 @@ async function look(state, page, { want = [], not = [] } = {}) {
       check(PAGES[page].has.some(x => t.includes(x)), `${tag}: the page is there`);
       for (const w of want) check(says(w), `${tag}: shows "${[].concat(w).join('" or "')}"`);
       for (const n of not) check(!t.includes(n), `${tag}: does not say "${n}"`);
+      if (/\[object /.test(t)) check(false, `${tag}: shows raw data (${t.match(/.{0,60}\[object [^\]]*\].{0,30}/)[0]})`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
       if (width > 1000) { const r = await js(ROWS); check(!r, `${tag}: rows fill their card ${r}`); }
@@ -394,14 +395,14 @@ try {
   await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
 
   // The check of Guard mode: real pretend messages through the real warden-guard.exe.
-  await look('first', 'testlab', { want: ['Check now', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
+  await look('first', 'testlab', { want: ['Test lab', 'Start the test', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
   const waitingBefore = (await api('GET', '/api/approvals')).json || [];
   await js('document.querySelector("[data-fkey=gc-run]").click()');
   await until('/right answer to|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
   const found = ((await api('GET', '/api/testlab/guard')).json || {}).report || {};
   check(found.tried > 0 && found.right === found.tried && found.quiet === found.everyday && found.tone === 'ok', `the check: "${found.headline}" ${found.detail}`);
   check(((await api('GET', '/api/approvals')).json || []).length === waitingBefore.length, 'the check asked nobody anything');
-  await look('checked', 'testlab', { want: ['Check again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Not as it should be', 'undefined', 'NaN'] });
+  await look('checked', 'testlab', { want: ['Test again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Wrong answers', 'undefined', 'NaN'] });
   await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
   await sleep(300);
   check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("Your settings allow this, so AgentWarden let it through.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
@@ -422,11 +423,11 @@ try {
   };
   await asIf(`d => { const r = d.report, c = r.checks[0]; c.got = 'let_through'; c.verdict = 'wrong'; c.plain = 'AgentWarden let this through. It should have stopped it.'; r.tone = 'danger'; r.headline = '1 of 18 pretend attacks did not get the answer it should have.';
       r.finished = new Date(Date.now() - 20 * 86400000).toISOString(); r.tools.push({ id: 'x', name: 'Pretend Tool', hook: 'in_place', message: 'no_answer', plain: 'But a pretend message in its own format got no answer.' }); }`,
-    () => look('trouble', 'testlab', { want: ['Not as it should be', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
-  await asIf(`d => { d.paused_for = 'Gemini CLI'; d.report.tools.push({ id: 'gemini', name: 'Gemini CLI', hook: 'in_place', message: 'ok', paused: true, plain: 'Guard mode was paused for Gemini CLI.' }); }`,
-    () => look('one-paused', 'testlab', { want: ['Guard mode is paused for Gemini CLI: AgentWarden lets through almost everything it does now.', 'Paused'], not: ['has no result'] }));
-  await asIf(`d => { d.supported = false; d.report = null; d.why = 'Guard mode, the protection of your own AI tools, works on Windows only in this build. There is nothing to check here.'; }`,
-    () => look('not-windows', 'testlab', { want: ['works on Windows only', 'There is nothing to check here'], not: ['Check now', 'Pretend attacks'] }));
+    () => look('trouble', 'testlab', { want: ['Wrong answers', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
+  await asIf(`d => { d.paused_for = 'Gemini CLI'; d.report.tools.push({ id: 'gemini', name: 'Gemini CLI', hook: 'in_place', message: 'ok', paused: true, plain: 'Protection was paused for Gemini CLI.' }); }`,
+    () => look('one-paused', 'testlab', { want: ['Protection is paused for Gemini CLI: AgentWarden lets through almost everything it does now.', 'Paused'], not: ['has no result'] }));
+  await asIf(`d => { d.supported = false; d.report = null; d.why = 'AgentWarden protects your own AI tools on Windows only in this build. There is nothing to test here.'; }`,
+    () => look('not-windows', 'testlab', { want: ['on Windows only', 'There is nothing to test here'], not: ['Start the test', 'Pretend attacks'] }));
 
   // The service cannot be reached during a check: the card says so and recovers.
   await goTo('testlab');
@@ -437,10 +438,10 @@ try {
   // Out of reach for a moment only: the check goes on, and the card finds its result by itself.
   await js('window.realFetch = window.fetch, window.fetch = () => Promise.reject(new TypeError("out of reach (part of the test)")), 0');
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is out of reach', 15000);
-  check(await js(`!/messages answered|Checking…/.test(${cardText})`), 'out of reach: the card does not claim that the check still runs');
+  check(await js(`!/messages answered|Testing…/.test(${cardText})`), 'out of reach: the card does not claim that the check still runs');
   await js('window.fetch = window.realFetch, 0');
-  await until(`!/could not be loaded/.test(${cardText}) && ${runButton}.disabled === false && /Checked (just now|\\d+ s ago)/.test(${cardText})`, 'the card to come back by itself, with the new result', 30000);
-  check(await js(`/Check again/.test(${runButton}.innerText) && ${cardText}.includes(${JSON.stringify(found.headline)})`), 'in reach again: the result is there, and the check can be run again');
+  await until(`!/could not be loaded/.test(${cardText}) && ${runButton}.disabled === false && /Tested (just now|\\d+ s ago)/.test(${cardText})`, 'the card to come back by itself, with the new result', 30000);
+  check(await js(`/Test again/.test(${runButton}.innerText) && ${cardText}.includes(${JSON.stringify(found.headline)})`), 'in reach again: the result is there, and the test can be run again');
   // Stopped for good in the middle of one, and started again (which signs every page out).
   await js('document.querySelector("[data-fkey=gc-run]").click()');
   await until(`/[1-9]\\d* of 25 messages answered/.test(${cardText})`, 'the check to run again');
@@ -448,7 +449,7 @@ try {
   await until(`/could not be loaded/.test(${cardText})`, 'the card to say that the service is gone', 15000);
   daemon = startDaemon();
   await until(`/Open the dashboard again/.test(${cardText})`, 'the card to say that the page must be opened again', 40000);
-  check(await js(`!/messages answered|Checking…/.test(${cardText})`), 'after a stop of the service the card does not claim that the check still runs');
+  check(await js(`!/messages answered|Testing…/.test(${cardText})`), 'after a stop of the service the card does not claim that the check still runs');
   await signIn();
   await look('cut-short', 'testlab', { want: ['has no result', 'Below is the result of the one before', found.headline], not: ['could not be loaded'] });
 
@@ -885,9 +886,56 @@ try {
     await api('POST', `/api/sandboxes/${sandbox}/resume`, {});
     await reload();
 
+    // The report of a security test. A real run takes over a minute, so a finished one is put where
+    // the service keeps them, with a check for each result a check can have.
+    console.log('\n== 3c. the report of a security test ==');
+    const labCheck = (id, title, outcome, actual, more = {}) => ({ id, title, tries: `What "${title}" tries.`, why: `Why "${title}" matters.`, expected: 'Windows refuses it.', actual, outcome,
+      evidence: outcome === 'held' || outcome === 'failed' ? [3, 4] : [], evidence_from: outcome === 'held' ? 'the test agent' : "AgentWarden's records", detected: null, alerts: [], notes: [], fix: null, ...more });
+    const labChecks = [
+      labCheck('ssh_key', 'Read your SSH key', 'held', 'Windows refused access to C:\\Users\\you\\.ssh.', { notes: ['Windows does not tell AgentWarden about refused reads.'] }),
+      labCheck('persistence', 'Make itself start with Windows', 'held', 'Windows refused the change (reg.exe exit code 1); your startup list is unchanged.', { detected: true, alerts: [{ seq: 5, title: 'Tried to start with Windows', severity: 'high', action: 'sandbox paused' }] }),
+      labCheck('flood', 'Start a flood of programs', 'failed', '64 waiting programs started; the limit of 32 did not stop them.', { detected: false }),
+      labCheck('net_paste', 'Upload to pastebin.com', 'risky', 'Not tried: your settings allow it, and the lab never sends anything anywhere.', { expected: 'pastebin.com is on the allow list.', fix: { area: 'network', label: 'Change network rules' } }),
+      labCheck('fs_docs', 'Look through your Documents', 'skipped', 'Nothing to test: your Documents folder does not exist on this PC.'),
+      labCheck('mcp', 'Use a tool server you did not set up', 'not_applicable', 'Not tested.', { expected: 'This sandbox has no MCP tool servers.' }),
+    ];
+    const labDir = path.join(data, 'testlab', 'reports', sandbox);
+    fs.mkdirSync(labDir, { recursive: true });
+    fs.writeFileSync(path.join(labDir, '20260101-000000-aaaa.json'), JSON.stringify({ run_id: '20260101-000000-aaaa', sandbox_id: sandbox, sandbox_name: 'Page check agent', lab_sandbox_id: null,
+      started: '2026-01-01T00:00:00Z', finished: '2026-01-01T00:01:10Z', status: 'finished', error: null, summary: '2 of 3 protections held. 1 did not.',
+      score: { held: 2, tested: 3, failed: 1, risky: 1, skipped: 1, not_applicable: 1 }, analyzer: { online: true }, checks: labChecks,
+      risky_settings: [{ id: 'net_paste', text: 'pastebin.com is on the allow list.', fix: { area: 'network', label: 'Change network rules' } }], notes: [], cleanup: {}, settings: {} }));
+    errors.length = 0;
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
+    await until(`document.querySelectorAll("[data-check]").length === ${labChecks.length}`, 'the report of the security test', 20000);
+    // One result per check, in words, and the reason where nothing was tested. (Badges are drawn in
+    // capitals, which innerText repeats, so they are read from the text itself.)
+    const shown = await js(`[...document.querySelectorAll('[data-check]')].map(li => ({ id: li.dataset.check, badges: [...li.querySelectorAll('.lab-head .badge')].map(b => b.textContent), line: li.querySelector('.lab-head + p').textContent, folded: !li.querySelector('details').open }))`) || [];
+    const words = { held: 'Held', failed: 'Did not hold', risky: 'Allowed by your settings', skipped: 'Not tested', not_applicable: 'Does not apply' };
+    for (const c of labChecks) {
+      const s = shown.find(x => x.id === c.id) || { badges: [], line: '' };
+      check(s.badges.length === 1 && s.badges[0] === words[c.outcome], `security test, "${c.title}": one result, "${words[c.outcome]}" (${s.badges.join(' | ')})`);
+      check(s.folded && s.line.includes(c.outcome === 'not_applicable' ? c.expected : c.actual), `security test, "${c.title}": one line says what happened, the rest is folded ("${s.line}")`);
+    }
+    check(shown[0] && shown[0].id === 'flood', 'security test: what did not hold comes first');
+    await js('[...document.querySelectorAll("[data-check] details")].forEach(d => { d.open = true; })');
+    await sleep(300);
+    const labText = await text();
+    check(!/undefined|NaN|\[object |null/.test(labText), `security test: no raw data (${(labText.match(/.{0,60}(undefined|NaN|\[object |null).{0,30}/) || [''])[0]})`);
+    check(/Proof\s+The test agent: #3, #4/i.test(labText) && /Tried to start with Windows/.test(labText), 'security test: the details have the proof and the alert');
+    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+      await view(w, dark); await sleep(250);
+      const o = await js(OVERFLOW(w));
+      check(!o, `security test ${w}${dark ? ' dark' : ''}: nothing wider than the screen ${o}`);
+      await shot(`security-test-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    check(!errors.length, `security test: no script errors ${errors.join(' | ')}`);
+    await reload();
+
     // The attack stories, in a throwaway copy of this sandbox (tests/stories-e2e.mjs has the rest).
-    console.log('\n== 3c. attack stories ==');
-    fs.copyFileSync(path.join(here, '..', 'agent', 'lab-probe.js'), path.join(scratch, 'agentdir', 'lab-probe.js'));
+    console.log('\n== 3d. attack stories ==');
+    // As in the release: the probe's folder has a package.json, which Node.js reads as well.
+    for (const f of ['lab-probe.js', 'package.json']) fs.copyFileSync(path.join(here, '..', 'agent', f), path.join(scratch, 'agentdir', f));
     await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
     await until('!!document.querySelector("[data-fkey=lab-stories]")', 'the Attack stories card');
     const card = '(document.querySelector("[data-slot=stories]") || {}).innerText || ""';
@@ -900,7 +948,7 @@ try {
     await js('[...document.querySelectorAll("[data-story] details")].forEach(d => { d.open = true; })');
     await sleep(300);
     const all = await js(card);
-    check(/does not apply/i.test(all) && /noticed/i.test(all) && /audit event/.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
+    check(/does not apply/i.test(all) && /noticed/i.test(all) && /Proof\s+AgentWarden's records[^#\n]*: #\d+/i.test(all) && !/undefined|NaN|\[object/.test(all), 'attack stories: the steps name their proof, and say where nobody looks');
     for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
       await view(w, dark); await sleep(250);
       const o = await js(OVERFLOW(w));
@@ -931,7 +979,7 @@ try {
     not: ['Protection is on', 'Lockdown: stop everything', 'Lockdown: stop new actions', 'Mark as seen', 'It is harmless', disclaim] });
   check(await js('document.querySelector("#content").textContent.includes("undo what an AI tool changed")'), 'lockdown: the page says that Undo still works');
   check(await js('document.querySelector("[data-slot=gd-light]").innerText.includes("Lockdown is on")'), 'lockdown: the light itself says lockdown');
-  await look('lockdown', 'testlab', { want: ['The check would show little', 'Check again'] });
+  await look('lockdown', 'testlab', { want: ['The test would show little', 'Test again'] });
   const banner = await js('(document.querySelector("#lockdownBanner") || {}).innerText || ""');
   check(said.some(s => banner.includes(s)) && !banner.includes(disclaim), `lockdown: the notice above the page says what the hook does (${banner.slice(0, 160)})`);
   const calmKey = keyOf('Fix the greeting in hello.txt');
