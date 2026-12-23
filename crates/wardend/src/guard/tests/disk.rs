@@ -205,6 +205,40 @@ fn a_system_folder_or_a_whole_disk_is_no_project() {
     assert!(!broad(&home.join("shop")) && !broad(&home.join("Documents").join("shop")));
 }
 
+/// A tool that takes away what starts AgentWarden at login has switched it off from the next
+/// login on. That is refused, not asked, while anybody else's entry there is only a question.
+#[test]
+fn what_starts_agentwarden_at_login_is_its_own() {
+    use crate::guard::login_entries;
+    use warden_core::guard::{assess, Action, ActionKind, Category, Context, GuardConfig, Rule};
+    let home = backup::real_path(&crate::approvals::testutil::temp_dir("login-entries"));
+    let settings = home.join(".config");
+    let (unit, desktop) = (settings.join("systemd/user/agentwarden.service"), settings.join("autostart/agentwarden.desktop"));
+    let enabled = settings.join("systemd/user/default.target.wants/agentwarden.service");
+    let agent = home.join("Library/LaunchAgents/dev.agentwarden.daemon.plist");
+    assert!(login_entries(&home, &settings).is_empty(), "it does not start at login");
+    for f in [&unit, &desktop, &agent] {
+        write(f.clone(), "x");
+    }
+    std::fs::create_dir_all(enabled.parent().unwrap()).unwrap();
+    symlink(&unit, &enabled).unwrap();
+    let own = login_entries(&home, &settings);
+    assert_eq!(own, if cfg!(target_os = "macos") { vec![agent] } else { vec![unit, desktop, enabled] });
+    let ctx = Context { home: home.clone(), own_paths: own.clone(), ..Default::default() };
+    let judged = |command: String| {
+        let action = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(home.join("shop")), tool: "Bash".into(), kind: ActionKind::Shell { command } };
+        let a = assess(&action, &GuardConfig { profile: "casual".into(), ..Default::default() }, &ctx);
+        (a.rule, a.findings.iter().any(|f| f.category == Category::SelfProtect))
+    };
+    for e in &own {
+        let (file, dir) = (e.display(), e.parent().unwrap().display());
+        for command in [format!("rm '{file}'"), format!("mv '{file}' /tmp/x"), format!("echo x > '{file}'"), format!("rm -rf '{dir}'")] {
+            assert_eq!(judged(command.clone()), (Rule::Block, true), "{command}");
+        }
+        assert!(!judged(format!("echo x > '{dir}/other.service'")).1, "somebody else's");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn one_file_in_two_spellings_is_one_change() {

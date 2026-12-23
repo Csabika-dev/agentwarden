@@ -256,9 +256,29 @@ fn own_paths(data: &Path) -> Vec<PathBuf> {
         own.push(dir);
     }
     own.extend(crate::integrations::managed_paths());
+    #[cfg(unix)]
+    own.extend(login_entries(&home(), &appdata()));
     let real: Vec<PathBuf> = own.iter().map(|p| backup::real_path(p)).filter(|p| !own.contains(p)).collect();
     own.extend(real);
     own
+}
+
+/// What starts AgentWarden at login (`autostart`), while it is there: a tool that takes it away
+/// has switched AgentWarden off from the next login on. (On Windows it is no file.)
+#[cfg(unix)]
+fn login_entries(home: &Path, settings: &Path) -> Vec<PathBuf> {
+    use crate::autostart::{mac, Target, UNIT};
+    let mut entries = if cfg!(target_os = "macos") {
+        use warden_platform::macos::launchd;
+        vec![launchd::plist_path(&launchd::default_dir(home), mac::LABEL)]
+    } else {
+        let t = Target { systemd_dir: settings.join("systemd/user"), xdg_dir: settings.join("autostart") };
+        // `systemctl enable` is this link.
+        let enabled = t.systemd_dir.join("default.target.wants").join(UNIT);
+        t.entries().into_iter().chain([enabled]).collect()
+    };
+    entries.retain(|e| std::fs::symlink_metadata(e).is_ok());
+    entries
 }
 
 /// The home folder whose AI tools this daemon protects: [`home`]. Each test daemon has one of
