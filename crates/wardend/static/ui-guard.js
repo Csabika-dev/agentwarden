@@ -1201,24 +1201,15 @@ function badge() {
 }
 
 // ------------------------------------------------------------------ the question of a protected AI tool
-// The first line of a question's details says what it is about, the others are the reasons.
-const ABOUT = { 'Command': 'run a command', 'Web page': 'open a web page', 'Connected tool': 'use a connected tool', 'File': 'open or change a file' };
 const YES = { task: 'Allow for this task', session: 'Allow in this session' };
-/** What is asked: { action, target, reasons }. The title is what the tool wants to do ("read your
- *  SSH keys"). Where it is only why AgentWarden asks ("You marked this project …"), what the tool
- *  wants comes from the details, and the sentence joins the reasons. */
+/** What is asked: { action, target, reasons }, in the service's own words. The title is what the tool
+ *  wants to do ("read your SSH keys"), the first line of the details what it is about, and each line
+ *  after it a reason. What a yes covers is added where no reason says it. */
 function question(a) {
-  const title = clean(a.title).replace(/\.$/, ''), lines = unbidi(a.detail).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const first = /^(Command|Web page|Connected tool|File): /.exec(lines[0] || '');
-  const target = first ? lines[0].slice(first[0].length) : unbidi(a.detail).trim();
-  let reasons = first ? lines.slice(1) : [], action = title || 'do something that needs your approval';
-  if (/^[A-Z]/.test(title)) { action = first ? ABOUT[first[1]] : 'do something that needs your approval'; reasons = [title + '.', ...reasons.filter(r => r.replace(/\.$/, '') !== title)]; }
-  const same = `this would ${action}`.toLowerCase();
-  reasons = reasons.filter(r => !r.toLowerCase().startsWith(same))
-    .map(r => r.replace(/^You marked this project (\(.*?\)) as not trusted\b.*$/, 'Asked because you marked this project $1 as not trusted.'));
+  const [first = '', ...reasons] = unbidi(a.detail).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (a.scope === 'session' && !reasons.some(r => /rest of this session/i.test(r))) reasons.push('If you allow it, the same step is not asked about again in this session.');
   else if (a.scope === 'task' && !reasons.some(r => /rest of this task/i.test(r))) reasons.push('If you allow it, that holds for the rest of this task.');
-  return { action, target, reasons };
+  return { action: clean(a.title) || 'do something that needs your approval', target: first.replace(/^(Command|Web page|Connected tool|File): /, ''), reasons };
 }
 AW.hooks.approvalKinds.guard = (a, decide) => {
   // The daemon names the session as sandbox_id "guard:<key>" and the tool in kind_label ("Codex, Guard mode").

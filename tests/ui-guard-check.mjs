@@ -287,6 +287,14 @@ for (const query of ['', '&late=guard.js']) {
   check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), `a question shows text-direction characters as \ufffd${query ? ', also one that was there before the script that draws it' : ''}`);
 }
 
+// A question says what the service says, word for word and in its order: who wants what, the whole
+// command, then every reason. Only what a yes covers is added, and only where no reason says it.
+await open('questions');
+const sent = await fetch(`${BASE}/api/approvals`).then(r => r.json());
+const shown = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(q => [q.querySelector(".ask-title").innerText, q.querySelector("pre").innerText, ...[...q.querySelectorAll(".ask-why p")].map(p => p.innerText)])');
+const words = (who, a) => { const [target, ...reasons] = a.detail.split('\n'); return [`${who} wants to ${a.title}`, target.replace('Command: ', ''), ...reasons]; };
+check(JSON.stringify(shown) === JSON.stringify([words('Claude Code in lab', sent[0]), words('Codex in notes-app', sent[1])]), `a question says what the service says, in its words (${JSON.stringify(shown)})`);
+
 // A file that was put back and then changed again can be put back again.
 await open('blocked');
 await click('Undo changes (');
