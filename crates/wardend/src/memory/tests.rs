@@ -504,6 +504,8 @@ async fn a_false_alarm_is_remembered_and_forgetting_is_not() {
     let (st, v) = send(&app, "GET", "/api/memory", Some(&user), None).await;
     assert_eq!((st, v["counts"]["flagged"].as_u64(), v["entries"][0]["label"].as_str(), v["entries"][0]["effect"].as_str()), (StatusCode::OK, Some(1), Some("github.com/me/mine"), Some("taint")));
     assert_eq!((v["entries"][0]["files"][0].as_str(), v["entries"][0]["tools"][0].as_str(), v["tainted_this_week"].as_u64()), (Some("SECURITY.md"), Some("Claude Code"), Some(1)));
+    let folder = v["entries"][0]["paths"][0].as_str().unwrap();
+    assert_eq!((mem::path_key(folder), folder.contains(if cfg!(windows) { '/' } else { '\\' })), (mem::path_key(&p.to_string_lossy()), false), "written as paths are on this system");
     let id = v["entries"][0]["id"].as_str().unwrap().to_string();
 
     // "This was a false alarm."
