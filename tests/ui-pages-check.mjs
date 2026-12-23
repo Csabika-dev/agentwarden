@@ -521,8 +521,8 @@ try {
     () => look('trouble', 'testlab', { want: ['Wrong answers', 'It should have stopped it', 'This result is 20 days old', 'Pretend Tool'] }));
   await asIf(`d => { d.paused_for = 'Gemini CLI'; d.report.tools.push({ id: 'gemini', name: 'Gemini CLI', hook: 'in_place', message: 'ok', paused: true, plain: 'Protection was paused for Gemini CLI.' }); }`,
     () => look('one-paused', 'testlab', { want: ['Protection is paused for Gemini CLI: AgentWarden lets through almost everything it does now.', 'Paused'], not: ['has no result'] }));
-  await asIf(`d => { d.supported = false; d.report = null; d.why = 'AgentWarden protects your own AI tools on Windows only in this build. There is nothing to test here.'; }`,
-    () => look('not-windows', 'testlab', { want: ['on Windows only', 'There is nothing to test here'], not: ['Start the test', 'Pretend attacks'] }));
+  await asIf(`d => { d.supported = false; d.report = null; }`,
+    () => look('other-system', 'testlab', { want: ['cannot protect your AI tools on this system, so there is nothing to test here'], not: ['Start the test', 'Pretend attacks'] }));
 
   // The service cannot be reached during a check: the card says so and recovers.
   await goTo('testlab');
@@ -551,21 +551,32 @@ try {
   await signIn();
   await look('cut-short', 'testlab', { want: ['has no result', 'Below is the result of the one before', found.headline], not: ['could not be loaded'] });
 
-  // As Linux and macOS answer (crates/wardend/src/integrations/mod.rs, `here`): the tools are
-  // found, and nothing offers to protect them.
-  const why = 'Guard mode works on Windows only in this build, so AgentWarden cannot check what this tool does here.';
-  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch; window.fetch = async (u, o) => {
-    const r = await real(u, o);
-    if (!String(u.url || u).endsWith('/api/integrations')) return r;
-    const list = (await r.json()).map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null, why: ${JSON.stringify(why)} } : {}) }));
-    return new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } });
-  }; })()` });
-  // While the service was stopped above, an action may have gone unchecked: that light comes first.
-  await api('POST', '/api/guard/seen', {});
-  await reload();
-  await look('not-windows', 'protection', { want: ['works on Windows only', [why, 'cannot check the AI tools you already use on this system'], ['run it in a sandbox', 'Run an agent in a sandbox instead']], not: ['Nothing is protected yet', 'Click Protect'] });
-  check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
-  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  // The page on other systems. `answers`: what the service says there, in place of what it says here.
+  const on = async (state, answers, work) => {
+    const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = window.fetch, answers = ${answers}; window.fetch = async (u, o) => {
+      const r = await real(u, o), change = answers[new URL(u.url || u, location).pathname];
+      return r.ok && change ? new Response(JSON.stringify(change(await r.json())), { headers: { 'content-type': 'application/json' } }) : r;
+    }; })()` });
+    // While the service was stopped above, an action may have gone unchecked: that light comes first.
+    await api('POST', '/api/guard/seen', {});
+    await reload();
+    try { await work(); } finally { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+  };
+  // Guard mode does not work there at all: the tools are found, and nothing offers to protect them.
+  await on('other-system', `{ '/api/integrations': list => list.map(t => ({ ...t, can_protect: false, ...(t.status === 'off' ? { status: 'not_supported', next_step: null } : {}) })) }`, async () => {
+    await look('other-system', 'protection', { want: ['AI tools cannot be protected on this system', 'cannot check the AI tools you already use here', 'Run an agent in a sandbox instead'], not: ['Nothing is protected yet', 'Click Protect'] });
+    check(await js('![...document.querySelectorAll("[data-slot=gd-tools] button")].some(b => /^Protect/.test(b.textContent.trim()))'), 'where Guard mode does not work there is no Protect button');
+  });
+  // Linux and macOS: it works there. Nothing sends the person to the Start menu or to the icon next to the clock,
+  // and Settings has the switch for the system's notifications.
+  for (const [sys, name] of [['linux', 'Linux'], ['macos', 'macOS']]) {
+    await on(sys, `{ '/api/status': d => ({ ...d, os: '${sys}' }), '/api/notify': () => ({ available: true, on: true, why: null, problem: null }) }`, async () => {
+      const not = ['Start menu', 'next to the clock', 'on Windows only', 'on this system'];
+      await look(sys, 'protection', { want: ['Nothing is protected yet', `there, ${name} sets the limits`], not: [...not, 'Windows sets'] });
+      check(await js('[...document.querySelectorAll("#content .btn-primary")].some(b => /^Protect /.test(b.textContent.trim()))'), `${sys}: the AI tools can be protected`);
+      await look(sys, 'settings', { want: ['Show a notification when a question is waiting', 'Never the command, and no secrets'], not });
+    });
+  }
 
   // The New sandbox form as on each system: it takes that system's paths, opens "Advanced settings" where
   // something in it is missing, and says before the start that a key is missing. Without a name it sends nothing.

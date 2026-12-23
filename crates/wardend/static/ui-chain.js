@@ -56,7 +56,7 @@
   async function checkProject() {
     const path = await AW.promptDialog({
       title: 'Check a project', label: 'Folder of the project', confirm: 'Check this folder',
-      hint: 'The full path, for example C:\\Users\\you\\code\\my-project. Only folders on this PC\'s own disk.',
+      hint: `The full path, for example ${AW.onWindows() ? 'C:\\Users\\you\\code\\my-project' : AW.pathExample()}. Only folders on this PC's own disk.`,
     });
     if (path && path.trim()) check(path.trim());
   }
