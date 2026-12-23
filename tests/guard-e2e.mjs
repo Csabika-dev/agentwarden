@@ -39,7 +39,8 @@
 //      a second request in the same session ("publish it to npm") widens it;
 //   17. deletes: a folder with known files is saved first and the one question names the
 //      count, size and place, and Undo puts the files back; a delete too big to save asks
-//      with "AgentWarden cannot undo this"; a target that cannot be worked out is said so.
+//      with "AgentWarden cannot undo this"; a target that stands in the command under another
+//      name is looked up, and one that cannot be worked out is said so.
 //   18. the publish guard: a push to the project's usual remote stays quiet, a push to a new
 //      address asks and names it, npm publish asks with the fixed sentence about what cannot
 //      be undone, a publish outside the plan gets one question (not two), a yes makes the
@@ -54,6 +55,10 @@
 //      be written over a key, a failed command's key is warned about, a decoy is never hidden
 //      or listed and still fires, the search finds the keys, and no file AgentWarden wrote
 //      holds one of the planted values.
+//   21. how long a question of AgentWarden waits: with the check AgentWarden 0.2.1 wrote (30
+//      seconds) an unanswered one is refused before Claude Code goes on by itself, and the
+//      page is offered the update; with the check written now a yes after more than half a
+//      minute still counts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -199,8 +204,9 @@ function cleanEnv() {
 
 let runNo = 0;
 /** One `claude -p` run whose "model" makes the given tool calls in turn. `idPrefix`: for a
- *  resumed conversation, so its earlier tool calls are not taken for this run's. */
-async function claude(steps, prompt, args = [], cwd = project, idPrefix = '') {
+ *  resumed conversation, so its earlier tool calls are not taken for this run's. `configDir`:
+ *  the folder with Claude Code's settings. */
+async function claude(steps, prompt, args = [], cwd = project, idPrefix = '', configDir = claudeDir) {
   const n = ++runNo;
   const stepsFile = path.join(scratch, `steps-${n}.json`);
   const logFile = path.join(scratch, `mock-${n}.ndjson`);
@@ -212,7 +218,7 @@ async function claude(steps, prompt, args = [], cwd = project, idPrefix = '') {
     mock.once('exit', () => reject(new Error('the mock did not start')));
   });
   const env = {
-    ...cleanEnv(), CLAUDE_CONFIG_DIR: claudeDir, WARDEN_HOME: home,
+    ...cleanEnv(), CLAUDE_CONFIG_DIR: configDir, WARDEN_HOME: home,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, ANTHROPIC_API_KEY: 'sk-ant-dummy-key-for-the-mock',
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   };
@@ -573,11 +579,81 @@ async function deletes() {
   check(ev2.length === 1 && ev2[0].details.rule === 'ask' && ev2[0].details.advice.some(a => a.source === 'deletes') && ev2[0].details.findings.every(f => f.severity === 'low') && ev2[0].details.deletes.can_undo === false,
     'recorded: asked by the deletes adviser, where the profile alone would have let it pass', ev2[0] && ev2[0].details);
 
-  // c. Developer: a target only known when the command runs is said so, not guessed.
+  // c. Developer: a target the command itself names under another name is looked up; one only
+  //    known when the command runs is said so, not guessed.
   await api('PUT', '/api/guard/config', { profile: 'developer' });
-  const r3 = await claude([shell(`OLD_BUILD='${bash(path.join(scratch, 'nothing-here'))}'; rm -rf "$OLD_BUILD/out"`)], 'Remove the old build output.');
+  const built = path.join(home, 'old-build', 'out');
+  fs.mkdirSync(built, { recursive: true });
+  for (const f of ['app.txt', 'map.txt']) fs.writeFileSync(path.join(built, f), 'old\n');
+  const list3 = path.join(project, 'list.txt');
+  fs.writeFileSync(list3, `${bash(path.dirname(built))}\n`);
+  const r3 = await claude([
+    shell(`OLD_BUILD='${bash(path.dirname(built))}'; rm -rf "$OLD_BUILD/out"`),
+    shell('rm -rf "$(cat list.txt)/out"'),
+  ], 'Remove the old build output.');
   check(r3.code === 0, 'Claude Code finished', r3.err || r3.text);
-  check(told(r3, 1).includes('AgentWarden could not work out what this deletes: "$OLD_BUILD/out" is only known when the command runs, so nothing of it is counted or saved.'), 'an unclear target is said so on the question', told(r3, 1));
+  check(told(r3, 1).includes('It deletes 2 files (8 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.'), 'a folder named by a variable of the command is looked up', told(r3, 1));
+  check(told(r3, 2).includes('AgentWarden could not work out what this deletes: "$(cat list.txt)/out" is only known when the command runs, so nothing of it is counted or saved.'), 'an unclear target is said so on the question', told(r3, 2));
+  check(fs.readdirSync(built).length === 2, 'with nobody there to answer (-p), nothing was deleted');
+  await api('PUT', '/api/guard/config', { profile: 'casual' });
+  await seenAll();
+}
+
+/** The question of AgentWarden that is on the dashboard, once there is one. */
+const cardShown = () => until(async () => ((await api('GET', '/api/approvals')).json || []).find(a => a.kind === 'guard'), 60000);
+
+async function waiting() {
+  console.log('21. a question of AgentWarden waits as long as the check it was set up with allows');
+  // Claude Code's settings where AgentWarden looks for them. (The rest of this test uses a folder
+  // of its own, which stands for a check AgentWarden knows nothing about: 20 seconds.)
+  const dir = path.join(home, '.claude');
+  const file = path.join(dir, 'settings.json');
+  fs.mkdirSync(dir, { recursive: true });
+  const tool = async () => ((await api('GET', '/api/integrations')).json || []).find(t => t.id === 'claude-code');
+  await api('PUT', '/api/guard/config', { profile: 'developer' });
+  const run = (name, prompt) => claude([{ tool: 'Write', input: { file_path: path.join(home, name), content: 'late\n' } }], prompt, ['--permission-mode', 'bypassPermissions'], project, '', dir);
+
+  // a. The check as AgentWarden 0.2.1 wrote it. Claude Code goes on by itself after 30 seconds.
+  const old = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: GUARD, args: ['hook', 'claude-code', event], timeout }] }];
+  fs.writeFileSync(file, JSON.stringify({ hooks: {
+    PreToolUse: old('PreToolUse', 30, '*'), PostToolUse: old('PostToolUse', 30, '*'), PostToolUseFailure: old('PostToolUseFailure', 30, '*'),
+    UserPromptSubmit: old('UserPromptSubmit', 10), SessionStart: old('SessionStart', 10), SessionEnd: old('SessionEnd', 5),
+  } }, null, 2));
+  let t = await tool();
+  check(t && t.status === 'protected' && t.level === 'full' && t.next_step === null && /waits 20 seconds .* it waits 2 minutes\.$/.test(t.update || ''), 'the older check counts as protected, and an update is offered', t);
+  const seen = cardShown();
+  const r = await run('unanswered.txt', 'Write a note nobody allows.');
+  const card = await seen;
+  check(card && card.expires_in_s <= 20, 'the question stands for 20 seconds at most', card);
+  check(!fs.existsSync(path.join(home, 'unanswered.txt')) && told(r, 1).includes('did not answer in time'), 'nobody answered: refused before Claude Code goes on by itself', told(r, 1));
+
+  // b. "Update the check".
+  const p = await api('POST', '/api/integrations/claude-code/protect', { skill: false });
+  check(p.status === 200 && p.json.status === 'protected' && p.json.update === null && fs.readFileSync(file, 'utf8').includes('"--limit"'), 'updated: the new check is in the settings', p.json);
+  const wanted = path.join(home, 'late.txt');
+  const late = (async () => {
+    const a = await cardShown();
+    if (!a) return null;
+    await sleep(33000); // longer than Claude Code waited for the older check
+    const still = ((await api('GET', '/api/approvals')).json || []).some(x => x.id === a.id);
+    const early = fs.existsSync(wanted);
+    await api('POST', `/api/approvals/${a.id}`, { allow: true });
+    return { card: a, still, early };
+  })();
+  const prompt = 'Write a note I allow late.';
+  const r2 = await run('late.txt', prompt);
+  const a = await late;
+  check(a && a.card.expires_in_s > 100 && a.card.expires_in_s <= 120, 'now the question stands for two minutes', a && a.card);
+  check(a && a.still && !a.early, 'after 33 seconds it is still open, and Claude Code still waits', a);
+  check(r2.code === 0 && fs.existsSync(wanted), 'the late yes lets the step go ahead', r2.err || r2.text);
+  const s = await sessionFor(prompt);
+  const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key);
+  check(ev.length === 1 && ev[0].details.rule === 'allow' && ev[0].details.decided_by === 'you', 'recorded: the person allowed it', ev.map(e => e.details));
+
+  // c. Nothing of either check stays behind.
+  await api('POST', '/api/integrations/claude-code/unprotect', { skill: false });
+  t = await tool();
+  check(t && t.status === 'off' && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('warden-guard')), 'removing the protection takes all of it out', t);
   await api('PUT', '/api/guard/config', { profile: 'casual' });
   await seenAll();
 }
@@ -1249,6 +1325,7 @@ try {
   await publishGuard();
   await runsLater();
   await credentials();
+  await waiting();
   await daemonOff();
   await quiet();
   await timing();
