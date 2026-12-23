@@ -7,7 +7,7 @@
 //! none says the title again. What AgentWarden saves before a delete comes last, and is always
 //! said, like a delete it cannot undo.
 use super::shell::{TO_A_COMPUTER, TO_A_REGISTRY, TO_A_SERVICE};
-use super::{clip, rule_of, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, System, TAINTED_ASKS};
+use super::{clip, rule_of_finding, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, System, TAINTED_ASKS};
 use crate::event::Severity;
 
 /// Reasons shown on a question. The others are only counted, and a yes does not cover them.
@@ -126,7 +126,7 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
         t if t.is_empty() => "An AI tool".to_string(),
         t => t,
     };
-    let asks = |f: &Finding| rule_of(cfg, f.category, f.severity) >= Rule::Ask;
+    let asks = |f: &Finding| rule_of_finding(cfg, f) >= Rule::Ask;
     let by_taint = |f: &Finding| why.tainted && TAINTED_ASKS.contains(&f.category);
     let (odd, real): (Vec<&Finding>, Vec<&Finding>) = found.findings.iter().partition(|f| f.category == Category::Unexpected);
     let tainted = !real.iter().any(|f| asks(f)) && real.iter().any(|f| by_taint(f));

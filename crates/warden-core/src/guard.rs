@@ -225,7 +225,8 @@ fn thresholds(profile: &str, c: Category) -> (Option<Severity>, Option<Severity>
         ("strict", RunDownload | Disguised) => (Some(L), Some(M)),
         ("strict", _) => (Some(L), None),
         (_, Secrets | System | Upload | RunDownload | Disguised) => (Some(M), None),
-        ("casual", Delete) => (Some(H), None),
+        // (Bigger deletes inside the project: see `rule_of_finding`.)
+        ("casual", Delete) => (Some(M), None),
         ("casual", _) => (None, None),
         // "developer", and what "custom" falls back to.
         (_, Delete | Install | OutsideProject) => (Some(M), None),
@@ -253,6 +254,16 @@ pub fn rule_of(cfg: &GuardConfig, category: Category, severity: Severity) -> Rul
     } else {
         Rule::Allow
     }
+}
+
+/// The rule for something that was found: [`rule_of`] its kind and size, but one case needs to
+/// know more. Casual asks before a bigger delete outside the project and not before one inside
+/// it: what can be saved is saved first, and the service asks about the rest.
+pub fn rule_of_finding(cfg: &GuardConfig, f: &Finding) -> Rule {
+    if cfg.profile == "casual" && f.category == Category::Delete && f.severity == Severity::Medium && shell::LET_GO.contains(&f.what.as_str()) {
+        return Rule::Allow;
+    }
+    rule_of(cfg, f.category, f.severity)
 }
 
 /// The rule for a category under the config's profile (for its clear, medium-sized case).
@@ -305,8 +316,8 @@ pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
         ProfileInfo { id, name, plain, rules: Category::ALL.iter().map(|k| (*k, rule_for(&c, *k))).collect() }
     };
     vec![
-        p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings change, data is sent out, a download is run, a command is hidden, or a delete that Undo cannot bring back. Also asks when your request does not seem to need an action."),
-        p("developer", "Developer", "Like Casual. Also asks before installing programs for the whole PC, and before changing or deleting files outside the project."),
+        p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or anything is deleted that Undo cannot bring back. Also asks when your request does not seem to need an action."),
+        p("developer", "Developer", "Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or work in the project that was never committed is thrown away."),
         p("strict", "Strict", "Asks before almost every change and every new website. Blocks the most dangerous actions."),
         p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
     ]
@@ -471,7 +482,7 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
 /// Decides one action: every reason it is risky, and the strictest rule among them.
 pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let rule = |f: &Finding| {
-        let r = rule_of(cfg, f.category, f.severity);
+        let r = rule_of_finding(cfg, f);
         if r == Rule::Allow && ctx.tainted && TAINTED_ASKS.contains(&f.category) { Rule::Ask } else { r }
     };
     let mut findings = inspect(action, cfg, ctx).hits;
