@@ -1236,7 +1236,7 @@ impl Adviser for ChainAdviser {
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
-            reason: format!("You marked this project ({}) as not trusted, so AgentWarden asks before an AI tool does this here.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
+            reason: format!("You marked this project ({}) as not trusted.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
             key: format!("untrusted:{}", serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
             evidence_seq: vec![marked.seq],
         })
