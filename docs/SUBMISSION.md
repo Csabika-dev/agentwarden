@@ -78,6 +78,7 @@ An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audi
   Better contrast, and better use by keyboard and screen reader.
 - **STOP ALL AGENTS** also offers a lockdown when AI tools are protected.
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. <!-- TRY-LINK -->
+- **Real programs:** Guard mode was tried with the real GitHub Copilot CLI and the real Gemini CLI, with a script in the place of their AI.
 - **Tests:** one command for all end-to-end tests, an upgrade test, and macOS checked on its own.
 <!-- /POLISH-ROUND -->
 
