@@ -5,6 +5,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use warden_core::event::Severity;
+use warden_core::guard::words::LowTrust;
 use warden_core::guard::{self as core, Action, ActionKind, Assessment, Category, Context, GuardConfig, Rule};
 use warden_core::taskplan::{self, Source, TaskPlan};
 
@@ -121,11 +122,22 @@ pub struct Check {
     pub shown: Vec<(String, String)>,
     /// The session read hidden instructions.
     pub tainted: bool,
-    /// Asked only because of that.
-    pub by_taint: bool,
-    pub risky: Option<String>,
+    /// A low trust score asks.
+    pub risky: Option<LowTrust>,
     /// What a delete would hit, and what is copied first.
     pub found: Option<Found>,
+}
+
+/// The source of a yes to a question that only a low trust score asked.
+pub const TRUST: &str = "trust";
+
+/// The kinds of bigger steps (medium and up) an action takes, by id: what a low trust score
+/// asks about.
+pub fn bigger(a: &Assessment) -> Vec<String> {
+    let mut v: Vec<String> = a.findings.iter().filter(|f| f.severity >= Severity::Medium).filter_map(|f| json!(f.category).as_str().map(str::to_string)).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 pub fn kind_name(a: &Action) -> &'static str {
@@ -154,9 +166,11 @@ pub fn check(ask: &Ask) -> Value {
     let seen = ask.seen(&action, &disk);
     let ctx = ask.context();
     let fixed = core::assess(&seen, cfg, &ctx);
-    let by_taint = ask.session.tainted && fixed.rule != Rule::Allow && core::assess(&seen, cfg, &Context { tainted: false, ..ctx.clone() }).rule < fixed.rule;
     let mut mine = fixed.clone();
-    let risky = ask.session.risky.clone().filter(|_| !mine.findings.is_empty() && mine.rule == Rule::Allow);
+    // A yes to one kind of bigger step holds for the session.
+    let quiet = |kind: &String| ask.session.yes.iter().any(|(s, k)| s == TRUST && k == kind);
+    let low = ask.session.risky.as_deref().map(|whose| if whose == "tool" { LowTrust::Tool } else { LowTrust::Session });
+    let risky = low.filter(|_| mine.rule == Rule::Allow && !bigger(&mine).iter().all(quiet));
     if risky.is_some() {
         mine.rule = Rule::Ask;
     }
@@ -181,9 +195,9 @@ pub fn check(ask: &Ask) -> Value {
         Rule::Block => (Rule::Block, "rule"),
         Rule::Ask => (Rule::Ask, "you"),
     };
-    let mut c = Check { action, fixed, mine, advice, shown: vec![], tainted: ask.session.tainted, by_taint, risky, found };
-    let lines = words::reasons(&c, cfg);
-    c.shown = words::shown_advice(&c, &lines);
+    let mut c = Check { action, fixed, mine, advice, shown: vec![], tainted: ask.session.tainted, risky, found };
+    let (q, covers) = words::question(&c, cfg);
+    c.shown = covers;
 
     let mut out = json!({ "plan": plan, "sent": sent, "categories": c.mine.findings.iter().map(|f| f.category).collect::<Vec<_>>() });
     let goes = |by: &str, asked: bool| go(ask, &c, &seen, &ctx, &disk, hits.as_ref(), by, asked);
@@ -191,7 +205,7 @@ pub fn check(ask: &Ask) -> Value {
         Rule::Allow => out["now"] = goes(by, false),
         Rule::Block => out["now"] = stop(ask, &c, by, false),
         Rule::Ask => {
-            out["question"] = words::question(&c, &lines);
+            out["question"] = words::card(&c, &q);
             out["yes"] = goes(by, true);
             for by in ["you", "no_answer", "lockdown"] {
                 out[if by == "you" { "no" } else { by }] = stop(ask, &c, by, true);
