@@ -9,6 +9,7 @@
 use super::shell::{TO_A_COMPUTER, TO_A_REGISTRY, TO_A_SERVICE};
 use super::{clip, rule_of, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, TAINTED_ASKS};
 use crate::event::Severity;
+use crate::taskplan::NOT_ASKED_FOR;
 
 /// Reasons shown on a question. The others are only counted, and a yes does not cover them.
 const SHOWN: usize = 3;
@@ -17,6 +18,10 @@ const SHOWN: usize = 3;
 /// know better ("publish this package to npm"), and start like this:
 const SENT: [&str; 3] = [TO_A_REGISTRY, TO_A_SERVICE, TO_A_COMPUTER];
 const SENT_EXACTLY: [&str; 3] = ["publish ", "copy files ", "put these files "];
+
+/// What the local AI's look at the task comes down to. The plan of the task says the same of
+/// most of these steps, with the kind of step and of task ([`NOT_ASKED_FOR`]).
+const NOT_NEEDED: &str = "Your request does not seem to need this.";
 
 /// What made a question of an action, besides what the rules found in it.
 #[derive(Debug, Clone, Default)]
@@ -87,6 +92,12 @@ impl Question {
     /// "read your SSH keys: C:\Users\me\.ssh\id_rsa". Completes "this would …".
     pub fn what(&self) -> String {
         if self.about.is_empty() { self.action.clone() } else { format!("{}: {}", self.action, self.about) }
+    }
+
+    /// Whether it says already that the person did not ask for this: nothing that is put on the
+    /// question later has to say so again.
+    pub fn not_asked_for(&self) -> bool {
+        self.reasons.iter().any(|r| r == NOT_NEEDED || r.contains(NOT_ASKED_FOR))
     }
 
     /// All of it as one text, for a tool that asks the person itself.
@@ -198,8 +209,8 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
         lines.add(if note.is_empty() { "This session read hidden instructions earlier, so be careful.".into() } else { note }, None);
     }
     asking.into_iter().for_each(|(line, from)| lines.add(line, from));
-    if unexpected {
-        lines.add("Your request does not seem to need this.".into(), None);
+    if unexpected && !lines.0.iter().any(|(l, _)| l.contains(NOT_ASKED_FOR)) {
+        lines.add(NOT_NEEDED.into(), None);
     }
     if let Some(low) = why.trust {
         lines.add(low_trust(low, &tool), Some(Source::Trust));
@@ -478,7 +489,7 @@ mod tests {
         found.findings.push(finding(Category::Unexpected, Severity::Medium, "do something this task does not normally need", "fix a typo"));
         let q = question(&shell("rm notes.txt"), &found, &cfg("casual"), &Why::default());
         assert_eq!(q.text(), "Claude Code wants to delete a file or folder in the project: notes.txt. Your request does not seem to need this.");
-        assert!(!q.trust_shown);
+        assert!(!q.trust_shown && q.not_asked_for());
         // A yes covers every bigger step of this kind, so the question names them all.
         let found = Assessment { rule: Rule::Ask, findings: vec![
             finding(Category::Install, Severity::Medium, "install a program", "winget install x"),
@@ -492,6 +503,25 @@ mod tests {
             assert!(q.reasons[1].starts_with(start) && q.reasons[1].ends_with("If you say yes, this kind of action is allowed for the rest of this session."), "{:?}", q.reasons);
             assert!(q.trust_shown && q.reasons.len() == 2, "{:?}", q.reasons);
         }
+    }
+
+    #[test]
+    fn that_it_was_not_asked_for_is_said_once() {
+        // Measured with a real local AI: "Publish the docs folder to GitHub Pages with gh-pages."
+        let action = shell("npx gh-pages -d docs");
+        let mut found = assess(&action, &cfg("developer"), &ctx());
+        found.findings.push(finding(Category::Unexpected, Severity::Medium, "do something this task does not normally need", "publishing a project"));
+        let says = "Installing packages is not part of what you asked for in this task (publishing a project). If you say yes, it is allowed for the rest of this task.";
+        let with = |advice: &[&str]| question(&action, &found, &cfg("developer"), &Why { advice: advice.iter().map(|a| (Rule::Ask, *a)).collect(), ..Default::default() });
+        let q = with(&[says]);
+        assert_eq!((q.reasons.clone(), q.not_asked_for()), (vec![says.to_string()], true));
+        // Another reason does not say it.
+        let marked = "You marked this project (lab) as not trusted.";
+        assert_eq!(with(&[marked]).reasons, [marked, NOT_NEEDED]);
+        assert!(!question(&action, &Assessment::default(), &cfg("casual"), &Why { advice: vec![(Rule::Ask, marked)], ..Default::default() }).not_asked_for());
+        // One of "2 more reasons" has told the person nothing yet.
+        let q = with(&["One.", "Two.", "Three.", says]);
+        assert_eq!((q.reasons.last().map(String::as_str), q.not_asked_for()), (Some("And 1 more reason."), false));
     }
 
     #[test]
