@@ -130,7 +130,7 @@ jobs:
         run: |
           tmp=$(node -p 'require("fs").realpathSync(require("os").tmpdir())')
           mkdir -p "$RUNNER_TEMP/e2e-logs"
-          cd "$tmp" && find aw-all-* \( -name '*.log' -o -name 'audit.jsonl' -o -name '*.ndjson' -o -name 'steps.txt' \) -size -20M -print0 2>/dev/null | tar -czf "$RUNNER_TEMP/e2e-logs/folders.tar.gz" --null -T - || true
+          cd "$tmp" && find aw-all-* aw-testlab-* "$GITHUB_WORKSPACE"/target/testlab-* \( -name '*.log' -o -name 'audit.jsonl' -o -name '*.ndjson' -o -name 'steps.txt' \) -size -20M -print0 2>/dev/null | tar -czf "$RUNNER_TEMP/e2e-logs/folders.tar.gz" --null -T - || true
           if [ "$RUNNER_OS" = macOS ]; then
             log show --last 40m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' 2>/dev/null | tail -n 3000 > "$RUNNER_TEMP/e2e-logs/sandbox-refusals.txt" || true
           fi
