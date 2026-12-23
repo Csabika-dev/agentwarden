@@ -380,6 +380,11 @@ check(/Needs your decision \(\d\)/.test(t) && await js('[...document.querySelect
 check(await js('(() => { const l = [...document.querySelectorAll("#content .gd-list")][0].getBoundingClientRect(); return l.top < 500; })()'), 'trouble: the first decision is visible without scrolling');
 check(!t.includes('127.0.0.1'), "AgentWarden's own port is not listed as a connection that stands out");
 
+// The light is red because something was stopped: the way to it is on the page, also when newer sessions came after it.
+await open('blocked', { query: '&newer=1' });
+t = await text();
+check(t.includes('Something needs a look') && /Show all \d sessions/.test(t) && t.includes('Open the report') && /\d blocked/.test(t), 'a session in which something was stopped stays in the list while the light is red');
+
 // A quiet day: finished sessions say so, and the copies for Undo are one line.
 await open('quiet');
 t = await text();
