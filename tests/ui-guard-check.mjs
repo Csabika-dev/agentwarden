@@ -4,13 +4,13 @@
 //
 //   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
 //   (--quick skips the loads of every state at every width; the mock is started here when
-//   nothing answers on that port)
+//   nothing answers on that port; Edge listens 1500 ports higher, or on --debug-port)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
-const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', 9395));
+const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', PORT + 1500));
 const OUT = path.resolve(arg('out', 'ui-guard-check'));
 const SHOTS = arg('shots', '1') !== '0';
 const QUICK = process.argv.includes('--quick');
@@ -33,6 +33,11 @@ if (!(await answers())) {
 }
 
 // --- headless Edge over the DevTools protocol (as demo/record-video.mjs) ---------------
+// Two runs that steer the same browser would both report faults that are none.
+if (await fetch(`http://127.0.0.1:${DEBUG}/json/version`).then(() => true, () => false)) {
+  console.error(`another browser is already on debug port ${DEBUG}: wait for that run, or give a different --port`);
+  process.exit(2);
+}
 const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let wsUrl;
 for (let i = 0; i < 60 && !wsUrl; i++) {
