@@ -1211,6 +1211,33 @@ fn on_session_start(app: &AppRef, session: &str, folder: &Path) {
     report(app, &chain, result, "session");
 }
 
+/// The mark of the project a session works in, when the person marked it "not trusted".
+fn mark_of(app: &AppRef, s: &SessionView) -> Option<Marked> {
+    let chain = loaded(app)?;
+    // Where the session started (its true path, looked up then) and where the tool says it is now.
+    let started = chain.sessions.read().unwrap().get(&s.key).cloned();
+    let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).map(|p| p.to_lowercase());
+    let folders: Vec<String> = started.into_iter().chain(now).collect();
+    let untrusted = chain.untrusted.read().unwrap();
+    untrusted.iter().find(|m| folders.iter().any(|f| inside(f, &m.key))).cloned()
+}
+
+/// Whether the person marked the project a session works in as "not trusted". Memory only.
+pub fn not_trusted(app: &AppRef, s: &SessionView) -> bool {
+    mark_of(app, s).is_some()
+}
+
+/// The person's mark on a project, without the dashboard.
+#[cfg(test)]
+pub fn mark_for_test(app: &AppRef, folder: &Path, untrusted: bool) {
+    let (chain, key) = (chain(app), canon(folder));
+    let mut all = chain.untrusted.write().unwrap();
+    all.retain(|m| m.key != key);
+    if untrusted {
+        all.push(Marked { path: folder.display().to_string(), key, ts: String::new(), seq: 0 });
+    }
+}
+
 struct ChainAdviser;
 
 impl Adviser for ChainAdviser {
@@ -1226,13 +1253,7 @@ impl Adviser for ChainAdviser {
             return None;
         }
         let category = fixed.findings.iter().map(|f| f.category).find(|c| CAREFUL.contains(c))?;
-        let chain = loaded(app)?;
-        // Where the session started (its true path, looked up then) and where the tool says it is now.
-        let started = chain.sessions.read().unwrap().get(&s.key).cloned();
-        let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).map(|p| p.to_lowercase());
-        let folders: Vec<String> = started.into_iter().chain(now).collect();
-        let untrusted = chain.untrusted.read().unwrap();
-        let marked = untrusted.iter().find(|m| folders.iter().any(|f| inside(f, &m.key)))?;
+        let marked = mark_of(app, s)?;
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,

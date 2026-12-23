@@ -84,8 +84,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
    stops while it works on the answer, that is not the same as switched off:
    Claude Code asks you about every delete (nothing was saved first) and
-   everything the rules would ask about. Harmless steps go on, and are counted
-   as not checked.
+   everything the rules would ask about; in the other tools these are refused
+   and can be tried again. Harmless steps go on, and are counted as not checked.
 
 The light: **red** when AgentWarden blocked something or found hidden
 instructions in the last 15 minutes and you have not looked yet (a text that
@@ -200,7 +200,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   cannot be right is dropped at the next start.
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
-  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow* but
+  the person's own yes.
   Until the trust scores are known (shortly after a start) every action that
   would go ahead is asked about, and the question says so.
 - **A part that fails** (an adviser, security memory, the local AI's
@@ -225,6 +226,15 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
   background: an action that a tainted session would be asked about waits for
   it once, at most half a second.
+- **A project's own `.env`.** What the fixed rules ask about they ask about every
+  time, with one exception: a yes to reading a `.env` of the project holds for
+  that file for the rest of the session, and the question says so. It covers
+  showing the file (the tool's own Read, `cat .env | grep DB`), not a copy of it,
+  an upload, a program that gets it, or another file (`warden_core::envfile`
+  reads the command; what it does not know for certain is asked about). It holds
+  in *casual* and *developer* only, and neither after hidden instructions nor in
+  a project marked "not trusted". A low trust score still asks its own question.
+  The records of such a step carry `allowed_before`.
 - **One question per action.** Its title always says the action ("Claude Code
   wants to read your SSH keys"), from the gravest thing the fixed rules found or
   from what an adviser says the tool wants. The reasons follow, one sentence
@@ -255,7 +265,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion) and `lab` when true.
+  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
@@ -366,8 +377,10 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   program allows.
 - **A busy PC.** If AgentWarden does not answer a tool within five seconds, a
   harmless step goes ahead unchecked; it is counted and shown. A delete or a
-  risky step is asked about in Claude Code; other tools are allowed, because the
-  hook program knows only Claude Code's format.
+  risky step is asked about in Claude Code. In other tools it is refused, and can
+  be tried again. The hook program knows only Claude Code's format, so there it
+  goes by the command line, the patch or the files it finds in the message: a
+  step that shows none of these goes ahead.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts
@@ -383,7 +396,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   cannot be written. Copying waits no longer than the tool waits for its
   hook (140 seconds for Claude Code, 20 with an entry of AgentWarden 0.2.1 or
   older; files that a cloud folder has to download first can take longer);
-  after that the action is refused (`copy_slow`).
+  after that the action is refused (`copy_slow`). The copies go on being made, so
+  the same action usually goes through when it is tried again, and the AI tool
+  is told that it may try once more.
   Files on a network drive or share are not copied and their paths are not
   followed: looking at them would make Windows contact that computer. Copies are a
   convenience, not a backup: keep using git, File History or your cloud folder.
