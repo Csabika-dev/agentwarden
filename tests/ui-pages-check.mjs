@@ -22,7 +22,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { EDGE, NO_BROWSER } from '../demo/cdp.mjs';
+import { EDGE, NO_BROWSER, NO_KEYCHAIN } from '../demo/cdp.mjs';
 import { exe, inTemp } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -121,7 +121,7 @@ async function toolDoes(session, tool, input, work) {
 }
 
 // ---------------------------------------------------------------- headless Edge (as tests/ui-guard-check.mjs)
-const edge = started(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(scratch, 'edge')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
+const edge = started(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(scratch, 'edge')}`, '--no-first-run', '--mute-audio', '--disable-extensions', ...NO_KEYCHAIN, 'about:blank'], { stdio: 'ignore' });
 let wsUrl;
 for (let i = 0; i < 100 && !wsUrl; i++) {
   await sleep(300);
