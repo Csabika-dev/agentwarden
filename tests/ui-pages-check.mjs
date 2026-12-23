@@ -150,11 +150,11 @@ ws.addEventListener('message', async m => {
     const body = await send('Fetch.getResponseBody', { requestId });
     const real = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
     const fields = typeof rewriteState === 'function' ? rewriteState(e.params.request.url) : rewriteState;
-    const changed = Buffer.from(JSON.stringify(fields ? { ...real, ...fields } : real)).toString('base64');
+    const changed = Buffer.from(JSON.stringify(Array.isArray(fields) ? fields : fields ? { ...real, ...fields } : real)).toString('base64');
     await send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode || 200, responseHeaders, body: changed });
   } catch { await send('Fetch.continueRequest', { requestId }); }
 });
-/** fields: what to change in the answer, or a function of its address. url: one pattern or several. */
+/** fields: what to change in the answer (a list replaces it), or a function of its address. url: one pattern or several. */
 async function withState(fields, work, url = '*/api/guard/state*') {
   rewriteState = fields;
   await send('Fetch.enable', { patterns: [].concat(url).map(urlPattern => ({ urlPattern, requestStage: 'Response' })) });
@@ -614,7 +614,7 @@ try {
   const missed = (await api('GET', '/api/guard/state')).json || {};
   check(missed.light === 'yellow' && /were not checked/.test(missed.light_reason || ''), `unchecked actions turn the light yellow (${missed.light}: ${missed.light_reason})`);
   await reload();
-  await look('unchecked', 'protection', { want: [['Some actions were not checked', 'Something needs a look', 'Something is waiting for you'], '2 actions of Claude Code were not checked', ['Got it', 'Mark as seen']], not: ['Protection is on'] });
+  await look('unchecked', 'protection', { want: ['2 actions of Claude Code were not checked', 'Look in Claude Code at what it did', 'Open Activity', 'Got it'], not: ['Protection is on'] });
   const missedRecord = (((await api('GET', '/api/events?category=guard&limit=50')).json) || []).find(e => e.action === 'guard.missed');
   check(missedRecord && /too large to check for hidden instructions/.test(missedRecord.summary || '') && /did not check 2 actions/.test(missedRecord.summary || ''), `the record of it reads well (${missedRecord && missedRecord.summary})`);
   // A part that failed on the hook's path cannot be caused from outside: the page gets the
@@ -797,6 +797,29 @@ try {
     await api('POST', `/api/sandboxes/${sandbox}/start`, {});
     for (let i = 0; i < 200; i++) { if (((await api('GET', '/api/approvals')).json || []).some(a => a.sandbox_id === sandbox)) break; await sleep(300); }
   }
+  // Every kind of question, one below the other: the last line says in one or two words who asks,
+  // and a long command is in its box to the end. (Made up: only an agent with an AI asks all of these.)
+  const long = 'echo start; ' + Array.from({ length: 300 }, (_, i) => `echo part-${i}`).join('; ') + '; echo the-end';
+  const made = (id, more) => ({ id, sandbox_id: sandbox, created: new Date().toISOString(), expires_in_s: 90, can_remember: false, advice: [], scope: null, ...more });
+  await withState([
+    made('made-net', { kind: 'network', host: 'example.com', port: 443 }),
+    made('made-tool', { kind: 'tool', title: 'run a command: echo start', detail: long, kind_label: 'Claude Code tool request · "Always" applies to every `echo` command', can_remember: true }),
+    made('made-mcp', { kind: 'mcp', title: 'use the "send_mail" tool of the "office" MCP server', detail: 'Arguments (1):\nto: a@example.com', kind_label: 'MCP tool request', can_remember: true }),
+    made('made-guard', { kind: 'guard', sandbox_id: 'guard:made', title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' }),
+  ], async () => {
+    errors.length = 0;
+    await until('document.querySelectorAll("#approvals [data-aid^=made-]").length === 4', 'the four made-up questions');
+    const ends = (await js('[...document.querySelectorAll("#approvals [data-ttl]")].map(t => t.textContent.replace(/\\d+ s/, "N s"))') || []).map(t => t.replace(' · blocked in N s if you do not answer', ''));
+    check(ends.join() === 'Sandbox,Claude Code,Connected tool,Codex', `questions: the last line says who asks (${ends.join(' | ')})`);
+    check(await js('["made-tool", "made-guard"].every(id => document.querySelector(`[data-aid=${id}]`).textContent.includes("echo the-end"))'), 'questions: a long command is shown to its end');
+    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+      await view(w, dark); await sleep(900);
+      const o = await js(OVERFLOW(w)); check(!o, `questions ${w}: nothing wider than the screen ${o}`);
+      await shot(`questions-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    check(!errors.length, `questions: no script errors ${errors.join(' | ')}`);
+    await view(1280, false);
+  }, '*/api/approvals');
   // Second opinion: the local AI (tests/mock-ollama.mjs) refuses an upload to a paste site.
   check((await api('PUT', '/api/guard/config', { local_ai: { enabled: true, model: 'small:latest' } })).status === 200 && (await api('PUT', '/api/review/config', { mode: 'refuse' })).status === 200, 'the local AI and Second opinion (refuse) are on');
   await hook('claude-code', 'SessionStart', { session_id: 'rev', cwd: project, hook_event_name: 'SessionStart', source: 'startup' });
@@ -907,7 +930,17 @@ try {
   await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
-  await look('trouble', 'record', { want: ['in Page check agent', 'in shop'], not: ['in guard:', 'wants to You'] });
+  await look('trouble', 'record', { want: ['in Page check agent'], not: ['in guard:', 'wants to You'] });
+  // The busy sandbox can fill the newest hundred entries. Among the questions alone the one of an AI
+  // tool is there: a sentence, and no "guard:<key>" as the place.
+  await view(1280, false);
+  await js('(() => { const s = document.querySelector("#recKind"); s.value = "approval"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+  await until('AW.S.record.rows.length > 0 && !AW.S.record.loading && AW.S.record.rows.every(e => e.category === "approval") && !!document.querySelector(".rec-row")', 'only the questions in Activity');
+  const inRecord = await js('[...document.querySelectorAll(".rec-row .said")].map(x => x.innerText.replace(/\\s+/g, " ").trim())') || [];
+  check(inRecord.some(t => /AI tool|Codex|Claude Code/.test(t)) && inRecord.some(t => /in Page check agent$/.test(t)), `Activity, questions only: those of the AI tool and of the sandbox are there (${inRecord.length})`);
+  const odd = inRecord.filter(t => /in guard:|wants to [A-Z]/.test(t));
+  check(!odd.length, `Activity, questions only: every one is a sentence with a place that has a name ${odd[0] || ''}`);
+  await js('(() => { const s = document.querySelector("#recKind"); s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
   for (const p of ['chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
 
   // After its first moment a question takes the answer. What had the focus is gone then: it moves

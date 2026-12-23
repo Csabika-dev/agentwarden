@@ -1563,7 +1563,7 @@ const renderSidebar = gated(() => {
       h('span', { class: 'dot ' + pick(sb.status, SB_STATUSES, '') + (sb.status === 'running' ? ' pulse' : ''), title: sb.status }),
       h('span', { class: 'name' }, sb.name || sb.id),
       cost > 0 ? h('span', { class: 'cost', title: 'Spent on AI so far' }, fmtCost(cost)) : null,
-      h('span', { class: 'sub' }, `${capital(sb.status || 'unknown')} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
+      h('span', { class: 'sub' }, `${STATUS_WORD[sb.status] || 'Unknown'} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
   });
   items.unshift(...lost.map(lostRow));
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet' : 'Loading…'));
@@ -1606,10 +1606,15 @@ function askCard(a) {
   el.setAttribute('role', 'group'); el.tabIndex = -1;
   return el;
 }
+/** Where a question comes from, in one or two words. What "Always" covers stands in the card itself. */
+function askFrom(a) {
+  const label = String(a.kind_label || '').replace(/,? *Guard mode$/, '').replace(/ tool request\b.*$/, '');
+  return isNetAsk(a) ? 'Sandbox' : label === 'MCP' ? 'Connected tool' : label;
+}
 /** Who asks: the sandbox by its name, or the AI tool ("Codex", not "Codex, Guard mode"). */
 function askWho(a) {
   const sb = sbById(a.sandbox_id);
-  return sb ? sb.name || sb.id : a.tool_name || String(a.kind_label || '').replace(/,? *Guard mode$/, '') || 'An AI tool';
+  return sb ? sb.name || sb.id : a.tool_name || askFrom(a) || 'An AI tool';
 }
 /** What it wants, to be read after "wants to". Empty when the title is AgentWarden's reason for asking ("You marked this project …"). */
 function askWish(a) { const t = String(a.title || '').trim(); return /^[A-Z]/.test(t) ? '' : t; }
@@ -1632,7 +1637,7 @@ function question(a, { title, box, why = [], extra = [], decide: answer = decide
     icon('approval'),
     h('div', { class: 'what' },
       h('div', { class: 'ask-title', id: 'ask-' + id }, title),
-      box ? h('pre', { class: 'ap-detail', tabindex: '0' }, trunc(box, 1200)) : null,
+      box ? h('pre', { class: 'ap-detail', tabindex: '0' }, String(box)) : null, // all of it, it scrolls: nobody can judge what is not shown
       h('div', { class: 'ask-why' }, a.suspicious ? h('p', { class: 'ask-warn' }, 'Often used to pass data to strangers.') : null, why.filter(Boolean).map(w => h('p', {}, w))),
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
@@ -1654,7 +1659,7 @@ function tickApprovals() {
     const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
     if (!el) continue;
     const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
-    const says = `${isNetAsk(a) ? 'Sandbox' : String(a.kind_label || 'Question').replace(/,? *Guard mode$/, '')} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
+    const says = `${askFrom(a) || 'Question'} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
     if (el.textContent !== says) el.textContent = says;
     // Said once more shortly before the end, unless the question was that short from the start.
     if (left > 30) askLong.add(a.id);
@@ -3059,7 +3064,7 @@ function capsCard(st) {
   const areas = new Map();
   for (const c of caps) { const a = c.area || 'other'; if (!areas.has(a)) areas.set(a, []); areas.get(a).push(c); }
   const counts = CAP_STATUSES.map(s => [caps.filter(c => c.status === s).length, CAP_LABEL[s].toLowerCase()]).filter(x => x[0]).map(x => x.join(' '));
-  return h('section', { class: 'card caps' }, fold('caps', [h('strong', {}, 'What a sandbox can do on this PC'), ` (${counts.join(', ')})`],
+  return h('section', { class: 'card caps' }, fold('caps', h('span', {}, h('strong', {}, 'What a sandbox can do on this PC'), ` (${counts.join(', ')})`),
     h('p', { class: 'muted' }, 'Anything not marked Working is limited or not available.'),
     h('div', { class: 'legend' }, CAP_STATUSES.map(s => h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'badge st-' + s }, CAP_LABEL[s]),
       { working: 'active and enforced', partial: 'works, with a known limit', needs_admin: 'needs one step by an administrator', unsupported: 'not in this version or not on this system' }[s]))),
