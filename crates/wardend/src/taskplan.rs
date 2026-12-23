@@ -394,6 +394,10 @@ impl Adviser for PlanAdviser {
             if projects_own(app, s, a, f) {
                 continue;
             }
+            // A few single files of the project, every one saved first: undone with a click.
+            if c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
+                continue;
+            }
             outside.push(f);
         }
         // Code sent to a server (`git push`, `gh repo create --push`): the fixed rules have

@@ -375,3 +375,13 @@ fn a_name_in_lower_case_is_known_to_be_that_name() {
     assert_eq!(named("rm Reports/q1.txt"), ["/home/me/shop/Reports/q1.txt"]);
     assert_eq!(named("cd sub && rm q1.txt"), [""], "after a cd the case is not known");
 }
+
+#[test]
+fn a_name_can_only_be_trusted_when_the_deletes_come_first() {
+    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test"] {
+        assert!(deletes_first("Bash", c), "{c}");
+    }
+    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete"] {
+        assert!(!deletes_first("Bash", c), "{c}");
+    }
+}

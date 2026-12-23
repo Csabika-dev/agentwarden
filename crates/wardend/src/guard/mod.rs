@@ -40,6 +40,7 @@ pub use tests::use_home;
 
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
 pub(crate) use backup::norm_of;
+pub(crate) use deletes::few_saved;
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with

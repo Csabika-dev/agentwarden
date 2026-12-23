@@ -342,6 +342,54 @@ fn a_folder_below_the_project_is_still_in_it() {
 }
 
 #[tokio::test]
+async fn a_few_saved_files_are_a_small_step_in_any_task() {
+    let (app, proj) = setup("g-few");
+    crate::taskplan::start(&app);
+    let put = |f: &str| {
+        std::fs::create_dir_all(proj.join(f).parent().unwrap()).unwrap();
+        std::fs::write(proj.join(f), "x").unwrap();
+    };
+    for f in ["a.js", "b.txt", "src/old.ts", "keep/c.txt", "shop.db", "l1", "l2", "l3", "l4", "l5", "l6"] {
+        put(f);
+    }
+    let run = |cmd: &str| message("s1", &proj, "Bash", json!({ "command": cmd }));
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "s1", "cwd": proj, "prompt": "Fix the failing test" })).await;
+    let asks = |cmd: String| { let (app, m) = (app.clone(), run(&cmd)); async move { !silent(&hook(&app, "PreToolUse", m).await) } };
+    // More than a few, a folder, a pattern, a git command, a name another file could get first.
+    for cmd in ["rm l1 l2 l3 l4 l5 l6", "rm -rf keep", "rm l*", "rm a.js && rm -rf keep", "rm a.js && git stash drop", "mv shop.db b.txt && rm b.txt", "rm missing.txt a.js", "node x.js; rm a.js"] {
+        assert!(asks(cmd.into()).await, "{cmd}");
+    }
+    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test"] {
+        assert!(!asks(cmd.into()).await, "{cmd}");
+        assert!(std::fs::read_dir(of(&app).copies_dir(&key_of(&app, "s1"))).unwrap().count() > 0, "saved first");
+    }
+    // One after another they are many: from the 21st file on it asks again. (A session of its
+    // own: these calls all carry one id, and a call that ran would answer the questions above.)
+    let run = |cmd: &str| message("s2", &proj, "Bash", json!({ "command": cmd }));
+    let asks = |cmd: String| { let (app, m) = (app.clone(), run(&cmd)); async move { !silent(&hook(&app, "PreToolUse", m).await) } };
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "s2", "cwd": proj, "prompt": "Fix the failing test" })).await;
+    let mut quiet = 0;
+    for n in 0..30 {
+        let f = format!("n{n}.txt");
+        put(&f);
+        if asks(format!("rm {f}")).await {
+            break;
+        }
+        std::fs::remove_file(proj.join(&f)).unwrap();
+        hook(&app, "PostToolUse", { let mut m = run(&format!("rm {f}")); m["tool_response"] = json!({ "stdout": "", "stderr": "" }); m }).await;
+        quiet += 1;
+    }
+    assert_eq!(quiet, 20);
+    // Copies switched off: nothing can be undone, so it asks.
+    let (app, proj) = setup("g-few-off");
+    crate::taskplan::start(&app);
+    std::fs::write(proj.join("a.js"), "x").unwrap();
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "backups": false }))).await;
+    hook(&app, "UserPromptSubmit", json!({ "session_id": "s1", "cwd": proj, "prompt": "Fix the failing test" })).await;
+    assert!(!silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm a.js" }))).await));
+}
+
+#[tokio::test]
 async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     let (app, proj) = setup("g-own");
     crate::taskplan::start(&app);
