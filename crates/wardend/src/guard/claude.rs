@@ -1,4 +1,4 @@
-//! Claude Code's hook format (docs/dev/tool-facts/claude.md). The reference dialect, and
+//! Claude Code's hook format (docs/tool-facts/claude.md). The reference dialect, and
 //! the only one tested with the real program.
 //!
 //! - Allow is "no opinion": nothing on stdout, exit 0. Claude Code's own permission

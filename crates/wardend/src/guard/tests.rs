@@ -1055,6 +1055,51 @@ async fn copies_removed_to_make_room_are_said() {
     assert_eq!(warden_core::humanize::describe(&removed[0]).summary, "AgentWarden removed the copies it kept for an older session to make room for newer ones. 1 file of that session can no longer be put back.");
 }
 
+/// A session folder without readable notes (AgentWarden was stopped halfway, a damaged disk) is
+/// said once and kept for a while, instead of a yellow light at every start from then on.
+#[tokio::test]
+async fn a_session_that_cannot_be_read_is_set_aside_and_said_once() {
+    let (app, proj) = setup("g-unreadable");
+    hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git status" }))).await;
+    of(&app).flush();
+    let guard = app.data.join("guard");
+    let (sessions, aside) = (guard.join("sessions"), guard.join("unreadable"));
+    write(sessions.join("aaaaaaaaaa").join("backup").join("1.bin"), "a copy nobody knows of");
+    write(sessions.join("bbbbbbbbbb").join("session.json"), "{ \"key\": \"bbb");
+    std::fs::create_dir_all(sessions.join("cccccccccc").join("backup")).unwrap(); // nothing was saved in it yet
+    write(sessions.join("notes.txt"), "somebody's own file");
+    let day = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+    for name in [format!("{}_oldoldoldo", day(40)), format!("{}_newnewnewn", day(20)), "somebody's own folder".to_string()] {
+        write(aside.join(name).join("session.json"), "?");
+    }
+
+    // As at a start: `of` loads what is in the data folder, and records what it found.
+    let restart = || {
+        super::store::forget_for_test(&app);
+        of(&app)
+    };
+    let g = restart();
+    let state = g.state(&app);
+    assert_eq!((state["light"].as_str(), state["problem"].as_str()), (Some("yellow"), Some("sessions")), "{state}");
+    assert_eq!(g.sessions_json(&app).len(), 1, "the whole one is listed");
+    let said = events(&app, "guard.config");
+    assert_eq!((said.len(), said[0].details["count"].as_u64()), (1, Some(2)));
+    let text = warden_core::humanize::describe(&said[0]).summary;
+    assert!(text.starts_with("AgentWarden could not read its notes about 2 earlier sessions of your AI tools, so they are not listed. What is left of them is kept for 30 days in ") && text.contains("unreadable"), "{text}");
+    for (key, file) in [("aaaaaaaaaa", "backup/1.bin"), ("bbbbbbbbbb", "session.json")] {
+        assert!(!sessions.join(key).exists() && aside.join(format!("{}_{key}", day(0))).join(file).is_file(), "{key}");
+    }
+    assert!(!sessions.join("cccccccccc").exists() && sessions.join("notes.txt").is_file());
+
+    // The next start has nothing to say, and what is older than 30 days goes.
+    let g = restart();
+    assert_eq!((g.state(&app)["problem"].as_str(), events(&app, "guard.config").len()), (None, 1));
+    assert_eq!((g.drop_unreadable(), g.drop_unreadable()), (1, 0));
+    let mut left: Vec<String> = std::fs::read_dir(&aside).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [format!("{}_newnewnewn", day(20)), format!("{}_aaaaaaaaaa", day(0)), format!("{}_bbbbbbbbbb", day(0)), "somebody's own folder".into()]);
+}
+
 /// The copies of all sessions together do not fill the disk: the oldest session's go first,
 /// and never those of a session that is still running.
 #[tokio::test]
