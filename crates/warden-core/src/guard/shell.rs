@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::paths::{file_name, glob, is_absolute, Places, ENV_FILE};
+use super::unix::{self, meant};
 use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
@@ -32,6 +33,7 @@ pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
 
 const WRAPPED: &str = "run a command wrapped in many layers of other commands";
 const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
+const OVER_A_DISK: &str = "overwrite a whole disk";
 
 /// How deep one command that starts another is followed, here and in the publish rules.
 pub(crate) const MAX_LAYERS: usize = 8;
@@ -44,9 +46,18 @@ impl Sh {
     /// The shell a command is written for: the tool's name says it ("Bash", "PowerShell"),
     /// otherwise PowerShell is recognised by its Verb-Noun commands and `$env:`.
     pub fn guess(tool: &str, command: &str) -> Sh {
+        Sh::guess_on(tool, command, cfg!(windows))
+    }
+
+    /// [`Sh::guess`], for a tool that runs on Windows or on another system.
+    pub fn guess_on(tool: &str, command: &str, windows: bool) -> Sh {
         let t = tool.to_ascii_lowercase();
-        // Gemini CLI's tool does not say it, but on Windows it always starts PowerShell.
-        if t.contains("powershell") || t.contains("pwsh") || t == "run_shell_command" {
+        // Gemini CLI's tool does not say it: always PowerShell on Windows, Bash everywhere else.
+        // (The text must not decide it: a command could choose how it is read.)
+        if t == "run_shell_command" {
+            return if windows { Sh::Ps } else { Sh::Bash };
+        }
+        if t.contains("powershell") || t.contains("pwsh") {
             return Sh::Ps;
         }
         if t.contains("bash") {
@@ -1882,11 +1893,12 @@ impl Look<'_> {
             return;
         }
         let target = clip(&super::hide_secrets(target), 140);
+        let what = self.pl.system.words(&what.into()).into_owned();
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
-            Some(f) if f.severity < severity => *f = Finding { category, severity, what: what.into(), target },
+            Some(f) if f.severity < severity => *f = Finding { category, severity, what, target },
             Some(_) => {}
-            None => self.found.hits.push(Finding { category, severity, what: what.into(), target }),
+            None => self.found.hits.push(Finding { category, severity, what, target }),
         }
     }
 
@@ -1912,6 +1924,9 @@ impl Look<'_> {
 
     /// A file that is read. `raw`: how the action wrote it.
     fn read_as(&mut self, name: &str, raw: &str) {
+        if let Some((host, port)) = unix::network_file(name) {
+            return self.site(&format!("{host}:{port}"), Sending::Nothing, false);
+        }
         let Some(p) = self.norm(name) else {
             // Where it lies is only known when the command runs; its name can still give it away.
             if let Some((what, sev)) = self.pl.secret(&self.pl.by_name(name), false) {
@@ -2007,7 +2022,7 @@ impl Look<'_> {
 
     /// A file that is written. `judge`: by the fixed rules too.
     fn write_to(&mut self, raw: &str, judge: bool) {
-        if null_device(raw) {
+        if null_device(raw) || unix::harmless_device(raw) {
             return;
         }
         if registry_path(raw) {
@@ -2018,6 +2033,13 @@ impl Look<'_> {
         }
         for path in self.filled(raw) {
             if null_device(&path) {
+                continue;
+            }
+            // Bash sends what is written there.
+            if let Some((host, port)) = unix::network_file(&path) {
+                if judge {
+                    self.site(&format!("{host}:{port}"), Sending::Data, false);
+                }
                 continue;
             }
             let Some(p) = self.norm(&path) else {
@@ -2099,21 +2121,27 @@ impl Look<'_> {
 
     /// What the fixed rules say about writing `p` (the normal form of `raw`).
     fn judge_write(&mut self, p: &str, raw: &str) {
-        let p = p.to_string();
         let pl = self.pl;
-        if pl.own(&p) {
+        if pl.own(p) {
             self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", raw);
-        } else if pl.startup(&p) {
-            self.hit(Category::System, High, "make a program start every time you log in", raw);
-        } else if pl.shell_profile(&p) {
-            self.hit(Category::System, Medium, "change what runs every time a terminal opens", raw);
-        } else if pl.system(&p) {
+        } else if unix::disk(p) {
+            self.hit(Category::System, High, OVER_A_DISK, raw);
+        } else if unix::harmless_device(p) {
+        } else if let Some((severity, what)) = pl.special_file(p) {
+            self.hit(Category::System, severity, what, raw);
+        } else if pl.startup(p) {
+            self.hit(Category::System, High, unix::LOGIN, raw);
+        } else if pl.shell_profile(p) {
+            self.hit(Category::System, Medium, unix::TERMINAL, raw);
+        } else if pl.system(p) {
             self.hit(Category::System, Medium, "change system files", raw);
-        } else if pl.tool_settings(&p) {
+        } else if pl.tool_settings(p) {
             self.hit(Category::System, Medium, "change an AI tool's own settings (this can switch its safety checks off)", raw);
-        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_project(&p)) {
+        } else if let Some((what, sev)) = pl.secret(p, true).filter(|_| !pl.in_real_project(p)) {
             self.hit(Category::Secrets, sev, format!("change {what}"), raw);
-        } else if pl.cwd.is_some() && !pl.in_project(&p) && !pl.temp(&p) && !pl.tool_notes(&p) && is_absolute(&p) {
+        } else if super::paths::inside(&meant(p), "/applications") {
+            self.hit(Category::Install, Medium, "install a program for the whole PC", raw);
+        } else if pl.cwd.is_some() && !pl.in_project(p) && !pl.temp(p) && !pl.tool_notes(p) && !pl.cache_of_all(p) && is_absolute(p) {
             self.hit(Category::OutsideProject, Medium, "change a file outside the project", raw);
         }
     }
@@ -2181,14 +2209,17 @@ impl Look<'_> {
         }
         if pl.own(p) {
             self.hit(Category::SelfProtect, High, "delete AgentWarden's own files or the hook that connects it to your AI tool", raw);
+        } else if unix::disk(p) {
+            self.hit(Category::System, High, OVER_A_DISK, raw);
         } else if let Some(what) = pl.precious(p).filter(|_| whole) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
         } else if pl.whole_project(p) && whole {
             let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, "delete every file in the project folder") };
             self.hit(Category::Delete, sev, what, raw);
         } else if pl.temp(p) {
-        } else if let Some((what, _)) = pl.secret(p, true).filter(|_| !pl.in_project(p)) {
+        } else if let Some((what, _)) = pl.secret(p, true).filter(|_| !pl.in_real_project(p)) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
+        } else if pl.cached(p) {
         } else if pl.in_project(p) {
             if file_name(p) == ".git" && whole {
                 self.hit(Category::Delete, Medium, "delete this project's version history", raw);
@@ -2197,6 +2228,10 @@ impl Look<'_> {
             }
         } else if !is_absolute(p) {
             self.hit(Category::Delete, Low, "delete a file or folder (AgentWarden cannot tell where it is)", raw);
+        } else if pl.program_bundle(p) {
+            self.hit(Category::Delete, High, "delete an installed program", raw);
+        } else if pl.system_file(p) {
+            self.hit(Category::Delete, High, "delete system files", raw);
         } else {
             self.hit(Category::Delete, Medium, "delete files outside the project", raw);
         }
@@ -3375,8 +3410,10 @@ impl Look<'_> {
             self.hit(Category::SelfProtect, High, "move AgentWarden's own files or the hook that connects it to your AI tool", raw);
         } else if let Some(what) = pl.precious(&p) {
             self.hit(Category::Delete, High, format!("move away {what}"), raw);
-        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_project(&p)) {
+        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_real_project(&p)) {
             self.hit(Category::Secrets, sev, format!("move {what}"), raw);
+        } else if pl.system_file(&p) && !pl.in_project(&p) && !pl.temp(&p) {
+            self.hit(Category::System, Medium, "move system files", raw);
         } else if pl.cwd.is_some() && !pl.in_project(&p) && !pl.temp(&p) && is_absolute(&p) {
             self.hit(Category::OutsideProject, Medium, "move a file that is outside the project", raw);
         }
