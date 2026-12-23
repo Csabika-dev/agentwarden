@@ -119,10 +119,10 @@ impl Tool for ClaudeCode {
 
     /// Tried with the real program (2.1.337, with its settings folder in a temporary place):
     /// the entries written here started the check program at the start of a session, for a
-    /// prompt, before and after a shell command and at the end. Each of the other tools says for
-    /// itself whether it was tried.
+    /// prompt, before and after a shell command and at the end (tests/guard-e2e.mjs; on Linux on
+    /// GitHub's Ubuntu 24.04). Each of the other tools says for itself whether it was tried.
     fn tested_on(&self) -> &'static [&'static str] {
-        &["Windows"]
+        &["Windows", "Linux"]
     }
 
     fn installed(&self, env: &Env) -> bool {
