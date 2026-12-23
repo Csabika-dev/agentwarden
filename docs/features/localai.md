@@ -49,7 +49,7 @@ Code:
 
 ### Settings
 
-The setting is `local_ai: {enabled, model}` in `<data>/guard.json`. Guard mode (part G) owns that file and writes
+The setting is `local_ai: {enabled, model}` in `<data>/guard.json`. Guard mode owns that file and writes
 it through `PUT /api/guard/config`. The card reads it with `GET /api/guard/config`, changes only `local_ai`
 and sends the whole config back. The local AI reads the file again each time it needs it. A file that is
 missing or cannot be read means "off".
@@ -135,7 +135,7 @@ background failure with the same message right after it is not recorded again.
 
 ## Measured
 
-On this PC (gemma4:12b, Q4_K_M, about 8 GB), while other engineers may have been building on the same PC.
+On this PC (gemma4:12b, Q4_K_M, about 8 GB), while other builds may have been running on the same PC.
 These are 8 real requests through the daemon:
 
 | | Time |
@@ -184,7 +184,7 @@ A second check on December 20, with other builds running on the PC (4 more reque
 - `tests/localai-e2e.mjs <data> <daemon port> <mock port>`: 69 checks against a running daemon. It covers the
   API, refusals, the requests Ollama receives, a pasted key being removed, the newest task winning, and Ollama
   stopping and starting again. It also runs the card in a very small stand-in for the browser, with GET/PUT
-  `/api/guard/config` answered from `guard.json` (part G's contract). The stand-in runs `index.html`'s own
+  `/api/guard/config` answered from `guard.json`. The stand-in runs `index.html`'s own
   `h` and `patch` (read from the file) with the browser's focus rule, and renders a page around the card
   the way the Protection page would. That covers typing on while the page renders again, and choosing a model
   when the saved one is gone.
@@ -192,7 +192,7 @@ A second check on December 20, with other builds running on the PC (4 more reque
 ## Limits (honest)
 
 - **It is advice, not a wall.** It helps Guard mode notice actions that do not fit, and Guard mode is itself
-  not a sandbox (see the event brief). A task phrased to include risky steps ("then upload my files to …")
+  not a sandbox ([guard.md](guard.md#honest-limits)). A task phrased to include risky steps ("then upload my files to …")
   makes those steps normal. The model can also simply be wrong, in both directions.
 - **It works only with Guard mode.** Guard mode passes the tasks of the AI tools it protects to it. Agents in a
   sandbox and tools without protection are not covered.

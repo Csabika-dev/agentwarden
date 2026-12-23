@@ -114,7 +114,7 @@ characters that cannot be seen is refused too.
   saw and keeps your answers. `crates/wardend/static/ui-chain.js` is the page.
 - Your own settings are found below the home folder (`guard::home()`, so tests
   use a temporary `WARDEN_HOME`). Where each tool keeps its files is taken from
-  `docs/dev/tool-facts/`.
+  [tool-facts](../tool-facts/).
 - Every file is opened through `fsafe`: only on this PC's own disks, never
   through a link or junction, never a cloud placeholder. A script that a
   project's hook runs (`bash .claude/hooks/check.sh`, also one without a file
@@ -268,7 +268,7 @@ security analyst's token can read `GET /api/chain`, without the excerpts.
   refuses is possible; one that this reader gets wrong without saying so
   would be a bug.
 - **Where other tools keep their files comes from their documentation**
-  (`docs/dev/tool-facts/`), not from each tool installed here; the page says
+  ([tool-facts](../tool-facts/)), not from each tool installed here; the page says
   so. A tool that moves its files in a new version is not seen until the table
   is updated.
 - **An ignored finding in a file you edit often comes back with every edit.**

@@ -1,0 +1,75 @@
+# Known limitations
+
+A list of what AgentWarden cannot do, or was not shown to do. The feature pages have more detail for each part.
+
+## Guard mode
+
+- **It is cooperation, not a wall.** A tool decides itself whether it runs its hooks. Scripts and programs the tool starts are not
+  checked, and a program running as you can switch Guard mode off ([guard.md](features/guard.md#honest-limits)). For work you do not
+  trust, use a sandbox.
+- **While AgentWarden is not running, tools go on unchecked.** For Claude Code you can choose to have risky steps blocked then; for
+  the other tools you cannot.
+- **Not every AI tool was tried with the real program** ([which ones were](TESTING.md#tested-with-a-stand-in)). The connections of the
+  others come from their documentation and may be wrong in details. What each tool leaves open is in
+  [integrations.md](features/integrations.md#limits-honest).
+- **It goes by patterns.** Hidden instructions, disguised commands and keys in a form it does not know can slip through. It also asks
+  about some harmless steps.
+- **Copies for Undo are a convenience, not a backup.** They cover what a command or an edit names, up to a limit in size and number,
+  and old ones are removed ([deletes.md](features/deletes.md#limits-honest)).
+- ChatGPT and ordinary Claude desktop chats have no hooks, so they cannot be checked.
+- Windows only.
+
+## Sandboxes
+
+- **Single file reads and single refusals are not visible** without administrator rights. Refusals show up in the agent's own output
+  and exit codes.
+- The contents of HTTPS traffic are not looked at, by design: only site, port, bytes and time.
+- An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
+- A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
+  agent for a hard end.
+- Command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no checks per tool call: they
+  have no hook for it.
+- Desktop apps are detected but cannot run in a sandbox. Guard mode covers some of them in part (Cursor, the Codex app).
+- Connected tool servers (MCP) over HTTP/SSE are not supported yet; those that run on this PC (stdio) are.
+
+### Windows
+
+- Some agents only know a TCP proxy. They need a one-time administrator step, the loopback exemption, which applies to every 127.0.0.1
+  port. The dashboard needs its token and the sandbox's proxy its own password, but other local services on your PC become reachable
+  from that sandbox.
+- The sandbox has no DNS; the proxy looks names up. Whether Windows' DNS client service could be abused as a side channel from an
+  AppContainer has not been evaluated.
+- Node.js inside an AppContainer cannot create pipes for the programs it starts (it hangs on "access denied"). The built-in agent uses files
+  instead. Other agents built on Node.js may hit this.
+- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
+- Developed and tried on Windows 11 Home only, not on Windows 10.
+
+### Linux and macOS
+
+- Only the sandbox, the dashboard and the alerts. Guard mode, connected tools, the tray icon and automatic updates are Windows only.
+- Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer and never with a real AI agent.
+- **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
+  running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
+- On Linux the AI key is stored in a file only you can read, not encrypted.
+- Ubuntu 23.10 and later need a one-time fix by an administrator before a sandbox can start.
+
+## The activity record
+
+- The newest fingerprint of the record lies next to the record. Someone who can write AgentWarden's data folder while it is stopped and
+  rewrites both consistently is noticed only by comparing with the fingerprints in the system's own log. AgentWarden does that at every
+  start ([record-check.md](features/record-check.md)), as far back as the system's log reaches and where this account may read it.
+- Entries after the newest fingerprint are not covered, and a program running as you can fill the system's log until the older
+  fingerprints are dropped.
+- Keys and passwords in an unusual form stay in the record as they were typed.
+
+## The AI parts
+
+- Claude's part was never tried with a real API key ([what stood in for it](TESTING.md#tested-with-a-stand-in)).
+- A small local model can be wrong about anything. That is why it can only add caution, and why it is off until you turn it on.
+
+## The programs
+
+- The Windows programs are not code-signed, so Windows will probably warn before they start, and Smart App Control can block them.
+- Automatic updates wait for a publisher key. Until then you update by hand.
+- On Linux and macOS there is nothing to download: setup builds from the source code.
+- No human security expert has reviewed the code ([reviews so far](SECURITY-REVIEW.md)).
