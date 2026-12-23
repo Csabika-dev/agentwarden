@@ -257,9 +257,23 @@ fn filters_are_read_as_the_search_programs_read_them() {
     for (pattern, name, takes) in [
         ("[.]env", ".env", true), ("[!.]env", ".env", false), ("[^x]env", ".env", true), ("[a-e]x", "cx", true), ("[a-e]x", "fx", false), ("[]a]x", "]x", true), ("[]a]x", "bx", false),
         ("[a", "[a", true), ("*.[pk]em", "a.pem", true), ("[[:alpha:]]b", "ab", true), ("[![:alpha:]x]b", "ab", true), ("[[:x]b", ":b", true), ("[[:x]b", "ab", true), ("[a-]x", "-x", true), ("a[", "ab", false),
+        // `?` and a sign in brackets are one character, not one byte.
+        ("caf?.txt", "café.txt", true), ("caf??.txt", "café.txt", false), ("*?.txt", "é.txt", true), ("*??.txt", "é.txt", false), ("[é]a", "éa", true), ("[!é]a", "éa", false), ("[à-ü]a", "éa", true), ("*é", "caféé", true),
+        ("?", "\u{1f600}", true), ("*.p?m", "schlüssel.pem", true),
     ] {
         assert_eq!(glob(pattern, name), takes, "{pattern} {name}");
     }
+    // Both can be long.
+    let (start, end) = ("the-minutes-of-the-meeting-in-november-with-all-that-was-said-about-", "the-new-roof.txt");
+    assert!(glob(&format!("{start}*.txt"), &format!("{start}{end}")) && !glob(&format!("{start}*.md"), &format!("{start}{end}")));
+    assert!(glob(&format!("*{}*b", "a?".repeat(60)), &format!("{}b", "a".repeat(254))) && !glob(&format!("*{}c", "a?".repeat(60)), &"a".repeat(255)));
+    // What takes too long to compare counts as a match, and none takes long.
+    let begun = std::time::Instant::now();
+    for (pattern, name) in [("*a", "a"), ("*[", "["), ("*[a", "a"), ("*[!b]", "a"), ("*", "a"), ("a?", "é"), ("[a", "[a")] {
+        glob(&format!("{}x", pattern.repeat(50_000)), &name.repeat(100_000));
+    }
+    assert!(glob(&format!("*{}x", "a".repeat(50_000)), &"a".repeat(100_000)));
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
     // A long pattern can still be a short name.
     assert_eq!(found(&search("", &format!("{}.env", "*".repeat(200)))).first(), Some(&(Category::Secrets, Severity::Medium)));
     let start = std::time::Instant::now();
