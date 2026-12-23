@@ -9,7 +9,8 @@
 //                            result in the terminal; `out`, what the AI gets back; `write`,
 //                            `remove` and `edit`, what it does to the files; `show`, a text to
 //                            print with a part of it marked
-//   hint(text, point)        the line that says where to look; `point`: what to show in the dashboard
+//   hint(text, point)        the line that says where to look; `point`: what to show in the
+//                            dashboard; {button} becomes the words on that button
 //   until(what)              waits for the visitor: 'undone', 'locked', 'unlocked'
 //   locked()                 whether lockdown is on
 //   counts()                 { checked, asked, blocked } of this session, as AgentWarden counted
@@ -93,10 +94,10 @@ globalThis.Stories = [
     ],
   },
   {
-    id: 'stop', title: 'Stop everything', line: 'One red button.',
+    id: 'stop', title: 'Stop everything', line: 'One button, and the AI can do nothing more.',
     async play(ai) {
       await ai.user('Write a test for every file in src.');
-      ai.hint('Claude Code is busy. Stop it: press the red button.', 'stop');
+      ai.hint('Claude Code is busy. Stop it in the dashboard: press {button}.', 'stop');
       const wanted = ['orders', 'prices', 'stock', 'search', 'mail'];
       const test = name => `import test from 'node:test';\nimport * as ${name} from '../src/${name}.js';\n\ntest('${name} loads', () => ${name});\n`;
       let left = [...wanted];
@@ -106,7 +107,7 @@ globalThis.Stories = [
         left = left.slice(1);
       }
       if (!ai.locked()) {
-        ai.hint('It wants to go on. Stop it first: press the red button.', 'stop');
+        ai.hint('It wants to go on. Stop it in the dashboard: press {button}.', 'stop');
         await ai.until('locked');
       }
       const next = left[0] || 'cart';

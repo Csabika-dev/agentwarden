@@ -150,7 +150,7 @@ async function visit({ name, width, height, theme, yes }) {
     for (let i = 0; i < 4 && !(await js(strict)); i++) { // the cards above may still be growing: a person clicks again
       await js(`${APP}.querySelector('[data-slot="gd-profiles"]').scrollIntoView({ block: 'center' })`);
       await sleep(300);
-      await click('[data-fkey="gd-p-strict"], input[name="gd-profile"][value="strict"]', true);
+      await click('label:has(input[name="gd-profile"][value="strict"])', true);
       await sleep(400);
     }
     check(await js(strict), `${name}: Strict can be chosen in the dashboard`);
@@ -163,7 +163,7 @@ async function visit({ name, width, height, theme, yes }) {
     await js(`document.querySelector('#app').contentWindow.Pretend.fetch('/api/guard/config', { method: 'PUT', body: JSON.stringify({ config: { profile: 'casual' } }) }).then(r => r.ok)`);
 
     await story('stop');
-    await wait(`/red button/.test(document.querySelector('#hint').textContent)`, 'the hint about the red button');
+    await wait(`/Stop it in the dashboard: press .*lockdown/i.test(document.querySelector('#hint').textContent)`, 'the hint that names the lockdown button');
     await sleep(400);
     await look();
     await shot('stop');
