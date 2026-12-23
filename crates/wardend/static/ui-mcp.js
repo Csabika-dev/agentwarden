@@ -143,7 +143,7 @@
         if (/^WARDEN_/i.test(k) || /^ANTHROPIC_API_KEY$/i.test(k)) { errs.push(`${label}: ${k} is reserved for AgentWarden.`); break; }
       }
       for (const p of [...lines(r.readText), ...lines(r.writeText)]) {
-        if (!/^([a-zA-Z]:[\\/]|\\\\)/.test(p)) { errs.push(`${label}: "${trunc(p, 60)}" is not a full folder path (for example C:\\Users\\you\\notes).`); break; }
+        if (!AW.isFullPath(p)) { errs.push(`${label}: "${trunc(p, 60)}" is not a full folder path (for example ${AW.pathExample()}).`); break; }
       }
     });
     return errs;
@@ -182,11 +182,11 @@
             h('div', { class: 'field' }, h('label', { for: id + 'c' }, 'Program'), h('input', { class: 'input mono', id: id + 'c', value: r.command, placeholder: 'node', oninput: ev => { r.command = ev.target.value; errBox.textContent = ''; } })),
             h('div', { class: 'field' }, h('label', { for: id + 'r' }, 'Tool calls'), ruleSel)),
           h('div', { class: 'form-grid' },
-            h('div', { class: 'field' }, h('label', { for: id + 'a' }, 'Arguments (one per line)'), h('textarea', { class: 'input mono', id: id + 'a', rows: 2, placeholder: 'C:\\Users\\you\\mcp\\server.js', oninput: ev => { r.argsText = ev.target.value; } }, r.argsText)),
+            h('div', { class: 'field' }, h('label', { for: id + 'a' }, 'Arguments (one per line)'), h('textarea', { class: 'input mono', id: id + 'a', rows: 2, placeholder: `${AW.pathExample()}${AW.pathExample().startsWith('/') ? '/' : '\\'}server.js`, oninput: ev => { r.argsText = ev.target.value; } }, r.argsText)),
             h('div', { class: 'field' }, h('label', { for: id + 'e' }, 'Environment variables (NAME=value, optional)'), h('textarea', { class: 'input mono', id: id + 'e', rows: 2, 'aria-describedby': id + 'eh', oninput: ev => { r.envText = ev.target.value; errBox.textContent = ''; } }, r.envText),
               h('div', { class: 'hint muted', id: id + 'eh', style: 'font-size:12px' }, 'Given only to this server, not to the agent. A server can still pass a value on in its answers; AgentWarden only removes known key formats from them.'))),
           h('div', { class: 'form-grid' },
-            h('div', { class: 'field' }, h('label', { for: id + 'fr' }, 'Folders this server may read (one per line, optional)'), h('textarea', { class: 'input mono', id: id + 'fr', rows: 1, placeholder: 'C:\\Users\\you\\notes', oninput: ev => { r.readText = ev.target.value; errBox.textContent = ''; } }, r.readText)),
+            h('div', { class: 'field' }, h('label', { for: id + 'fr' }, 'Folders this server may read (one per line, optional)'), h('textarea', { class: 'input mono', id: id + 'fr', rows: 1, placeholder: AW.pathExample(), oninput: ev => { r.readText = ev.target.value; errBox.textContent = ''; } }, r.readText)),
             h('div', { class: 'field' }, h('label', { for: id + 'fw' }, 'Folders this server may change (optional)'), h('textarea', { class: 'input mono', id: id + 'fw', rows: 1, oninput: ev => { r.writeText = ev.target.value; errBox.textContent = ''; } }, r.writeText))),
           h('div', { class: 'row' },
             opts && opts.showEnabled ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: r.enabled, onchange: ev => { r.enabled = ev.target.checked; } }), 'Turned on') : null,
@@ -417,7 +417,7 @@
     d.mcpCheck = ed._check;
     const det = h('details', { class: 'adv' }, h('summary', {}, icon('chevron'), 'MCP servers (optional): extra tools for the agent, each run apart from it with every tool call checked'),
       h('div', { class: 'adv-body' }, ed));
-    d.mcpOpen = () => { det.open = true; const err = det.querySelector('.err'); if (err) err.scrollIntoView({ block: 'nearest' }); };
+    d.mcpOpen = () => { for (let x = det; x; x = x.parentElement.closest('details')) x.open = true; const err = det.querySelector('.err'); if (err) err.scrollIntoView({ block: 'nearest' }); };
     return det;
   });
   AW.hooks.newSandboxBody.push((body, d) => {
