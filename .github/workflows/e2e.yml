@@ -7,7 +7,7 @@ name: End to end
 
 on:
   push:
-    branches: [main, unix-tests]
+    branches: [main, release-candidate]
   pull_request:
   workflow_dispatch:
   workflow_call:
