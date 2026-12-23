@@ -200,7 +200,7 @@ const PAGES = {
   memory: { open: 'page-memory', has: ['remembered', 'Remembered'] },
   trust: { open: 'page-trust', has: ['Trust scores'] },
   review: { open: 'page-review', has: ['Second opinion', 'second opinion'] },
-  // Behind the one small button of the Protection page; it needs no sandbox.
+  // Not in the menu: the Protection page leads to it. It needs no sandbox.
   testlab: { via: 'protection', open: 'gd-lab', has: ['Test your protection'] },
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
@@ -431,7 +431,26 @@ try {
   await look('first', 'vault', { want: ['No key has come up so far.', 'Look for keys in a project', 'A key in what Claude Code reads is replaced by a note', 'For your other AI tools this is not possible'], not: ['What the last search found', 'to replace'] });
 
   // The check of Guard mode: real pretend messages through the real warden-guard.exe.
-  await look('first', 'testlab', { want: ['Test lab', 'Start the test', 'Nothing is carried out', 'No sandboxes yet'], not: ['Pretend attacks ('] });
+  await look('first', 'testlab', { want: ['Start the test', 'Nothing is carried out', 'A sandbox has a security test of its own: open the sandbox, then Test lab.'], not: ['Pretend attacks (', 'No sandboxes yet', 'Create a sandbox'] });
+  // It is a page of its own, and the menu still shows where it belongs.
+  const place = () => js(`(() => { const c = document.querySelector('#content'), head = c.querySelector('h1');
+    return { view: AW.S.view, name: document.querySelector('#menuName').textContent, header: document.querySelector('#header').textContent, tabs: !!(document.querySelector('#tablist') || {}).offsetParent, said: c.innerText.split('Test your protection').length - 1,
+      marked: [...document.querySelectorAll('.nav-btn[aria-current], .sb-item[aria-current]')].filter(b => b.getAttribute('aria-current') !== 'false').map(b => b.querySelector('.name, span').textContent).join(), focus: document.activeElement === head ? 'the title' : document.activeElement.textContent }; })()`);
+  const alone = p => p.view === 'guardcheck' && p.name === 'Test your protection' && !p.header && !p.tabs && p.said === 1 && p.marked === 'Protection' && p.focus === 'the title';
+  await view(1280, false);
+  await goTo('protection');
+  await js('document.querySelector("[data-fkey=gd-lab]").focus()');
+  await key('Enter');
+  const there = await place();
+  check(alone(there), `the test of your protection is a page of its own, below "Protection" (${JSON.stringify(there)})`);
+  await js('document.querySelector("[data-fkey=gc-back]").focus()');
+  await key('Enter');
+  const back = await place();
+  check(back.view === 'protection' && back.focus === 'Test your protection', `"Back to Protection" ends where it began (${JSON.stringify(back)})`);
+  const wide1280 = {};
+  for (const p of ['protection', 'testlab', 'vault', 'memory', 'settings']) { await goTo(p); wide1280[p] = await js('Math.max(...[...document.querySelectorAll("#content .card")].map(c => Math.round(c.getBoundingClientRect().width)))'); }
+  check(new Set(Object.values(wide1280)).size === 1, `1280: every page is as wide as the others (${JSON.stringify(wide1280)})`);
+  await goTo('testlab');
   const waitingBefore = (await api('GET', '/api/approvals')).json || [];
   await js('document.querySelector("[data-fkey=gc-run]").click()');
   await until('/right answer to|did not get|did not answer/.test(document.querySelector("#content").innerText)', 'the result of the check', 60000);
@@ -1146,6 +1165,18 @@ try {
     await until(`document.querySelectorAll("[data-check]").length === ${labChecks.length}`, 'the report of the security test', 20000);
     // One result per check, in words, and the reason where nothing was tested. (Badges are drawn in
     // capitals, which innerText repeats, so they are read from the text itself.)
+    // Only what belongs to this sandbox. The test of the AI tools outside is a page of its own, which a link at the end opens.
+    const tab = await js(`(() => { const c = document.querySelector('#content'); return { guard: !!c.querySelector('[data-fkey=gc-run]') || c.innerText.includes('your own AI tools'), last: [...c.querySelectorAll('button')].at(-1).textContent }; })()`);
+    check(!tab.guard && tab.last === 'Test the protection of the AI tools you already use', `the Test lab of a sandbox has only the tests of that sandbox (${JSON.stringify(tab)})`);
+    for (const from of ['a sandbox', 'Protection']) {
+      if (from === 'Protection') await goTo('protection');
+      await js(`document.querySelector('[data-fkey="${from === 'Protection' ? 'gd-lab' : 'lab-guard'}"]').focus()`);
+      await key('Enter');
+      const p = await place();
+      check(alone(p), `from ${from}: the test of your protection has no sandbox above it (${JSON.stringify(p)})`);
+    }
+    await js(`AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('testlab')`);
+    await until(`document.querySelectorAll("[data-check]").length === ${labChecks.length}`, 'the report again', 20000);
     const shown = await js(`[...document.querySelectorAll('[data-check]')].map(li => ({ id: li.dataset.check, badges: [...li.querySelectorAll('.lab-head .badge')].map(b => b.textContent), line: li.querySelector('.lab-head + p').textContent, folded: !li.querySelector('details').open }))`) || [];
     const words = { held: 'Held', failed: 'Did not hold', risky: 'Allowed by your settings', skipped: 'Not tested', not_applicable: 'Does not apply' };
     for (const c of labChecks) {
@@ -1492,7 +1523,7 @@ try {
     }})()`;
     const bad = [];
     await view(1920, false);
-    const pages = ['protection', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'], tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")');
+    const pages = ['protection', 'guardcheck', 'record', 'connections', 'chain', 'vault', 'memory', 'trust', 'review', 'system'], tabs = await js('AW.TABS.map(t => t[0]).filter(t => t !== "agenttools")');
     for (const p of [...pages, ...tabs]) {
       await js(pages.includes(p) ? `AW.goPage('${p}')` : `AW.selectSandbox(${JSON.stringify(sandbox)}), AW.goTab('${p}')`);
       await sleep(900);
@@ -1500,7 +1531,7 @@ try {
       const o = await js(OVERFLOW(1920)); if (o) bad.push(p + ', wider than the screen: ' + o);
       const c = await js(CENTRED); if (c) bad.push(p + ', ' + c);
     }
-    check(tabs.length > 10 && !bad.length, `1920 px: no line of text has more than about 90 letters, on ${pages.length + tabs.length} pages ${bad.slice(0, 4).join(' | ')}`);
+    check(tabs.length > 10 && !bad.length, `1920 px: no line of text has more than about 90 letters, and empty lists are centred, on ${pages.length + tabs.length} pages ${bad.slice(0, 4).join(' | ')}`);
     // Below that everything is as wide as it was.
     await js('AW.goPage("system")');
     const textWidth = async w => { await view(w, false); await sleep(300); return js('Math.round(document.querySelector("#content .card > p").getBoundingClientRect().width)'); };

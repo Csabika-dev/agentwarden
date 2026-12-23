@@ -8,9 +8,10 @@ and what did the tools do. It belongs to [Guard mode](guard.md).
 From top to bottom: the light, what needs a decision, the last sessions, the AI tools, and then one
 row each for the level, the local AI and lockdown. A card that has nothing to say is not shown. Until
 a tool is protected the page stays short: one big button, and those rows without their details. On a
-PC without any AI tool that button leads to the pretend attacks of the [Test lab](testlab.md). From a window width of 1600 px on there
-are two columns: what happens now (the light, what needs a decision, the sessions) on the left, what is
-set up once on the right. The order for the keyboard and for screen readers stays the same.
+PC without any AI tool that button leads to [Test your protection](testlab.md#check-guard-mode).
+From a window width of 1600 px on there are two columns: what happens now (the light, what needs a
+decision, the sessions) on the left, what is set up once on the right. The order for the keyboard and
+for screen readers stays the same.
 
 - **The light.** One picture and one sentence: *Lockdown is on since 09:39* (red padlock; it wins over
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
@@ -30,8 +31,8 @@ set up once on the right. The order for the keyboard and for screen readers stay
   Two buttons at most, what helps first comes first: *See what happened* (the session of `alarm`;
   *Open Activity* for what was stopped while AgentWarden was off, which belongs to no session), *Mark as
   seen* (red) or *Got it* (yellow), *Pause protection*, *Turn protection back on*, *Protect Claude Code*
-  / *Protect 3 AI tools*, and without any AI tool *Try pretend attacks* (opens the Test lab, where
-  nothing starts by itself) with *Check again*. Where two others come first, *Pause protection* is a row
+  / *Protect 3 AI tools*, and without any AI tool *Try pretend attacks* (opens *Test your protection*,
+  where nothing starts by itself) with *Check again*. Where two others come first, *Pause protection* is a row
   of the settings below, so it can always be reached. A waiting question has no button here: its answers
   are in the bar above, and the light says so. Marking something as seen takes off only what the light
   shows: what waited behind it comes next. A problem that only a restart mends (`problem_stays`) has no
@@ -120,7 +121,9 @@ for a question), *Check*, *Paused* or *Lockdown*.
 
 - `AW.registerPage('protection', 'Protection', view, { badge, main: true })`. `main` puts a page
   in the top group of the sidebar. The group, order and word of every other page stand in one table,
-  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*.
+  `NAV` in `index.html`; a page that is not in it comes last under *Look closer*. `under: 'protection'`
+  keeps a page out of the sidebar: the page it names leads to it and stays marked (*Test your
+  protection*, `ui-attacklab.js`).
 - Lockdown comes from `AW.lockdown.on()` (true, false, or null while not known); the lockdown
   script repaints the page when it changes.
 - Polls `GET /api/guard/state` every 4 s while the page is shown, every 20 s otherwise (for the

@@ -1,4 +1,4 @@
-// End-to-end test of the Guard wiring check ("Test your protection" on the Test lab page): the real
+// End-to-end test of the Guard wiring check (the page "Test your protection"): the real
 // daemon sends its pretend messages through the real warden-guard.exe.
 //
 //   node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]
