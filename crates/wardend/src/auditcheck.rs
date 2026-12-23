@@ -14,6 +14,9 @@
 //!   page keeps saying what is wrong);
 //! - a medium `auditcheck.unclear` record and a yellow light where a harmless explanation
 //!   cannot be told from the other one;
+//! - what the log noticed itself when it was opened (its head file did not fit) stays a finding
+//!   over any number of starts, until the person knows about it or a fingerprint shows that no
+//!   entry is missing. That is recorded too, because fingerprints are dropped one day;
 //! - `GET /api/auditcheck/try`: one changed character in a copy in memory, caught.
 //!
 //! Every place that says something about the record (the page, both exports, the incident report)
@@ -42,7 +45,7 @@ use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::audit::{Check, Condition, Standing, VerifyReport};
-use warden_core::auditcheck::{self as core, Anchor, Verdict};
+use warden_core::auditcheck::{self as core, Anchor, Answered, Verdict};
 use warden_core::event::{Draft, Severity};
 
 use crate::api::Caller;
@@ -88,8 +91,8 @@ struct Now {
     /// only, and by what was found, not by a record's number: a record that became shorter
     /// uses the same numbers again.
     seen: Option<String>,
-    /// The finding the person said they know about in this run.
-    known: Option<String>,
+    /// What was dealt with in this run: the person said so, or a fingerprint explains it.
+    answered: Vec<Answered>,
 }
 
 /// Which finding a result is, or `None` when nothing was found.
@@ -98,10 +101,15 @@ fn name_of(v: &Verdict) -> Option<String> {
 }
 
 impl Now {
+    /// Whether the person said, now or in an earlier run, that they know about this finding.
+    fn knows(&self, v: &Verdict, name: &str) -> bool {
+        v.known.is_some() || self.answered.iter().any(|a| a.person && a.key == name)
+    }
+
     /// What the last check found, unless the person said that they know about it.
     fn open(&self) -> Option<(&Verdict, String)> {
         let v = self.verdict.as_ref()?;
-        name_of(v).filter(|n| v.known.is_none() && self.known.as_ref() != Some(n)).map(|n| (v, n))
+        name_of(v).filter(|n| !self.knows(v, n)).map(|n| (v, n))
     }
 }
 
@@ -112,6 +120,8 @@ struct Part {
     since: DateTime<Utc>,
     source: RwLock<Arc<dyn Source>>,
     busy: AtomicBool,
+    /// Asked for while one was running, which may have missed the reason: once more after it.
+    again: AtomicBool,
     now: Mutex<Now>,
 }
 
@@ -123,7 +133,8 @@ fn all() -> &'static Mutex<HashMap<PathBuf, Arc<Part>>> {
 /// One per data folder: exactly one in a daemon, several in a test run.
 fn part(app: &AppRef) -> Arc<Part> {
     all().lock().unwrap().entry(app.data.clone()).or_insert_with(|| Arc::new(Part {
-        names: Mutex::new(vec![core::log_id(&app.data)]), since: Utc::now(), source: RwLock::new(Arc::new(SystemLog)), busy: AtomicBool::new(false), now: Mutex::default(),
+        names: Mutex::new(vec![core::log_id(&app.data)]), since: Utc::now(), source: RwLock::new(Arc::new(SystemLog)),
+        busy: AtomicBool::new(false), again: AtomicBool::new(false), now: Mutex::default(),
     })).clone()
 }
 
@@ -152,6 +163,7 @@ fn begin(app: &AppRef, at_start: bool) {
     if p.busy.swap(true, Ordering::SeqCst) {
         return;
     }
+    p.again.store(false, Ordering::SeqCst);
     p.now.lock().unwrap().started = Some(warden_core::now_rfc3339());
     let (app, q) = (app.clone(), p.clone());
     let spawned = std::thread::Builder::new().name("record-check".into()).spawn(move || {
@@ -165,11 +177,20 @@ fn begin(app: &AppRef, at_start: bool) {
             n.finished = Some(warden_core::now_rfc3339());
         }
         q.busy.store(false, Ordering::SeqCst);
+        if q.again.load(Ordering::SeqCst) {
+            begin(&app, false);
+        }
     });
     if spawned.is_err() {
         p.now.lock().unwrap().error = Some("The check could not be started.".into());
         p.busy.store(false, Ordering::SeqCst);
     }
+}
+
+/// Begins a check for a reason that one already running may not have seen.
+fn begin_anew(app: &AppRef) {
+    part(app).again.store(true, Ordering::SeqCst);
+    begin(app, false);
 }
 
 fn run(app: &AppRef, p: &Part, at_start: bool) {
@@ -185,6 +206,7 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
     let (own, snap, read) = app.audit.check_full_with(|l| seen.see(l));
     let path = app.audit.path();
     let names = p.names.lock().unwrap().clone();
+    let answered = p.now.lock().unwrap().answered.clone();
     let input = core::Input {
         path,
         len: snap.len,
@@ -199,7 +221,8 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
         empty_hint: warden_platform::oslog::empty_hint(),
         older_files: older_files(&app.data, path),
         started: Some(p.since),
-        startup_problem: snap.startup_problem.as_deref(),
+        found: snap.found.as_ref(),
+        answered: &answered,
         now: Utc::now(),
     };
     let v = core::verdict(&input, seen, &read);
@@ -207,18 +230,21 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
     let name = name_of(&v);
     let (known, already) = {
         let n = p.now.lock().unwrap();
-        (name.is_some() && (v.known.is_some() || n.known == name), n.recorded == name)
+        (name.as_ref().is_some_and(|name| n.knows(&v, name)), n.recorded == name)
     };
-    let details = json!({
+    let mut details = json!({
         "sentence": v.sentence, "state": v.state, "kind": v.kind, "from_seq": v.from_seq, "to_seq": v.to_seq, "records": v.records,
         "fingerprints_matched": v.matched, "fingerprints_mismatched": v.mismatched, "back_to": v.back_to, "known": known, "known_at": v.known,
         "at": if at_start { "start" } else { "request" }, "ms": ms,
     });
+    if !v.explained.is_empty() {
+        details["settled"] = json!(v.explained);
+    }
     let found = name.is_some() && !known && !already;
-    if found {
+    let entry = if found {
         let (action, severity) = if v.state == core::State::Mismatch { ("auditcheck.mismatch", Severity::Critical) } else { ("auditcheck.unclear", Severity::Medium) };
-        app.record(Draft::new("auditcheck", action, "daemon").severity(severity).result("error").details(details));
-    } else if at_start {
+        Some(Draft::new("auditcheck", action, "daemon").severity(severity).result("error"))
+    } else if at_start || !v.explained.is_empty() {
         // A finding the person knows about is still said at every start, and not in passing.
         let severity = match known {
             // A broken chain makes the entry of the start itself critical (see `main`). For a
@@ -227,9 +253,20 @@ fn run(app: &AppRef, p: &Part, at_start: bool) {
             true => Severity::Medium,
             false => Severity::Info,
         };
-        app.record(Draft::new("auditcheck", "auditcheck.checked", "daemon").severity(severity).details(details));
+        Some(Draft::new("auditcheck", "auditcheck.checked", "daemon").severity(severity))
+    } else {
+        None
+    };
+    if let Some(d) = entry.map(|d| d.details(details)) {
+        let ev = app.record(d);
+        // What a fingerprint explained is an answer, and counts like one: with its own.
+        if !v.explained.is_empty() {
+            app.audit.anchor_of(&ev, core::KNOWN);
+        }
     }
+    app.audit.settle(&v.closed);
     let mut n = p.now.lock().unwrap();
+    n.answered.extend(v.explained.iter().map(|k| Answered { key: k.clone(), at: Utc::now(), person: false }));
     if found {
         n.recorded = name;
     }
@@ -265,10 +302,10 @@ pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
     let p = there(app)?;
     let n = p.now.lock().unwrap();
     let (v, _) = n.open().filter(|(_, name)| n.seen.as_ref() != Some(name))?;
-    Some(if v.state == core::State::Mismatch {
-        ("red", format!("The activity record is not what AgentWarden wrote. {}", v.sentence))
-    } else {
-        ("yellow", format!("The activity record needs a look. {}", v.sentence))
+    Some(match v.state {
+        core::State::Mismatch if v.gap() => ("red", format!("The activity record is not complete. {}", v.sentence)),
+        core::State::Mismatch => ("red", format!("The activity record is not what AgentWarden wrote. {}", v.sentence)),
+        _ => ("yellow", format!("The activity record needs a look. {}", v.sentence)),
     })
 }
 
@@ -278,13 +315,18 @@ pub fn standing(app: &AppRef) -> Standing {
     let mut s = app.audit.standing();
     let Some(p) = there(app) else { return s };
     let n = p.now.lock().unwrap();
-    s.state = match (s.state, n.verdict.as_ref().map(|v| v.state)) {
+    let v = n.verdict.as_ref();
+    s.known = v.is_some_and(|v| name_of(v).is_some()) && n.open().is_none();
+    let gap = v.is_some_and(|v| (s.known && v.gap()) || !v.past.is_empty());
+    s.state = match (s.state, v.map(|v| v.state)) {
         (Condition::Changed, _) if !s.only_from_start => Condition::Changed,
+        (_, Some(core::State::Mismatch)) if gap && s.known && v.is_some_and(Verdict::gap) => Condition::Gap,
         (_, Some(core::State::Mismatch)) => Condition::Changed,
         (_, Some(core::State::Unclear)) => Condition::Unclear,
         // Nothing is claimed before the first comparison of this start is finished.
         (_, None) if n.error.is_none() => Condition::Checking,
         (Condition::Intact, None | Some(core::State::Unconfirmed)) if !app.audit.begun_here() => Condition::Unconfirmed,
+        (Condition::Intact, Some(_)) if gap => Condition::Gap,
         (chain, _) => chain,
     };
     s
@@ -304,7 +346,7 @@ pub enum Called {
     /// Something does not fit that can have a harmless reason.
     NeedsALook,
     Changed,
-    /// Entries do not reach the disk.
+    /// Entries are missing, or do not reach the disk.
     NotComplete,
 }
 
@@ -356,6 +398,11 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
         (n.verdict.clone(), n.error.is_some(), n.verdict.is_some() && n.open().is_none())
     });
     let now = !r.ok && !r.only_from_start();
+    let at_start = r.only_from_start().then(|| r.reason.take().unwrap_or_default());
+    // What the start found is what the comparison was made for: its answer counts.
+    if at_start.is_some() && verdict.is_some() {
+        r.ok = true;
+    }
     let h = app.audit.write_health();
     let behind = h.failing_since.is_some() || h.pending > 0 || h.dropped > 0;
     let all = match r.records {
@@ -368,22 +415,51 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
             if !now {
                 (r.ok, r.first_bad_seq, r.reason) = (false, v.from_seq, Some(v.sentence.clone()));
             }
-            let state = if v.state == core::State::Mismatch { Called::Changed } else { Called::NeedsALook };
+            let state = match v.state {
+                core::State::Mismatch if v.gap() => Called::NotComplete,
+                core::State::Mismatch => Called::Changed,
+                _ => Called::NeedsALook,
+            };
             (state, if known { format!("{} It was marked as known here.", v.sentence) } else { v.sentence })
         }
         _ if now && behind => (Called::NotComplete, format!("New entries do not reach the disk{}. Those that are not written yet are lost when AgentWarden stops.", h.last_error.map(|e| format!(" ({e})")).unwrap_or_default())),
-        _ if !r.ok => (Called::Changed, match (r.first_bad_seq, &r.reason) {
+        _ if now => (Called::Changed, match (r.first_bad_seq, &r.reason) {
             (Some(n), _) => format!("Something is wrong from entry #{n} on: entries were changed, removed, added or moved."),
             (None, why) => format!("It is not as AgentWarden left it{}.", why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),
         }),
+        None if at_start.is_some() => {
+            r.reason = at_start;
+            (Called::NeedsALook, format!("When AgentWarden started, its end did not fit what AgentWarden had noted about it. {}", if broke_off {
+                format!("The comparison with the fingerprints in {source} broke off because of a fault in AgentWarden.")
+            } else {
+                format!("It has not been compared yet with the fingerprints in {source}. Try again in a moment.")
+            }))
+        }
         None if broke_off => (Called::NotConfirmed, format!("{all}, but the comparison with the fingerprints in {source} broke off because of a fault in AgentWarden. {unsure}")),
         None => (Called::NotComparedYet, format!("{all}, but they have not been compared yet with the fingerprints in {source}. {unsure} Try again in a moment.")),
-        Some(v) if v.state == core::State::Unconfirmed && !app.audit.begun_here() => (Called::NotConfirmed, format!("{} {unsure}", v.sentence)),
-        Some(v) => (Called::Unchanged, match (v.back_to.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()), v.begins) {
-            (Some(t), _) => format!("{all} and match the fingerprints that AgentWarden keeps in {source}, back to {}.", date(t.to_utc())),
-            (None, Some(t)) => format!("{all}. The record begins on {}.", date(t)),
-            (None, None) => format!("{all}."),
-        }),
+        Some(v) => {
+            let (state, says) = if v.state == core::State::Unconfirmed && !app.audit.begun_here() {
+                (Called::NotConfirmed, format!("{} {unsure}", v.sentence))
+            } else {
+                (Called::Unchanged, match (v.back_to.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()), v.begins) {
+                    (Some(t), _) => format!("{all} and match the fingerprints that AgentWarden keeps in {source}, back to {}.", date(t.to_utc())),
+                    (None, Some(t)) => format!("{all}. The record begins on {}.", date(t)),
+                    (None, None) => format!("{all}."),
+                })
+            };
+            // What the person knows about is no alarm any more, but it is still true.
+            match v.past.iter().rev().max_by_key(|p| p.certain()) {
+                None => (state, says),
+                Some(p) => {
+                    if p.certain() {
+                        (r.ok, r.reason) = (false, Some(p.sentence.clone()));
+                    }
+                    let more = if v.past.len() > 1 { format!(" Something like that was found {} times in all.", v.past.len()) } else { String::new() };
+                    (if p.gap() { Called::NotComplete } else if p.certain() { Called::Changed } else { Called::NotConfirmed },
+                        format!("{} It was marked as known here.{more} Apart from that: {says}", p.sentence))
+                }
+            }
+        }
     };
     Told { report: r, state, says }
 }
@@ -447,22 +523,30 @@ struct KnownReq {
 /// "I know about this": the same finding raises no alarm any more. Another change does.
 async fn known(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(q): Json<KnownReq>) -> Response {
     let p = part(&app);
-    let sentence = {
+    let answer = {
         let mut n = p.now.lock().unwrap();
         // Only what was found, and only what can be known once and for all (it has a key).
-        let found = n.verdict.as_ref().filter(|v| name_of(v).is_some() && v.key.as_deref() == Some(q.key.as_str())).map(|v| v.sentence.clone());
-        let Some(sentence) = found else {
+        let found = n.verdict.as_ref().filter(|v| name_of(v).is_some() && v.key.as_deref() == Some(q.key.as_str())).map(|v| (v.sentence.clone(), v.also.clone()));
+        let Some((sentence, also)) = found else {
             drop(n);
             return refuse(StatusCode::CONFLICT, "The result has changed since this page was loaded. Have a look at it again.".into());
         };
         let new = n.open().is_some();
-        n.known = Some(q.key.clone());
-        new.then_some(sentence)
+        if new {
+            let at = Utc::now();
+            n.answered.extend(also.iter().chain([&q.key]).map(|key| Answered { key: key.clone(), at, person: true }));
+        }
+        new.then_some((sentence, also))
     };
-    if let Some(sentence) = sentence {
+    if let Some((sentence, also)) = answer {
         // The answer and its fingerprint outside the data folder: later starts need both.
-        let d = Draft::new("auditcheck", core::KNOWN_ACTION, c.actor).severity(Severity::Medium).details(json!({ "sentence": sentence, "key": q.key }));
-        app.audit.record_anchored(crate::decoy::scrub(d), core::KNOWN);
+        let mut details = json!({ "sentence": sentence, "key": q.key });
+        if !also.is_empty() {
+            details["also"] = json!(also);
+        }
+        app.audit.record_anchored(crate::decoy::scrub(Draft::new("auditcheck", core::KNOWN_ACTION, c.actor).severity(Severity::Medium).details(details)), core::KNOWN);
+        // What there is to say about the record apart from that, or what this one had hidden.
+        begin_anew(&app);
     }
     Json(view(&app)).into_response()
 }

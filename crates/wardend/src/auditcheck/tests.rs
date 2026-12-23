@@ -56,8 +56,16 @@ fn open(data: &Path, log: &StandIn) -> AppRef {
 
 fn restart(old: AppRef, log: &StandIn) -> AppRef {
     let data = old.data.clone();
-    drop(old);
+    end(old);
     open(&data, log)
+}
+
+/// A real daemon takes a check that is under way with it. Here it would go on in the next one.
+fn end(app: AppRef) {
+    let p = part(&app);
+    while p.busy.load(Ordering::SeqCst) || p.again.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// What an earlier run left behind: `n` records from `minutes` ago, with a fingerprint after
@@ -145,8 +153,16 @@ async fn light(app: &AppRef) -> (String, String) {
 
 fn done(app: AppRef) {
     let d = app.data.clone();
-    drop(app);
+    end(app);
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// "I know about this", and the check that follows it.
+async fn know(app: &AppRef, v: &Value) -> Value {
+    let (st, k) = call(app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    assert_eq!((st, k["known"].as_bool()), (StatusCode::OK, Some(true)), "{k}");
+    end(app.clone());
+    wait(app)
 }
 
 #[tokio::test]
@@ -226,8 +242,9 @@ async fn a_long_record_is_being_checked_until_all_of_it_was_read() {
         assert_eq!((events(&app, "auditcheck.mismatch")[0].severity, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), (Severity::Critical, "red", "changed"));
         key = v["verdict"]["key"].as_str().unwrap().into();
         if seq == 100 {
-            call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": key }))).await;
+            know(&app, &v).await;
         }
+        end(app);
     }
     assert!(!key.is_empty());
     // The person knows about it. Every start still says it as loudly as the start of a short
@@ -329,15 +346,25 @@ async fn every_report_says_what_the_comparison_knows() {
     assert!(app.audit.verify().ok && light(&app).await.0 == "red");
     let why = v["verdict"]["sentence"].as_str().unwrap();
     let said = everywhere(&app).await;
-    said.say(false, "changed", "changed or damaged", why);
+    said.say(false, "not_complete", "not complete", why);
     assert!(said.page.contains("Treat the list below with care."));
     assert_eq!((&said.verify["first_bad_seq"], said.verify["reason"].as_str()), (&v["verdict"]["from_seq"], Some(why)));
+    assert_eq!(standing(&app).await.0, "changed");
     // Others do not know what the person knows: the reports go on saying it.
-    call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    know(&app, &v).await;
     let said = everywhere(&app).await;
-    said.say(false, "changed", "changed or damaged", why);
+    said.say(false, "not_complete", "not complete", why);
     assert!(light(&app).await.0 == "green" && said.readable.ends_with("It was marked as known here."), "{}", said.readable);
-    drop(app);
+    assert_eq!(standing(&app).await.0, "gap");
+    end(app);
+
+    // An entry was changed: other words than for missing ones.
+    std::fs::write(&path, &good).unwrap();
+    forge(&path, |e| if e.seq == 15 { e.resource = Some("harmless".into()) }, usize::MAX);
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    everywhere(&app).await.say(false, "changed", "changed or damaged", v["verdict"]["sentence"].as_str().unwrap());
+    end(app);
 
     // No log to compare with.
     std::fs::write(&path, &good).unwrap();
@@ -357,6 +384,137 @@ async fn every_report_says_what_the_comparison_knows() {
     started(&app, &log);
     everywhere(&app).await.say(true, "unchanged", "unchanged", "entries fit together. The record begins on ");
     assert_eq!(standing(&app).await.0, "intact");
+    done(app);
+}
+
+/// The newest entries were gone when the daemon started, and only its head file knew: no
+/// fingerprint names them.
+fn cut_after_a_kill(tag: &str) -> (PathBuf, StandIn) {
+    let (data, log) = earlier_run(tag, 38, 5);
+    let path = record_of(&data);
+    let s = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, s.lines().take(33).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    (data, log)
+}
+
+/// Light, page, reports and files, at that start and at every later one, until the person knows.
+#[tokio::test]
+async fn what_a_start_found_is_an_alarm_at_every_start_until_the_person_knows() {
+    let (data, log) = cut_after_a_kill("ac-head");
+    let mut app = open(&data, &log);
+    let mut why = String::new();
+    for n in 1..=4 {
+        app.record(Draft::new("control", "daemon.start", "daemon"));
+        let v = started(&app, &log);
+        assert_eq!((state(&v), v["verdict"]["from_seq"].as_u64(), v["verdict"]["to_seq"].as_u64()), (("mismatch", "cut"), Some(34), Some(38)), "start {n}: {v}");
+        let said = v["verdict"]["sentence"].as_str().unwrap().to_string();
+        assert!(said.starts_with("The newest entries are missing: AgentWarden had written up to #38, but when it started on ") && said.contains(", the record ended at #33. A power cut, "), "{said}");
+        assert!(n == 1 || said == why, "the same finding: {said}");
+        why = said;
+        assert_eq!((light(&app).await, standing(&app).await.0.as_str()), (("red".into(), format!("The activity record is not complete. {why}")), "changed"));
+        let evs = events(&app, "auditcheck.mismatch");
+        assert_eq!((evs.len(), evs[0].severity), (n, Severity::Critical));
+        assert_eq!(warden_core::humanize::describe(evs.last().unwrap()).summary, format!("Warning: the activity record is not complete. {why}"));
+        everywhere(&app).await.say(false, "not_complete", "not complete", &why);
+        // "Mark as seen" is for this run only.
+        call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+        assert_eq!(light(&app).await.0, "green");
+        // An orderly end, a kill, an orderly end: none of them makes it go away.
+        if n % 2 == 1 {
+            app.audit.anchor_now("shutdown");
+        }
+        app = restart(app, &log);
+    }
+    let v = started(&app, &log);
+    let v = know(&app, &v).await;
+    for n in 0..2 {
+        assert_eq!((state(&v).0, v["known"].as_bool(), v["verdict"]["past"][0]["sentence"].as_str()), ("intact", Some(false), Some(why.as_str())), "{v}");
+        assert!(v["verdict"]["sentence"].as_str().unwrap().starts_with("Apart from what you know about, the record is unchanged since "), "{v}");
+        assert_eq!((light(&app).await.0.as_str(), standing(&app).await.0.as_str(), app.audit.write_health().ok), ("green", "gap", true));
+        assert_eq!(events(&app, "auditcheck.mismatch").len(), 5);
+        // No alarm, and still true: whoever gets a file is told.
+        let said = everywhere(&app).await;
+        said.say(false, "not_complete", "not complete", &why);
+        assert!(said.readable.contains("It was marked as known here. Apart from that: All ") && said.program.text.starts_with("HAVE A LOOK: "), "{} {}", said.readable, said.program.text);
+        if n == 0 {
+            app = restart(app, &log);
+            started(&app, &log);
+        }
+    }
+    done(app);
+}
+
+/// The other way round: a head file that is gone or damaged, and nothing else.
+#[tokio::test]
+async fn the_closing_fingerprint_ends_an_alarm_about_nothing() {
+    for head in [None, Some("")] {
+        let (data, log) = earlier_run("ac-closed", 34, 5);
+        let path = record_of(&data);
+        let last = lines(&path).pop().unwrap();
+        let damage = || match head {
+            Some(s) => std::fs::write(path.with_extension("head"), s).unwrap(),
+            None => std::fs::remove_file(path.with_extension("head")).unwrap(),
+        };
+        let kept = std::fs::read(&path).unwrap();
+        damage();
+        log.lines.lock().unwrap().push((core::anchor_text("shutdown", 34, &last.hash, &core::log_id(&data)), Utc::now()));
+        let app = open(&data, &log);
+        assert!(!app.audit.write_health().ok && !app.audit.verify().ok, "the log alone cannot know");
+        assert_eq!(standing(&app).await.0, "changed");
+        let v = started(&app, &log);
+        assert_eq!((state(&v).0, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), ("intact", "green", "intact"), "{v}");
+        assert!(app.audit.write_health().ok && events(&app, "auditcheck.unclear").is_empty());
+        everywhere(&app).await.say(true, "unchanged", "unchanged", "entries fit together and match the fingerprints");
+        let said = &events(&app, "auditcheck.checked")[0];
+        assert!(said.details["settled"][0].as_str().unwrap().starts_with("nohead:34:") && warden_core::humanize::describe(said).summary.ends_with("shows that no entry is gone."), "{said:?}");
+        // The system's log drops that fingerprint one day. What it had shown is written down.
+        log.lines.lock().unwrap().retain(|(l, _)| !l.contains("(shutdown)"));
+        let app = restart(app, &log);
+        let v = started(&app, &log);
+        assert_eq!((state(&v).0, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), ("intact", "green", "intact"), "{v}");
+        end(app);
+
+        // Without such a fingerprint nobody can say it: the person is asked, once.
+        std::fs::write(&path, &kept).unwrap();
+        damage();
+        log.lines.lock().unwrap().truncate(3);
+        let app = open(&data, &log);
+        let v = started(&app, &log);
+        assert_eq!((state(&v), light(&app).await.0.as_str(), standing(&app).await.0.as_str()), (("unclear", "no_head"), "yellow", "unclear"), "{v}");
+        let why = v["verdict"]["sentence"].as_str().unwrap().to_string();
+        everywhere(&app).await.say(false, "needs_a_look", "needs a look", &why);
+        know(&app, &v).await;
+        let app = restart(app, &log);
+        let v = started(&app, &log);
+        assert_eq!((state(&v).0, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), ("intact", "green", "gap"), "{v}");
+        everywhere(&app).await.say(true, "not_confirmed", "not confirmed", &why);
+        done(app);
+    }
+}
+
+/// An answer that comes while the record is being read is not lost, and what it hid is shown.
+#[tokio::test]
+async fn an_answer_uncovers_the_next_finding() {
+    let (data, log) = cut_after_a_kill("ac-two");
+    let path = record_of(&data);
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replacen("program-5.", "program-X.", 1)).unwrap();
+    let app = open(&data, &log);
+    let v = started(&app, &log);
+    assert_eq!(state(&v), ("mismatch", "changed"), "{v}");
+    let gate = log.gate.clone();
+    let hold = gate.lock().unwrap();
+    call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
+    let (_, k) = call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
+    assert_eq!((k["phase"].as_str(), k["known"].as_bool(), light(&app).await.0.as_str()), (Some("checking"), Some(true), "green"));
+    drop(hold);
+    end(app.clone());
+    let v = wait(&app);
+    assert_eq!((state(&v), v["known"].as_bool(), light(&app).await.0.as_str()), (("mismatch", "cut"), Some(false), "red"), "{v}");
+    assert!(v["verdict"]["notes"][0].as_str().unwrap().starts_with("Record #5 was changed after "), "{v}");
+    let v = know(&app, &v).await;
+    assert_eq!((state(&v), v["known"].as_bool(), light(&app).await.0.as_str()), (("mismatch", "changed"), Some(true), "green"), "{v}");
+    let s = call(&app, "GET", "/api/status", None).await.1["audit"].clone();
+    assert_eq!((s["state"].as_str(), s["known"].as_bool()), (Some("changed"), Some(true)), "{s}");
     done(app);
 }
 
@@ -545,8 +703,8 @@ async fn a_deleted_record_with_and_without_the_rest_of_the_folder() {
     let (app, log, v) = gone("ac-fresh", false);
     assert_eq!(state(&v), ("unclear", "started_over"), "{v}");
     assert_eq!((events(&app, "auditcheck.unclear").len(), events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (1, 0, "yellow"));
-    let (st, k) = call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
-    assert_eq!((st, k["known"].as_bool(), light(&app).await.0.as_str()), (StatusCode::OK, Some(true), "green"));
+    know(&app, &v).await;
+    assert_eq!(light(&app).await.0, "green");
     // From then on it is a note.
     let app = restart(app, &log);
     let v = started(&app, &log);
@@ -757,8 +915,8 @@ async fn one_change_while_running_is_one_alarm() {
     call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
     let v = wait(&app);
     assert_eq!(state(&v), ("mismatch", "cut"), "{v}");
-    let (st, _) = call(&app, "POST", "/api/auditcheck/known", Some(json!({ "key": v["verdict"]["key"] }))).await;
-    assert_eq!((st, light(&app).await.0.as_str()), (StatusCode::OK, "green"));
+    know(&app, &v).await;
+    assert_eq!(light(&app).await.0, "green");
     for _ in 0..2 {
         app.record(Draft::new("process", "process.start", "test").resource("more."));
         call(&app, "POST", "/api/auditcheck/check", Some(json!({}))).await;
