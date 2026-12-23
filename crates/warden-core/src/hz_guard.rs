@@ -83,6 +83,7 @@ fn check(e: &Event) -> String {
         (_, "you") => format!("{who} wanted to {doing}. {because}. You allowed it."),
         (_, "paused") => format!("{who} wanted to {doing}. {because}. Protection was paused, so it was not stopped."),
         _ => match what(e) {
+            Some(w) if flag(e, "allowed_before") => format!("{who} wanted to {doing}. This would {w}. You allowed that before in this session."),
             Some(w) => format!("{who} wanted to {doing}. This would {w}. Your rules allow that."),
             None => format!("{who} wanted to {doing}. Allowed: nothing risky found."),
         },
@@ -349,6 +350,9 @@ mod tests {
         assert_eq!(tone(&paused), Some("warning"));
         let noticed = check_ev("allow", "rules", f.clone());
         assert!(sentence(&noticed).unwrap().ends_with("This would delete your Documents folder. Your rules allow that."));
+        let mut again = noticed.clone();
+        again.details["allowed_before"] = json!(true);
+        assert!(sentence(&again).unwrap().ends_with("This would delete your Documents folder. You allowed that before in this session."));
         assert_eq!(tone(&noticed), Some("info"));
         // A delete that went on says whether its files were saved. One that is only asked about does not yet.
         let deletes = |rule: &str, by: &str, d: Value| {
