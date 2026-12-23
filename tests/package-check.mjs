@@ -4,7 +4,8 @@
 //
 // 1. The .sha256 file fits; every entry is inside one folder; no file contains this PC's user
 //    name, home folder or this source folder, or one of the forbidden texts.
-// 2. Every unpacked file gets the mark Windows puts on files from the internet (ZoneId=3).
+// 2. Every unpacked file gets the mark Windows puts on files from the internet (ZoneId=3), and
+//    Windows Defender, where it is on, finds nothing in them (it only looks, nothing is removed).
 // 3. Setup.cmd installs from it with Setup's test parameters and without Rust or MinGW on PATH:
 //    it builds nothing, the dashboard answers, the copy says it does not update itself, no
 //    installed file has the mark, a sandbox can be made and runs a command, and the four attack
@@ -108,6 +109,11 @@ try {
   // 2. As if a browser had downloaded it.
   for (const f of files) fs.writeFileSync(f + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n');
   check(files.every(marked), 'every unpacked file has the mark of the web');
+  // A security tool is full of the words that antivirus programs look for.
+  const defender = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Windows Defender', 'MpCmdRun.exe');
+  const scan = fs.existsSync(defender) ? run(defender, ['-Scan', '-ScanType', '3', '-File', dir, '-DisableRemediation']) : null;
+  if (scan && /found \w+ threats?/.test(scan.stdout)) check(scan.status === 0 && /found no threats/.test(scan.stdout), 'Windows Defender finds nothing in it', scan.stdout);
+  else console.log('     not checked: Windows Defender is off or cannot be asked');
 
   // Setup.cmd alone, as Explorer runs it from inside a zip.
   const alone = path.join(work, 'alone');

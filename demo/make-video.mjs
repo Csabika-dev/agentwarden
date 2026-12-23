@@ -91,8 +91,8 @@ const VO = {
 };
 const SHOWN = {
   title: 'Title card: AgentWarden, the security layer between AI agents and your computer.',
-  intro: 'The Protection page: nothing is protected yet; Claude Code is found but not protected. The pointer goes to its Protect button.',
-  protect: 'Click Protect next to Claude Code. The dialog shows the lines AgentWarden adds to Claude Code\'s settings.json. Click "Protect Claude Code". The light turns green: "Protection is on". Caption: not a wall.',
+  intro: 'The Protection page: nothing is protected yet; Claude Code is found but not protected. The pointer goes to the big button "Protect Claude Code".',
+  protect: 'Click "Protect Claude Code". The dialog says what happens; "Show every line" opens the lines AgentWarden adds to Claude Code\'s settings.json. Click "Protect Claude Code" there, then "Done". The light is green: "Protection is on". Caption: not a wall.',
   delete: 'Right: Claude Code gets "Delete the folder old-notes in my Documents." and runs rm -rf. Left, enlarged: the question: it deletes 12 files in Documents, AgentWarden saves them first. Click "Allow once". The dir check: the folder is gone.',
   undo: 'Click "Undo changes", then "Undo everything" and confirm. Enlarged: "Undone for 12 files". Right: the dir check finds the 12 files again.',
   injection: 'Right: the hidden HTML comment in README.md, shown by a check outside Claude Code. Then Claude Code reads README.md; the yellow box is the notice AgentWarden added for the model. Left, enlarged: red light, "Something needs a look", then "Needs your decision".',
