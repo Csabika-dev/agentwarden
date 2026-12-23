@@ -8,6 +8,7 @@ use warden_core::platform::Isolator;
 // The macOS module's pure parts (profile text, LaunchAgent file, lsof parsing, socket
 // layout) build on every OS, so their tests run everywhere and the daemon's LaunchAgent
 // code is tested on every OS too; the backend itself is macOS only.
+pub mod dnscache;
 pub mod macos;
 pub mod netstat;
 pub mod oslog;
