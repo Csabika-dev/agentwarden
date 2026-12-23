@@ -1,7 +1,7 @@
 //! Grok Build in the terminal (`grok` 2.x, the successor of `cursor-agent`): a file of its
 //! own, `<home>\.grok\hooks\agentwarden.json`.
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - Unlike the Cursor app, entries are nested (`hooks` inside a group) and need `type`;
 //!   one malformed event makes Grok drop the whole file.

@@ -1,7 +1,7 @@
 //! Cursor, renamed Grok Build (the desktop app and the older `cursor-agent`):
 //! `<home>\.cursor\hooks.json`. The new terminal program `grok` has its own file (grok.rs).
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - On a hook that decides, an empty or unreadable answer BLOCKS the action. So every
 //!   event registered here always gets one valid JSON object, and nothing else is registered.

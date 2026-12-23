@@ -1,6 +1,6 @@
 //! Antigravity (app, `agy` in the terminal, IDE): `<home>\.gemini\config\hooks.json`.
 //!
-//! Built from docs/dev/tool-facts/gemini.md; not yet tested with the real program.
+//! Built from docs/tool-facts/gemini.md; not yet tested with the real program.
 //! What shapes this file:
 //! - The file maps names of the person's choosing to events; ours is `agentwarden`.
 //! - Field names are camelCase and time limits are in seconds (unlike Gemini CLI).

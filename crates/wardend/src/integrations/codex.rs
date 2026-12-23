@@ -1,7 +1,7 @@
 //! Codex (CLI, desktop app and IDE extension share one settings folder):
 //! `<home>\.codex\hooks.json`.
 //!
-//! Built from docs/dev/tool-facts/codex.md and tried with the real Codex CLI 0.180.0 on
+//! Built from docs/tool-facts/codex.md and tried with the real Codex CLI 0.180.0 on
 //! Windows (tests/codex-real-e2e.mjs); the desktop app and the IDE extension were not tried.
 //! What shapes this file:
 //! - Codex cannot ask the person: a "before" answer is silence (go on) or a refusal.
