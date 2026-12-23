@@ -192,6 +192,31 @@ fn an_install_is_seen_in_its_other_forms() {
 
 /// A name says nothing about what lies at another place than the registry: asked about at every level,
 /// also where the task and the profile allow installs.
+/// A key alone, or a name and a password, in front of the `@`: what comes in is asked about by
+/// its place, and nothing of the login is in what the person reads or what is kept.
+#[test]
+fn a_login_in_an_address_is_never_shown() {
+    let all = [
+        "pip install git+https://LOGIN@github.com/me/private-tool.git", "python -m pip install 'x @ git+https://LOGIN@github.com/me/x'", "pip install rich -i https://LOGIN@pypi.acme.example/simple", "pip install rich --extra-index-url=https://LOGIN@pypi.acme.example/simple",
+        "PIP_INDEX_URL=https://LOGIN@pypi.acme.example/simple pip install rich", "pip config set global.index-url https://LOGIN@pypi.acme.example/simple", "pipx install git+https://LOGIN@github.com/me/x", "uv add git+https://LOGIN@github.com/me/x", "uv pip install git+https://LOGIN@github.com/me/x",
+        "uvx --from git+https://LOGIN@github.com/me/x tool", "poetry add git+https://LOGIN@github.com/me/x.git", "poetry source add acme https://LOGIN@pypi.acme.example/simple", "pdm add git+https://LOGIN@github.com/me/x", "conda install -c https://LOGIN@conda.acme.example/x y",
+        "npm install git+https://LOGIN@github.com/me/x.git", "npm i https://LOGIN@npm.acme.example/x.tgz", "npm i zod --registry https://LOGIN@npm.acme.example/", "npm --registry=https://LOGIN@npm.acme.example/$A ci", "npm config set registry https://LOGIN@npm.acme.example/", "npm i zod --registry https://LOGIN@npm.acme.example/$A",
+        "npx git+https://LOGIN@github.com/me/x", "npx https://LOGIN@registry.npmjs.org/x/-/x-1.0.0.tgz", "pnpm add https://LOGIN@npm.acme.example/x.tgz", "pnpm dlx git+https://LOGIN@github.com/me/x", "yarn add git+https://LOGIN@github.com/me/x.git", "bun add git+https://LOGIN@github.com/me/x.git", "bunx git+https://LOGIN@github.com/me/x",
+        "cargo add x --git https://LOGIN@github.com/me/x", "cargo install --git https://LOGIN@github.com/me/x", "cargo add x --index sparse+https://LOGIN@crates.acme.example/", "gem install x --source https://LOGIN@gems.acme.example", "composer config repositories.x vcs https://LOGIN@github.com/me/x",
+        "GOPROXY=https://LOGIN@go.acme.example go get example.com/x", "brew install https://LOGIN@brew.acme.example/x.rb", "dotnet add package X --source https://LOGIN@nuget.acme.example/index.json", r"npm i zod --registry https:\\LOGIN@npm.acme.example",
+    ];
+    for command in all {
+        for (login, parts) in [("0123456789abcdef0123456789abcdef01234567", &["0123456789abcdef"][..]), ("sam.keller:hunter2hunter2", &["sam.keller", "hunter2"]), ("sam.keller:hunter@2hunter2", &["sam.keller", "2hunter2"])] {
+            let command = command.replace("LOGIN", login);
+            let action = shell("Bash", &command);
+            let found = assess(&action, &cfg("developer"), &ctx()).findings;
+            assert!(found.iter().any(|f| f.category == Category::Install), "{command}: {found:?}");
+            let shown = format!("{} {}", target_of(&action), found.iter().map(|f| format!("{} {}", f.what, f.target)).collect::<Vec<_>>().join(" "));
+            assert!(!parts.iter().any(|p| shown.contains(p)) && shown.contains("[hidden]@"), "{command}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn another_place_than_the_registry_is_asked_about_at_every_level() {
     let high = |a: &Assessment| a.findings.iter().filter(|f| f.category == Category::Install && f.severity == Severity::High).map(|f| f.what.clone()).collect::<Vec<_>>();

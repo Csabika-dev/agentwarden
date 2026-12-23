@@ -387,3 +387,38 @@ async fn strict_and_a_misled_session_ask_about_every_install() {
     assert!(q.contains("AgentWarden does not know this package. Check the name before you say yes.") && !q.contains("rest of this task"), "{q}");
     assert!(!asked(&app, &proj, "s3", "npm install zod").await.contains(KNOW));
 }
+
+/// A key, or a name and a password, in the address of a package: the tool's question, the card on
+/// the dashboard (a notification repeats it) and the record name the place and nothing of the login.
+#[tokio::test]
+async fn a_login_in_an_address_is_in_no_question_and_in_no_record() {
+    const KEY: &str = "0123456789abcdef0123456789abcdef01234567";
+    let secret = |text: &str| [KEY, "sam.keller", "hunter2"].into_iter().any(|s| text.contains(s));
+    let (app, proj) = shop("i-login").await;
+    let key = key_of(&app, "s1");
+    for (n, (command, from)) in [
+        (format!("pip install git+https://{KEY}@github.com/me/private-tool.git"), "github.com/me/private-tool"),
+        ("pip install git+https://sam.keller:hunter2hunter2@git.acme.example/x".into(), "git.acme.example/x"),
+        ("npm install zod --registry https://sam.keller:hunter2hunter2@npm.acme.example/".into(), "npm.acme.example"),
+    ].into_iter().enumerate() {
+        let mut m = message("s1", &proj, "Bash", json!({ "command": command }));
+        m["tool_use_id"] = json!(format!("toolu_a{n}"));
+        let q = printed(&hook(&app, "PreToolUse", m.clone()).await).to_string();
+        assert!(q.contains(&format!("install a package from {from}")) && !secret(&q), "{q}");
+        // Where the tool itself cannot ask.
+        (m["tool_use_id"], m["permission_mode"]) = (json!(format!("toolu_b{n}")), json!("bypassPermissions"));
+        let r = hook(&app, "PreToolUse", m).await;
+        let (a2, id) = (app.clone(), r["hold"]["id"].as_str().unwrap_or_else(|| panic!("no hold: {r}")).to_string());
+        let waiting = tokio::spawn(async move { crate::guard::hook::handle(&a2, json!({ "hold": id })).await });
+        let shown = card(&key).await;
+        let listed = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap().to_string();
+        assert!(listed.contains(from) && !secret(&listed), "{listed}");
+        assert!(crate::asks::decide(&app, &shown, false, false));
+        let said = waiting.await.unwrap().to_string();
+        assert!(!secret(&said), "{said}");
+    }
+    let kept: Vec<String> = app.audit.query(&Filter { limit: Some(500), ..Default::default() }).iter().map(|e| serde_json::to_string(e).unwrap()).collect();
+    assert!(kept.iter().any(|e| e.contains("npm.acme.example")) && !kept.iter().any(|e| secret(e)), "{kept:?}");
+    let (_, one) = call(&app, "GET", &format!("/api/guard/sessions/{key}"), None).await;
+    assert!(!secret(&one.to_string()), "{one}");
+}
