@@ -32,6 +32,8 @@ pub const MAX_ACTIONS: usize = 200;
 const ALARM_MINUTES: i64 = 15;
 /// Alarms kept at a time: the light shows the newest and counts the others.
 const MAX_ALARMS: usize = 100;
+/// A session that was not said to be over is still running for this long after its last sign.
+const RUNNING_MINUTES: i64 = 30;
 /// The pauses a person can choose (minutes). Nothing longer is ever kept.
 pub const PAUSE_CHOICES: [u64; 3] = [15, 60, 480];
 
@@ -215,6 +217,11 @@ impl Session {
     /// Files the session created itself: deleting them again is not worth a question.
     pub fn created(&self) -> Vec<PathBuf> {
         self.files.iter().filter(|f| !f.existed).map(|f| f.path.clone()).collect()
+    }
+
+    /// Whether its tool is still at work on it, as far as AgentWarden can tell.
+    fn running(&self) -> bool {
+        !self.ended && parse_time(&self.last_seen).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(RUNNING_MINUTES))
     }
 
     /// Without what its files look like now: see [`with_changes`].
@@ -896,12 +903,12 @@ impl Guard {
         out
     }
 
-    /// The sessions that hold file copies, oldest first.
-    pub fn sessions_with_copies(&self) -> Vec<String> {
+    /// The sessions that hold file copies, oldest first, and whether each is still running.
+    pub fn sessions_with_copies(&self) -> Vec<(String, bool)> {
         let ss = self.sessions.lock().unwrap();
-        let mut v: Vec<(&str, &str)> = ss.all.values().filter(|s| s.files.iter().any(FileRec::on_disk)).map(|s| (s.last_seen.as_str(), s.key.as_str())).collect();
-        v.sort();
-        v.into_iter().map(|(_, k)| k.to_string()).collect()
+        let mut v: Vec<&Session> = ss.all.values().filter(|s| s.files.iter().any(FileRec::on_disk)).collect();
+        v.sort_by(|a, b| (&a.last_seen, &a.key).cmp(&(&b.last_seen, &b.key)));
+        v.into_iter().map(|s| (s.key.clone(), s.running())).collect()
     }
 
     // ---- saving ----
