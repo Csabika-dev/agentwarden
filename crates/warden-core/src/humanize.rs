@@ -321,7 +321,7 @@ fn sentence(e: &Event) -> String {
         }
         "process.left_group" => {
             let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
-            format!("{} moved itself out of the agent's group of programs. AgentWarden still watches it, and can still pause and stop it.", program_name(&image))
+            format!("{} left the agent's group of programs. AgentWarden still watches it, and can still pause and stop it.", program_name(&image))
         }
         "process.exit" => {
             let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
@@ -561,7 +561,7 @@ mod tests {
         let mut e = ev("process.left_group");
         e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/perl".into()), cmdline: None });
         e.severity = Severity::Medium;
-        assert!(describe(&e).summary.contains("moved itself out") && describe(&e).summary.contains("still pause and stop it"), "{}", describe(&e).summary);
+        assert!(describe(&e).summary.contains("left the agent") && describe(&e).summary.contains("still pause and stop it"), "{}", describe(&e).summary);
     }
 
     #[test]
