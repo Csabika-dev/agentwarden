@@ -25,6 +25,8 @@ features = [
   "Win32_System_ProcessStatus", "Win32_System_EventLog", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
   # Network view (netstat.rs): the TCP table with the owning process.
   "Win32_NetworkManagement_IpHelper",
+  # And dnscache.rs: which name this PC looked up for an address.
+  "Win32_NetworkManagement_Dns",
 ]
 
 # Linux backend: raw system calls (namespaces, mounts, seccomp, Landlock, ptys). Same
