@@ -236,5 +236,9 @@ for (const t of chosen) {
 }
 const ran = chosen.filter(t => !results.get(t.name).skipped).length;
 console.log(`\n${ran - bad} of ${ran} passed, ${checks} checks, ${Math.round((Date.now() - began) / 60e3)} min. Logs: ${out}`);
-if (!bad) for (const t of chosen) fs.rmSync(path.join(scratch, t.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+// The tests' folders are kept when something failed, to look at.
+if (!bad) {
+  for (const t of chosen) fs.rmSync(path.join(scratch, t.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try { fs.rmdirSync(scratch); } catch { /* the logs are in it */ }
+}
 process.exit(bad ? 1 : 0);
