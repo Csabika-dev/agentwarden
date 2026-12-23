@@ -41,7 +41,8 @@ Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard
 **The downloads for Linux and macOS** are made by [packages.yml](../.github/workflows/packages.yml). Each one is installed on the machine that
 made it, with Rust out of reach: it updates an older version, runs an agent in a sandbox that cannot read the person's file, and is
 removed again. The Linux downloads are made on Ubuntu 22.04 and tried on Ubuntu 24.04 too, with the one-time fix that setup shows.
-A download that fails is not published.
+A download that fails is not published. (If GitHub has no free Mac with an Apple chip, an Intel Mac can make that download. It
+cannot start the programs, so only the files are checked, and the download's `README-FIRST.txt` says so.)
 
 **All this does not prove:**
 
@@ -141,4 +142,4 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, Windows Defender finds nothing in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
 | `tests/mac-key-e2e.mjs` | macOS: the AI key in a Keychain of its own, for the service only; what the page says when macOS does not let AgentWarden read it |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
-| `tests/package-unix-check.mjs` | A download for Linux or macOS, without Rust on the PATH: nothing private in it, install, update, an agent in a sandbox, remove |
+| `tests/package-unix-check.mjs` | A download for Linux or macOS, without Rust on the PATH: nothing private in it, install, update, an agent in a sandbox, remove. With `--apple-chip`, on an Intel Mac: what can be checked about a download for Apple chips without starting it |
