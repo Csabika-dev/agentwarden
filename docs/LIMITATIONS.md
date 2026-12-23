@@ -29,6 +29,9 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 - An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
 - A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
   agent for a hard end.
+- **The spending limit rests on an estimate of how long a prompt is.** It is generous for ordinary text. A program that fills its
+  prompts with random characters can spend more than the limit, but at most about twice what was left of it: the next request is
+  refused. The smaller exceptions are listed in [gateway.md](features/gateway.md#limits-honest).
 - Command-line agents other than Claude Code get the same folder, network and AI-gateway protection, but no checks per tool call: they
   have no hook for it.
 - Desktop apps are detected but cannot run in a sandbox. Guard mode covers some of them in part (Cursor, the Codex app).

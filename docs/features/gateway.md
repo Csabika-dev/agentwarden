@@ -12,13 +12,18 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
 
 ## What it does
 
-- **A budget is a hard limit, not an estimate after the fact.** Before a request is forwarded,
+- **The budget is checked before a request is sent, not afterwards.** Before a request is forwarded,
   the gateway works out the most it could cost and sets that amount aside ("reserves" it). If the
   reserve does not fit in what is left of the budget, the request is refused with a "spending
   budget would be exceeded by this request" error. If it would fit as soon as other requests are
   finished, the error says so and tells the program to try again. Otherwise it advises a higher
   budget, or a new, shorter conversation. When the answer arrives, the real cost is booked and the
-  rest of the reserve is released.
+  rest of the reserve is released. This way many requests at once cannot pass the budget together.
+
+  One part of this is an estimate: how many tokens a text has. It is generous for ordinary text, but
+  text made of random characters can have up to twice as many. A program that uses this can spend
+  more than the budget, but at most about twice what was left of it. This and the smaller exceptions
+  are explained under [Limits](#limits-honest).
 - **If only part of the request fits**, the gateway lowers `max_tokens` (and each fallback's own
   `max_tokens`) so that the most it could cost fits, as long as at least 1,024 output tokens fit.
   Below that it refuses.
@@ -223,10 +228,15 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   normal text, but it is not a proven upper bound. Text made of random characters can have up to
   twice as many tokens. The real cost is always booked afterwards. Spending can then go above the
   budget by the difference, for each request that is on its way at that moment; the next one is
-  refused.
+  refused. Because the reserves of all requests on their way fit in the budget together, they can
+  cost at most about twice what was left of it: with $2 left, up to $4.
 - **A PDF needs the provider's answer about its size, or a large budget.** If the provider never
   gives one, for example because the upload takes too long, a PDF is refused as soon as less is left
   than the longest prompt would cost ($4 with Claude Opus 5.6).
+- **Very long decimal numbers can arrive with other last digits.** This happens to about one in nine
+  numbers with 16 or 17 digits, such as `95.81463252028499`. If the AI wrote such a number into a tool
+  call and a sealed note follows in the same answer, the provider refuses to go on with that
+  conversation. A new one works.
 - **The price table is part of AgentWarden.** It was last compared with the provider's list on
   December 23, 2026. If a price changes later, or a new model costs more than every model in the
   table, the counted cost is off until you update. The same goes for the list of models that
