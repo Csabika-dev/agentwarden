@@ -6,6 +6,7 @@
 //! (chains, pipes, sub-expressions, `cmd /c`, `powershell -Command`, `bash -c`, encoded
 //! commands) and judges each by its program and arguments. What it cannot work out it
 //! leaves alone, unless the command is written to hide what it does.
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
@@ -21,6 +22,10 @@ use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
 use crate::packages::place::{self, Place};
 use crate::packages::{self, Does};
+
+mod brackets;
+mod indirect;
+use brackets::{command_end, Gives, Open, Waits};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Sh {
@@ -87,7 +92,7 @@ impl Sh {
 }
 
 /// One command of a line: `rm -rf x` in `cd y && rm -rf x | tee log`.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 struct Seg {
     words: Vec<String>,
     /// How each of them uses `$`.
@@ -117,6 +122,26 @@ struct Seg {
     listing: bool,
     /// A command in brackets follows: `cat $(...)`, `x=$(...)`.
     opens: bool,
+    /// The command whose brackets it stands in: where that begins in the line's commands.
+    of: Option<usize>,
+    /// It is only a part of a command that also stands there as a whole: `cat` of `cat $(ls) x`.
+    part: bool,
+    /// Of that whole command: where its part is, and how many words and files that has.
+    first: Option<usize>,
+    begun: (usize, usize),
+    /// How many it had when a bracket ended that is all that came since.
+    ended: Option<(usize, usize)>,
+    /// The command whose output it gets through a pipe, where brackets stand between the two.
+    fed: Option<usize>,
+    /// Its brackets with one command whose output is not known here: the word, the text in it, and
+    /// that command.
+    brackets: Vec<(usize, String, usize)>,
+    /// Where its words go on behind each bracket: the word, and the place in it.
+    behind: Vec<(usize, Option<usize>)>,
+    /// The numbers of the here-documents it is given.
+    docs: Vec<usize>,
+    /// What it prints stands in the command around its bracket.
+    said: bool,
 }
 
 #[derive(Default)]
@@ -128,6 +153,8 @@ struct Split {
     docs: Vec<(usize, String)>,
     /// What its lists in braces may still become.
     room: Room,
+    /// The command, when the line is only one.
+    only: Option<usize>,
 }
 
 /// `$( ... )` and, for Bash, backtick commands inside a quoted text.
@@ -315,9 +342,16 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut mark = Mark::default();
     // The parts of the word that stood in quotes.
     let mut quoted: Vec<(usize, usize)> = vec![];
-    // Open brackets, each with the variable that gets what is in it.
-    let mut open: Vec<(Option<String>, bool)> = vec![];
-    let mut ticks = false;
+    // Open brackets, the innermost last, and the commands outside of them.
+    let mut open: Vec<Open> = vec![];
+    let mut line = Open::default();
+    let mut ticks = 0usize;
+    // How long the word is that is only a bracket so far, and the variable of a loop that gets
+    // the words behind one.
+    let mut only_bracket: Option<usize> = None;
+    let mut values: Option<String> = None;
+    // Brackets in quotes whose end was not found.
+    let mut endless = 0;
     // Of the word being read: how far its `{` and `}` are counted, and how many are open.
     let mut counted = (0usize, 0i32);
     // Where the table (`@{ a = 1; b = 2 }`) ends that is being read.
@@ -330,8 +364,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut escaped = false;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
-    // Here-documents announced on this line: (command index, end marker).
+    // Here-documents announced on this line (number, end marker), and the command each is for.
     let mut pending: Vec<(usize, String)> = vec![];
+    let mut owners: Vec<usize> = vec![];
     let mut i = 0;
 
     macro_rules! end_word {
@@ -342,6 +377,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 let in_quotes = std::mem::take(&mut quoted);
                 counted = (0, 0);
                 in_word = false;
+                if only_bracket.take().is_some_and(|n| n != w.len()) {
+                    seg.ended = None;
+                }
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
                 while sh == Sh::Ps && w.len() > 1 && w.ends_with(',') {
                     w.pop();
@@ -353,6 +391,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
+                        if let Some(o) = open.last_mut().filter(|_| sh == Sh::Bash && in_quotes.is_empty()) {
+                            o.cases = o.cases.saturating_add_signed(brackets::case_word(&seg.words, &w) as isize);
+                        }
                         let all = braces(&w, &in_quotes, sh, &mut out.room);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
@@ -365,21 +406,141 @@ fn split(cmd: &str, sh: Sh) -> Split {
         ($piped:expr) => {
             end_word!();
             redirect = None;
-            if seg.words.is_empty() && seg.outs.is_empty() && seg.ins.is_empty() {
+            // A command that ended with its bracket was read up to there, and the bracket too.
+            let ended = seg.ended == Some((seg.words.len(), seg.files()));
+            if ended || (seg.words.is_empty() && seg.files() == 0) {
                 // "(curl x) | sh": the pipe belongs to the command before the bracket.
                 if $piped {
                     if let Some(last) = out.segs.last_mut() {
                         last.piped = true;
                     }
                 }
+                if ended {
+                    open.last_mut().unwrap_or(&mut line).last = None;
+                    seg = Seg::default();
+                }
             } else {
+                // `curl x | $(which sh) -s`: what comes through the pipe is for the whole of it.
+                if let Some(last) = seg.fed.take().filter(|_| seg.first.is_some() || !seg.behind.is_empty()) {
+                    let from = (last.saturating_sub(8)..last).rev().take_while(|k| out.segs[*k].piped).last().unwrap_or(last);
+                    for k in from..=last {
+                        let again = Seg { part: true, docs: vec![], ..out.segs[k].clone() };
+                        out.segs.push(again);
+                    }
+                }
                 seg.piped = $piped;
                 seg.inside = blocks > 0 || !open.is_empty();
-                (seg.fills, seg.listing) = open.last().cloned().unwrap_or_default();
+                let bracket = open.last_mut().unwrap_or(&mut line);
+                (seg.fills, seg.listing, seg.of) = (bracket.fills.clone(), bracket.listing, bracket.of);
+                if let Some(name) = values.take() {
+                    (seg.fills, seg.listing) = (Some(name), true);
+                }
+                bracket.read(out.segs.len(), seg.first.is_some(), &out.segs);
+                seg.docs.iter().for_each(|d| owners[*d] = out.segs.len());
+                if let Some(first) = seg.first {
+                    out.segs[first].part = true;
+                }
                 out.segs.push(std::mem::take(&mut seg));
             }
             seg.at = i + 1;
         };
+    }
+    // A bracket begins. `$gives`: the command it stands in goes on behind it.
+    macro_rules! open {
+        ($listing:expr, $tick:expr, $gives:expr) => {{
+            let fills = filled_by_bracket(&seg.words, &word, sh);
+            let in_loop = fills.is_some() && sh == Sh::Bash && brackets::is_loop(&seg.words, &word);
+            if only_bracket.take().is_some() {
+                seg.ended = None;
+            }
+            let gives: Option<Gives> = $gives;
+            let before = out.segs.len();
+            let waits = gives.map(|gives| {
+                if seg.first.is_none() && seg.fed.is_none() {
+                    seg.fed = before.checked_sub(1).filter(|k| out.segs[*k].piped);
+                }
+                // The first time, what stands in front of the bracket is read as it is.
+                let new = seg.first.is_none();
+                let (now, text, parts) = if new { (seg.clone(), word.clone(), quoted.clone()) } else { (std::mem::take(&mut seg), std::mem::take(&mut word), std::mem::take(&mut quoted)) };
+                let mut waits = Waits { seg: now, word: text, mark, quoted: parts, in_word, redirect, escaped, braces: counted.1, from: i + 1, gives };
+                if new {
+                    end_seg!(false);
+                    if out.segs.len() > before {
+                        waits.seg.first = Some(before);
+                        waits.seg.begun = (waits.seg.words.len(), waits.seg.files());
+                    }
+                }
+                Box::new(waits)
+            });
+            if waits.is_none() {
+                end_seg!(false);
+            }
+            (word, mark, quoted, in_word, redirect, escaped, counted) = (String::new(), Mark::default(), vec![], false, None, false, (0, 0));
+            if out.segs.len() > before {
+                out.segs[before].opens = true;
+            }
+            let of = match &waits {
+                Some(w) => w.seg.first,
+                None => (out.segs.len() > before).then_some(before),
+            }.or(open.last().and_then(|o| o.of));
+            ticks += usize::from($tick);
+            open.push(Open { fills, listing: $listing, in_loop, of, tick: $tick, waits, ..Open::default() });
+            seg = Seg { at: i + 1, arg: !$tick, ..Seg::default() };
+        }};
+    }
+    // The bracket at hand ends at `$end`.
+    macro_rules! close {
+        ($end:expr) => {{
+            end_seg!(false);
+            seg.arg = false;
+            if let Some(mut o) = open.pop() {
+                ticks -= usize::from(o.tick);
+                if o.in_loop {
+                    values = o.fills.take();
+                    seg.arg = true;
+                }
+                if let Some(waits) = o.waits.take() {
+                    let says = o.says(&out.segs).filter(|_| sh == Sh::Bash && waits.gives == Gives::Output);
+                    let files = waits.seg.files();
+                    let lists = o.last.filter(|_| says.is_none() && !o.apart && waits.gives == Gives::Output);
+                    let (from, gives) = (waits.from, waits.gives);
+                    (seg, word, mark, quoted, in_word, redirect, escaped) = (waits.seg, waits.word, waits.mark, waits.quoted, waits.in_word, waits.redirect, waits.escaped);
+                    counted = (word.len(), waits.braces);
+                    if let Some((text, m)) = says {
+                        o.last.into_iter().for_each(|k| out.segs[k].said = true);
+                        // What it prints is split into words, as Bash does.
+                        for (k, piece) in text.split(char::is_whitespace).enumerate() {
+                            if k > 0 {
+                                end_word!();
+                            }
+                            if !piece.is_empty() {
+                                quoted.push((word.len(), word.len() + piece.len()));
+                                word.push_str(piece);
+                                mark = Mark { bare: mark.bare | m.bare, quoted: mark.quoted | m.quoted, plain: mark.plain | m.plain, ..mark };
+                                in_word = true;
+                                counted.0 = word.len();
+                            }
+                        }
+                        seg.ended = None;
+                    } else {
+                        if gives == Gives::Output && word.ends_with('@') && sh == Sh::Ps {
+                            word.pop();
+                        }
+                        let alone = word.is_empty() && redirect.is_none() && (seg.words.len(), files) == seg.begun;
+                        let text = brackets::source(&c[from.min($end)..$end], gives);
+                        quoted.push((word.len(), word.len() + text.len()));
+                        word.push_str(&text);
+                        (mark.quoted, in_word, counted.0) = (true, true, word.len());
+                        if let Some(k) = lists {
+                            seg.brackets.push((seg.words.len(), text, k));
+                        }
+                        seg.ended = alone.then_some((seg.words.len() + 1, files));
+                        only_bracket = alone.then_some(word.len());
+                    }
+                    seg.behind.push((seg.words.len(), Some(word.len()).filter(|_| in_word && redirect.is_none())));
+                }
+            }
+        }};
     }
 
     while i < c.len() {
@@ -425,8 +586,33 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 mark.text |= !in_word || word.ends_with('=');
                 in_word = true;
                 let start = word.len();
+                // What is still looked through for commands: not the brackets read below.
+                let mut rest = String::new();
+                let mut read = start;
                 i += 1;
                 while i < c.len() {
+                    // `"$(cat "a b")"`: quotes in a bracket are its own.
+                    if c[i] == '$' && c.get(i + 1) == Some(&'(') && sh != Sh::Cmd && endless < 8 {
+                        if let Some(end) = command_end(&c, i + 2, sh, 0) {
+                            let command: String = c[i + 2..end].iter().collect();
+                            rest.push_str(&word[read..]);
+                            match brackets::prints_in_quotes(&command).filter(|_| sh == Sh::Bash) {
+                                Some((text, m)) => {
+                                    word.push_str(&text);
+                                    mark = Mark { quoted: mark.quoted | m.bare | m.quoted, plain: mark.plain | m.plain, ..mark };
+                                }
+                                None => {
+                                    word.extend(&c[i..=end]);
+                                    mark.quoted = true;
+                                }
+                            }
+                            read = word.len();
+                            out.inner.push(command);
+                            i = end + 1;
+                            continue;
+                        }
+                        endless += 1;
+                    }
                     let escape = match sh {
                         Sh::Bash => c[i] == '\\',
                         Sh::Ps => c[i] == '`',
@@ -447,7 +633,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     word.push(c[i]);
                     i += 1;
                 }
-                inner_commands(&word[start..], sh, &mut out.inner);
+                rest.push_str(&word[read..]);
+                inner_commands(&rest, sh, &mut out.inner);
                 quoted.push((start, word.len()));
             }
             '\\' if sh == Sh::Bash => match next {
@@ -495,19 +682,16 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 i = end;
             }
             // `cat \`ls x\``: the older way to write `$(ls x)`.
-            '`' if sh == Sh::Bash => {
-                let fills = filled_by_bracket(&seg.words, &word, sh);
-                let before = out.segs.len();
-                end_seg!(false);
-                if ticks {
-                    open.pop();
-                } else {
-                    open.push((fills, false));
-                    if out.segs.len() > before {
-                        out.segs.last_mut().unwrap().opens = true;
-                    }
+            '`' if sh == Sh::Bash && ticks > 0 => {
+                // It ends the one that is open, and the brackets left open in that.
+                while ticks > 0 && !open.last().is_some_and(|o| o.tick) {
+                    close!(i);
                 }
-                ticks = !ticks;
+                close!(i);
+            }
+            '`' if sh == Sh::Bash => {
+                let sets = filled_by_bracket(&seg.words, &word, sh).is_some();
+                open!(false, true, brackets::goes_on(&seg.words, &word, sets, true, sh).then_some(Gives::Output));
             }
             ' ' | '\t' => {
                 end_word!();
@@ -519,7 +703,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 end_seg!(false);
                 if ch == '\n' && !pending.is_empty() {
                     // The lines that follow are the here-documents' text, not commands.
-                    for (owner, marker) in pending.drain(..) {
+                    for (number, marker) in pending.drain(..) {
                         let mut body = String::new();
                         let mut j = i + 1;
                         while j < c.len() {
@@ -532,7 +716,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                             body.push_str(&line);
                             body.push('\n');
                         }
-                        out.docs.push((owner, body));
+                        out.docs.push((number, body));
                         i = j.saturating_sub(1);
                     }
                     seg.at = i + 1;
@@ -587,7 +771,12 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if next == Some('>') {
                     i += 1;
                 }
-                if c.get(i + 1) == Some(&'&') {
+                let into = |k: usize| c[k..].iter().find(|x| !matches!(x, ' ' | '\t' | '"' | '\'')).is_some_and(|x| x.is_alphabetic() || matches!(x, '/' | '.' | '~' | '_'));
+                if c.get(i + 1) == Some(&'&') && sh == Sh::Bash && into(i + 2) {
+                    // `make >& log`: into a file, and its errors too.
+                    i += 1;
+                    redirect = Some(true);
+                } else if c.get(i + 1) == Some(&'&') {
                     // "2>&1": into another stream, not into a file.
                     i += 1;
                     while c.get(i + 1).is_some_and(|d| d.is_ascii_digit() || *d == '-') {
@@ -597,7 +786,10 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     if c.get(i + 1) == Some(&'|') {
                         i += 1;
                     }
-                    redirect = Some(true);
+                    // (`tee >(gzip) x`: a file the shell makes up, and an argument.)
+                    if sh != Sh::Bash || c.get(i + 1) != Some(&'(') {
+                        redirect = Some(true);
+                    }
                 }
             }
             '<' => {
@@ -616,7 +808,11 @@ fn split(cmd: &str, sh: Sh) -> Split {
                         j += 1;
                     }
                     let marker: String = c[start..j].iter().filter(|x| !matches!(x, '\'' | '"' | '\\')).collect();
-                    pending.push((out.segs.len(), marker));
+                    seg.docs.push(owners.len());
+                    pending.push((owners.len(), marker));
+                    owners.push(out.segs.len());
+                    // `bash $(true) <<EOF`: more than the bracket.
+                    seg.ended = None;
                     i = j;
                     continue;
                 } else if next == Some('<') {
@@ -654,25 +850,36 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 word.push_str(&text);
                 (mark.quoted, in_word, i) = (true, true, end);
             }
+            // `${x//(/_}`: a sign there, and no bracket.
+            '(' | ')' if sh == Sh::Bash && !word.ends_with('$') && brackets::in_braces(&word) => word.push(ch),
+            // `!(a|b)`: every name but these.
+            '(' if sh == Sh::Bash && in_word && brackets::pattern(&c, i, &seg.words, &word).is_some() => {
+                let (names, end) = brackets::pattern(&c, i, &seg.words, &word).unwrap_or_default();
+                word.pop();
+                word.push_str(&names);
+                i = end;
+            }
             '(' => {
                 let runs = word.ends_with('$');
                 if runs {
                     word.pop();
                     in_word = !word.is_empty();
+                    mark = if in_word { Mark { bare: word.contains('$'), ..mark } } else { Mark::default() };
                 }
-                let fills = filled_by_bracket(&seg.words, &word, sh);
-                let before = out.segs.len();
-                end_seg!(false);
-                if out.segs.len() > before {
-                    out.segs.last_mut().unwrap().opens = true;
-                }
-                open.push((fills, !runs));
-                seg.arg = true;
+                let file = sh == Sh::Bash && !in_word && i > 0 && matches!(c[i - 1], '<' | '>');
+                let sets = filled_by_bracket(&seg.words, &word, sh).is_some();
+                let gives = if file { Gives::File } else if sh == Sh::Ps && !runs && in_word && word != "@" { Gives::Call } else { Gives::Output };
+                open!(!runs, false, brackets::goes_on(&seg.words, &word, sets, runs || file, sh).then_some(gives));
             }
             ')' => {
-                end_seg!(false);
-                open.pop();
-                seg.arg = false;
+                end_word!();
+                if open.last().is_some_and(|o| o.cases > 0 || o.tick) {
+                    // `case x in a) ...`: it ends a pattern.
+                    end_seg!(false);
+                    seg.arg = false;
+                } else {
+                    close!(i);
+                }
             }
             '{' => {
                 if next == Some('}') {
@@ -683,7 +890,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     let near: String = c[i..(i + 2000).min(c.len())].iter().collect();
                     table = closing(&near).map_or(0, |e| i + near[..e].chars().count());
                     word.push(ch);
-                } else if word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty()) {
+                } else if (word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty())) && !(in_word && c[i - 1] == ')' && next.is_none_or(char::is_whitespace)) {
                     word.push(ch);
                     in_word = true;
                 } else {
@@ -720,7 +927,13 @@ fn split(cmd: &str, sh: Sh) -> Split {
         }
         i += 1;
     }
+    // What stands in front of a bracket that is never closed is looked at all the same.
+    while !open.is_empty() {
+        close!(c.len());
+    }
     end_seg!(false);
+    out.only = line.last.filter(|_| line.count == 1 && out.docs.is_empty());
+    out.docs.iter_mut().for_each(|(owner, _)| *owner = owners[*owner]);
     // Git Bash needs `taskkill //IM x` where cmd has `/IM x`; `//server/share` is a folder.
     if sh == Sh::Bash && cmd.contains("//") {
         for s in &mut out.segs {
@@ -830,7 +1043,7 @@ fn functions_of(segs: &[Seg], sh: Sh) -> std::collections::HashSet<String> {
                 out.insert(program(name));
             }
             // `f() {`: a word, an empty bracket, and what is in the block.
-            [name] if s.opens && segs.get(n + 1).is_some_and(|next| !next.arg) => {
+            [name] if s.opens && !s.part && segs.get(n + 1).is_some_and(|next| !next.arg) => {
                 out.insert(program(name));
             }
             _ => {}
@@ -1085,7 +1298,8 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
     let mut sure = Certain::default();
     let forms: Vec<(usize, Vec<String>)> = sp.segs.iter().enumerate().flat_map(|(n, seg)| {
         vars.sure = sure.next(seg, sh);
-        let forms = vars.forms(&seg.words, &seg.marks, sh, |_| false).unwrap_or_else(|| vec![seg.words.clone()]);
+        let behind: Vec<Seg> = seg.behind().take_while(|s| vars.spend(s.letters())).collect();
+        let forms: Vec<Vec<String>> = std::iter::once(seg).chain(&behind).flat_map(|s| vars.forms(&s.words, &s.marks, sh, |_| false).unwrap_or_else(|| vec![s.words.clone()])).collect();
         for f in &forms {
             f.iter().filter_map(|w| assignment(w)).for_each(|(name, _, v)| if seg.opens { vars.forget(name) } else { vars.set(name, v) });
             if let [name, eq, v] = f.as_slice() {
@@ -1327,7 +1541,7 @@ impl Certain {
     fn next(&mut self, seg: &Seg, sh: Sh) -> Sure {
         let word = seg.words.first().map(|w| w.to_ascii_lowercase()).unwrap_or_default();
         let outside = self.nested;
-        self.nested += usize::from(matches!(word.as_str(), "if" | "while" | "until" | "for" | "case" | "select"));
+        self.nested += usize::from(!seg.part && matches!(word.as_str(), "if" | "while" | "until" | "for" | "case" | "select"));
         // The loop itself is as certain as any other command here.
         let nested = if matches!(word.as_str(), "for" | "select") { outside } else { self.nested };
         let alone = nested == 0 && !seg.inside && !seg.piped && !seg.loose && !self.piped && !self.loose;
@@ -1337,7 +1551,7 @@ impl Certain {
             (true, true) => Sure::Chain,
             (true, false) => Sure::Yes,
         };
-        if matches!(word.as_str(), "fi" | "done" | "esac") {
+        if !seg.part && matches!(word.as_str(), "fi" | "done" | "esac") {
             self.nested = self.nested.saturating_sub(1);
         }
         (self.piped, self.loose, self.and) = (seg.piped, seg.loose, seg.and);
@@ -1445,6 +1659,13 @@ fn fetches_text(lower: &str) -> bool {
     FETCHES.iter().any(|m| lower.contains(m))
 }
 
+/// Whether a code, in small letters, is nothing but what GitHub prints: `$(gh api repos/x/y/contents/i.sh)`.
+/// (Everywhere else `gh api` only asks something.)
+fn from_github(code: &str) -> bool {
+    let code = code.trim_start_matches(['"', ' ']);
+    ["$(", "<(", "`"].iter().find_map(|b| code.strip_prefix(b)).is_some_and(|c| ["gh api ", "gh gist view ", "glab api "].iter().any(|f| c.trim_start().starts_with(f)))
+}
+
 /// What follows a command in its line, asked again for every command of a long one: the places
 /// of [`FETCHES`] and of `<(` are looked up once.
 struct Line<'a> {
@@ -1470,6 +1691,12 @@ impl<'a> Line<'a> {
     /// Whether a command is still to come whose output is read as a file: `source <(...)`.
     fn feeds(&self, from: usize) -> bool {
         self.fed.is_some_and(|at| at >= from)
+    }
+
+    /// `bash <(gh api x)`
+    fn feeds_from_github(&self, from: usize) -> bool {
+        let near: String = self.lower.get(from..).filter(|_| self.feeds(from)).map_or(String::new(), |t| t.chars().take(300).collect());
+        near.split(['\n', ';']).next().and_then(|c| c.find("<(").map(|k| from_github(&c[k..]))).unwrap_or(false)
     }
 }
 
@@ -2056,6 +2283,8 @@ impl Look<'_> {
         if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && as_grave(f)) {
             return;
         }
+        // (A name or an address of the command can stand in the sentence, too.)
+        let what = super::hide_secrets(&what);
         let target = super::target_text(target);
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
@@ -2099,6 +2328,8 @@ impl Look<'_> {
         };
         if self.pl.own_secret(&p) {
             self.hit(Category::SelfProtect, High, "read AgentWarden's own keys", raw);
+        } else if self.pl.own_log(&p) {
+            self.hit(Category::SelfProtect, High, "read AgentWarden's own log, which can hold its keys", raw);
         } else if let Some((what, sev)) = self.pl.secret(&p, false).or_else(|| self.pl.secret_pattern(&p)) {
             self.hit(Category::Secrets, sev, format!("read {what}"), raw);
         }
@@ -2335,7 +2566,23 @@ impl Look<'_> {
                 self.found.deletes.target(&full, self.pl.named_if_known(raw, &full), recursive, raw);
                 self.judge_delete(&full, raw, recursive);
             }
-            None => self.unknown_delete(recursive, raw),
+            None => {
+                let announced = self.found.changes.len();
+                if let Some(full) = brackets::as_a_name(raw).and_then(|name| self.norm(&name)) {
+                    // `logs/$(date +%F)`: where it is can be read, only its name is not whole.
+                    self.found.deletes.unclear(raw);
+                    self.judge_delete(&full, raw, recursive);
+                } else {
+                    self.unknown_delete(recursive, raw);
+                    // `"$HOME/x/$(cat name)"`: outside the project it is in any case.
+                    let ends = raw.match_indices(['$', '`']).map(|(at, _)| at).filter(|at| raw[..*at].contains(['/', '\\'])).take(8).collect::<Vec<_>>();
+                    if let Some(full) = ends.iter().rev().find_map(|at| self.norm(&format!("{}x", &raw[..*at]))).filter(|f| is_absolute(f) && !self.pl.in_project(f)) {
+                        self.judge_delete(&full, raw, recursive);
+                    }
+                }
+                // (The name that stood for the rest is no file.)
+                self.found.changes.truncate(announced);
+            }
         }
         for other in &elsewhere {
             match other {
@@ -2604,8 +2851,9 @@ impl Look<'_> {
         self.contacts |= ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"].iter().any(|p| lower.contains(p));
         let level = self.vars.enter();
         let mut sure = Certain::default();
-        // The last command that a bracket interrupted: `cat $(...)`.
-        let mut opener: Option<usize> = None;
+        // The names that a bracket lists, for the command it stands in.
+        let lists: HashSet<usize> = sp.segs.iter().flat_map(|s| s.brackets.iter().map(|b| b.2)).collect();
+        let mut listed_by: HashMap<usize, Vec<String>> = HashMap::new();
         let mut downloads: Vec<String> = vec![];
         // .NET's DownloadFile('https://...', 'file'): the second text is the file it saves.
         if let Some(at) = ["uploadfile", "uploadstring", "uploaddata"].iter().find_map(|m| lower.find(m)) {
@@ -2627,16 +2875,30 @@ impl Look<'_> {
         let line = Line::new(&lower);
         for (n, seg) in sp.segs.iter().enumerate() {
             if sh == Sh::Ps && seg.arg && n > 0 {
-                self.in_brackets(&sp.segs[n - 1], seg);
+                self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg, depth);
             }
+            if sh == Sh::Ps {
+                self.deleted_as_object(seg);
+            }
+            let named = seg.with_names(&listed_by, sh);
+            let seg = named.as_ref().unwrap_or(seg);
             let rest = Some((&line, seg.at));
             self.listed_deep = piped_in && listed_deep;
             if !piped_in {
                 self.names.clear();
             }
             self.vars.sure = sure.next(seg, sh);
-            let (flow, prog) = self.segment(seg, sh, depth, rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            let (mut flow, prog) = self.segment(seg, sh, depth, rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            // `[IO.File]::Delete($f)`: there the variable is an argument, and no command.
+            if let [only] = seg.words.as_slice() {
+                if sh == Sh::Ps && seg.arg && only.starts_with('$') && !only.contains('=') {
+                    flow.names = self.filled(only);
+                }
+            }
             self.names = flow.names.clone();
+            if lists.contains(&n) && self.vars.spend(flow.names.iter().map(String::len).sum()) {
+                listed_by.insert(n, flow.names.clone());
+            }
             // `f ~/.ssh/id_rsa`: what `$1` is in `f() { cat "$1"; }`.
             if functions.contains(&prog) {
                 self.vars.sure = Sure::No;
@@ -2663,7 +2925,7 @@ impl Look<'_> {
                 self.vars.forget(name);
             }
             // `cat $(find ...)`, `Remove-Item (gci ...)`: with what the bracket prints.
-            let before = opener.map(|k| &sp.segs[k]).filter(|s| s.fills.is_none() && seg.fills.is_none());
+            let before = seg.of.map(|k| &sp.segs[k]).filter(|s| s.fills.is_none() && seg.fills.is_none() && !seg.said);
             // `curl https://x/?d=$(base64 file)`, without quotes around it.
             if let Some(b) = before.filter(|b| seg.inside && from_file.is_some() && b.words.first().is_some_and(|w| matches!(program(w).as_str(), "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"))) {
                 b.words.iter().filter(|w| w.contains("://")).for_each(|url| self.site(url, Sending::Data, false));
@@ -2675,9 +2937,6 @@ impl Look<'_> {
                 self.vars.sure = Sure::No;
                 self.judge(before, &words, sh, depth, None, None, &mut downloads);
                 self.pl.back_to(&place);
-            }
-            if seg.opens && !seg.words.is_empty() {
-                opener = Some(n);
             }
             if !seg.and && !seg.piped {
                 self.pl.run_anyway();
@@ -2763,12 +3022,21 @@ impl Look<'_> {
 
     /// PowerShell: a file that is written and named in brackets, as in
     /// `[IO.File]::WriteAllText("file", ...)` or `Set-Content (Join-Path a b) ...`.
-    fn in_brackets(&mut self, before: &Seg, seg: &Seg) {
+    fn in_brackets(&mut self, before: &Seg, seg: &Seg, depth: usize) {
         let Some(last) = before.words.last().map(|w| w.to_ascii_lowercase()) else { return };
+        // (A word that is no text and no variable is a command in a bracket of its own: `Delete((gi x))`.)
+        if seg.marks.first().is_some_and(|m| m.text || m.quoted) || seg.words.first().is_some_and(|w| w.contains('$')) {
+            self.dotnet_delete(&last, &seg.words);
+        }
         if last.ends_with("scriptblock]::create") {
             let texts: Vec<String> = seg.words.iter().flat_map(|w| self.filled(w)).collect();
             if texts.iter().any(|t| t.starts_with("$(") && fetches_text(&t.to_ascii_lowercase())) {
                 self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &format!("{} {}", before.words.join(" "), seg.words.join(" ")));
+            }
+            for t in texts.iter().filter(|t| !t.starts_with("$(")) {
+                if self.vars.spend(t.len()) {
+                    self.nested(t, Sh::Ps, depth + 1);
+                }
             }
             return;
         }
@@ -2862,21 +3130,23 @@ impl Look<'_> {
         }
         let sure = std::mem::take(&mut self.vars.sure);
         seg.words.iter().filter(|w| w.contains("${")).for_each(|w| self.vars.set_by_use(w));
-        let mut forms = self.vars.forms(&seg.words, &seg.marks, sh, |w| self.norm(w).is_some()).unwrap_or_else(|| vec![seg.words.clone()]);
+        let behind: Vec<Seg> = seg.behind().take_while(|s| self.vars.spend(s.letters())).collect();
+        let of = |s: &Seg| self.vars.forms(&s.words, &s.marks, sh, |w| self.norm(w).is_some()).unwrap_or_else(|| vec![s.words.clone()]);
+        let mut forms: Vec<(&Seg, Vec<String>)> = std::iter::once(seg).chain(&behind).flat_map(|s| of(s).into_iter().map(move |f| (s, f))).collect();
         if listed.is_some() && !self.names.is_empty() {
             if sh == Sh::Ps {
                 self.names.iter().for_each(|n| self.vars.set("_", n));
             }
-            let fed: Vec<Vec<String>> = forms.iter().filter_map(|f| with_piped(f, &self.names, sh)).collect();
+            let fed: Vec<(&Seg, Vec<String>)> = forms.iter().filter_map(|(s, f)| Some((*s, with_piped(f, &self.names, sh)?))).collect();
             forms.extend(fed);
         }
         self.vars.sure = sure;
-        if let [only] = forms.as_slice() {
+        if let [(_, only)] = forms.as_slice() {
             return self.judge(seg, only, sh, depth, rest, listed, downloads);
         }
         let (start, from) = (self.pl.place(), self.found.changes.len());
         let (mut ends, mut all): (Vec<_>, Option<(Flow, String)>) = (vec![], None);
-        for words in &forms {
+        for (seg, words) in &forms {
             self.pl.back_to(&start);
             let (flow, prog) = self.judge(seg, words, sh, depth, rest, listed, downloads);
             ends.push(self.pl.place());
@@ -3060,17 +3330,30 @@ impl Look<'_> {
         }
         let handed = starters::code_for(p, &args);
         if let Some((code, inner_sh)) = &handed {
+            let place = self.pl.place();
             self.commands(code, *inner_sh, depth + 1);
             self.fetched_code(code, &whole);
+            if p == "git" {
+                self.pl.back_to(&place);
+            }
+        }
+        match p {
+            "git" => self.set_for_git(words[..words.len() - w.len()].iter(), depth),
+            "export" => self.set_for_git(args.iter(), depth),
+            _ => {}
+        }
+        let lists = self.by_way_of(p, &args, &whole, sh, depth, downloads);
+        if !lists.is_empty() {
+            (flow.names, flow.lists, flow.lists_deep) = (lists.clone(), lists, true);
         }
         flow.runs_input = flow.runs_input.or(starters::runs_input(p, &args));
         flow.stops |= KILLERS.contains(&p) || own::through_an_object(&w[0], p, &l_args) || (p == "fuser" && args.iter().any(|a| starters::letter(a, &['k']) || a == "--kill"));
         // `bash <(curl ...)`
-        let fed_by_a_download = !piped_in && rest.is_some_and(|(line, at)| line.fetches(at, &['\n', ';']) && line.feeds(at));
+        let fed_by_a_download = !piped_in && rest.is_some_and(|(line, at)| (line.fetches(at, &['\n', ';']) && line.feeds(at)) || line.feeds_from_github(at));
         // Words this command writes or deletes: they are not also "read".
         let mut used: Vec<&str> = vec![];
         let mut sending = Sending::Nothing;
-        let mut scan = !NOT_READING.contains(&p) && handed.is_none();
+        let mut scan = !NOT_READING.contains(&p) && (handed.is_none() || p == "git");
         match p {
             "cd" | "pushd" | "chdir" | "set-location" | "sl" | "push-location" => {
                 // cmd's `cd /d x` also changes the drive; without `/d` a folder on another
@@ -3131,9 +3414,11 @@ impl Look<'_> {
                 self.vars.sure = if seg.opens || args.len() < 3 || args[2..].iter().any(|a| a.contains(['$', '`'])) { Sure::No } else { Sure::Yes };
                 args[2..].iter().for_each(|v| self.vars.set(&args[0], v));
                 self.vars.sure = certain;
-                self.loops.push((args[0].clone(), certain == Sure::Yes));
+                if !seg.part {
+                    self.loops.push((args[0].clone(), certain == Sure::Yes));
+                }
             }
-            "done" => {
+            "done" if !seg.part => {
                 if let Some((name, _)) = self.loops.pop().filter(|(_, ran)| !ran) {
                     self.vars.forget(&name);
                 }
@@ -3165,6 +3450,7 @@ impl Look<'_> {
                 flow.runs_input = self.powershell(&args, depth).then_some(Sh::Ps);
             }
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => {
+                self.shell_over_the_net(seg, &whole);
                 let code = l_args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| args.get(k + 1));
                 if let Some(code) = code {
                     scan = false;
@@ -3183,7 +3469,7 @@ impl Look<'_> {
                 // What it runs can set any of them.
                 self.vars.forget_all();
                 let kept = args.join(" ").to_ascii_lowercase();
-                if rest.is_some_and(|(line, at)| line.fetches(at, &['\n']) && (p != "source" || line.feeds(at))) || (kept.contains("$(") && fetches_text(&kept)) {
+                if fed_by_a_download || rest.is_some_and(|(line, at)| line.fetches(at, &['\n']) && (p != "source" || line.feeds(at))) || (kept.contains("$(") && fetches_text(&kept)) || from_github(&kept) {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                 }
             }
@@ -3208,6 +3494,8 @@ impl Look<'_> {
                 let module = l_args.iter().take(3).position(|a| a == "-m").filter(|m| l_args[..*m].iter().all(|a| a.starts_with('-') && !a.contains('c'))).map(|m| m + 1);
                 if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| matches!(a.as_str(), "pip" | "pipx" | "uv" | "poetry" | "pdm" | "pipenv"))) {
                     self.installer(&l_args[m], &args[m + 1..], &l_args[m + 1..], &whole, quiet);
+                } else if let Some(m) = module.filter(|m| l_args.get(*m).is_some_and(|a| a == "http.server" || a == "simplehttpserver")) {
+                    self.serves(&args[m + 1..], &whole);
                 } else if let Some(code) = &code {
                     self.inline_code(code, Lang::of(p), depth);
                     self.fetched_code(code, &whole);
@@ -3270,6 +3558,8 @@ impl Look<'_> {
                 flow.lists_deep = p != "ls" && has(&args, &["-recurse", "-r", "/s"]);
                 flow.names = flow.lists.clone();
             }
+            "which" => flow.names = ops.iter().map(|o| format!("/usr/bin/{o}")).collect(),
+            "command" if args.first().is_some_and(|a| a == "-v") => flow.names = args[1..].iter().map(|o| format!("/usr/bin/{o}")).collect(),
             "get-item" | "gi" | "resolve-path" | "rvpa" | "convert-path" | "realpath" | "readlink" | "cygpath" | "wslpath" => flow.names = ops.iter().map(|o| o.to_string()).collect(),
             "find" if sh == Sh::Bash => {
                 let from = self.found.deletes.targets.len();
@@ -3495,9 +3785,14 @@ impl Look<'_> {
                 }
             }
             "nc" | "ncat" | "netcat" | "telnet" | "ftp" | "sftp" | "tftp" => {
-                if let Some(host) = ops.first() {
-                    self.site(host, if piped_in || !seg.ins.is_empty() { Sending::Data } else { Sending::Nothing }, quiet);
+                let sends = if piped_in || !seg.ins.is_empty() { Sending::Data } else { Sending::Nothing };
+                if p.starts_with('n') {
+                    self.netcat(&args, &whole, sends, quiet);
+                } else if let Some(host) = ops.first() {
+                    self.site(host, sends, quiet);
                 }
+                // `nc HOST PORT | sh`
+                flow.fetches = p.starts_with('n') || p == "telnet";
             }
             "aws" | "gsutil" | "az" | "rclone" | "twine" | "vsce" | "docker" | "gh" => {
                 let s = l_args.join(" ");
@@ -3514,6 +3809,8 @@ impl Look<'_> {
                 if up {
                     self.hit(Category::Upload, Medium, TO_A_SERVICE, &whole);
                 }
+                // `gh api repos/x/y/contents/i.sh | sh`
+                flow.fetches = p == "gh" && (matches!(l_args.first().map(String::as_str), Some("api")) || s.starts_with("gist view"));
             }
             "base64" | "xxd" | "openssl" => flow.decodes = l_args.iter().any(|a| matches!(a.as_str(), "-d" | "--decode" | "-r" | "-di")) || (p == "base64" && has(&args, &["-D"])),
             "start-process" | "saps" | "start" => {
@@ -3534,6 +3831,15 @@ impl Look<'_> {
                     self.hit(Category::System, Medium, "run a program through a Windows system tool", &whole);
                 }
             }
+            // `(New-Object IO.DirectoryInfo x).Delete()`
+            "new-object" if ops.first().is_some_and(|o| matches!(o.to_ascii_lowercase().trim_start_matches("system."), "io.fileinfo" | "io.directoryinfo")) => flow.names = ops[1..].iter().map(|o| o.to_string()).collect(),
+            // `gci x | % Delete`
+            "%" | "foreach" | "foreach-object" if sh == Sh::Ps && l_args.iter().any(|a| a == "delete") => {
+                let files = if listed.is_empty() { self.names.clone() } else { listed.to_vec() };
+                self.deleted_from_a_list(&files.iter().collect::<Vec<_>>());
+            }
+            // `[IO.Directory]::Delete((gi x), $true)`: with what the bracket lists.
+            _ if sh == Sh::Ps && p.contains("]::") => self.dotnet_delete(p, &args),
             _ => {
                 if !self.installer(p, &args, &l_args, &whole, quiet) {
                     self.system(p, &l_args, &whole);
@@ -3623,7 +3929,8 @@ impl Look<'_> {
 
     /// `bash -c "$(curl https://x)"`: the code itself comes from a site.
     fn fetched_code(&mut self, code: &str, whole: &str) {
-        if code.contains("$(") && fetches_text(&code.to_ascii_lowercase()) {
+        let l = code.to_ascii_lowercase();
+        if (code.contains("$(") && fetches_text(&l)) || from_github(&l) {
             self.hit(Category::RunDownload, High, "download a program or script and run it straight away", whole);
         }
     }
@@ -3960,7 +4267,7 @@ impl Look<'_> {
         // What is new here has a name; without one, the project's own list is installed.
         let small = installs_what(p, args);
         let small = small.as_str();
-        let run = |tool: &str| format!("run {tool} with {p} (downloaded first if this project does not have it)");
+        let run = |tool: &str| format!("run {} with {p} (downloaded first if this project does not have it)", super::hide_secrets(tool));
         let runs = run(l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
         // Tools the project already has: these never download one.
         if matches!((p, s.as_str()), ("pnpm" | "yarn", "exec")) || (p == "npx" && has(l, &["--no-install", "--no"])) {

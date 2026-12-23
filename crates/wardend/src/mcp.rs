@@ -1141,8 +1141,9 @@ fn seen_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
+/// What is remembered, to show it.
 fn load_seen(sb: &Sandbox) -> SeenTools {
-    std::fs::read_to_string(seen_path(sb)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    warden_core::ownfile::json(&seen_path(sb), std::time::Duration::ZERO).good().unwrap_or_default()
 }
 
 /// The parts of a tool definition passed on to the AI, each with its size
@@ -1219,7 +1220,8 @@ pub(crate) fn tools(app: &AppRef, sb: &Arc<Sandbox>, body: Value) -> (StatusCode
     let mut changed: Vec<String> = vec![];
     {
         let _g = seen_lock().lock().unwrap();
-        let mut all = load_seen(sb);
+        // Taken for "never seen", a file that cannot be read would hide every change.
+        let mut all: SeenTools = crate::follow::load(app, &seen_path(sb));
         let entry = all.entry(server.clone()).or_default();
         for s in seen.iter_mut() {
             let full = entry.len() >= MAX_SEEN_TOOLS;
@@ -1241,8 +1243,8 @@ pub(crate) fn tools(app: &AppRef, sb: &Arc<Sandbox>, body: Value) -> (StatusCode
         }
         // Only servers on the sandbox's list are remembered.
         all.retain(|k, _| policy.servers.iter().any(|s| &s.name == k));
-        if let Ok(s) = serde_json::to_string_pretty(&all) {
-            let _ = std::fs::write(seen_path(sb), s);
+        if let Err(e) = crate::follow::save_beside(&seen_path(sb), &all) {
+            eprintln!("mcp: the tools of \"{server}\" could not be remembered: {e:#}");
         }
     }
     let names: Vec<&str> = seen.iter().take(50).map(|s| s.name.as_str()).collect();

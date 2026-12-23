@@ -60,7 +60,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          # Programs for the two kinds of Mac are not the same.
+          key: ${{ runner.os }}${{ runner.os == 'macOS' && runner.arch == 'X64' && '-intel' || '' }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: cargo build
         run: cargo build --workspace --all-targets
