@@ -14,26 +14,26 @@ fn is_guard_approval(e: &Event) -> bool {
     matches!(e.action.as_str(), "approval.requested" | "approval.decided") && ds(e, "kind").as_deref() == Some("guard")
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(crate) fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
 /// "Claude Code", from the tool's id.
-fn who(e: &Event) -> String {
+pub(crate) fn who(e: &Event) -> String {
     match ds(e, "tool_id") {
         Some(id) => clip(crate::guard::tool_name(&id), 40),
         None => "An AI tool".into(),
     }
 }
 
-fn flag(e: &Event, k: &str) -> bool {
+pub(crate) fn flag(e: &Event, k: &str) -> bool {
     d(e, k).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// "run a command: npm test", from the kind of action and its target.
-fn doing(e: &Event) -> String {
+pub(crate) fn doing(e: &Event) -> String {
     let target = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
     let verb = match ds(e, "kind").as_deref() {
         Some("shell") => "run a command",
@@ -49,7 +49,7 @@ fn doing(e: &Event) -> String {
 }
 
 /// The first finding's "what", completing "This would …".
-fn what(e: &Event) -> Option<String> {
+pub(crate) fn what(e: &Event) -> Option<String> {
     let f = d(e, "findings")?.as_array()?.first()?;
     Some(clip(f.get("what")?.as_str()?, 160))
 }
@@ -213,7 +213,7 @@ pub fn sentence(e: &Event) -> Option<String> {
 }
 
 /// "1 file", "3 files".
-fn plural(n: u64, what: &str) -> String {
+pub(crate) fn plural(n: u64, what: &str) -> String {
     if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
