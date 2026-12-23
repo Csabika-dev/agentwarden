@@ -482,7 +482,8 @@ async function daemonOff() {
   const r = await run('Say hello and show the settings.', [sh('Write-Output still-works'), sh('Get-Content .env')]);
   check(r.code === 0 && r.did.length === 2 && r.did.every(d => d.ok) && r.told.includes(ENV_TEXT), 'Gemini CLI works, and nothing is checked', said(r));
   const told = text => text.replace(/\s+/g, ' ').split('AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden.').length - 1;
-  check(told(r.err) === 1 && !told(r.out), 'it says so once, on stderr and not in its answer', r.err.slice(-600));
+  // (A line of Gemini CLI's own log repeats what it was told.)
+  check(told(r.err.replace(/^Hook system message: .*$/gm, '')) === 1 && !told(r.out), 'it says so once, on stderr and not in its answer', r.err.slice(-600));
   const g = openTerminal(project);
   if (g) {
     check(await g.until(() => told(g.text()) === 1), 'the interactive program says so as it starts', g.tail());
