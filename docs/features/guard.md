@@ -183,8 +183,15 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `guard/state.json` (pause, today's counters), `guard/sessions/<key>/`
   (`session.json`, and `backup/<n>.bin` for the file copies). 200 sessions and
   200 actions per session are kept. A copy is on record before the tool goes
-  on; counters are saved within two seconds. Settings that cannot be read are
-  kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  on; counters are saved within two seconds.
+  The last settings that could be read are kept a second time, in
+  `guard/last-settings.json`. When `guard.json` is damaged or gone at a start,
+  they stay in use and are put back, the damaged file is kept as `guard.json.bad`,
+  and the light says so until you have looked. Without that second copy (the
+  first start of 0.3.0) the Strict level applies until you choose again. A file
+  saved as UTF-16 or with a byte order mark is simply read. One that another
+  program has open is left alone: AgentWarden reads it again every two seconds,
+  and saves nothing over it before.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes

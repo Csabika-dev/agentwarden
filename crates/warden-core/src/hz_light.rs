@@ -136,6 +136,22 @@ pub fn paused(tool: Option<&str>, until: &str) -> String {
     format!("Protection is paused for {} until {until}.", tool.map(tool_name).unwrap_or("every AI tool"))
 }
 
+/// Why the protection settings in use are not the ones in the person's file (`guard.json`), and
+/// what to do about it. `why` follows the file's name; empty: another program has it open.
+/// `in_place`: the file is still where it was, so it is read again. `kept_as`: the name it was set
+/// aside under. `strict`: there were no earlier settings to go on with. (The record says the same.)
+pub fn settings_unread(why: &str, in_place: bool, kept_as: Option<&str>, strict: bool) -> String {
+    let what = if why.is_empty() { "another program has guard.json open".into() } else { format!("guard.json {}", clip(why, 200)) };
+    let kept = kept_as.map(|name| format!(" Your file was kept as {}.", clip(name, 60))).unwrap_or_default();
+    let now = if strict { "It uses the Strict level, which asks more often" } else { "It uses the last ones it could read" };
+    let (then, todo) = match (in_place, strict) {
+        (true, _) => (", and keeps trying", "Close a program that may have the file open, such as an editor or a backup."),
+        (false, true) => ("", "Choose your settings again."),
+        (false, false) => ("", "Check that they are right."),
+    };
+    format!("AgentWarden could not read your protection settings: {what}. {now}{then}.{kept} {todo}")
+}
+
 pub fn checking(tools: usize) -> String {
     format!("AgentWarden is checking {}.", plural(tools as u64, "AI tool"))
 }
@@ -300,6 +316,11 @@ mod tests {
         assert_eq!((questions(1), questions(2)), ("An AI tool has a question for you.".into(), "2 questions are waiting for your answer.".into()));
         assert_eq!((paused(None, "14:05"), paused(Some("cursor"), "14:05")), ("Protection is paused for every AI tool until 14:05.".into(), "Protection is paused for Cursor until 14:05.".into()));
         assert_eq!((checking(1), checking(3)), ("AgentWarden is checking 1 AI tool.".into(), "AgentWarden is checking 3 AI tools.".into()));
+        let begin = "AgentWarden could not read your protection settings:";
+        assert_eq!(settings_unread("is damaged in line 3", false, Some("guard.json.bad"), false), format!("{begin} guard.json is damaged in line 3. It uses the last ones it could read. Your file was kept as guard.json.bad. Check that they are right."));
+        assert_eq!(settings_unread("is empty", false, Some("guard.json.bad"), true), format!("{begin} guard.json is empty. It uses the Strict level, which asks more often. Your file was kept as guard.json.bad. Choose your settings again."));
+        assert_eq!(settings_unread("is gone", false, None, false), format!("{begin} guard.json is gone. It uses the last ones it could read. Check that they are right."));
+        assert_eq!(settings_unread("", true, None, false), format!("{begin} another program has guard.json open. It uses the last ones it could read, and keeps trying. Close a program that may have the file open, such as an editor or a backup."));
     }
 
     #[test]

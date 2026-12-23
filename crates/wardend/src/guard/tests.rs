@@ -19,6 +19,7 @@ use crate::testdir::{link_folder, remove_link};
 mod disk;
 
 mod installs;
+mod settings;
 
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
@@ -1073,9 +1074,9 @@ async fn settings_are_checked_and_saved() {
         assert!(v["error"].is_string());
     }
     assert_eq!(events(&app, "guard.config").len(), 2, "refused settings change nothing");
-    // A settings file that is not valid is not used.
+    // A settings file that is not valid is not used: the last valid one is.
     std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"anything goes\" }").unwrap();
-    assert_eq!(Guard::load(&app.data).config().profile, "casual");
+    assert_eq!(Guard::load(&app.data).config().profile, "custom");
 }
 
 #[tokio::test]
@@ -1204,22 +1205,6 @@ async fn a_copy_is_on_record_before_the_tool_goes_on() {
     // A daemon that stops right now and starts again still knows the copy.
     let key = key_of(&app, "s1");
     assert_eq!(Guard::load(&app.data).session(&key, |s| s.files.iter().filter(|f| f.copy).count()), Some(1));
-}
-
-#[tokio::test]
-async fn settings_that_cannot_be_read_are_kept_and_reported() {
-    let (app, _proj) = setup("g-badcfg");
-    std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"strict\", \"when_off\": ").unwrap();
-    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
-    assert_eq!((state["light"].as_str(), state["profile"].as_str()), (Some("yellow"), Some("casual")));
-    assert_eq!(state["light_reason"], "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
-    assert!(std::fs::read_to_string(app.data.join("guard.json.bad")).unwrap().contains("strict"), "the file is kept");
-    let e = events(&app, "guard.config");
-    assert_eq!((e.len(), e[0].details["problem"].as_str(), e[0].source.as_str()), (1, Some("settings"), "daemon"));
-    assert_eq!(warden_core::humanize::describe(&e[0]).tone, "warning");
-    // Saving the settings again settles it.
-    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
-    assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "green");
 }
 
 #[tokio::test]
