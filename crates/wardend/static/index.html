@@ -346,6 +346,22 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
+
+/* sandbox pages */
+.fold > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 0; color: var(--muted); font-size: 13px; border-radius: var(--radius-sm); }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { color: var(--text); }
+.fold > summary svg { width: 14px; height: 14px; transition: transform .15s; }
+.fold[open] > summary svg { transform: rotate(90deg); }
+.fold > .fold-body { padding: 6px 0 2px 18px; font-size: 13px; }
+.lab-list { list-style: none; margin: 0; padding: 0; }
+.lab-list > li { padding: 11px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.lab-list > li:first-child { border-top: 0; padding-top: 2px; }
+.lab-list > li:last-child { padding-bottom: 0; }
+.lab-head { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
+.lab-head strong { font-weight: 600; }
+.lab-list p { margin: 4px 0 0; max-width: 92ch; }
+.stack > [data-slot]:empty { display: none; }
 </style>
 </head>
 <body>
@@ -975,6 +991,7 @@ async function backfill() {
     if (Array.isArray(head) && (!head.length || head[0].seq < S.maxSeq)) {
       S.maxSeq = 0; S.feed.items = []; S.feed.buffer = []; S.cache = {}; S.alerts = []; S.live.queue = [];
       S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
+      seenAlerts = {}; try { localStorage.removeItem(LS_SEEN_BY); } catch (_) { /* ignore */ }
       await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
       return;
     }
@@ -1364,9 +1381,26 @@ function selectSandbox(id) {
   S.selectedId = id; S.view = 'sandbox';
   if (changed) { renderChrome(); remount(); }
 }
+// Alerts nobody has looked at yet. The mark is kept for each sandbox: opening the alerts of one
+// says nothing about those of another. Alerts of a deleted sandbox have no page left to open.
+const LS_SEEN_BY = 'agentwarden.alertsSeenBySandbox';
+let seenAlerts = {};
+try { seenAlerts = JSON.parse(localStorage.getItem(LS_SEEN_BY)) || {}; } catch (_) { /* nothing kept yet */ }
+function alertIsNew(a) {
+  return a.seq > Math.max(S.alertsSeenSeq, seenAlerts[a.sandbox_id] || 0) && S.sandboxes.some(sb => sb.id === a.sandbox_id);
+}
 function markAlertsSeen() {
-  const top = S.alerts.reduce((m, a) => Math.max(m, a.seq), 0);
-  if (top > S.alertsSeenSeq) { S.alertsSeenSeq = top; try { localStorage.setItem(LS_SEEN, String(top)); } catch (_) { /* ignore */ } }
+  const newest = S.alerts.find(a => a.sandbox_id === S.selectedId);
+  if (!newest || !alertIsNew(newest)) return;
+  seenAlerts[newest.sandbox_id] = newest.seq;
+  for (const id of Object.keys(seenAlerts)) if (!S.sandboxes.some(sb => sb.id === id)) delete seenAlerts[id];
+  try { localStorage.setItem(LS_SEEN_BY, JSON.stringify(seenAlerts)); } catch (_) { /* private mode */ }
+}
+// The alerts page of the sandbox with the newest alert nobody has looked at.
+function openAlerts() {
+  const a = S.alerts.find(alertIsNew);
+  if (a) S.selectedId = a.sandbox_id;
+  goTab('alerts');
 }
 
 // ---------------------------------------------------------------- tab mounting
@@ -1485,6 +1519,12 @@ VIEWS.overview = {
 };
 function tile(k, v, s) { return h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null); }
 function bar(pct, cls) { const p = Math.max(0, Math.min(100, pct || 0)); return h('div', { class: 'bar ' + (cls || (p >= 90 ? 'bad' : p >= 70 ? 'warn' : '')), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(p)) }, h('span', { style: `width:${p.toFixed(1)}%` })); }
+// A closed part of a card. Every redraw builds the card again, so what a person opened is remembered here.
+const openFolds = new Set();
+function fold(key, label, ...kids) {
+  return h('details', { class: 'fold', key: 'fold-' + key, 'data-fold': key, open: openFolds.has(key), ontoggle: ev => { if (ev.currentTarget.open) openFolds.add(key); else openFolds.delete(key); } },
+    h('summary', { 'data-fkey': 'fold-' + key }, icon('chevron'), label), h('div', { class: 'fold-body' }, ...kids));
+}
 function budgetBar(cost, budget) {
   if (!budget) return h('p', { class: 'faint section', style: 'font-size:12.5px' }, 'No spending limit is set for this sandbox.');
   const pct = (Number(cost) || 0) / budget * 100;
@@ -2561,6 +2601,8 @@ const AW = window.AW = {
     renderChrome();
   },
 };
+
+Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
 
 // ---------------------------------------------------------------- boot
 function boot() {
