@@ -10,7 +10,12 @@
 //!   is also where the adviser asks before a cloud metadata or link-local address.
 //!
 //! Only flagged connections go to the audit log (`netwatch.flagged`), each at most once a day.
-use std::collections::HashMap;
+//!
+//! An address says little to a person, so the list also holds the site name this PC had looked
+//! up for it, where AgentWarden can tell ([`Watch::find_names`]). It is there to be read and
+//! decides nothing.
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -22,7 +27,10 @@ use serde_json::{json, Value};
 use warden_core::audit::Filter;
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{Action, ActionKind, Assessment};
+use warden_core::known_sites::service_at;
 use warden_core::netwatch::{self as core, AgentKind, Book, Concern, Flag, Flagged, Mention, Place, Seen, Settings, Sight, Snapshot, Target, What};
+use warden_core::policy::is_suspicious_domain;
+use warden_platform::dnscache::{self, Answer};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::state::AppRef;
@@ -42,6 +50,11 @@ const MAX_EVENTS_PER_HOUR: u32 = 20;
 const MAX_ANNOUNCED: usize = 8;
 /// The proxy's records read per step when catching up.
 const PAGE: usize = 2000;
+/// After this long no further question about one tool's addresses is started.
+const NAMES_AT_MOST: Duration = Duration::from_secs(3);
+/// An address no name was found for is asked about again when the tool connects there after
+/// this long, or as soon as the tool has named a site: that may be the one.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Status {
@@ -77,6 +90,24 @@ struct Status {
     saved: Option<String>,
 }
 
+/// Finding the names of addresses: what is to be asked, and how it went. Never holds a name.
+#[derive(Default)]
+struct Names {
+    /// Addresses without a name that a tool (by its id) has connected to since they were last asked about.
+    open: HashMap<&'static str, HashSet<IpAddr>>,
+    /// When nothing was found for an address, so that it is not asked about at every look.
+    nothing: HashMap<(&'static str, IpAddr), Instant>,
+    /// Since when a round of questions is under way.
+    since: Option<Instant>,
+    rounds: u64,
+    /// Names asked about in the last round.
+    asked: usize,
+    last_ms: u64,
+    max_ms: u64,
+    /// Rounds in which the time was over before every name had its turn.
+    cut_short: u64,
+}
+
 /// What the hourly limit says about one more audit record.
 #[derive(Debug, PartialEq)]
 enum Limit {
@@ -92,6 +123,7 @@ struct Inner {
     last_save: Option<Instant>,
     settings: Settings,
     live: core::Live,
+    names: Names,
     status: Status,
     /// Start of the current hour and the audit records written in it, by kind of flag.
     hour: (Instant, HashMap<Flag, u32>),
@@ -116,11 +148,16 @@ impl Inner {
     }
 }
 
+/// Which of these names this PC looked up for which of these addresses (`dnscache::names_for`).
+type AskCache = Box<dyn Fn(&[String], &HashSet<IpAddr>, Duration) -> Answer + Send + Sync>;
+
 pub struct Watch {
     file: PathBuf,
     /// This daemon's process id and the folder its programs are in (lower case).
     me: u32,
     own_dir: String,
+    /// None on systems that do not tell. The tests put one of their own here.
+    ask_cache: Option<AskCache>,
     inner: Mutex<Inner>,
 }
 
@@ -153,8 +190,9 @@ impl Watch {
         let settings = guard_settings(app);
         let status = Status { settings_error: settings.clone().err(), ..Default::default() };
         let (strict, trusted) = settings.unwrap_or_default();
-        let inner = Inner { book, dirty: false, last_save: None, settings: Settings { strict, trusted, own_ports: vec![] }, live: core::Live::new(), status, hour: (Instant::now(), HashMap::new()) };
-        Watch { file, me: std::process::id(), own_dir, inner: Mutex::new(inner) }
+        let inner = Inner { book, dirty: false, last_save: None, settings: Settings { strict, trusted, own_ports: vec![] }, live: core::Live::new(), names: Names::default(), status, hour: (Instant::now(), HashMap::new()) };
+        let ask_cache = dnscache::AVAILABLE.then(|| Box::new(dnscache::names_for) as AskCache);
+        Watch { file, me: std::process::id(), own_dir, ask_cache, inner: Mutex::new(inner) }
     }
 
     fn save_now(&self) {
@@ -214,6 +252,14 @@ impl Watch {
                     g.status.not_attributed = tick.not_attributed;
                     g.status.own = tick.own;
                     g.status.problems = snap.problems;
+                    for (tool, ip) in tick.unnamed {
+                        let lately = g.names.nothing.get(&(tool, ip)).is_some_and(|t| t.elapsed() < ASK_AGAIN);
+                        // Full only while a round of questions does not come back.
+                        let full = g.names.open.values().map(HashSet::len).sum::<usize>() >= core::MAX_HOSTS;
+                        if self.ask_cache.is_some() && !lately && !full {
+                            g.names.open.entry(tool).or_default().insert(ip);
+                        }
+                    }
                     g.status.events_waiting = 0;
                     for f in tick.flagged {
                         match g.limit(f.flag) {
@@ -292,6 +338,46 @@ impl Watch {
 
     fn pause(&self) -> Duration {
         if self.inner.lock().unwrap().status.low { LOOK_EVERY_LOW } else { LOOK_EVERY }
+    }
+
+    /// Asks this PC's DNS cache which site the new addresses of the AI tools belong to, and puts
+    /// what it finds into the list.
+    ///
+    /// The cache also holds every site the person visits. So it is asked about names AgentWarden
+    /// has a reason to know (`Book::names_to_ask`), one by one, and only a name that leads to an
+    /// address the tool connected to goes on from here. How it went is counted, never told.
+    ///
+    /// Windows answers from a service of its own, which can be slow: no lock is held meanwhile.
+    fn find_names(&self) {
+        let Some(ask) = &self.ask_cache else { return };
+        let started = Instant::now();
+        let todo: Vec<(&'static str, HashSet<IpAddr>, Vec<String>)> = {
+            let mut guard = self.inner.lock().unwrap();
+            let g = &mut *guard;
+            g.names.since = Some(started);
+            std::mem::take(&mut g.names.open).into_iter().map(|(tool, ips)| (tool, ips, g.book.names_to_ask(tool, &g.settings.trusted))).collect()
+        };
+        let (mut asked, mut cut_short) = (0, false);
+        for (tool, ips, names) in todo {
+            let mut answer = ask(&names, &ips, NAMES_AT_MOST);
+            answer.found.retain(|(ip, name)| ips.contains(ip) && names.contains(name));
+            asked += answer.asked;
+            cut_short |= answer.cut_short;
+            let mut guard = self.inner.lock().unwrap();
+            let g = &mut *guard;
+            g.dirty |= g.book.name(tool, &answer.found) > 0;
+            let now = Instant::now();
+            g.names.nothing.retain(|_, t| t.elapsed() < ASK_AGAIN);
+            g.names.nothing.extend(ips.into_iter().filter(|ip| !answer.found.iter().any(|(at, _)| at == ip)).map(|ip| ((tool, ip), now)));
+        }
+        let mut g = self.inner.lock().unwrap();
+        let n = &mut g.names;
+        n.since = None;
+        n.rounds += 1;
+        n.asked = asked;
+        n.cut_short += u64::from(cut_short);
+        n.last_ms = started.elapsed().as_millis() as u64;
+        n.max_ms = n.max_ms.max(n.last_ms);
     }
 
     /// The proxy's records of a sandbox's connections: what it carried and what it refused.
@@ -386,6 +472,8 @@ impl Watch {
             }
             if let Some(host) = core::clean_host(&t.host) {
                 g.book.note(AgentKind::Tool, tool, Sight { seen: Seen::Announced, host: Some(host), ip: None, port: t.port, program: None, flag: None, what: What::Announced }, &now);
+                // It may be the site of the tool's next connection: worth asking again.
+                g.names.nothing.retain(|(t, _), _| *t != tool);
             }
         }
         g.dirty = true;
@@ -418,7 +506,7 @@ impl Watch {
                         "asked": hosts.iter().map(|h| h.asked).sum::<u64>(),
                         "flagged": hosts.iter().filter(|h| h.flag.is_some()).count(),
                     },
-                    "hosts": hosts,
+                    "hosts": hosts.into_iter().map(entry).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -459,12 +547,27 @@ impl Watch {
             "asks_about_private_addresses": g.settings.strict, "guard_settings_error": s.settings_error,
             "questions": s.questions,
             "audit": { "written": s.events_written, "waiting": s.events_waiting, "per_hour_and_kind": MAX_EVENTS_PER_HOUR },
+            "names": {
+                "available": self.ask_cache.is_some(), "rounds": g.names.rounds, "asked": g.names.asked, "last_ms": g.names.last_ms, "max_ms": g.names.max_ms, "cut_short": g.names.cut_short,
+                "running_s": g.names.since.map(|t| t.elapsed().as_secs()), "waiting": g.names.open.values().map(HashSet::len).sum::<usize>(),
+                "entries": g.book.agents.iter().flat_map(|a| &a.hosts).filter(|h| h.looked_up.is_some()).count(),
+            },
             "list": {
                 "agents": g.book.agents.len(), "entries": g.book.agents.iter().map(|a| a.hosts.len()).sum::<usize>(), "saved": s.saved, "save_error": s.save_error,
                 "dropped_agents": g.book.dropped_agents, "max_agents": core::MAX_AGENTS, "max_entries_per_agent": core::MAX_HOSTS, "keep_days": core::KEEP_DAYS,
             },
         })
     }
+}
+
+/// One entry as the page gets it: what is in the list, and two things to say about it.
+fn entry(h: &core::HostLog) -> Value {
+    let mut v = json!(h);
+    // Whose service this is, where the address itself says so.
+    v["service"] = json!(h.ip.as_deref().and_then(|ip| ip.parse().ok()).and_then(service_at));
+    // The listed site the name belongs to, if it is one often used to pass data to strangers.
+    v["suspicious"] = json!(h.looked_up.as_deref().and_then(is_suspicious_domain));
+    v
 }
 
 /// Asks before a tool outside the sandbox contacts the cloud metadata address, a link-local
@@ -499,7 +602,6 @@ impl Adviser for NetAdviser {
     }
 }
 
-/// Starts this part's background work and registers its adviser (see `crate::advise`).
 /// On a clean shutdown: what was learned since the last save is kept, not lost with the
 /// daemon (saves happen at most every `SAVE_EVERY` while it runs).
 pub fn save_now() {
@@ -508,6 +610,23 @@ pub fn save_now() {
     }
 }
 
+/// Finds the names of new addresses on a thread of its own, one round at a time: when Windows'
+/// DNS service does not answer, the next look must not wait for it.
+fn name_aside(watch: &Arc<Watch>) {
+    {
+        let mut g = watch.inner.lock().unwrap();
+        if g.names.since.is_some() || g.names.open.is_empty() {
+            return;
+        }
+        g.names.since = Some(Instant::now());
+    }
+    let w = watch.clone();
+    if std::thread::Builder::new().name("netwatch-names".into()).spawn(move || w.find_names()).is_err() {
+        watch.inner.lock().unwrap().names.since = None;
+    }
+}
+
+/// Starts this part's background work and registers its adviser (see `crate::advise`).
 pub fn start(app: &AppRef) {
     let watch = Arc::new(Watch::load(app));
     *WATCH.write().unwrap() = Some(watch.clone());
@@ -520,6 +639,7 @@ pub fn start(app: &AppRef) {
         loop {
             let (w, a) = (watch.clone(), app.clone());
             let _ = tokio::task::spawn_blocking(move || w.look(&a)).await;
+            name_aside(&watch);
             tokio::time::sleep(watch.pause()).await;
         }
     });
@@ -695,7 +815,9 @@ mod tests {
         }
         let v = watch.agents(&app);
         let ids: Vec<&str> = v["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-        assert_eq!(ids.iter().filter(|id| **id != "claude-code").collect::<Vec<_>>(), [&"unknown"], "{ids:?}");
+        // (The looks above were real ones, so AI tools running on this PC may be in the list too,
+        // and so may the helpers of the tests below.)
+        assert_eq!(ids.iter().filter(|id| core::tool_by_id(id).is_none()).collect::<Vec<_>>(), [&"unknown"], "{ids:?}");
         let _ = std::fs::remove_dir_all(&app.data);
     }
 
@@ -933,20 +1055,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.data);
     }
 
-    /// Not a test of its own: the second half of the test below. Started as a copy of this
+    /// Not a test of its own: the second half of the two tests below. Started as a copy of this
     /// test program under another file name, it opens one connection and waits to be stopped.
     #[test]
     fn helper_child() {
         let Ok(port) = std::env::var("AW_NETWATCH_HELPER_PORT") else { return };
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        let port = port.parse::<u16>().unwrap();
+        // Or it keeps trying an address where nothing listens, five minutes at most.
+        if let Ok(ip) = std::env::var("AW_NETWATCH_HELPER_TRIES") {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(300) {
+                let _ = std::net::TcpStream::connect((ip.as_str(), port));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return;
+        }
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let _ = s.set_read_timeout(Some(Duration::from_secs(300)));
         // Ends when the test closes the connection or stops this process.
         let _ = std::io::Read::read(&mut s, &mut [0u8; 1]);
     }
 
+    /// This test program under another name, doing what `helper_child` says.
+    #[cfg(windows)]
+    struct Helper(std::process::Child);
+    #[cfg(windows)]
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            // Only ever the process this test started, through its own handle.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    #[cfg(windows)]
+    impl Helper {
+        fn start(app: &AppRef, name: &str, vars: &[(&str, String)]) -> Helper {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let scratch = app.data.join("helpers");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let (this, exe) = (std::env::current_exe().unwrap(), scratch.join(name));
+            if std::fs::hard_link(&this, &exe).is_err() {
+                std::fs::copy(&this, &exe).unwrap();
+            }
+            let child = std::process::Command::new(&exe)
+                .args(["--exact", "netwatch::tests::helper_child", "--test-threads=1"])
+                .envs(vars.iter().map(|(k, v)| (k, v)))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            Helper(child)
+        }
+    }
+
     /// Waits for `ready` to return something, looking again every 200 ms. Generous, because
     /// this PC may be compiling ten other things at the same time.
-    #[cfg(windows)]
     fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -961,44 +1127,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_real_connection_appears_with_the_program_that_made_it() {
-        use std::collections::HashMap;
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        struct Helper(std::process::Child);
-        impl Drop for Helper {
-            fn drop(&mut self) {
-                // Only ever the process this test started, through its own handle.
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
         let app = crate::api::test_app_for("netwatch-real");
-        let scratch = app.data.join("helpers");
-        std::fs::create_dir_all(&scratch).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let me = std::process::id();
 
         // The helper is this test program under two names: a known AI tool's, and another.
-        let start = |name: &str| {
-            let exe = scratch.join(name);
-            let this = std::env::current_exe().unwrap();
-            if std::fs::hard_link(&this, &exe).is_err() {
-                std::fs::copy(&this, &exe).unwrap();
-            }
-            let child = std::process::Command::new(&exe)
-                .args(["--exact", "netwatch::tests::helper_child", "--test-threads=1"])
-                .env("AW_NETWATCH_HELPER_PORT", port.to_string())
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .unwrap();
-            Helper(child)
-        };
+        let start = |name: &str| Helper::start(&app, name, &[("AW_NETWATCH_HELPER_PORT", port.to_string())]);
         let named_like_a_tool = start("claude.exe");
         let named_otherwise = start("aw-helper.exe");
         let (tool_pid, other_pid) = (named_like_a_tool.0.id(), named_otherwise.0.id());
@@ -1029,7 +1164,7 @@ mod tests {
             eprintln!("this test runs under {} (pid {}); the helper named otherwise is correctly attributed to it", real.tool.name, real.tool_pid);
         }
         // With this test's own ancestors left out, as for a program nobody's AI tool started:
-        let mut ancestors = std::collections::HashSet::new();
+        let mut ancestors = HashSet::new();
         let mut at = me;
         while let Some(p) = procs.get(&at).filter(|p| ancestors.insert(p.parent)) {
             at = p.parent;
@@ -1072,6 +1207,272 @@ mod tests {
             (!snap.conns.iter().any(|c| (c.pid == tool_pid || c.pid == other_pid) && c.remote_port == port && (3..=8).contains(&c.state))).then_some(())
         });
         drop(listener);
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    /// The whole way with nothing made up: a program named like an AI tool, Windows' connection
+    /// table, and Windows' own memory of names. The site is this PC itself: Windows knows its name
+    /// and address without asking anybody, and what a PC sends to itself never leaves it.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_connection_gets_the_name_windows_knows_for_its_address() {
+        // Which address this PC has. (Naming a peer for UDP sends nothing.)
+        let own = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("203.0.113.7:9").and_then(|()| s.local_addr())).map(|a| a.ip());
+        let name = std::env::var("COMPUTERNAME").unwrap_or_default().to_ascii_lowercase();
+        let known = |ip: IpAddr| !dnscache::names_for(&[name.clone()], &[ip].into(), NAMES_AT_MOST).found.is_empty();
+        let Some(own) = own.ok().filter(|ip| !ip.is_loopback() && known(*ip)) else {
+            eprintln!("skipped: this PC has no network address, or Windows does not say its own name for it");
+            return;
+        };
+        let app = crate::api::test_app_for("netwatch-real-name");
+        // The number of a port that is taken on 127.0.0.1 only: on `own` nothing answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let watch = Arc::new(Watch::load(&app));
+        // The tool says where it is going, as a hook tells it, and then goes there.
+        watch.before("gemini", &[Target { host: name.clone(), port: Some(port) }], Mention::Contact, true);
+        let helper = Helper::start(&app, "gemini.exe", &[("AW_NETWATCH_HELPER_PORT", port.to_string()), ("AW_NETWATCH_HELPER_TRIES", own.to_string())]);
+        let row = wait_for("the name of the helper's connection", || {
+            watch.look(&app);
+            name_aside(&watch);
+            let v = watch.agents(&app);
+            let hosts = agent(&v, "tool", "gemini")["hosts"].as_array().unwrap();
+            hosts.iter().find(|h| h["seen"] == "watched" && h["program"] == "gemini.exe" && h["port"] == port && h["looked_up"].is_string()).cloned()
+        });
+        drop(helper);
+        assert!(row["looked_up"] == name.as_str() && row["ip"] == own.to_string(), "another name or address than this PC's own");
+        assert_eq!((row["other_names"].as_u64(), row["suspicious"].is_null(), row["service"].is_null()), (Some(0), true, true));
+        let st = watch.status();
+        assert_eq!(st["names"]["available"], true);
+        assert!(st["names"]["rounds"].as_u64() >= Some(1) && st["names"]["entries"].as_u64() >= Some(1), "{}", st["names"]);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    /// The names a stand-in for Windows' DNS cache was asked about, and for which addresses.
+    type Asked = Arc<Mutex<Vec<(Vec<String>, HashSet<IpAddr>)>>>;
+
+    /// A stand-in for Windows' DNS cache that knows these names (the name, then its address).
+    fn cache_of(known: &[(&str, &str)]) -> (Option<AskCache>, Asked) {
+        let known: Vec<(IpAddr, String)> = known.iter().map(|(name, ip)| (ip.parse().unwrap(), name.to_string())).collect();
+        let asked = Asked::default();
+        let log = asked.clone();
+        let ask = move |names: &[String], wanted: &HashSet<IpAddr>, _: Duration| {
+            log.lock().unwrap().push((names.to_vec(), wanted.clone()));
+            let found = names.iter().flat_map(|n| known.iter().filter(move |(ip, k)| k == n && wanted.contains(ip))).cloned().collect();
+            Answer { found, asked: names.len(), cut_short: false }
+        };
+        (Some(Box::new(ask)), asked)
+    }
+
+    fn see(watch: &Watch, app: &AppRef, image: &str, remotes: &[(&str, u16)]) {
+        watch.take_in(app, Ok(snapshot_of(image, remotes)), Ok((false, vec!["git.corp.example".into()])), Instant::now());
+    }
+
+    /// Every file below a folder.
+    fn files_below(dir: &std::path::Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).unwrap().flatten().flat_map(|e| if e.path().is_dir() { files_below(&e.path()) } else { vec![e.path()] }).collect()
+    }
+
+    #[test]
+    fn nothing_else_the_dns_cache_holds_is_asked_about_kept_or_told() {
+        let app = crate::api::test_app_for("netwatch-names-private");
+        let mut watch = Watch::load(&app);
+        // The worst reader there can be: whatever it is asked, it hands over everything this PC
+        // looked up. `my-doctor.example` even shares its address with a site the tool uses.
+        let everything: Vec<(IpAddr, String)> = [("140.82.112.3", "my-doctor.example"), ("140.82.112.3", "github.com"), ("203.0.113.9", "pypi.org"), ("198.51.100.1", "my-bank.example"), ("198.51.100.1", "gitlab.com")].map(|(ip, n)| (ip.parse().unwrap(), n.to_string())).into();
+        let asked = Asked::default();
+        let log = asked.clone();
+        watch.ask_cache = Some(Box::new(move |names, wanted, _| {
+            log.lock().unwrap().push((names.to_vec(), wanted.clone()));
+            Answer { found: everything.clone(), asked: names.len(), cut_short: false }
+        }));
+        watch.before("codex", &[Target { host: "docs.example".into(), port: Some(443) }], Mention::Contact, true);
+        // One of the connections is flagged, so that there is an audit record too.
+        see(&watch, &app, "codex.exe", &[("140.82.112.3", 443), ("203.0.113.9", 443), ("169.254.169.254", 80)]);
+        watch.find_names();
+        watch.save_now();
+
+        let v = watch.agents(&app);
+        let name = |ip: &str| agent(&v, "tool", "codex")["hosts"].as_array().unwrap().iter().find(|h| h["ip"] == ip).map(|h| (h["looked_up"].clone(), h["other_names"].clone())).unwrap();
+        assert_eq!((name("140.82.112.3"), name("203.0.113.9"), name("169.254.169.254")), ((json!("github.com"), json!(0)), (json!("pypi.org"), json!(0)), (Value::Null, json!(0))));
+        // Asked about: what the tool named, what the person trusts, the built-in names. That is all.
+        let (names, wanted) = asked.lock().unwrap()[0].clone();
+        assert_eq!(names, watch.inner.lock().unwrap().book.names_to_ask("codex", &["git.corp.example".into()]));
+        assert_eq!((names[0].as_str(), names[1].as_str(), wanted.len()), ("docs.example", "git.corp.example", 3));
+        let files: Vec<(PathBuf, String)> = files_below(&app.data).into_iter().map(|f| (f.clone(), String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned())).collect();
+        assert!(files.iter().any(|(f, text)| *f == watch.file && text.contains("github.com")) && files.iter().any(|(_, text)| text.contains("netwatch.flagged")), "the list and the activity record are among them");
+        // A built-in name whose address no AI tool used is the person's business as well.
+        for private in ["my-doctor", "my-bank", "gitlab.com", "198.51.100.1"] {
+            assert!(!v.to_string().contains(private), "told to the page: {private}");
+            assert!(!watch.status().to_string().contains(private), "told in the status: {private}");
+            for (file, text) in &files {
+                assert!(!text.contains(private), "written to {}: {private}", file.display());
+            }
+        }
+        let status = watch.status().to_string();
+        assert!(!status.contains("github.com") && !status.contains("pypi.org") && status.contains("\"entries\":2"), "how it went is counted, not told: {status}");
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    #[test]
+    fn a_name_informs_and_decides_nothing() {
+        // The same day on two PCs: one knows names, the other knows none. Whoever runs a DNS
+        // server can make a name lead anywhere, so here a well-known one leads to the address
+        // that hands out cloud keys.
+        const TOLD: [&str; 3] = ["looked_up", "other_names", "suspicious"];
+        fn without(v: &mut Value, keys: &[&str]) {
+            match v {
+                Value::Object(o) => {
+                    o.retain(|k, _| !keys.contains(&k.as_str()));
+                    o.values_mut().for_each(|v| without(v, keys));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|v| without(v, keys)),
+                _ => {}
+            }
+        }
+        let day = |label: &str, cache: Option<AskCache>| {
+            let app = crate::api::test_app_for(label);
+            let mut watch = Watch::load(&app);
+            watch.ask_cache = cache;
+            for _ in 0..2 {
+                see(&watch, &app, "codex.exe", &[("169.254.169.254", 80), ("140.82.112.3", 443), ("203.0.113.9", 443), ("192.168.1.20", 445), ("160.79.104.10", 443)]);
+                watch.find_names();
+            }
+            let hosts = agent(&watch.agents(&app), "tool", "codex")["hosts"].clone();
+            let asks: Vec<Option<Concern>> = ["http://169.254.169.254/", "https://github.com/x", "https://pastebin.com/x", "https://git.corp.example/x", "http://192.168.1.20/"]
+                .map(|url| watch.before("codex", &core::targets_in_text(url), Mention::Contact, true))
+                .into();
+            let said: Vec<Value> = records(&app).iter().map(|e| json!([e.action, e.severity, e.resource, e.details, warden_core::humanize::describe(e).summary])).collect();
+            let trusted = watch.inner.lock().unwrap().settings.trusted.clone();
+            let _ = std::fs::remove_dir_all(&app.data);
+            (hosts, asks, said, trusted)
+        };
+        let (named, asks, said, trusted) = day("netwatch-named", cache_of(&[("github.com", "169.254.169.254"), ("github.com", "140.82.112.3"), ("gist.github.com", "140.82.112.3"), ("pastebin.com", "203.0.113.9"), ("api.anthropic.com", "160.79.104.10")]).0);
+        let (plain, asks_plain, said_plain, trusted_plain) = day("netwatch-nameless", None);
+
+        // What the person sees in addition.
+        let told = |ip: &str| named.as_array().unwrap().iter().find(|h| h["ip"] == ip).map(|h| (h["looked_up"].clone(), h["other_names"].clone(), h["suspicious"].clone(), h["service"].clone())).unwrap();
+        assert_eq!(told("140.82.112.3"), (json!("github.com"), json!(1), Value::Null, Value::Null));
+        assert_eq!(told("169.254.169.254"), (json!("github.com"), json!(0), Value::Null, Value::Null));
+        assert_eq!(told("203.0.113.9"), (json!("pastebin.com"), json!(0), json!("pastebin.com"), Value::Null));
+        assert_eq!(told("192.168.1.20"), (Value::Null, json!(0), Value::Null, Value::Null));
+        // The address itself says whose it is: nothing is asked about it, and no name is needed.
+        assert_eq!(told("160.79.104.10"), (Value::Null, json!(0), Value::Null, json!("Anthropic (Claude's own service)")));
+
+        // And everything else is the same: flags, counts, questions, records and their words, trust.
+        let same = |mut hosts: Value| {
+            without(&mut hosts, &TOLD);
+            without(&mut hosts, &["first", "last", "reported"]);
+            hosts
+        };
+        assert_eq!(same(named), same(plain));
+        assert_eq!(asks, asks_plain);
+        assert_eq!(asks.iter().filter(|a| a.is_some()).count(), 1, "the metadata address asks, whatever name leads there: {asks:?}");
+        assert!(said.len() == 1 && said[0].to_string().contains("169.254.169.254") && !said[0].to_string().contains("github"), "{said:?}");
+        assert_eq!(said, said_plain);
+        assert_eq!((&trusted, &trusted_plain), (&vec!["git.corp.example".to_string()], &trusted));
+    }
+
+    #[test]
+    fn the_cache_is_asked_only_when_there_is_something_to_find() {
+        let app = crate::api::test_app_for("netwatch-names-when");
+        let mut watch = Watch::load(&app);
+        let (cache, asked) = cache_of(&[("github.com", "140.82.112.3"), ("docs.example", "203.0.113.9")]);
+        watch.ask_cache = cache;
+        let watch = Arc::new(watch);
+        // One look and what comes after it, as in `start`. Returns how often the cache was asked so far.
+        let look = |remotes: &[(&str, u16)]| {
+            see(&watch, &app, "codex.exe", remotes);
+            name_aside(&watch);
+            wait_for("the names", || watch.inner.lock().unwrap().names.since.is_none().then_some(()));
+            asked.lock().unwrap().len()
+        };
+        let name = |ip: &str| agent(&watch.agents(&app), "tool", "codex")["hosts"].as_array().unwrap().iter().find(|h| h["seen"] == "watched" && h["ip"] == ip).unwrap()["looked_up"].clone();
+        let (git, docs, claude) = (("140.82.112.3", 443), ("203.0.113.9", 443), ("160.79.104.10", 443));
+
+        assert_eq!(look(&[claude]), 0, "the address says whose it is");
+        assert_eq!(look(&[claude, git, docs]), 1);
+        assert_eq!(asked.lock().unwrap()[0].1, [git, docs].map(|(ip, _)| ip.parse().unwrap()).into());
+        assert_eq!((name(git.0), name(docs.0)), (json!("github.com"), Value::Null));
+        for _ in 0..5 {
+            assert_eq!(look(&[claude, git, docs]), 1, "nothing new");
+        }
+        assert_eq!(look(&[claude, git, docs, docs, git]), 1, "one has its name, and for the other there was none a moment ago");
+        // The tool names a site. That may be the one its next connection goes to.
+        watch.before("codex", &[Target { host: "docs.example".into(), port: Some(443) }], Mention::Contact, true);
+        assert_eq!(look(&[claude, git, docs, docs, git, docs]), 2);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!((asked[1].0[0].as_str(), &asked[1].1), ("docs.example", &[docs.0.parse().unwrap()].into()), "only about the one without a name");
+        }
+        assert_eq!(name(docs.0), json!("docs.example"));
+        assert_eq!(look(&[git, docs, docs, git, docs, docs, git, docs]), 2, "all have names now");
+        // An address nobody knows: again after a minute at the earliest, and only for a new connection.
+        let other = ("198.51.100.7", 443);
+        assert_eq!(look(&[other]), 3);
+        assert_eq!(look(&[other, other]), 3);
+        if let Some(earlier) = Instant::now().checked_sub(ASK_AGAIN) {
+            watch.inner.lock().unwrap().names.nothing.values_mut().for_each(|t| *t = earlier);
+            assert_eq!(look(&[other, other]), 3);
+            assert_eq!(look(&[other, other, other]), 4);
+        }
+        let n = &watch.status()["names"];
+        assert_eq!((n["available"].as_bool(), n["entries"].as_u64(), n["waiting"].as_u64(), n["running_s"].is_null()), (Some(true), Some(2), Some(0), true), "{n}");
+        let (rounds, names) = { let asked = asked.lock().unwrap(); (asked.len(), asked.last().unwrap().0.len()) };
+        assert_eq!((n["rounds"].as_u64(), n["asked"].as_u64()), (Some(rounds as u64), Some(names as u64)), "{n}");
+
+        // Where the system does not tell, nothing is collected for asking either.
+        let mut without = Watch::load(&app);
+        without.ask_cache = None;
+        let without = Arc::new(without);
+        see(&without, &app, "codex.exe", &[("198.51.100.8", 443)]);
+        name_aside(&without);
+        let n = &without.status()["names"];
+        assert_eq!((n["available"].as_bool(), n["rounds"].as_u64(), n["waiting"].as_u64(), n["running_s"].is_null()), (Some(false), Some(0), Some(0), true), "{n}");
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    #[test]
+    fn a_dns_service_that_hangs_holds_nothing_up() {
+        let app = crate::api::test_app_for("netwatch-names-hang");
+        let mut watch = Watch::load(&app);
+        const HANGS: Duration = Duration::from_secs(300);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        watch.ask_cache = Some(Box::new(move |names, wanted, _| {
+            let _ = held.lock().unwrap().recv_timeout(HANGS);
+            Answer { found: wanted.iter().map(|ip| (*ip, "github.com".into())).collect(), asked: names.len(), cut_short: true }
+        }));
+        let watch = Arc::new(watch);
+        see(&watch, &app, "codex.exe", &[("140.82.112.3", 443)]);
+        name_aside(&watch);
+        wait_for("the question to be under way", || watch.inner.lock().unwrap().names.open.is_empty().then_some(()));
+
+        // Windows does not answer. Meanwhile the watcher looks on, the page and an AI tool get
+        // their answers, and no second question joins the first.
+        let started = Instant::now();
+        let many: Vec<String> = (0..300u32).map(|i| std::net::Ipv4Addr::from(0xcb00_7100 + i).to_string()).collect();
+        let many: Vec<(&str, u16)> = many.iter().map(|ip| (ip.as_str(), 443)).collect();
+        for n in 1..=10 {
+            see(&watch, &app, "codex.exe", &many[..n * 30]);
+            name_aside(&watch);
+            assert!(watch.before("codex", &[Target { host: "169.254.169.254".into(), port: None }], Mention::Contact, true).is_some());
+            assert_eq!(watch.agents(&app)["watching"], true);
+        }
+        assert!(started.elapsed() < HANGS / 2, "took {:?}", started.elapsed());
+        let n = watch.status()["names"].clone();
+        assert!(n["running_s"].is_u64() && n["rounds"] == 0 && n["entries"] == 0, "{n}");
+        assert_eq!(n["waiting"], core::MAX_HOSTS, "what waits is a short list, however much a tool opens");
+
+        // It answers after all, and what waited gets its turn after the next look.
+        drop(release);
+        wait_for("the first answer", || watch.inner.lock().unwrap().names.since.is_none().then_some(()));
+        name_aside(&watch);
+        wait_for("the second answer", || watch.inner.lock().unwrap().names.since.is_none().then_some(()));
+        let n = watch.status()["names"].clone();
+        assert_eq!((n["rounds"].as_u64(), n["cut_short"].as_u64(), n["waiting"].as_u64()), (Some(2), Some(2), Some(0)), "{n}");
+        assert!(n["entries"].as_u64() >= Some(100), "{n}");
         let _ = std::fs::remove_dir_all(&app.data);
     }
 }
