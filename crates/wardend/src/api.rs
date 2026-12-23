@@ -350,11 +350,11 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
     let damaged = app.damaged();
     let a = app.analyzer.lock().unwrap();
     let online = a.last_seen.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
-    Json(json!({
+    let mut st = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": app.iso.os(),
         "capabilities": app.iso.capabilities(),
-        "api_key_configured": warden_secrets::load_api_key(&app.data).is_some(),
+        "api_key_configured": warden_secrets::has_api_key(&app.data),
         "analyzer": {
             "online": online, "last_seen": a.last_seen_ts,
             "ai_available": a.report.get("ai_available").cloned().unwrap_or(json!(false)),
@@ -365,7 +365,11 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
         "audit": audit,
         "damaged_sandboxes": damaged,
         "data_dir": app.data,
-    }))
+    });
+    if let Some(problem) = warden_secrets::key_problem(&app.data) {
+        st["api_key_problem"] = json!(problem);
+    }
+    Json(st)
 }
 
 async fn list(State(app): State<AppRef>) -> Json<Vec<Value>> {
@@ -761,13 +765,17 @@ async fn set_key(State(app): State<AppRef>, Json(k): Json<KeyReq>) -> R<Json<Val
     if k.len() < 20 || k.contains(char::is_whitespace) {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "that doesn't look like an API key; paste the full key starting with sk-ant-".into()));
     }
-    warden_secrets::store_api_key(&app.data, &k)?;
+    let data = app.data.clone();
+    blocking(move || warden_secrets::store_api_key(&data, &k)).await?;
+    crate::apikey::changed();
     app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": true, "protection": warden_secrets::protection() })));
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn del_key(State(app): State<AppRef>) -> R<Json<Value>> {
-    warden_secrets::delete_api_key(&app.data)?;
+    let data = app.data.clone();
+    blocking(move || warden_secrets::delete_api_key(&data)).await?;
+    crate::apikey::changed();
     app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": false })));
     Ok(Json(json!({ "ok": true })))
 }

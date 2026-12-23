@@ -134,7 +134,7 @@ const server = createServer((q, r) => {
     if (q.headers.authorization !== 'Bearer ' + token) return send(401, { error: 'sign in' });
     if (q.method !== 'GET' && !q.headers['x-warden']) return send(403, { error: 'missing X-Warden header' });
     const m = q.url.match(/^\\/api\\/integrations\\/([^/]+)\\/unprotect$/);
-    if (q.url === '/api/status') return send(200, { version: '0.1.0', os: 'test', capabilities: caps, data_dir: data });
+    if (q.url === '/api/status') return send(200, { version: '0.1.0', os: 'test', capabilities: caps, data_dir: data, ...conf.status });
     if (q.url === '/api/dashboard/link') return send(200, { code: 'onetimecode' + process.pid, seconds: 60 });
     if (q.url === '/api/integrations') return send(200, tools);
     if (m) {
@@ -308,6 +308,14 @@ try {
   const app = join(home, 'Library', 'Application Support', 'AgentWarden');
   check(r.code === 0 && existsSync(join(app, 'bin', 'wardend')) && !existsSync(join(app, 'bin', 'warden-sandbox-init')) && await reaches(7912, join(app, 'data')), 'macOS: installed in Library/Application Support', r.out);
   writeFileSync(join(app, 'data', 'my notes.txt'), 'the person\'s own');
+  // After an update macOS asks before it gives the saved AI key to the new program.
+  const asks = 'macOS asks you in a window. Choose "Always Allow" there.';
+  daemon({ sandboxes: [{ id: 'abc123', name: 'my sandbox', policy: { id: 'inner', name: 'x' } }], status: { api_key_problem: asks } });
+  r = setup(P, { AW_T_OS: 'Darwin', AW_T_BUILD: '2' });
+  check(r.code === 0 && !r.out.includes(asks), 'macOS: nothing about a key when none is saved', r.out);
+  writeFileSync(join(app, 'data', 'secrets', 'anthropic.keychain'), 'default-1');
+  r = setup(P, { AW_T_OS: 'Darwin', AW_T_BUILD: '3' });
+  check(r.code === 0 && r.out.includes(`\n${asks}\n`), 'macOS: after an update setup explains the window about the saved key', r.out);
   clearApi();
   r = setup(['--uninstall', '--remove-data'], { AW_T_OS: 'Darwin' });
   check(r.code === 0 && /DELETE \/api\/sandboxes\/abc123 /.test(apiLog()) && !/inner/.test(apiLog()) && /DELETE \/api\/settings\/api-key/.test(apiLog()), '--remove-data removes the sandboxes and the API key through AgentWarden', r.out + apiLog());
