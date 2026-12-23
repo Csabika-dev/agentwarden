@@ -461,8 +461,8 @@ delete_data() {
     own_data && cd -- "$DATA" || exit 1
     rm -rf -- audit logs sandboxes snapshots guard integrations chain memory netwatch publish review anomaly \
       taskplan decoy vault runlater auditcheck testlab runtime helpers jobs update
-    rm -f -- guard.json guard.json.bad* analyzer.json analyzer.state update.json update-state.json update.log \
-      mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
+    rm -f -- guard.json guard.json.bad* notify.json analyzer.json analyzer.state update.json update-state.json \
+      update.log mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
       wardend.log wardend.previous.log wardend-login.log wardend.run.json
     rm -rf -- secrets && rm -f -- setup.conf
   )
@@ -674,6 +674,14 @@ check_download() {
   case $code:$said in
     0:"wardend "*) VERSION=${said#wardend }; return ;;
   esac
+  # macOS ends a program that it refuses to start, and only its own window says so.
+  if [ "$OS:$code" = Darwin:137 ]; then
+    warn "macOS did not let the programs of this download start. Nothing was changed."
+    warn "  They are not signed by a developer that Apple knows, and a browser marks what it saves as coming from"
+    warn "  the internet. If a window asks, choose Done (not Move to Trash). Then fetch the file in the Terminal"
+    warn "  with curl, as shown here: https://github.com/Csabika-dev/agentwarden/blob/main/docs/INSTALL.md#linux-and-macos"
+    exit 1
+  fi
   why="It said: $said (code $code)" fix="Build AgentWarden from its source code instead: https://github.com/Csabika-dev/agentwarden"
   case $said in
     *"Exec format error"* | *"cannot execute binary"* | *"Bad CPU type"*)

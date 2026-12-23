@@ -230,7 +230,9 @@ console.log('Protect all, files that can switch a check off, and remove all');
   check(['claude-code', 'copilot', 'gemini', 'cursor', 'grok'].every(id => by(id).status === 'protected') && by('codex').status === 'needs_attention', 'five protected, Codex waits for approval', now.map(t => `${t.id}=${t.status}`));
   check(by('antigravity').status === 'not_installed' && by('chatgpt').status === 'not_supported', 'the others are untouched');
   check(now.every(t => !/cannot be bypassed|fully protected/i.test(JSON.stringify(t))), 'no promise that the protection cannot be got around');
-  check(by('cursor').limits.some(l => l.includes('refuse every step')) && by('cursor').limits.some(l => l.includes('garbled')) === win, 'Cursor\'s limits name the missing program and, on Windows, the garbled letters');
+  const limits = by('cursor').limits.join('\n');
+  if (win) check(limits.includes('refuse every step') && limits.includes('garbled'), 'Cursor\'s limits name the missing program and the garbled letters');
+  else check(/is missing or takes too long, Cursor may go on without it/.test(limits) && !/garbled|Windows|\.exe/.test(limits), 'Cursor\'s limits name the missing program, and nothing that is so on Windows only', limits);
   for (const id of ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok']) {
     const gone = await unprotect(id);
     check(gone.status === 200 && ['off', 'not_installed'].includes(gone.json.status), `${id}: protection removed`, gone.text);
