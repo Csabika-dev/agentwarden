@@ -122,15 +122,28 @@ function updateCard() {
         : h('p', { class: 'muted' }, 'Loading…'));
 }
 
-// For the Protection page: the card only while there is something to decide or to know
+// For the Protection page: rows only while there is something to decide or to know
 // (a new version, an update under way, one that failed, or a refusal in the last week). Null
 // otherwise: the service keeps a refusal until the next install, and Settings still shows it.
 const RECENT_MS = 7 * 24 * 3600 * 1000;
+const NEWS = {
+  available: d => (d.latest ? `Version ${d.latest} is available` : 'A new version is available'), downloading: () => 'An update is being downloaded',
+  ready: () => 'An update is ready to install', installing: () => 'An update is being installed', failed: () => 'The update did not work',
+};
 function notice() {
   load(false);
   const d = st.data;
   const refusedLately = d && d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
-  return d && (['available', 'downloading', 'ready', 'installing', 'failed'].includes(d.state) || refusedLately) ? updateCard() : null;
+  if (!d || !(NEWS[d.state] || refusedLately)) return null;
+  // A Protection page that does not list its decisions as rows yet gets the card.
+  if (!(AW.guard && AW.guard.protectedCount)) return updateCard();
+  const more = { id: 'update-open', label: 'Open Settings', onclick: () => AW.goSettings('update') };
+  const can = d.can_install === true;
+  return [
+    NEWS[d.state] ? { id: 'news', title: NEWS[d.state](d), text: [d.message, d.error, can ? 'Installing restarts AgentWarden for a few seconds.' : ''].filter(Boolean).join(' '),
+      buttons: [can ? { id: 'update-install', label: d.state === 'failed' ? 'Try again' : d.state === 'ready' ? 'Install now' : 'Download and install', icon: 'download', disabled: !!st.busy, onclick: install } : null, more].filter(Boolean) } : null,
+    refusedLately ? { id: 'refused', title: 'An update was refused', text: `AgentWarden did not install ${d.refused.version ? 'version ' + d.refused.version : 'a release it was offered'} because ${String(d.refused.reason || 'it failed the safety checks')}. Nothing was changed.`, buttons: [NEWS[d.state] ? null : more].filter(Boolean) } : null,
+  ].filter(Boolean);
 }
 
 AW.update = { card: updateCard, notice };
