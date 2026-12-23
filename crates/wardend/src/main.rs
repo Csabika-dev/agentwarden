@@ -260,9 +260,17 @@ async fn main() -> anyhow::Result<()> {
     tokens.write(&data)?;
     let app = Arc::new(state::App::new(data.clone(), tokens, audit, iso, agent_dir, node)?);
 
-    let check = app.audit.verify();
-    app.record(Draft::new("control", "daemon.start", "daemon").severity(if check.ok { Severity::Info } else { Severity::Critical })
-        .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": check.ok, "audit_records": check.records, "audit_problem": check.reason, "data_dir": data })));
+    // A long record was opened by its end. The rest is read in the background once the service
+    // answers (`auditcheck`), so nothing is claimed about it here: null, not true.
+    let (ok, records, problem) = if app.audit.rest_unread() {
+        let problem = app.audit.trouble();
+        (problem.is_some().then_some(false), None, problem)
+    } else {
+        let c = app.audit.check().report;
+        (Some(c.ok), Some(c.records), c.reason)
+    };
+    app.record(Draft::new("control", "daemon.start", "daemon").severity(if ok == Some(false) { Severity::Critical } else { Severity::Info })
+        .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": ok, "audit_records": records, "audit_problem": problem, "data_dir": data })));
     sandbox::load_all(&app);
     update::start(&app);
     guard::start(&app, args.port); // [Guard mode] the hook program's small file, saved sessions, the pause
@@ -277,7 +285,6 @@ async fn main() -> anyhow::Result<()> {
     runlater::start(&app);
     publish::start(&app);
     taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request
-    auditcheck::start(&app, &args.data); // in the background: the record against its fingerprints in the system's log
     trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests
 
@@ -330,6 +337,8 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         let _ = std::process::Command::new("open").arg(&dash).spawn();
     }
+    // In the background, and last of all: the whole record, and its fingerprints in the system's log.
+    auditcheck::start(&app, &args.data);
     let app2 = app.clone();
     axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {

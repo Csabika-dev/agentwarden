@@ -12,7 +12,7 @@ part reads those fingerprints back and compares.
   says "Checking the record…".
 - **On one click**: **Settings > The record checks itself > Check now**. This also works during lockdown.
 - **It says one sentence**, for example:
-  - "The record is intact back to 3 December."
+  - "The record is unchanged since 3 December."
   - "Record #1234 was changed after 5 December 14:02."
   - "The record was rewritten after 5 December 14:02: something in records #1201 to #1300 was changed, added
     or removed." (The chain fits, only the fingerprint does not. The exact entry cannot be told then.)
