@@ -202,9 +202,10 @@ fn every_tool_can_be_protected_and_put_back() {
         let expected = if tool.id() == "codex" { "needs_attention" } else { "protected" };
         assert_eq!(entry["status"], expected, "{}", tool.id());
         assert_eq!(entry["skill"], true);
-        assert_eq!(entry["built_from_docs"], tool.id() != "claude-code");
+        let tried = ["claude-code", "codex"].contains(&tool.id());
+        assert_eq!(entry["built_from_docs"], !tried);
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), tool.id() != "claude-code");
+        assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
         assert!(!entry["limits"].as_array().unwrap().is_empty());
         // What was written is what the dialect of that tool is registered for.
         let found = hooks_in(tool, &tool.hook_file(&s.env));
