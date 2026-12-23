@@ -36,7 +36,7 @@ fn started_at(sh: &Arc<Shared>, v: &SessionView, at: SystemTime) {
     begin(sh, &v.key, v.project.clone(), at);
     let sessions = sh.sessions.lock().unwrap();
     let pending = |ss: &mut Sessions| ss.map.get(&v.key).is_some_and(|s| matches!(s.snap, Snap::Pending));
-    let (_, waited) = sh.read.wait_timeout_while(sessions, Duration::from_secs(60), pending).unwrap();
+    let waited = sh.read.wait_timeout_while(sessions, Duration::from_secs(60), pending).unwrap().1;
     assert!(!waited.timed_out(), "the settings were never read");
 }
 
