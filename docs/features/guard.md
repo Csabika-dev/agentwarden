@@ -59,7 +59,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
    where it can (Claude Code shows its normal permission question with
    AgentWarden's reason). Where a tool cannot ask, the question appears in
    AgentWarden's dashboard and the tool waits for up to two minutes; no answer
-   means no.
+   means no. (Claude Code protected by AgentWarden 0.2.1 or older waits 20
+   seconds, until you click **Update the check**.)
 4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
    stopped except attempts on AgentWarden itself and writing its note over a key
    it hid ([credentials.md](credentials.md)), everything is still recorded,
@@ -156,7 +157,12 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   When AgentWarden itself has to ask you, or copying files takes more than two
   seconds, the answer is `{"hold": {"id", "seconds"}}` and the hook program
   comes back with `{"hold": id}` to wait. A hook program that goes away
-  withdraws its question.
+  withdraws its question. The answer comes ten seconds before the tool's own
+  time limit, because after that most tools just go on. Claude Code's limit is
+  read from its settings, and its entry names it too (`--limit 150`, passed on
+  as `limit`), because a session may go on with the hooks it read when it
+  began: the shorter one counts, and a missing one counts as 30 seconds. If the
+  daemon hangs meanwhile, the hook program itself says no in time.
 - **Dialects.** `guard::Dialect` turns one tool's hook messages into actions and
   the decision into that tool's answer. Claude Code's is `guard/claude.rs`
   (tested with the real program, see below); the others belong to the
@@ -167,6 +173,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   200 actions per session are kept. A copy is on record before the tool goes
   on; counters are saved within two seconds. Settings that cannot be read are
   kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  A session whose `session.json` is missing or damaged is moved to
+  `guard\unreadable\<day>_<key>` (its file copies are still in it), said once on
+  the light and in the record, and removed after 30 days.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links, files that count as secrets (also behind a link), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
@@ -339,8 +348,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and
   turns the light yellow when the disk is full or AgentWarden's own folder
   cannot be written. Copying waits no longer than the tool waits for its
-  hook (20 seconds for Claude Code; files that a cloud folder has to download
-  first can take longer); after that the action is refused (`copy_slow`).
+  hook (140 seconds for Claude Code, 20 with an entry of AgentWarden 0.2.1 or
+  older; files that a cloud folder has to download first can take longer);
+  after that the action is refused (`copy_slow`).
   Files on a network drive or share are not copied and their paths are not
   followed: looking at them would make Windows contact that computer. Copies are a
   convenience, not a backup: keep using git, File History or your cloud folder.
@@ -348,11 +358,11 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
   in web addresses). A secret in an unusual form stays as typed in the audit
   log and the session file on this PC.
-- **The project folder** is the folder the session started in; when the tool
-  changes into a sub-folder, the rest of the project still counts as inside. For
-  a tool that works somewhere else it is the nearest folder above with a `.git`,
-  and without one the folder the tool reports. A drive, your home folder,
-  Documents, Desktop and Downloads never count as one project.
+- **The project folder** is the folder the session started in, also when a tool
+  changes into a folder below it. For a tool that works somewhere else it is the
+  nearest folder above with a `.git`, and without one the folder the tool
+  reports. A drive, your home folder, Documents, Desktop and Downloads never
+  count as one project.
 - **Hidden instructions** are found by patterns. New wordings can slip through,
   and a text that only talks about prompt injection can cause a warning (it then
   warns without tainting the session). The warning asks the AI to ignore the

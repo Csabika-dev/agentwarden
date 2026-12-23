@@ -42,6 +42,8 @@ pub use tests::use_home;
 pub(crate) use backup::norm_of;
 pub(crate) use deletes::few_saved;
 pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
+/// Claude Code's time limits, for the settings writer in `integrations`.
+pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
 /// `WARDEN_HOME`; everything that reads or writes a tool's settings must go through here.
@@ -290,6 +292,10 @@ pub fn start(app: &AppRef, port: u16) {
     deletes::register();
     let g = store::of(app);
     g.seen_within(app.audit.head().0);
+    let dropped = g.drop_unreadable();
+    if dropped > 0 {
+        app.record(Draft::new("guard", "guard.backup", "daemon").details(json!({ "skipped": "unreadable", "sessions": dropped })));
+    }
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
     // not work at all, that is no problem to repair: the list of AI tools says it.

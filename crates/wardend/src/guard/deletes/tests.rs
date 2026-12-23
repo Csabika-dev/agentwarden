@@ -469,8 +469,11 @@ fn cmd_cd_with_a_drive_switch_is_a_folder_on_this_pc() {
 fn can_undo_is_false_for_what_was_not_worked_out_and_for_git() {
     let w = World::new("can-undo");
     w.put("media/f0.txt", 1);
-    assert!(!w.look("Bash", "x=media; rm -rf $x").scope.can_undo());
-    assert!(!summary(&w.look("Bash", "x=media; rm -rf $x"))["can_undo"].as_bool().unwrap());
+    // Set in the same line, a variable is worked out. Set somewhere else, it is not.
+    let known = w.look("Bash", "x=media; rm -rf $x");
+    assert!(known.scope.can_undo() && known.scope.files == 1, "{:?}", known.scope);
+    assert!(!w.look("Bash", "rm -rf $x").scope.can_undo());
+    assert!(!summary(&w.look("Bash", "rm -rf $x"))["can_undo"].as_bool().unwrap());
     std::fs::create_dir_all(w.project.join(".git")).unwrap();
     assert!(!w.look("Bash", "git clean -fdx").scope.can_undo());
 }
