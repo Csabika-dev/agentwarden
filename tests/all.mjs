@@ -42,7 +42,9 @@ if (!binArg && !LIST) { console.error('usage: node tests/all.mjs <folder with wa
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
 // Its installer (and npm) put a link in the usual place: AgentWarden's record names the real file.
 const CLAUDE = (f => { try { return win ? f : fs.realpathSync(f); } catch { return f; } })(process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', exe('claude')));
-const LANES = Number(opt('lanes', 3)), FIRST_PORT = Number(opt('port', 8300)), MINUTES = 12;
+const LANES = Number(opt('lanes', 3)), FIRST_PORT = Number(opt('port', 8300));
+// Ends a test that hangs. A very busy computer needs a quarter of an hour for guard and guard-check.
+const MINUTES = 25;
 // The real path of the temp folder: some tests compare paths that Windows reports in full.
 const scratch = path.join(fs.realpathSync.native(os.tmpdir()), `aw-all-${process.pid}`);
 const out = path.resolve(opt('out', path.join(scratch, 'logs'))), summary = opt('summary', '');

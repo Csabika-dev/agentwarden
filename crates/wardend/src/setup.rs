@@ -2099,10 +2099,11 @@ mod tests {
         assert!(!touches(&s(r"D:\work", Access::Read), "documents", k));
 
         // The review text for a write grant on Documents warns plainly and makes no false claim.
+        let example = if cfg!(windows) { "a PowerShell start-up script" } else { "a script or a document with macros" };
         let docs = [Shared { label: "Documents", access: Access::Write, known: Some("documents"), path: None }];
         let r = review(&docs, &[], NetMode::Ask, false, true);
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains("PowerShell"), "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains(example), "{:?}", r.warnings);
         assert!(r.summary.starts_with("The agent can change files in “Documents”"), "{}", r.summary);
         assert!(!r.never.iter().any(|n| n.what.contains("Documents")));
         assert!(!r.never.iter().any(|n| n.why.contains("how your PC or your apps work")));
@@ -2113,7 +2114,7 @@ mod tests {
 
         // Applying refuses such a grant, and says why in plain words.
         let why = risky_refusal(&docs[0]).expect("write to Documents is refused");
-        assert!(why.contains("Read only") && why.contains("PowerShell") && why.contains("folder inside Documents"), "{why}");
+        assert!(why.contains("Read only") && why.contains(example) && why.contains("folder inside Documents"), "{why}");
         assert!(risky_refusal(&desk[0]).unwrap().contains("shortcut"));
         assert!(risky_refusal(&read[0]).is_none());
         // the sentence about other websites follows the network mode
