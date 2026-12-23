@@ -228,8 +228,15 @@ fn load_one(app: &AppRef, dir: &Path) -> std::result::Result<(), (String, String
     let e = match serde_json::from_slice::<SandboxMeta>(&bytes) {
         Ok(meta) => {
             let name = meta.name.clone();
+            // Every start saves a checkpoint, or notes that it could not.
+            let ran = !meta.ext.changes.checkpoints.is_empty();
+            if !ran {
+                NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(meta.id.clone());
+            }
             let sb = install(app, dir.to_path_buf(), meta).map_err(|e| (name, format!("Its settings file is fine, but AgentWarden could not set the sandbox up: {e:#}.")))?;
-            sb.set_status("stopped");
+            if ran {
+                sb.set_status("stopped");
+            }
             return Ok(());
         }
         Err(e) => e,
@@ -1305,9 +1312,8 @@ fn change_of(kind: &notify::EventKind) -> Option<&'static str> {
     }
 }
 
-/// New sandboxes whose agent was never started: a change in the workspace is not the agent's,
-/// but AgentWarden's or yours. (A sandbox of an earlier run is not in here, because AgentWarden
-/// does not know any more whether its agent was started.)
+/// Sandboxes whose agent was never started: a change in the workspace is not the agent's, but
+/// AgentWarden's or yours.
 static NOT_STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
