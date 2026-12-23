@@ -146,9 +146,14 @@ async function visit({ name, width, height, theme, yes }) {
     await answer('you');
     await wait(`!document.querySelector('#command').disabled`, 'the command line to be free again');
     if (phone) await click('#switch [data-to="dashboard"]');
-    await js(`${APP}.querySelector('[data-slot="gd-profiles"]').scrollIntoView({ block: 'center' })`);
-    await click('[data-fkey="gd-p-strict"], input[name="gd-profile"][value="strict"]', true);
-    await wait(`document.querySelector('#app').contentWindow.Pretend.profile() === 'strict'`, 'Strict to be chosen');
+    const strict = `document.querySelector('#app').contentWindow.Pretend.profile() === 'strict'`;
+    for (let i = 0; i < 4 && !(await js(strict)); i++) { // the cards above may still be growing: a person clicks again
+      await js(`${APP}.querySelector('[data-slot="gd-profiles"]').scrollIntoView({ block: 'center' })`);
+      await sleep(300);
+      await click('[data-fkey="gd-p-strict"], input[name="gd-profile"][value="strict"]', true);
+      await sleep(400);
+    }
+    check(await js(strict), `${name}: Strict can be chosen in the dashboard`);
     if (phone) await click('#switch [data-to="terminal"]');
     await click('#examples button:nth-child(1)');
     await wait(`(document.querySelector('#log').innerText.match(/id_ed25519/g) || []).length >= 2 && !document.querySelector('#command').disabled`, 'the second answer');
