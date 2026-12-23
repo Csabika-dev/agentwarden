@@ -167,9 +167,12 @@ pub struct Session {
     /// A risky action already waited for security memory's start look-up (once per session).
     #[serde(skip)]
     pub memory_waited: bool,
-    /// The person's yes to an adviser's question, by (source, key), for this session only.
+    /// The person's yes to a question, by (source, key), for this session only.
     #[serde(skip)]
     pub yes: HashSet<(String, String)>,
+    /// Files AgentWarden protects itself by, whose edit it refused (see `hook::tried_before`).
+    #[serde(skip)]
+    pub refused: HashSet<String>,
     /// Questions Claude Code put to the person for AgentWarden, waiting for their answer.
     #[serde(skip)]
     pub waiting: VecDeque<Waiting>,
@@ -818,10 +821,11 @@ impl Guard {
             if let Some(key) = ss.index.get(&(tool.to_string(), id.clone())).cloned() {
                 let s = ss.all.get_mut(&key).expect("indexed sessions exist");
                 if s.ended {
-                    // Going on after it ended (days later, perhaps): the yes answers were for then.
+                    // Going on after it ended (days later, perhaps): the answers were for then.
                     s.told = Arc::default();
                     s.yes.clear();
                     s.waiting.clear();
+                    s.refused.clear();
                 }
                 s.last_seen = now;
                 (s.ended, s.ended_at) = (false, None);

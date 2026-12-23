@@ -40,6 +40,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(4);
 const MAX_OUTPUT: usize = 2_000_000;
 /// Blocks made while the daemon was off that are recorded one by one; the rest are counted.
 const MAX_OFFLINE_SHOWN: u64 = 200;
+/// Protected files a session remembers a refused edit of.
+const MAX_REFUSED: usize = 64;
 /// Steps of 10 ms a risky first action waits for security memory (see `wait_for_memory`).
 const MEMORY_WAITS: u32 = 50;
 
@@ -463,6 +465,26 @@ fn covers(shown: &[(String, String)]) -> Value {
     shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect()
 }
 
+/// Whether an edit AgentWarden protects itself from (of its own files, or of its entry in the
+/// tool's settings) was refused in this session before, file for file; remembers it for the next
+/// time. An AI often tries the same once more: the trust score counts that as one attempt. A
+/// command that would change the file, or an edit of another one, is a new attempt.
+fn tried_before(g: &Guard, c: &Check) -> bool {
+    let ActionKind::Write { paths } = &c.seen.kind else { return false };
+    if paths.is_empty() || c.action.session.is_empty() {
+        return false;
+    }
+    let files: Vec<String> = paths.iter().map(|p| super::backup::norm_of(Path::new(p))).collect();
+    g.session(&c.key, |s| {
+        let before = files.iter().all(|f| s.refused.contains(f));
+        if s.refused.len() + files.len() <= MAX_REFUSED {
+            s.refused.extend(files);
+        }
+        before
+    })
+    .unwrap_or(false)
+}
+
 /// Records one check, and counts it.
 fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked: bool) -> Event {
     let action = &c.action;
@@ -501,6 +523,9 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     }
     if c.allowed_before {
         details["allowed_before"] = json!(true);
+    }
+    if by == "self_protect" && tried_before(g, c) {
+        details["again"] = json!(true);
     }
     let ev = app.record(Draft::new("guard", "guard.check", "daemon").resource(target).result(result).severity(severity).details(details));
     let mut counted = vec![Counted::Checked];
