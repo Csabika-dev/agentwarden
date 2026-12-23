@@ -70,6 +70,9 @@ pub struct FileRec {
     /// ran. The copy is then not what the file held before the session.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// It holds secrets, which its own name does not say: the tool used a link that is called so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
     /// Linux and macOS: how open to other people the folders it is in were, its own first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<u32>,
@@ -353,6 +356,7 @@ fn why_text(why: &str) -> &'static str {
         "not_local" => "it is not on this PC's own disk",
         "disk_full" => "there was not enough free disk space for a copy",
         "no_folder" => "the folder AgentWarden keeps copies in could not be written",
+        "closed" => "AgentWarden could not look into it",
         _ => "the copy could not be made",
     }
 }
@@ -365,6 +369,7 @@ fn why_word(why: Why) -> &'static str {
         Why::Link => "link",
         Why::Cloud => "cloud",
         Why::NotLocal => "not_local",
+        Why::Closed => "closed",
         Why::SessionFull => "session_full",
         Why::DiskFull => "disk_full",
         Why::NoFolder => "no_folder",
@@ -387,27 +392,36 @@ const SAID_ONE_BY_ONE: usize = 20;
 
 /// The plain files in a folder, the nearest first, without following links and without
 /// the folders a command rebuilds (`skip`). `before`: how many files the action's list has
-/// already. False if there were more than are copied.
-fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, before: usize, out: &mut Vec<PathBuf>) -> bool {
+/// already. Answers why these are not all: there are more than are copied, or a folder could
+/// not be looked into.
+fn walk(dir: &Path, skip: &dyn Fn(&Path) -> bool, before: usize, out: &mut Vec<PathBuf>) -> Option<Why> {
+    let mut short = None;
     let mut folders = std::collections::VecDeque::from([dir.to_path_buf()]);
     while let Some(folder) = folders.pop_front() {
-        for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let Ok(md) = std::fs::symlink_metadata(e.path()) else { continue };
+        let inside = std::fs::read_dir(&folder).map_or_else(|e| vec![Err(e)], Iterator::collect);
+        for e in inside {
+            let (p, md) = match e.and_then(|e| Ok((e.path(), std::fs::symlink_metadata(e.path())?))) {
+                Ok(x) => x,
+                Err(e) => {
+                    short = short.or((!fsafe::not_there(&e)).then_some(Why::Closed));
+                    continue;
+                }
+            };
             if is_link(&md) {
                 continue;
             }
             if md.is_dir() {
-                if !skip(&e.path()) {
-                    folders.push_back(e.path());
+                if !skip(&p) {
+                    folders.push_back(p);
                 }
             } else if before + out.len() >= MAX_FOLDER_FILES {
-                return false;
+                return Some(Why::TooMany);
             } else {
-                out.push(e.path());
+                out.push(p);
             }
         }
     }
-    true
+    short
 }
 
 /// A session's copies were removed to make room: said once, with how many files.
@@ -491,7 +505,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
     // Build output and package folders are remade by a command: no copy.
     let rebuilt = |p: &Path| core::is_junk_path(p, cwd, cfg, ctx);
     let mut files: Vec<(PathBuf, bool)> = vec![]; // whether it is written, not deleted
-    let mut partly: Vec<PathBuf> = vec![];
+    let mut partly: Vec<(PathBuf, Why)> = vec![];
     let mut announced = core::announced_changes(action, cfg, ctx);
     // Should there be too many: the ones that run later are not the ones left out.
     announced.sort_by_key(|c| !c.delete && later::by_path(&c.path.to_string_lossy()).is_none());
@@ -516,8 +530,8 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
             Ok(md) if md.is_dir() && !is_link(&md) => {
                 if c.delete {
                     let mut inside = vec![];
-                    if !walk(&path, &rebuilt, files.len(), &mut inside) {
-                        partly.push(path);
+                    if let Some(why) = walk(&path, &rebuilt, files.len(), &mut inside) {
+                        partly.push((path, why));
                     }
                     files.extend(inside.into_iter().map(|p| (p, false)));
                     continue;
@@ -561,13 +575,14 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
         }
     }
     let unsaved = planned.map_or(0, |f| save_planned(app, g, key, action, cfg, ctx, f));
-    // A folder with more files than are copied is on the list itself, as not restorable,
-    // so the list never looks complete when it is not.
-    for dir in partly {
-        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: key_of(&dir), existed: true, why_not: Some(format!("only the first {MAX_FOLDER_FILES} files in it were copied")), ..Default::default() };
+    // A folder with more files than are copied, or than could be seen, is on the list itself, as
+    // not restorable, so the list never looks complete when it is not.
+    for (dir, why) in partly {
+        let why_not = if why == Why::Closed { "AgentWarden could not look into every folder in it".to_string() } else { format!("only the first {MAX_FOLDER_FILES} files in it were copied") };
+        let rec = FileRec { ts: warden_core::now_rfc3339(), path: pretty(&dir), norm: key_of(&dir), existed: true, why_not: Some(why_not), ..Default::default() };
         if g.session(key, |s| add(s, rec.clone())).flatten().is_some() {
             app.record(Draft::new("guard", "guard.backup", "daemon").resource(rec.path.to_string_lossy()).result("error").severity(Severity::Low)
-                .details(json!({ "session": key, "tool_id": action.app, "path": shown_path(&rec.path), "skipped": "too_many" })));
+                .details(json!({ "session": key, "tool_id": action.app, "path": shown_path(&rec.path), "skipped": why_word(why) })));
         }
     }
     make_room(app, g, key);
@@ -641,15 +656,15 @@ pub(crate) fn norm_of(p: &Path) -> String {
 
 /// What tells a file apart from every other, for a path named as it is on disk: [`norm_of`] it,
 /// and where the disk tells capital letters apart its [`exact`] name. `README` and `readme` are
-/// two files there; taken for one, the second would be changed without a copy.
+/// two files there; taken for one, the second would be changed without a copy. (On a Mac an
+/// accented letter in one form or the other is no difference.)
 pub(crate) fn id_of(p: &Path) -> String {
     if cfg!(windows) {
-        exact(p).replace('\\', "/").to_lowercase()
-    } else if fsafe::tells_case_apart(p.parent().unwrap_or(p)) {
-        exact(p)
-    } else {
-        exact(p).to_lowercase()
+        return exact(p).replace('\\', "/").to_lowercase();
     }
+    let name = exact(p);
+    let name = warden_core::deletes::composed(&name);
+    if fsafe::tells_case_apart(p.parent().unwrap_or(p)) { name.into_owned() } else { name.to_lowercase() }
 }
 
 /// Whether an action is a command: text, of which the rules work out the names.
@@ -752,9 +767,19 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
     // One that was put back and is changed again gets a line of its own, with its own copy.
     let mut rec = FileRec { ts: warden_core::now_rfc3339(), path, norm, ..Default::default() };
     rec.named = (runs_later_name(&rec.path).is_none() && runs_later_name(given).is_some()).then(|| given.to_path_buf());
+    // Also a secret that a link somewhere in the path leads to, or one that only a link is called
+    // like (`.netrc` that leads to `dotfiles/netrc`).
+    let secret = |x: &Path| core::is_secret_path(x, action.cwd.as_deref(), cfg, ctx);
+    rec.secret = secret(given) && !secret(&rec.path);
     let mut skipped = None;
     match std::fs::symlink_metadata(p) {
-        Err(_) => {} // about to be created
+        Err(e) if fsafe::not_there(&e) => {} // about to be created
+        // It can be there (in a folder that the command opens first): Undo must not take it for
+        // a file the tool made, and remove it.
+        Err(_) => {
+            rec.existed = true;
+            skipped = Some("error");
+        }
         Ok(md) if is_link(&md) => {
             rec.existed = true;
             skipped = Some("link");
@@ -766,8 +791,7 @@ fn copy_one(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &GuardConf
             rec.mtime = mtime(&md);
             let started = g.session(key, |s| chrono::DateTime::parse_from_rfc3339(&s.started).ok()).flatten().map(std::time::SystemTime::from);
             rec.late = !matches!((crate::fsafe::touched(p), started), (Some(t), Some(s)) if t < s);
-            // Also a secret that a link somewhere in the path leads to.
-            if core::is_secret_path(p, action.cwd.as_deref(), cfg, ctx) || core::is_secret_path(&real_path(p), action.cwd.as_deref(), cfg, ctx) {
+            if rec.secret || secret(p) || secret(&real_path(p)) {
                 skipped = Some("secret");
             } else if md.len() > MAX_FILE {
                 skipped = Some("too_big");
@@ -1053,6 +1077,20 @@ fn folder_modes(_file: &Path) -> Vec<u32> {
     vec![]
 }
 
+/// Whether a folder on the way to a file leads to another place than when it was noted: the
+/// path on the list has every link in it resolved. A script of the project can put a link to
+/// `~/.ssh` where the folder was, and what is put back would be written there.
+fn moved(p: &Path) -> bool {
+    let Some(dir) = p.ancestors().skip(1).find(|d| std::fs::symlink_metadata(d).is_ok()) else { return false };
+    match std::fs::canonicalize(dir) {
+        Ok(real) => id_of(&clean(real)) != id_of(dir),
+        // (Some drives made by a program cannot say it.)
+        Err(_) => dir.ancestors().any(|d| std::fs::symlink_metadata(d).is_ok_and(|m| is_link(&m))),
+    }
+}
+
+const MOVED: &str = "a folder on the way to it is a link to another place now";
+
 /// Makes the folders a file was in again, where they are gone.
 fn make_folders(f: &FileRec) -> std::io::Result<()> {
     let Some(dir) = f.path.parent() else { return Ok(()) };
@@ -1090,6 +1128,9 @@ fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(Strin
         return Err(format!("no copy was kept: {}", f.why_not.as_deref().unwrap_or("the copy could not be made")));
     }
     let Some(op) = op(f) else { return Err("it is already the way it was".into()) };
+    if moved(&f.path) {
+        return Err(MOVED.into());
+    }
     let now = now_at(&f.path);
     if now == Now::Other {
         return Err("there is a link or a folder in its place now".into());
@@ -1134,6 +1175,9 @@ fn put_back(f: &FileRec, dir: &Path, secret: bool, force: bool) -> Result<(Strin
 /// Undoes [`put_back`]: the version from just before it comes back.
 fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
     let Some(kept) = f.kept_present else { return Err("the version from before it was put back was not kept".into()) };
+    if moved(&f.path) {
+        return Err(MOVED.into());
+    }
     let now = now_at(&f.path);
     if now == Now::Other {
         return Err("there is a link or a folder in its place now".into());
@@ -1156,9 +1200,8 @@ fn undo(f: &FileRec, dir: &Path, force: bool) -> Result<(), String> {
 /// `POST /api/guard/sessions/{key}/restore`. `items`: the changes to put back (one that
 /// was already put back is undone, except during lockdown), or None for every change not put back yet. Answers
 /// `{restored: changes, files: distinct files, skipped: [{n, why}]}`.
-pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, force: bool) -> Option<Value> {
+pub fn restore(app: &AppRef, g: &Guard, key: &str, cfg: &GuardConfig, items: Option<Vec<u32>>, force: bool) -> Option<Value> {
     let (files, tool, cwd) = g.session(key, |s| (s.files.clone(), s.tool.clone(), s.cwd.clone()))?;
-    let cfg = g.config();
     let ctx = super::context(app, false, vec![]);
     let dir = g.session_dir(key).join("backup");
     let (mut done, mut skipped): (Vec<PathBuf>, Vec<Value>) = (vec![], vec![]);
@@ -1181,7 +1224,7 @@ pub fn restore(app: &AppRef, g: &Guard, key: &str, items: Option<Vec<u32>>, forc
                 undo(f, &dir, force).map(|()| (None, None))
             }
         } else {
-            let secret = core::is_secret_path(&f.path, cwd.as_deref(), &cfg, &ctx);
+            let secret = f.secret || core::is_secret_path(&f.path, cwd.as_deref(), cfg, &ctx);
             put_back(f, &dir, secret, force).map(|(op, kept)| (Some(op), kept))
         };
         match result {

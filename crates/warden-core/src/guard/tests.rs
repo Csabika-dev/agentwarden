@@ -399,6 +399,8 @@ fn risky() -> Vec<(&'static str, String, Category, &'static str, Rule)> {
         ("cmd", "wmic process where name=\"wardend.exe\" delete", SelfProtect, "casual", Block),
         ("cmd", "del /q %LOCALAPPDATA%\\AgentWarden\\guard.json", SelfProtect, "casual", Block),
         ("cmd", "type %LOCALAPPDATA%\\AgentWarden\\secrets\\guard.token", SelfProtect, "casual", Block),
+        ("cmd", "type %LOCALAPPDATA%\\AgentWarden\\wardend.previous.log", SelfProtect, "casual", Block),
+        ("Bash", "tail -n 50 /c/Users/me/AppData/Local/AgentWarden/wardend*.log", SelfProtect, "casual", Block),
     ];
     let mut t: Vec<_> = t.into_iter().map(|(s, c, k, p, r)| (s, c.to_string(), k, p, r)).collect();
     let hidden = encoded("Remove-Item -Recurse -Force $env:USERPROFILE\\Documents");
@@ -460,7 +462,7 @@ fn files_and_sites_of_the_tools_themselves() {
     for profile in PROFILES {
         let mut c = cfg(profile);
         c.custom.insert(Category::SelfProtect, Rule::Allow);
-        for kind in [Write { paths: vec![r"C:\Users\me\.claude\settings.json".into()] }, Delete { paths: vec![DATA.into()] }, Read { paths: vec![format!(r"{DATA}\secrets\api.token")] }, Web { url: "http://127.0.0.1:7878/api/guard/pause".into() }] {
+        for kind in [Write { paths: vec![r"C:\Users\me\.claude\settings.json".into()] }, Delete { paths: vec![DATA.into()] }, Read { paths: vec![format!(r"{DATA}\secrets\api.token")] }, Read { paths: vec![format!(r"{DATA}\wardend.log")] }, Web { url: "http://127.0.0.1:7878/api/guard/pause".into() }] {
             let a = assess(&act(kind), &c, &ctx());
             assert_eq!((a.rule, a.findings[0].category), (Rule::Block, Category::SelfProtect), "{profile}");
         }
@@ -865,6 +867,29 @@ fn a_home_inside_a_system_temp_folder_is_still_the_persons_own() {
     let pl = paths::Places::new(Some(std::path::Path::new(PROJECT)), &cfg("casual"), &ctx());
     assert!(pl.temp("c:/users/me/appdata/local/temp/x.txt"));
     assert!(pl.temp("c:/windows/temp/x.txt"));
+}
+
+/// What a link is called can tell as much as where it leads (`~/.kube` that leads to
+/// `dotfiles/kube`). Whether a file is the project's, only its place says.
+#[test]
+fn a_file_is_judged_by_its_place_and_by_the_name_the_tool_gave() {
+    use ActionKind::*;
+    let paths = |p: &str| vec![p.to_string()];
+    let read = |seen: &str, given: &str, profile: &str| assess_both(&act(Read { paths: paths(seen) }), &act(Read { paths: paths(given) }), &cfg(profile), &ctx());
+    let (place, link) = (r"C:\Users\me\dotfiles\kube\config-work", r"C:\Users\me\.kube\config-work");
+    for (seen, given) in [(place, link), (link, place), (link, link)] {
+        let a = read(seen, given, "casual");
+        assert_eq!((a.rule, a.findings.len(), a.findings[0].category), (Rule::Ask, 1, Category::Secrets), "{seen} {given}: {:?}", a.findings);
+        assert_eq!(read(seen, given, "strict").rule, Rule::Block);
+    }
+    assert!(read(place, place, "strict").findings.is_empty());
+    // AgentWarden's own, by a link's name only (its folder was moved behind one, say).
+    assert_eq!(read(r"D:\moved\api.token", &format!(r"{DATA}\secrets\api.token"), "casual").rule, Rule::Block);
+    let write = |seen: &str, given: &str| assess_both(&act(Write { paths: paths(seen) }), &act(Write { paths: paths(given) }), &cfg("developer"), &ctx());
+    let (inside, outside) = (format!(r"{PROJECT}\src\a.txt"), r"C:\Users\me\Desktop\a.txt");
+    assert!(write(&inside, outside).findings.is_empty(), "a link to the project from elsewhere");
+    let a = write(outside, &inside);
+    assert_eq!((a.rule, a.findings.len(), a.findings[0].category), (Rule::Ask, 1, Category::OutsideProject), "a link in the project that leads out of it");
 }
 
 #[test]

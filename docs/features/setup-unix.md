@@ -97,7 +97,8 @@ be cleaned up, nothing is removed unless you add `--force`.
 - On macOS, only AgentWarden itself ends a sandbox's processes. If it crashes or is killed (setup does that when it
   does not stop within 15 seconds, and says so), an agent can go on running with nothing watching it. Restarting
   the Mac ends it. On Linux, the sandbox ends with AgentWarden.
-- The dashboard's address signs you in and is written to `data/wardend.log`, which only you can read.
+- The dashboard's address that setup prints signs you in, so do not pass it on. The log (`data/wardend.log`) has
+  the address without that part.
 - Someone else on the computer who reads the process list in the moment before your browser uses its code could sign in
   first. Your browser then says that it is not signed in: stop AgentWarden and open it again.
 

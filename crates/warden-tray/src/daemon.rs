@@ -79,7 +79,8 @@ pub fn port_free(port: u16) -> bool {
 pub fn last_log_line(data: &Path) -> Option<String> {
     let text = std::fs::read(data.join("wardend.log")).ok()?;
     let text = String::from_utf8_lossy(&text[text.len().saturating_sub(4096)..]).to_string();
-    text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.contains("auth?t=")).map(|l| crate::look::clean(l, 200))
+    // (Where the dashboard is, is no reason; an older version's log has the link that signs in there.)
+    text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Dashboard: ")).map(|l| crate::look::clean(l, 200))
 }
 
 pub struct Daemon {
@@ -236,6 +237,8 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("wardend.log"), "Error: cannot listen on 127.0.0.1:7896: in use\nDashboard: http://127.0.0.1:7896/auth?t=abc\n\n").unwrap();
         assert_eq!(last_log_line(&data).as_deref(), Some("Error: cannot listen on 127.0.0.1:7896: in use"));
+        std::fs::write(data.join("wardend.log"), "thread 'main' panicked\nDashboard: http://127.0.0.1:7896\n").unwrap();
+        assert_eq!(last_log_line(&data).as_deref(), Some("thread 'main' panicked"));
         let _ = std::fs::remove_dir_all(&data);
     }
 }
