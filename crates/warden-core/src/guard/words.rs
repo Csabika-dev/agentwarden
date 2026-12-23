@@ -7,7 +7,7 @@
 //! none says the title again. What AgentWarden saves before a delete comes last, and is always
 //! said, like a delete it cannot undo.
 use super::shell::{TO_A_COMPUTER, TO_A_REGISTRY, TO_A_SERVICE};
-use super::{clip, rule_of, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, TAINTED_ASKS};
+use super::{clip, rule_of, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, System, TAINTED_ASKS};
 use crate::event::Severity;
 use crate::taskplan::NOT_ASKED_FOR;
 
@@ -84,6 +84,15 @@ pub struct Question {
 }
 
 impl Question {
+    /// The same question for a person on `system`: "this Mac" for "this PC". (The rules say it so
+    /// already; the sentences of the advisers do not.)
+    pub fn on(mut self, system: System) -> Question {
+        for text in std::iter::once(&mut self.action).chain(&mut self.reasons) {
+            *text = system.words(text).into_owned();
+        }
+        self
+    }
+
     /// "Claude Code wants to read your SSH keys". Also reads well after "Allowed:" and "Blocked:".
     pub fn title(&self) -> String {
         format!("{} wants to {}", self.tool, self.action)
