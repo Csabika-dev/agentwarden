@@ -1,4 +1,4 @@
-// End-to-end test of the Guard wiring check ("Check Guard mode" on the Test lab page): the real
+// End-to-end test of the Guard wiring check ("Test your protection" on the Test lab page): the real
 // daemon sends its pretend messages through the real warden-guard.exe.
 //
 //   node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]
@@ -237,7 +237,7 @@ try {
   console.log('\n== 5. pause and lockdown ==');
   check((await api('POST', '/api/guard/pause', { minutes: 15 })).status === 200, 'Guard mode is paused');
   r = await run();
-  check(r.mode === 'paused' && r.tone === 'warning' && /^Guard mode was paused during this check, so \d+ of 25 messages could not be judged/.test(r.headline) && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
+  check(r.mode === 'paused' && r.tone === 'warning' && /^Protection was paused during this test, so \d+ of 25 messages could not be judged/.test(r.headline) && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
   await api('POST', '/api/guard/resume', {});
   check((await api('POST', '/api/lockdown/start', { by: 'dashboard' })).status === 200, 'lockdown is on');
   r = await run();

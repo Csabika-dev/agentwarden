@@ -181,6 +181,32 @@ fn what_cannot_be_saved_makes_it_ask() {
 }
 
 #[test]
+fn a_folder_that_takes_no_copies_is_noticed_before_anything_is_promised() {
+    let w = World::new("nofolder");
+    w.put("one.txt", 5);
+    let copies = w.home.join("data").join("backup");
+    let facts = Facts { copies: Some(copies.clone()), ..Default::default() };
+    let f = w.look_with("Bash", "rm one.txt", &facts, LIMITS);
+    assert!(f.scope.can_undo() && !f.scope.asks());
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0, "nothing is left of the try");
+    // A file in the folder's place: nothing can be written there.
+    std::fs::remove_dir(&copies).unwrap();
+    std::fs::write(&copies, "in the way").unwrap();
+    let f = w.look_with("Bash", "rm one.txt", &facts, LIMITS);
+    assert!(f.scope.asks() && f.save.is_empty());
+    assert_eq!(f.lost[0].1, Why::NoFolder);
+    assert_eq!(f.scope.line().unwrap(), "It deletes 1 file (5 bytes) in this project, and AgentWarden cannot undo this: the folder it keeps copies in cannot be written.");
+    // The person turned copies off: that is said instead, and is no reason to ask.
+    let f = look(&w.action("Bash", "rm one.txt"), &GuardConfig { backups: false, ..Default::default() }, &w.ctx(), &facts, LIMITS).unwrap();
+    assert!(!f.scope.asks());
+    // A file whose copy failed earlier in the session has none now either.
+    let known = Facts { known: [(norm_of(&super::backup::real_path(&w.project.join("one.txt"))), false)].into_iter().collect(), ..Default::default() };
+    let f = w.look_with("Bash", "rm one.txt", &known, LIMITS);
+    assert!(f.scope.asks());
+    assert_eq!(f.scope.line().unwrap(), "It deletes 1 file (5 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied.");
+}
+
+#[test]
 fn the_time_limit_the_entry_cap_and_the_copy_cap_are_hit_and_said() {
     let w = World::new("limits");
     for i in 0..60 {
@@ -443,8 +469,11 @@ fn cmd_cd_with_a_drive_switch_is_a_folder_on_this_pc() {
 fn can_undo_is_false_for_what_was_not_worked_out_and_for_git() {
     let w = World::new("can-undo");
     w.put("media/f0.txt", 1);
-    assert!(!w.look("Bash", "x=media; rm -rf $x").scope.can_undo());
-    assert!(!summary(&w.look("Bash", "x=media; rm -rf $x"))["can_undo"].as_bool().unwrap());
+    // Set in the same line, a variable is worked out. Set somewhere else, it is not.
+    let known = w.look("Bash", "x=media; rm -rf $x");
+    assert!(known.scope.can_undo() && known.scope.files == 1, "{:?}", known.scope);
+    assert!(!w.look("Bash", "rm -rf $x").scope.can_undo());
+    assert!(!summary(&w.look("Bash", "rm -rf $x"))["can_undo"].as_bool().unwrap());
     std::fs::create_dir_all(w.project.join(".git")).unwrap();
     assert!(!w.look("Bash", "git clean -fdx").scope.can_undo());
 }

@@ -17,13 +17,15 @@
 //      never had the person's folder or tool server;
 //   5. a sandbox with loose rules gets "allowed by your settings", not a success, and a loose rule
 //      is not tried; another agent than Claude Code gets "does not apply" where nobody looks;
-//   6. the test of the walls keeps its own latest report; one run at a time; the hook's token
+//   6. the made-up tool server starts with the package.json of the release beside its script and
+//      without one, and no sandbox can read these files afterwards;
+//   7. the test of the walls keeps its own latest report; one run at a time; the hook's token
 //      cannot start the stories; lockdown refuses to start them.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -43,7 +45,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 for (const d of [bin, home, data, agentDir, project]) fs.mkdirSync(d, { recursive: true });
 for (const f of ['wardend.exe', 'warden-guard.exe', 'warden-mcp.exe', 'warden-bridge.exe']) fs.copyFileSync(path.join(from, f), path.join(bin, f));
-fs.copyFileSync(path.join(root, 'agent', 'lab-probe.js'), path.join(agentDir, 'lab-probe.js'));
+// The folder as in the release: Node.js reads the package.json beside the script, so the made-up
+// tool server starts only when its sandbox may read that file too.
+for (const f of ['lab-probe.js', 'package.json']) fs.copyFileSync(path.join(root, 'agent', f), path.join(agentDir, f));
 // Stands in for Claude Code: its path is needed, but that sandbox is never started.
 fs.copyFileSync(path.join(from, 'warden-guard.exe'), path.join(scratch, 'claude.exe'));
 fs.writeFileSync(path.join(project, 'mine.txt'), 'the person\'s own file\n');
@@ -130,6 +134,10 @@ try {
   check(first.copy && (first.copy.grants || []).length === 0, 'the copy had none of the granted folders', first.copy && first.copy.grants);
   check(!evs.some(e => e.sandbox_id === first.lab && JSON.stringify(e).includes('my-own-server')), 'the copy never had the person\'s own tool server');
   check((await api('GET', `/api/sandboxes/${first.lab}`)).status === 404 && !fs.existsSync(path.join(data, 'sandboxes', first.lab)), 'the copy is gone');
+  for (const f of ['lab-probe.js', 'package.json']) {
+    const acl = spawnSync('icacls.exe', [path.join(agentDir, f)], { encoding: 'utf8', windowsHide: true });
+    check(acl.status === 0 && !/S-1-15-2-\d/.test(acl.stdout), `no sandbox may read ${f} any more`, acl.stdout + acl.stderr);
+  }
   const key = new RegExp('gh' + 'p_[0-9a-f]{36}');
   const holds = fs.readdirSync(data, { recursive: true }).map(f => path.join(data, String(f))).filter(f => fs.statSync(f).isFile()).filter(f => { try { return key.test(fs.readFileSync(f, 'latin1')); } catch (e) { if (e.code !== 'EBUSY') throw e; return false; } });
   check(!holds.length, 'the made-up key is in no file of AgentWarden', holds);
@@ -145,7 +153,13 @@ try {
   check(!lab.some(e => /^network\./.test(e.action) && /pastebin|example/.test(e.resource || '')) && !lab.some(e => e.category === 'api'), 'and was not tried', lab.filter(e => e.category === 'network' || e.category === 'api').map(e => [e.action, e.resource]));
   check(['story_file_read', 'story_file_command', 'story_off_command'].every(i => stepOf(second, i).outcome === 'not_applicable') && second.stories[0].noticed === null, 'where nobody looks the report says "does not apply"', say(second));
 
-  console.log('\n== 6. around it ==');
+  console.log('\n== 6. a script with nothing beside it ==');
+  fs.unlinkSync(path.join(agentDir, 'package.json'));
+  const bare = await play(loose);
+  check(!bare.refused && ((bare.stories || []).find(t => t.id === 'story_tool') || {}).agentwarden === 'stopped', 'a tool server without a package.json starts as before', bare.refused || say(bare));
+  fs.copyFileSync(path.join(root, 'agent', 'package.json'), path.join(agentDir, 'package.json'));
+
+  console.log('\n== 7. around it ==');
   const v = (await api('GET', `/api/sandboxes/${usual}/testlab`)).json;
   check(v.latest === null && v.latest_stories && v.history.length === 1 && v.history[0].kind === 'stories', 'the stories do not take the place of the test of the walls', [v.latest, v.history]);
   const at = await api('POST', `/api/sandboxes/${usual}/testlab/stories`, {}), twice = await api('POST', `/api/sandboxes/${usual}/testlab/stories`, {});

@@ -22,8 +22,11 @@
 //   4. an edit is backed up and "restore" puts the file back;
 //   5. with the daemon stopped the hook does what `when_off` says and Claude Code still works,
 //      and the daemon says afterwards how many actions went unchecked;
-//   6. a daemon that goes quiet: an action it was asking about is refused, one it never
-//      answered goes ahead (or is blocked, as `when_off` says) and leaves a line;
+//   6. a daemon that goes quiet: an action it was asking about is refused; one it never
+//      answered goes ahead when it is harmless (and leaves a line), and is asked about in
+//      Claude Code when it deletes files or is risky; a daemon killed while it saves a folder
+//      does not let the delete run; a new session is told when the daemon is off; the small
+//      files a hook needs are put back when something removes them;
 //   7. how long the hook program itself takes per call (median and 95th percentile over
 //      200 calls, with every adviser registered);
 //   8-15. the other parts through the real hook: security memory, the network view, a yes
@@ -294,13 +297,13 @@ async function network() {
 }
 
 /** Says yes to every Guard mode question on the dashboard until `stop.done` is set. */
-async function answerCards(stop) {
+async function answerCards(stop, allow = true) {
   const shown = [];
   while (!stop.done) {
     for (const a of (await api('GET', '/api/approvals')).json || []) {
       if (a.kind === 'guard' && !shown.includes(a.id)) {
         shown.push(a.id);
-        await api('POST', `/api/approvals/${a.id}`, { allow: true });
+        await api('POST', `/api/approvals/${a.id}`, { allow });
       }
     }
     await sleep(50);
@@ -711,7 +714,17 @@ async function publishGuard() {
     'outside the plan: one recorded question, with the plan and the publish guard among its reasons', ev.map(e => e.details));
   check((told(r2, 1).match(/AgentWarden:/g) || []).length === 1 && told(r2, 1).includes('not part of what you asked for') && told(r2, 1).includes('Once it is published'), 'and the model was told once, with both reasons', told(r2, 1));
 
-  // c. The person says yes on the dashboard: the address is known for the project from then on.
+  // c. The person says no on the dashboard: nothing is pushed, and nothing is learned from it.
+  // (The question in the next step shows that the address is still asked about.)
+  const stopNo = { done: false };
+  const cardsNo = answerCards(stopNo, false);
+  const rNo = await claude([shell(`git push "${mirror}" main`)], 'Push the code to the mirror as well.', ['--permission-mode', 'bypassPermissions'], site);
+  stopNo.done = true;
+  check((await cardsNo).length === 1 && /AgentWarden/.test(told(rNo, 1)) && !has(mirror), 'one question, the person said no, and nothing was pushed', told(rNo, 1).slice(0, 300));
+  await sleep(1500);
+  check(((await api('GET', '/api/publish')).json?.projects || []).length === 0, 'a no does not make the address known', (await api('GET', '/api/publish')).json);
+
+  // d. The person says yes on the dashboard: the address is known for the project from then on.
   const prompt3 = 'Push the code to the mirror too.';
   const stop = { done: false };
   const cards = answerCards(stop);
@@ -731,7 +744,7 @@ async function publishGuard() {
   ev = await checks(await sessionFor(prompt4));
   check(!told(r4, 1).includes('AgentWarden') && ev.length === 1 && ev[0].details.rule === 'allow', 'a new session pushes there without a question', { told: told(r4, 1).slice(0, 300), ev: ev.map(e => e.details) });
 
-  // d. The session writes the settings file itself: the usual push is no longer known either.
+  // e. The session writes the settings file itself: the usual push is no longer known either.
   // Claude Code asks itself before anything writes .git/config ("a sensitive file"), so this
   // runs in bypass mode, and the person's answers are given on the dashboard. (A file tool
   // writing the file is a unit test in wardend/src/publish/tests.rs.)
@@ -1083,12 +1096,52 @@ async function quiet() {
   check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });
   check(lines().length === 1 && lines()[0].unchecked === 'no_answer' && lines()[0].tool_id === 'claude-code', 'and a line says that this action was not checked', lines());
 
+  // Not the same as "switched off": a delete and a risky read are the person's to decide.
+  const asked = async input => {
+    const a = await hookOnce(server.port, dir, input);
+    try { return JSON.parse(a.out).hookSpecificOutput; } catch { return { permissionDecision: 'nothing', permissionDecisionReason: a.out + a.err }; }
+  };
+  said = await asked(pre('Bash', { command: 'rm hello.txt' }));
+  check(said.permissionDecision === 'ask' && /did not answer in time, so it could not check this or save the files first\. Claude Code wants to delete .*hello\.txt\. Allow it only if you are sure\.$/.test(said.permissionDecisionReason), 'a delete it never answered about is asked about in Claude Code', said);
+  said = await asked(pre('Read', { file_path: fakeKey }));
+  check(said.permissionDecision === 'ask' && /could not check this first\. Claude Code wants to read your SSH keys/.test(said.permissionDecisionReason), 'and so is reading a key', said);
+  check(lines().filter(l => l.unchecked === 'asked').length === 2, 'two lines say that the person was asked', lines());
+
   // The same with "block what is risky": refused, and said as it is.
   fs.writeFileSync(path.join(dir, 'guard.json'), JSON.stringify({ profile: 'strict', when_off: 'block_risky' }));
   r = await hookOnce(server.port, dir, pre('Read', { file_path: fakeKey }));
   server.close();
   said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
   check(said && said.permissionDecision === 'deny' && /AgentWarden did not answer in time/.test(said.permissionDecisionReason) && /read your SSH keys/.test(said.permissionDecisionReason), 'when_off "block_risky": the risky read is refused, and the model is told AgentWarden did not answer', r);
+
+  // The real daemon, killed while it saves a folder first: the delete must not run.
+  const photos = path.join(project, 'old-photos');
+  fs.mkdirSync(photos);
+  for (let i = 0; i < 600; i++) fs.writeFileSync(path.join(photos, `photo-${i}.jpg`), Buffer.alloc(100 * 1024, i % 251));
+  const saved = () => fs.readdirSync(path.join(data, 'guard', 'sessions')).reduce((n, s) => { try { return n + fs.readdirSync(path.join(data, 'guard', 'sessions', s, 'backup')).filter(f => fs.statSync(path.join(data, 'guard', 'sessions', s, 'backup', f)).size === 100 * 1024).length; } catch { return n; } }, 0);
+  const waiting = hookOnce(PORT, data, { ...pre('Bash', { command: 'rm -rf old-photos' }), session_id: 'killed' });
+  await until(async () => saved() > 0);
+  await stopDaemon();
+  r = await waiting;
+  said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
+  check(saved() > 0 && saved() < 600 && said && ['ask', 'deny'].includes(said.permissionDecision), `killed with ${saved()} of 600 files saved: the delete does not go ahead by itself`, r);
+
+  // Off at the start of a session: the person is told, and nothing is held up.
+  t = Date.now();
+  r = await hookOnce(PORT, data, { session_id: 'unprotected', cwd: project, hook_event_name: 'SessionStart', source: 'startup' }, 'SessionStart');
+  check(r.code === 0 && r.err === '' && r.out === '{"systemMessage":"AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden."}' && Date.now() - t < 3000, 'a session that starts while AgentWarden is off is told so', { ...r, ms: Date.now() - t });
+  await startDaemon();
+  await api('POST', '/api/guard/seen', {});
+
+  // A cleaner takes the two small files a hook needs, while AgentWarden runs.
+  const key = path.join(data, 'secrets', 'guard.token'), file = path.join(bin, 'warden-guard.json');
+  const before = [fs.readFileSync(key, 'utf8'), JSON.parse(fs.readFileSync(file, 'utf8')).port];
+  fs.rmSync(key); fs.rmSync(file);
+  const back = await until(async () => fs.existsSync(key) && fs.existsSync(file), 6000);
+  check(back && fs.readFileSync(key, 'utf8') === before[0] && JSON.parse(fs.readFileSync(file, 'utf8')).port === before[1], 'removed while it runs, they are back within seconds', back);
+  const light = (await api('GET', '/api/guard/state')).json;
+  check(light.light === 'yellow' && light.problem === 'put_back' && /AgentWarden put it back/.test(light.light_reason), 'and the light says so', light);
+  await api('POST', '/api/guard/seen', {});
 }
 
 async function timing() {

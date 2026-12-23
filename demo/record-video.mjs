@@ -149,7 +149,7 @@ while (!done) {
     } else if (e.action === "sandbox.resume" && once("res")) { await tab("Terminal"); caption("Resumed, to see what it does next...", "resume"); }
     else if (e.action === "sandbox.terminate" && once("term")) {
       await sleep(1500);
-      await tab("Audit");
+      await tab("Activity record");
       await sleep(700);
       mark("audit");
       await sleep(1200);

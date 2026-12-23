@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -130,10 +130,16 @@ impl Sandbox {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         format!(r"\\.\pipe\agentwarden-{}-{which}", self.id)
     }
+    /// Writes the sandbox's file, so that a crash or a power cut leaves the old or the new one,
+    /// never half of one.
     pub fn save(&self) {
+        // One at a time, from the copy to the file: the last to be written is the newest.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.meta.read().unwrap().clone();
-        if let Ok(s) = serde_json::to_string_pretty(&m) {
-            let _ = std::fs::write(self.dir.join("sandbox.json"), s);
+        let file = self.dir.join("sandbox.json");
+        if let Err(e) = serde_json::to_vec_pretty(&m).map_err(Into::into).and_then(|s| write_atomic(&file, &s)) {
+            eprintln!("could not save sandbox {}: {e:#}", self.id);
         }
     }
     pub fn status(&self) -> String {
@@ -145,6 +151,20 @@ impl Sandbox {
     pub fn running_agent(&self) -> Option<Arc<dyn RunningAgent>> {
         self.agent.lock().unwrap().clone()
     }
+}
+
+/// A sandbox that this start found in its folder but could not open. It is missing from the
+/// list of sandboxes; nothing of it was deleted.
+#[derive(Debug, Clone, Serialize)]
+pub struct DamagedSandbox {
+    /// The folder's name.
+    pub id: String,
+    /// As far as its file still says it, otherwise empty.
+    pub name: String,
+    pub folder: String,
+    /// What is wrong, for the person.
+    pub reason: String,
+    pub ts: String,
 }
 
 pub struct Pending {
@@ -228,8 +248,10 @@ impl ApiTokens {
 /// `path`. The rename is retried briefly: on Windows it fails while another
 /// process has the old file open without delete sharing (e.g. a script reading it).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    // A name of its own for every write: two threads that shared one would put half a file in place.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -239,7 +261,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     loop {
         match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
-            Err(_) if tries < 40 => {
+            // Not when the folder is gone: a sandbox that is being deleted.
+            Err(e) if tries < 40 && e.kind() != std::io::ErrorKind::NotFound => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -303,6 +326,7 @@ pub struct App {
     pub audit: Arc<AuditLog>,
     pub iso: Arc<dyn Isolator>,
     pub sandboxes: RwLock<HashMap<String, Arc<Sandbox>>>,
+    pub damaged_sandboxes: RwLock<Vec<DamagedSandbox>>,
     /// The daemon is ending: no agent starts any more (`sandbox::stop_all_agents`).
     pub stopping: AtomicBool,
     pub approvals: Mutex<HashMap<String, Pending>>,
@@ -330,6 +354,7 @@ impl App {
             audit,
             iso,
             sandboxes: RwLock::new(HashMap::new()),
+            damaged_sandboxes: RwLock::default(),
             stopping: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()),
             agent_dir,
@@ -376,6 +401,11 @@ impl App {
 
     pub fn sandbox(&self, id: &str) -> Option<Arc<Sandbox>> {
         self.sandboxes.read().unwrap().get(id).cloned()
+    }
+
+    /// Sandboxes that could not be opened at this start and whose folder is still there.
+    pub fn damaged(&self) -> Vec<DamagedSandbox> {
+        self.damaged_sandboxes.read().unwrap().iter().filter(|d| Path::new(&d.folder).is_dir()).cloned().collect()
     }
 
     pub fn save_analyzer_cfg(&self) {
@@ -475,6 +505,81 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(dir.join("secrets")).unwrap().filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whoever reads the file meanwhile, or starts after a crash, finds one whole version of it.
+    #[test]
+    fn a_file_is_replaced_whole_whoever_writes_it() {
+        let dir = std::env::temp_dir().join(format!("wardend-atomic-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.json");
+        write_atomic(&file, &[b'a'; 60_000]).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..4u8).map(|n| {
+                let file = &file;
+                s.spawn(move || (0..40).for_each(|_| write_atomic(file, &vec![b'b' + n; 40_000 + 9_000 * n as usize]).unwrap()))
+            }).collect();
+            let reader = s.spawn(|| {
+                let mut read = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let Ok(got) = std::fs::read(&file) else { continue };
+                    let n = got.first().map_or(0, |b| b - b'a') as usize;
+                    assert_eq!(got.len(), if n == 0 { 60_000 } else { 40_000 + 9_000 * (n - 1) });
+                    assert!(got.iter().all(|b| *b == got[0]));
+                    read += 1;
+                }
+                read
+            });
+            writers.into_iter().for_each(|w| w.join().unwrap());
+            done.store(true, Ordering::SeqCst);
+            assert!(reader.join().unwrap() > 0);
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left behind");
+        // A folder that is gone is not waited for: its sandbox is being deleted.
+        let t = Instant::now();
+        assert!(write_atomic(&dir.join("gone").join("x.json"), b"x").is_err() && t.elapsed() < Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Saved by several threads at once (every answer of the AI saves its costs): what is in
+    /// the file at the end is the newest state, and at no moment half of one.
+    #[test]
+    fn a_sandbox_saves_its_newest_state_and_never_half_of_it() {
+        let dir = std::env::temp_dir().join(format!("wardend-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test".repeat(4000), "created": "", "agent": { "kind": "command" }, "identity": { "name": "sb1", "sid": "S-1-15-2-1" },
+            "workspace": dir, "grants": [], "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(), "limits": Limits::default(), "gateway_token": "",
+        })).unwrap();
+        let sb = Sandbox {
+            id: "sb1".into(), dir: dir.clone(), meta: RwLock::new(meta), status: RwLock::default(), agent: Mutex::new(None), connected: watch::channel(true).0,
+            tasks: Mutex::default(), watcher: Mutex::new(None), proxy_port: AtomicU16::new(0), gateway_port: AtomicU16::new(0),
+        };
+        sb.save();
+        let file = dir.join("sandbox.json");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let savers: Vec<_> = (0..4).map(|_| s.spawn(|| for _ in 0..40 {
+                sb.meta.write().unwrap().usage.requests += 1;
+                sb.save();
+            })).collect();
+            let reader = s.spawn(|| {
+                let mut last = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let Ok(text) = std::fs::read(&file) else { continue };
+                    let m: SandboxMeta = serde_json::from_slice(&text).expect("a whole file");
+                    assert!(m.usage.requests >= last, "never an older state after a newer one");
+                    last = m.usage.requests;
+                }
+            });
+            savers.into_iter().for_each(|w| w.join().unwrap());
+            done.store(true, Ordering::SeqCst);
+            reader.join().unwrap();
+        });
+        let m: SandboxMeta = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!((m.usage.requests, std::fs::read_dir(&dir).unwrap().count()), (160, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

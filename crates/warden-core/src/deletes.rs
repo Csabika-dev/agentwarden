@@ -9,7 +9,7 @@
 //! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
 use serde::{Deserialize, Serialize};
 
-use crate::guard::{clip, hide_secrets, Action, Context, GuardConfig};
+use crate::guard::{clip, command_words, hide_secrets, Action, Context, GuardConfig, Sh, Words};
 
 /// Targets kept for one action; more are said to be unclear rather than looked up.
 pub const MAX_TARGETS: usize = 64;
@@ -107,6 +107,18 @@ pub fn plan(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Plan {
     crate::guard::inspect(action, cfg, ctx).deletes
 }
 
+/// Whether a line's deletes come before everything else it runs (a `cd` aside). Otherwise
+/// what runs first could put another file under a name that was looked up before the line ran
+/// (`mv shop.db old.log && rm old.log`).
+pub fn deletes_first(tool: &str, command: &str) -> bool {
+    let cmds = command_words(command, Sh::guess(tool, command));
+    let is = |c: &Words, list: &[&str]| {
+        c.words.first().is_some_and(|w| list.contains(&w.rsplit(['/', '\\']).next().unwrap_or(w).to_lowercase().trim_end_matches(".exe")))
+    };
+    const DELETES: &[&str] = &["rm", "del", "erase", "unlink", "remove-item", "ri"];
+    cmds.iter().rposition(|c| is(c, DELETES)).is_some_and(|last| cmds[..last].iter().all(|c| is(c, DELETES) || is(c, &["cd", "chdir", "pushd", "set-location", "push-location", "sl"])))
+}
+
 /// Whether a part of a path is a pattern.
 pub fn is_pattern(part: &str) -> bool {
     part.contains(['*', '?', '['])
@@ -143,7 +155,10 @@ pub enum Why {
     NotLocal,
     SessionFull,
     DiskFull,
+    /// The folder AgentWarden keeps its copies in cannot be written.
+    NoFolder,
     TooMany,
+    /// The copy failed for the file itself (another program holds it, no right to read it).
     Error,
 }
 
@@ -215,6 +230,15 @@ impl Scope {
         !self.copies_off && (!self.lost.is_empty() || (self.stopped.is_some() && !self.git))
     }
 
+    /// Files that were to be saved first, and in the end could not be.
+    pub fn not_saved(&mut self, files: u64) {
+        self.saved = self.saved.saturating_sub(files);
+        match self.lost.iter_mut().find(|l| l.why == Why::Error) {
+            Some(l) => l.files += files,
+            None => self.lost.push(Lost { why: Why::Error, files, bytes: 0 }),
+        }
+    }
+
     fn reasons(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .lost
@@ -230,8 +254,9 @@ impl Scope {
                     Why::NotLocal => some("is not on this PC's own disk", "are not on this PC's own disk"),
                     Why::SessionFull => "this session's copies would pass 500 MB".into(),
                     Why::DiskFull => "there is not enough free disk space for the copies".into(),
+                    Why::NoFolder => "the folder it keeps copies in cannot be written".into(),
                     Why::TooMany => format!("it saves at most {} files for one command", thousands(self.limit_saved)),
-                    Why::Error => some("could not be read", "could not be read"),
+                    Why::Error => some("file could not be copied", "files could not be copied"),
                 }
             })
             .collect();

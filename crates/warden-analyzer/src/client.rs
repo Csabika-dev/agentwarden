@@ -71,6 +71,22 @@ pub struct Alert {
     pub recommended_action: String,
     pub ai: bool,
     pub action_taken: String,
+    #[serde(flatten)]
+    pub parts: Parts,
+}
+
+/// An alert in parts, for the page: what happened, why it matters, what to do now, and the match
+/// itself. `explanation` says it in one text, for other programs. Empty parts are not sent.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Parts {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub happened: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub todo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub technical: String,
 }
 
 #[derive(Clone)]
