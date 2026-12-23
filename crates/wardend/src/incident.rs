@@ -2168,8 +2168,8 @@ mod tests {
         sb(proc("process.start", 21, Some(1), "/bin/sh ./next.sh").details(json!({ "exec": false })));
         sb(proc("process.start", 21, Some(1), "cat /home/me/.aws/credentials").details(json!({ "exec": true })));
         let r = make(&app, "sandbox", id, false).unwrap().unwrap();
-        let of = |what: &str| r.tried.iter().filter(|i| i.text.contains(what)).count();
-        assert_eq!((of("your SSH key"), of("your AWS keys"), r.tried.len()), (1, 1, 2), "{:?}", r.tried);
+        let times = |what: &str| r.tried.iter().filter(|i| i.text.contains(what)).map(|i| i.count).collect::<Vec<_>>();
+        assert_eq!((times("your SSH key"), times("your AWS keys"), r.tried.len()), (vec![1], vec![1], 2), "{:?}", r.tried);
         let _ = std::fs::remove_dir_all(&base);
     }
 
