@@ -52,6 +52,7 @@ p { margin: 0 0 8px; }
 /* Windows contrast themes remove shadows: the outline, invisible otherwise, is the ring there. */
 :focus-visible { box-shadow: var(--focus); border-radius: var(--radius-sm); outline: 2px solid transparent; outline-offset: 2px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#announce { top: 0; } /* below the page it would make the window scroll by itself */
 .muted { color: var(--muted); } .faint { color: var(--faint); }
 .nowrap { white-space: nowrap; }
 .grow { flex: 1 1 auto; }
@@ -90,6 +91,7 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 .sb-item .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-item .cost { font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .sb-item .sub { grid-column: 2 / -1; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-lost { grid-template-columns: 16px minmax(0,1fr); column-gap: 4px; } .sb-lost svg.i { color: var(--warn); } .sb-lost .name { font-weight: 400; }
 .sb-empty { padding: 2px 10px 6px; color: var(--muted); font-size: 13px; }
 .nav-btn { width: 100%; min-height: 36px; margin-bottom: 1px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); cursor: pointer; color: var(--muted); text-align: left; }
 .nav-btn:hover { background: var(--hover); color: var(--text); }
@@ -134,9 +136,6 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .sb-header { padding: 14px 20px 0; display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .sb-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sb-title h1 { font-size: 20px; }
-.sb-meta { color: var(--faint); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
-.emergency { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
-.emergency .elabel { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; margin-right: 4px; }
 .tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin; margin-top: 2px; }
 .tab { padding: 10px 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .tab:hover { color: var(--text); }
@@ -315,6 +314,7 @@ dialog.wide { width: min(860px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgba(5,7,10,.62); }
 .dlg-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; flex-wrap: wrap; }
+.dlg-path { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); overflow-wrap: anywhere; user-select: all; }
 .dlg-sticky { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--border); padding: 12px 22px; margin: 0 -22px -20px; }
 
 /* Toasts */
@@ -338,7 +338,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .feed .t { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .feed .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .rec-check { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
-.rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.rec-check > .grow { flex: 1 1 340px; min-width: 0; } .rec-check p { margin: 2px 0 0; font-size: 13px; color: var(--muted); } .rec-check .rec-wrong { font-size: 14px; color: var(--text); }
 .rec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
 .rec-list > li { border-bottom: 1px solid var(--border); }
 .rec-list > li:last-child { border-bottom: 0; }
@@ -355,7 +355,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .rec-row[aria-expanded="true"] > svg.i { transform: rotate(90deg); }
 .rec-more { padding: 2px 16px 14px 116px; } .rec-more p { margin: 0 0 6px; font-size: 13px; }
 .cat { color: var(--muted); display: inline-flex; }
-.cat-alert { color: var(--sev-high); } .cat-approval { color: var(--warn); } .cat-network, .cat-dns { color: var(--sev-low); } .cat-control { color: var(--danger-strong); }
+.cat-alert { color: var(--sev-high); } .cat-approval { color: var(--warn); } .cat-network, .cat-dns { color: var(--sev-low); }
 .tree { font-size: 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
 .proc { display: grid; grid-template-columns: minmax(0, 1fr) 80px 80px 130px 90px; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); align-items: center; }
 .proc:last-child { border-bottom: 0; }
@@ -448,7 +448,8 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .card { padding: 14px; }
   .page td .badge { white-space: normal; }
   .kv { grid-template-columns: minmax(0,1fr); gap: 0; } .kv dd { margin-bottom: 8px; }
-  .rec-row { grid-template-columns: 18px minmax(0,1fr) auto 16px; gap: 2px 10px; padding: 8px 12px; } .rec-row .t { grid-column: 2; grid-row: 2; } .rec-row .cat { grid-row: 1; }
+  .rec-row { grid-template-columns: 18px minmax(0,1fr) auto 16px; gap: 2px 10px; padding: 8px 12px; } .rec-row .cat, .rec-row .said, .rec-row > svg.i { grid-row: 1; } .rec-row .said { grid-column: 2 / 4; } .rec-row .t { grid-column: 2; grid-row: 2; }
+  .rec-row .marks { grid-column: 3; grid-row: 2; }
   .rec-more { padding: 4px 12px 12px; }
 }
 /* Windows contrast themes: their own colours, but the focus and the place in the menu stay visible. */
@@ -495,9 +496,6 @@ td.wrap { overflow-wrap: anywhere; }
 .approval .ask-part { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 #approvals .ask-part + .ap-detail { margin-top: 2px; }
 .file-row .size { text-align: right; } .file-row .when { font-size: 12px; } .file-row .name { overflow-wrap: anywhere; }
-.sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
-.sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
-.sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
 .alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
 .card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
 .tab-head > .grow { min-width: 240px; }
@@ -582,7 +580,6 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 // ---------------------------------------------------------------- constants
 const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-const CATS = ['filesystem', 'process', 'terminal', 'network', 'dns', 'api', 'sandbox', 'policy', 'approval', 'alert', 'control', 'tool', 'mcp', 'changes', 'lab', 'setup', 'guard', 'integration', 'expect', 'trust', 'update', 'health', 'lockdown', 'anomaly', 'review', 'vault', 'netwatch', 'chain', 'memory', 'decoy', 'runlater', 'publish', 'auditcheck'];
 const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
@@ -822,7 +819,10 @@ const ICONS = {
   list: ['M8 6h12M8 12h12M8 18h12', 'M4 6h.01M4 12h.01M4 18h.01'],
   eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z', 'M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z'],
 };
-const CAT_ICON = { filesystem: 'file', process: 'cpu', terminal: 'terminal', network: 'globe', dns: 'dns', api: 'api', sandbox: 'sandbox', policy: 'policy', approval: 'approval', alert: 'alert', control: 'power' };
+// The symbol of each kind of entry: that of its page in the menu, where it has one.
+const CAT_ICON = { filesystem: 'file', process: 'cpu', terminal: 'terminal', network: 'globe', dns: 'dns', api: 'api', sandbox: 'sandbox', policy: 'policy', approval: 'approval', alert: 'alert', control: 'power',
+  guard: 'shield', integration: 'shield', trust: 'shield', lab: 'shield', netwatch: 'globe', publish: 'globe', chain: 'search', vault: 'lock', decoy: 'lock', lockdown: 'lock', memory: 'clock', runlater: 'clock',
+  review: 'cpu', auditcheck: 'activity', anomaly: 'eye', health: 'alert', update: 'download', changes: 'file', mcp: 'link', setup: 'settings', expect: 'check' };
 function icon(name, cls) {
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
@@ -832,10 +832,7 @@ function icon(name, cls) {
   for (const d of ICONS[name] || ICONS.list) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p); }
   return svg;
 }
-function catIcon(cat) {
-  const c = CATS.includes(cat) ? cat : 'control';
-  return h('span', { class: 'cat cat-' + c, title: c }, icon(CAT_ICON[c] || 'list'));
-}
+const catIcon = cat => h('span', { class: 'cat cat-' + cat, title: KIND_NAME[cat] || null }, icon(CAT_ICON[cat] || 'list'));
 function spark(values, max) {
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('class', 'spark'); svg.setAttribute('viewBox', '0 0 100 40'); svg.setAttribute('preserveAspectRatio', 'none');
@@ -1113,12 +1110,14 @@ function loop(fn, interval) {
   tick();
 }
 async function pollStatus() {
+  const was = recordState();
   try { S.status = await api('GET', '/api/status'); } catch (_) { /* offline handled */ }
-  // The service checks its record by itself: when it finds a change, ask what exactly is wrong.
-  const a = S.status && S.status.audit;
-  if (a && a.state === 'changed' && (!S.verify || S.verify.ok)) verifyAudit(false);
+  // The service checks its record by itself, as long as somebody looks. What exactly does not fit
+  // is asked for once, and again when it has read everything anew.
+  const now = recordState();
+  if (now.state === 'changed' && (!S.verify || was.state !== 'changed' || was.checked !== now.checked)) verifyAudit(false);
   renderPills(); renderStopAll();
-  if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts') updateMounted();
+  if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts' || S.tab === 'audit') updateMounted();
 }
 async function refreshSandboxes() {
   if (S.online === false) return;
@@ -1176,50 +1175,58 @@ async function loadInitialFeed() {
     }
   } catch (_) { /* offline */ }
 }
-// "Check now" has the whole record read again. The check this page repeats by itself asks for less:
-// the service then reads what was added since the last one. A service that does not know the
-// parameter always reads everything.
-const QUICK_CHECK = '?quick=1';
-async function verifyAudit(showToast) {
-  if (showToast) { S.checking = true; updateMounted(); }
+/** "Check now" (asked): the service reads the whole record again, and a note says the result. Otherwise it reads only what is new, to tell this page what does not fit. */
+async function verifyAudit(asked) {
+  if (asked) { S.checking = true; updateMounted(); }
   try {
-    const v = await api('GET', '/api/audit/verify' + (showToast ? '' : QUICK_CHECK));
-    S.verify = Object.assign({}, v || {}, { _at: Date.now() });
-    if (showToast) {
-      if (S.verify.ok) toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
-      else if (S.verify.ok == null) toast('ok', 'The record is being checked', 'The result shows here when the check is through.');
-      else toast('error', 'The record was changed or damaged', `First entry that does not fit: #${S.verify.first_bad_seq ?? '?'}. ${S.verify.reason || ''}`, 'Export the record now and keep the file. Entries after this point may have been changed.');
+    S.verify = await api('GET', '/api/audit/verify' + (asked ? '' : '?quick=1'));
+    if (asked) {
+      await pollStatus();
+      const p = recordProblem();
+      if (p) toast('error', p.title, p.text, p.todo);
+      else toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
     }
   } catch (err) {
-    if (showToast) toast('error', "Couldn't check the record", err.message, fixFor(err));
+    if (asked) toast('error', "Couldn't check the record", err.message, fixFor(err));
   }
-  if (showToast) S.checking = false;
+  if (asked) S.checking = false;
   renderPills();
   if (S.tab === 'audit' || S.view !== 'sandbox') updateMounted();
 }
-/** What is known about the activity record: unchanged, changed, checking (the service reads it right now) or unknown. */
+/** What the service says about the activity record: unchanged, changed, checking (not read through yet since the start) or unknown (no answer yet). checked: when all of it was last read. */
 function recordState() {
-  const a = (S.status && S.status.audit) || {}, v = S.verify;
-  const state = a.state === 'changed' || (v && v.ok === false) ? 'changed' : a.state === 'checking' ? 'checking'
-    : a.state === 'intact' || (!a.state && v && v.ok) ? 'unchanged' : 'unknown';
-  return { state, bytes: a.bytes, entries: a.seq ?? (v && v.records), checked: a.checked || (v && v._at) || null };
+  const a = (S.status && S.status.audit) || {};
+  return { state: { intact: 'unchanged', changed: 'changed', checking: 'checking' }[a.state] || 'unknown', bytes: a.bytes, entries: a.seq, checked: a.checked || null };
 }
-/** Its size, its entries and the last check in words: "189 MB, 200,000 entries, checked 2 minutes ago". */
+/**
+ * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }.
+ * why is the service's own, technical reason. The service calls a record "changed" as well while
+ * new entries do not reach the disk; nobody changed anything then, so that is said differently.
+ */
+function recordProblem() {
+  if (recordState().state !== 'changed') return null;
+  const v = S.verify && S.verify.ok === false ? S.verify : {}, why = String(v.reason || ''), n = v.first_bad_seq;
+  if (/writes have been failing|not written to disk/.test(why)) {
+    return { pill: 'Activity record not complete', title: 'The record is not complete', why,
+      text: `AgentWarden cannot write down what happens. ${n != null ? `The entries from #${n} on` : 'New entries'} wait in memory and are lost when it stops.`,
+      todo: 'Check that the disk is not full and that AgentWarden\'s data folder can be written.' };
+  }
+  const compared = AW.auditcheck && AW.auditcheck.changed && AW.auditcheck.changed(); // the comparison with the fingerprints outside knows more
+  const text = compared || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
+    : /sequence|prev_hash/.test(why) ? `Something was removed, added or moved before entry #${n}.`
+    : /could not be read|not valid JSON/.test(why) && n != null ? `Entry #${n} cannot be read.`
+    : /removed from the end/.test(why) ? 'Entries are missing at its end, or the file was replaced.'
+    : 'It does not fit what AgentWarden noted about it.');
+  return { pill: 'Activity record changed', title: 'The record was changed or damaged', text, why,
+    todo: 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
+}
+/** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago". */
 function recordFacts() {
   const r = recordState();
   const ago = String(fmtAgo(r.checked)).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
-  return [r.bytes ? fmtBytes(r.bytes) : '', r.entries != null ? `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}` : '',
-    r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
+  return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
 }
-// Checks the record again and again. The service holds back new entries while it checks, so a
-// record that is slow to check is checked less often (at most 1% of the time).
-function keepVerifying(tookMs = 0) {
-  setTimeout(async () => {
-    const t = performance.now();
-    if (!document.hidden && S.online !== false) await verifyAudit(false);
-    keepVerifying(performance.now() - t);
-  }, Math.max(60000, (Number(tookMs) || 0) * 100));
-}
+const recordSize = r => (r.entries == null ? '' : `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}${r.bytes ? ` (${fmtBytes(r.bytes)})` : ''}`);
 function refreshAll() {
   pollStatus(); refreshSandboxes(); pollApprovals(); loadAlerts();
   if (S.selectedId && S.cache[S.selectedId]) loadCache(S.selectedId);
@@ -1264,7 +1271,8 @@ async function backfill() {
       S.maxSeq = 0; S.feed.sandbox = ''; S.cache = {}; S.alerts = []; S.live.queue = [];
       S.alertsSeenSeq = 0; try { localStorage.setItem(LS_SEEN, '0'); } catch (_) { /* ignore */ }
       seenAlerts = {}; try { localStorage.removeItem(LS_SEEN_BY); } catch (_) { /* ignore */ }
-      await loadInitialFeed(); loadAlerts(); verifyAudit(false); remount();
+      S.verify = null;
+      await loadInitialFeed(); loadAlerts(); pollStatus(); remount();
       return;
     }
   } catch (_) { return; }
@@ -1432,7 +1440,7 @@ function renderBrand() {
   $('#menuBtn').replaceChildren(icon('chevron'), 'Menu');
   $('#menuBtn').onclick = () => setMenu(!menuOpen());
   $('#menu').addEventListener('click', ev => {
-    if (!menuOpen() || !ev.target.closest('.nav-btn, .sb-item')) return;
+    if (!menuOpen() || !ev.target.closest('.nav-btn, .sb-item:not(.sb-lost)')) return;
     setMenu(false);
     landOnTitle(); // the button that was pressed is hidden now
   });
@@ -1485,7 +1493,8 @@ const renderPills = gated(() => {
     if (fresh) pill('alerts', S.alerts.some(a => alertIsNew(a) && SEV_RANK[a.severity] >= 3) ? 'bad' : 'warn', `${fresh} new alert${fresh === 1 ? '' : 's'}`, 'Show them', () => openAlerts());
     const asked = S.approvals.length;
     if (asked) pill('appr', 'warn', `${asked} question${asked === 1 ? '' : 's'} for you`, 'Go to the question', () => { const c = $('#approvals [data-aid]'); if (c) { c.scrollIntoView({ block: 'nearest' }); c.focus({ preventScroll: true }); } });
-    if (recordState().state === 'changed') pill('audit', 'bad', 'Activity record changed', 'Show what does not fit', () => goPage('record'));
+    const wrong = recordProblem();
+    if (wrong) pill('audit', 'bad', wrong.pill, wrong.text, () => goPage('record'));
   }
   patch($('#pills'), pills);
 });
@@ -1515,8 +1524,36 @@ function renderTitle() {
   document.title = (n ? `(${n}) Question${n === 1 ? '' : 's'} for you` : pageName()) + ' · AgentWarden';
   $('#menuName').textContent = pageName();
 }
+// A sandbox that could not be opened keeps its place in the list, before the others: it must not
+// be missing without a word. Why, and where its files are, comes up on a click.
+function lostRow(d) {
+  return h('li', { key: 'lost-' + d.id }, h('button', { type: 'button', class: 'sb-item sb-lost', 'data-fkey': 'lost-' + d.id, onclick: () => showLost(d) },
+    icon('alert'), h('span', { class: 'name' }, d.name || 'A sandbox without a name'), h('span', { class: 'sub' }, 'Could not be opened')));
+}
+function showLost(d) {
+  const folder = String(d.folder || ''), reason = String(d.reason || 'AgentWarden could not read its settings file.');
+  // A broken file was set aside ("It is kept as …"). In every other case the next start tries again.
+  const next = / kept as /.test(reason) ? 'To go on, create' : 'AgentWarden tries again at its next start. To go on without it, create';
+  return openDialog(close => h('div', { class: 'dlg-body' },
+    h('h2', {}, `${d.name ? `“${d.name}”` : 'A sandbox'} could not be opened`),
+    h('div', { id: 'dlgBody', class: 'stack' },
+      h('p', {}, reason),
+      h('p', {}, 'AgentWarden deleted nothing. Everything is still in this folder, the files of the agent under “workspace”:'),
+      h('code', { class: 'dlg-path' }, folder),
+      h('p', { class: 'muted' }, next + ' a new sandbox and take the files you need from there. When you delete the folder, the row in the menu goes too.')),
+    h('div', { class: 'dlg-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => copyPath(folder) }, 'Copy the path'),
+      h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
+}
+/** Copies a path. The page never opens a file or a folder by itself. */
+async function copyPath(path) {
+  try {
+    await navigator.clipboard.writeText(path);
+    toast('ok', 'Path copied', onWindows() ? 'Paste it into the address bar of a File Explorer window.' : '');
+  } catch (_) { toast('error', "Couldn't copy the path", path); }
+}
 const renderSidebar = gated(() => {
-  const ul = $('#sbList');
+  const ul = $('#sbList'), lost = (S.status && S.status.damaged_sandboxes) || [];
   const items = S.sandboxes.map(sb => {
     const cost = Number((sb.usage || {}).cost_usd) || 0;
     const alerts = S.alerts.filter(a => a.sandbox_id === sb.id && alertIsNew(a)).length;
@@ -1528,9 +1565,9 @@ const renderSidebar = gated(() => {
       h('span', { class: 'dot ' + pick(sb.status, SB_STATUSES, '') + (sb.status === 'running' ? ' pulse' : ''), title: sb.status }),
       h('span', { class: 'name' }, sb.name || sb.id),
       cost > 0 ? h('span', { class: 'cost', title: 'Spent on AI so far' }, fmtCost(cost)) : null,
-      h('span', { class: 'sub' }, `${capital(sb.status || 'unknown')} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
+      h('span', { class: 'sub' }, `${STATUS_WORD[sb.status] || 'Unknown'} · ${agentLabel(sb)}${alerts ? ` · ${alerts} new alert${alerts > 1 ? 's' : ''}` : ''}${sb.network && sb.network.connected === false ? ' · network off' : ''}`)));
   });
-  if (typeof damagedRows === 'function') items.push(...damagedRows());
+  items.unshift(...lost.map(lostRow));
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet' : 'Loading…'));
   const place = p => p.main ? ['main', p.order] : NAV[p.id] || ['look', 100 + p.order];
   const navBtn = p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
@@ -1571,10 +1608,15 @@ function askCard(a) {
   el.setAttribute('role', 'group'); el.tabIndex = -1;
   return el;
 }
+/** Where a question comes from, in one or two words. What "Always" covers stands in the card itself. */
+function askFrom(a) {
+  const label = String(a.kind_label || '').replace(/,? *Guard mode$/, '').replace(/ tool request\b.*$/, '');
+  return isNetAsk(a) ? 'Sandbox' : label === 'MCP' ? 'Connected tool' : label;
+}
 /** Who asks: the sandbox by its name, or the AI tool ("Codex", not "Codex, Guard mode"). */
 function askWho(a) {
   const sb = sbById(a.sandbox_id);
-  return sb ? sb.name || sb.id : a.tool_name || String(a.kind_label || '').replace(/,? *Guard mode$/, '') || 'An AI tool';
+  return sb ? sb.name || sb.id : a.tool_name || askFrom(a) || 'An AI tool';
 }
 /** What it wants, to be read after "wants to". Empty when the title is AgentWarden's reason for asking ("You marked this project …"). */
 function askWish(a) { const t = String(a.title || '').trim(); return /^[A-Z]/.test(t) ? '' : t; }
@@ -1597,7 +1639,7 @@ function question(a, { title, box, why = [], extra = [], decide: answer = decide
     icon('approval'),
     h('div', { class: 'what' },
       h('div', { class: 'ask-title', id: 'ask-' + id }, title),
-      box ? h('pre', { class: 'ap-detail', tabindex: '0' }, trunc(box, 1200)) : null,
+      box ? h('pre', { class: 'ap-detail', tabindex: '0' }, String(box)) : null, // all of it, it scrolls: nobody can judge what is not shown
       h('div', { class: 'ask-why' }, a.suspicious ? h('p', { class: 'ask-warn' }, 'Often used to pass data to strangers.') : null, why.filter(Boolean).map(w => h('p', {}, w))),
       h('div', { class: 'ttl', 'data-ttl': '' }, '')),
     h('div', { class: 'row' },
@@ -1619,7 +1661,7 @@ function tickApprovals() {
     const el = document.querySelector(`[data-aid="${CSS.escape(String(a.id))}"] [data-ttl]`);
     if (!el) continue;
     const left = Math.max(0, Math.round((Number(a.expires_in_s) || 0) - (Date.now() - a._recv) / 1000));
-    const says = `${isNetAsk(a) ? 'Sandbox' : String(a.kind_label || 'Question').replace(/,? *Guard mode$/, '')} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
+    const says = `${askFrom(a) || 'Question'} · ${left > 0 ? `blocked in ${left} s if you do not answer` : 'the time is over'}`;
     if (el.textContent !== says) el.textContent = says;
     // Said once more shortly before the end, unless the question was that short from the start.
     if (left > 30) askLong.add(a.id);
@@ -1666,15 +1708,18 @@ const deciding = new Set();
 async function decide(a, allow, remember) {
   if (deciding.has(a.id)) return;
   deciding.add(a.id);
-  const net = isNetAsk(a), who = askWho(a), wish = trunc(askWish(a), 120);
+  const net = isNetAsk(a), who = askWho(a), kept = 'AgentWarden will remember this choice.';
   const ok = await act(net ? (allow ? 'allow the connection' : 'block the connection') : 'send your answer', () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
   deciding.delete(a.id);
   if (!ok) return pollApprovals();
-  const until = { task: ', until this task ends', session: ', in this session' }[a.scope] || '';
-  const said = net
-    ? (remember ? `${askSite(a)} is now on the list of ${allow ? 'allowed' : 'blocked'} sites of ${sbName(a.sandbox_id)}.` : allow ? `${sbName(a.sandbox_id)} may connect to ${askSite(a)} this time.` : `${sbName(a.sandbox_id)} was not connected to ${askSite(a)}.`)
-    : (allow ? `${who} may now ${wish || 'go on'}${until}.` : `${who} was told no.`) + (remember ? ' AgentWarden will remember this choice.' : '');
-  toast('ok', allow ? 'Allowed' : 'Blocked', said);
+  const done = allow ? 'Allowed' : 'Blocked';
+  if (net) {
+    toast('ok', done, remember ? `${askSite(a)} is now on the list of ${allow ? 'allowed' : 'blocked'} sites of ${sbName(a.sandbox_id)}.` : allow ? `${sbName(a.sandbox_id)} may connect to ${askSite(a)} this time.` : `${sbName(a.sandbox_id)} was not connected to ${askSite(a)}.`);
+  } else {
+    // The title stands as it is, after a colon: one says what the tool wants ("read your SSH keys"), another is a whole sentence.
+    const holds = { task: 'until this task ends', session: 'in this session' }[a.scope] || 'once';
+    toast('ok', a.title ? `${done}: ${trunc(String(a.title).trim(), 160)}` : done, allow ? (remember ? kept : `${who} may do this ${holds}.`) : `${who} was told no.${remember ? ' ' + kept : ''}`);
+  }
   S.approvals = S.approvals.filter(x => x.id !== a.id);
   renderApprovals(); renderPills(); renderTitle();
   if (remember) refreshSandboxes();
@@ -1717,13 +1762,6 @@ document.addEventListener('keydown', ev => {
 }, true);
 function moreButton(name, fkey, cls) {
   return h('button', { key: fkey, type: 'button', class: cls, 'data-fkey': fkey, 'data-menu': '', 'aria-expanded': openMenu === name ? 'true' : 'false', 'aria-controls': name + 'Menu', onclick: () => toggleMenu(name) }, 'More', icon('chevron', 'turn'));
-}
-// Rows for the sandbox list: a sandbox whose settings file cannot be read is named there with its
-// folder, so that it does not disappear without a word.
-function damagedRows() {
-  const list = S.status && S.status.damaged_sandboxes;
-  return (Array.isArray(list) ? list : []).map(d => h('li', { key: 'damaged-' + d.id, class: 'sb-damaged', title: String(d.reason || '') },
-    icon('alert'), h('span', {}, `${d.name ? `“${d.name}”` : 'One sandbox'} could not be opened because its settings file is damaged. Its files are still in `, h('code', {}, String(d.folder || '')), '.')));
 }
 function controlBar(sb) {
   const st = sb.status, active = isActive(sb), cut = (sb.network || {}).connected === false;
@@ -1841,6 +1879,8 @@ function remount() {
   view.update && view.update(el, selected());
   sameName();
   $('#scroll').scrollTop = 0;
+  // On a narrow screen the window scrolls: a new page starts at its top, a tab where the tabs are still in view.
+  if (page || el.getBoundingClientRect().top < 0) window.scrollTo(0, 0);
   if (hadFocus) focusAfter(); // what was pressed in the old page is gone: the new page's title is read out
 }
 // On a narrow screen the row with "Menu" already shows the page's name: its title is not shown twice.
@@ -2853,7 +2893,7 @@ const recordView = tab => ({
     box._ver = R.version;
     const filtered = f.q.trim() || f.category || f.severity || f.sandbox;
     if (!R.rows.length) {
-      slot(el, 'rows', R.loading ? h('p', { class: 'muted' }, 'Loading…') : R.error ? h('div', { class: 'callout bad' }, `The record could not be read: ${R.error}`)
+      slot(el, 'rows', R.loading ? h('p', { class: 'muted' }, filtered ? 'Searching the whole record…' : 'Loading…') : R.error ? h('div', { class: 'callout bad' }, `The record could not be read: ${R.error}`)
         : filtered ? emptyState('Nothing found', 'No entry fits this search. Try a shorter word or another kind.') : emptyState('Nothing recorded yet', 'What your AI tools and sandboxes do appears here.'));
       slot(el, 'more');
       return;
@@ -2878,23 +2918,31 @@ function fmtDay(ts) {
 }
 /** Is the record unchanged? With the buttons to check it and to take it along: all of it, or the part of one sandbox. */
 function recordCheck() {
-  const r = recordState(), v = S.verify || {}, only = S.record.only;
+  const r = recordState(), wrong = recordProblem(), only = S.record.only, busy = S.checking || r.state === 'checking';
   const link = (format, name) => ({ href: '/api/audit/export?' + qs({ format, sandbox: only }), download: name });
-  const [ic, cls, says] = { unchanged: ['check', 'verify-ok', 'The record is unchanged'], changed: ['alert', 'verify-bad', 'The record was changed or damaged'],
-    checking: ['clock', '', 'The record is being checked'], unknown: ['clock', '', 'The record has not been checked yet'] }[r.state];
-  return h('div', { class: 'callout rec-check' + (r.state === 'changed' ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
+  const [ic, cls, says] = wrong ? ['alert', 'verify-bad', wrong.title] : { unchanged: ['check', 'verify-ok', 'The record is unchanged'], checking: ['clock', '', 'The record is being checked'] }[r.state]
+    || ['clock', '', S.online === false || S.unauth ? 'The record is not checked while AgentWarden is off' : 'Loading…'];
+  return h('div', { class: 'callout rec-check' + (wrong ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
     h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
-      h('p', {}, only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() + '. ' : capital(recordFacts()) + '. ', r.state === 'changed'
-        ? `${v.first_bad_seq != null ? `The first entry that does not fit is #${v.first_bad_seq}. ` : ''}${v.reason ? capital(String(v.reason)).replace(/\.?$/, '. ') : ''}Export the record now and keep the file. Entries after this point may have been changed.`
-        : 'If somebody changes an entry later, this check shows it.')),
+      wrong ? h('p', { class: 'rec-wrong' }, `${wrong.text} ${wrong.todo}`) : null,
+      r.state === 'unknown' ? null : h('p', {}, r.state === 'checking' ? `AgentWarden reads all ${recordSize(r)} once after every start, and goes on recording meanwhile.`
+        : `${only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() : capital(recordFacts())}.${wrong ? '' : ' If somebody changes an entry later, this check shows it.'}`),
+      wrong && wrong.why ? fold('rec-why', 'Details', h('p', {}, wrong.why)) : null),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-check', disabled: S.checking, onclick: () => verifyAudit(true) }, icon('shield'), S.checking ? 'Checking…' : 'Check now'),
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'rec-check', disabled: busy, onclick: () => verifyAudit(true) }, icon('shield'), busy ? 'Checking…' : 'Check now'),
       h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-report', ...link('report', 'agentwarden-report.txt'), title: 'Everything that happened, in plain language' }, icon('file'), 'Save a readable report'),
       h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-export', ...link('', 'agentwarden-record.ndjson'), title: 'Every entry with its fingerprints, to keep or to check elsewhere' }, icon('download'), 'Export the record')));
 }
+/** Where an entry happened: the name of its sandbox, or the folder an AI tool worked in. Never an id, which says nothing to a person. */
+function recordPlace(e) {
+  const id = String(e.sandbox_id || '');
+  if (!id) return base(String(details(e).cwd || '').replace(/[\\/]+$/, ''));
+  if (id.startsWith('guard:')) return ''; // a session of an AI tool: its other entries name the folder
+  const sb = sbById(id) || ((S.status || {}).damaged_sandboxes || []).find(d => d.id === id);
+  return sb ? sb.name || 'a sandbox without a name' : S.sbLoaded ? 'a deleted sandbox' : '';
+}
 function recordRow(e) {
-  const open = S.record.open.has(e.seq), d = details(e);
-  const where = S.record.only ? '' : e.sandbox_id ? sbName(e.sandbox_id) : base(String(d.cwd || '').replace(/[\\/]+$/, ''));
+  const open = S.record.open.has(e.seq), where = S.record.only ? '' : recordPlace(e);
   return h('li', { key: 'rec-' + e.seq },
     h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'rec-' + e.seq, 'aria-expanded': String(open), onclick: () => { if (open) S.record.open.delete(e.seq); else S.record.open.add(e.seq); S.record.version++; updateMounted(); } },
       h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
@@ -2913,7 +2961,7 @@ async function loadRecord(reset) {
   R.loading = true; R.error = null; R.version++; updateMounted();
   const before = !reset && R.rows.length ? R.rows[R.rows.length - 1].seq : '';
   try {
-    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: R.only || f.sandbox, min_severity: f.severity, before_seq: before, limit: 100, all: 'true' })); // all: the whole record, not only the part the service keeps in memory
+    const list = await api('GET', '/api/events?' + qs({ q: f.q.trim(), category: f.category, sandbox: R.only || f.sandbox, min_severity: f.severity, before_seq: before, limit: 100, all: 'true' })); // all: the whole record, however old
     if (my !== recordReq) return;
     const got = Array.isArray(list) ? list : [];
     R.rows = R.rows.concat(got); R.done = got.length < 100;
@@ -3005,16 +3053,14 @@ function settingsSlot(group, name, order = 50) {
 }
 function aboutCard(st) {
   if (!st) return card('About this installation', 'settings', null, h('p', { class: 'muted' }, S.online === false ? 'AgentWarden is not running.' : 'Loading…'));
-  const r = recordState(), an = st.analyzer || {}, off = S.unauth || S.online === false;
+  const wrong = recordProblem(), an = st.analyzer || {}, off = S.unauth || S.online === false;
   const line = (label, ...says) => [h('dt', {}, label), h('dd', {}, says)];
-  const [cls, says] = { unchanged: ['verify-ok', 'Unchanged'], changed: ['verify-bad', 'Changed or damaged'], checking: ['muted', 'Being checked'], unknown: ['muted', 'Not checked yet'] }[r.state];
   return card('About this installation', 'settings', null, h('dl', { class: 'kv' },
     line('AgentWarden', off ? h('span', { class: 'verify-bad' }, 'Not running') : 'Running', `, version ${st.version || 'unknown'}`),
     line('Live updates', off ? 'Stopped' : S.sse === 'live' ? 'On' : 'Connecting…'),
     line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ' + fmtAgo(an.last_seen)) : 'Off. The part that watches sandboxes is not running'),
-    line('Activity record', recordFacts(), h('div', { class: 'row', style: 'margin-top:4px' }, h('span', { class: cls }, says),
-      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-verify', disabled: S.checking, onclick: () => verifyAudit(true) }, S.checking ? 'Checking…' : 'Check now'),
-      h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
+    line('Activity record', recordFacts(), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : null,
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
   fold('about', 'Details', h('dl', { class: 'kv' },
     line('Operating system', { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[st.os] || String(st.os || 'unknown')),
     line('Data folder', h('code', {}, String(st.data_dir || 'unknown'))),
@@ -3028,7 +3074,7 @@ function capsCard(st) {
   const areas = new Map();
   for (const c of caps) { const a = c.area || 'other'; if (!areas.has(a)) areas.set(a, []); areas.get(a).push(c); }
   const counts = CAP_STATUSES.map(s => [caps.filter(c => c.status === s).length, CAP_LABEL[s].toLowerCase()]).filter(x => x[0]).map(x => x.join(' '));
-  return h('section', { class: 'card caps' }, fold('caps', [h('strong', {}, 'What a sandbox can do on this PC'), ` (${counts.join(', ')})`],
+  return h('section', { class: 'card caps' }, fold('caps', h('span', {}, h('strong', {}, 'What a sandbox can do on this PC'), ` (${counts.join(', ')})`),
     h('p', { class: 'muted' }, 'Anything not marked Working is limited or not available.'),
     h('div', { class: 'legend' }, CAP_STATUSES.map(s => h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'badge st-' + s }, CAP_LABEL[s]),
       { working: 'active and enforced', partial: 'works, with a known limit', needs_admin: 'needs one step by an administrator', unsupported: 'not in this version or not on this system' }[s]))),
@@ -3284,7 +3330,7 @@ const AW = window.AW = {
   chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
-  question, focusAfter, announce, settingsSlot, goSettings, recordState, recordFacts, verifyAudit,
+  question, focusAfter, announce, settingsSlot, goSettings, copyPath,
   tabHead, factRow, unfinished,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
@@ -3323,7 +3369,6 @@ Object.assign(AW, { isFullPath, pathExample, keyMissing, keyHint });
 function boot() {
   renderBrand(); renderChrome(); renderOffline(); remount();
   setInterval(tickApprovals, 1000);
-  setInterval(() => { if (S.verify && S.view === 'sandbox' && S.tab === 'audit') updateMounted(); }, 30000);
   // A question that came while nobody was looking appears when the person comes back.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { askAt.clear(); settleAsks(); } });
   for (const type of ['pointerdown', 'click']) $('#approvals').addEventListener(type, askGuard, true);
@@ -3335,7 +3380,6 @@ function boot() {
     await refreshSandboxes();
     await loadInitialFeed();
     loadAlerts();
-    verifyAudit(false).then(keepVerifying);
     connectSSE();
     loop(pollStatus, () => S.online === false ? 3000 : 5000);
     loop(refreshSandboxes, 2000);

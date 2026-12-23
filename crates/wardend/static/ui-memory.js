@@ -222,22 +222,14 @@
   AW.hooks.events.push(ev => { if (ev && ev.category === 'memory') load(true); });
 
   AW.memory = {
-    // A row for "Needs your decision" on the Protection page, under the same conditions as card().
+    // A row for "Needs your decision" on the Protection page: only while memory made sessions ask
+    // this week and an entry that can still do so is left.
     notice() {
       load(false);
       const d = st.data;
       if (!d || !d.tainted_this_week || !d.entries.some(e => e.effect === 'taint')) return null;
       return { id: 'week', title: 'Hidden instructions were found here before', text: `In the last 7 days, ${plural(d.tainted_this_week, 'session of an AI tool', 'sessions of AI tools')} started in such a place and asked before risky actions. Look at what AgentWarden remembers, and mark what is not a real problem as a false alarm.`,
         buttons: [{ id: 'open', label: 'Look at it', icon: 'eye', onclick: () => AW.goPage('memory') }] };
-    },
-    // For another page (Settings, Protection): one short card, and only when memory made
-    // sessions ask this week and an entry that can still do so is left. Null otherwise.
-    card() {
-      load(false);
-      const d = st.data;
-      if (!d || !d.tainted_this_week || !d.entries.some(e => e.effect === 'taint')) return null;
-      return card('Security memory', 'clock', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => AW.goPage('memory') }, 'Review'),
-        h('p', { class: 'muted' }, `In the last 7 days, ${plural(d.tainted_this_week, 'AI session', 'AI sessions')} started in a place where hidden instructions had been found before, and asked before risky actions. Review what is remembered, and mark what is not a real problem as a false alarm.`));
     },
   };
 })();
