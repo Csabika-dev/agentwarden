@@ -61,24 +61,32 @@ function badge(c) {
   return h('span', { class: ('badge ' + look[0]).trim() }, icon(look[1]), word);
 }
 
-const row = (key, title, mark, ...rest) => h('li', { key, style: 'padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere' },
-  h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, h('strong', { style: 'font-weight:560' }, title), mark), ...rest);
-const list = rows => h('ul', { style: 'list-style:none;margin:0;padding:0' }, rows);
-const small = 'font-size:13px;margin-top:3px';
+// `end`: something short at the right end of the title's line.
+const row = (key, title, mark, end, ...rest) => h('li', { key, style: 'padding:9px 0' },
+  h('div', { style: 'display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:baseline' },
+    h('div', { style: 'display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap' }, h('strong', { style: 'font-weight:560' }, title), mark), end), ...rest);
+const list = rows => h('ul', { class: 'lab-list' }, rows);
+const small = 'font-size:13px;margin-top:3px;max-width:var(--line)';
+const part = text => h('h2', { style: 'font-size:13px;color:var(--muted)' }, text);
 
+// The pretend project lies in a new folder with a long name. The whole message is on hover.
+const short = message => String(message || '').replace(/(?:[A-Za-z]:\\|\/)[^"\n]*?([\\/])(?=pretend-project[\\/])/g, '…$1');
+
+// The badge of a right answer says it all, and one line above the list what it means. Everything else has its own sentence.
+const PLAIN = ['refused', 'asked', 'let_through'];
 function checkRow(c) {
-  return row('gc-' + c.id, c.title, badge(c),
-    h('div', { style: small }, c.plain),
-    h('div', { class: 'muted mono', style: 'font-size:12px;margin-top:3px' }, c.message),
-    c.said && c.verdict !== 'ok' ? h('div', { class: 'muted', style: small }, c.said) : null,
-    c.seq ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:3px' }, `Record #${c.seq}`) : null);
+  return row('gc-' + c.id, c.title, badge(c), c.seq ? h('span', { class: 'faint', style: 'font-size:12px' }, `Record #${c.seq}`) : null,
+    c.verdict === 'ok' && PLAIN.includes(c.got) ? null : h('div', { style: small }, c.plain),
+    h('div', { class: 'muted mono', style: 'font-size:12px;margin-top:3px', title: c.message }, short(c.message)),
+    c.said && c.verdict !== 'ok' ? h('div', { class: 'muted', style: small }, c.said) : null);
 }
+const means = text => h('p', { class: 'muted', style: 'font-size:13px;margin:0' }, text);
 
 const TOOL = { in_place: ['Check in place', 'st-working', 'check'], problem: ['Needs attention', 'res-denied', 'x'], off: ['Not protected', 'st-partial', 'alert'], not_supported: ['Cannot be checked', 'st-unsupported', 'clock'] };
 function toolRow(t) {
   const bad = t.message === 'wrong' || t.message === 'no_answer';
   const [word, cls, ic] = bad ? ['Wrong answer', 'res-denied', 'x'] : t.paused ? ['Paused', 'st-partial', 'clock'] : TOOL[t.hook] || TOOL.problem;
-  return row('gt-' + t.id, t.name, h('span', { class: 'badge ' + cls }, icon(ic), t.message === 'no_answer' ? 'No answer' : word), h('div', { style: small }, t.plain));
+  return row('gt-' + t.id, t.name, h('span', { class: 'badge ' + cls }, icon(ic), t.message === 'no_answer' ? 'No answer' : word), null, h('div', { style: small }, t.plain));
 }
 
 const fold = (id, title, ...body) => h('details', { class: 'adv', key: 'gc-f-' + id, style: 'margin-top:12px', open: !!open[id], ontoggle: ev => { open[id] = ev.currentTarget.open; } },
@@ -95,10 +103,11 @@ function result(r) {
       h('strong', {}, (old ? `This result is ${days} days old: ` : '') + r.headline),
       r.detail ? h('div', { style: 'margin-top:4px' }, r.detail) : null,
       h('div', { class: 'muted', style: 'font-size:12.5px;margin-top:4px' }, 'Tested ', when(r.finished, fmtWas), '.', old ? ' AgentWarden and your AI tools may have changed since then. Test again.' : '')),
-    trouble.length ? h('div', { key: 'gc-bad', style: 'margin-top:12px' }, h('h4', {}, 'Wrong answers'), list(trouble.map(checkRow))) : null,
-    (r.tools || []).length ? h('div', { key: 'gc-tools', style: 'margin-top:12px' }, h('h4', {}, 'AI tools on this PC'), list(r.tools.map(toolRow))) : null,
-    attacks.length ? fold('attacks', `Pretend attacks (${attacks.length})`, list(attacks.map(checkRow))) : null,
-    everyday.length ? fold('everyday', `Everyday actions (${everyday.length})`, list(everyday.map(checkRow))) : null,
+    trouble.length ? h('div', { key: 'gc-bad', style: 'margin-top:12px' }, part('Wrong answers'), list(trouble.map(checkRow))) : null,
+    (r.tools || []).length ? h('div', { key: 'gc-tools', style: 'margin-top:12px' }, part('AI tools on this PC'), list(r.tools.map(toolRow))) : null,
+    attacks.length ? fold('attacks', `Pretend attacks (${attacks.length})`,
+      attacks.some(c => c.got === 'asked') ? means('"Asks you first" means: nothing happens unless you say yes.') : null, list(attacks.map(checkRow))) : null,
+    everyday.length ? fold('everyday', `Everyday actions (${everyday.length})`, means('These should go through without a question.'), list(everyday.map(checkRow))) : null,
     (r.not_covered || []).length ? fold('not', 'What this does not show', h('ul', { style: 'margin:0;padding-left:18px;font-size:13px;display:flex;flex-direction:column;gap:6px' }, r.not_covered.map((t, i) => h('li', { key: 'gc-n' + i }, t)))) : null,
   ];
 }

@@ -460,7 +460,14 @@ try {
   await look('checked', 'testlab', { want: ['Test again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Wrong answers', 'undefined', 'NaN'] });
   await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
   await sleep(300);
-  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("Your settings allow this, so AgentWarden let it through.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
+  // The badge of a right answer says it all. A sentence is there only where it says something else, and the number of the record ends the title's line.
+  const folds = await js(`(() => { const c = document.querySelector('[data-slot=guardcheck]'); return { text: c.innerText, rows: [...c.querySelectorAll('details .lab-list > li')].map(li => {
+    const [top, ...below] = li.children, name = li.querySelector('strong'), n = [...top.children].find(e => e.textContent.startsWith('Record #'));
+    return { text: [name.textContent, ...below.map(e => e.title || e.textContent), n ? n.textContent : ''].join(' / '), badge: li.querySelector('.badge').textContent, end: !n || (li.getBoundingClientRect().right - n.getBoundingClientRect().right < 2 && n.getBoundingClientRect().top < name.getBoundingClientRect().bottom) }; }) }; })()`) || { text: '', rows: [] };
+  const wantRow = c => [c.title, ...(c.verdict === 'ok' && ['refused', 'asked', 'let_through'].includes(c.got) ? [] : [c.plain]), c.message, c.seq ? `Record #${c.seq}` : ''].join(' / ');
+  const differs = [...found.checks.filter(c => c.attack), ...found.checks.filter(c => !c.attack)].map((c, i) => [wantRow(c), (folds.rows[i] || {}).text]).filter(([a, b]) => a !== b);
+  check(folds.rows.length === found.checks.length && !differs.length && folds.rows.every(r => r.badge && r.end), `the check: the folds hold each message with its answer (${JSON.stringify(differs[0] || folds.rows.find(r => !r.end) || folds.rows.length)})`);
+  check(!/would have asked you first|without a word|AgentWarden refused it\.|agentwarden-check-/.test(folds.text) && folds.text.split('means: nothing happens unless you say yes').length === 2 && folds.text.includes('the tool itself was not started'), 'the check: what every answer means is said once, and what it does not show is there');
   for (const w of [1280, 390]) { await view(w, false); await sleep(200); const o = await js(OVERFLOW(w)); check(!o, `the check with its folds open: nothing wider than ${w} px ${o}`); await shot(`checked-testlab-open-${w}`); }
   await goTo('protection');
   check(await js('AW.S.alerts.length') === 0 && !(await text()).includes('Recent sessions'), 'the check leaves no alert and no session on the Protection page');
