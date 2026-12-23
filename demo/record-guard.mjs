@@ -489,6 +489,8 @@ async function main() {
   await sleep(1600);
   await click('Protect Claude Code', { within: '#dlg' });
   await waitText('Protection is on');
+  // What is left to do in the tool stays on screen until it is closed. For Claude Code that is nothing.
+  await click('Done', { within: '#dlg', before: 900 });
   await scrollTop();
   caption('Green: Claude Code now asks AgentWarden first');
   await term.js('T.clear()');

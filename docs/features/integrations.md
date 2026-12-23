@@ -56,7 +56,7 @@ installed tool that is not protected yet, again with every file. The question st
 **Show every line** under each tool opens the exact lines. Where existing lines would be removed, they are open
 from the start.
 
-After protecting, do what the message says: most tools read their settings only when they start. Codex
+After protecting, do what the list says, tool by tool (it stays until you close it): most tools read their settings only when they start. Codex
 is special: it ignores new hooks until you approve them (type `/hooks` in Codex, or open Settings, then
 Hooks, in the desktop app). AgentWarden never approves them for you; until you do, the row stays on
 "Needs your attention". The same happens again after every change to the entries, for example when you
