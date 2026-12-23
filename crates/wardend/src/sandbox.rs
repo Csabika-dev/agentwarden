@@ -131,7 +131,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         app.iso.grant(&identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
     }
     if kind == "reference" {
-        app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+        app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the built-in agent's folder")?;
     }
     crate::agents::grant_runtime(app, &identity, &req.agent)?;
     if let Some(mp) = req.mcp.as_ref() {
@@ -460,7 +460,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     // includes WRITE_DAC/WRITE_OWNER) are downgraded to the current rights.
     app.iso.grant(&m.identity, ws, Access::Write).context("granting the workspace")?;
     if m.agent.kind == "reference" {
-        app.iso.grant(&m.identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+        app.iso.grant(&m.identity, &app.agent_dir, Access::Read).context("granting the built-in agent's folder")?;
     }
     for g in m.grants.iter().filter(|g| g.path.exists()) {
         app.iso.grant(&m.identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
@@ -509,7 +509,7 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     }
     let cmdline = match m.agent.kind.as_str() {
         "reference" => {
-            let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
+            let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the built-in agent"))?;
             // --preserve-symlinks*: Node otherwise realpath()s every path component,
             // and the AppContainer may not even read attributes of C:\.
             #[cfg(windows)]

@@ -79,7 +79,7 @@ be cleaned up, nothing is removed unless you add `--force`.
 - Updates are not automatic: get the new source code and run `./setup.sh` again.
 - Guard mode and the tray icon are Windows only in this build, so on Linux and macOS setup installs the
   sandbox, the dashboard and the alert watcher.
-- The built-in reference agent needs an npm package. Setup prints the command and does not run npm.
+- The built-in agent needs an npm package. Setup prints the command and does not run npm.
 - If AgentWarden cannot start, `--uninstall --force` leaves Guard mode's decoy files and names them; delete
   them by hand. (On Windows, setup deletes unchanged ones itself.)
 - An agent that runs in a sandbox is stopped when setup updates, stops or removes AgentWarden, and on macOS also
