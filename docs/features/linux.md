@@ -2,7 +2,7 @@
 
 Status: **works on CI's Ubuntu 24.04.** The logic (mount plan, seccomp program, parsers, journald
 encoding, quoting) is tested on every system, and the end-to-end test of the sandbox passes in
-`.github/workflows/ci.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels,
+`.github/workflows/test.yml` on Ubuntu 24.04. It has not been tried on other distributions or kernels,
 and no CI test runs Claude Code or the reference agent in it. See [Tests](#tests) for what CI leaves out.
 Install it with [`setup.sh`](setup-unix.md).
 
