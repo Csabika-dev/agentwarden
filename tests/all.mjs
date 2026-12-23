@@ -4,9 +4,11 @@
 //   node tests/all.mjs <folder with wardend.exe> [--only word,word] [--skip word,word] [--lanes 3]
 //                      [--port 8300] [--out <folder for the logs>] [--list]
 //
-// Each test gets a data folder, a home folder and ports of its own under the temp folder, so
-// several can run at the same time and none touches the AgentWarden, the AI tools or the settings
-// on this PC. A test that needs a running service gets one (hidden), which is stopped again by its
+// Each test gets a copy of the programs, a data folder, a home folder and ports of its own under
+// the temp folder, so several can run at the same time and none touches the AgentWarden, the AI
+// tools or the settings on this PC. (The copy matters: a service writes where it can be found next
+// to its own program, and the hook program beside it reads that. Two services started from one
+// folder would get each other's messages.) A test that needs a running service gets one (hidden), which is stopped again by its
 // own handle. Nothing reaches the internet: the AI models are the stand-ins in this folder.
 //
 // Tests marked "claude" run the real Claude Code (CLAUDE_EXE, or .local\bin\claude.exe) with such a
@@ -110,7 +112,6 @@ const TESTS = [
 class Test {
   constructor(test, index) {
     this.name = test.name;
-    this.bin = binArg;
     this.dir = path.join(scratch, test.name);
     this.data = path.join(this.dir, 'data');
     this.home = path.join(this.dir, 'home');
@@ -120,6 +121,12 @@ class Test {
     this.children = new Set();
     this.log = fs.openSync(path.join(out, `${test.name}.log`), 'w');
     for (const d of [this.project, path.join(this.dir, 'claude')]) fs.mkdirSync(d, { recursive: true });
+  }
+  // The programs, copied when a test first needs them (tests of a single file never do).
+  get bin() {
+    const own = path.join(this.dir, 'bin');
+    if (!fs.existsSync(own)) fs.cpSync(binArg, own, { recursive: true, filter: f => path.basename(f) !== 'warden-guard.json' });
+    return own;
   }
   env(more = {}) {
     // Nothing of the person's own setup may reach a test: no key, no provider, no other home.
