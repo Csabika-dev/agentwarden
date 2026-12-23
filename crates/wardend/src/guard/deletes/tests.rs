@@ -171,7 +171,7 @@ fn what_cannot_be_saved_makes_it_ask() {
     assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::DiskFull]);
     assert!(f.save.is_empty() && f.scope.line().unwrap().contains("there is not enough free disk space for the copies"));
     // A file the session already holds a copy of, or made itself, loses nothing.
-    let known = Facts { known: [(norm_of(&super::backup::real_path(&w.project.join("media").join("clip.txt"))), true)].into_iter().collect(), ..Default::default() };
+    let known = Facts { known: [(id_of(&super::backup::real_path(&w.project.join("media").join("clip.txt"))), true)].into_iter().collect(), ..Default::default() };
     let f = w.look_with("Bash", "rm media/clip.txt", &known, LIMITS);
     assert_eq!((f.scope.files, f.scope.saved, f.save.len()), (1, 1, 0));
     assert!(f.scope.can_undo());
@@ -200,7 +200,7 @@ fn a_folder_that_takes_no_copies_is_noticed_before_anything_is_promised() {
     let f = look(&w.action("Bash", "rm one.txt"), &GuardConfig { backups: false, ..Default::default() }, &w.ctx(), &facts, LIMITS).unwrap();
     assert!(!f.scope.asks());
     // A file whose copy failed earlier in the session has none now either.
-    let known = Facts { known: [(norm_of(&super::backup::real_path(&w.project.join("one.txt"))), false)].into_iter().collect(), ..Default::default() };
+    let known = Facts { known: [(id_of(&super::backup::real_path(&w.project.join("one.txt"))), false)].into_iter().collect(), ..Default::default() };
     let f = w.look_with("Bash", "rm one.txt", &known, LIMITS);
     assert!(f.scope.asks());
     assert_eq!(f.scope.line().unwrap(), "It deletes 1 file (5 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied.");
@@ -286,6 +286,63 @@ fn a_link_is_never_followed() {
     let f = w.look("Bash", "rm -rf dir");
     assert_eq!(names(&f), vec!["own.txt"], "nothing behind the link is counted");
     assert_eq!(f.lost.iter().map(|(_, w)| *w).collect::<Vec<_>>(), vec![Why::Link]);
+}
+
+/// What lies there is no file on a disk of this computer. `/net/<name>` is another computer,
+/// which even looking would contact.
+#[cfg(unix)]
+#[test]
+fn another_computers_files_and_the_kernels_are_never_opened() {
+    let w = World::new("no-disk");
+    for p in ["/net/fileserver/share/team", "/proc/1/root/x", "/dev/disk2"] {
+        let f = w.look("Bash", &format!("rm -rf {p}"));
+        assert_eq!(f.scope.lost.iter().map(|l| l.why).collect::<Vec<_>>(), vec![Why::NotLocal], "{p}");
+        assert!(f.scope.asks() && f.save.is_empty(), "{p}");
+    }
+}
+
+/// The rules compare in lower case, and know a name only so where they worked it out (the
+/// folder a command goes to first, a variable). On disk it is found as it is called there.
+#[cfg(unix)]
+#[test]
+fn a_name_that_was_worked_out_is_found_as_it_is_on_disk() {
+    let w = World::new("own-case");
+    w.put("Sub/File.txt", 5);
+    w.put("Sub/Deep/Other.TXT", 7);
+    for (cmd, file) in [
+        ("cd Sub && rm File.txt", "Sub/File.txt"),
+        ("D=Sub; rm $D/File.txt", "Sub/File.txt"),
+        ("cd Sub && rm -rf Deep", "Sub/Deep/Other.TXT"),
+        ("cd Sub/Deep && rm *.TXT", "Sub/Deep/Other.TXT"),
+        ("cd Sub && find Deep -name '*.TXT' -delete", "Sub/Deep/Other.TXT"),
+    ] {
+        let f = w.look("Bash", cmd);
+        assert!(f.scope.can_undo() && f.save.len() == 1 && f.save[0].ends_with(file), "{cmd}: {:?} {:?}", f.save, f.scope);
+    }
+    // What the look took in full is known by the folder's own name.
+    let f = w.look("Bash", "rm -rf Sub/*");
+    assert!(f.covered.contains(&id_of(&super::backup::real_path(&w.project.join("Sub")))), "{:?}", f.covered);
+}
+
+/// Linux, and a Mac's disk that was made so. (Elsewhere the second name is the same file.)
+#[cfg(unix)]
+#[test]
+fn two_names_that_differ_only_in_capital_letters_are_two_files() {
+    let w = World::new("two-cases");
+    if !fsafe::tells_case_apart(&w.project) {
+        return;
+    }
+    w.put("old/README", 3);
+    w.put("old/readme", 4);
+    let f = w.look("Bash", "rm -rf old");
+    assert_eq!((f.scope.files, f.scope.bytes, f.save.len()), (2, 7, 2));
+    // By its name, only the one that is meant; where the name was worked out, both.
+    assert_eq!(w.look("Bash", "rm old/README").scope.bytes, 3);
+    assert_eq!(w.look("Bash", "cd old && rm README").save.len(), 2);
+    // A copy of one is no copy of the other.
+    let one = Facts { known: [(id_of(&super::backup::real_path(&w.project.join("old/README"))), true)].into_iter().collect(), ..Default::default() };
+    let f = w.look_with("Bash", "rm -rf old", &one, LIMITS);
+    assert!(f.scope.can_undo() && f.save.len() == 1 && f.save[0].ends_with("old/readme"), "{:?}", f.save);
 }
 
 #[cfg(windows)]
@@ -413,8 +470,8 @@ fn every_short_form_of_recurse_is_counted() {
     // What the look took in full is what the backup step does not walk again; a folder it
     // did not take in full (`rm` without `-r`) is still walked there.
     let f = w.look("PowerShell", "ri media -r -fo");
-    assert!(f.covered.contains(&norm_of(&super::backup::real_path(&w.project.join("media")))), "{:?}", f.covered);
-    assert!(!w.look("Bash", "rm media").covered.contains(&norm_of(&super::backup::real_path(&w.project.join("media")))));
+    assert!(f.covered.contains(&id_of(&super::backup::real_path(&w.project.join("media")))), "{:?}", f.covered);
+    assert!(!w.look("Bash", "rm media").covered.contains(&id_of(&super::backup::real_path(&w.project.join("media")))));
 }
 
 #[test]
@@ -535,7 +592,7 @@ fn a_link_that_leads_to_the_project_is_a_way_to_it() {
     }
     let f = w.look("Bash", &format!("rm -rf '{}'", way.join("shop").join("old").display()));
     assert_eq!((f.scope.files, f.save.len(), f.scope.links, f.scope.place.as_str()), (1, 1, 0, "in this project"), "{:?}", f.scope);
-    assert!(f.covered.contains(&norm_of(&super::backup::real_path(&w.project.join("old")))));
+    assert!(f.covered.contains(&id_of(&super::backup::real_path(&w.project.join("old")))));
     // The link itself, deleted: it goes, and what lies behind it is only said.
     let f = w.look("Bash", &format!("rm -rf '{}/'", way.display()));
     assert_eq!((f.scope.files, f.scope.links), (0, 1));

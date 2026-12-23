@@ -32,10 +32,11 @@ use crate::api::{Caller, Cred};
 use crate::fsafe;
 use crate::state::AppRef;
 
-// Windows paths, drive letters and junctions throughout: the check's folder rules
-// (too_broad, canon, inside) are written for Windows and are not built for Linux and macOS yet.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
+
+/// What separates the folders of a path here.
+const SEP: char = std::path::MAIN_SEPARATOR;
 
 /// How far one check goes. Whatever stops a check early is said in its result.
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +126,8 @@ const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".gemini/config/GEMINI.md", TEXT, "antigravity"),
     (".gemini/config/mcp_config.json", JSON, "antigravity"),
     (".gemini/config/hooks.json", HOOKS, "antigravity"),
+    // VS Code as a Flatpak (Linux).
+    (".var/app/com.visualstudio.code/config/Code/User/mcp.json", JSON, "vscode"),
 ];
 const USER_DIRS: &[(&str, DirKind, &str)] = &[
     (".claude/skills", Skills, "claude-code"),
@@ -144,8 +147,9 @@ const USER_DIRS: &[(&str, DirKind, &str)] = &[
     (".gemini/config/skills", Skills, "antigravity"),
     (".gemini/config/rules", Rules, "antigravity"),
 ];
-/// Below `%APPDATA%` (true) or `%LOCALAPPDATA%` (false). Claude Desktop's file has more than
-/// one possible place (tool-facts/claude.md), so every one that exists is read.
+/// Below `%APPDATA%` (true) or `%LOCALAPPDATA%` (false), or what stands for them on Linux and
+/// macOS (see `crate::guard::appdata`). Claude Desktop's file has more than one possible place
+/// (tool-facts/claude.md), so every one that exists is read.
 const APPDATA_FILES: &[(bool, &str, &str)] = &[
     (true, "Claude/claude_desktop_config.json", "claude-desktop"),
     (false, "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json", "claude-desktop"),
@@ -190,9 +194,10 @@ const PROJECT_DIRS: &[(&str, DirKind, &str)] = &[
 const RULES_NAMES: [(&str, &str); 5] = [("CLAUDE.md", "claude-code"), ("CLAUDE.local.md", "claude-code"), ("AGENTS.md", "any"), ("AGENTS.override.md", "codex"), ("GEMINI.md", "gemini")];
 /// Never searched for rules files: other people's packages and build output.
 const SKIP_DIRS: [&str; 12] = ["node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__", "out", "bin", "obj", "coverage", "third_party"];
-/// Folders directly in the home folder that hold far more than one project.
+/// Windows: folders directly in the home folder that hold far more than one project.
+#[cfg(windows)]
 const BROAD_NAMES: [&str; 9] = ["documents", "desktop", "downloads", "appdata", "pictures", "music", "videos", "onedrive", "source"];
-/// The categories a session that read a prompt injection is asked about (EVENT-BRIEF, G.6):
+/// The categories a session that read a prompt injection is asked about:
 /// a project marked "not trusted" gets the same care from its first step.
 const CAREFUL: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 
@@ -205,7 +210,7 @@ pub struct Homes {
 }
 
 impl Homes {
-    /// The layout `WARDEN_HOME` gives (see `crate::guard::appdata`).
+    /// The layout `WARDEN_HOME` gives on Windows; the tests use it everywhere.
     #[cfg(test)]
     pub fn under(home: &Path) -> Self {
         Self { home: home.to_path_buf(), appdata: home.join("AppData").join("Roaming"), local: home.join("AppData").join("Local") }
@@ -446,33 +451,53 @@ fn plain(p: &Path) -> Option<PathBuf> {
 }
 
 /// A folder's one true spelling in lower case, so that short (8.3) names or another mix of
-/// capitals cannot make one folder look like two. Only for folders from `fsafe::plain_dir`.
+/// capitals cannot make one folder look like two. Where the disk tells capital letters apart
+/// they are two, and it stays as it is. Only for folders from `fsafe::plain_dir`.
 fn canon(p: &Path) -> String {
     let full = std::fs::canonicalize(p).ok().and_then(|c| c.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string())).unwrap_or_else(|| p.display().to_string());
-    full.trim_end_matches('\\').to_lowercase()
+    let full = full.trim_end_matches(SEP);
+    if fsafe::tells_case_apart(p) { full.to_string() } else { full.to_lowercase() }
 }
 
 fn inside(folder: &str, root: &str) -> bool {
-    folder == root || folder.strip_prefix(root).is_some_and(|rest| rest.starts_with('\\'))
+    folder == root || folder.strip_prefix(root).is_some_and(|rest| rest.starts_with(SEP))
 }
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Why a folder is too much to be "a project", if it is: `home` and `known` are canonical.
-fn too_broad(folder: &str, home: &str, data: &str, known: &[String]) -> Option<String> {
+/// What a folder (from [`canon`]) is that holds far more than one project.
+#[cfg(windows)]
+fn broad(folder: &str, home: &str) -> Option<fsafe::Broad> {
     let below_home = folder.strip_prefix(home).and_then(|r| r.strip_prefix('\\'));
     if folder.len() <= 2 {
+        Some(fsafe::Broad::Disk)
+    } else if below_home.is_some_and(|rest| BROAD_NAMES.contains(&rest) || rest.starts_with("onedrive -") && !rest.contains('\\')) {
+        Some(fsafe::Broad::Many)
+    } else {
+        [r"c:\windows", r"c:\program files", r"c:\program files (x86)", r"c:\programdata"].iter().any(|w| inside(folder, w)).then_some(fsafe::Broad::System)
+    }
+}
+
+#[cfg(not(windows))]
+fn broad(folder: &str, home: &str) -> Option<fsafe::Broad> {
+    fsafe::unix_broad(if folder.is_empty() { "/" } else { folder }, home)
+}
+
+/// Why a folder is too much to be "a project", if it is: `home` and `known` are canonical.
+fn too_broad(folder: &str, home: &str, data: &str, known: &[String]) -> Option<String> {
+    let what = broad(folder, home);
+    if what == Some(fsafe::Broad::Disk) {
         Some("That is a whole drive, not a project.".into())
     } else if inside(home, folder) {
         Some("That is your home folder or a folder above it, not a project.".into())
-    } else if below_home.is_some_and(|rest| BROAD_NAMES.contains(&rest) || rest.starts_with("onedrive -") && !rest.contains('\\')) {
+    } else if what == Some(fsafe::Broad::Many) {
         Some("That folder holds much more than one project. Choose the project's own folder.".into())
     } else if inside(data, folder) || inside(folder, data) {
         Some("That is AgentWarden's own folder.".into())
-    } else if [r"c:\windows", r"c:\program files", r"c:\program files (x86)", r"c:\programdata"].iter().any(|w| inside(folder, w)) {
-        Some("That is a Windows folder, not a project.".into())
+    } else if what == Some(fsafe::Broad::System) {
+        Some(format!("That is a {} folder, not a project.", if cfg!(windows) { "Windows" } else { "system" }))
     } else {
         let below: Vec<&String> = known.iter().filter(|k| *k != folder && inside(k, folder)).collect();
         (below.len() >= 2).then(|| "That folder contains several projects that were checked before. Choose the one you mean.".to_string())
@@ -576,7 +601,10 @@ impl Reader {
         if bytes.is_none() && self.wait() {
             bytes = fsafe::read_file(path, max);
         }
-        let Some(bytes) = bytes else { return Err(Some("it is a link to another place, is not kept on this disk, or another program had it locked".into())) };
+        let Some(bytes) = bytes else {
+            let why = if cfg!(windows) { "another program had it locked" } else { "AgentWarden may not read it" };
+            return Err(Some(format!("it is a link to another place, is not kept on this disk, or {why}")));
+        };
         self.files += 1;
         self.bytes += bytes.len() as u64;
         if self.bytes > self.caps.total_bytes {
@@ -990,7 +1018,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 _ => format!("A hook ({name}) runs a different command than at the last check."),
             };
             // For a skill the finding points at a file that changed, so that is the text the person is shown.
-            let path = files.first().map(|f| i.path.join(f.replace('/', "\\"))).unwrap_or_else(|| i.path.clone());
+            let path = files.first().map(|f| i.path.join(f.replace('/', std::path::MAIN_SEPARATOR_STR))).unwrap_or_else(|| i.path.clone());
             findings.push(Finding {
                 id: rules::fingerprint(&[rules::CHANGED, &item_key, &i.fingerprint])[..16].to_string(),
                 scope,
@@ -1140,7 +1168,8 @@ fn gone(path: &str) -> bool {
 fn forget(chain: &Chain, root: &str) {
     let mut all = chain.results.lock().unwrap();
     let before = all.projects.len();
-    all.projects.retain(|p| !p.root.eq_ignore_ascii_case(root));
+    // (Its folder is gone: whether that disk tells letters apart cannot be asked any more.)
+    all.projects.retain(|p| if cfg!(target_os = "linux") { p.root != root } else { !p.root.eq_ignore_ascii_case(root) });
     if all.projects.len() != before {
         let _ = chain.save("last_scan.json", &*all);
     }
@@ -1173,11 +1202,30 @@ fn resolved(folder: &str) -> Option<String> {
             return plain(&path).map(|p| canon(&p));
         };
         let target = std::fs::read_link(link).ok()?;
+        #[cfg(windows)]
         let target = target.to_str()?.trim_start_matches(r"\\?\").trim_start_matches(r"\??\").to_string();
+        #[cfg(not(windows))]
+        let target = from_folder(link.parent()?, &target).to_str()?.to_string();
         let rest = path.strip_prefix(link).ok()?.to_path_buf();
         path = fsafe::local_path(&target)?.join(rest);
     }
     None
+}
+
+/// Linux and macOS: the place a link names, which is usually written from the folder the link
+/// is in (`../shop`). Worked out as text.
+#[cfg(not(windows))]
+fn from_folder(folder: &Path, target: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in folder.join(target).components() {
+        match part {
+            Component::ParentDir => _ = out.pop(),
+            Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// A Guard session started in `folder`: remember where it works (for the "not trusted"
@@ -1229,7 +1277,8 @@ impl Adviser for ChainAdviser {
         let chain = loaded(app)?;
         // Where the session started (its true path, looked up then) and where the tool says it is now.
         let started = chain.sessions.read().unwrap().get(&s.key).cloned();
-        let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).map(|p| p.to_lowercase());
+        // In lower case, and as it is written for a disk that tells letters apart (see `canon`).
+        let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).flat_map(|p| [p.to_lowercase(), p]);
         let folders: Vec<String> = started.into_iter().chain(now).collect();
         let untrusted = chain.untrusted.read().unwrap();
         let marked = untrusted.iter().find(|m| folders.iter().any(|f| inside(f, &m.key)))?;
@@ -1506,10 +1555,11 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         // Taking a mark away always works: by the path as written (also for a folder that is
         // gone), or by the folder's true path when it was written differently.
         "trusted" => {
-            let written = b.path.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+            let as_text = |p: &str| if cfg!(windows) { p.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase() } else { p.trim_end_matches('/').to_string() };
+            let written = as_text(b.path.trim());
             let path = b.path.clone();
             let real = blocking(move || fsafe::plain_dir(path.trim()).map(|f| canon(&f))).await?;
-            let known = chain.untrusted.read().unwrap().iter().find(|m| m.path.to_lowercase() == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
+            let known = chain.untrusted.read().unwrap().iter().find(|m| as_text(&m.path) == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
             (shown(Path::new(b.path.trim())), known.unwrap_or(written))
         }
         _ => return Err(bad("state must be \"untrusted\" or \"trusted\"")),

@@ -237,12 +237,16 @@ pub fn start(app: &AppRef) {
 // ---- Finding the repository and reading its settings ----
 
 /// Folders that hold far more than a project: a drive, the home folder or one above it,
-/// Documents, Desktop, Downloads, OneDrive.
+/// Documents, Desktop, Downloads, OneDrive; on Linux and macOS what Guard mode takes for one.
 fn is_broad(dir: &Path) -> bool {
     let d = mem::path_key(&dir.to_string_lossy());
     // Also by its name on disk, which is how `dir` is written.
     let home = crate::guard::home();
-    let homes = [mem::path_key(&crate::guard::real_path(&home).to_string_lossy()), mem::path_key(&home.to_string_lossy())];
+    let on_disk = crate::guard::real_path(&home);
+    if !cfg!(windows) && crate::guard::too_broad(&on_disk, dir) {
+        return true;
+    }
+    let homes = [mem::path_key(&on_disk.to_string_lossy()), mem::path_key(&home.to_string_lossy())];
     let of_home = |home: &String| home.len() > 3 && (mem::inside(home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}")));
     dir.parent().is_none() || d.len() <= 3 || homes.iter().any(of_home)
 }

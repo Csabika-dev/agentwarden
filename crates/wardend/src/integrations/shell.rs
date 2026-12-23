@@ -1,15 +1,50 @@
 //! The command line a tool's settings hold to start AgentWarden's check program:
-//! `<warden-guard.exe> hook <tool id> <event>`, written for the shell that tool uses.
+//! `<warden-guard> hook <tool id> <event>`, written for the shell that tool uses.
 //!
 //! A quoted path alone is only a piece of text to PowerShell: it prints it and reports
 //! success, and the check would be off without anyone noticing. So every form here is
-//! tested against a real program in `hooktest.rs`.
+//! tested against a real program in `hooktest.rs`, on Windows and on Linux and macOS.
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Result};
 use serde_json::Value;
 
-pub const PROGRAM: &str = "warden-guard.exe";
+
+/// The command for this system: in `windows`' form there, for sh on Linux and macOS.
+pub fn here(program: &Path, id: &str, event: &str, windows: fn(&Path, &str, &str) -> String) -> String {
+    if cfg!(windows) { windows(program, id, event) } else { posix(program, id, event) }
+}
+
+/// A path for sh. (The quoting is in warden-core: the check of add-ons knows AgentWarden's own
+/// entries by the same text.)
+fn sh_quote(path: &Path) -> String {
+    warden_core::chain::sh_quote(&path.to_string_lossy())
+}
+
+/// The reverse of [`sh_quote`].
+fn sh_unquote(quoted: &str) -> String {
+    let (mut out, mut inside) = (String::new(), false);
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => inside = !inside,
+            '\\' if !inside => out.extend(chars.next()),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// For sh, bash, zsh, dash and fish: `'/…/warden-guard' hook <id> <event>`.
+pub fn posix(program: &Path, id: &str, event: &str) -> String {
+    format!("{} hook {id} {event}", sh_quote(program))
+}
+
+/// As [`posix`], for a tool that takes every failure of the command as a "no": when the program
+/// cannot be started, or was ended before it could answer, the command ends with `missing`.
+pub fn posix_or(program: &Path, id: &str, event: &str, missing: u8) -> String {
+    format!("{}; c=$?; [ $c -lt 126 ] || c={missing}; exit $c", posix(program, id, event))
+}
 
 /// A path that means the same with or without quotes, in PowerShell and in cmd.
 pub fn plain(path: &Path) -> bool {
@@ -77,16 +112,28 @@ pub fn is_ours(command: &str, id: &str) -> bool {
 }
 
 /// The program a command line of ours starts. Only that: whether the rest of the line is
-/// still as AgentWarden wrote it is for the caller to compare.
+/// still as AgentWarden wrote it is for the caller to compare. Settings that a person keeps
+/// the same on several computers can hold another system's form.
 pub fn program_of(command: &str, id: &str) -> Option<PathBuf> {
     let head = command[..command.rfind(&format!(" hook {id} "))?].trim();
-    let head = head.strip_prefix('&').unwrap_or(head).trim();
+    let (unquote, head): (fn(&str) -> String, _) = match head.strip_prefix('&') {
+        Some(rest) => (ps_unquote, rest.trim()),
+        None => (sh_unquote, head),
+    };
     let path = match head.chars().next()? {
-        '\'' => ps_unquote(head),
+        '\'' => unquote(head),
         '"' => head.trim_matches('"').to_string(),
         _ => head.to_string(),
     };
     Some(PathBuf::from(path))
+}
+
+/// Whether this is the hook program's name, on Windows or on the other systems. The last part
+/// after either separator: a hook file can name a Windows path on any system.
+fn named_like_it(program: &Path) -> bool {
+    let path = program.to_string_lossy();
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name) == "warden-guard"
 }
 
 /// The program one hook entry starts, if the entry is AgentWarden's for this tool. Reads
@@ -94,9 +141,7 @@ pub fn program_of(command: &str, id: &str) -> Option<PathBuf> {
 pub fn handler_program(handler: &Value, id: &str) -> Option<PathBuf> {
     if let Some(args) = handler.get("args").and_then(Value::as_array) {
         let program = PathBuf::from(handler.get("command").or_else(|| handler.get("exec"))?.as_str()?);
-        // The last part after either separator: a hook file can name a Windows path on any system.
-        let named = program.to_string_lossy().rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case(PROGRAM));
-        return (named && args.first()? == "hook" && args.get(1)? == id).then_some(program);
+        return (named_like_it(&program) && args.first()? == "hook" && args.get(1)? == id).then_some(program);
     }
     ["command", "powershell", "windows", "bash"].iter().filter_map(|k| handler.get(*k)?.as_str()).find(|c| is_ours(c, id)).and_then(|c| program_of(c, id))
 }
@@ -133,7 +178,28 @@ mod tests {
     }
 
     #[test]
+    fn builds_and_reads_back_the_form_for_sh() {
+        let mac = Path::new("/Users/jo/Library/Application Support/AgentWarden/bin/warden-guard");
+        let odd = Path::new("/home/jo o'neil/$HOME \"x\" `y` & co; *\\Åpp/warden-guard");
+        assert_eq!(posix(mac, "gemini", "BeforeTool"), "'/Users/jo/Library/Application Support/AgentWarden/bin/warden-guard' hook gemini BeforeTool");
+        assert_eq!(posix(odd, "codex", "Stop"), r#"'/home/jo o'\''neil/$''HOME "x" `y` & co; *'\\'Åpp/warden-guard' hook codex Stop"#);
+        for program in [mac, odd, Path::new("/opt/aw/warden-guard"), Path::new("/'/\\/warden-guard")] {
+            for command in [posix(program, "codex", "PreToolUse"), posix_or(program, "codex", "PreToolUse", 2)] {
+                assert!(is_ours(&command, "codex") && !is_ours(&command, "grok"), "{command}");
+                assert_eq!(program_of(&command, "codex").as_deref(), Some(program), "{command}");
+                assert_eq!(handler_program(&json!({ "type": "command", "bash": command }), "codex").as_deref(), Some(program));
+            }
+        }
+        // What this system's tools get.
+        let form = here(Path::new("/opt/aw/warden-guard"), "codex", "E", powershell);
+        assert_eq!(form.starts_with('&'), cfg!(windows), "{form}");
+    }
+
+    #[test]
     fn knows_its_own_entries() {
+        let unix = json!({ "type": "command", "command": "/opt/a w/warden-guard", "args": ["hook", "claude-code", "PreToolUse"] });
+        assert_eq!(handler_program(&unix, "claude-code"), Some(PathBuf::from("/opt/a w/warden-guard")));
+        assert_eq!(handler_program(&json!({ "command": "/opt/not-warden-guard", "args": ["hook", "claude-code", "x"] }), "claude-code"), None);
         let exec = json!({ "type": "command", "command": r"C:\AW\Warden-Guard.exe", "args": ["hook", "claude-code", "PreToolUse"] });
         assert_eq!(handler_program(&exec, "claude-code"), Some(PathBuf::from(r"C:\AW\Warden-Guard.exe")));
         assert_eq!(handler_program(&exec, "codex"), None);

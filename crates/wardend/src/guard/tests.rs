@@ -14,6 +14,9 @@ use super::store::{of, Guard};
 use crate::approvals::testutil;
 use crate::state::AppRef;
 
+#[cfg(unix)]
+mod disk;
+
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
@@ -1987,10 +1990,10 @@ fn odd_name() -> std::ffi::OsString {
     return std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9.txt".to_vec());
 }
 
-/// It cannot be written as JSON, and with it the notes about the whole session became an empty
-/// file: at the next start nothing the session changed could be undone.
+/// JSON has no form for such a name. The notes about the whole session once became an empty
+/// file because of one, and at the next start nothing the session changed could be undone.
 #[tokio::test]
-async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
+async fn a_file_whose_name_is_no_text_is_saved_like_any_other() {
     let (app, proj) = setup("g-oddname");
     let old = proj.join("old");
     write(old.join("a.txt"), "A");
@@ -1998,24 +2001,23 @@ async fn a_file_name_that_is_no_text_does_not_cost_the_sessions_notes() {
         return; // macOS takes no such name
     }
     let rm = json!({ "command": "rm -r old" });
-    let r = reason(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await);
-    assert!(r.contains("It deletes 2 files (4 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied. It saves the other 1 first."), "{r}");
-    let key = key_of(&app, "s1");
-    assert!(changes(&app, &key).await.is_empty(), "nothing was deleted yet");
+    let r = hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", rm.clone(), "t1")).await;
+    assert!(silent(&r), "both can be put back: {r}");
     std::fs::remove_dir_all(&old).unwrap();
     went_on(&app, "s1", &proj, "Bash", rm, "t1").await;
-    let odd = |list: Vec<Value>| list.into_iter().find(|c| c["path"].as_str().unwrap().ends_with("caf\u{FFFD}.txt")).expect("it is listed");
-    let c = odd(changes(&app, &key).await);
-    assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(false)), "{c}");
-    // An action that names the file itself is no reason to fail either.
-    write(old.join("b.txt"), "B");
-    std::fs::write(old.join(odd_name()), "ODD").unwrap();
-    hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "rm old/*" }), "t2")).await;
-
     of(&app).flush();
     super::store::forget_for_test(&app);
+
+    // After a restart: shown as far as it can be written, and put back under its own name.
+    let key = key_of(&app, "s1");
     let list = changes(&app, &key).await;
-    assert!(list.iter().any(|c| c["path"].as_str().unwrap().ends_with("a.txt") && c["can_restore"] == true), "still there after a restart: {list:?}");
+    assert_eq!(list.len(), 2, "{list:?}");
+    for shown in ["caf\u{FFFD}.txt", "a.txt"] {
+        let c = list.iter().find(|c| c["path"].as_str().unwrap().ends_with(shown)).expect(shown);
+        assert_eq!((c["op"].as_str(), c["can_restore"].as_bool()), (Some("delete"), Some(true)), "{c}");
+    }
+    assert_eq!(restore(&app, &key, json!({})).await["restored"], 2);
+    assert_eq!((std::fs::read_to_string(old.join(odd_name())).unwrap(), std::fs::read_to_string(old.join("a.txt")).unwrap()), ("ODD".into(), "A".into()));
     assert_eq!(of(&app).state(&app)["problem"], Value::Null);
 }
 
@@ -2600,7 +2602,7 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
 async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     let (app, proj) = setup("g-putback");
     let g = of(&app);
-    let exe = proj.join("warden-guard.exe");
+    let exe = proj.join(super::PROGRAM);
     let (file, key) = (proj.join("warden-guard.json"), crate::state::ApiTokens::guard_path(&app.data));
     let state = |app: AppRef| async move {
         let s = call(&app, "GET", "/api/guard/state", None).await.1;
@@ -2611,11 +2613,23 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     super::keep_reachable(&app, &g, &exe, 7891);
     assert_eq!(events(&app, "guard.config").len(), 1);
     assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
-    write(exe.clone(), "a program");
+    write(exe.clone(), "#!/bin/sh\n");
     app.tokens.write(&app.data).unwrap();
     super::write_hook_file(&exe, &app.data, 7891).unwrap();
+    // Linux and macOS start nothing without the permission for it: another problem, said once.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        super::keep_reachable(&app, &g, &exe, 7891);
+        super::keep_reachable(&app, &g, &exe, 7891);
+        assert_eq!(state(app.clone()).await, ("yellow".into(), "no_start".into()));
+        let said = events(&app, "guard.config").split_off(1);
+        assert_eq!(said.iter().map(|e| (e.details["problem"].as_str().unwrap(), e.details["error"].as_str().unwrap())).collect::<Vec<_>>(), [("no_start", "warden-guard has no permission to run")]);
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let said = events(&app, "guard.config").len();
     super::keep_reachable(&app, &g, &exe, 7891);
-    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", 1), "nothing was gone");
+    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", said), "nothing was gone");
     // The whole folder with the keys goes.
     std::fs::remove_dir_all(key.parent().unwrap()).unwrap();
     super::keep_reachable(&app, &g, &exe, 7891);
