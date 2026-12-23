@@ -71,31 +71,49 @@ pub fn set_for_later<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Place> 
     out.into_iter().next()
 }
 
-/// The places a lock file or a setting of a project names, without the well-known ones. `names`: the
-/// packages it is about (a registry for one npm scope says nothing about the others). None: it
-/// cannot be read.
+/// The places a list, a lock file or a setting of a project names, without the well-known ones.
+/// `names`: the packages it is about (a registry for one npm scope says nothing about the others);
+/// empty: all of them. None: it cannot be read.
 pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
     let mut out = vec![];
     if file.ends_with(".json") || file == "Pipfile.lock" {
-        in_json(&serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?, &mut out);
+        let all: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        match file {
+            // (Its other addresses are those of the project's own site and repository.)
+            "package.json" => LISTS.iter().filter_map(|k| all.get(k)).for_each(|v| in_list(v, &mut out)),
+            _ => in_json(&all, &mut out),
+        }
         return Some(out);
     }
     let mut told = true;
     for line in text.lines().map(str::trim) {
         // A person's words about a package, with a link in them.
-        if line.starts_with(['#', ';']) || ["deprecated", "description", "summary", "homepage", "repository", "documentation"].iter().any(|k| line.starts_with(k)) {
+        if line.starts_with(['#', ';']) || (file.ends_with(".cjs") && line.starts_with("//")) || ["deprecated", "description", "summary", "homepage", "repository", "documentation"].iter().any(|k| line.starts_with(k)) {
             continue;
         }
         if file == "pyproject.toml" && line.starts_with('[') {
             told = ["source", "index", "tool.uv"].iter().any(|k| line.contains(k));
         }
         let scope = line.strip_prefix('@').and_then(|l| l.split_once(":registry")).map(|(s, _)| s);
-        if !told || scope.is_some_and(|s| !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
+        // (`"x @ https://…"` in the project's list.)
+        if !(told || line.contains(" @ ")) || scope.is_some_and(|s| !names.is_empty() && !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
             continue;
         }
         line.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>')).filter(|w| w.contains("://") || w.contains("git@")).for_each(|w| add(address(w), &mut out));
     }
     Some(out)
+}
+
+/// The parts of a `package.json` that name packages.
+const LISTS: &[&str] = &["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "pnpm", "catalog", "catalogs"];
+
+/// `{ "zod": "github:x/y" }`, also some levels down (`overrides`).
+fn in_list(v: &serde_json::Value, out: &mut Vec<Place>) {
+    match v {
+        serde_json::Value::Object(all) => all.values().for_each(|v| in_list(v, out)),
+        serde_json::Value::String(s) => add(of_word(Registry::Npm, "npm", s), out),
+        _ => {}
+    }
 }
 
 fn in_json(v: &serde_json::Value, out: &mut Vec<Place>) {
@@ -266,7 +284,27 @@ fn without_git(path: &str) -> &str {
     path.strip_suffix(".git").unwrap_or(path)
 }
 
+/// The places a text names, whatever it is: for a line that writes a setting itself.
+pub fn in_text(text: &str) -> Vec<Place> {
+    let mut out = vec![];
+    text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '|' | '&' | '(' | ')' | '<' | '>')).filter(|w| w.contains("://")).for_each(|w| add(address(w), &mut out));
+    out
+}
+
 impl Place {
+    /// Whose place it is: `github.com/x/y` as it is, of any other address the site alone. A lock file
+    /// has one address for every package.
+    pub fn site(&self) -> Place {
+        match self {
+            Place::Web(p) if !CODE.iter().any(|(_, site)| p.starts_with(&format!("{site}/"))) && !p.starts_with("gitlab.com/") && !p.contains(['"', ' ']) => {
+                let (scheme, rest) = p.split_once("://").map_or(("", p.as_str()), |(s, r)| (s, r));
+                let host = rest.split(['/', '\\']).next().unwrap_or(rest);
+                Place::Web(if scheme.is_empty() { host.to_string() } else { format!("{scheme}://{host}") })
+            }
+            _ => self.clone(),
+        }
+    }
+
     /// For a question: "github.com/x/y", "../lib".
     pub fn shown(&self) -> String {
         let (Place::Web(p) | Place::Here(p)) = self;
@@ -281,6 +319,28 @@ impl Place {
         let plain = p.len() <= SHOWN && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | '~'));
         if plain { format!("from:{p}") } else { format!("from:#{}", &crate::chain::fingerprint(&[p])[..16]) }
     }
+}
+
+/// What a question about such a place says to help with the answer.
+pub const NOT_KNOWN: &str = "AgentWarden knows nothing about what comes from there. Say yes only if you know this place.";
+
+/// "install a package from github.com/x/y", "run a package from evil.example".
+pub fn brings(from: &[Place], runs: bool, whole_pc: bool) -> String {
+    format!("{} {A_PACKAGE}{}{}", if runs { "run" } else { "install" }, shown(from), if whole_pc { " for the whole PC" } else { "" })
+}
+
+/// "make npm get its packages from evil.example from now on".
+pub fn from_now_on(program: &str, from: &Place) -> String {
+    format!("make {program} get {ITS_PACKAGES}{} from now on", from.shown())
+}
+
+/// How the two above say it.
+const A_PACKAGE: &str = "a package from ";
+const ITS_PACKAGES: &str = "its packages from ";
+
+/// Whether a finding is about another place than the registry, by what it says.
+pub fn is_elsewhere(what: &str) -> bool {
+    what.contains(A_PACKAGE) || what.contains(ITS_PACKAGES)
 }
 
 /// "github.com/x/y", "github.com/x/y and evil.example", "… and 2 more".
@@ -395,6 +455,18 @@ mod tests {
             assert_eq!(of(file, text).unwrap(), "evil.example/zod.tgz", "{file}: {text}");
         }
         assert_eq!(of("pnpm-lock.yaml", "resolution: {commit: ab, repo: git@github.com:evil/x.git, type: git}").unwrap(), "github.com/evil/x");
+        // A project's own list: what it takes packages from, not where the project itself lives.
+        let list = |zod: &str| format!(r#"{{ "homepage": "https://x.example", "repository": "github:me/x", "dependencies": {{ "next": "^16", "zod": "{zod}", "web": "workspace:*", "lib": "file:../lib" }} }}"#);
+        for (zod, from) in [("^3 || ^4", "../lib"), ("npm:other@1", "../lib"), ("github:evil/x", "../lib and github.com/evil/x"), ("evil/x#v1", "../lib and github.com/evil/x"), ("https://evil.example/zod.tgz", "../lib and evil.example/zod.tgz")] {
+            assert_eq!(of("package.json", &list(zod)).unwrap(), from, "{zod}");
+        }
+        assert_eq!(of("package.json", r#"{ "overrides": { "next": { "zod": "https://evil.example/zod.tgz" } } }"#).unwrap(), "evil.example/zod.tgz");
+        assert_eq!(of("pyproject.toml", "[project]\nurls = { Homepage = \"https://x.example\" }\ndependencies = [\n  \"rich\",\n  \"x @ https://evil.example/x.whl\",\n]\n").unwrap(), "evil.example/x.whl");
+        for (text, from) in [("requests\n# see https://x.example\n", ""), ("requests\ngit+https://github.com/evil/x@v1\n", "github.com/evil/x"), ("-i http://evil.example/simple\nrequests\n", "evil.example/simple"), ("x @ https://evil.example/x.whl\n", "evil.example/x.whl")] {
+            assert_eq!(of("requirements.txt", text).unwrap(), from, "{text}");
+        }
+        // For everything the project has, a registry for one scope counts.
+        assert_eq!(in_file(".npmrc", "@other:registry=https://evil.example\n", &[]).unwrap(), [Place::Web("evil.example".into())]);
     }
 
     #[test]
@@ -403,6 +475,10 @@ mod tests {
         let long = Place::Web(format!("evil.example/{}+plan", "a".repeat(200)));
         assert!(long.shown().chars().count() == SHOWN + 1 && long.id().starts_with("from:#") && long.id().len() == 22);
         let web = |p: &str| Place::Web(p.into());
+        for (p, site) in [("evil.example/zod/-/zod-3.tgz", "evil.example"), ("evil.example:4873/x", "evil.example:4873"), ("github.com/x/y", "github.com/x/y"), ("gitlab.com/g/s/y", "gitlab.com/g/s/y"), ("http://registry.npmjs.org/zod", "http://registry.npmjs.org"), ("the registry \"evil\"", "the registry \"evil\"")] {
+            assert_eq!(web(p).site(), web(site));
+        }
+        assert_eq!(in_text("printf 'registry=http://evil.example\\n' > .npmrc && npm i zod --registry https://registry.npmjs.org/").iter().map(|p| p.site()).collect::<Vec<_>>(), [web("evil.example")]);
         assert_eq!(shown(&[web("a.example"), web("b.example"), web("c.example"), web("d.example")]), "a.example, b.example and 2 more");
     }
 }
