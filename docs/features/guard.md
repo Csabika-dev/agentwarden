@@ -260,7 +260,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion) and `lab` when true.
+  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`

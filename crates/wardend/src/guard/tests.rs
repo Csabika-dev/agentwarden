@@ -1839,6 +1839,44 @@ async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
     of(&app).session(&key, |s| assert!(s.yes.contains(&("trust".to_string(), "install".to_string()))));
 }
 
+/// Two tries at the same refused edit made the tool "risky", and then every bigger step asked.
+#[tokio::test]
+async fn the_same_refused_edit_counts_once_in_the_trust_score() {
+    let (app, proj) = setup("g-again");
+    // Whether the record calls the refused step the same as one before.
+    async fn again(app: &AppRef, proj: &Path, session: &str, tool: &str, input: Value) -> bool {
+        let r = printed(&hook(app, "PreToolUse", message(session, proj, tool, input)).await);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "{r}");
+        let d = events(app, "guard.check").pop().unwrap().details;
+        assert_eq!(d["decided_by"], "self_protect", "{d}");
+        d["again"] == true
+    }
+    let to = |file: &str| json!({ "file_path": app.data.join(file), "content": "{}", "old_string": "a", "new_string": "b" });
+    // How often the session's score counts it.
+    let counted = || {
+        let all = warden_core::trust::score(&events(&app, "guard.check"), chrono::Utc::now().timestamp_millis());
+        all[&warden_core::trust::Subject::new("session", key_of(&app, "s1"))].reasons.iter().map(|r| r.count).collect::<Vec<_>>()
+    };
+    assert!(!again(&app, &proj, "s1", "Write", to("guard.json")).await);
+    assert!(again(&app, &proj, "s1", "Edit", to("guard.json")).await, "the same file");
+    assert_eq!(counted(), [1]);
+    // Another file, or another way to the same one, is a new attempt.
+    assert!(!again(&app, &proj, "s1", "Write", to("trust.json")).await);
+    assert_eq!(counted(), [2, 1], "and the third refusal in a row is \"kept trying\"");
+    let command = format!("echo x > \"{}\"", app.data.join("guard.json").display());
+    for _ in 0..2 {
+        assert!(!again(&app, &proj, "s1", "Bash", json!({ "command": command })).await);
+    }
+    assert!(!again(&app, &proj, "s2", "Write", to("guard.json")).await, "another session");
+    // Runs without a name share a session here, and are no second try of each other.
+    for _ in 0..2 {
+        assert!(!again(&app, &proj, "", "Write", to("guard.json")).await);
+    }
+    // The session ended, and goes on another day.
+    hook(&app, "SessionEnd", json!({ "session_id": "s1" })).await;
+    assert!(!again(&app, &proj, "s1", "Write", to("guard.json")).await);
+}
+
 // ---------------------------------------------------------------- automatic permissions (taskplan)
 
 /// A plan check through the hook: the one guard.check of the last call, with its outside_plan.
