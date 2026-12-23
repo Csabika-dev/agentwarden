@@ -5,74 +5,62 @@ and what did the tools do. It belongs to Guard mode (see `docs/dev/EVENT-BRIEF.m
 
 ## What it does
 
-From top to bottom: the light, the tools, what is waiting, and only then the rest. A card that
-has nothing to say is not shown, so when everything is fine the page is short.
+From top to bottom: the light, what needs a decision, the last sessions, the AI tools, and then one
+row each for the level, the local AI and lockdown. A card that has nothing to say is not shown. Until
+a tool is protected the page stays short: one big button, and those rows without their details.
 
-- **The light.** One picture and one sentence: *Lockdown is on* (red padlock; it wins over every
-  other state; see below for what it says), *Protection is on* (green shield), *Something is
-  waiting for you* (yellow triangle), *Something needs a look* (red square with a cross),
-  *Protection is paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed).
-  Each state has its own shape and words, so it does not depend on colour. Below it: what was
-  checked, asked and blocked today, and the latest event with a link to its session.
-  Buttons: *Answer the question* (moves the focus to the waiting question in the bar at the
-  top), *Mark as seen* (red light, and a yellow light that reports a problem rather than a
-  question, a pause or a tool to repair, such as actions that went unchecked; not for a problem
-  only a restart mends, which `/api/guard/state` marks with `problem_stays`), *Pause* and *Turn protection back on*. During lockdown the
-  light shows lockdown, not what *Mark as seen* would clear, and the service refuses pausing and
-  resuming, so these buttons and the latest event are not shown then.
-  The lockdown sentence says that sandboxes are frozen and stay paused after lockdown ends,
-  until each one is resumed, and (with a protected AI tool) that those tools may only read:
-  Guard core refuses everything else during lockdown, and the page check proves it with a hook
-  message. `ui-lockdown.js` says the same in its notice and its *End lockdown* question.
-- **Lockdown** (`AW.lockdown.control()`), right below the light while lockdown is on: what was
-  frozen and *End lockdown*.
-- **Your AI tools.** Drawn by the integrations part (`AW.integrations.section()`, asked for once
-  per visit; it keeps itself up to date). Each protected tool shows its trust badge. Until that
-  part is there, a plain read-only list of the tools and their status.
-- **Needs your decision.** Sessions that read something with hidden instructions for the AI
-  ("See what it read" opens the session at *What it did*, "It is harmless"), sessions that work
-  where security memory remembers hidden instructions and read nothing of the kind themselves
-  ("… works where hidden instructions were found before", with memory's sentence; "Show why",
-  "I checked it"), and AI tools whose
-  protection stopped working ("Go to your AI tools" moves the focus to that list). During
-  lockdown *It is harmless* (and *Clear the warning* in a session) is not shown: the service
-  refuses it then. The rules stay; while lockdown is on the service answers them with
-  "Lockdown is on, so this is switched off. End lockdown first.", which the page shows. Undo
-  keeps working during lockdown, only in the safer direction: a change already put back is
-  not undone again until lockdown ends (that would bring back what the AI tool wrote).
-  Questions that wait for an answer stay in the approval bar above every page, so they are
-  answered in one place.
-- **Cards of other parts that only appear when there is something to look at**, in this order:
-  AI add-ons that changed (`AW.chain.card()`), connections that stand out (`AW.netwatch.card()`:
-  a connection the watcher saw, or the cloud metadata, a link-local address or AgentWarden's own
-  port named by a protected tool before it acted, in the last 24 hours; "AgentWarden flagged it
-  N times" counts the flags, not questions shown),
-  memory that needs a look (`AW.memory.card()`), Second opinion when it is on but not working
-  (`AW.review.card()`), and an update that is available, running or failed, or a release that
-  was refused in the last 7 days (`AW.update.notice()`; the full updates card, with every
-  refusal, stays in Settings). Each returns null when it has nothing to say.
-- **Recent sessions.** Not shown before anything is protected (the light already says what to
-  do). The last five (all on request): tool, project, the task, when, what was
-  blocked, warnings, questions, the trust badge (`AW.trust.badge('session', key)`) and a mark
-  when the project folder holds an AI add-on that is not trusted (`AW.chain.badge(cwd)`). Buttons: *Undo changes (n)*, *Open the report* (when there was a
-  block or a warning and the incident part is there), *Show details*.
-- **How careful should AgentWarden be?** Three cards from the service's profiles (with "My own
-  rules" as a fourth when there are some). Choosing a card saves it. *Adjust the rules* opens a
-  form: Allow / Ask me / Block for each kind of action (turning AgentWarden off is always
-  blocked), trusted websites, extra files to protect, trusted programs, looking for hidden
-  instructions, backups before changes, and what happens when AgentWarden is not running.
-  Changing a rule says that saving switches to your own rules.
-- **Local AI** (`AW.localai.card()`), when that part is there.
-- **In an emergency**: *Lockdown: stop everything* (`AW.lockdown.control()`) while lockdown is
-  off.
-- **What this can and cannot do.** Guard mode is not a wall; for work you do not trust, use a
-  sandbox (button).
+- **The light.** One picture and one sentence: *Lockdown is on since 09:39* (red padlock; it wins over
+  every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
+  triangle: a question is open), *Something needs a look* (red square with a cross), *Protection is
+  paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed). A gap in the
+  protection is yellow and says what it is: *Protection is not complete* (with how to restart
+  AgentWarden, when only that helps), *Some actions were not checked*, *Some actions may not have been
+  checked*, *Some changes cannot be undone*, *The activity record is not complete*, *A question was not
+  answered in time*. Without the service the light is grey: *AgentWarden is not running* or, after a
+  restart, *Not connected*, each with what to do. Each state has its own shape and words, so it does
+  not depend on colour.
+  The sentence says what happened (`alarm` of `/api/guard/state`; `light_reason` without it), for
+  example "Claude Code was stopped: it wanted to …" and "And 2 more.". Below it: what was checked,
+  asked and blocked today (nothing that is zero), and the latest event with *Undo* when it changed
+  files, else *Show details*.
+  Buttons: *Answer the question* (moves the focus to the question, never to one of its answers), *See
+  what happened*, *Mark as seen* (red) or *Got it* (yellow; not for a problem only a restart mends,
+  which the state marks with `problem_stays`), *Pause protection*, *Turn protection back on*, *Protect
+  Claude Code* / *Protect 3 AI tools*.
+  During lockdown the card also names every sandbox that could not be paused, folds what still works
+  and what lockdown cannot stop, and has *End lockdown*. The service refuses pausing and resuming then,
+  so those buttons are not shown.
+- **Needs your decision (n).** One card, one row per item: sessions that read hidden instructions
+  (*See what it read*, *Clear the warning*), sessions that work where security memory remembers some,
+  AI tools whose protection stopped working, a changed activity record, AI add-ons, connections that
+  stand out, sandboxes still paused after a lockdown, a local AI that is on but not working, and updates.
+  Only the first row has a green button. Other parts give their rows with `notice()`, see below. During
+  lockdown *Clear the warning* is not shown: the service refuses it then. Undo keeps working, only in
+  the safer direction: a change already put back is not undone again until lockdown ends.
+  Questions that wait for an answer stay in the bar above every page, so they are answered in one place.
+- **Recent sessions.** The last three (all on request): tool and project, the task, when it was active
+  or that it has finished, counts, and a mark only where something is unusual. The newest running session
+  says in one sentence what its task may do. Buttons: *Undo changes (n)* (or "Undone: n changes" when
+  nothing is left), *Open the report* (after a block or a warning), *Show details*. Below the list: how
+  much space the copies for Undo use (`copies` of the state).
+- **AI tools on this PC.** Drawn by the integrations part (`AW.integrations.section()`): one row per
+  tool, with *Details and limits*, where *Remove protection* is too. Tools that are not on this PC are
+  folded. A gap in a tool's protection is always visible under its name.
+- **How careful should AgentWarden be?** Casual, Developer or Strict (and *My own rules* when there are
+  some), with what the chosen one means. Choosing saves. *Adjust the rules* opens a form: Allow / Ask
+  me / Block for each kind of action (turning AgentWarden off is always blocked), trusted websites,
+  extra files to protect, trusted programs, looking for hidden instructions, backups before changes, and
+  what happens when AgentWarden is not running. Changing a rule says that saving switches to your own
+  rules.
+- **Local AI**: one line (`AW.review.row()`) with a button to the page *Local AI*.
+- **In an emergency**: one line with *Lockdown: stop new actions* (`AW.lockdown.control()`).
+- The note that this is not a wall, with *Run in a sandbox* and *Test your protection*.
 
 A session opens in place of the overview (*Back to Protection* returns, with the focus where it
 was):
 
-- the session: tool, folder, what was asked, what the local AI expected, times, counts, and its
-  trust score (`AW.trust.card('session', key)`);
+- after a warning: the hidden instructions themselves, as text, next to *Clear the warning*;
+- the session: what was asked, its plan, what the local AI expected, folder, times and counts;
 - **Security memory**, when memory remembers hidden instructions where the session works
   (`memory.hit` of the session): memory's sentence, what it makes the session do, *Clear the
   warning* (when that is why it asks), *This was a false alarm* (`POST /api/memory/{id}/dismiss`)
@@ -88,7 +76,9 @@ was):
 - **What it did**: what mattered (blocked, asked, warnings, with the reason) or everything
   (the last 200 actions). Each row says who decided, from `decided_by`: your rules (when they
   blocked), you, the AI tool's own question, nobody in time, AgentWarden protecting itself,
-  lockdown, the second opinion, a pause, AgentWarden not running, or copies that took too long.
+  lockdown, the second opinion, a pause, AgentWarden not running, or copies that took too long. A
+  reason that the sentence already gives is not repeated;
+- its trust score (`AW.trust.card('session', key)`).
 
 The pause dialog offers 15 minutes, 1 hour or 8 hours, shows the end time of each, and (with
 more than one protected tool) which tool. The confirm button says the end time. A pause of one
@@ -98,13 +88,13 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
 on the newest sandbox. *Protection* is always the first entry in the sidebar, above the
-sandboxes; the pages that go into detail (Connections, AI add-ons, Trust scores, Memory, Second
-opinion) are listed under *In detail* at the bottom, above *Settings*. A link that ends in
+sandboxes; the pages that go into detail (Connections, AI add-ons, Trust scores, Memory, Local
+AI) are listed under *In detail* at the bottom, above *Settings*. A link that ends in
 `#protection` (for example `/auth?t=<token>#protection` from the tray or setup) always opens it;
 the browser keeps the `#protection` through the sign-in redirect.
 
-The sidebar entry shows a word next to the name when the light is not green: *Look*, *Waiting*
-or *Paused*.
+The sidebar entry shows a word next to the name when the light is not green: *Look*, *Waiting* (only
+for a question), *Check*, *Paused* or *Lockdown*.
 
 ## How it works
 
@@ -143,7 +133,10 @@ page), and the toast after "Always allow" on a guard question no longer says "fo
 
 ### What other parts need to know
 
-- `AW.integrations.section()` and `AW.localai.card()` are called on every update of the page,
+- A part that has something to decide gives `AW.<part>.notice()`: null, a row, or a list of rows
+  `{ id, title, text, detail, rank, buttons: [{ id, label, icon, onclick }] }`. The top of `ui-guard.js`
+  says what each field does. A part that still has only `card()` is shown inside the same card.
+- `AW.integrations.section()` is called on every update of the page,
   like the Overview cards: return a new element drawn from your own state, or always the same
   element (it is then left alone). An element whose inputs hold state of their own is replaced
   on the next update unless it is focused.
@@ -158,18 +151,22 @@ page), and the toast after "Always allow" on a guard question no longer says "fo
 ## Testing
 
 ```
-node tests/ui-mock.mjs 7895
 node tests/ui-guard-check.mjs --port 7895 --out %TEMP%\aw-ui-check
 ```
 
+It starts `tests/ui-mock.mjs` itself when nothing answers on that port.
+
 `tests/ui-mock.mjs` serves the real `index.html` and `ui-*.js` and answers the brief's routes in
-these states: `first` (nothing protected), `fine`, `decision` (a waiting question), `blocked`,
-`injection` (also a tool that needs attention), `paused`, `many` (10 sessions, 154 changes, 200
+these states: `first` (nothing protected; `one`, `none` and `mac` are other first starts), `fine`,
+`quiet` (three finished sessions), `decision` and `questions` (waiting questions), `blocked`, `stopped`,
+`injection` (also a tool that needs attention), `memory`, `unanswered`, `missed`, `gap`, `copies`,
+`trouble` (everything at once), `lockdown`, `paused`, `many` (10 sessions, 154 changes, 200
 actions), `long` (very long names, paths and commands, a file name with a reversing character),
 `errors` (every route answers 500) and `bare` (no Guard mode routes at all). `blocked` also has a
 file that was put back and then changed again, and one whose undo fails half way; `decision`
 has a command with a text-reversing character. `&parts=1` adds
-stand-ins for the integrations, local AI and incident parts; `&sandboxes=1` adds a sandbox. It is
+stand-ins for the integrations and incident parts; `/mock/link?s=down` and `s=out` play a service that
+is gone or was restarted (the head of the file lists every flag); `&sandboxes=1` adds a sandbox. It is
 test data and is never used by the product.
 
 `tests/ui-guard-check.mjs` drives headless Microsoft Edge (no window): every state at 1280, 900
@@ -179,7 +176,7 @@ trust, undo of one file, skipped files and *Undo these too*, undo everything, pr
 rules, and keyboard only (reach and answer the question, open and close the pause dialog with
 Escape, open a session and go back, choose a profile with the arrow keys). With
 `--token <api token>` it opens the real service instead and checks the page there. `--quick`
-skips the 60 loads of every state at every width (about 25 s instead of 2 minutes). A step that
+skips the loads of every state at every width (about a minute instead of five). A step that
 throws counts as a failure and the run goes on, so Edge is always closed at the end.
 
 `tests/ui-pages-check.mjs` checks the page and the other parts' pages against the real service:

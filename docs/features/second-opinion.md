@@ -20,8 +20,8 @@ PC looks at that action first. If something worries it, the question says so in 
 
 ## How to use it
 
-1. Turn on the local AI first: **Protection** page, card **Local AI (optional)**.
-2. Open **Second opinion** in the sidebar and choose one of three:
+1. Open **Local AI** in the sidebar and turn the local AI on (step 1 on that page).
+2. Choose one of three in step 2:
 
 | Choice | What happens |
 |---|---|
@@ -32,7 +32,7 @@ PC looks at that action first. If something worries it, the question says so in 
 The page shows how many questions got a second opinion since AgentWarden started, how many got a warning,
 how many were refused, and how many went to you without one. If most questions get none, it says why in plain
 words (for example: the model answers too slowly on this PC). The sidebar then shows "Not working" next to
-the page name. The Protection page gets a short note only in that case (`AW.review.card()` is null otherwise).
+the page name. The Protection page then lists it under "Needs your decision" (`AW.review.notice()` is null otherwise).
 
 While Second opinion is on, the model stays in your PC's memory for 5 minutes after AgentWarden last used it
 (instead of the local AI's usual 30 seconds). That holds for every use: a second opinion, and the local AI's
@@ -50,7 +50,7 @@ longer than an AI tool waits for its answer, so without this almost no question 
 | The local AI is busy with other questions | It answers one question at a time. With several AI tools working at once, some questions wait up to 3 seconds for their turn and then go to you without a second opinion. | Nothing. |
 | The model's answers cannot be used | The model does not fill in the form (it writes prose, or nothing). | Choose another model. |
 | Ollama is not running on this PC | Ollama could not be reached. | Start Ollama. |
-| Ollama reported a problem, followed by Ollama's own words | Ollama is running and refused the request, for example "model requires more system memory" or "model not found". | For memory: close programs that need a lot of it, or choose a smaller model. For a missing model: choose the model again on the Protection page. |
+| Ollama reported a problem, followed by Ollama's own words | Ollama is running and refused the request, for example "model requires more system memory" or "model not found". | For memory: close programs that need a lot of it, or choose a smaller model. For a missing model: choose the model again on the Local AI page. |
 
 ## How it works
 
@@ -325,7 +325,7 @@ What follows from it:
   slow"; the setting, who may change it, and a damaged settings file.
 - `cargo test -p wardend localai`: two more tests for the marked blocks (what counts as "in memory"; the
   5-minute keep changes nothing else in the request).
-- `node tests/review-e2e.mjs <data> 7900 <mock port>` against a test daemon: 54 checks of the API and of the
+- `node tests/review-e2e.mjs <data> 7900 <mock port>` against a test daemon: 55 checks of the API and of the
   page (in a small stand-in for the browser, with the real API behind it), then 3 more after a restart.
 
 ## Limits (honest)
