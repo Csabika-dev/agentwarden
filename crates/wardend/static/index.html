@@ -2533,8 +2533,9 @@ VIEWS.network = {
     for (const e of c.net) {
       const host = (e.network && e.network.host) || e.resource; if (!host || e.category === 'dns') continue; // looking an address up is not a visit
       const x = hosts.get(host) || { host, n: 0, went: 0, failed: 0, refused: 0, out: 0, inn: 0 };
-      x.n++;
-      if (e.action === 'network.blocked') x.refused++; else if (e.action !== 'network.close') x[e.result === 'error' ? 'failed' : 'went']++;
+      const d = e.details || {}, many = d.other_addresses ? 1 : Number(d.repeated) || 1; // one entry can stand for many
+      x.n += many;
+      if (e.action === 'network.blocked') x.refused += many; else if (e.action !== 'network.close') x[e.result === 'error' ? 'failed' : 'went']++;
       if (e.action === 'network.close' && e.network) { x.out += Number(e.network.bytes_out) || 0; x.inn += Number(e.network.bytes_in) || 0; }
       hosts.set(host, x);
     }
