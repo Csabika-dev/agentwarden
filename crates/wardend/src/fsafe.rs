@@ -422,7 +422,7 @@ const UNIX_SYSTEM_TREES: &[&str] = &[
 /// refused themselves; a folder inside them is fine (macOS's per-user temporary folder is in
 /// `/private/var/folders`, Linux's in `/tmp`).
 #[cfg_attr(windows, allow(dead_code))]
-const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/var/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
 /// In the home folder: where everything of one kind goes. No project either, though a person
 /// may give one of them to a sandbox.
 #[cfg_attr(windows, allow(dead_code))]
@@ -605,7 +605,7 @@ mod tests {
         for (what, folders) in [
             (Broad::Disk, &["/", "/mnt/c", "/media/me", "/media/me/STICK", "/run/media/me/STICK"][..]),
             (Broad::System, &["/usr", "/usr/share/app", "/etc", "/var/lib/x", "/run", "/run/media"]),
-            (Broad::Many, &["/opt", "/var", "/tmp", "/home", "/mnt", "/media", "/home/me/Documents", "/home/me/downloads", "/home/me/.config", "/home/me/.local/share"]),
+            (Broad::Many, &["/opt", "/var", "/tmp", "/home", "/var/home", "/mnt", "/media", "/home/me/Documents", "/home/me/downloads", "/home/me/.config", "/home/me/.local/share"]),
         ] {
             for f in folders {
                 assert_eq!(linux(f), Some(what), "{f} holds more than a project");
@@ -613,7 +613,7 @@ mod tests {
         }
         for project in [
             "/home/me/code/shop", "/home/me/Documents/book", "/home/me/.config/nvim", "/opt/shop", "/srv/www/shop", "/tmp/try", "/mnt/c/code", "/media/me/STICK/shop", "/run/media/me/STICK/shop",
-            "/home/you/shop", "/var/www/shop",
+            "/home/you/shop", "/var/home/you/shop", "/var/www/shop",
         ] {
             assert_eq!(linux(project), None, "{project} can be a project");
         }

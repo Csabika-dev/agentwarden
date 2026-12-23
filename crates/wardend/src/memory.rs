@@ -373,8 +373,9 @@ fn open(app: &AppRef, settle: Duration) -> (Arc<Shared>, Receiver<(Instant, Job)
     let aside = locked_file_aside(&file);
     let mut store: Store = crate::follow::load(app, &file);
     store.version = 1;
-    // Read after all (the lock went away in between): nothing to set aside.
-    let aside = aside.filter(|_| store.entries.is_empty());
+    // Read after all (the lock went away in between), or moved out of the way as a file that
+    // cannot be used (Linux and macOS let that be done): nothing to set aside.
+    let aside = aside.filter(|_| store.entries.is_empty() && file.exists());
     if let Some(kept) = aside.as_ref().and_then(|p| p.file_name()) {
         app.record(Draft::new("memory", "memory.unreadable", "daemon").resource("memory.json").severity(Severity::Medium).details(json!({ "kept_as": kept.to_string_lossy() })));
     }
@@ -554,7 +555,12 @@ fn record_hit(app: &AppRef, sh: &Shared, session: &str, e: &Entry, effect: Effec
 
 /// The home folder, a drive, or a folder that holds the person's Documents or Desktop is
 /// never "a project": remembering one would put nearly every session under suspicion.
+/// On Linux and macOS what Guard mode takes for more than a project is none here either.
 fn is_broad(dir: &Path, home: &Path) -> bool {
+    // (There the folder may also be named through a link, such as `/home` or `/tmp`.)
+    if !cfg!(windows) && crate::guard::too_broad(&crate::guard::real_path(home), &crate::guard::real_path(dir)) {
+        return true;
+    }
     let d = mem::path_key(&dir.to_string_lossy());
     let home = mem::path_key(&home.to_string_lossy());
     dir.parent().is_none() || d.len() <= 3 || (home.len() > 3 && (mem::inside(&home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}"))))
@@ -626,9 +632,23 @@ fn session_check(app: &AppRef, sh: &Shared, key: &str) -> Outcome {
 /// AgentWarden's own folders: its data, its program folder, and its source tree when it runs
 /// from one (the demo files there contain injections on purpose).
 fn own_folders(app: &AppRef) -> Vec<String> {
-    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe = crate::guard::own_program().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     let repo = app.agent_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("agent")).then(|| app.agent_dir.parent().map(Path::to_path_buf)).flatten();
     [Some(app.data.clone()), exe, repo].into_iter().flatten().map(|p| mem::path_key(&p.to_string_lossy())).collect()
+}
+
+/// Since when a file is as it is, besides the date it says it was changed, which any program can
+/// set back. Windows: when it was made. Linux and macOS: when anything about it last changed,
+/// its name and its dates included; the system keeps that, and no program can set it.
+fn became(md: &std::fs::Metadata) -> std::io::Result<SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let since = u64::try_from(md.ctime()).ok().zip(u32::try_from(md.ctime_nsec()).ok()).and_then(|(s, n)| SystemTime::UNIX_EPOCH.checked_add(Duration::new(s, n)));
+        since.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+    }
+    #[cfg(not(unix))]
+    md.created()
 }
 
 /// Decides whether one recorded finding is remembered.
@@ -677,9 +697,9 @@ fn consider(app: &AppRef, sh: &Shared, c: Candidate) -> Outcome {
                 return sh.skip("one of AgentWarden's own files");
             }
             let rel: String = full.to_string_lossy().chars().skip(root.to_string_lossy().chars().count()).collect();
-            let rel = rel.trim_start_matches('\\').to_string();
+            let rel = rel.trim_start_matches(['\\', '/']).to_string();
             // Anything newer than the session may be the session's own work, however it was written.
-            let changed = |md: &std::fs::Metadata| [md.modified(), md.created()].into_iter().any(|t| t.map_or(true, |t| t >= started));
+            let changed = |md: &std::fs::Metadata| [md.modified(), became(md)].into_iter().any(|t| t.map_or(true, |t| t >= started));
             match full.parent().and_then(|p| fsafe::plain_dir(p.to_str()?)).and_then(|_| std::fs::symlink_metadata(&full).ok()) {
                 None => return sh.skip(NOT_PLAIN),
                 Some(md) if changed(&md) => return sh.skip(CHANGED),
@@ -790,7 +810,7 @@ fn without_dots(path: &str) -> String {
             _ => parts.push(part),
         }
     }
-    parts.join("\\")
+    parts.join(std::path::MAIN_SEPARATOR_STR)
 }
 
 struct Memory;

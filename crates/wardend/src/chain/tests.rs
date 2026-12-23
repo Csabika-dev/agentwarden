@@ -1,6 +1,7 @@
 //! Tests on real files in temporary folders: a made-up home folder and made-up projects.
 //! Nothing here reads the real home folder (`homes` is replaced under `cfg(test)`).
 use super::*;
+use crate::testdir::{link_folder, native, remove_link};
 use axum::body::Body;
 use axum::http::Request;
 use serde_json::json;
@@ -36,25 +37,6 @@ impl Drop for Tmp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// A path as this system writes it.
-fn native(rel: &str) -> String {
-    rel.replace('/', std::path::MAIN_SEPARATOR_STR)
-}
-
-/// A link to a folder. (On Windows a junction, which needs no special rights to create.)
-fn link_folder(link: &Path, target: &Path) {
-    #[cfg(windows)]
-    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success());
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link).is_ok();
-    assert!(made, "could not create a link for the test");
-}
-
-/// Removes the link itself, not what it leads to.
-fn remove_link(link: &Path) {
-    if cfg!(windows) { std::fs::remove_dir(link).unwrap() } else { std::fs::remove_file(link).unwrap() }
 }
 
 fn put(root: &Path, rel: &str, text: &str) -> PathBuf {
