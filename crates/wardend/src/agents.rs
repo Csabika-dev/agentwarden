@@ -1039,7 +1039,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             let config = m.workspace.join("home").join(".claude");
             std::fs::create_dir_all(&config).context("creating Claude Code's settings folder in the workspace")?;
             neutralise_user_settings(app, sb, &config);
-            let model = if m.agent.model.trim().is_empty() { "claude-opus-5-5".to_string() } else { m.agent.model.trim().to_string() };
+            let model = if m.agent.model.trim().is_empty() { warden_core::pricing::DEFAULT_MODEL.to_string() } else { m.agent.model.trim().to_string() };
             if !model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) || model.len() > 128 {
                 bail!("invalid model name");
             }
