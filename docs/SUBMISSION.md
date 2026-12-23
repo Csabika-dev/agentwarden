@@ -80,7 +80,7 @@ An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audi
   running.
 - **The record:** checking it no longer holds up a question. A damaged sandbox file is kept and reported.
 - **The spending limit of a sandbox** (the gateway is from before the event): text that calls itself a picture no longer gets past it,
-  and a long conversation is no longer refused while its budget has room.
+  and a conversation with fallback models, summaries or a PDF gets much further with the same budget.
 - **Second opinion:** the local AI first says whether you asked for this step, and warns only when you did not.
 - **Connections** show the name of a site first, with the address beside it.
 - **The dashboard:** one header message instead of five, decisions right under the light, one page for the local AI, and shorter pages.

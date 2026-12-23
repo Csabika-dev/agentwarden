@@ -63,7 +63,7 @@ What is new in each version, in plain words. The full list of commits is on
 - **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
-  before, it was one. A long conversation that Claude sums up for itself is no longer refused halfway.
+  before, it was one. A conversation that uses Claude's fallback models or its own summaries gets much further too.
 - **One key is one line in the record.** An AI program sends its whole conversation again with every request; a removed
   key was recorded each time and lowered the sandbox's trust score each time.
 - **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
@@ -79,7 +79,8 @@ What is new in each version, in plain words. The full list of commits is on
   was refused.
 - A damaged sandbox keeps its place in the menu and says what is wrong, instead of disappearing.
 - Copies for Undo are never thrown away while the session that made them is still running.
-- In a sandbox, harmless words such as `task-manager-with-a-long-name` are no longer taken for a key and cut out.
+- In a sandbox, harmless names such as `mcp__task-manager__create_task_with_a_long_name` are no longer taken for a key and
+  cut out.
 - `wardend` refuses an option it does not know. Before, it ignored a mistyped `--port` and started on the usual port.
 
 ## 0.2.1 (December 23, 2026)
