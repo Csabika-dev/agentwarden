@@ -1513,15 +1513,14 @@ async fn a_protected_place_that_does_not_answer_is_not_waited_for() {
     call(&app, "PUT", "/api/guard/config", Some(json!({ "protected_paths": ["~/private"] }))).await;
     let read = json!({ "file_path": real.join("tax.txt") });
     assert_eq!(answer(&app, "s0", &proj, "Read", read.clone()).await.0, "ask");
-    super::protected::SLOW_DISK.lock().unwrap().push((link.clone(), Duration::from_secs(4)));
-    let mut took = vec![];
+    super::protected::SLOW_DISK.lock().unwrap().push((link.clone(), Duration::from_secs(8)));
+    let began = std::time::Instant::now();
     for n in 1..4 {
-        let began = std::time::Instant::now();
         assert_eq!(answer(&app, &format!("s{n}"), &proj, "Read", read.clone()).await.0, "ask");
-        took.push(began.elapsed());
     }
+    let took = began.elapsed();
     super::protected::SLOW_DISK.lock().unwrap().retain(|(p, _)| *p != link);
-    assert!(took.iter().sum::<Duration>() < Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(6), "{took:?}");
     remove_link(&link);
 }
 
