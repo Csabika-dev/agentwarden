@@ -185,7 +185,7 @@ fn records_cut_off_at_the_end() {
     let a = [w.anchor(10), w.anchor(20), w.anchor(30), w.anchor(40)];
     let v = check(&w.input(&a));
     assert_eq!((v.state, v.kind, v.from_seq, v.to_seq), (State::Mismatch, Some("cut"), Some(26), Some(40)));
-    assert_eq!(v.sentence, format!("The newest records are missing: on {} the record went up to #40, now it ends at #25.", w.at(40)));
+    assert_eq!(v.sentence, format!("The newest records are missing: on {}, the record went up to #40, now it ends at #25.", w.at(40)));
     assert!(v.notes.iter().any(|n| n.contains("loses power")));
     // While records wait for a full disk, the end of the file is behind and nothing is wrong.
     let v = check(&Input { pending: 15, ..w.input(&a) });
@@ -207,7 +207,7 @@ fn records_cut_off_and_then_continued() {
         w.write(&e);
         e
     };
-    let said = format!("Records were removed from the end: on {} the record went up to #40, but only #1 to #25 are left of what it held then. Everything after that is newer.", w.at(40));
+    let said = format!("Records were removed from the end: on {}, the record went up to #40, but only #1 to #25 are left of what it held then. Everything after that is newer.", w.at(40));
     // Past the old end: the next start of AgentWarden wrote a fingerprint of the shortened record.
     let e = continued(30);
     let start = Anchor { seq: 25, time: w.t0 + Duration::minutes(599), ..w.anchor(25) };
@@ -279,7 +279,7 @@ fn a_deleted_record() {
     let a = [w.anchor(3), w.anchor(40)];
     let v = check(&w.input(&a));
     assert_eq!((v.state, v.kind), (State::Mismatch, Some("started_over")));
-    assert!(v.sentence.starts_with(&format!("An earlier record is gone: on {} it went up to #40, the present one begins ", w.at(40))), "{}", v.sentence);
+    assert!(v.sentence.starts_with(&format!("An earlier record is gone: on {}, it went up to #40, the present one begins ", w.at(40))), "{}", v.sentence);
     // Together with everything else in the folder: said, but not as an attack.
     let v = check(&Input { older_files: false, ..w.input(&a) });
     assert!((v.state, v.kind) == (State::Unclear, Some("started_over")) && v.key.is_some(), "{v:?}");
