@@ -1621,13 +1621,12 @@ fn installs_what(p: &str, l: &[String]) -> String {
     if let Some(from) = l.iter().find(|a| outside(a)) {
         return format!("install a package from outside the registry ({})", from.chars().take(80).collect::<String>());
     }
-    // The values of these are no packages: `pip install -r requirements.txt`.
-    const TAKES: &[&str] = &["-r", "--requirement", "-c", "--constraint", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter", "--registry", "--tag", "-t", "--target", "--group", "-G", "--python"];
     let mut names = vec![];
     let mut k = 0;
     while k < l.len() {
         if l[k].starts_with('-') {
-            k += if TAKES.contains(&l[k].as_str()) { 2 } else { 1 };
+            // The value of an option is no package: `pip install -r requirements.txt`.
+            k += if !l[k].contains('=') && packages::takes_value(p, &l[k]) { 2 } else { 1 };
             continue;
         }
         names.push(l[k].as_str());
@@ -1635,7 +1634,9 @@ fn installs_what(p: &str, l: &[String]) -> String {
     }
     let verb = names.iter().position(|a| matches!(*a, "install" | "i" | "add" | "ci" | "require" | "get" | "update" | "up" | "upgrade")).map_or(0, |v| v + 1);
     let updates = verb > 0 && matches!(names[verb - 1], "update" | "up" | "upgrade");
-    let new: Vec<&str> = names[verb.min(names.len())..].iter().copied().filter(|a| !a.starts_with('.') && !a.starts_with('/')).collect();
+    // A folder of the project is no new package. (`npm i a/b` is one, from GitHub.)
+    let path = |a: &str| a.starts_with(['.', '/', '~']) || a.contains('\\') || (a.contains('/') && packages::has_no_slash(p));
+    let new: Vec<&str> = names[verb.min(names.len())..].iter().copied().filter(|a| !path(a)).collect();
     match new.as_slice() {
         _ if updates || p == "dotnet" => "update the packages of this project (their install scripts run)".into(),
         [] => "install the packages this project lists (their install scripts run)".into(),

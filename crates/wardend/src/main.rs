@@ -2,6 +2,7 @@
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
 mod agents;
 mod api;
+mod apikey;
 // Windows: Setup.ps1 handles start at login; the module's tests still run there.
 #[cfg(any(not(windows), test))]
 // macOS uses only its LaunchAgent part, Linux only the systemd/XDG part.
@@ -30,6 +31,7 @@ mod vault;
 mod netwatch;
 mod chain;
 mod memory;
+mod notify;
 mod decoy;
 mod runlater;
 mod publish;
@@ -90,7 +92,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
                 (None, false) => "AgentWarden was not set to start at login.".into(),
             });
         }
-        std::fs::create_dir_all(&a.data)?;
+        state::make_data_dir(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
         let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
         let port = a.port;
@@ -129,7 +131,7 @@ fn autostart_cli(arg: &str, a: &Args) -> i32 {
             lines.extend(left(&done.others));
             return Ok(if lines.is_empty() { "AgentWarden was not set to start at login.".into() } else { lines.join("\n") });
         }
-        std::fs::create_dir_all(&a.data)?;
+        state::make_data_dir(&a.data)?;
         let data = std::fs::canonicalize(&a.data)?;
         let l = autostart::Launch { exe: std::env::current_exe()?, args: autostart::daemon_args(&data, a.port, &std::env::current_exe()?) };
         let before = replaced(&t.entries(), &me);
@@ -222,11 +224,14 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
     // The analyzer's stdin is a pipe that only this process holds. If wardend exits for
     // any reason (even when it is killed), the OS closes the pipe and the analyzer stops,
     // so a leftover analyzer never attaches to a later daemon and duplicates its alerts.
-    std::process::Command::new(exe)
+    let watcher = std::process::Command::new(exe)
         .args(["--daemon", &format!("http://127.0.0.1:{port}"), "--data", &data.display().to_string(), "--exit-with-parent"])
         .stdin(std::process::Stdio::piped())
         .spawn()
-        .ok()
+        .ok()?;
+    #[cfg(target_os = "macos")]
+    let watcher = apikey::tell_watcher(data, watcher);
+    Some(watcher)
 }
 
 /// Ctrl+C or, on Linux and macOS, SIGTERM: what setup.sh, systemd and launchd stop it with.
@@ -253,9 +258,15 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = update::helper_main() {
         std::process::exit(code);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(code) = warden_secrets::helper_main() {
+        std::process::exit(code);
+    }
     let args = parse_args();
-    std::fs::create_dir_all(&args.data)?;
+    state::make_data_dir(&args.data)?;
     let data = std::fs::canonicalize(&args.data)?;
+    // The dashboard, the record and the AI tools' settings name files in it, and they are text.
+    anyhow::ensure!(data.to_str().is_some(), "the path of the data folder is not valid text: {}. Choose another folder with --data.", data.display());
     let data = PathBuf::from(data.to_string_lossy().trim_start_matches(r"\\?\"));
     let agent_dir = std::fs::canonicalize(&args.agent_dir).map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(args.agent_dir.clone());
 
@@ -315,6 +326,7 @@ async fn main() -> anyhow::Result<()> {
     decoy::start(&app);
     runlater::start(&app);
     publish::start(&app);
+    notify::start(&app); // Linux and macOS: the system's own notification when a question waits
     taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request
     trust::start(&app); // [part S] trust scores follow the audit log from here on
     testlab::cleanup_leftovers(&app); // [feature D] remove lab sandboxes of interrupted security tests

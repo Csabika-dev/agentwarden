@@ -42,7 +42,9 @@ instructions, when a question waits for your answer, or when nobody answered one
 the dashboard: "Claude Code was stopped: it wanted to read your SSH keys." Your own "no" gives no
 notification. You get at most one every 30 seconds: what happens in between is grouped into the next one ("And 2
 more. 1 question is waiting for your answer."). Click the notification to open AgentWarden. Windows holds
-notifications back during focus sessions, presentations and full-screen games.
+notifications back during focus sessions, presentations and full-screen games. (Linux and macOS have no icon next to
+the clock; there the service itself announces a question that waits: [Linux](linux.md#guard-mode-on-linux),
+[macOS](macos.md#guard-mode-on-macos).)
 
 The tray also keeps AgentWarden running: it starts it, and starts it again if it stops by itself.
 

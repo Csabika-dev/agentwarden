@@ -372,7 +372,7 @@
         h('dt', {}, 'Program'), h('dd', {}, h('code', {}, trunc(a.command || '—', 200))),
         h('dt', {}, 'Works in'), h('dd', {}, a.project ? h('code', {}, a.project) : h('span', { class: 'faint' }, 'Its own workspace')),
         stats),
-      noKey && claude ? h('div', { class: 'callout warn section' }, 'Claude Code cannot work yet: no API key is set. AgentWarden keeps the key; Claude Code never sees it. ',
+      noKey && claude ? h('div', { class: 'callout warn section' }, st.api_key_problem ? `Claude Code cannot work yet. ${st.api_key_problem} ` : 'Claude Code cannot work yet: no API key is set. AgentWarden keeps the key; Claude Code never sees it. ',
         h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-key', onclick: () => AW.goSettings('keystate') }, 'Add a key')) : null,
       claude && !a.task ? h('p', { class: 'faint' }, 'Claude Code needs a task: give one when you start it.') : null);
   });

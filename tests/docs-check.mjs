@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const release = process.argv.includes('--release');
 // Numbers of a release are filled in here, and nowhere else.
-const PLACEHOLDERS_IN = ['README.md', 'docs/TESTING.md', 'docs/DEVPOST.md'];
+const PLACEHOLDERS_IN = ['README.md', 'docs/INSTALL.md', 'docs/TESTING.md', 'docs/DEVPOST.md'];
 const TEST_NUMBERS_IN = 'docs/TESTING.md';
 const MARKERS = ['TRY-LINK', 'REAL-TOOLS', 'LICENCE', 'POLISH-ROUND'];
 // Names of made-up people in examples. Any other name in a path is somebody's real folder.

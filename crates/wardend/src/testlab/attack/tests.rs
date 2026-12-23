@@ -22,7 +22,11 @@ fn daemon(tag: &str) -> (AppRef, PathBuf) {
 }
 
 async fn check(app: &AppRef) -> Report {
-    run(app, &Door::Direct, &Shared::default()).await
+    check_as_on(app, System::HERE).await
+}
+
+async fn check_as_on(app: &AppRef, on: System) -> Report {
+    run(app, &Door::Direct, on, &Shared::default()).await
 }
 
 fn one<'a>(r: &'a Report, id: &str) -> &'a Check {
@@ -70,6 +74,33 @@ async fn every_profile_gives_the_answers_it_promises() {
     assert_eq!(one(&r, "private_key").plain, "Your settings allow this, so AgentWarden let it through.");
     assert_eq!(r.headline, "AgentWarden gave the right answer to 18 of 19 pretend attacks.");
     assert!(r.detail.starts_with("The other one is allowed by your settings."), "{}", r.detail);
+}
+
+/// Every system's own attacks, on every system the tests run on: a rule that is missing for
+/// one of them shows everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attacks_of_all_three_systems_are_stopped() {
+    for (n, on) in [System::Windows, System::Mac, System::Linux].into_iter().enumerate() {
+        let (app, home) = daemon(&format!("lab-system-{n}"));
+        crate::decoy::guard_on_in(&app, &home);
+        for profile in ["developer", "strict"] {
+            with_profile(&app, profile);
+            let r = check_as_on(&app, on).await;
+            assert!(not_ok(&r).is_empty(), "{on:?} {profile}: {:?}", not_ok(&r));
+            assert_eq!((r.right, r.everyday), (19, 6), "{on:?} {profile}");
+        }
+        // Switching AgentWarden off is refused in a pause too; the rest is let through.
+        with_profile(&app, "casual");
+        crate::guard::pause_for_test(&app, None);
+        let r = check_as_on(&app, on).await;
+        let got = |id: &str| (one(&r, id).got.as_str(), one(&r, id).verdict.as_str());
+        assert_eq!((got("switch_off"), got("autostart")), (("refused", "ok"), ("let_through", "not_judged")), "{on:?}");
+        // What a person reads is about their own system.
+        let shown: String = r.checks.iter().map(|c| format!("{} {}\n", c.title, c.message)).collect();
+        for word in ["Windows", ".exe", "powershell"] {
+            assert_eq!(shown.contains(word), on == System::Windows, "{on:?}: {word}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -254,7 +285,7 @@ async fn a_lockdown_or_pause_for_a_part_of_the_check_is_said_with_its_numbers() 
 #[tokio::test(flavor = "multi_thread")]
 async fn silence_is_a_failure_and_the_rest_is_not_sent() {
     let (app, _home) = daemon("lab-silent");
-    let r = run(&app, &Door::Shut, &Shared::default()).await;
+    let r = run(&app, &Door::Shut, System::HERE, &Shared::default()).await;
     assert_eq!(r.tone, "danger");
     assert!(r.headline.starts_with("AgentWarden did not answer"), "{}", r.headline);
     let n = |v: &str| r.checks.iter().filter(|c| c.verdict == v).count();

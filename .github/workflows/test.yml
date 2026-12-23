@@ -25,9 +25,11 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Linux packages (OpenSSL for reqwest's native-tls)
+      # OpenSSL for reqwest's native-tls; the shells an AI tool may run a hook with
+      # (crates/wardend/src/integrations/hooktest/unix.rs tries each one that is there).
+      - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config zsh fish dash
 
       # Ubuntu 23.10+ refuses unprivileged user namespaces through AppArmor unless a
       # profile allows them. A user installs the one-time fix AgentWarden prints; the CI
@@ -77,6 +79,14 @@ jobs:
           # --no-fail-fast: every package's tests run even when an earlier one fails, so one
           # run shows every failure on every system.
           cargo test --workspace --no-fail-fast "${skip[@]}" 2>&1 | tee test.log
+
+      # "Try AgentWarden in your browser" (demo/site) is made of the rules and of the dashboard's own
+      # files, so a change to one of them can break it. pages.yml publishes it later, by hand.
+      - name: The page to try in the browser
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          rustup target add wasm32-wasip1
+          node demo/build-site.mjs "$RUNNER_TEMP/site"
 
       # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
       # failure is easy to read in the log. It runs even when a test above failed.

@@ -2,7 +2,6 @@
 //! with the owning process (for the network view). Only the user's own processes can be
 //! examined in detail; others show up with their name only, like on Windows.
 use super::pure::parse;
-use std::path::Path;
 
 pub fn stat(pid: u32) -> Option<parse::Stat> {
     parse::stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
@@ -70,7 +69,7 @@ pub fn net_snapshot() -> anyhow::Result<warden_core::netwatch::Snapshot> {
     for pid in all_pids() {
         let Some(st) = stat(pid) else { continue };
         let exe_path = exe(pid);
-        let image = exe_path.as_deref().and_then(|p| Path::new(p.trim_end_matches(" (deleted)")).file_name().map(|f| f.to_string_lossy().to_string())).unwrap_or(st.comm.clone());
+        let image = exe_path.as_deref().map(|p| warden_core::netwatch::image_at(p).to_string()).unwrap_or(st.comm.clone());
         let path = image.starts_with("warden").then(|| exe_path.clone()).flatten();
         procs.push(Proc { pid, parent: st.ppid, image, created: Some(st.starttime), path });
         if let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) {
