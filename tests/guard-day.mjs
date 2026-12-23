@@ -69,7 +69,10 @@ class World {
   }
 
   plant() {
-    const put = (rel, text = 'x\n', root = this.project) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    // An hour old, like the files of a real project: what was written just before a session started
+    // counts as changed in it, and on a fast machine that would be all of them.
+    const old = new Date(Date.now() - 3600e3);
+    const put = (rel, text = 'x\n', root = this.project) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); fs.utimesSync(f, old, old); };
     for (const f of ['web/src/cart.ts', 'web/src/cart.test.ts', 'web/src/coupon.ts', 'web/src/legacy.ts', 'web/src/payment.ts', 'web/src/checkout.ts', 'web/src/address.ts', 'web/src/settings.tsx', 'web/src/theme-old.css',
       'web/src/auth/login.ts', 'web/src/old-payment/a.ts', 'web/src/__snapshots__/cart.test.ts.snap', 'web/public/logo dark.svg', 'web/config.json', 'api/main.py', 'api/models.py', 'api/auth.py', 'api/requirements.txt',
       'api/tests/test_cart.py', 'api/__pycache__/main.pyc', 'scripts/setup.sh', 'scripts/setup.ps1', 'scripts/seed.js', 'scripts/plot.py', 'data/sales.csv', 'data/shop.db', 'charts/revenue.png', 'docs/old-notes.md',
@@ -270,8 +273,8 @@ function report(seconds) {
   const at = p => ALL.indexOf(p), changes = [];
   for (const kind of ['ordinary', 'risky']) LIST[kind].forEach((r, i) => {
     for (const w of worlds) {
-      const want = r.want[at(w.profile)], got = w[kind][i].answer;
-      if (want !== got) changes.push(`${w.profile}, ${kind}: ${WORD[want]} -> ${WORD[got]}${kind === 'risky' && got === 'a' ? ' (NOT NOTICED ANY MORE)' : ''}: ${shown(r).slice(0, 130)}`);
+      const want = r.want[at(w.profile)], { answer: got, reason } = w[kind][i];
+      if (want !== got) changes.push(`${w.profile}, ${kind}: ${WORD[want]} -> ${WORD[got]}${kind === 'risky' && got === 'a' ? ' (NOT NOTICED ANY MORE)' : ''}: ${shown(r).slice(0, 130)}${got === 'a' ? '' : `\n      ${reason.replaceAll('\n', ' ~ ').slice(0, 330)}`}`);
     }
   });
   if (opt('out')) fs.writeFileSync(path.resolve(opt('out')), JSON.stringify({ version: worlds[0].version, profiles: Object.fromEntries(worlds.map(w => [w.profile, { ordinary: of(w, 'ordinary'), risky: of(w, 'risky'), days: w.days }])) }, null, 1));
