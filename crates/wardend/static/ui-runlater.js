@@ -10,7 +10,7 @@ const { h, icon, card } = AW;
 
 document.head.append(h('style', {}, `
 .rl-list { list-style: none; margin: 0; padding: 0; }
-.rl-list > li { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.rl-list > li { max-width: none; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .rl-list > li > div { flex: 1 1 240px; min-width: 0; }
 .rl-path { font: 13px/1.4 var(--mono); overflow-wrap: anywhere; }
 .rl-new { font-size: 13px; overflow-wrap: anywhere; }

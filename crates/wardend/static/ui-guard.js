@@ -67,6 +67,8 @@ document.head.append(h('style', {}, `
 .gd-latest.gd-wide { flex-basis: 100%; } /* a long sentence gets its own line instead of a narrow column */
 .gd-latest .btn-sm { height: 22px; padding: 0 8px; }
 .gd-list { list-style: none; margin: 0; padding: 0; }
+/* Rows use the whole card; the dashboard's 92ch are for lists of sentences. */
+.gd-list > li, .gd-acts > li, .gd-versions > li { max-width: none; }
 .gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .gd-list > li:first-child { border-top: 0; padding-top: 2px; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
@@ -313,6 +315,9 @@ const asking = () => S.approvals.length > 0 || Number((G.state.data || {}).pendi
 /** The AI tools on this PC that are not protected and could be. */
 const protectable = () => (AW.integrations && AW.integrations.canProtect ? (G.tools.data || []).filter(t => t.status === 'off' && AW.integrations.canProtect(t)) : []);
 
+/** Is this a system where Guard mode does not work at all (macOS, Linux)? The service then says so for every tool. */
+const windowsOnly = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
+
 /** What the service's `alarm` says happened, in one sentence. */
 function alarmText(a) {
   const who = clean(a.tool_name) || 'An AI tool', text = clean(a.text), more = Number(a.more) || 0;
@@ -375,8 +380,7 @@ function light() {
   if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
   // Whether anything can be protected here is known only once the tools are: no advice before.
   if (!G.tools.data && !G.tools.error && !G.tools.missing) return { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  // The service says this for every tool where Guard mode does not work at all.
-  if ((G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false)) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
+  if (windowsOnly()) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
   const found = protectable(), none = G.tools.data && !G.tools.data.some(t => t.installed);
   return { ...off, title: 'Nothing is protected yet',
     text: found.length ? `AgentWarden can check what ${found.length < 4 ? listed(found.map(t => toolName(t.id))) : 'your AI tools'} ${found.length === 1 ? 'does' : 'do'} on this PC, and ask you before something risky happens.`
@@ -527,6 +531,11 @@ function lightButtons(l, lead) {
 
 // The service's words for an action that changes files (warden-core/src/hz_guard.rs).
 const CHANGES_FILES = /\bwanted to (delete|change a file|run a command: .*\b(rm|rmdir|rd|del|erase|unlink|mv|move|Remove-Item|Move-Item)\b)/i;
+/** A long event cut in the middle: its last sentence says how it ended ("Nobody answered …, so it was blocked."). */
+function brief(s, n) {
+  const end = s.length > n ? (/\. ([^.]{4,90}\.)$/.exec(s) || [])[1] || '' : '';
+  return end ? `${short(s.slice(0, -end.length), Math.max(40, n - end.length))} ${end}` : short(s, n);
+}
 /** What was counted today and the latest event, in one line under the light. */
 function todayLine(d) {
   if (S.unauth || S.online === false || lockedDown() || G.state.missing || !d) return null;
@@ -540,7 +549,7 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 120 ? short(said, 600) : null }, short(said, 120)), ` (${fmtAgo(last.ts)})`),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 110 ? short(said, 600) : null }, brief(said, 110)), ` (${fmtAgo(last.ts)})`),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
@@ -1071,7 +1080,7 @@ function drawAdjust(box) {
 
 function honestNote() {
   return h('div', { class: 'gd-note' },
-    h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, Windows sets the limits.'),
+    h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + (windowsOnly() ? 'the system itself' : 'Windows') + ' sets the limits.'),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-sandbox', onclick: runSandbox }, 'Run in a sandbox'),
       // [attack lab] the card is on the Test lab page
@@ -1121,7 +1130,7 @@ const view = {
     slot(el, 'gd-sessions', sessionsCard());
     fillFrom(el, 'gd-tools', toolsSection);
     const rules = el.querySelector('[data-rules]');
-    rules.hidden = G.config.missing;
+    rules.hidden = G.config.missing || (windowsOnly() && !on); // a level for nothing
     // Until a tool is protected the levels are one line: there is nothing they apply to yet.
     slot(el, 'gd-level', on || (G.config.error && !G.config.data) ? levelSaid() : null);
     slot(el, 'gd-profiles', levels());
