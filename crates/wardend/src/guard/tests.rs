@@ -14,6 +14,9 @@ use super::store::{of, Guard};
 use crate::approvals::testutil;
 use crate::state::AppRef;
 
+#[cfg(unix)]
+mod disk;
+
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
