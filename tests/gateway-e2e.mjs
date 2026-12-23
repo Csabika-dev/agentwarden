@@ -12,7 +12,8 @@
 //      the record has one line for each key, however often it comes back;
 //   5. what the provider reads from its cache is counted at the model's own price;
 //   6. a budget holds against many long requests at once, also if their text calls itself a picture,
-//      and a PDF counts with the size that the provider names.
+//      and a PDF counts with the size that the provider names, or as long as the model can read
+//      when it names none.
 //
 // Start a TEST service first (never the one on port 7878), pointing at the pretend provider's port:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend --data DIR --port 7893 --agent-dir agent --no-analyzer
@@ -51,6 +52,7 @@ async function api(method, p, body) {
 
 // ---- the pretend provider: keeps every request, and says that it read a lot
 const arrived = [], counted = [];
+let counts = true; // whether the provider says how many tokens a prompt has
 // Every PDF has 100,000 tokens here, everything else one for 2.5 characters (the provider's average).
 const tokensOf = text => text.includes('application/pdf') ? 100_000 : Math.round(text.length / 2.5);
 let usageOf = body => body.model === NEWER ? { input_tokens: 100_000, output_tokens: 10_000 } : { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 };
@@ -61,6 +63,10 @@ const provider = http.createServer((req, res) => {
     const body = JSON.parse(text);
     if (req.url.startsWith('/v1/messages/count_tokens')) {
       counted.push(body);
+      if (!counts) {
+        res.writeHead(429, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'too many' } }));
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ input_tokens: tokensOf(text) }));
     }
@@ -173,6 +179,14 @@ try {
   check(pdf.status === 200 && c.requests[0].prompt_tokens_counted === 100_000 && c.requests[0].max_tokens_budget_clamped_from === null, 'a PDF counts with the size that the provider names', { answer: pdf, request: c.requests[0] });
   check(counted.length === 1 && same(counted[0], { model: 'claude-opus-5-6', messages: c.arrived[0].body.messages }) && !JSON.stringify(counted).includes(KEY), 'and it is asked once, for exactly what is sent then', counted.map(x => Object.keys(x)));
   check(picture.status === 200 && c.arrived.at(-1).body.messages[0].content[0].type === 'image' && c.requests.at(-1).max_tokens_budget_clamped_from === null, 'a real picture of that size is let through', picture);
+
+  // ---- small PDFs with many pages, once the provider's free counts are used up
+  counts = false;
+  usageOf = () => ({ input_tokens: 450_000, output_tokens: 10 }); // $1.80 each
+  const d = await run('uncounted', '', [Array(20).fill(ask(user([{ type: 'document', source: data('application/pdf', 30_000) }])))], 5);
+  const [through, refused] = [200, 429].map(s => d.answers.filter(x => x.status === s));
+  check(through.length === 1 && refused.length === 19 && near(d.cost, 1.8002), 'of 20 such PDFs at once a budget of $5 lets one through', { answers: d.answers.map(x => x.status), cost: d.cost });
+  check(refused.every(x => /could not find out what this PDF would cost/.test(x.text) && /try again in a minute/.test(x.text)) && d.refused.length === 19, 'the others are told why, and that is recorded', { answer: refused[0], recorded: d.refused });
 } catch (e) {
   check(false, 'the test ran to its end', String(e?.stack || e));
 } finally {

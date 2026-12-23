@@ -173,6 +173,10 @@ pub(crate) trait Tool: Sync {
     fn notes(&self, _env: &Env) -> Vec<String> {
         vec![]
     }
+    /// Why Protect would refuse this version, and what to do. Said before the click.
+    fn too_old(&self, _env: &Env) -> Option<String> {
+        None
+    }
     /// What AgentWarden cannot see or stop in this tool on this system, in plain words.
     fn limits(&self) -> Vec<&'static str>;
     /// Whether the hook file is AgentWarden's alone (a file of its own in the tool's hooks
@@ -498,8 +502,9 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         (true, true, true) => "off",
         (true, true, false) => "not_installed",
     };
+    let too_old = tool.too_old(env).filter(|_| status == "off");
     let next_step = match status {
-        "off" => Some(format!("Click Protect to add AgentWarden's check to {name}.")),
+        "off" => Some(too_old.clone().unwrap_or_else(|| format!("Click Protect to add AgentWarden's check to {name}."))),
         "needs_attention" => problems.iter().map(|p| p.next_step.clone()).find(|s| !s.is_empty()),
         _ => None,
     };
@@ -524,6 +529,7 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "checks": checks,
         "limits": tool.limits(),
         "next_step": next_step,
+        "too_old": too_old,
         "files": [file, skill_file],
         "skill": skill,
         "built_from_docs": tried.is_empty(),
