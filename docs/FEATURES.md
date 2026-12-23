@@ -53,10 +53,10 @@ The dates are in [What was built when](SUBMISSION.md).
 | **Trust scores** | A number from 0 to 100 with reasons for each AI tool, session, sandbox and connected tool. A low score makes Guard mode ask more; a high one never makes it ask less. | Event | [trust.md](features/trust.md) |
 | **Connections (network view)** | Which sites each agent contacted. Complete for a sandbox. For AI tools outside one it only shows connections it happened to see, and filters nothing. But it asks before a tool goes to an address it has no everyday reason to contact. | Event | [network.md](features/network.md) |
 
-## Optional: an AI on your own PC looks too (Windows, with Ollama)
+## Optional: an AI on your own PC looks too (with Ollama)
 
 Both are off until you turn them on, use a model you already have in [Ollama](https://ollama.com), and can only make
-Guard mode stricter. A small local model can be wrong.
+Guard mode stricter. A small local model can be wrong. On Linux and macOS both ran with a stand-in for Ollama only.
 
 | Feature | What it does | Built | Details |
 |---|---|---|---|
@@ -68,6 +68,6 @@ Guard mode stricter. A small local model can be wrong.
 | Feature | What it does | Built | Details |
 |---|---|---|---|
 | **Windows download, setup and tray icon** | Install, repair and remove without Rust. The icon next to the clock shows how protection is doing and can pause it or start lockdown. | Event | [tray-and-setup.md](features/tray-and-setup.md) |
-| **Setup on Linux and macOS** | `setup.sh` builds, installs, starts, updates and removes AgentWarden for your user. | Event | [setup-unix.md](features/setup-unix.md) |
+| **Downloads and setup on Linux and macOS** | `setup.sh` installs the download, or builds from the source code first. It also starts, updates and removes AgentWarden for your user. | Event | [setup-unix.md](features/setup-unix.md) |
 | **Automatic updates** | Signed updates that go back to the old version when the new one does not start. **Built, but not in use yet:** no publisher key is set, so today you [update by hand](INSTALL.md#update-repair-remove). | Event | [updates.md](features/updates.md) |
 | **Try it in your browser** | [A web page](https://csabika-dev.github.io/agentwarden/) where Guard mode's real rules, compiled for the browser, judge what you type. The computer and the AI there are pretend. <!-- TRY-LINK --> | Event | |

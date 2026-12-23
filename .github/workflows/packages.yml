@@ -1,10 +1,13 @@
 # The downloads for Linux and macOS. Each one is built on a machine of its own system and then
 # checked the way a person uses it, with Rust out of reach: unpack, install, run an agent in a
-# sandbox, update an older version, remove. Only when every check has passed are the files added
-# to the release.
+# sandbox, update an older version, remove.
 #
-# Started by hand for a release that exists already: Actions > Linux and macOS packages > Run
-# workflow, with its tag. Everything is built from that tag, with that tag's own scripts.
+# Before a release: push its commit as the branch release-candidate. When the run is green, the
+# files are at the bottom of its page, under their final names, and go into the release when it is
+# made (docs/features/updates.md, "For the publisher").
+# For a release that exists already: Actions > Linux and macOS packages > Run workflow, with its
+# tag. Everything is built from that tag, with that tag's own scripts, and the files are added to
+# the release when every check has passed.
 #
 # GitHub often has no free Mac and cancels the job after 15 minutes, before its first step. Then
 # choose "Re-run failed jobs", as often as it takes: the packages that are finished are kept.
@@ -17,10 +20,9 @@ on:
         description: "The release that gets the downloads, for example v0.3.0"
         required: true
         type: string
-  # Builds and checks only: the packages are at the bottom of the run's page.
+  # Builds and checks only.
   push:
-    branches: [unix-tests]
-    paths: ['.github/workflows/packages.yml', 'packaging/**', 'setup.sh', 'tests/package-unix-check.mjs']
+    branches: [release-candidate]
 
 # Only the last job may write to the release, and it runs nothing from the repository.
 permissions:
