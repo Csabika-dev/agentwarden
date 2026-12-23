@@ -347,6 +347,7 @@ async fn every_report_says_what_the_comparison_knows() {
     let why = v["verdict"]["sentence"].as_str().unwrap();
     let said = everywhere(&app).await;
     said.say(false, "not_complete", "not complete", why);
+    assert!(said.export["fits"] == true && said.program.text.contains(&format!("all {} records fit together", said.export["records"])), "{}: so that an export that lost lines is noticed", said.program.text);
     assert!(said.page.contains("Treat the list below with care."));
     assert_eq!((&said.verify["first_bad_seq"], said.verify["reason"].as_str()), (&v["verdict"]["from_seq"], Some(why)));
     assert_eq!(standing(&app).await.0, "changed");
@@ -562,7 +563,7 @@ async fn the_answer_says_how_much_was_read() {
     let app = open(&data, &log);
     let get = |q: &'static str| { let app = app.clone(); async move { call(&app, "GET", &format!("/api/audit/verify{q}"), None).await.1 } };
     let v = get("").await;
-    assert_eq!(v.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["bytes", "checked", "first_bad_seq", "full", "head_hash", "ok", "reason", "records", "says", "state"]);
+    assert_eq!(v.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["bytes", "checked", "first_bad_seq", "fits", "full", "head_hash", "ok", "reason", "records", "says", "state"]);
     assert_eq!((v["ok"].as_bool(), v["full"].as_bool(), v["records"].as_u64(), v["bytes"].as_u64()), (Some(true), Some(true), Some(30), Some(std::fs::metadata(record_of(&data)).unwrap().len())));
     app.record(Draft::new("process", "process.start", "test").resource("later."));
     let q = get("?quick=1").await;

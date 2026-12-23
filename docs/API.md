@@ -110,7 +110,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | GET | `/api/sandboxes/:id/files?path=` | relative path inside workspace | `[{name, dir, size, modified}]` |
 | GET | `/api/events` | `q, category, sandbox, min_severity, since_seq, before_seq, limit, all` | `[Event]`; order and reach: see below |
 | GET | `/api/events/stream` | | Server-Sent Events: `data: <Event JSON>` per event, plus `event: lagged` (see below) |
-| GET | `/api/audit/verify` | `quick?` | `{ok, records, first_bad_seq, reason, head_hash, state, says, full, checked, bytes}`. The record's own chain together with the last comparison (`/api/auditcheck`): `state` ∈ `unchanged, not_compared_yet, not_confirmed, needs_a_look, changed, not_complete`, `says` is the sentence for the person. Reads the whole record. With `quick=1` only what was added since the last check, as long as the whole was read a short while ago (`full: false`) |
+| GET | `/api/audit/verify` | `quick?` | `{ok, records, first_bad_seq, reason, head_hash, fits, state, says, full, checked, bytes}`. The record's own chain together with the last comparison (`/api/auditcheck`): `state` ∈ `unchanged, not_compared_yet, not_confirmed, needs_a_look, changed, not_complete`, `says` is the sentence for the person, `fits` the answer of the chain alone. Reads the whole record. With `quick=1` only what was added since the last check, as long as the whole was read a short while ago (`full: false`) |
 | GET | `/api/audit/export` | `sandbox?` (a sandbox id), `format?` (`report`) | NDJSON download (forensic export), streamed; `format=report` gives a plain-language text report instead |
 | GET | `/api/auditcheck` | | The record compared with the fingerprints in the system's log: `{phase:"checking"\|"done"\|"not_started", started, finished, ms, error, verdict:{state:"intact"\|"new"\|"unconfirmed"\|"unclear"\|"mismatch", kind, sentence, notes, records, matched, mismatched, back_to, newest, from_seq, to_seq, key, known, also?, past?}, known, seen, source, program}`. `verdict.known`: when the person said that they know (from the record and the system's log). `verdict.past`: `[{kind, sentence, known}]`, what was found at a start and the person knows about; it does not count against `state` any more. `verdict.also`: keys that the same answer covers |
 | GET | `/api/auditcheck/try` | | One changed digit in a copy in memory: `{records, seq, before, after, caught, intact_before}` |
@@ -204,6 +204,8 @@ itself recorded as an `audit.export` event. `chain_verification` is the answer o
 without `full`, `checked` and `bytes`: `ok` is false as well when only the comparison with the system's log
 found something. `warden-verify <file>` checks it without the daemon (exit code 3: the records in the file fit
 together, but records may be missing, or AgentWarden did not call its record unchanged when it was exported).
+While `fits` is true, it also holds the file against `records` and `head_hash`, so that an export that lost
+its last lines is noticed.
 
 ### Sandbox
 

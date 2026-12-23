@@ -974,13 +974,15 @@ pub fn check_file(path: &Path) -> FileCheck {
             "{}: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.{said}\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
             if troubled { "HAVE A LOOK" } else { "UNCHANGED" }, n_of(s.records, "record", "records")) };
     }
-    if let Some(c) = chain.filter(|_| !troubled) {
+    // The number and fingerprint of the last record hold whenever the chain itself was fine, also when
+    // AgentWarden knew of something else that was wrong. Earlier versions said only `ok`.
+    if let Some(c) = chain.filter(|c| c["ok"] == true || c["fits"] == true) {
         let (n, h) = (c["records"].as_u64().unwrap_or(0), c["head_hash"].as_str().unwrap_or(""));
         if n > e {
-            return broken(format!("NOT COMPLETE: the export was made with {}, but the file ends at #{e}. The newest {} missing.", n_of(n, "record", "records"), n_of(n - e, "record is", "records are")));
+            return broken(format!("NOT COMPLETE: the export was made with {}, but the file ends at #{e}. The newest {} missing.{said}", n_of(n, "record", "records"), n_of(n - e, "record is", "records are")));
         }
         if n < e || h != e_hash {
-            return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added."));
+            return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added.{said}"));
         }
     }
     // The records can fit together although AgentWarden knew that others are gone: that comes first.
