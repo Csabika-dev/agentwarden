@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::*;
 
 mod braces;
+mod calls;
 mod day;
 mod in_variables;
 mod loading;
@@ -14,6 +15,7 @@ mod packages;
 mod promised;
 mod root;
 mod searches;
+mod spelled;
 mod starters;
 mod unix;
 
