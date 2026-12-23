@@ -201,6 +201,86 @@ async fn a_file_changed_through_a_link_is_put_back_where_it_is() {
     assert!(list[0]["path"].as_str().unwrap().ends_with("/link.txt") && read(&real) == "one", "{list:?}");
 }
 
+/// `.netrc` that leads to `dotfiles/netrc`: only the link's name says that logins are in it.
+#[tokio::test]
+async fn a_login_file_known_only_by_its_links_name_is_never_copied() {
+    let (app, proj) = setup("g-link-secret");
+    let home = home_of(&app.data).unwrap();
+    let (real, link) = (home.join("dotfiles").join("netrc"), home.join(".netrc"));
+    let secret = |p: &Path| warden_core::guard::is_secret_path(p, None, &Default::default(), &Default::default());
+    assert!(secret(&link) && !secret(&real), "or this shows nothing");
+    write(real.clone(), "machine example.invalid login me password FAKE");
+    symlink(&real, &link).unwrap();
+    let no_copy = |session: &str| !of(&app).session_dir(&key_of(&app, session)).join("backup").exists();
+    for (session, tool, input) in [("s1", "Write", json!({ "file_path": link, "content": "x" })), ("s2", "Bash", json!({ "command": "echo machine example.invalid >> ~/.netrc" }))] {
+        let (answer, why) = answer(&app, session, &proj, tool, input.clone()).await;
+        assert!(answer == "ask" && why.contains("saved logins"), "{session}: {answer} {why}");
+        // The person says yes.
+        write(real.clone(), &format!("changed by {session}"));
+        hook(&app, "PostToolUse", message(session, &proj, tool, input)).await;
+        let list = changes(&app, &key_of(&app, session)).await;
+        assert_eq!((list.len(), list[0]["can_restore"].as_bool()), (1, Some(false)), "{session}: {list:?}");
+        assert!(list[0]["why_not"].as_str().unwrap().contains("it holds secrets") && no_copy(session), "{session}: {list:?}");
+    }
+    // One that the tool makes through such a link: Undo removes it, and keeps no version of it
+    // without being told to.
+    let (made, link) = (home.join("dotfiles").join("npmrc"), home.join(".npmrc"));
+    symlink(&made, &link).unwrap();
+    let input = json!({ "file_path": link, "content": "//registry.example.invalid/:_authToken=FAKE" });
+    assert_eq!(answer(&app, "s3", &proj, "Write", input.clone()).await.0, "ask");
+    write(made.clone(), "//registry.example.invalid/:_authToken=FAKE");
+    hook(&app, "PostToolUse", message("s3", &proj, "Write", input)).await;
+    let r = restore(&app, &key_of(&app, "s3"), json!({})).await;
+    assert!(r["restored"] == 0 && r["skipped"][0]["why"].as_str().unwrap().contains("holds secrets"), "{r}");
+    assert_eq!(restore(&app, &key_of(&app, "s3"), json!({ "force": true })).await["restored"], 1);
+    assert!(!made.exists() && no_copy("s3"));
+}
+
+/// The command opens the folder first, so the file could not be seen when it was announced: Undo
+/// does not take it for one that the tool made, and remove it.
+#[tokio::test]
+async fn a_file_that_could_not_be_looked_at_is_not_taken_for_a_new_one() {
+    let (app, proj) = setup("g-closed-file");
+    let file = proj.join("db").join("own.txt");
+    write(file.clone(), "mine");
+    let Some(closed) = crate::testdir::close_folder(&proj.join("db")) else { return };
+    let input = json!({ "command": "chmod 700 db && echo new > db/own.txt" });
+    hook(&app, "PreToolUse", message("s1", &proj, "Bash", input.clone())).await;
+    drop(closed);
+    write(file.clone(), "new");
+    hook(&app, "PostToolUse", message("s1", &proj, "Bash", input)).await;
+    let list = changes(&app, &key_of(&app, "s1")).await;
+    let own = list.iter().find(|c| c["path"].as_str().is_some_and(|p| p.ends_with("own.txt"))).expect("on the list");
+    assert!(own["can_restore"] == false && own["why_not"].as_str().unwrap().contains("the copy could not be made"), "{list:?}");
+    let r = restore(&app, &key_of(&app, "s1"), json!({ "force": true })).await;
+    assert_eq!((r["restored"].as_u64(), read(&file).as_str()), (Some(0), "new"), "{r}");
+}
+
+/// Names that Windows takes for something else are names like any other here.
+#[tokio::test]
+async fn names_that_windows_does_not_allow_are_saved_and_put_back() {
+    let (app, proj) = setup("g-odd-names");
+    let dir = proj.join("odd");
+    let names = ["aux.c", "notes:2026.txt", "what?.txt", "ends in a dot.", "a \"quote\".txt", "star*.txt", "less<more>|.txt"];
+    for n in names {
+        write(dir.join(n), n);
+    }
+    for n in names {
+        tool_does(&app, "s1", &proj, "Write", json!({ "file_path": dir.join(n), "content": "changed" }), || write(dir.join(n), "changed")).await;
+    }
+    assert_eq!(listed(&app, "s1").await, names.map(|n| line(n, "modify")));
+    assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], names.len());
+    names.iter().for_each(|n| assert_eq!(read(&dir.join(n)), *n));
+    // With the folder they are in, and some of them by their names.
+    for (session, command, gone) in [("s2", "rm -rf odd", &names[..]), ("s3", "rm 'odd/aux.c' 'odd/notes:2026.txt' 'odd/ends in a dot.'", &["aux.c", "notes:2026.txt", "ends in a dot."][..])] {
+        tool_does(&app, session, &proj, "Bash", json!({ "command": command }), || gone.iter().for_each(|n| std::fs::remove_file(dir.join(n)).unwrap())).await;
+        let d = newest_check(&app).details["deletes"].clone();
+        assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(gone.len() as u64), Some(gone.len() as u64), Some(true)), "{command}: {d}");
+        assert_eq!(restore(&app, &key_of(&app, session), json!({})).await["restored"], gone.len(), "{command}");
+        names.iter().for_each(|n| assert_eq!(read(&dir.join(n)), *n));
+    }
+}
+
 /// `current` leads to the folder of the version in use: what is copied there replaces files in it.
 #[tokio::test]
 async fn files_replaced_in_a_folder_behind_a_link_are_put_back() {
@@ -338,6 +418,21 @@ async fn one_file_in_two_spellings_is_one_change() {
     assert_eq!(listed(&app, "s1").await, [line("Read Me.txt", "delete"), line("caf\u{e9}.txt", "delete")], "each once, by its own name");
     assert_eq!(restore(&app, &key_of(&app, "s1"), json!({})).await["restored"], 2);
     assert_eq!((read(&file).as_str(), read(&accent).as_str()), ("one", "un"));
+}
+
+/// The Finder made it (an e and an accent), the tool deletes it and writes it again (one letter):
+/// for the disk one file, so one press brings the person's back.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_file_written_again_in_the_other_form_of_its_name_is_put_back_at_once() {
+    let (app, proj) = setup("g-mac-accent");
+    let (made, again) = (proj.join("cafe\u{301}.txt"), proj.join("caf\u{e9}.txt"));
+    write(made.clone(), "mine");
+    tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm 'caf\u{e9}.txt'" }), || std::fs::remove_file(&made).unwrap()).await;
+    tool_does(&app, "s1", &proj, "Write", json!({ "file_path": again, "content": "new" }), || write(again.clone(), "new")).await;
+    let r = restore(&app, &key_of(&app, "s1"), json!({})).await;
+    assert!(made.is_file(), "{r}");
+    assert_eq!((read(&made).as_str(), r["skipped"].as_array().map(Vec::len)), ("mine", Some(0)), "{r}");
 }
 
 /// "Locked" in the Finder. The copy belongs to AgentWarden, which must be able to use it and

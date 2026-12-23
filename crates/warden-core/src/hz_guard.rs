@@ -227,6 +227,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("session_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: this session's copies already take 500 MB."),
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
                 Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files. Only the first 300 can be put back."),
+                Some("closed") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: it could not look into every folder there."),
                 Some("link") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it is a link to another place."),
                 Some("unreadable") => {
                     let n = du(e, "sessions").unwrap_or(1);
@@ -457,7 +458,7 @@ mod tests {
 
         let s = sentence(&ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "C:\\proj\\a.txt", "size": 2048 }))).unwrap();
         assert!(s.starts_with("AgentWarden kept a copy of \"C:\\proj\\a.txt\" (") && s.ends_with("before Claude Code changed it, so you can put it back."), "{s}");
-        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("disk_full", "free disk space"), ("no_folder", "cannot be written"), ("error", "could not keep a copy")] {
+        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("closed", "could not look into every folder"), ("disk_full", "free disk space"), ("no_folder", "cannot be written"), ("error", "could not keep a copy")] {
             let e = ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "a", "skipped": why }));
             assert!(sentence(&e).unwrap().contains(text), "{why}");
             assert_eq!(tone(&e), Some("warning"));

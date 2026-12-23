@@ -131,7 +131,9 @@ async fn restore(State(app): State<AppRef>, Path(key): Path<String>, Json(b): Js
     };
     let force = b.get("force").and_then(Value::as_bool).unwrap_or(false);
     let g = of(&app);
-    let done = tokio::task::spawn_blocking(move || super::backup::restore(&app, &g, &key, items, force)).await.ok().flatten();
+    let cwd = g.session(&key, |s| s.cwd.clone()).flatten();
+    let cfg = super::protected::rules(&app, &g, cwd.as_deref()).await;
+    let done = tokio::task::spawn_blocking(move || super::backup::restore(&app, &g, &key, &cfg, items, force)).await.ok().flatten();
     done.map(Json).ok_or_else(no_session)
 }
 

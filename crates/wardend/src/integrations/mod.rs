@@ -670,7 +670,11 @@ fn plan_remove(tool: &dyn Tool, env: &Env, skill: bool) -> Result<Vec<Change>> {
     if let Some(before) = read(&file)? {
         let (whole, made) = own_lists(tool, env, &file, &before);
         let removed = tool.layout().remove(&before, &made).with_context(|| format!("AgentWarden could not safely change {} and left it as it is. Remove the entries that start {} by hand.", file.display(), crate::guard::PROGRAM))?;
-        changes.push(Change { after: (!(removed.empty && whole)).then_some(removed.text), path: file, before: Some(before), made: vec![] });
+        // Where the person has put the file elsewhere since, and left a link: with the link gone
+        // the entries would stay in the file, and come back with the next link to it.
+        let link = std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink());
+        let goes = removed.empty && whole && !link;
+        changes.push(Change { after: (!goes).then_some(removed.text), path: file, before: Some(before), made: vec![] });
     }
     // Several tools read the same skill folder: it stays while another protected tool uses it.
     let dir = tool.skill_dir(env);
