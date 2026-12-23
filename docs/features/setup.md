@@ -1,4 +1,4 @@
-# Easy setup: Protect my PC, profiles and task-based permissions
+# Easy setup: run an agent in a sandbox, profiles and task-based permissions
 
 This page is about setting up a sandbox. To install AgentWarden itself, download the
 [latest release](https://github.com/Csabika-dev/agentwarden/releases/latest) (Windows) or build it from source: see
@@ -6,7 +6,7 @@ This page is about setting up a sandbox. To install AgentWarden itself, download
 
 ## What it does
 
-**Protect my PC** sets up a sandbox for you. You do not have to know which folders or websites an agent needs.
+**Run an agent in a sandbox** sets up a sandbox for you. You do not have to know which folders or websites an agent needs.
 
 1. Choose the agent. Agents found on this PC come first, with Claude Code at the top.
 2. Describe the task in your own words, for example "Make me a website for my Minecraft server". You can also choose a project folder.
@@ -18,7 +18,7 @@ This page is about setting up a sandbox. To install AgentWarden itself, download
    - a security profile and a low-impact switch.
 
    The sentence at the top, the "never see" list and the warnings are always written by AgentWarden from the items that are ticked, never by the AI. They are rebuilt every time you tick, untick or change something.
-4. Click **Protect and start**, or **Create only**. Nothing changes on your PC until you click one of them.
+4. Click **Create and start**, or **Create only**. Nothing changes on your PC until you click one of them.
 
 For the Minecraft example, the suggestion is:
 
@@ -39,12 +39,12 @@ The flow also adds:
 - **Friendly folders**: Documents, Downloads, Desktop, Pictures, Music and Videos, offered by name. They are found where Windows really keeps them, including OneDrive.
 - **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead.
 - **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch.
-- **AI agents on this PC**: a card on the welcome screen and in Settings. It lists the agents that were found, each with a one-click **Protect** button.
-- A **Protection settings** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
+- **Programs you can run in a sandbox**: a card on the welcome screen and in Settings. It lists the agents that were found, each with a **Run in a sandbox** button.
+- A **How this sandbox was set up** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
 
 ## How to use it
 
-- Click **Protect my PC** at the top of the sidebar. The same button is on the welcome screen, and each agent in **AI agents on this PC** has its own **Protect** button.
+- Click **Run an agent in a sandbox** in the sidebar. The same button is on the welcome screen, and each agent in **Programs you can run in a sandbox** has its own **Run in a sandbox** button.
 - **With an Anthropic API key** (Settings), Claude (`claude-opus-5-5`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
 - **Without a key**, built-in rules suggest the permissions from the words in the task. They recognise web, Python, Rust, Go, Java, .NET, Ruby, PHP and git work, as well as research tasks, personal folders that are named, and "in the background / while I play".
 - If Claude cannot be reached, the dialog says so and uses the built-in rules.
