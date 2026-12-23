@@ -362,6 +362,9 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .lab-head strong { font-weight: 600; }
 .lab-list p { margin: 4px 0 0; max-width: 92ch; }
 .stack > [data-slot]:empty { display: none; }
+.sb-damaged { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; font-size: 12.5px; color: var(--muted); }
+.sb-damaged svg.i { margin-top: 2px; color: var(--warn); }
+.sb-damaged span { min-width: 0; overflow-wrap: anywhere; }
 .alert-card .meta > .fold { flex: 1 1 60%; min-width: 0; }
 .card p code, .chg-fhead code { min-width: 0; overflow-wrap: anywhere; }
 .sb-header { padding-bottom: 0; }
@@ -1377,6 +1380,13 @@ document.addEventListener('keydown', ev => {
 }, true);
 function moreButton(name, fkey, cls) {
   return h('button', { key: fkey, type: 'button', class: cls, 'data-fkey': fkey, 'data-menu': '', 'aria-expanded': openMenu === name ? 'true' : 'false', 'aria-controls': name + 'Menu', onclick: () => toggleMenu(name) }, 'More', icon('chevron', 'turn'));
+}
+// Rows for the sandbox list: a sandbox whose settings file cannot be read is named there with its
+// folder, so that it does not disappear without a word.
+function damagedRows() {
+  const list = S.status && S.status.damaged_sandboxes;
+  return (Array.isArray(list) ? list : []).map(d => h('li', { key: 'damaged-' + d.id, class: 'sb-damaged', title: String(d.reason || '') },
+    icon('alert'), h('span', {}, `${d.name ? `“${d.name}”` : 'One sandbox'} could not be opened because its settings file is damaged. Its files are still in `, h('code', {}, String(d.folder || '')), '.')));
 }
 function controlBar(sb) {
   const st = sb.status, active = isActive(sb), cut = (sb.network || {}).connected === false;
