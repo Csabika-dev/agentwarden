@@ -257,15 +257,16 @@ setInterval(() => {
   if (now === 'on') { clearTimeout(pollTimer); poll(); }
 }, 700);
 
-// An AI tool at work makes many events: refresh at most every 2 seconds.
-// Many events, one refresh: if any of them asks for the sessions too, they are fetched.
-let eventTimer = null, eventForce = false;
+// An AI tool at work makes many events. The first is shown at once, so that no question waits under
+// a green light; those after it at most every 2 seconds, and one look is for all of them: if any
+// asks for the sessions too, they are fetched.
+let eventTimer = null, eventForce = false, eventAt = 0;
 AW.hooks.events.push(e => {
   if (!e || !['guard', 'integration', 'expect', 'approval'].includes(e.category)) return;
   if (e.category === 'integration') load(G.tools).then(redraw);
   if (e.action === 'guard.config') load(G.config).then(redraw);
   if (e.category !== 'approval') eventForce = true;
-  if (!eventTimer) eventTimer = setTimeout(() => { const force = eventForce; eventTimer = null; eventForce = false; refreshState(force); }, 2000);
+  if (!eventTimer) eventTimer = setTimeout(() => { const force = eventForce; eventTimer = null; eventForce = false; eventAt = Date.now(); refreshState(force); }, Math.max(100, eventAt + 2000 - Date.now()));
 });
 
 /** Runs a change the user asked for and says what went wrong if it fails. Returns null then. */
@@ -1247,6 +1248,9 @@ AW.hooks.approvalKinds.guard = (a, decide) => {
       a.can_remember ? btn('blockall', 'btn-ghost', 'Always block', false, true) : null,
       fromChain && key && !lockedDown() ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': `ap-chain-${a.id}`, title: 'You marked this project as not trusted, which is one reason for this question', onclick: async () => trustProject(await folder()) }, 'Trust this project again') : null));
 };
+// A question that was there before this script stands in the bar as the dashboard draws any other:
+// the command as it came, with characters that can turn its text around. Draw it again.
+if (S.approvals.some(a => a.kind === 'guard')) { delete $('#approvals').dataset.ids; AW.renderApprovals(); }
 
 // For other parts: a notification or the report leads to a session, lockdown counts the tools
 // from here (a count of its own could say something else than the light), and the pieces the
