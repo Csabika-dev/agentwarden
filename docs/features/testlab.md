@@ -254,8 +254,8 @@ the usual address, and a file with nothing hidden in it.
 
 **The result** counts all pretend attacks: how many got the right answer, how many your settings allow, how
 many were not tried because that protection is off, and how many could not be judged. What your settings
-allow is not called wrong. With the Casual profile that is so for deleting an ordinary folder outside the
-project. The result is a warning, not good news, when:
+allow is not called wrong: that can happen with rules of your own. The result is a warning, not good
+news, when:
 
 - your settings allow something that even the Casual profile would stop;
 - the check for hidden instructions, or hiding keys, is off (decoys are an extra, so not using them is only

@@ -20,10 +20,10 @@ on:
 permissions:
   contents: read
 
-# A newer push stops the older run, except on main: there every state is tested.
+# A newer push stops the older run: the newest state counts, and Macs are scarce.
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.os }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   e2e:

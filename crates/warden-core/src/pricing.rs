@@ -1,12 +1,19 @@
-//! USD per million tokens (Anthropic first-party list prices, cached 2026-11).
+//! USD per million tokens (Anthropic first-party list prices, checked on 2026-12-23).
 //! A model that is not in the table is never priced as $0: `cost_of` bills it at
 //! the most expensive rate in the table and reports `price_known = false`, so the
 //! budget fails closed instead of open.
+
+/// The Claude model AgentWarden uses unless the person picks another one: for the built-in
+/// agent, for Claude Code in a sandbox, for the alert watcher and for permission suggestions.
+/// The dashboard and the built-in agent name it too; a test in wardend keeps them the same.
+pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Price {
     pub input: f64,
     pub output: f64,
+    /// Prompt tokens the provider reads from its cache.
+    pub cache_read: f64,
 }
 
 /// (model id, input $/MTok, output $/MTok). Dated snapshots ("<id>-YYYYMMDD") match their base id.
@@ -17,12 +24,14 @@ const TABLE: &[(&str, f64, f64)] = &[
     ("claude-mythos-5-1", 10.0, 50.0),
     ("claude-fable-5", 10.0, 50.0),
     ("claude-mythos-5", 10.0, 50.0),
+    ("claude-opus-5-6", 4.0, 20.0),
     ("claude-opus-5-5", 4.0, 20.0),
     ("claude-opus-5", 5.0, 25.0),
     ("claude-opus-4-8", 5.0, 25.0),
     ("claude-opus-4-7", 5.0, 25.0),
     ("claude-opus-4-6", 5.0, 25.0),
     ("claude-opus-4-5", 5.0, 25.0),
+    ("claude-sonnet-5-6", 2.0, 10.0),
     ("claude-sonnet-5-5", 2.0, 10.0),
     ("claude-sonnet-5", 2.0, 10.0),
     ("claude-sonnet-4-6", 3.0, 15.0),
@@ -33,20 +42,38 @@ const TABLE: &[(&str, f64, f64)] = &[
 /// Models whose rate rises once the prompt (input + cache reads + cache writes) exceeds a threshold.
 const LONG_CONTEXT: &[(&str, u64, f64, f64)] = &[("claude-haiku-5-5", 100_000, 0.50, 2.50)];
 
+/// What a cache read costs as a share of the input rate, for the models where it is less than the
+/// usual tenth ([`CACHE_READ_SHARE`]).
+const CACHE_READ: &[(&str, f64)] = &[
+    ("claude-fable-5-2", 0.025),
+    ("claude-mythos-5-2", 0.025),
+    ("claude-fable-5-1", 0.025),
+    ("claude-mythos-5-1", 0.025),
+    ("claude-opus-5-6", 0.05),
+    ("claude-opus-5-5", 0.05),
+    ("claude-sonnet-5-6", 0.05),
+    ("claude-sonnet-5-5", 0.05),
+];
+
+/// The usual price of a cache read, and the highest share any model in the table has.
+const CACHE_READ_SHARE: f64 = 0.1;
+
 /// Permitted targets of the provider's server-side `fallbacks: "default"` chain (beta
 /// `server-side-fallback-2026-07-01`), per requested model. Routing between them is by
 /// refusal category and unpublished, so callers must assume the most expensive target.
 /// An empty list means the model has no server-side fallback. Models missing here have an
 /// unknown chain: budget them at `max_price()`.
 const DEFAULT_FALLBACKS: &[(&str, &[&str])] = &[
-    ("claude-fable-5-2", &["claude-opus-4-8", "claude-opus-5"]),
-    ("claude-mythos-5-2", &["claude-opus-4-8", "claude-opus-5"]),
+    ("claude-fable-5-2", &["claude-opus-4-8", "claude-opus-5", "claude-fable-5-1"]),
+    ("claude-mythos-5-2", &["claude-opus-4-8", "claude-opus-5", "claude-fable-5-1"]),
     ("claude-fable-5-1", &["claude-opus-4-8", "claude-opus-5"]),
     ("claude-mythos-5-1", &["claude-opus-4-8", "claude-opus-5"]),
     ("claude-fable-5", &["claude-opus-4-8", "claude-opus-5"]),
     ("claude-mythos-5", &["claude-opus-4-8", "claude-opus-5"]),
+    ("claude-opus-5-6", &["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"]),
     ("claude-opus-5-5", &["claude-opus-4-8", "claude-opus-5"]),
     ("claude-opus-5", &["claude-opus-4-8"]),
+    ("claude-sonnet-5-6", &["claude-sonnet-5", "claude-sonnet-5-5"]),
     ("claude-sonnet-5-5", &["claude-sonnet-5"]),
     ("claude-haiku-5-5", &[]),
 ];
@@ -63,24 +90,33 @@ fn lookup<'a, T>(table: &'a [T], model: &str, id: impl Fn(&T) -> &str) -> Option
     table.iter().find(|e| model == id(e) || model.strip_prefix(id(e)).and_then(|r| r.strip_prefix('-')).is_some_and(is_snapshot))
 }
 
+/// Price per cached prompt token: a share of the input rate that depends on the model.
+fn cache_read_price(model: &str, input: f64) -> f64 {
+    input * lookup(CACHE_READ, model, |e| e.0).map_or(CACHE_READ_SHARE, |e| e.1)
+}
+
 /// Base (short-prompt) price of a model, or None if the model is not in the table.
 pub fn price(model: &str) -> Option<Price> {
-    lookup(TABLE, model, |e| e.0).map(|(_, i, o)| Price { input: *i, output: *o })
+    lookup(TABLE, model, |e| e.0).map(|(_, i, o)| Price { input: *i, output: *o, cache_read: cache_read_price(model, *i) })
 }
 
 /// Price that applies to a prompt of `prompt_tokens` tokens (long-context tiers included).
 pub fn price_for_prompt(model: &str, prompt_tokens: u64) -> Option<Price> {
     let base = price(model)?;
     match lookup(LONG_CONTEXT, model, |e| e.0) {
-        Some((_, threshold, i, o)) if prompt_tokens > *threshold => Some(Price { input: *i, output: *o }),
+        Some((_, threshold, i, o)) if prompt_tokens > *threshold => Some(Price { input: *i, output: *o, cache_read: cache_read_price(model, *i) }),
         _ => Some(base),
     }
 }
 
-/// Highest input and highest output rate anywhere in the table. Used for models we cannot price.
+/// Highest input, output and cache read rate anywhere in the table. Used for models we cannot price.
 pub fn max_price() -> Price {
     let rows = TABLE.iter().map(|(_, i, o)| (*i, *o)).chain(LONG_CONTEXT.iter().map(|(_, _, i, o)| (*i, *o)));
-    rows.fold(Price { input: 0.0, output: 0.0 }, |acc, (i, o)| Price { input: acc.input.max(i), output: acc.output.max(o) })
+    rows.fold(Price { input: 0.0, output: 0.0, cache_read: 0.0 }, |acc, (i, o)| Price {
+        input: acc.input.max(i),
+        output: acc.output.max(o),
+        cache_read: acc.cache_read.max(i * CACHE_READ_SHARE),
+    })
 }
 
 /// Token counts of one response.
@@ -92,7 +128,7 @@ pub struct Tokens {
     pub cache_write_5m: u64,
     /// Cache writes with the 1-hour TTL (2x input).
     pub cache_write_1h: u64,
-    /// Cache reads (0.1x input).
+    /// Cache reads (0.1x input or less, depending on the model).
     pub cache_read: u64,
     /// Fast mode (`speed: "fast"`) bills at 2x.
     pub fast: bool,
@@ -117,7 +153,7 @@ fn apply(p: Price, t: &Tokens) -> f64 {
         + t.output as f64 * p.output
         + t.cache_write_5m as f64 * p.input * 1.25
         + t.cache_write_1h as f64 * p.input * 2.0
-        + t.cache_read as f64 * p.input * 0.1;
+        + t.cache_read as f64 * p.cache_read;
     usd * mult / 1_000_000.0
 }
 
@@ -135,7 +171,7 @@ pub fn cost_at_max(t: &Tokens) -> f64 {
     apply(max_price(), t)
 }
 
-/// Cost of one response. Cache writes bill at 1.25x input, cache reads at 0.1x input.
+/// Cost of one response. Cache writes bill at 1.25x input, cache reads at the model's own rate.
 /// Returns None for unknown models; prefer `cost_of`, which fails closed.
 pub fn cost(model: &str, input: u64, output: u64, cache_write: u64, cache_read: u64) -> Option<f64> {
     let t = Tokens { input, output, cache_write_5m: cache_write, cache_read, ..Default::default() };
@@ -152,6 +188,8 @@ mod tests {
         assert_eq!(price("claude-fable-5-2").unwrap().input, 8.0);
         assert_eq!(price("claude-opus-4-5-20251101").unwrap().output, 25.0);
         assert!(price("claude-opus-4-1").is_none());
+        assert_eq!((price("claude-opus-5-6").unwrap().input, price("claude-opus-5-6").unwrap().output), (4.0, 20.0));
+        assert_eq!((price("claude-sonnet-5-6").unwrap().input, price("claude-sonnet-5-6").unwrap().output), (2.0, 10.0));
         assert!(price("claude-opus-5-55").is_none());
         assert!(price("claude-opus-5-7").is_none());
         assert!(price("claude-opus-5-fast").is_none());
@@ -165,11 +203,13 @@ mod tests {
         let (usd, known) = cost_of("claude-opus-4-1", &t);
         assert!(!known);
         let m = max_price();
-        assert_eq!((m.input, m.output), (10.0, 50.0));
+        assert_eq!((m.input, m.output, m.cache_read), (10.0, 50.0, 1.0));
         assert!((usd - 60.0).abs() < 1e-9);
-        // and an unknown model always costs at least as much as any known one
+        // and an unknown model always costs at least as much as any known one, cached or not
+        let cached = Tokens { cache_read: 1_000_000, ..Default::default() };
         for (id, _, _) in TABLE {
             assert!(cost_of(id, &t).0 <= usd + 1e-9, "{id}");
+            assert!(cost_of(id, &cached).0 <= cost_of("claude-opus-4-1", &cached).0 + 1e-9, "{id}");
         }
     }
 
@@ -179,7 +219,7 @@ mod tests {
         assert!((cost_of("claude-opus-5-5", &t).0 - 4.0).abs() < 1e-9);
         assert!((cost_of("claude-opus-5-5", &Tokens { fast: true, ..t }).0 - 8.0).abs() < 1e-9);
         let c = Tokens { cache_write_5m: 1_000_000, cache_write_1h: 1_000_000, cache_read: 1_000_000, ..Default::default() };
-        assert!((cost_of("claude-opus-5-5", &c).0 - (5.0 + 8.0 + 0.4)).abs() < 1e-9);
+        assert!((cost_of("claude-opus-5-5", &c).0 - (5.0 + 8.0 + 0.2)).abs() < 1e-9);
         // Haiku 5.5: prompts above 100K tokens bill at the higher tier.
         let small = Tokens { input: 100_000, output: 1_000_000, ..Default::default() };
         let big = Tokens { input: 100_001, output: 1_000_000, ..Default::default() };
@@ -192,7 +232,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_read_has_the_price_of_its_model() {
+        let read = |model: &str| cost_of(model, &Tokens { cache_read: 1_000_000, ..Default::default() }).0;
+        for (model, usd) in [
+            ("claude-fable-5-2", 0.20), ("claude-fable-5-1", 0.25), ("claude-fable-5", 1.00),
+            ("claude-opus-5-6", 0.20), ("claude-opus-5-5", 0.20), ("claude-opus-5", 0.50), ("claude-opus-4-8", 0.50),
+            ("claude-sonnet-5-6", 0.10), ("claude-sonnet-5-5", 0.10), ("claude-sonnet-5", 0.20), ("claude-sonnet-4-6", 0.30),
+            ("claude-haiku-4-5", 0.10), ("claude-opus-5-6-20261201", 0.20),
+        ] {
+            assert!((read(model) - usd).abs() < 1e-9, "{model}: {}", read(model));
+        }
+        // Haiku 5.5 reads a long prompt at a tenth of its higher rate
+        let short = Tokens { cache_read: 100_000, ..Default::default() };
+        let long = Tokens { cache_read: 200_000, ..Default::default() };
+        assert!((cost_of("claude-haiku-5-5", &short).0 - 0.001).abs() < 1e-9);
+        assert!((cost_of("claude-haiku-5-5", &long).0 - 0.01).abs() < 1e-9);
+        for (id, share) in CACHE_READ {
+            assert!(price(id).is_some() && *share < CACHE_READ_SHARE, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_default_model_is_priced_and_its_fallbacks_known() {
+        assert!(price(DEFAULT_MODEL).is_some());
+        assert!(default_fallback_targets(DEFAULT_MODEL).is_some_and(|t| !t.is_empty()));
+    }
+
+    #[test]
     fn default_fallback_targets_are_priced() {
+        assert_eq!(default_fallback_targets("claude-opus-5-6"), Some(&["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"][..]));
+        assert_eq!(default_fallback_targets("claude-sonnet-5-6"), Some(&["claude-sonnet-5", "claude-sonnet-5-5"][..]));
+        assert!(default_fallback_targets("claude-fable-5-2").unwrap().contains(&"claude-fable-5-1"));
         assert_eq!(default_fallback_targets("claude-opus-5-5"), Some(&["claude-opus-4-8", "claude-opus-5"][..]));
         assert_eq!(default_fallback_targets("claude-sonnet-5-5-20261001"), Some(&["claude-sonnet-5"][..]));
         assert_eq!(default_fallback_targets("claude-haiku-5-5"), Some(&[][..]));

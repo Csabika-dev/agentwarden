@@ -45,7 +45,7 @@ for (const d of ['agent', 'skills']) cpSync(join(repo, d), join(src, d), { recur
   const made = new Set();
   for (const code of ['wardend', 'warden-analyzer', 'warden-secrets'].flatMap(c => rust(join(repo, 'crates', c, 'src')))) {
     const names = Object.fromEntries([...code.matchAll(/const (\w+): &str = "([^"]+)";/g)].map(m => [m[1], m[2]]));
-    for (const [, name, by] of code.matchAll(/\b(?:data|data_dir)\.join\((?:"([^"]+)"|([A-Z]+))\)/g)) made.add(name ?? names[by]);
+    for (const [, name, by] of code.matchAll(/\b(?:data|data_dir)\.join\((?:"([\w.-]+)"|([A-Z]+))\)/g)) made.add(name ?? names[by]);
   }
   for (const n of ['agent', 'home', undefined]) made.delete(n);   // folders of the unit tests
   const forgotten = [...made].filter(n => !deletes.some(d => d === n || (d.endsWith('*') && n.startsWith(d.slice(0, -1)))));

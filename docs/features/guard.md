@@ -49,11 +49,16 @@ built first. What is different on the other two, and which tests ran there:
 2. Pick a protection level on the same page, under **How careful should
    AgentWarden be?**:
    - **Casual**: asks about secrets, system changes, uploads, downloading and
-     running programs, disguised commands, and deleting a lot at once (your home
-     folder, Documents, a whole drive). Everything else is allowed.
-   - **Developer**: also asks about bigger deletes (outside the project, the
-     project's version history), changes outside the project and installing
-     programs for the whole PC.
+     running programs, disguised commands, and deleting anything outside the
+     project. A delete inside the project goes ahead when its files can be saved
+     first. Everything else is allowed.
+   - **Developer**: also asks about bigger deletes inside the project (its
+     version history, every change that is not committed), changes outside the
+     project and installing programs for the whole PC.
+     Some deletes outside the project stay quiet on both levels: folders for
+     throwaway files (`/tmp`, `%TEMP%`), caches of programs (`~/.cache/pip`,
+     `~/.npm/_cacache`), folders that tools build again whose name says so
+     (`../api/node_modules`), and files the session made itself.
    - **Strict**: asks about every kind of risk, also the small ones, and blocks
      the dangerous cases: reading your keys and passwords, dangerous system
      changes, downloading and running programs, and disguised commands.
@@ -288,7 +293,7 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 - `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
 - `node tests/guard-day.mjs <folder with wardend>` answers two questions: how often does
   AgentWarden interrupt ordinary work, and does it notice what it is there for? It tells an
-  AgentWarden of its own about 340 ordinary and 199 risky actions (`tests/guard-day.json`; none of
+  AgentWarden of its own about some 350 ordinary and 200 risky actions (`tests/guard-day.json`; none of
   them is run), prints the numbers for each profile, and fails when a goal is missed or an answer is
   not the one in the list. After a change that is meant, `--update` writes the new answers.
   `cargo test -p warden-core guard::tests::day` holds the rules alone against the same list
@@ -338,7 +343,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   your key when `notes.txt` is a link to it. (Undo looks behind them: what a
   command writes through a link is saved first.) A variable the check does not
   know hides where a path leads (a recursive
-  delete of such a path asks from *developer* on; *casual* allows it). Files a
+  delete of such a path asks from *developer* on; *casual* allows it, because
+  it cannot tell whether the path leaves the project). Files a
   tool names through its own file tools are resolved. The same goes for
   self-protection: stopping AgentWarden by its name, by a pattern that covers
   the name, or by its process number is recognised; a name or number worked out
@@ -356,7 +362,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   asked about, so data can leave that way.
 - **Work that was never committed** cannot be copied first. `git reset --hard`,
   `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
-  *casual* allows them, as it allows deletes inside the project.
+  *casual* allows them, as it allows deletes inside the project. In another
+  folder (`git -C ../api clean -fd`) they ask on every level.
 - **What "when off: block risky" covers.** While the daemon is not running, the
   hook program can only refuse in Claude Code's format. Other tools are allowed
   then, whatever the setting. Nothing is copied or scanned while it is off; what

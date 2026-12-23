@@ -7,32 +7,53 @@ Version {{VERSION}}, on GitHub's machines: **{{TESTS_WINDOWS}}** tests passed on
 and are counted twice, and the macOS number includes one test that skipped itself
 ([see below](#what-ci-proves-and-what-not)).
 
-The newest runs: [Windows and Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml),
-[macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Each run ends with a summary of its counts. GitHub often has no
-free Mac. Such a run is marked as failed before its first step has started. It says nothing about the code, and it is started again.
+The newest runs of the unit tests: [Windows and Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml),
+[macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Of the end-to-end tests:
+[Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/e2e.yml),
+[macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/e2e-macos.yml). Each run ends with a summary of its counts. GitHub
+often has no free Mac. Such a run is marked as failed before its first step has started. It says nothing about the code, and it is
+started again.
 
 ## What CI proves, and what not
 
-GitHub Actions builds everything and runs `cargo test --workspace` on Windows, Ubuntu 24.04 and macOS
-([test.yml](../.github/workflows/test.yml), started by [ci.yml](../.github/workflows/ci.yml) for Windows and Ubuntu and by
-[macos.yml](../.github/workflows/macos.yml) for macOS).
+GitHub Actions builds everything and runs three kinds of tests.
 
-**It proves**, with real sandboxes on Ubuntu and macOS: a sandboxed shell cannot read outside its folders or write to a
-read-only one. It has no network except AgentWarden's channel. It stops on pause and ends when told to. On Windows it
-proves that granting and taking back real folder permissions works, and that a frozen Job Object stays frozen.
+**The unit tests**, `cargo test --workspace`, run on Windows, Ubuntu 24.04 and macOS ([test.yml](../.github/workflows/test.yml), started
+by [ci.yml](../.github/workflows/ci.yml) for Windows and Ubuntu and by [macos.yml](../.github/workflows/macos.yml) for macOS). With real
+sandboxes on Ubuntu and macOS they prove: a sandboxed shell cannot read outside its folders or write to a read-only one. It has no
+network except AgentWarden's channel. It stops on pause and ends when told to. On Windows they prove that granting and taking back
+real folder permissions works, and that a frozen Job Object stays frozen.
 
-**It does not prove:**
+**The [end-to-end tests](#end-to-end-scripts)** run on Ubuntu 24.04 ([e2e.yml](../.github/workflows/e2e.yml)) and on macOS, on a Mac with an
+Apple chip and one with an Intel chip ([e2e-macos.yml](../.github/workflows/e2e-macos.yml)). They start AgentWarden's own programs, the real
+Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard in Chrome. The AI models are
+[stand-ins](#tested-with-a-stand-in). The page of each run shows a table of all tests. These are skipped there:
 
-- **Windows sandbox and Guard mode as a whole.** CI starts no AppContainer and no Claude Code. The [scripts below](#end-to-end-scripts)
-  do; they are run by hand on one Windows 11 PC.
-- **Real AI agents on Linux and macOS.** No CI test runs Claude Code or the built-in agent there; the sandboxed program is a shell.
-- **Other systems.** One Ubuntu version and one macOS version, both GitHub's machines.
-- **The Ubuntu fix.** CI's Ubuntu machine has the restriction on user namespaces switched off, so the
-  AppArmor profile AgentWarden suggests is not tried there. Neither are the Linux memory and processor limits.
-- **Two macOS details.** The login Keychain test is off, and finding a process that detached itself completely is
-  skipped, because that machine cannot be asked which sandbox a process is in.
-- **`setup.sh` on other computers.** On CI it builds, installs, runs a second time, stops and uninstalls on both systems;
-  start at login and other Linux distributions are not tried there.
+| Test | Why it does not run on Linux and macOS |
+|---|---|
+| `mcp`, `stories` | Connected tools get a sandbox of their own on Windows only |
+| `real-codex`, `real-copilot`, `real-gemini` | The tests with these real programs are written for Windows so far |
+| `setup-decoys` | It tests the setup for Windows |
+| `record-load` | It measures a release build, by hand |
+| `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
+
+**The downloads for Linux and macOS** are made by [packages.yml](../.github/workflows/packages.yml). Each one is installed on the machine that
+made it, with Rust out of reach: it updates an older version, runs an agent in a sandbox that cannot read the person's file, and is
+removed again. The Linux downloads are made on Ubuntu 22.04 and tried on Ubuntu 24.04 too, with the one-time fix that setup shows.
+A download that fails is not published.
+
+**All this does not prove:**
+
+- **The Windows sandbox, and Guard mode on Windows, as a whole.** On Windows CI starts no AppContainer and no Claude Code. The
+  [scripts below](#end-to-end-scripts) do; they are run by hand on one Windows 11 PC.
+- **Real AI models.** See [below](#tested-with-a-stand-in).
+- **Other computers.** Ubuntu is the only Linux that was tried. GitHub's Macs have a part of macOS's own protection switched off
+  (System Integrity Protection). Nobody has used AgentWarden on a Linux computer or a Mac of their own yet.
+- **Windows of the system.** No test sees a notification, or what macOS asks in a window about a downloaded program.
+- **Linux limits.** Whether a sandbox is stopped at its memory and processor limits is not tried.
+- **One macOS detail.** Finding a process that detached itself completely is skipped, because GitHub's Macs cannot be asked which
+  sandbox a process is in.
+- **Start at login** on Linux and macOS. Only its files are tested.
 
 ## Tested with a stand-in
 
@@ -61,7 +82,7 @@ Casual, which allows more; Strict refuses more. Decoy keys are off until you tur
 As a script, in all three levels, with folders of its own:
 
 ```bash
-node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe>
+node tests/guard-check-e2e.mjs <folder with wardend and warden-guard>
 ```
 
 What is sent, and what the check cannot show, is in [testlab.md](features/testlab.md#check-guard-mode). The messages are our own.
@@ -72,14 +93,15 @@ The time for one check is the median of repeated `git status` checks on one Wind
 
 ## Run the tests
 
-On Windows the tests need the tools and the `rustup` line from [build from source](INSTALL.md#windows-build-from-source).
+The tests need the tools from "build from source" ([Windows](INSTALL.md#windows-build-from-source),
+[Linux and macOS](INSTALL.md#linux-and-macos-build-from-source)) and Node.js 22 or newer.
 
-```bash
-source env.sh                                  # Windows, in Git Bash: Rust and MinGW on PATH, short target folder
-cargo test --workspace                         # the unit tests
-node tests/all.mjs <folder with wardend.exe>   # the end-to-end tests, about 5 minutes
-cargo run -p warden-platform --example smoke   # Windows: starts cmd.exe in a real AppContainer that tries to get out
-```
+| Command | What it does |
+|---|---|
+| `source env.sh` | Windows only, in Git Bash, before the others: Rust and MinGW on the PATH, a short target folder |
+| `cargo test --workspace` | The unit tests |
+| `cargo build`, then `node tests/all.mjs <folder with wardend>` | The end-to-end tests, about 10 minutes. The folder is `target/debug`, or the one that `env.sh` names |
+| `cargo run -p warden-platform --example smoke` | Windows: starts `cmd.exe` in a real AppContainer that tries to get out |
 
 ## End-to-end scripts
 
@@ -90,8 +112,9 @@ tests, `--only guard,mcp` picks some.
 - The tests with the real Claude Code are skipped, and the table says so, when it is not installed.
 - The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
   the program. Otherwise they are skipped, and the table says so.
-- The large Guard mode test needs a debug build of `warden-guard.exe` (`cargo build`). With a release build it is skipped too.
-- Not part of it, because they need finished packages or builds of two versions: `package-check`, `upgrade-check`, `update-e2e`.
+- The large Guard mode test needs a debug build of `warden-guard` (`cargo build`). With a release build it is skipped too.
+- Not part of it, because they need finished packages or builds of two versions: `package-check`, `package-unix-check`,
+  `upgrade-check`, `update-e2e`.
 
 To run one script alone, see the lines at its top and its feature's page. The main ones:
 
@@ -104,10 +127,13 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/mcp-e2e.mjs` | The sample tool server (with a poisoned tool): rules, questions, removed keys, keys never in the agent's reach, "no" when something fails |
 | `tests/changes-e2e.mjs`, `tests/setup-e2e.mjs` | Undo with link tricks; task proposals, including a malicious AI answer |
 | `tests/injection-e2e.mjs`, `tests/incident-e2e.mjs` | Warnings about hidden instructions in a sandbox; the incident report of a scripted agent |
+| `tests/gateway-e2e.mjs` | The AI gateway with a pretend provider: a model newer than the price table, unknown feature names, server tools, a key in a conversation that goes on, the cost of cached text |
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
 | `tests/localai-e2e.mjs`, `tests/review-e2e.mjs` | Local AI and second opinion against the stand-in for Ollama |
 | `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |
 | `tests/docs-check.mjs` | Links, anchors and pictures of these documents |
 | `tests/package-check.mjs`, `tests/upgrade-check.mjs` | The Windows download: nothing private in it, Windows Defender finds nothing in it, install from files marked as downloaded without Rust on the PATH, a sandbox, the demo, uninstall; installing a newer version over a running older one |
+| `tests/mac-key-e2e.mjs` | macOS: the AI key in a Keychain of its own, for the service only; what the page says when macOS does not let AgentWarden read it |
 | `tests/setup-unix-check.mjs`, `tests/setup-unix-real.sh` | `setup.sh` with stand-ins, and for real: install, second run, stopping while an agent runs, uninstall |
+| `tests/package-unix-check.mjs` | A download for Linux or macOS, without Rust on the PATH: nothing private in it, install, update, an agent in a sandbox, remove |

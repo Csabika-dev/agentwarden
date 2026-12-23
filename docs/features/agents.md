@@ -207,10 +207,14 @@ replaces them. See `docs/API.md` for the rest of the API.
   - The AI gateway accepts the `anthropic-beta` values Claude Code sends, for example
     `claude-code-*`, `interleaved-thinking-*`, `context-management-*`, `fine-grained-tool-streaming-*`
     and `prompt-caching-*`.
-  - Every beta that is not on the list is still refused. This includes the betas that would
-    let the provider reach the internet or run code for the agent (`web-fetch`, `web-search`,
-    `code-execution`, `mcp-client` and similar). Provider-side tools of those kinds are refused
-    too (web search, web fetch, code execution, remote MCP, tool search).
+  - The name of a beta that is not on the list is left out of the request, and the record says so
+    (`beta_left_out`). A newer Claude Code therefore keeps working, and nothing new is switched on
+    before AgentWarden knows it. The list does not have the betas that would let the provider reach
+    the internet or run code for the agent (`web-fetch`, `web-search`, `code-execution`,
+    `mcp-client` and similar).
+  - Provider-side tools of those kinds are refused, with or without such a name (web search, web
+    fetch, code execution, remote MCP, tool search). This also counts for a tool that is added in
+    the middle of a conversation.
   - Refusals carry `x-should-retry: false`, so Claude Code stops at once instead of retrying for
     minutes. Waiting for a budget, or an unreachable provider, carries `x-should-retry: true`.
 
@@ -299,7 +303,7 @@ replaces them. See `docs/API.md` for the rest of the API.
     below a granted folder.
   - `cargo test -p warden-analyzer project_drive` checks that paths on the project drive count as
     inside the project.
-  - `cargo test -p wardend gateway` covers the beta allow/deny lists, server tools and
+  - `cargo test -p wardend gateway` covers which betas are sent on, server tools and
     no-retry headers.
   - `cargo test -p wardend --bin warden-bridge` covers the tokenizer, output formatting and the
     no-key hint.

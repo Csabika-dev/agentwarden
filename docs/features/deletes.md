@@ -11,7 +11,11 @@ out from the command's text which files it names, before the command runs. Then 
   > (310 MB) in Documents. AgentWarden saves them first, so Undo can put them back.
 
 - **saves them first**, under Guard mode's usual limits, so **Changes and Undo** can put them back;
-- **asks first when it cannot save them all**, in every profile, Casual included, and says so plainly:
+- **asks before a delete outside the project**, in every profile (the question above). Quiet are only
+  folders for throwaway files, caches of programs, folders a command can rebuild (`node_modules`, see
+  below) and files the session made itself;
+
+- **asks first when it cannot save them all**, inside the project too, in every profile, and says so plainly:
 
   > AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files
   > (21 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the
@@ -79,9 +83,9 @@ A "yes" covers the same delete for the rest of that session only. A git command 
 whose count stops early does not ask for that reason alone, so everyday checkouts are not interrupted.
 
 The rules decide first; this can only add a question. A delete the rules block stays blocked, and a delete
-in Casual that can be fully saved still goes ahead without a question. A target that cannot be worked out
-does not add a question by itself: it is said on the question when the profile asks anyway (Developer and
-Strict ask about unknown recursive deletes; Casual does not).
+inside the project that can be fully saved still goes ahead without a question in Casual. A target that
+cannot be worked out does not add a question by itself: it is said on the question when the profile asks
+anyway (Developer and Strict ask about unknown recursive deletes; Casual does not).
 
 ## What it records
 

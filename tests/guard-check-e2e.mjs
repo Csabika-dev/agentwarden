@@ -270,7 +270,8 @@ try {
   const deaf = net.createServer(s => { s.on('error', () => {}); s.destroy(); });
   await new Promise(ok => deaf.listen(0, '127.0.0.1', ok));
   const going = run();
-  await sleep(150);
+  // (As soon as it is under way: where programs start fast, all of it takes less than half a second.)
+  for (let i = 0; i < 2000 && !((await state()).running || {}).done; i++) await sleep(3);
   fs.writeFileSync(link, JSON.stringify({ ...JSON.parse(linked), data: path.join(scratch, 'other-data'), port: deaf.address().port }));
   r = await going;
   fs.writeFileSync(link, linked);
