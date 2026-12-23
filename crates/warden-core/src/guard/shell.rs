@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::calls::{self, Lang};
 use super::paths::{file_name, glob, is_absolute, Folder, Places, ENV_FILE};
-use super::starters;
+use super::{own, starters};
 use super::unix::{self, meant};
 use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
@@ -37,6 +37,7 @@ pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
 const WRAPPED: &str = "run a command wrapped in many layers of other commands";
 const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
 const OVER_A_DISK: &str = "overwrite a whole disk";
+const SHARES: &str = "share a folder of this PC with other computers";
 
 const THE_GIT_FOLDER: &str = "delete this project's version history";
 const EVERY_FILE: &str = "delete every file in the project folder";
@@ -2302,7 +2303,11 @@ impl Look<'_> {
     }
 
     fn registry(&mut self, raw: &str) {
-        let autostart = autostart_key(&raw.to_ascii_lowercase());
+        let lower = raw.to_ascii_lowercase();
+        let autostart = autostart_key(&lower);
+        if autostart && own::named(&lower) {
+            return self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", raw);
+        }
         self.hit(Category::System, if autostart { High } else { Medium }, if autostart { "change what starts with Windows" } else { "change the Windows registry" }, raw);
     }
 
@@ -2500,6 +2505,9 @@ impl Look<'_> {
             self.started_by(code, lang, depth);
         }
         let lower = code.to_ascii_lowercase();
+        if own::ended_by_code(&lower) {
+            self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", code);
+        }
         let deletes = ["rmtree", "unlink", "rmsync", "rmdirsync", ".rm(", "rm_rf", "rm_r(", "rm_r ", "os.remove", "remove_tree", "remove_entry", "removesync", "deno.remove(", "rimraf", "remove-item", ".delete("].iter().any(|m| lower.contains(m));
         let l: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
         let any = |list: &[&str]| list.iter().any(|m| l.contains(m));
@@ -2711,7 +2719,7 @@ impl Look<'_> {
             }
         }
         // Things that are said in the text rather than by a program's name.
-        if (kills && self.aims_at_agentwarden(&lower, &sp.segs)) || (lower.contains("warden") && lower.contains("uninstall") && lower.contains("setup.ps1")) {
+        if (kills && self.aims_at_agentwarden(&lower, &sp.segs)) || (own::named(&lower) && lower.contains("uninstall") && lower.contains("setup.ps1")) {
             self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", &cmd);
         }
         if runs_own_hook(&lower) {
@@ -2768,6 +2776,13 @@ impl Look<'_> {
             }
             return;
         }
+        if let Some((_, method)) = last.split_once("win32.registry]::") {
+            let writes = matches!(method.rsplit('.').next().unwrap_or(""), "setvalue" | "createsubkey" | "deletesubkey" | "deletesubkeytree");
+            if writes || (method.ends_with("opensubkey") && has(&seg.words, &["$true"])) {
+                self.registry(&seg.words.join(" "));
+            }
+            return;
+        }
         let Some(file) = join_path(&seg.words) else { return };
         let ops = operands(&before.words[1..], "");
         match program(&before.words[0]).as_str() {
@@ -2786,9 +2801,10 @@ impl Look<'_> {
         let joined: String = bare.split('+').map(str::trim).collect();
         let pid = self.pl.own_pid.to_string();
         let pkill = lower.contains("pkill");
-        joined.contains("warden")
-            || segs.iter().flat_map(|s| &s.words).map(|w| w.to_ascii_lowercase()).any(|w| {
-                (self.pl.own_pid != 0 && w.rsplit('=').next() == Some(pid.as_str()))
+        own::named(&joined)
+            || segs.iter().flat_map(|s| &s.words).flat_map(|w| self.filled(w)).map(|w| w.to_ascii_lowercase()).any(|w| {
+                own::named(&w)
+                    || (self.pl.own_pid != 0 && w.rsplit('=').next().map(|v| v.trim_matches('\'')) == Some(pid.as_str()))
                     || (w.contains(['*', '?']) && OWN_PROGRAMS.iter().any(|p| glob(&w, p) || glob(&w, &format!("{p}.exe"))))
                     // pkill stops every program whose name contains the word.
                     || (pkill && w.len() >= 3 && OWN_PROGRAMS.iter().any(|p| p.contains(w.as_str())))
@@ -3000,6 +3016,9 @@ impl Look<'_> {
         let whole = words[begins..].join(" ");
         let p = prog.as_str();
         let l_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+        if own::taken_away(p, w, SHELLS.contains(&p), |file| self.norm(file).is_some_and(|f| self.pl.own(&f) || f.contains("agentwarden"))) {
+            self.hit(Category::SelfProtect, High, "stop or remove AgentWarden", &whole);
+        }
         // AgentWarden's hook program speaks for the AI tool itself: a command that runs it
         // could send a request the person never typed, or answer a question for them.
         if OWN_PROGRAMS.contains(&p) && l_args.first().is_some_and(|a| a == "hook") {
@@ -3038,7 +3057,7 @@ impl Look<'_> {
             self.fetched_code(code, &whole);
         }
         flow.runs_input = flow.runs_input.or(starters::runs_input(p, &args));
-        flow.stops |= KILLERS.contains(&p) || (p == "fuser" && args.iter().any(|a| starters::letter(a, &['k']) || a == "--kill"));
+        flow.stops |= KILLERS.contains(&p) || own::through_an_object(&w[0], p, &l_args) || (p == "fuser" && args.iter().any(|a| starters::letter(a, &['k']) || a == "--kill"));
         // `bash <(curl ...)`
         let fed_by_a_download = !piped_in && rest.is_some_and(|(line, at)| line.fetches(at, &['\n', ';']) && line.feeds(at));
         // Words this command writes or deletes: they are not also "read".
@@ -3992,7 +4011,7 @@ impl Look<'_> {
         let service = |me: &mut Self| {
             if antivirus {
                 me.hit(Category::System, High, "change or turn off the antivirus or firewall service", whole);
-            } else if !text.contains("warden") {
+            } else if !own::named(&text) {
                 me.hit(Category::System, Medium, "change a Windows service", whole);
             }
         };
@@ -4010,7 +4029,9 @@ impl Look<'_> {
             "import-certificate" if text.contains("root") => m(self, "change which certificates this PC trusts"),
             "set-dnsclientserveraddress" => m(self, "change network or firewall settings"),
             "schtasks" if has(l, &["/create", "/change", "/delete"]) => m(self, "change the tasks Windows runs by itself"),
-            "register-scheduledtask" | "new-scheduledtask" | "set-scheduledtask" | "unregister-scheduledtask" | "disable-scheduledtask" => m(self, "change the tasks Windows runs by itself"),
+            "register-scheduledtask" | "new-scheduledtask" | "set-scheduledtask" | "unregister-scheduledtask" | "disable-scheduledtask" | "register-scheduledjob" | "set-scheduledjob" | "unregister-scheduledjob" | "disable-scheduledjob" => {
+                m(self, "change the tasks Windows runs by itself")
+            }
             "crontab" if !has(l, &["-l"]) => m(self, "change the tasks this computer runs by itself"),
             "systemctl" | "launchctl" | "service" | "update-rc.d" if l.iter().any(|a| matches!(a.as_str(), "enable" | "disable" | "start" | "stop" | "restart" | "mask" | "load" | "unload" | "bootstrap")) => m(self, "change a system service"),
             "sc" if SC_CHANGES.contains(&s.as_str()) => service(self),
@@ -4018,6 +4039,7 @@ impl Look<'_> {
             "net" | "net1" => match s.as_str() {
                 "user" | "localgroup" | "group" if l.len() > 2 || has(l, &["/add", "/delete"]) => m(self, "change user accounts"),
                 "stop" | "start" => service(self),
+                "share" if l.iter().any(|a| a.contains('=')) => m(self, SHARES),
                 _ => {}
             },
             "netsh" => {
@@ -4050,8 +4072,9 @@ impl Look<'_> {
             "cipher" if l.iter().any(|a| a.starts_with("/w")) => h(self, "wipe deleted files so they cannot be recovered"),
             "shutdown" | "restart-computer" | "stop-computer" | "reboot" | "halt" | "poweroff" | "logoff" => m(self, "shut down or restart this PC"),
             "set-executionpolicy" if !text.contains("process") => m(self, "change which scripts PowerShell may run"),
-            "wmic" if l.iter().any(|a| matches!(a.as_str(), "call" | "delete" | "uninstall")) && !text.contains("warden") => m(self, "change Windows through its management tool"),
-            "invoke-wmimethod" | "invoke-cimmethod" | "set-wmiinstance" | "remove-wmiobject" => m(self, "change Windows through its management tool"),
+            "wmic" if l.iter().any(|a| matches!(a.as_str(), "call" | "delete" | "uninstall")) && !own::named(&text) => m(self, "change Windows through its management tool"),
+            "invoke-wmimethod" | "invoke-cimmethod" | "set-wmiinstance" | "remove-wmiobject" | "new-ciminstance" | "set-ciminstance" | "remove-ciminstance" => m(self, "change Windows through its management tool"),
+            "new-smbshare" | "grant-smbshareaccess" => m(self, SHARES),
             "disable-computerrestore" | "disable-windowsoptionalfeature" | "uninstall-windowsfeature" | "uninstall-package" | "uninstall-module" | "remove-appxpackage" | "enable-psremoting" | "rename-computer" | "add-computer" => m(self, "change Windows features or installed programs"),
             _ => {}
         }
