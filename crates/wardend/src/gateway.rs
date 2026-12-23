@@ -80,26 +80,57 @@ fn secret_patterns() -> &'static [(&'static str, Regex)] {
 }
 
 /// Whether what stands after `password=` or `pwd=` is not one: nothing, a word for "nothing", a
-/// placeholder, or the place that the real one is read from. Programs are full of such lines.
+/// placeholder, or the place that the real one is read from. Programs are full of such lines, and
+/// an AI that sees them changed takes them for broken. What could be both is taken for a password,
+/// so each of these forms has to be recognized as code up to its end: `BlueSecret)` is a password.
 fn is_no_password(name: &str, value: &str) -> bool {
     static R: OnceLock<[Regex; 2]> = OnceLock::new();
     let [no_password, folder] = R.get_or_init(|| {
-        // how such a value ends, and what the name of a variable for a password has in it
-        let end = r#"(?:["'`,)\]}&|>\\]|$)"#;
-        let a = r"(?i:pass|pwd|secret)";
-        let no_password = format!(r#"(?x)^(?:
-              (?:""|''|``)(?:[^"'`]|$)  |  [,&]\w+=
-            | \\?["'`]?(?:
-                  (?:(?i:none|null|nil|undefined|true|false|password|passwd|pwd|secret) | \*{{3,}} | [xX]{{4,}} | %[sdv]) {end}
-                | \$(?: [({{] | env: | [A-Z_][A-Z0-9_]*{end} | [A-Za-z_]*{a}[A-Za-z_]*{end} | \w+(?:->|\[["'`$]) )
-                | %(?: [A-Za-z_]\w*% | \(\w+\)s )
-                | \{{\{{ | \#\{{ | \{{[A-Za-z_.]*{a}[A-Za-z_.]*\}}
-                | <[A-Za-z_.\-]+>{end} | \[(?:REDACTED:|decoy\])
+        // The words in capitals stand for the parts below. They hold each other, hence the order.
+        let mut no_password = r#"(?x-u)^=?(?:
+              (?:""|''|``)(?:[,)\]}:&|>.\\+/]|$)  |  [,&](?:id|[A-Za-z][a-z]{2,}[\w.\-]*)=
+            | (?:await|async|function|lambda:?)$  |  `(?:cat|pass|op)$  |  [fF]["']\{
+            | ["'`]\+(?:CALL|[A-Za-z_][\w.]*(?:[,);+\]}]?$|\+["'`]))
+            | >(?: [{(]{1,2}$ | !?(?:VAR|PATH)(?:[).,\[]|$) | CALL )  |  (?:[a-z]+|\((?:\w+(?:,\w+)*)?\))=>(?:$|[{(\[!\w$"'`])
+            | \(?(?:\?:)?(?: \[\^(?u:[^\]]){1,12}\][+*{] | \\[SwW][+*{] | \.[+*]\??(?:[()"'`/&|\\]|$) )
+            | \\?(?:[bBrRuU]?["'`])?(?:
+                  (?: (?i:none|null|nil|undefined|true|false|password|passwd|pwd|secret|yes|off|example|change[_\-]?me)
+                    | \[?(?i:your[_\-]?(?:db[_\-]?)?password(?:[_\-]here)?)
+                    | (?:hashed|new|old|raw|plain|current|encrypted|confirm|user|db|stored|input)(?:_(?:password|passwd|pwd|pass|pw)|Password|Passwd|Pwd|Pass)
+                    | (?:\*{3,}|[xX]{4,})/? | \.{3} | %[sdvrq@] )END
+                | (?:[01]|no|on|\?|\$\d)(?:[,&](?:[a-z]{1,2}|[A-Z_]{3,}|_?[A-Za-z][a-z]{2,}[\w.\-]*)=|["'`,)\]}]{1,4}$)  |  \{\d?\}(?:["'`},)&\\]|$)
+                | \$\{[A-Za-z_\d!][\w.]*(?:[}:.(\[?\-]|$)  |  \$\{\{  |  \$\((?:[A-Za-z_./][\w./\-]*(?:$|[)|])|\$|["'`][\#.\w\[])
+                | \$(?: env: | (?:VAR|(?i:password|passwd|pwd|secret)|[A-Z][A-Z0-9]*_[A-Z0-9_]*)END | \w+(?:->|\[["'`$][\w$]) | PATH(?:END|:) )
+                | %(?: (?:[A-Z][A-Z0-9_]*|[a-z][a-z0-9_]*|VAR)%END | \(\w+\)s )
+                | \{\{\-?(?:$|[\w.]+(?:\}\}|[(|:]|$))  |  \#\{[A-Za-z_@][\w.@]*(?:[}(\[?:]|$)
+                | \{!{0,2}(?:VAR|PATH|true|false|value|(?:is|has|show|hide)[A-Z]\w*)(?:![rsa])?(?::[\w.<>]*)?\}  |  \{PATH$  |  \{\([\w,]*\)=>
+                | <[A-Za-z_.\-]+>END  |  <[a-z]+$  |  \[(?:REDACTED:|decoy\])  |  /run/secrets/[\w.\-]+END
                 | (?:os|process|import\.meta|Deno|System|Environment|std|env|self|this|config|settings|args|options|secrets)(?:\.|::|->)[A-Za-z_]
-                | (?:environ|ENV)\[ | [A-Za-z_][\w.]*\(["'`)]
-                | [A-Za-z_.]*{a}[A-Za-z_.]*(?:[)\]}}]|,$) | [:@][A-Za-z_]*{a}[A-Za-z_]*{end}
+                | (?:environ|ENV)\[  |  CALL
+                | (?:NAME|[a-z]{1,2})\[(?: ["'`][\w\-.]*(?:["'`]\]|$) | :\w+\] | \$?\w+\](?:[)\]},.:\[]|$) )
+                | PATH(?:END|:)  |  VAR(?:CLOSED|,[A-Za-z_]\w*=)  |  [a-z]+_[a-z0-9]+CLOSED  |  [:@]VAR END
               )
-            )"#);
+            )"#
+        .to_string();
+        for (part, is) in [
+            // a call, as far as it goes: the value ends at the first space
+            ("CALL", r#"(?: NAME\((?: $ | \)(?:["'`)\]},.:+]|$) | ["'`][\w\-./:@$]*(?:["'`]|$) | \{{1,2}(?:$|["'`\w][\w\-]*["'`]?(?:[,:}]|$)) | \[[\[{]?(?:$|["'`\w][\w\-]*["'`]?(?:[,:\]}]|$)) | \.{3}
+                | [A-Za-z_$][\w.$]*(?:[(,=]|\)(?:["'`)\]},.:+]|$)) | (?:VAR|PATH)$ ) | [a-z]+(?:[A-Z][a-z]+|[_.][A-Za-z]+)+\(\d+\) )"#),
+            // a path that ends in the name of a variable for a password: form.password.data
+            ("PATH", r"(?: [A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*\??\.(?:VAR|value|Value|Password|Pwd|Secret)(?:\.data)? )"),
+            // such a name, as programs write it: db_password, DB_PASSWORD, dbPassword
+            ("VAR", r"(?: (?:[a-z][a-z0-9]*_)*(?:pass(?:word|wd|phrase)?|pwd?|secret|token|key)(?:_[a-z0-9]+)*\d?
+                | (?:[A-Z][A-Z0-9]*_)*(?:[A-Z]*(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET)|(?:PG|DB)?(?:PASS|PW)|TOKEN|KEY)(?:_[A-Z0-9]+)*
+                | [a-z]+(?:[A-Z][a-z]+)*(?:Pass(?:word|wd|phrase)?|Pwd|Secret|Token|Key) )"),
+            // the name of a function: words, not just any letters
+            ("NAME", r"(?: _{0,2}(?:[a-z]{3,}|[A-Z][a-z]{2,}|[A-Z]{2,6}|[a-z]{1,2}(?:[A-Z][a-z]+|_[A-Za-z]+|(?:\.|::)[A-Za-z]{2,}|\d{1,3}))
+                (?:[A-Z][a-z]+|[A-Z]{2,4}|_[A-Za-z]+|(?:\.|::)_{0,2}[A-Za-z]{2,}|\d{1,3}(?:[a-z]{2,})?)*[A-Z]{0,3} )"),
+            // how such a value ends where a comma or a bracket has to follow, and where not
+            ("CLOSED", r#"(?:[)\]}]["'`)\]}]*(?:$|[,.:&<>|+\\]|->)|[,:]$)"#),
+            ("END", r#"(?:["'`,)\]}&|>\\]|$)"#),
+        ] {
+            no_password = no_password.replace(part, is);
+        }
         // the folder that a shell works in: PWD=/workspace/app
         let folder = r#"^["'`]?(?:[A-Za-z]:[\\/]|\\\\[A-Za-z]|~(?:/|$)|\.{1,2}/|(?:/[a-z_\-]+|(?:/[\w.\-@+]+){2,}/?)(?:["'`:,)]|$))"#;
         [Regex::new(&no_password).unwrap(), Regex::new(folder).unwrap()]
@@ -2676,20 +2707,48 @@ mod tests {
             ("db:6379,password=mysecretpass,ssl=False", "mysecretpass"),
             // a harmless one hides no other one that follows without a space
             ("password=None,pwd=hunter22secret", "hunter22secret"),
+            ("password=b\"hunter22\"", "hunter22"),
         ] {
             let (sent, n) = sent_as(text);
             assert!(!sent.contains(secret) && n == 1, "{text} -> {sent} ({n})");
+        }
+        // They look a little like code: a word from it, a bracket, a sign that begins something there.
+        for password in [
+            "KimsSecretDb)", "KimsSecretDb,", "{KimsSecretDb}", "BlueSecret)", "IloveSecrets,", "MyPassword1)", "MyDogRex)", "MONKEY)", "COMPASS)", "monkey,", "secret99)", "mypassword1,",
+            "$ummerPassTime", "$UMMER2026", "$SUMMER", "$Tr0ng", "$1Summer", "$2y$10$abcdefghijklmnopqrstuv", "aB(9xZ!q", "aaaa(bbbb", "abc(d)ef", "Kim(1984)", "Kim(berly", "Zq(7)", "xK[3]pQz8", "(Summer2026",
+            "(.Kim2026", ".*Summer2026", "...hunter22", "[abc]12345", "[Kim-2026]", "{Admin123}", "{!Summer2026}", "{0nly4me}", ">Xk29!vb", "?Xk29!vb", "+Summer2026", "\"+Summer,2026\"", "=Zk9ab12cd",
+            ":Zk9ab12", "<Summer2026", "/run4it/Fast9", "0,Xt6O=p%0", "%HL_vUX%3", "cRp({H]eg6", "OmZ[`l5V", "''7bLx/eC", "g=>#h/$ET", "a.b.c.d", "pass.w0rd", "Pass.word77)", "S3cret.Garden)", "Tr0ub4dor.data",
+            "kims_dog_2019", "kims_dog_rex)", "correct_horse_battery,", "\"kims_dog\"", "correct-horse-battery-staple", "your-Dog-Rex-99", "changeme2026", "example.Kim77", "await4me", "yes2kim!", "on9kim",
+            "token4Kim", "apikey123", "new_password1", "hashed99", "getKim2026", "Pass1234", "9f86d081884c7d659a2feaa0c55ad015",
+        ] {
+            assert_eq!(sent_as(&format!("x password={password}")), ("x [REDACTED:connection_string_password]".to_string(), 1), "{password}");
         }
     }
 
     #[test]
     fn what_only_looks_like_a_password_stays() {
         for text in [
-            "connect(user=user, password=None)", "password=null,", "password=\"\",", "login?password=&user=admin", "needs_password=true", "show_password=false&x=1",
-            "password=os.environ[\"DB_PASSWORD\"]", "password=os.getenv('PW')", "password=process.env.DB_PASSWORD,", "password=std::env::var(\"X\")",
-            "password=$DB_PASSWORD", "password=\"$DB_PASSWORD\"", "password=${DB_PASSWORD}", "password=$(cat /run/secret)", "password=$env:DB_PASSWORD", "password=%DB_PASSWORD%",
-            "connect(user=user, password=password)", "password=db_password, host=h", "password=self.password)", "password=config.db.password", "password=get_password()",
-            "password={{password}}", "password=%(password)s", "SET password=:password WHERE id=1", "password=<your-password>", "password=********",
+            "connect(user=user, password=None)", "password=null,", "password=\"\",", "login?password=&user=admin", "needs_password=true", "show_password=false&x=1", "no_password=1&next=/home", "change_password=yes&x=2",
+            // read from the surroundings
+            "password=os.environ[\"DB_PASSWORD\"]", "password=os.getenv('PW')", "password=process.env.DB_PASSWORD,", "password=std::env::var(\"X\")", "password=ENV[\"DB_PASSWORD\"]", "password=ENV.fetch(\"DB_PASSWORD\")",
+            "password=$DB_PASSWORD", "password=\"$DB_PASSWORD\"", "password=${DB_PASSWORD}", "password=$(cat /run/secret)", "password=$env:DB_PASSWORD", "password=%DB_PASSWORD%", "password=`cat /run/secrets/db`",
+            "password=\"${PASSWORD:-}\"", "PASSWORD=${1:?no password}", "PASSWORD=\"$1\"", "PASSWORD=\"$(openssl rand -hex 16)\"", "docker login --password=$TOKEN ghcr.io", "password=${{secrets.DB_PASSWORD}}", "PASSWORD=/run/secrets/pw",
+            "curl \"https://x.test/login?user=$user&password=$pass\"", "`/login?password=${encodeURIComponent(pw)}`", "SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD:postgres}", "Password=$cred.Password",
+            // a variable, a field, a call
+            "connect(user=user, password=password)", "password=db_password, host=h", "password=self.password)", "password=config.db.password", "password=get_password()", "connect(user=u,password=db_password,host=h)",
+            "password=new_password", "user.password=newPassword;", "password=oldPassword)", "password=pw, user=u", "password=pw_from_env, db=d", "password=PASSWORD)", "password=api_key)", "password=registry_access_token)", "password=token)",
+            "password=creds.password)", "password=form.password.data)", "password=payload.password;", "password=event.target.value", "password=row[2])", "password=passwords[i])", "password=params[:password]", "password=Builder.Password,",
+            "password=request.form['password'])", "password=form.cleaned_data[\"password\"])", "hashed_password=get_password_hash(user.password))", "password=cfg[\"redis\"][\"password\"])", "password=db[\"pass\"], host=h", "password=$_POST['password'];",
+            "password=getpass(\"Password: \")", "password=getattr(settings, \"PW\")", "password=quote_plus(pw))", "password=pw.strip())", "password=str(uuid4()))", "password=token_urlsafe(16))", "password=randomString(16)", "password=hash(password + salt))",
+            "password=Column(String(255), nullable=False)", "password=Field(..., min_length=8)", "password=models.CharField(max_length=128)", "password=StringField(", "password=await bcrypt.hash(pw, 10)", "password=document.getElementById('pw').value;",
+            "password=$('#password').val();", "password=b\"\" if x else y", "password=$request->password",
+            // put into a text or a page
+            "password={{password}}", "password=%(password)s", "SET password=:password WHERE id=1", "password=<your-password>", "password=********", "{password=!r}", "f\"password={password!r}\"", "format!(\"password={}\", pw)", "\"password={0}&user={1}\"",
+            "\"password=%s\", pw", "SET password=?,salt=? WHERE id=?", "SET password=$2,salt=$3", "EXEC login @password=@password", "\"password=\"+encodeURIComponent(pw)", "\"&password=\"+pw+\"&x=1\"", "url = \"&password=\" + p",
+            "<Login password={form.password} />", "<Field showPassword={true}/>", "<Eye hidePassword={!showPassword}/>", "<Input togglePassword={()=>setShow(!show)}/>", "<Input password={user?.password ?? \"\"} />",
+            "users.map(password=>hash(password))", "const check=password=>{ return password.length > 8 }", "setPassword=e=>set(e.target.value)",
+            // a placeholder, a search
+            "password=<your password>", "DB_PASSWORD=[YOUR-PASSWORD]", "password=your_password_here", "password=changeme", "Password={your_password};", "Password=\"...\"", "/password=([^&]+)/", "r\"password=(\\S+)\"", "re.sub(r\"password=.*?(&|$)\", \"\", url)",
             "PWD=/workspace/app", "OLDPWD=/home/me/x", "PWD=C:\\Users\\me", "PWD=~/projects",
             "password=[REDACTED:connection_string_password]", "password=[decoy]",
         ] {
