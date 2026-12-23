@@ -236,8 +236,9 @@ pub fn install(t: &Target, l: &Launch, systemctl: Systemctl) -> Result<Installed
     let desktop = t.xdg_dir.join(DESKTOP);
     if systemctl(&["is-system-running"]) || systemctl(&["show-environment"]) {
         // It refuses the first three in a program's path, however they are written, and takes the
-        // doubled `$` there for two.
-        if l.exe.to_string_lossy().contains(['"', '\'', '\\', '$']) {
+        // doubled `$` there for two. (On Windows, where only the tests come here, `\` stands
+        // between folders.)
+        if l.exe.to_string_lossy().contains(|c| matches!(c, '"' | '\'' | '\\' | '$') && !std::path::is_separator(c)) {
             bail!("systemd starts no program from a folder with a quotation mark, an apostrophe, a backslash or a $ in its path: {}. Install AgentWarden in another folder (setup.sh --install-dir)", l.exe.display());
         }
         write_new(&unit, &unit_text(l))?;
@@ -564,7 +565,7 @@ mod tests {
     /// systemd refuses such a unit, or looks for the program in another folder.
     #[test]
     fn a_folder_that_systemd_starts_nothing_from_is_named_and_nothing_is_written() {
-        for c in ['"', '\'', '\\', '$'] {
+        for c in ['"', '\'', '\\', '$'].into_iter().filter(|c| !std::path::is_separator(*c)) {
             let t = tmp("odd");
             let mut l = launch();
             l.exe = PathBuf::from(format!("/home/me/a{c}b/wardend"));
