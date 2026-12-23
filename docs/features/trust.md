@@ -191,7 +191,7 @@ servers that are no longer in their sandbox's settings are not listed.
 - `AW.trust.badge(kind, id)` → a small mark (icon, number, word), or null while there is
   no score. `AW.trust.card(kind, id)` → a card with the main reasons and "Why this
   score". `AW.trust.list()` → every score, grouped.
-- The Guard mode records this feature reads (from the event brief; the test fixture is
+- The Guard mode records this feature reads (the test fixture is
   `crates/warden-core/tests/trust-guard-events.jsonl`): category `guard`,
   `details.session` and `details.tool_id`; `guard.check` with `result` `blocked` (a rule
   stopped it, `details.findings[].category` says what) or `denied`. A `denied` check
