@@ -126,7 +126,7 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
   its icon and the name "AgentWarden" (through `windres` at build time). The hidden window's title mirrors
   the icon and tooltip ("AgentWarden (Green): ..."), so tests can read the state back.
 - **Start with Windows** writes the value `AgentWarden` = `"<folder>\warden-tray.exe" --background` under
-  `HKEY_CURRENT_USER\<run key>`. It is off until you turn it on.
+  `HKEY_CURRENT_USER\<run key>`. The tray itself never turns it on: Setup does, at the first install.
 - **Next to no CPU**: one small request every 3 seconds; no other timers or animation.
 
 **Setup** (Windows PowerShell 5.1; paths with spaces, brackets and non-ASCII letters work):

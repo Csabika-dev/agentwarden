@@ -97,7 +97,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/status` | | `{version, os, capabilities:[{area,name,status,detail}], api_key_configured, analyzer:{online,last_seen,ai_available,calls_last_hour,last_error,config}, audit:{seq,head_hash,bytes,state,checked}, damaged_sandboxes:[{id,name,folder,reason,ts}], data_dir}` — `status` ∈ `working, partial, needs_admin, unsupported`. `audit.state`: `intact`, `checking` (not read through yet since the start) or `changed` (also while new entries do not reach the disk); `checked`: when all of the record was last read, or null. `damaged_sandboxes`: found at the start but not opened; nothing of them was deleted. macOS only, and only while the saved key cannot be read: `api_key_problem`, a sentence for the person |
-| GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC |
+| GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC (Linux and macOS: Claude Code only) |
 | GET | `/api/sandboxes` | | `[Sandbox]` |
 | POST | `/api/sandboxes` | `CreateSandbox` | `Sandbox` |
 | GET | `/api/sandboxes/:id` | | `Sandbox` |

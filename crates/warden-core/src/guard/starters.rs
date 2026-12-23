@@ -244,6 +244,7 @@ pub(super) fn code_for(p: &str, args: &[String]) -> Option<(String, Sh)> {
         // Each text is a command.
         "concurrently" | "hyperfine" => args.iter().filter(|a| a.contains(' ')).cloned().collect::<Vec<_>>().join("\n"),
         "parallel" => in_parallel(args)?,
+        "git" => in_git(args)?,
         "tmux" => args.split(|a| a == ";").filter_map(in_tmux).collect::<Vec<_>>().join("\n"),
         // `screen -S x -X stuff "rm x\n"` types it.
         "screen" => {
@@ -255,6 +256,65 @@ pub(super) fn code_for(p: &str, args: &[String]) -> Option<(String, Sh)> {
         _ => return None,
     };
     (!code.trim().is_empty()).then_some((code, Sh::Bash))
+}
+
+/// What git runs when one of these is set for it.
+pub(super) const RUN_BY_GIT: &[&str] = &["GIT_SSH_COMMAND", "GIT_SSH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_ASKPASS", "PAGER", "EDITOR", "VISUAL"];
+
+/// Where git's own command stands among its words, behind the options for all of them. (Their
+/// number, where there is none.)
+fn git_command(args: &[String]) -> usize {
+    let mut k = 0;
+    while let Some(a) = args.get(k).filter(|a| a.starts_with('-')) {
+        k += if matches!(a.as_str(), "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" | "--super-prefix") { 2 } else { 1 };
+    }
+    k.min(args.len())
+}
+
+/// The command of `git submodule foreach --recursive git pull`.
+fn for_each_submodule(rest: &[String]) -> Option<&[String]> {
+    let k = rest.iter().position(|a| !a.starts_with('-')).filter(|k| rest[*k] == "foreach")? + 1;
+    rest.get(k + rest[k..].iter().take_while(|a| a.starts_with('-')).count()..)
+}
+
+/// The commands git is handed as a text: `rebase -x "npm test"`, `submodule foreach "git pull"`,
+/// `-c core.pager=less log`, `-c alias.z='!rm x' z`.
+fn in_git(args: &[String]) -> Option<String> {
+    let k = git_command(args);
+    let mut out: Vec<String> = vec![];
+    // What stands behind the name of an alias is for its command. (Of two with one name the last counts.)
+    let mut given = args.get(k + 1..).unwrap_or_default().join(" ");
+    for (key, value) in args[..k].windows(2).rev().filter(|w| w[0] == "-c").filter_map(|w| w[1].split_once('=')) {
+        let (alias, code) = (key.get(..6).filter(|s| s.eq_ignore_ascii_case("alias.")).map(|s| &key[s.len()..]), value.strip_prefix('!'));
+        let given = if args.get(k).is_some_and(|name| alias.is_some_and(|a| a.eq_ignore_ascii_case(name))) { std::mem::take(&mut given) } else { String::new() };
+        let runs = || crate::runlater::git_setting(key, None).is_some_and(|why| why.contains("run a program"));
+        match (alias, code) {
+            (Some(_), Some(code)) => out.push(format!("{code} {given}")),
+            (Some(_), None) => out.push(format!("git {value} {given}")),
+            (None, Some(code)) => out.push(code.to_string()),
+            (None, None) if runs() => out.push(value.to_string()),
+            _ => {}
+        }
+    }
+    let rest = args.get(k + 1..).unwrap_or_default();
+    let long: &[&str] = match args.get(k).map_or("", String::as_str) {
+        "rebase" => &["-x", "--exec"],
+        "difftool" => &["-x", "--extcmd"],
+        "clone" | "fetch" | "pull" | "push" | "ls-remote" | "fetch-pack" | "send-pack" | "archive" => &["--upload-pack", "--receive-pack", "--exec"],
+        "filter-branch" => &["--tree-filter", "--index-filter", "--env-filter", "--msg-filter", "--parent-filter", "--commit-filter", "--tag-name-filter", "--setup"],
+        _ => &[],
+    };
+    for (n, a) in rest.iter().enumerate() {
+        match a.split_once('=') {
+            Some((name, code)) if name.starts_with("--") && long.contains(&name) => out.push(code.to_string()),
+            _ if long.contains(&a.as_str()) => out.extend(rest.get(n + 1).cloned()),
+            _ => {}
+        }
+    }
+    if args.get(k).is_some_and(|a| a == "submodule") {
+        out.extend(for_each_submodule(rest).and_then(|w| <&[String; 1]>::try_from(w).ok()).map(|[code]| code.clone()));
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
 }
 
 /// `parallel rm -rf ::: a b` is `rm -rf a` and `rm -rf b`; `parallel ::: "rm a"` is `rm a`.
@@ -325,6 +385,16 @@ pub(super) fn inside(p: &str, args: &[String]) -> Option<Vec<String>> {
             from(k)
         }
         ("npx" | "bunx" | "pnpx", _) => known_tool(args),
+        ("git", _) => {
+            // `git bisect run npm test`, `git submodule foreach git pull`. (One text: [`in_git`].)
+            let k = git_command(args);
+            let rest = args.get(k + 1..)?;
+            match args[k].as_str() {
+                "bisect" if rest.first().is_some_and(|a| a == "run") => from(k + 2),
+                "submodule" => for_each_submodule(rest).filter(|w| w.len() > 1).map(<[String]>::to_vec),
+                _ => None,
+            }
+        }
         ("npm" | "pnpm" | "yarn" | "bun", _) => {
             // `yarn rimraf x` runs it too; `npm rimraf` is nothing.
             let k = args.iter().position(|a| !a.starts_with('-'))?;

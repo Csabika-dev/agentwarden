@@ -40,7 +40,8 @@ built first. What is different on the other two, and which tests ran there:
   for a session once you have looked.
 - **Records everything** in the audit log, in plain sentences. Passwords and
   keys that stand in a command or in your request are replaced by `[hidden]`
-  before anything is recorded or shown.
+  before anything is recorded or shown. In an address that is everything in front
+  of the `@`: some sites take the key as the name.
 
 ## How to use it
 
@@ -305,7 +306,7 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 - `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
 - `node tests/guard-day.mjs <folder with wardend>` answers two questions: how often does
   AgentWarden interrupt ordinary work, and does it notice what it is there for? It tells an
-  AgentWarden of its own about some 350 ordinary and 200 risky actions (`tests/guard-day.json`; none of
+  AgentWarden of its own about some 370 ordinary and 260 risky actions (`tests/guard-day.json`; none of
   them is run), prints the numbers for each profile, and fails when a goal is missed or an answer is
   not the one in the list. After a change that is meant, `--update` writes the new answers.
   `cargo test -p warden-core guard::tests::day` holds the rules alone against the same list

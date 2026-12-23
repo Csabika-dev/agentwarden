@@ -111,10 +111,8 @@ jobs:
           "$claude" --version
           echo "CLAUDE_EXE=$claude" >> "$GITHUB_ENV"
 
-      # Without guard-day until the installs and rules branches are merged: then its goal can be reached.
-      # (Its row in docs/TESTING.md goes together with this --skip.)
       - name: End-to-end tests
-        run: node tests/all.mjs target/debug --skip guard-day --lanes ${{ startsWith(inputs.os, 'macos') && 3 || 4 }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+        run: node tests/all.mjs target/debug --lanes ${{ startsWith(inputs.os, 'macos') && 3 || 4 }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
 
       # "Try AgentWarden in your browser" (demo/site), built and played like a visitor would: every
       # story, on a wide screen and a phone's. The comparison with the real program is for Windows,

@@ -572,8 +572,14 @@ const pauseRow = () => h('div', { class: 'gd-row' }, h('div', { class: 'gd-row-t
 
 // The service's words for an action that changes files (warden-core/src/hz_guard.rs).
 const CHANGES_FILES = /\bwanted to (delete|change a file|run a command: .*\b(rm|rmdir|rd|del|erase|unlink|mv|move|Remove-Item|Move-Item)\b)/i;
+/** A long path as its last two names, which say more than where it begins: "…/work/old-photos". */
+const pathEnds = s => s.replace(/"[^"\n]+"|'[^'\n]+'|[^\s"']+/g, w => {
+  const parts = w.split(/(?=[\\/])/);
+  return /:\/\/|[;&|]|\s-\S/.test(w) || parts.length < 5 ? w : `${/^["']/.test(w) ? w[0] : ''}…${parts.slice(-2).join('')}`;
+});
 /** A long event cut in the middle: its last sentence says how it ended ("Nobody answered …, so it was blocked."). */
 function brief(s, n) {
+  if (s.length > n) s = pathEnds(s);
   const end = s.length > n ? (/\. ([^.]{4,90}\.)$/.exec(s) || [])[1] || '' : '';
   return end ? `${short(s.slice(0, -end.length), Math.max(40, n - end.length))} ${end}` : short(s, n);
 }
@@ -588,7 +594,8 @@ function todayLine(d) {
   const s = last && last.session ? (G.sessions.data || []).find(x => x.key === last.session) : null;
   // Undo stands next to an event that changed files, not next to every one.
   const undo = s && undoOf(s).left > 0 && !['blocked', 'danger'].includes(last.tone) && CHANGES_FILES.test(last.summary);
-  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '') : '';
+  // The button beside it says that there are copies.
+  const said = last ? nearby(last.summary).replace(/ (?:Nothing risky was found|Allowed: nothing risky found)\.$/, '').replace(undo ? / AgentWarden saved the files? first, so Undo can put (?:it|them) back\.$/ : /$^/, '') : '';
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
@@ -733,7 +740,7 @@ function sessionsCard() {
   const list = G.allSessions ? p.data : p.data.filter((s, i) => i < SESSIONS_SHOWN || s === stopped);
   const marked = new Set(); // "Not trusted" is about the folder: said once, not on each of its sessions
   const folderMark = s => {
-    const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = String(s.cwd).toLowerCase();
+    const b = AW.chain && s.cwd ? AW.chain.badge(s.cwd) : null, at = AW.pathKey(s.cwd);
     if (!b || marked.has(at)) return null;
     marked.add(at);
     return b;
@@ -886,13 +893,13 @@ const opOf = c => OP[c.op] || OP.modify;
 function byFile(changes) {
   const files = new Map();
   for (const c of changes.slice().sort((a, b) => a.n - b.n)) {
-    const k = String(c.path || '').toLowerCase();
+    const k = AW.pathKey(c.path);
     if (files.has(k)) files.get(k).push(c); else files.set(k, [c]);
   }
   return [...files.values()].sort((a, b) => String(b.at(-1).ts).localeCompare(String(a.at(-1).ts)));
 }
 /** How many files some changes belong to (one file can have several changes). */
-const filesOf = (o, ns) => new Set(ns.map(n => ((o.changes || []).find(c => c.n === n) || { path: '#' + n }).path).map(p => String(p).toLowerCase())).size;
+const filesOf = (o, ns) => new Set(ns.map(n => ((o.changes || []).find(c => c.n === n) || { path: '#' + n }).path).map(AW.pathKey)).size;
 async function restore(o, items, question, force) {
   if (question && !await confirmDialog(question)) return;
   o.busy = true; redraw();
@@ -938,7 +945,7 @@ function fileRow(o, f, cwd) {
   // The oldest change that is not undone leads back to how the file was, also when the
   // AI tool changed it again after an earlier Undo.
   const target = f.find(c => !c.restored) || last;
-  const inside = cwd && path.toLowerCase().startsWith(cwd.toLowerCase() + '\\') ? path.slice(cwd.length + 1) : path;
+  const at = String(cwd || '').replace(/[\\/]+$/, ''), inside = at && AW.inFolder(path, at) && path.length > at.length ? path.slice(at.length + 1) : path;
   const kind = first.op === 'create' && last.op === 'delete' ? 'Created and deleted again' : last.op === 'delete' ? OP.delete.name : opOf(first).name;
   return h('li', { key: 'f-' + path },
     h('div', {}, h('div', { class: 'gd-path', title: path }, pathText(inside)),
@@ -959,7 +966,7 @@ function skippedNote(o) {
     h('strong', {}, `${plural(left, 'file was', 'files were')} left as ${left === 1 ? 'it is' : 'they are'}:`),
     h('ul', { style: 'margin:6px 0;padding-left:20px;max-height:180px;overflow:auto', tabindex: left > 5 ? '0' : null },
       // One line per file: the first reason given for it.
-      o.skipped.filter((x, i, all) => all.findIndex(y => String(find(y.n).path).toLowerCase() === String(find(x.n).path).toLowerCase()) === i)
+      o.skipped.filter((x, i, all) => all.findIndex(y => AW.pathKey(find(y.n).path) === AW.pathKey(find(x.n).path)) === i)
         .map(x => h('li', { key: 'k-' + x.n }, h('span', { class: 'gd-path' }, pathText(find(x.n).path)), ` ${clean(x.why)}`))),
     h('div', { class: 'row' },
       again.length ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-force', disabled: o.busy, onclick: () => restore(o, again, {
@@ -1012,7 +1019,7 @@ function sessionHead(o) {
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-o-memory', onclick: () => AW.goPage('memory') }, 'Open Memory'))) : null,
     // The supply chain check: the person marked this project as not trusted.
     marked ? h('div', { class: 'callout warn', key: 'gd-o-chain' }, h('strong', {}, 'You marked this project as not trusted. '),
-      'AI tools working here are asked about more: uploads, keys and passwords, downloads that run, system changes, unknown sites and deletes.',
+      'AI tools working here are asked about more: uploads, keys and passwords, downloads that run, new packages, system changes, unknown sites and deletes.',
       lockedDown() ? null : h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'gd-o-chaintrust', onclick: () => trustProject(s.cwd) }, 'Trust this project again'))) : null,
     s.tool ? h('section', { class: 'card', key: 'gd-o-facts' },
       h('div', { class: 'card-head' }, h('h2', {}, icon('clock'), 'About this session'), reportButton({ key: o.key }, 'gd-o-report')),

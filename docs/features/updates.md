@@ -42,7 +42,9 @@ sentence, and these choices:
 
 Only an installed copy (in `%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`) updates
 itself. A copy that runs from the source folder, or from the unpacked download without installing it,
-says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..."
+says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..." On Linux and
+macOS no copy updates itself, and the card says what to do: get the new download, or the new source code with
+git, and run its `setup.sh`.
 
 The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`). If that file
 is there but cannot be read, AgentWarden behaves like **Ask me first** and the card asks you to
