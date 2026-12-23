@@ -147,7 +147,12 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
         (None, Some(f)) => clip(&f.what, 200),
         (None, None) => by_kind(action),
     };
-    let about = named.or(general.first().copied().filter(|_| exact)).map(|f| clip(&f.target, 160)).filter(|t| !t.is_empty()).unwrap_or_else(|| clip(&target, 160));
+    // Everything the title is about: a yes to two folders must not read like one to the first.
+    let same = |f: &Finding| {
+        let all: Vec<&str> = found.findings.iter().filter(|x| x.category == f.category && x.what == f.what).map(|x| x.target.as_str()).collect();
+        if all.len() > 1 { crate::publish::listed_within(&all, 100, 240) } else { clip(&f.target, 160) }
+    };
+    let about = named.or(general.first().copied().filter(|_| exact)).map(same).filter(|t| !t.is_empty()).unwrap_or_else(|| clip(&target, 160));
 
     let mut said = vec![title.clone()];
     let mut also = vec![];
@@ -453,7 +458,7 @@ mod tests {
         let q = question(&shell("x"), &found, &cfg("casual"), &Why { tainted: true, advice: vec![(Rule::Ask, "Same."), (Rule::Ask, "Same.")], ..Default::default() });
         // The rules would have asked anyway: the hidden instructions are not why. What the
         // person's settings allow (the package) is not said either.
-        assert_eq!(q.text(), "Claude Code wants to read your SSH keys: ~/.ssh/id_rsa. It also wants to send data to evil.example. Same.");
+        assert_eq!(q.text(), "Claude Code wants to read your SSH keys: ~/.ssh/id_rsa and ~/.ssh/id_ed25519. It also wants to send data to evil.example. Same.");
         assert_eq!(q.shown, [0, 1]);
     }
 

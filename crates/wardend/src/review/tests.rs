@@ -105,6 +105,23 @@ async fn off_until_the_person_turns_it_on() {
     let _ = std::fs::remove_dir_all(&app.data);
 }
 
+/// The model is asked whether the person wanted this. What another check answered to the same
+/// question ("this task does not need it") is not put into its mouth; what the action does is.
+#[tokio::test]
+async fn the_model_is_not_told_what_the_task_plan_concluded() {
+    let (m, ai) = local_ai(true).await;
+    let app = app_with("review-plan", Mode::Advise, true);
+    let mut fixed = asked();
+    fixed.findings.push(Finding { category: Category::Unexpected, severity: Severity::Medium, what: "do something this task does not normally need".into(), target: String::new() });
+    let reason = |source, reason: &str| Advice { source, floor: Rule::Ask, reason: reason.into(), key: source.into(), evidence_seq: vec![] };
+    let advice = [reason(crate::taskplan::SOURCE, "Visiting websites is not part of what you asked for in this task."), reason("memory", "This project tried to trick an AI tool before.")];
+    opinion_from(ai, &app, &view("s1"), &shell(UPLOAD), Rule::Ask, &fixed, &advice, LONG).await;
+    let q = sent(&m, 0);
+    assert!(q.contains("because: upload: send a file to a website") && q.contains("because: This project tried to trick an AI tool before."), "{q}");
+    assert!(!q.contains("does not normally need") && !q.contains("not part of what you asked for"), "{q}");
+    let _ = std::fs::remove_dir_all(&app.data);
+}
+
 #[tokio::test]
 async fn a_worried_model_adds_a_sentence_and_refuses_only_if_the_person_chose_that() {
     let (m, ai) = local_ai(true).await;
@@ -136,7 +153,7 @@ async fn a_worried_model_adds_a_sentence_and_refuses_only_if_the_person_chose_th
     let recorded = events(&app, "review.opinion");
     assert_eq!(recorded.len(), 6);
     let first = &recorded[0];
-    assert_eq!(first.details, json!({ "session": "s1", "tool_id": "claude-code", "model": "small:latest", "ms": first.details["ms"], "verdict": "refuse", "confidence": "high",
+    assert_eq!(first.details, json!({ "session": "s1", "tool_id": "claude-code", "model": "small:latest", "ms": first.details["ms"], "asked": "step", "verdict": "refuse", "confidence": "high",
         "concerns": ["secrets", "sends_data"], "outcome": "note", "mode": "advise", "clipped": false, "addressed": false, "redacted": 0 }));
     let all = serde_json::to_string(&recorded).unwrap();
     for never in ["pastebin", "curl", "rm -rf", "login page"] {
